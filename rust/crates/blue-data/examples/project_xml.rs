@@ -1100,9 +1100,30 @@ fn automation_playback_state(doc: &ProjectDocument, times: &[f64]) -> Value {
 }
 
 fn scheduled_score_summary(plan: &ScheduledScore) -> Value {
-    json!({
+    let split = plan
+        .startup_dependency_signature
+        .rsplit_once("\n<ScheduledBindings>\n");
+    let (signature, bindings) = match split {
+        Some((signature, bindings)) => {
+            let bindings = bindings.strip_suffix("\n</ScheduledBindings>").unwrap();
+            let mut bindings: Value = serde_json::from_str(bindings).unwrap();
+            let seed = bindings.as_array_mut().unwrap().pop().unwrap();
+            assert!(plan.startup.csd_text.contains(seed.as_str().unwrap()));
+            assert_eq!(
+                bindings,
+                json!([
+                    plan.startup.parameters,
+                    plan.startup.mixer_gate_bindings,
+                    plan.startup.panner_bindings,
+                ])
+            );
+            (signature, Some(bindings))
+        }
+        None => (plan.startup_dependency_signature.as_str(), None),
+    };
+    let mut summary = json!({
         "startup": plan.startup.csd_text,
-        "startupDependencySignature": plan.startup_dependency_signature,
+        "startupDependencySignature": signature,
         "instrumentNumbers": plan.instrument_numbers,
         "startBeat": plan.start_beat,
         "endBeat": plan.end_beat,
@@ -1115,7 +1136,11 @@ fn scheduled_score_summary(plan: &ScheduledScore) -> Value {
             "endBeat": event.end_beat,
             "pfields": event.pfields,
         })).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(bindings) = bindings {
+        summary["bindings"] = bindings;
+    }
+    summary
 }
 
 fn exercise_scheduled_score(doc: &mut ProjectDocument, moves: Vec<f64>) -> Vec<Value> {

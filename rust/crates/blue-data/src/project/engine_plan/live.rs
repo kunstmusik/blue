@@ -256,6 +256,14 @@ impl EnginePlan {
 }
 
 impl EngineLiveState {
+    /// Whether the editable project has controls, gates or automation that
+    /// need the ordinary engine's live writer for this playback pass.
+    pub fn requires_ordinary_writer(&self) -> bool {
+        !self.writable.is_empty()
+            || self.gates.is_some()
+            || self.parameters.iter().any(|p| p.enabled)
+    }
+
     pub fn manual_preview(
         &self,
         owner: &str,

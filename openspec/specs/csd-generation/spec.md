@@ -262,3 +262,17 @@ Generation SHALL support authorized simple linked Track loops over the original 
 
 - **WHEN** a looping file is unavailable or outside the grant
 - **THEN** the host reports the failure without silently substituting audio
+
+### Requirement: Scheduled Score dependency qualification
+
+The Rust playback path SHALL implement scheduled score dependency qualification within the negotiated shared engine contract.
+
+#### Scenario: Eligible project
+
+- **WHEN** a parameterized score is prepared
+- **THEN** startup channels and dependencies match the instrument and mixer that will play
+
+#### Scenario: Reject unsupported publication
+
+- **WHEN** an edit replaces a frozen dependency or an unsupported feature is present
+- **THEN** publication fails closed and ordinary playback remains available before startup

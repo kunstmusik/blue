@@ -26,7 +26,12 @@ pub(super) fn unsupported_global(statement: &str) -> CompileError {
     }
 }
 
-pub(super) fn qualify(body: &str, channels: u32) -> Result<usize, CompileError> {
+pub(super) fn qualify(
+    body: &str,
+    channels: u32,
+    mixer: bool,
+    controls: &HashSet<String>,
+) -> Result<usize, CompileError> {
     let invalid = |reason| CompileError::new(PATH, reason);
     let mut statements = statements(body).peekable();
     let mut signals = HashSet::new();
@@ -87,6 +92,11 @@ pub(super) fn qualify(body: &str, channels: u32) -> Result<usize, CompileError> 
             continue;
         }
         if matches!(first, "out" | "outs" | "outc" | "blueMixerOut") {
+            if mixer && first != "blueMixerOut" {
+                return Err(invalid(
+                    "Scheduled Score requires blueMixerOut for an enabled mixer.",
+                ));
+            }
             let args: Vec<_> = rest.split(',').map(str::trim).collect();
             let width = match first {
                 "out" => 1,
@@ -127,9 +137,12 @@ pub(super) fn qualify(body: &str, channels: u32) -> Result<usize, CompileError> 
             ));
         }
         for expression in args {
-            fields = fields.max(expression_fields(expression, &signals).ok_or_else(|| {
-                invalid("Scheduled Score requires numeric oscillator and envelope expressions.")
-            })?);
+            fields = fields.max(
+                expression_fields(expression, &signals, (opcode == "poscil").then_some(controls))
+                    .ok_or_else(|| {
+                        invalid("Scheduled Score requires numeric or bound oscillator and envelope expressions.")
+                    })?,
+            );
         }
         oscillators += usize::from(opcode == "poscil");
         signals.insert(first);
@@ -139,10 +152,17 @@ pub(super) fn qualify(body: &str, channels: u32) -> Result<usize, CompileError> 
     ))
 }
 
-fn expression_fields(expression: &str, signals: &HashSet<&str>) -> Option<usize> {
+fn expression_fields(
+    expression: &str,
+    signals: &HashSet<&str>,
+    controls: Option<&HashSet<String>>,
+) -> Option<usize> {
     let mut highest = 3;
     for operand in expression.split(['+', '-', '*', '/']).map(str::trim) {
-        if operand.parse::<f64>().is_ok_and(f64::is_finite) || signals.contains(operand) {
+        if operand.parse::<f64>().is_ok_and(f64::is_finite)
+            || signals.contains(operand)
+            || controls.is_some_and(|controls| controls.contains(operand))
+        {
             continue;
         }
         let field = operand.strip_prefix('p')?.parse::<usize>().ok()?;

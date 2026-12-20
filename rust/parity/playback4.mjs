@@ -179,6 +179,26 @@ export function scheduledScoreReference(p, moves) {
       assert.ok(!body.includes('BlueAudioClipCondition'));
       summary[name] = body;
     }
+    if (prepared.startup.parameters.length) {
+      const { parameters, mixerGateBindings, pannerBindings } = playback(prepared.startup, p);
+      summary.bindings = [parameters, mixerGateBindings ?? null, pannerBindings ?? null];
+      if (mixerGateBindings) {
+        // Electron reads the first gate bank at mixer init. This Rust graph
+        // uses the same authored seed directly in the immutable startup.
+        const gateInit = (text) =>
+          text.replace(
+            /^(kMixGateState_(\d+) init )i\(gk_blue_mixgate_\2_0\)$/gm,
+            (_match, start, index) => start + mixerGateBindings.gates[Number(index)].initial,
+          );
+        summary.startup = gateInit(summary.startup);
+        // Electron includes more mixer declarations in its structural
+        // signature. Rust validates them against the CSD and binding tuple.
+        summary.startupDependencySignature = gateInit(summary.startupDependencySignature).replace(
+          /^ga_blue[^\n]+\n(?:ga_blue[^\n]+\n)*\n<MixerGateBindings>[^\n]+<\/MixerGateBindings>\n\n(?:gk_blue_(?:score_pan|pan_mode)[^\n]+\n)*\n?/m,
+          '',
+        );
+      }
+    }
     return { summary, keys: prepared.events.map(({ key }) => key) };
   };
   const initial = prepare();
@@ -220,8 +240,32 @@ export function playbackCases({ add, canonical, sparse, replace, rejectSubset })
     scheduled.replace('<duration>0.5</duration>', '<duration>0.3333333333333333</duration>'),
     { scheduledScoreMoves: [11] },
   );
+  const bound = readFileSync(
+    new URL('../fixtures/scheduled-parameter-mixer.blue', import.meta.url),
+    'utf8',
+  );
+  add('qualified scheduled piano roll with parameter and mixer bindings', bound, {
+    scheduledScoreMoves: [11, 17],
+  });
   add(
-    'scheduled score defers enabled mixer',
+    'qualified scheduled piano roll with muted mixer source',
+    bound.replace('<name>1</name>', '<name>1</name><muted>true</muted>'),
+    { scheduledScoreMoves: [11] },
+  );
+  add(
+    'scheduled score defers a seed below the Csound initializer precision',
+    bound
+      .replace('0.5</value>', '0.00000000001</value>')
+      .replace('value="0.5"', 'value="0.00000000001"'),
+    { scheduledScoreFallback: true },
+  );
+  add(
+    'scheduled score defers a mixer render tail',
+    bound.replace('<extraRenderTime>0', '<extraRenderTime>1'),
+    { scheduledScoreFallback: true },
+  );
+  add(
+    'scheduled score defers enabled mixer inserts',
     readFileSync(new URL('../fixtures/mixer-insert-study.blue', import.meta.url), 'utf8'),
     { scheduledScoreFallback: true },
   );

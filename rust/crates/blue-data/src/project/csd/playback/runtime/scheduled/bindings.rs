@@ -1,0 +1,100 @@
+//! Admit fixed scalar startup bindings on the single scheduled target and a
+//! dry source strip feeding the Master directly. Ordinary playback owns
+//! effects, routing, automation and writes that change the startup snapshot.
+
+use crate::project::{BlueData, CompileError, instrument::Assignment, mixer::Control};
+use std::collections::HashSet;
+
+const ORCHESTRA: &str = "/blueData/arrangement";
+const MIXER: &str = "/blueData/mixer";
+
+pub(super) fn qualify(
+    data: &BlueData,
+    assignment: &Assignment,
+    outputs: u32,
+) -> Result<HashSet<String>, CompileError> {
+    let voice = &assignment.instrument;
+    if voice.requires_string_channels() {
+        return Err(CompileError::new(
+            ORCHESTRA,
+            "Scheduled Score does not admit instrument string channels.",
+        ));
+    }
+    let mut ids = HashSet::new();
+    let mut symbols = HashSet::new();
+    for (index, parameter) in voice.parameters().iter().enumerate() {
+        qualify_control(parameter.control(), &mut ids, ORCHESTRA)?;
+        // The scheduled engine does not overwrite Csound's initializer.
+        // Ordinary BSB instruments emit this value to ten decimal places.
+        let seed = parameter.control().automation.fixed;
+        if crate::project::format::blue_number(seed).parse::<f64>() != Ok(seed) {
+            return Err(CompileError::new(
+                ORCHESTRA,
+                "Scheduled Score cannot reproduce this parameter's exact initial value.",
+            ));
+        }
+        symbols.insert(format!("gk_blue_auto{index}"));
+    }
+    let mixer = &data.mixer;
+    if !mixer.enabled {
+        return Ok(symbols);
+    }
+    let unsupported = || {
+        CompileError::new(
+            MIXER,
+            "Scheduled Score requires one dry source strip routed directly to Master with no render tail.",
+        )
+    };
+    let [source] = mixer.sources.as_slice() else {
+        return Err(unsupported());
+    };
+    let writer_slot = mixer
+        .source_slot(&assignment.id)
+        .or_else(|| mixer.source_name_slot(&assignment.id));
+    if writer_slot != Some(0)
+        || !matches!(source.output.as_str(), "" | "Master")
+        || mixer.master.name != "Master"
+        || !mixer.subs.is_empty()
+        || [source, &mixer.master]
+            .iter()
+            .any(|channel| channel.chains.iter().any(|chain| !chain.is_empty()))
+        || mixer.extra != 0.
+        || !(1..=2).contains(&outputs)
+    {
+        return Err(unsupported());
+    }
+    for channel in [source, &mixer.master] {
+        for (_, control) in channel.controls(mixer.panning) {
+            qualify_control(control, &mut ids, MIXER)?;
+        }
+    }
+    Ok(symbols)
+}
+
+fn qualify_control<'a>(
+    control: Control<'a>,
+    ids: &mut HashSet<&'a str>,
+    path: &'static str,
+) -> Result<(), CompileError> {
+    if control.automation.enabled {
+        return Err(CompileError::new(
+            path,
+            "Scheduled Score does not admit enabled automation.",
+        ));
+    }
+    let (min, max) = control.bounds;
+    let value = control.manual.unwrap_or(control.automation.fixed);
+    if control.id.trim().is_empty()
+        || !ids.insert(control.id)
+        || !min.is_finite()
+        || !max.is_finite()
+        || !value.is_finite()
+        || !(min..=max).contains(&value)
+    {
+        return Err(CompileError::new(
+            path,
+            "Scheduled Score requires a unique owner and valid finite initial value for every control.",
+        ));
+    }
+    Ok(())
+}

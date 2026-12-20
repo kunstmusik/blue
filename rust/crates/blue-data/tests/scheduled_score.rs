@@ -1,8 +1,10 @@
 use blue_data::project::{
-    LiveEdit, PianoRollEdit, ProjectChange, ProjectDocument, ProjectOperation, ScheduledScore,
+    LiveEdit, MixerEdit, PianoRollEdit, ProjectChange, ProjectDocument, ProjectOperation,
+    ScheduledScore,
 };
 
 const SCORE: &str = include_str!("../../../fixtures/scheduled-piano-roll.blue");
+const PARAMETER_MIXER: &str = include_str!("../../../fixtures/scheduled-parameter-mixer.blue");
 
 fn load(xml: &str, id: &str) -> ProjectDocument {
     let mut document = ProjectDocument::default();
@@ -338,4 +340,194 @@ fn limits_starts_in_every_rolling_control_period() {
         );
         assert!(document.to_realtime_engine_plan().is_ok());
     }
+}
+
+#[test]
+fn qualified_builder_mixer_exports_frozen_controls_and_allows_note_replacement() {
+    let mut document = load(PARAMETER_MIXER, "bound-mixer");
+    let original = document.prepare_scheduled_score().unwrap();
+    let startup = &original.startup;
+    assert!(startup.csd_text.contains("aEnv * p5 * gk_blue_auto0, p4"));
+    assert!(startup.csd_text.contains("ga_bluemix_0_0 +=  aTone"));
+    assert!(startup.csd_text.contains("gk_blue_auto0 init 0.5"));
+    assert!(startup.csd_text.contains("gk_blue_auto1 init -3"));
+    assert!(startup.csd_text.contains("gk_blue_auto2 init 0.25"));
+    assert!(startup.csd_text.contains("gk_blue_auto6 init -6"));
+    assert!(startup.csd_text.contains("i\"BlueMixer\"\t0.0\t-1"));
+    assert_eq!(startup.parameters.len(), 11);
+    for (index, id, value) in [
+        (0, "voice-gain", 0.5),
+        (1, "source-level", -3.),
+        (2, "source-pan", 0.25),
+        (6, "master-level", -6.),
+    ] {
+        let control = &startup.parameters[index];
+        assert_eq!(control.unique_id, id);
+        assert_eq!(control.compilation_var_name, format!("gk_blue_auto{index}"));
+        assert_eq!(control.value, value);
+        assert!(!control.automation_enabled);
+    }
+    let gates = startup.mixer_gate_bindings.as_ref().unwrap();
+    assert_eq!(gates.gates.len(), 2);
+    assert!(gates.gates.iter().all(|gate| gate.initial == 1));
+    let panner = startup.panner_bindings.as_ref().unwrap();
+    assert_eq!(panner.channels[0].channel_identity, "source-level");
+    assert_eq!(panner.channels[1].mode_channel, "gk_blue_pan_mode_1");
+
+    let saved = document.project().unwrap().save_xml();
+    let reopened = load(&saved, "reopened").prepare_scheduled_score().unwrap();
+    assert_eq!(reopened.startup.csd_text, startup.csd_text);
+    assert_eq!(
+        reopened.startup_dependency_signature,
+        original.startup_dependency_signature
+    );
+    assert!(document.to_runtime_score_csd(true).is_err());
+    assert!(document.to_realtime_engine_plan().is_ok());
+
+    move_note(&mut document, 1, 11.);
+    let moved = document.prepare_scheduled_score().unwrap();
+    assert_eq!(moved.note_move_from(&original).unwrap().new_start_beat, 11.);
+
+    let target = document.mixer_snapshot().channels[0].id.clone();
+    let pan = document.mixer_patch(MixerEdit::SetPanLaw { db: -6. });
+    let pan_edit = document
+        .submit(ProjectOperation::Mixer(pan))
+        .unwrap()
+        .unwrap();
+    let changed_pan = document.prepare_scheduled_score().unwrap();
+    assert_ne!(
+        changed_pan.startup_dependency_signature,
+        moved.startup_dependency_signature
+    );
+    assert!(changed_pan.note_move_from(&moved).is_err());
+    document.replay(&pan_edit.inverse).unwrap();
+    assert_eq!(
+        document
+            .prepare_scheduled_score()
+            .unwrap()
+            .startup_dependency_signature,
+        moved.startup_dependency_signature
+    );
+
+    let gain = document.mixer_patch(MixerEdit::SetChannelLevel { target, level: -9. });
+    let edit = document
+        .submit(ProjectOperation::Mixer(gain))
+        .unwrap()
+        .unwrap();
+    let changed = document.prepare_scheduled_score().unwrap();
+    assert_eq!(changed.startup.parameters[1].value, -9.);
+    assert_ne!(
+        changed.startup_dependency_signature,
+        moved.startup_dependency_signature
+    );
+    assert!(
+        changed
+            .note_move_from(&moved)
+            .unwrap_err()
+            .message
+            .contains("dependencies")
+    );
+    document.replay(&edit.inverse).unwrap();
+    assert_eq!(
+        document
+            .prepare_scheduled_score()
+            .unwrap()
+            .startup_dependency_signature,
+        moved.startup_dependency_signature
+    );
+}
+
+#[test]
+fn tiny_nonzero_seed_cannot_silently_become_zero() {
+    let xml = PARAMETER_MIXER
+        .replace("0.5</value>", "0.00000000001</value>")
+        .replace("value=\"0.5\"", "value=\"0.00000000001\"");
+    let doc = load(&xml, "small-seed");
+    assert_eq!(
+        doc.to_realtime_playback_csd().unwrap().parameters[0].value,
+        1e-11
+    );
+    assert!(
+        doc.prepare_scheduled_score()
+            .unwrap_err()
+            .message
+            .contains("exact initial value")
+    );
+}
+
+#[test]
+fn unsupported_bindings_defer_to_ordinary_playback() {
+    for (field, change, reason) in [
+        (
+            "<extraRenderTime>0",
+            "<extraRenderTime>1",
+            "dry source strip",
+        ),
+        ("blueMixerOut aTone", "outs aTone", "requires blueMixerOut"),
+        (
+            "p5 * &lt;gain&gt;",
+            "p5 * gk_blue_auto1",
+            "bound oscillator",
+        ),
+        (
+            "aEnv linseg 0",
+            "aEnv linseg &lt;gain&gt;",
+            "bound oscillator",
+        ),
+        (
+            "uniqueId=\"source-level\"",
+            "uniqueId=\"voice-gain\"",
+            "unique owner",
+        ),
+        (
+            "uniqueId=\"voice-gain\"",
+            "uniqueId=\"voice-gain\" automationEnabled=\"true\"",
+            "enabled automation",
+        ),
+    ] {
+        let xml = PARAMETER_MIXER.replacen(field, change, 1);
+        let document = load(&xml, reason);
+        let result = document.prepare_scheduled_score().unwrap_err();
+        assert!(result.message.contains(reason), "{result}");
+        assert!(document.to_realtime_playback_csd().is_ok());
+    }
+
+    let muted = PARAMETER_MIXER.replacen("<name>1</name>", "<name>1</name><muted>true</muted>", 1);
+    let score = load(&muted, "muted").prepare_scheduled_score().unwrap();
+    let gates = score.startup.mixer_gate_bindings.unwrap();
+    assert_eq!(gates.gates[0].initial, 0);
+    assert!(
+        score
+            .startup
+            .csd_text
+            .contains("gk_blue_mixgate_0_0 init 0")
+    );
+}
+
+#[test]
+fn builder_expansion_cannot_hide_an_authored_startup_dependency() {
+    let xml = PARAMETER_MIXER
+        .replace(
+            "<instrumentText>",
+            "<globalOrc>; &lt;global&gt;</globalOrc><instrumentText>",
+        )
+        .replace(
+            "</bsbObject>\n          </bsbObject>",
+            "</bsbObject><bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBTextField\"><objectName>global</objectName><value>comment&#10;giExample init 1</value></bsbObject></bsbObject>",
+        );
+    let document = load(&xml, "expanded-global");
+    assert!(
+        document
+            .to_realtime_playback_csd()
+            .unwrap()
+            .csd_text
+            .contains("giExample init 1")
+    );
+    assert!(
+        document
+            .prepare_scheduled_score()
+            .unwrap_err()
+            .message
+            .contains("Global Orchestra statements")
+    );
 }

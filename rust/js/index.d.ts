@@ -1241,10 +1241,55 @@ export interface ScheduledScoreEvent {
   pfields: number[];
 }
 
+export interface ScheduledScoreStartup extends StandaloneCsdResult {
+  readonly parameters: ReadonlyArray<{
+    uniqueId: string;
+    name: string;
+    compilationVarName: string;
+    value: number;
+    automationEnabled: boolean;
+    curve: string;
+    resolution: number;
+    points: [number, number][];
+  }>;
+  readonly mixerGateBindings?: {
+    signature: string;
+    commitChannel: string;
+    appliedChannel: string;
+    gates: ReadonlyArray<{
+      ordinal: number;
+      bankSymbols: readonly [string, string];
+      initial: number;
+      locator: {
+        route: 'output' | 'send';
+        channelOrdinal: number;
+        channelKind: 'source' | 'sub' | 'master';
+        channelIdentity: string;
+        entryIdentity: string;
+        association: string;
+        chainKind?: 'pre' | 'post';
+        chainIndex?: number;
+        targetName?: string;
+      };
+    }>;
+  };
+  readonly pannerBindings?: {
+    signature: string;
+    scoreLawChannel: string;
+    scoreBoostChannel: string;
+    channels: ReadonlyArray<{
+      channelIdentity: string;
+      channelOrdinal: number;
+      channelKind: 'source' | 'sub' | 'master';
+      modeChannel: string;
+    }>;
+  };
+}
+
 export interface ScheduledScore {
   document: string;
   revision: number;
-  startup: StandaloneCsdResult;
+  startup: ScheduledScoreStartup;
   startupDependencySignature: string;
   instrumentNumbers: number[];
   startBeat: number;

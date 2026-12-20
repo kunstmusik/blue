@@ -1463,22 +1463,43 @@ export const scheduledScoreSummary = ({
   tailSeconds,
   tempo,
   events,
-}) => ({
-  startup: startup.csdText,
-  startupDependencySignature,
-  instrumentNumbers: [...instrumentNumbers],
-  startBeat,
-  endBeat,
-  bounded,
-  tailSeconds,
-  tempo,
-  events: events.map(({ sourceOrder, startBeat, endBeat, pfields }) => ({
-    sourceOrder,
+}) => {
+  const suffix = /\n<ScheduledBindings>\n(.*)\n<\/ScheduledBindings>$/.exec(
+    startupDependencySignature,
+  );
+  const bindings = suffix ? JSON.parse(suffix[1]) : undefined;
+  if (bindings && !startup.csdText.includes(bindings.pop()))
+    throw new Error('Scheduled Score signature does not match startup seeds.');
+  if (
+    bindings &&
+    JSON.stringify(bindings) !==
+      JSON.stringify([
+        startup.parameters,
+        startup.mixerGateBindings ?? null,
+        startup.pannerBindings ?? null,
+      ])
+  )
+    throw new Error('Scheduled Score signature does not match startup bindings.');
+  return {
+    startup: startup.csdText,
+    startupDependencySignature: suffix
+      ? startupDependencySignature.slice(0, suffix.index)
+      : startupDependencySignature,
+    instrumentNumbers: [...instrumentNumbers],
     startBeat,
     endBeat,
-    pfields,
-  })),
-});
+    bounded,
+    tailSeconds,
+    tempo,
+    events: events.map(({ sourceOrder, startBeat, endBeat, pfields }) => ({
+      sourceOrder,
+      startBeat,
+      endBeat,
+      pfields,
+    })),
+    ...(bindings ? { bindings } : {}),
+  };
+};
 
 function exerciseScheduledScore(Project, xml, name, prefix, moves) {
   const project = new BlueProject({ Project });

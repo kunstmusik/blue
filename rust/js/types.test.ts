@@ -1217,10 +1217,20 @@ export function checkClipTimeline(project: BlueProject): [string, number, number
   return [key, slot, durationBeats];
 }
 
-export function checkScheduledScore(project: BlueProject): [bigint, number, string] {
+export function checkScheduledScore(project: BlueProject) {
   const prepared: ScheduledScore = project.prepareScheduledScore();
   const first = prepared.events[0];
-  return [BigInt(first.key), first.startBeat, prepared.startup.csdText];
+  const parameter: string | undefined = prepared.startup.parameters[0]?.compilationVarName;
+  const gate: number | undefined = prepared.startup.mixerGateBindings?.gates[0]?.initial;
+  const panner: string | undefined = prepared.startup.pannerBindings?.channels[0]?.modeChannel;
+  return {
+    key: BigInt(first.key),
+    beat: first.startBeat,
+    startup: prepared.startup.csdText,
+    parameter,
+    gate,
+    panner,
+  };
 }
 
 export function checkOpcodeExchange(

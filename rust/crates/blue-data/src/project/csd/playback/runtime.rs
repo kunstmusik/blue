@@ -26,12 +26,32 @@ impl ProjectDocument {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuntimeScoreProfile {
+    Stock,
+    Shared,
+    QualifiedScheduled,
+}
+
 impl BlueData {
     /// Prepare the complete timeline separately from a persistent CSD.
     /// The host owns tempo conversion and scheduling. A shared session also
     /// publishes clip targets and maps each voice to the shared clock.
     pub fn to_runtime_score_csd(&self, shared: bool) -> Result<RuntimeScoreCsd, CompileError> {
-        if self.mixer.enabled {
+        self.runtime_score_csd(if shared {
+            RuntimeScoreProfile::Shared
+        } else {
+            RuntimeScoreProfile::Stock
+        })
+    }
+
+    fn runtime_score_csd(
+        &self,
+        profile: RuntimeScoreProfile,
+    ) -> Result<RuntimeScoreCsd, CompileError> {
+        let shared = profile != RuntimeScoreProfile::Stock;
+        let qualified = profile == RuntimeScoreProfile::QualifiedScheduled;
+        if self.mixer.enabled && !qualified {
             return Err(CompileError::new(
                 "/blueData/mixer",
                 "Scheduler mixer automation is not supported.",
@@ -72,7 +92,7 @@ impl BlueData {
             markers.push_str("\n;@blue-score-clips-v2\n;@blue-clip-targets");
         }
         for a in arrangement.iter().filter(|a| a.enabled) {
-            if !a.instrument.parameters().is_empty() {
+            if !qualified && !a.instrument.parameters().is_empty() {
                 return Err(CompileError::new(
                     "/blueData/arrangement",
                     "Scheduler targets with builder automation are unsupported.",
@@ -145,7 +165,7 @@ impl BlueData {
         self.bind_playback(
             &mut startup,
             &arrangement,
-            &[],
+            &instruments.gates,
             if shared {
                 Profile::Live
             } else {
@@ -191,10 +211,29 @@ impl BlueData {
             "\n\n{}\n\n{opcodes}\n\n{}\n\n</CsInstruments>\n\n<CsScore>\n\n{}\n\n{score}\n\n</CsScore>",
             instruments.global_orc, instruments.body, self.tables
         );
-        let startup_dependency_signature = format!(
+        let mut startup_dependency_signature = format!(
             "<StartupDependencies>\n<ParameterBindings>\n{}\n</ParameterBindings>\n<CsInstruments>\n{header}\n\n{global}{structural}{sections}\n</StartupDependencies>",
             bindings.join("\n")
         );
+        if qualified && (!startup.parameters.is_empty() || startup.mixer_gate_bindings.is_some()) {
+            // Detached Score edits can reuse this performer only with the same
+            // channel owners, graph and seeds. The ordinary runtime signature
+            // remains layout-only so its own host can reconcile control writes.
+            let bindings = serde_json::to_string(&(
+                &startup.parameters,
+                &startup.mixer_gate_bindings,
+                &startup.panner_bindings,
+                // Panner bindings name channels, while the actual law, boost
+                // and mode seeds are emitted only in the orchestra prelude.
+                &instruments.prelude,
+            ))
+            .map_err(|error| CompileError::new("/blueData/arrangement", error.to_string()))?;
+            write!(
+                startup_dependency_signature,
+                "\n<ScheduledBindings>\n{bindings}\n</ScheduledBindings>"
+            )
+            .unwrap();
+        }
         startup.csd_text = format!(
             "{}<CsoundSynthesizer>\n\n<CsInstruments>\n{header}{markers}\n\n{global}{}{sections}\n\n</CsoundSynthesizer>",
             project_info(&self.properties),

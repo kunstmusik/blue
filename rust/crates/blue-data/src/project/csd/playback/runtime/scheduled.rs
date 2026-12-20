@@ -1,11 +1,15 @@
 //! Bounded scheduled Score preparation for a known, unscoped performance.
 //! The portable compiler prepares the graph and full timeline. Only the host
 //! can negotiate readiness, keep a publication identity and prove adoption.
+mod bindings;
 mod orchestra;
+
+use super::RuntimeScoreProfile;
 
 use crate::project::{
     CompileError, MAX_SCHEDULED_PFIELDS, PianoNoteKey, PlacementKey, ProjectDocument,
-    RenderCsdResult, instrument::GENERIC,
+    RenderCsdResult,
+    instrument::{BSB, GENERIC},
 };
 use serde::{Serialize, Serializer};
 use std::{collections::HashMap, sync::Arc};
@@ -68,12 +72,6 @@ pub struct ScheduledNoteMove {
 impl ProjectDocument {
     pub fn prepare_scheduled_score(&self) -> Result<ScheduledScore, CompileError> {
         let data = self.compilable()?;
-        if data.mixer.enabled {
-            return Err(CompileError::new(
-                "/blueData/mixer",
-                "Scheduled Score requires an inactive mixer.",
-            ));
-        }
         if !data.automation_ids().is_empty() {
             return Err(CompileError::new(
                 SCORE,
@@ -114,17 +112,21 @@ impl ProjectDocument {
             .parse::<u32>()
             .ok()
             .filter(|&id| (1..32_768).contains(&id) && id.to_string() == assignment.id)
-            .filter(|_| voice.kind == GENERIC && voice.enabled())
+            .filter(|_| matches!(voice.kind, GENERIC | BSB) && voice.enabled())
             .ok_or_else(|| {
                 CompileError::new(
                     ORCHESTRA,
-                    "Scheduled Score requires a canonical numeric GenericInstrument.",
+                    "Scheduled Score requires a canonical numeric GenericInstrument or BlueSynthBuilder.",
                 )
             })?;
-        if let Some(statement) = orchestra::statements(&voice.global_orc).next() {
+        let expand = |text| assignment.expand_target(&voice.expand_controls(text, 0));
+        if let Some(statement) = orchestra::statements(&expand(&voice.global_orc)).next() {
             return Err(orchestra::unsupported_global(statement));
         }
-        if orchestra::statements(&voice.global_sco).next().is_some() {
+        if orchestra::statements(&expand(&voice.global_sco))
+            .next()
+            .is_some()
+        {
             return Err(CompileError::new(
                 ORCHESTRA,
                 "Scheduled Score does not admit instrument Global Score events.",
@@ -143,7 +145,10 @@ impl ProjectDocument {
                 "Scheduled Score requires 1 to 256 outputs.",
             ));
         }
-        let required_fields = orchestra::qualify(&voice.text, outputs)?;
+        let instrument_controls = bindings::qualify(data, assignment, outputs)?;
+        let body = expand(&voice.text);
+        let required_fields =
+            orchestra::qualify(&body, outputs, data.mixer.enabled, &instrument_controls)?;
         let start_beat = data.render_start;
         let bounded = data.render_end >= 0. && (start_beat != 0. || data.render_end != 0.);
         if !start_beat.is_finite()
@@ -208,7 +213,7 @@ impl ProjectDocument {
                 "Scheduled Score exceeds the candidate byte limit.",
             ));
         }
-        let prepared = data.to_runtime_score_csd(true)?;
+        let prepared = data.runtime_score_csd(RuntimeScoreProfile::QualifiedScheduled)?;
         let attributed = events.iter().zip(&prepared.events).all(|(event, score)| {
             score.strip_prefix('i').is_some_and(|line| {
                 let fields = line.split_ascii_whitespace();

@@ -241,12 +241,6 @@ pub(super) fn render(
             )?;
             let mut block = instrument(id, &source.name, &text);
             if shared {
-                if mixer.enabled {
-                    return Err(CompileError::new(
-                        PATH,
-                        "Shared playback requires a disabled mixer.",
-                    ));
-                }
                 wrap_shared(&mut block);
             }
             orc.body.push_str(&block);

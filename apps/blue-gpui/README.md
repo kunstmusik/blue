@@ -901,6 +901,8 @@ current engine and try Play again. A compatible fixed Score can play once
 through the standalone service when the engine reports a missing capability.
 That fallback requires Loop off and no control, gate, panner or meter bindings.
 
+A supported single-instrument PianoRoll can reschedule a future note during playback. Fixed BlueSynthBuilder controls are part of that startup. Changing a frozen value requires a new Play. Editable live controls and meters keep their ordinary playback path.
+
 **Standalone CSD** uses the separate `--run-csound` service and needs Csound
 and Blue Engine. Edits to the CSD buffer take effect on the next run. The
 working directory is the imported file's directory, but includes relative to

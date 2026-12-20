@@ -2,7 +2,7 @@
 //! worker. A loop opens a new private engine pass from that same plan.
 use super::*;
 mod scheduled;
-use blue_data::project::{EnginePlan, ScheduledScore};
+use blue_data::project::{EngineLiveState, EnginePlan, ScheduledScore};
 use blue_host::engine::{
     EngineConfig, EngineError, EngineSession, Lifecycle, ProjectOutput, StopReason,
 };
@@ -319,14 +319,21 @@ impl Run {
     }
 }
 
+fn schedule_matches(
+    score: &ScheduledScore,
+    plan: &EnginePlan,
+    live: Option<&EngineLiveState>,
+) -> bool {
+    score.document == plan.document
+        && score.revision == plan.revision
+        && live.is_none_or(|state| !state.requires_ordinary_writer())
+}
+
 impl Player {
     pub(crate) fn start_plan(
         &mut self,
         plan: Arc<EnginePlan>,
-        bindings: (
-            Option<blue_data::project::EngineLiveState>,
-            Option<ScheduledScore>,
-        ),
+        bindings: (Option<EngineLiveState>, Option<ScheduledScore>),
         cwd: Option<&Path>,
         looping: bool,
         meters: Option<MeterLayout>,
@@ -338,13 +345,10 @@ impl Player {
         self.failed = false;
         self.reset_messages();
         let (state, candidate) = bindings;
+        // Scheduled revisions can replace future notes. The ordinary writer
+        // still owns interactive controls and gates in editable projects.
         let scheduled = candidate
-            .filter(|s| {
-                !looping
-                    && meters.is_none()
-                    && s.document == plan.document
-                    && s.revision == plan.revision
-            })
+            .filter(|s| !looping && meters.is_none() && schedule_matches(s, &plan, state.as_ref()))
             .map(|s| (s, Schedule::default()));
         let live = state
             .filter(|_| scheduled.is_none())
@@ -455,6 +459,67 @@ mod tests {
 
     const FIXED: &str = include_str!("../../../../rust/fixtures/sine.blue");
     const AUTOMATED: &str = include_str!("../../../../rust/fixtures/automation-gain.blue");
+
+    #[test]
+    fn scheduled_admission_preserves_the_ordinary_live_writer() {
+        const NOTES: &str = include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue");
+        const MIXER: &str =
+            include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue");
+        let prepare = |xml: &str| {
+            let mut doc = ProjectDocument::default();
+            assert!(doc.load_xml(xml, "schedule.blue", "admission").ok);
+            let plan = doc.to_realtime_engine_plan().unwrap();
+            let score = doc.prepare_scheduled_score().unwrap();
+            let state = plan.live_state(&doc).unwrap();
+            (plan, score, state)
+        };
+        let (fixed, mut score, state) = prepare(NOTES);
+        assert!(schedule_matches(&score, &fixed, Some(&state)));
+        score.revision += 1;
+        assert!(!schedule_matches(&score, &fixed, Some(&state)));
+
+        // The parameter is compiled into startup but does not qualify for
+        // ordinary manual writes. Removing the mixer leaves it schedulable.
+        let frozen_voice = MIXER
+            .replace(
+                "<enabled>true</enabled><extraRenderTime>",
+                "<enabled>false</enabled><extraRenderTime>",
+            )
+            .replace("blueMixerOut aTone, aTone", "outs aTone, aTone");
+        let (plan, score, state) = prepare(&frozen_voice);
+        assert_eq!(score.startup.parameters.len(), 1);
+        assert!(schedule_matches(&score, &plan, Some(&state)));
+
+        let manual = frozen_voice.replace(
+            "aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5 * &lt;gain&gt;, p4",
+            "aTone poscil 0.12 * &lt;gain&gt;, 440",
+        );
+        let (plan, score, state) = prepare(&manual);
+        let gain = &plan.controls[0];
+        assert_eq!(gain.parameter_id, "voice-gain");
+        assert!(
+            state
+                .manual_preview(&gain.owner, &gain.parameter_id, 0.25)
+                .is_ok()
+        );
+        assert!(!schedule_matches(&score, &plan, Some(&state)));
+
+        let (plan, score, state) = prepare(MIXER);
+        assert!(!schedule_matches(&score, &fixed, None));
+        assert!(schedule_matches(&score, &plan, None));
+        let level = plan
+            .controls
+            .iter()
+            .find(|control| control.parameter_id == "master-level")
+            .unwrap();
+        assert!(
+            state
+                .manual_preview(&level.owner, &level.parameter_id, -12.)
+                .is_ok()
+        );
+        assert!(state.requires_ordinary_writer());
+        assert!(!schedule_matches(&score, &plan, Some(&state)));
+    }
 
     #[test]
     fn standalone_fallback_excludes_loops_and_bound_projects() {

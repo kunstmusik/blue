@@ -1,0 +1,98 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Scheduled parameter and mixer study</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+    <completeOverride>true</completeOverride><advancedSettings>-+rtaudio=null -odac -d -m0</advancedSettings>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.BlueSynthBuilder" editEnabled="false">
+        <name>Controlled sine</name>
+        <instrumentText>aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0
+aTone poscil aEnv * p5 * &lt;gain&gt;, p4
+blueMixerOut aTone, aTone</instrumentText>
+        <graphicInterface editEnabled="false">
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="voice-knob" version="2">
+              <objectName>gain</objectName><minimum>0</minimum><maximum>1</maximum><value>0.5</value>
+              <label>Gain</label><automationAllowed>true</automationAllowed>
+            </bsbObject>
+          </bsbObject>
+        </graphicInterface>
+        <parameterList><parameter name="gain" uniqueId="voice-gain" min="0" max="1" value="0.5" bdresolution="-1"/></parameterList>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer panningEnabled="true" panLawDb="-3" panOffCenterBoost="false">
+    <enabled>true</enabled><extraRenderTime>0</extraRenderTime>
+    <channelList list="channels">
+      <channel>
+        <name>1</name><outChannel>Master</outChannel><level>-3</level><pan>0.25</pan>
+        <effectsChain bin="pre"/><effectsChain bin="post"/>
+        <parameter name="Volume" label="dB" uniqueId="source-level" min="-96" max="12" value="-3" bdresolution="-1"/>
+        <parameter name="Pan" label="" uniqueId="source-pan" min="0" max="1" value="0.25" bdresolution="-1"/>
+        <parameter name="Width" label="" uniqueId="source-width" min="0" max="1" value="1" bdresolution="-1"/>
+        <parameter name="Dual Left" label="" uniqueId="source-left" min="0" max="1" value="0" bdresolution="-1"/>
+        <parameter name="Dual Right" label="" uniqueId="source-right" min="0" max="1" value="1" bdresolution="-1"/>
+      </channel>
+    </channelList>
+    <channel>
+        <name>Master</name><outChannel>Master</outChannel><level>-6</level><pan>0.5</pan>
+        <effectsChain bin="pre"/><effectsChain bin="post"/>
+        <parameter name="Volume" label="dB" uniqueId="master-level" min="-96" max="12" value="-6" bdresolution="-1"/>
+        <parameter name="Pan" label="" uniqueId="master-pan" min="0" max="1" value="0.5" bdresolution="-1"/>
+        <parameter name="Width" label="" uniqueId="master-width" min="0" max="1" value="1" bdresolution="-1"/>
+        <parameter name="Dual Left" label="" uniqueId="master-left" min="0" max="1" value="0" bdresolution="-1"/>
+        <parameter name="Dual Right" label="" uniqueId="master-right" min="0" max="1" value="1" bdresolution="-1"/>
+    </channel>
+  </mixer>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>32</csoundBeats></subjectiveDuration>
+      <name>Score</name><timeBehavior>2</timeBehavior>
+      <soundLayer name="Piano">
+        <soundObject type="blue.soundObject.PianoRoll">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>32</csoundBeats></subjectiveDuration>
+          <name>Scheduled notes</name><timeBehavior>2</timeBehavior>
+          <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; 0.12</noteTemplate>
+          <instrumentId>1</instrumentId>
+          <scale>
+            <scaleName>12-TET</scaleName><baseFrequency>261.6255653005986</baseFrequency><octave>2</octave>
+            <ratios>
+              <ratio>1</ratio>
+              <ratio>1.059463094359295</ratio>
+              <ratio>1.122462048309373</ratio>
+              <ratio>1.189207115002721</ratio>
+              <ratio>1.259921049894873</ratio>
+              <ratio>1.334839854170034</ratio>
+              <ratio>1.414213562373095</ratio>
+              <ratio>1.498307076876682</ratio>
+              <ratio>1.587401051968199</ratio>
+              <ratio>1.681792830507429</ratio>
+              <ratio>1.781797436280679</ratio>
+              <ratio>1.887748625363387</ratio>
+            </ratios>
+          </scale>
+          <pixelSecond>48</pixelSecond><noteHeight>14</noteHeight>
+          <snapEnabled>true</snapEnabled><snapValueEnum>BEAT</snapValueEnum>
+          <pchGenerationMethod>0</pchGenerationMethod><transposition>0</transposition>
+          <pianoNote>
+            <start>0</start><duration>30</duration><octave>8</octave><scaleDegree>0</scaleDegree>
+          </pianoNote>
+          <pianoNote>
+            <start>9</start><duration>0.5</duration><octave>8</octave><scaleDegree>4</scaleDegree>
+          </pianoNote>
+          <pianoNote>
+            <start>16</start><duration>0.5</duration><octave>8</octave><scaleDegree>7</scaleDegree>
+          </pianoNote>
+          <pianoNote>
+            <start>16</start><duration>0.75</duration><octave>8</octave><scaleDegree>2</scaleDegree>
+          </pianoNote>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>
