@@ -69,7 +69,7 @@ impl SharedRequest {
 
 struct Request {
     shared: Option<SharedRequest>,
-    mixer: Option<blue_data::project::LiveMixerStartup>,
+    mixer: Option<MixerStartup>,
     queue: live::Queue,
     plan: Arc<EnginePlan>,
     directory: Option<PathBuf>,
@@ -263,10 +263,18 @@ impl Request {
                 return Ok(());
             }
             let mut mixer = self.mixer.take();
-            let qualified = if let Some(startup) = &mixer {
-                match EngineSession::start_live_mixer(configure(), &base, startup, pass) {
+            let qualified = if let Some(startup) = &mut mixer {
+                let admission = startup.admit(|layout| match layout {
+                    MixerStartup::Effects(layout) => {
+                        EngineSession::start_live_mixer(configure(), &base, layout, pass)
+                    }
+                    MixerStartup::Routing(layout, _) => {
+                        EngineSession::start_live_routing(configure(), &base, layout, pass)
+                    }
+                });
+                match admission {
                     Ok(session) => {
-                        self.queue.activate_mixer();
+                        self.queue.activate_mixer(startup);
                         Some(session)
                     }
                     Err(EngineError::UnsupportedCapability(capability)) => {
@@ -540,10 +548,7 @@ fn select_shared(
 impl Player {
     pub(crate) fn start_plan(
         &mut self,
-        (mixer, plan): (
-            Option<blue_data::project::LiveMixerStartup>,
-            Arc<EnginePlan>,
-        ),
+        (mixer, plan): (Option<MixerStartup>, Arc<EnginePlan>),
         bindings: (Option<EngineLiveState>, Option<SharedScore>),
         cwd: Option<&Path>,
         looping: bool,

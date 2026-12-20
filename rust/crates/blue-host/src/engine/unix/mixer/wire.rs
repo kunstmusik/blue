@@ -173,7 +173,7 @@ pub(super) fn receipt(bytes: &[u8], fence: &Fence<'_>) -> Result<Receipt, Engine
         || match outcome {
             Outcome::Applied => fence.base.checked_add(1) != Some(audible),
             Outcome::Prepared | Outcome::Pending => applied.order != 0,
-            _ => applied.frame != 0 || applied.order != 0,
+            _ => applied.frame != 0 || !terminal_order(outcome, applied.order),
         }
     {
         return Err(invalid());
@@ -184,6 +184,17 @@ pub(super) fn receipt(bytes: &[u8], fence: &Fence<'_>) -> Result<Receipt, Engine
         applied,
         detail: detail.into(),
     })
+}
+
+// Routing requests opt into cold-owner and capacity diagnostics in the
+// terminal order field. Applied receipts continue to carry the audio order.
+fn terminal_order(outcome: Outcome, order: u32) -> bool {
+    let reason = order >> 16;
+    let slot = order & 0xffff;
+    (reason == 0 || (outcome == Outcome::Capacity && matches!(reason, 1 | 2)))
+        && (slot == 0
+            || (slot <= u32::from(MAX_SLOTS)
+                && (matches!(outcome, Outcome::Unsupported | Outcome::Failed) || reason == 2)))
 }
 
 pub(super) struct Status<'a> {
@@ -198,6 +209,7 @@ pub(super) struct Snapshot<'a> {
     pub rate: u32,
     pub document: &'a str,
     pub chains: Vec<Vec<u16>>,
+    pub applied: Applied,
 }
 
 pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
@@ -309,6 +321,7 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
             rate,
             document,
             chains,
+            applied,
         })
     } else {
         None
@@ -323,16 +336,16 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
     })
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(super) struct Reader<'a>(pub(super) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, size: usize) -> Result<&'a [u8], EngineError> {
+    pub(super) fn take(&mut self, size: usize) -> Result<&'a [u8], EngineError> {
         let (prefix, rest) = self.0.split_at_checked(size).ok_or_else(invalid)?;
         self.0 = rest;
         Ok(prefix)
     }
 
-    fn end(&self) -> Result<(), EngineError> {
+    pub(super) fn end(&self) -> Result<(), EngineError> {
         if self.0.is_empty() {
             Ok(())
         } else {
@@ -344,19 +357,19 @@ impl<'a> Reader<'a> {
         self.take(N)?.try_into().map_err(|_| invalid())
     }
 
-    fn byte(&mut self) -> Result<u8, EngineError> {
+    pub(super) fn byte(&mut self) -> Result<u8, EngineError> {
         self.integer::<1>().map(|[value]| value)
     }
 
-    fn u16(&mut self) -> Result<u16, EngineError> {
+    pub(super) fn u16(&mut self) -> Result<u16, EngineError> {
         Ok(u16::from_le_bytes(self.integer()?))
     }
 
-    fn u32(&mut self) -> Result<u32, EngineError> {
+    pub(super) fn u32(&mut self) -> Result<u32, EngineError> {
         Ok(u32::from_le_bytes(self.integer()?))
     }
 
-    fn u64(&mut self) -> Result<u64, EngineError> {
+    pub(super) fn u64(&mut self) -> Result<u64, EngineError> {
         Ok(u64::from_le_bytes(self.integer()?))
     }
 

@@ -486,6 +486,7 @@ impl<'a> LivePcm<'a> {
             LiveEdit::Automation => {
                 unreachable!("use the automation projection for definition updates")
             }
+            LiveEdit::MixerRouting => panic!("Output edits require the live routing owner"),
             LiveEdit::MixerEffects => panic!("Effect edits require the live mixer owner"),
             LiveEdit::Clips => {
                 assert!(update.gates.is_none());

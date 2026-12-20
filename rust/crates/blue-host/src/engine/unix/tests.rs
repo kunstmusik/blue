@@ -1,4 +1,5 @@
 mod mixer;
+mod routing;
 use super::*;
 use crate::engine::{
     AutomationUpdate, Control, Curve, CurveKind, DeliveryError, EngineSession, Pass,
@@ -84,6 +85,7 @@ fn scripted_peer() {
     let mut automation_writes = 0;
     let mut scheduled = SharedScript::default();
     let mut mixer = mixer::Script::default();
+    let mut routing = routing::Script::default();
     let mut writer = Vec::new();
     let mut bytes = vec![0; 4096];
     loop {
@@ -100,6 +102,10 @@ fn scripted_peer() {
             }
         }
         let (status, payload) = match code {
+            9 if mode.starts_with("routing-") => (0, routing::capabilities(&mode)),
+            0x47..=0x4b if mode.starts_with("routing-") => {
+                (0, routing.reply(&mode, code, &bytes[5..n]))
+            }
             9 if mode.starts_with("mixer-") => (0, mixer::capabilities(mode != "mixer-old")),
             0x40..=0x44 if mode.starts_with("mixer-") => (0, mixer.reply(&mode, code, &bytes[5..n])),
             9 if mode == "bad-meter" => (0,protocol::CAPABILITIES.replace("\"engine-state-v1\"", "\"engine-state-v1\",\"ordinary-terminal-v1\",\"ordinary-meter-windows-v1\"").into_bytes()),

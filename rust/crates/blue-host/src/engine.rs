@@ -408,6 +408,7 @@ enum Preparation {
     TrackMedia(Box<crate::PreparedTrackMedia>),
     Clips(Box<blue_data::project::PreparedClipScore>),
     LiveMixer(unix::LiveMixerPreparation),
+    LiveRouting(unix::LiveRoutingPreparation),
 }
 
 enum StockAction {
@@ -422,6 +423,11 @@ enum Action {
     Set(String, f64),
     Wait(Duration),
     Stop,
+}
+
+struct RoutedMixerEdit {
+    graph: blue_data::project::LiveMixerRoutingGraph,
+    effect: blue_data::project::LiveMixerCandidate,
 }
 
 type Answer = Result<EngineState, EngineError>;
@@ -442,6 +448,12 @@ enum Command {
         Box<blue_data::project::LiveOrchestraPlan>,
         Arc<AtomicU32>,
         SyncSender<Result<OrchestraApplied, DeliveryError>>,
+    ),
+    PublishRouting(
+        u32,
+        Arc<AtomicU32>,
+        RoutedMixerEdit,
+        SyncSender<Result<Option<MixerApplied>, DeliveryError>>,
     ),
     PublishScheduled(
         Box<blue_data::project::ScheduledScore>,
@@ -468,6 +480,7 @@ pub struct EngineSession {
     fixed_locks: HashSet<String>,
     automation_channels: HashSet<String>,
     writable_controls: HashSet<String>,
+    routing_binding: Option<blue_data::project::LiveMixerRoutingBinding>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
     dropped: Arc<AtomicBool>,
 }
@@ -547,6 +560,62 @@ impl EngineSession {
                 gates,
                 Some(Preparation::LiveMixer(startup)),
             )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (config, plan, startup, id);
+            Err(EngineError::UnsupportedPlatform)
+        }
+    }
+
+    /// Start the same ordinary Score and control bindings with a separately
+    /// negotiated routing graph. Fallback is safe only on capability refusal.
+    pub fn start_live_routing(
+        config: EngineConfig,
+        plan: &blue_data::project::EnginePlan,
+        startup: &blue_data::project::LiveMixerRoutingStartup,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if !startup.matches_plan(plan) {
+                return Err(EngineError::InvalidInput(
+                    "Stale compiled mixer routing layout".into(),
+                ));
+            }
+            let mut program = EngineProgram::try_from(plan)?;
+            let (orchestra, score) = split_csd(&startup.csd_text)?;
+            if program.score != score {
+                return Err(EngineError::InvalidInput(
+                    "Live routing startup must keep the ordinary Score".into(),
+                ));
+            }
+            program.orchestra = orchestra.into();
+            let binding = startup.binding();
+            let startup = unix::LiveRoutingPreparation::new(
+                &plan.document,
+                plan.revision,
+                startup.graph.clone(),
+                startup.post_site,
+            )?;
+            let gates = plan
+                .playback
+                .mixer_gate_bindings
+                .as_ref()
+                .map(GateCatalog::from);
+            let mut session = Self::start_worker(
+                config,
+                Pass {
+                    document: plan.document.clone(),
+                    revision: plan.revision.into(),
+                    id,
+                },
+                program,
+                gates,
+                Some(Preparation::LiveRouting(startup)),
+            )?;
+            session.routing_binding = Some(binding);
+            Ok(session)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -812,6 +881,7 @@ impl EngineSession {
             fixed_locks,
             automation_channels,
             writable_controls,
+            routing_binding: None,
             dropped,
         };
         session.launch = session.receive(started)?;
@@ -938,6 +1008,55 @@ impl EngineSession {
         if self
             .commands
             .send(Command::PublishMixer(revision, desired, candidate, send))
+            .is_err()
+        {
+            return Err(DeliveryError::Unresolved(
+                self.join().err().unwrap_or(EngineError::Worker),
+            ));
+        }
+        let result = self.receive(receive).map_err(DeliveryError::Unresolved)?;
+        if matches!(result, Err(DeliveryError::Unresolved(_))) {
+            let _ = self.join();
+        }
+        result
+    }
+
+    /// Reconcile both the authored route graph and Master Post effect in one
+    /// native revision. Only a candidate from this pass's startup can publish.
+    pub fn publish_current_routing_and_effect(
+        &mut self,
+        candidate: blue_data::project::LiveMixerRoutingCandidate,
+        desired: Arc<AtomicU32>,
+    ) -> Result<Option<MixerApplied>, DeliveryError> {
+        let binding = self
+            .routing_binding
+            .as_ref()
+            .ok_or(DeliveryError::Unsupported)?;
+        if !candidate.matches_binding(binding) {
+            return Err(DeliveryError::InvalidInput(
+                "Live mixer candidate is from another playback compilation".into(),
+            ));
+        }
+        self.deliver_routing(
+            candidate.revision(),
+            RoutedMixerEdit {
+                graph: candidate.graph().clone(),
+                effect: candidate.effect().clone(),
+            },
+            desired,
+        )
+    }
+
+    fn deliver_routing(
+        &mut self,
+        revision: u32,
+        edit: RoutedMixerEdit,
+        desired: Arc<AtomicU32>,
+    ) -> Result<Option<MixerApplied>, DeliveryError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::PublishRouting(revision, desired, edit, send))
             .is_err()
         {
             return Err(DeliveryError::Unresolved(

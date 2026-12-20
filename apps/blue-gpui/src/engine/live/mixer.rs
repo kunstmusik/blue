@@ -3,8 +3,43 @@
 //! across compilation or native delivery.
 use super::{DeliveryError, EngineSession, Live, ProjectDocument, Queue};
 use crate::engine::Log;
-use blue_data::project::LiveMixerStartup;
+use blue_data::project::{LiveEdit, LiveMixerRoutingStartup, LiveMixerStartup};
+use blue_host::engine::EngineError;
 use std::sync::{Arc, PoisonError};
+
+pub(crate) enum MixerStartup {
+    Effects(LiveMixerStartup),
+    Routing(Arc<LiveMixerRoutingStartup>, LiveMixerStartup),
+}
+
+impl MixerStartup {
+    pub(crate) fn prepare(
+        doc: &ProjectDocument,
+        plan: &blue_data::project::EnginePlan,
+    ) -> Option<Self> {
+        let fixed = doc.prepare_live_mixer_startup(plan).ok()?;
+        Some(match doc.prepare_live_mixer_routing(plan) {
+            Ok(routing) => Self::Routing(Arc::new(routing), fixed),
+            Err(_) => Self::Effects(fixed),
+        })
+    }
+
+    // UnsupportedCapability is conclusive before Play. Never retry a
+    // timeout, performer failure or ambiguous reply on a new engine.
+    pub(in crate::engine) fn admit<T>(
+        &mut self,
+        mut start: impl FnMut(&Self) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let result = start(self);
+        if let Err(EngineError::UnsupportedCapability(_)) = result
+            && let Self::Routing(_, fixed) = self
+        {
+            *self = Self::Effects(fixed.clone());
+            return start(self);
+        }
+        result
+    }
+}
 
 #[derive(Default)]
 pub(super) enum Mailbox {
@@ -20,13 +55,23 @@ impl Mailbox {
 }
 
 impl Live {
-    pub(super) fn commit_mixer(&mut self, doc: &ProjectDocument) -> Result<(), String> {
+    pub(super) fn commit_mixer(
+        &mut self,
+        doc: &ProjectDocument,
+        kind: LiveEdit,
+    ) -> Result<(), String> {
         if doc.document_id() != self.plan.document
             || self.revision.checked_add(1) != Some(doc.revision())
         {
             return Err("Stale live mixer edit.".into());
         }
-        let next = self.plan.live_state(doc);
+        let next = match (kind, self.queue.routing()) {
+            (LiveEdit::MixerRouting | LiveEdit::MixerEffects, Some(startup)) => {
+                startup.live_state(&self.plan, doc)
+            }
+            (LiveEdit::MixerEffects, None) => self.plan.live_state(doc),
+            _ => return Err("This change requires a different mixer layout.".into()),
+        };
         let snapshot = Box::new(doc.clone());
         let mut desired = self.queue.lock();
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
@@ -49,30 +94,44 @@ impl Live {
 }
 
 impl Queue {
-    pub(in crate::engine) fn activate_mixer(&self) {
-        self.lock().mixer = Mailbox::Active(None);
+    pub(super) fn routing(&self) -> Option<Arc<LiveMixerRoutingStartup>> {
+        self.lock().routing.clone()
+    }
+
+    pub(in crate::engine) fn activate_mixer(&self, startup: &MixerStartup) {
+        let mut state = self.lock();
+        if let MixerStartup::Routing(route, _) = startup {
+            state.routing = Some(route.clone());
+        }
+        state.mixer = Mailbox::Active(None);
     }
 
     pub(in crate::engine) fn flush_mixer(
         &self,
-        startup: &LiveMixerStartup,
+        startup: &MixerStartup,
         session: &mut EngineSession,
         log: &Log,
     ) -> Result<(), String> {
-        self.deliver_mixer(startup, log, |revision, candidate| {
-            let desired = self.lock().mixer_revision.clone();
-            session.publish_current_mixer(revision, candidate, desired)
-        })
+        let desired = self.lock().mixer_revision.clone();
+        match startup {
+            MixerStartup::Effects(layout) => self.deliver_mixer(
+                |doc| doc.live_mixer_candidate(layout),
+                log,
+                |revision, candidate| session.publish_current_mixer(revision, candidate, desired),
+            ),
+            MixerStartup::Routing(layout, _) => self.deliver_mixer(
+                |doc| doc.live_mixer_routing_update(layout),
+                log,
+                |_, candidate| session.publish_current_routing_and_effect(candidate, desired),
+            ),
+        }
     }
 
-    fn deliver_mixer(
+    fn deliver_mixer<T, E: std::fmt::Display>(
         &self,
-        startup: &LiveMixerStartup,
+        prepare: impl FnOnce(&ProjectDocument) -> Result<T, E>,
         log: &Log,
-        publish: impl FnOnce(
-            u32,
-            blue_data::project::LiveMixerCandidate,
-        ) -> Result<Option<blue_host::engine::MixerApplied>, DeliveryError>,
+        publish: impl FnOnce(u32, T) -> Result<Option<blue_host::engine::MixerApplied>, DeliveryError>,
     ) -> Result<(), String> {
         let snapshot = match &mut self.lock().mixer {
             Mailbox::Active(slot) => slot.take(),
@@ -80,7 +139,7 @@ impl Queue {
         };
         let Some(doc) = snapshot else { return Ok(()) };
         let revision = doc.revision();
-        let candidate = doc.live_mixer_candidate(startup);
+        let candidate = prepare(&doc);
         if !matches!(self.lock().mixer, Mailbox::Active(None)) {
             return Ok(());
         }
@@ -130,6 +189,37 @@ mod tests {
     };
 
     #[test]
+    fn only_a_capability_refusal_can_fall_back_to_fixed_effects() {
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../rust/fixtures/automation-gain.blue").replace(
+            "<channel>\n      <name>Master</name>", r#"<channelList list="subChannels"><channel><name>Return</name><outChannel>Master</outChannel><level>-12</level></channel></channelList><channel><name>Master</name>"#);
+        assert!(doc.load_xml(&xml, "mix.blue", "test").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let mut startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let mut attempts = 0;
+        let error = startup.admit::<()>(|_| {
+            attempts += 1;
+            Err(EngineError::Timeout("start"))
+        });
+        assert!(error.is_err());
+        assert_eq!(attempts, 1);
+        startup
+            .admit(|layout| {
+                attempts += 1;
+                match layout {
+                    MixerStartup::Routing(..) => Err(EngineError::UnsupportedCapability("routing")),
+                    MixerStartup::Effects(fixed) => {
+                        assert!(fixed.matches_plan(&plan));
+                        Ok(())
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(attempts, 3);
+        assert!(matches!(startup, MixerStartup::Effects(_)));
+    }
+
+    #[test]
     fn committed_master_insert_reject_undo_redo_and_pass_fences() {
         let mut doc = ProjectDocument::default();
         assert!(
@@ -162,25 +252,33 @@ mod tests {
         let kind = change.inverse.live_edit().unwrap();
         assert_eq!(kind, LiveEdit::MixerEffects);
         assert!(live.commit(&doc, kind).is_err());
-        queue.activate_mixer();
+        queue.activate_mixer(&MixerStartup::Effects(startup.clone()));
         live.commit(&doc, kind).unwrap();
         assert!(live.commit(&doc, kind).is_err());
         queue
-            .deliver_mixer(&startup, &log, |revision, candidate| {
-                assert_eq!(revision, doc.revision());
-                assert!(matches!(candidate, LiveMixerCandidate::Effect(_)));
-                Err(DeliveryError::Rejected("test refusal".into()))
-            })
+            .deliver_mixer(
+                |doc| doc.live_mixer_candidate(&startup),
+                &log,
+                |revision, candidate| {
+                    assert_eq!(revision, doc.revision());
+                    assert!(matches!(candidate, LiveMixerCandidate::Effect(_)));
+                    Err(DeliveryError::Rejected("test refusal".into()))
+                },
+            )
             .unwrap();
         assert!(queue.take_notice().unwrap().contains("test refusal"));
         let redo = doc.replay(&change.inverse).unwrap();
         live.commit(&doc, redo.inverse.live_edit().unwrap())
             .unwrap();
         queue
-            .deliver_mixer(&startup, &log, |_, candidate| {
-                assert_eq!(candidate, LiveMixerCandidate::Empty);
-                Ok(None)
-            })
+            .deliver_mixer(
+                |doc| doc.live_mixer_candidate(&startup),
+                &log,
+                |_, candidate| {
+                    assert_eq!(candidate, LiveMixerCandidate::Empty);
+                    Ok(None)
+                },
+            )
             .unwrap();
         let undo = doc.replay(&redo.inverse).unwrap();
         live.commit(&doc, undo.inverse.live_edit().unwrap())

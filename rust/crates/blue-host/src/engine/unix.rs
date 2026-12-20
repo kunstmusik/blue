@@ -6,7 +6,9 @@ mod automation;
 mod clips;
 mod delivery;
 mod mixer;
-pub(super) use mixer::Startup as LiveMixerPreparation;
+pub(super) use mixer::{
+    Startup as LiveMixerPreparation, routing::Startup as LiveRoutingPreparation,
+};
 mod orchestra;
 mod scheduled;
 mod stock;
@@ -346,6 +348,7 @@ struct Peer<'a> {
     scheduled: Option<scheduled::Session>,
     stock: Option<stock::Session>,
     mixer: Option<mixer::Session>,
+    routing: Option<mixer::routing::Session>,
     clips: Option<clips::Session>,
     track_media: Option<track_media::Session>,
     events: Socket<'a>,
@@ -392,6 +395,7 @@ impl<'a> Peer<'a> {
             scheduled: None,
             stock: None,
             mixer: None,
+            routing: None,
             clips: None,
             track_media: None,
             events,
@@ -529,7 +533,18 @@ impl<'a> Peer<'a> {
         let stock = matches!(preparation, Some(Preparation::Stock(_)));
         let track_media = matches!(preparation, Some(Preparation::TrackMedia(_)));
         let live_mixer = matches!(preparation, Some(Preparation::LiveMixer(_)));
-        let shared = preparation.is_some() && !live_mixer;
+        let live_routing = matches!(preparation, Some(Preparation::LiveRouting(_)));
+        let shared = preparation.is_some() && !live_mixer && !live_routing;
+        if live_routing
+            && (!has("qualified-live-mixer-start-v1")
+                || !has("live-mixer-v2")
+                || !has("live-mixer-routing-v1")
+                || !has("live-mixer-instr-v1"))
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks qualified live mixer routing",
+            ));
+        }
         if live_mixer
             && (!has("qualified-live-mixer-start-v1")
                 || !has("live-mixer-v2")
@@ -577,7 +592,7 @@ impl<'a> Peer<'a> {
                 &capabilities,
                 context,
                 &expected,
-                shared || live_mixer,
+                shared || live_mixer || live_routing,
                 deadline,
             )?;
         }
@@ -615,7 +630,7 @@ impl<'a> Peer<'a> {
             }
             result => protocol::ack(result?)?,
         }
-        let mixer = match preparation {
+        let layout = match preparation {
             Some(Preparation::Scheduled(score)) => {
                 self.admit_scheduled(*score, &program, None, deadline)?;
                 return self.state(deadline);
@@ -636,8 +651,7 @@ impl<'a> Peer<'a> {
                 self.admit_clips(*score, &program, deadline)?;
                 return self.state(deadline);
             }
-            Some(Preparation::LiveMixer(mixer)) => Some(mixer),
-            None => None,
+            ordinary => ordinary,
         };
         let curves: Vec<_> = program
             .channels
@@ -681,10 +695,11 @@ impl<'a> Peer<'a> {
                 "START did not reach a performance state",
             ));
         }
-        if let Some(startup) = mixer {
-            return self.admit_mixer(startup, state, deadline);
+        match layout {
+            Some(Preparation::LiveMixer(startup)) => self.admit_mixer(startup, state, deadline),
+            Some(Preparation::LiveRouting(startup)) => self.admit_routing(startup, state, deadline),
+            _ => Ok(state),
         }
-        Ok(state)
     }
 
     fn state(&mut self, deadline: Instant) -> Result<EngineState, EngineError> {
@@ -796,6 +811,15 @@ impl<'a> Peer<'a> {
                 }
                 Command::ReplaceOrchestra(candidate, desired, answer) => {
                     let result = self.replace_orchestra(*candidate, &desired, deadline);
+                    let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if retire {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Command::PublishRouting(revision, desired, edit, answer) => {
+                    let result = self.publish_routing(revision, edit, &desired, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {

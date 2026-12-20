@@ -3,7 +3,7 @@ mod editing;
 mod effect_editing;
 mod effect_transfer;
 pub(super) mod gates;
-pub(super) use editing::{CHANNEL_PREFIX, ENTRY_PREFIX, MixerAction};
+pub(super) use editing::{CHANNEL_PREFIX, ENTRY_PREFIX, LEVEL_INDEX, MixerAction};
 pub use editing::{
     MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPanControl,
     MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,

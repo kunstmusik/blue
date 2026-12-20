@@ -1,11 +1,16 @@
 //! Fixed stereo Mixer playback using Blue Engine's reusable private racks.
 //! The startup/processor contracts follow the native LiveMixerHost and the
 //! corresponding @blue/data CSD generation (MIT).
-use super::{CompileError, ProjectDocument};
+mod routing;
+use super::{BlueData, CompileError, ProjectDocument};
 use crate::project::{
     EnginePlan, MixerTap,
     mixer::{Effect, Entry, Mixer, MixerChannelSlot},
     xml::number,
+};
+pub use routing::{
+    LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
+    LiveMixerRoutingStartup,
 };
 use std::{fmt::Write, sync::Arc};
 
@@ -14,26 +19,58 @@ const COLD_SLOTS: usize = 16;
 const MAX_SITES: usize = 512;
 const COLD_INSTRUMENT_OFFSET: isize = -(COLD_SLOTS as isize + 2);
 
+const BIND: &str = "iMixAttached blueMixerBind\nkMixColdOk = 1\n";
+const COMPLETE: &str = "if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendif\n";
+
 /// Positions within generated stock text. Port boundaries are recorded by the
 /// generator so that a similar comment or authored orchestra cannot match.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Layout {
     site_count: usize,
     insertions: [usize; 4],
+    routing: Option<RoutingPositions>,
 }
 
 impl Layout {
-    pub(super) fn new(site_count: usize, bind: usize, post: usize, complete: usize) -> Self {
+    pub(super) fn new(
+        site_count: usize,
+        bind: usize,
+        post: usize,
+        complete: usize,
+        routing: Option<RoutingPositions>,
+    ) -> Self {
         Self {
             site_count,
             insertions: [0, bind, post, complete],
+            routing,
         }
     }
 
     pub(super) fn offset(self, bytes: usize) -> Self {
         Self {
             insertions: self.insertions.map(|position| position + bytes),
+            routing: self.routing.map(|positions| positions.offset(bytes)),
             ..self
+        }
+    }
+}
+
+/// Byte positions before each strip and before/after each static route write.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RoutingPositions {
+    pub(super) strips: [usize; 3],
+    pub(super) routes: [[usize; 2]; 2],
+    pub(super) output: usize,
+}
+
+impl RoutingPositions {
+    pub(super) fn offset(self, bytes: usize) -> Self {
+        Self {
+            strips: self.strips.map(|position| position + bytes),
+            routes: self
+                .routes
+                .map(|range| range.map(|position| position + bytes)),
+            output: self.output + bytes,
         }
     }
 }
@@ -118,24 +155,12 @@ impl ProjectDocument {
         if !plan.matches_document(self) {
             return Err(error("Stale Mixer playback compilation."));
         }
-        if !project
-            .properties
-            .sample_rate
-            .trim()
-            .parse::<f64>()
-            .is_ok_and(|rate| (1_000.0..=1_000_000.0).contains(&rate) && rate.fract() == 0.)
-        {
-            return Err(error(
-                "Live Mixer requires a whole sample rate between 1000 and 1000000 Hz.",
-            ));
-        }
+        validate_sample_rate(project)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.ok_or_else(|| {
             error("Live inserts need an enabled stereo Mixer with panning off and empty chains at Play.")
         })?;
-        if playback.csd_text.contains(";@blue-live-mixer-")
-            || playback.csd_text.contains("blueMixerCold")
-        {
+        if uses_reserved_names(&playback.csd_text) {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
         let post_site = layout.site_count - 1;
@@ -163,8 +188,12 @@ impl ProjectDocument {
                 "Project dependencies changed since live Mixer startup. Replay to apply this edit.",
             ));
         }
+        self.master_post_gain(&project.mixer)
+    }
+
+    fn master_post_gain(&self, mixer: &Mixer) -> Result<LiveMixerCandidate, CompileError> {
         let tap = MixerTap::Post;
-        let chain = &project.mixer.master.chains[tap.slot()];
+        let chain = &mixer.master.chains[tap.slot()];
         let [entry] = chain.as_slice() else {
             return if chain.is_empty() {
                 Ok(LiveMixerCandidate::Empty)
@@ -210,6 +239,22 @@ pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
             .channels()
             .all(|(_, channel)| channel.chains.iter().all(Vec::is_empty)))
     .then_some(sites)
+}
+
+fn validate_sample_rate(project: &BlueData) -> Result<(), CompileError> {
+    if project
+        .properties
+        .sample_rate
+        .trim()
+        .parse::<f64>()
+        .is_ok_and(|rate| (1_000.0..=1_000_000.0).contains(&rate) && rate.fract() == 0.0)
+    {
+        Ok(())
+    } else {
+        Err(error(
+            "Live Mixer requires a whole sample rate between 1000 and 1000000 Hz.",
+        ))
+    }
 }
 
 fn error(message: impl Into<String>) -> CompileError {
@@ -259,6 +304,10 @@ fn gains(fx: &Effect) -> Option<[f64; 2]> {
     Some([gains[0]?, gains[1]?])
 }
 
+fn uses_reserved_names(csd: &str) -> bool {
+    csd.contains(";@blue-live-mixer-") || csd.contains("blueMixerCold")
+}
+
 fn build_startup(stock: &str, layout: Layout, post_site: usize) -> Option<String> {
     let [bank, bind, post, complete] = layout.insertions;
     let header = stock.get(bank..bind)?;
@@ -269,11 +318,11 @@ fn build_startup(stock: &str, layout: Layout, post_site: usize) -> Option<String
     output.push_str(stock.get(..bank)?);
     emit_bank(&mut output, layout.site_count);
     output.push_str(header);
-    output.push_str("iMixAttached blueMixerBind\nkMixColdOk = 1\n");
+    output.push_str(BIND);
     output.push_str(stock.get(bind..post)?);
     emit_post(&mut output, post_site);
     output.push_str(stock.get(post..complete)?);
-    output.push_str("if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendif\n");
+    output.push_str(COMPLETE);
     output.push_str(stock.get(complete..)?);
     Some(output)
 }

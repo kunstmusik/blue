@@ -719,6 +719,17 @@ subchannel or Master. A warning marks an unresolved or ambiguous destination.
 Select the intended return by its current name to repair a legacy spelling.
 Feedback checks include disabled sends and sends set to zero.
 
+To try live routing, open a copy of the [gain study](../../rust/fixtures/automation-gain.blue).
+The tone lasts six beats. For a longer trial, extend the note and its Score
+object before Play. Add one subchannel and set its fader to −12 dB.
+Leave the source and return routed to Master, with stereo output,
+empty effect chains, manual levels, looping and panning off, and no mutes
+or solos. Start Play,
+then change the source output to the return. The tone should drop by 12 dB.
+Undo and Redo switch it back and forth. Output reports the applied frame.
+This needs a Blue Engine with live mixer routing support. Restart playback
+for send edits, changes to the set of channels or other mixer layouts.
+
 Choose **Add Subchannel** to add a return routed to Master. Double-click
 its name or press F2 to rename it. Enter or blur commits and Escape cancels.
 Right-click the name or press Delete to remove the return. Confirming redirects

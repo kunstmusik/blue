@@ -2,7 +2,10 @@
 //! Follows @blue/data blue-data/csd-policy.ts and csd-parameter-score.ts (MIT).
 mod live_mixer;
 mod meters;
-pub use live_mixer::{LiveMixerCandidate, LiveMixerGain, LiveMixerStartup};
+pub use live_mixer::{
+    LiveMixerCandidate, LiveMixerGain, LiveMixerRouteStrip, LiveMixerRoutingBinding,
+    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup,
+};
 mod orchestra;
 mod playback;
 mod tempo;

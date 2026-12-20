@@ -1,5 +1,5 @@
 mod live;
-pub(crate) use live::Preview;
+pub(crate) use live::{MixerStartup, Preview};
 mod meter;
 mod output;
 mod server;

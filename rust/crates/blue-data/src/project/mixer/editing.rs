@@ -25,7 +25,7 @@ use std::{collections::HashSet, mem};
 
 pub(in crate::project) const CHANNEL_PREFIX: &str = "mixer-channel:";
 pub(in crate::project) const ENTRY_PREFIX: &str = "mixer-entry:";
-pub(super) const LEVEL_INDEX: usize = 0;
+pub(in crate::project) const LEVEL_INDEX: usize = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

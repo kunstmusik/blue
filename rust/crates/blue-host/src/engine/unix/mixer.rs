@@ -1,5 +1,6 @@
 //! One revision owner for the ordinary engine worker. Native owns preparation,
 //! atomic control-block adoption, fading and processor retirement.
+pub(super) mod routing;
 mod wire;
 
 use super::{EngineError, Peer, Request, TICK};
@@ -45,10 +46,9 @@ pub(super) struct Session {
     generation: u64,
     audible: u64,
     request: u64,
-    next_slot: u16,
     quantum: u32,
     last_frame: u64,
-    active: Option<Owner>,
+    effect: EffectSlot,
 }
 
 #[derive(Clone)]
@@ -69,9 +69,100 @@ impl Owner {
     }
 }
 
+#[derive(Default)]
+struct EffectSlot {
+    active: Option<Owner>,
+    next_slot: u16,
+}
+
+struct EffectProposal {
+    next: Option<Owner>,
+    definition: Option<(String, String)>,
+}
+
+impl EffectProposal {
+    fn token(&self) -> Option<u16> {
+        self.next.as_ref().map(Owner::token)
+    }
+
+    fn cold(&self) -> Option<wire::Cold<'_>> {
+        let (opcode, source) = self.definition.as_ref()?;
+        Some(wire::Cold {
+            opcode,
+            source,
+            slot: self.next.as_ref()?.slot,
+        })
+    }
+}
+
+impl EffectSlot {
+    fn token(&self) -> Option<u16> {
+        self.active.as_ref().map(Owner::token)
+    }
+
+    fn propose(&self, candidate: LiveMixerCandidate) -> Result<EffectProposal, DeliveryError> {
+        let mut definition = None;
+        let next = match candidate {
+            LiveMixerCandidate::Empty => None,
+            LiveMixerCandidate::Effect(gain) => match &self.active {
+                Some(current) if current.matches(&gain) => Some(Owner {
+                    enabled: gain.enabled,
+                    ..current.clone()
+                }),
+                _ if !gain.enabled => None,
+                _ => {
+                    if gain.key.is_empty() || gain.gains.iter().any(|value| !value.is_finite()) {
+                        return Err(DeliveryError::InvalidInput(
+                            "Invalid live mixer gain".into(),
+                        ));
+                    }
+                    if self.next_slot >= wire::MAX_SLOTS {
+                        return Err(DeliveryError::Rejected(
+                            "This performance exhausted its live effect owners. Replay to continue.".into(),
+                        ));
+                    }
+                    definition = Some(gain.cold_definition());
+                    Some(Owner {
+                        key: gain.key,
+                        gains: gain.gains,
+                        slot: self.next_slot,
+                        enabled: true,
+                    })
+                }
+            },
+        };
+        Ok(EffectProposal { next, definition })
+    }
+
+    fn reserve(&mut self, proposal: &EffectProposal) {
+        // Native reuses retired physical racks. A new logical owner stays
+        // unique even if this request fails or is cancelled during preparation.
+        self.next_slot += u16::from(proposal.definition.is_some());
+    }
+
+    fn adopt(&mut self, proposal: EffectProposal) {
+        self.active = proposal.next;
+    }
+}
+
 fn inconsistent() -> EngineError {
     EngineError::Protocol("inconsistent live mixer adoption")
 }
+
+#[derive(Clone, Copy)]
+struct RevisionRequests {
+    prepare: Request,
+    publish: Request,
+    cancel: Request,
+    inspect: Request,
+}
+
+const FIXED: RevisionRequests = RevisionRequests {
+    prepare: Request::MixerPrepare,
+    publish: Request::MixerPublish,
+    cancel: Request::MixerCancel,
+    inspect: Request::MixerInspect,
+};
 
 impl Peer<'_> {
     pub(super) fn admit_mixer(
@@ -100,10 +191,9 @@ impl Peer<'_> {
                     generation: status.generation,
                     audible: 0,
                     request: 0,
-                    next_slot: 0,
                     quantum: state.ksmps,
                     last_frame: 0,
-                    active: None,
+                    effect: EffectSlot::default(),
                 });
                 return Ok(state);
             }
@@ -142,19 +232,19 @@ impl Peer<'_> {
 
     fn mixer_transaction(
         &mut self,
+        commands: RevisionRequests,
         candidate: &[u8],
         desired: &AtomicU32,
-        bytes: &[u8],
         fence: &Fence<'_>,
         deadline: Instant,
     ) -> Result<Receipt, EngineError> {
         // Leave half of the command's time budget to prove cancellation or
         // adoption. A lost reply never causes a mutation to be retried.
+        let bytes = fence.encode();
         let now = Instant::now();
         let confirm_by = now + deadline.saturating_duration_since(now) / 2;
         let early = (|| {
-            let prepared =
-                self.mixer_request(Request::MixerPrepare, candidate, fence, confirm_by)?;
+            let prepared = self.mixer_request(commands.prepare, candidate, fence, confirm_by)?;
             if prepared.outcome != Outcome::Prepared {
                 if matches!(prepared.outcome, Outcome::Applied | Outcome::Pending) {
                     return Err(inconsistent());
@@ -165,19 +255,21 @@ impl Peer<'_> {
                 return Err(inconsistent());
             }
             let action = if desired.load(Ordering::Acquire) == fence.desired {
-                Request::MixerPublish
+                commands.publish
             } else {
-                Request::MixerCancel
+                commands.cancel
             };
-            self.mixer_request(action, bytes, fence, confirm_by)
-                .and_then(|reply| self.settle_mixer(reply, bytes, fence, confirm_by))
+            self.mixer_request(action, &bytes, fence, confirm_by)
+                .and_then(|reply| {
+                    self.settle_mixer(commands.inspect, reply, &bytes, fence, confirm_by)
+                })
         })();
         match early {
             Err(EngineError::Timeout(_)) if self.clean || self.use_standby() => {
                 // Cancellation can only return applied after the same request
                 // completed. An unknown outcome cannot fence a delayed write.
-                let cancelled = self.mixer_request(Request::MixerCancel, bytes, fence, deadline)?;
-                self.settle_mixer(cancelled, bytes, fence, deadline)
+                let cancelled = self.mixer_request(commands.cancel, &bytes, fence, deadline)?;
+                self.settle_mixer(commands.inspect, cancelled, &bytes, fence, deadline)
             }
             result => result,
         }
@@ -185,6 +277,7 @@ impl Peer<'_> {
 
     fn settle_mixer(
         &mut self,
+        inspect: Request,
         mut reply: Receipt,
         bytes: &[u8],
         fence: &Fence<'_>,
@@ -199,7 +292,7 @@ impl Peer<'_> {
                 return Err(inconsistent());
             }
             thread::sleep(TICK);
-            reply = self.mixer_request(Request::MixerInspect, bytes, fence, deadline)?;
+            reply = self.mixer_request(inspect, bytes, fence, deadline)?;
         }
         Ok(reply)
     }
@@ -219,39 +312,8 @@ impl Session {
                 "Stale project mixer revision".into(),
             ));
         }
-        let mut definition = None;
-        let next = match candidate {
-            LiveMixerCandidate::Empty => None,
-            LiveMixerCandidate::Effect(gain) => match &self.active {
-                Some(current) if current.matches(&gain) => Some(Owner {
-                    enabled: gain.enabled,
-                    ..current.clone()
-                }),
-                _ if !gain.enabled => None,
-                _ => {
-                    if gain.key.is_empty() || gain.gains.iter().any(|value| !value.is_finite()) {
-                        return Err(DeliveryError::InvalidInput(
-                            "Invalid live mixer gain".into(),
-                        ));
-                    }
-                    if self.next_slot >= wire::MAX_SLOTS {
-                        return Err(DeliveryError::Rejected(
-                            "This performance exhausted its live effect owners. Replay to continue.".into(),
-                        ));
-                    }
-                    let slot = self.next_slot;
-                    definition = Some(gain.cold_definition());
-                    Some(Owner {
-                        key: gain.key,
-                        gains: gain.gains,
-                        slot,
-                        enabled: true,
-                    })
-                }
-            },
-        };
-        let token = next.as_ref().map(Owner::token);
-        if token == self.active.as_ref().map(Owner::token) {
+        let proposal = self.effect.propose(candidate)?;
+        if proposal.token() == self.effect.token() {
             self.startup.revision = revision;
             return Ok(None);
         }
@@ -266,30 +328,20 @@ impl Session {
             base: self.audible,
             desired: revision,
         };
-        let bytes = fence.encode();
-        let cold = definition.as_ref().map(|(opcode, source)| wire::Cold {
-            opcode,
-            source,
-            slot: self.next_slot,
-        });
         let candidate = wire::candidate(
-            &bytes,
+            &fence.encode(),
             self.startup.site_count,
             self.startup.post_site,
-            token,
-            cold,
+            proposal.token(),
+            proposal.cold(),
         )
         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-        if definition.is_some() {
-            // Keep one logical identity per attempt. Native can reuse retired
-            // physical racks but a style or generation never retargets this slot.
-            self.next_slot += 1;
-        }
+        self.effect.reserve(&proposal);
         self.request = request;
         self.startup.revision = revision;
 
         let reply = peer
-            .mixer_transaction(&candidate, desired, &bytes, &fence, deadline)
+            .mixer_transaction(FIXED, &candidate, desired, &fence, deadline)
             .map_err(DeliveryError::Unresolved)?;
         match reply.outcome {
             Outcome::Applied => {
@@ -298,7 +350,7 @@ impl Session {
                 if frame < self.last_frame || frame % u64::from(self.quantum) != 0 {
                     return Err(DeliveryError::Unresolved(inconsistent()));
                 }
-                self.active = next;
+                self.effect.adopt(proposal);
                 self.audible = reply.audible;
                 self.last_frame = frame;
                 Ok(Some(MixerApplied {

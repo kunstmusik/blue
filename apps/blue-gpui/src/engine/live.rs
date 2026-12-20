@@ -10,6 +10,7 @@ use blue_host::engine::{AutomationUpdate, DeliveryError, EngineSession};
 
 mod automation;
 mod mixer;
+pub(crate) use mixer::MixerStartup;
 
 enum Pending {
     Controls(EngineLiveUpdate),
@@ -35,6 +36,7 @@ struct Overlay {
 #[derive(Default)]
 struct Desired {
     mixer: mixer::Mailbox,
+    routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
     epoch: u64,
     pending: std::collections::VecDeque<Pending>,
@@ -95,10 +97,23 @@ impl Live {
     }
 
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
-        if kind == LiveEdit::MixerEffects {
-            return self.commit_mixer(doc);
+        if matches!(kind, LiveEdit::MixerEffects | LiveEdit::MixerRouting) {
+            return self.commit_mixer(doc, kind);
         }
-        let next = self.plan.live_state(doc).map_err(|e| e.to_string())?;
+        let next = self
+            .plan
+            .live_state(doc)
+            .or_else(|error| {
+                // Switching the destination changes the authored gate signature.
+                // Only independent manual levels can use the route projection.
+                if kind == LiveEdit::Manual
+                    && let Some(layout) = self.queue.routing()
+                {
+                    return layout.live_state(&self.plan, doc);
+                }
+                Err(error)
+            })
+            .map_err(|e| e.to_string())?;
         let edit = if kind == LiveEdit::Automation {
             Pending::Automation(
                 doc.revision(),

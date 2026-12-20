@@ -1,6 +1,7 @@
 pub(in crate::project) mod calls;
 mod pan;
 // Fixed channel routes, using the same bus and gate ordering as @blue/data.
+use super::super::live_mixer::RoutingPositions;
 use super::super::meters::{MeterBindingMap, WINDOW, emit_taps};
 use super::processing::Processing;
 use super::{CompileError, Mixer, Orchestra, OutputLayout, instrument};
@@ -201,6 +202,9 @@ pub(super) fn generate(
     let live_site_count =
         super::super::live_mixer::startup_site_count(m, count).filter(|_| !disk && !o.shared);
     let mut master_post = 0;
+    let mut routing_layout =
+        (live_site_count.is_some() && m.sources.len() == 1 && m.subs.len() == 1)
+            .then(RoutingPositions::default);
     let mut routes = Vec::new();
     let mut buses = Vec::new();
     let mut names = std::collections::BTreeMap::new();
@@ -284,6 +288,9 @@ pub(super) fn generate(
         gates.push('\n');
     }
     for (i, c) in channels.iter().enumerate() {
+        if let Some(positions) = &mut routing_layout {
+            positions.strips[i] = body.len();
+        }
         processing.apply_channel(o, c, &buses[i], &mut body)?;
         if i == last {
             master_post = body.len();
@@ -332,10 +339,17 @@ pub(super) fn generate(
             );
         }
         if i != last {
+            let route_start = body.len();
             for (dst, src) in buses[routes[i]].iter().zip(&buses[i]) {
                 writeln!(body, "{dst}\t+=\t{src}").unwrap();
             }
+            if let Some(positions) = &mut routing_layout {
+                positions.routes[i] = [route_start, body.len()];
+            }
         }
+    }
+    if let Some(positions) = &mut routing_layout {
+        positions.output = body.len();
     }
     writeln!(body, "outc {}", buses[last].join(", ")).unwrap();
     if !disk {
@@ -367,6 +381,7 @@ pub(super) fn generate(
             header,
             header + master_post,
             header + body.len(),
+            routing_layout.map(|positions| positions.offset(header)),
         ));
     }
     if stereo {

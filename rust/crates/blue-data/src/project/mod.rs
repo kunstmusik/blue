@@ -28,7 +28,10 @@ mod code;
 pub use code::{ProjectCodeField, ProjectCodePatch};
 mod coordinate;
 mod csd;
-pub use csd::{LiveMixerCandidate, LiveMixerGain, LiveMixerStartup};
+pub use csd::{
+    LiveMixerCandidate, LiveMixerGain, LiveMixerRouteStrip, LiveMixerRoutingBinding,
+    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup,
+};
 mod engine_plan;
 pub use engine_plan::{
     EngineAutomation, EngineAutomationValue, EngineControl, EngineControlPolicy, EngineCurve,

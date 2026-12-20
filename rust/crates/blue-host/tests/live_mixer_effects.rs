@@ -2,9 +2,12 @@
 //! adoption frames. Requires a Csound 7 SDK-enabled Blue Engine.
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
+mod live_mixer;
+
+use live_mixer::*;
+
 use blue_data::project::{
-    CsdOptions, EffectEdit, MixerChannelKind, MixerEdit, MixerTap, ProjectChange, ProjectDocument,
-    ProjectOperation,
+    CsdOptions, EffectEdit, MixerChannelKind, MixerEdit, MixerTap, ProjectDocument,
 };
 use blue_host::engine::{EngineConfig, EngineSession, ProjectOutput};
 use std::{
@@ -13,51 +16,6 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
-
-const RATE: usize = 44_100;
-const QUANTUM: u64 = 64;
-const STUDY: &str = include_str!("../../../fixtures/automation-gain.blue");
-
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn edit(doc: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
-    doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
-        .unwrap()
-        .unwrap()
-}
-
-fn master_windows(run: &mut EngineSession, frame: u64) -> usize {
-    let target = frame + RATE as u64 / 8;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let state = run.state().unwrap();
-        assert!(state.running && Instant::now() < deadline, "{state:?}");
-        if state.sample_frames >= target {
-            return target as usize - RATE / 20;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-fn stereo_rms(bytes: &[u8], frame: usize) -> [f64; 2] {
-    let count = RATE / 20; // 22 periods at 440 Hz.
-    let start = 16 + frame * 16;
-    let window = &bytes[start..start + count * 16];
-    [0, 8].map(|lane| {
-        (window
-            .chunks_exact(16)
-            .map(|pair| f64::from_le_bytes(pair[lane..lane + 8].try_into().unwrap()).powi(2))
-            .sum::<f64>()
-            / count as f64)
-            .sqrt()
-    })
-}
 
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]

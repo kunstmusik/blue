@@ -139,32 +139,68 @@ fn gain(path: &Path, elapsed: f64, expected_db: f64) {
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio only"]
 fn master_effect_history_reaches_the_same_performance(cx: &mut TestAppContext) {
-    use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectOperation};
-    let (dir, path, input) = editable(STUDY);
+    check_live_mixer_history(cx, STUDY, -18.0412, quarter_gain);
+}
+
+fn quarter_gain(doc: &blue_data::project::ProjectDocument) -> blue_data::project::MixerEdit {
+    use blue_data::project::{EffectEdit, MixerEdit, MixerTap};
+    MixerEdit::AddEffect {
+        channel: doc.mixer_snapshot().channels.last().unwrap().id.clone(),
+        tap: MixerTap::Post,
+        edits: vec![EffectEdit::Definition {
+            name: "Quarter".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: true,
+            code: "aout1 = ain1 * 0.25\naout2 = ain2 * 0.25".into(),
+            comments: String::new(),
+        }],
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio only"]
+fn output_route_history_reaches_the_same_performance(cx: &mut TestAppContext) {
+    use blue_data::project::{MixerChannelKind, MixerEdit};
+    let xml = STUDY.replace(
+        "<channel>\n      <name>Master</name>",
+        r#"<channelList list="subChannels">
+        <channel><name>Warm Return</name><outChannel>Master</outChannel><level>-12</level></channel>
+        </channelList><channel><name>Master</name>"#,
+    );
+    check_live_mixer_history(cx, &xml, -18., |doc| MixerEdit::SetOutput {
+        target: doc
+            .mixer_channel_id_at(MixerChannelKind::Source, Some(0))
+            .unwrap(),
+        destination: doc
+            .mixer_channel_id_at(MixerChannelKind::Submix, Some(0))
+            .unwrap(),
+    });
+}
+
+fn check_live_mixer_history(
+    cx: &mut TestAppContext,
+    xml: &str,
+    wet_db: f64,
+    edit: impl FnOnce(&blue_data::project::ProjectDocument) -> blue_data::project::MixerEdit,
+) {
+    use blue_data::project::ProjectOperation;
+    let (dir, path, input) = editable(xml);
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("mix.pcm");
     let player = capture(&shell, cx, &pcm);
-    let (operation, initial) = cx.update(|_, cx| {
+    let (operation, initial, routed) = cx.update(|_, cx| {
         let Playback::Project(project) = &shell.read(cx).playback else {
             panic!()
         };
         let history = project.read(cx).history().unwrap();
         let doc = history.document();
-        let channel = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+        let edit = edit(doc);
+        let routed = matches!(edit, blue_data::project::MixerEdit::SetOutput { .. });
         (
-            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddEffect {
-                channel,
-                tap: MixerTap::Post,
-                edits: vec![EffectEdit::Definition {
-                    name: "Quarter".into(),
-                    inputs: 2,
-                    outputs: 2,
-                    modern: true,
-                    code: "aout1 = ain1 * 0.25\naout2 = ain2 * 0.25".into(),
-                    comments: String::new(),
-                }],
-            })),
+            ProjectOperation::Mixer(doc.mixer_patch(edit)),
             doc.revision(),
+            routed,
         )
     });
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -206,14 +242,54 @@ fn master_effect_history_reaches_the_same_performance(cx: &mut TestAppContext) {
                 initial + i as u32 + 1
             ),
         );
-        points.push((at + 0.2, if i == 1 { -6. } else { -18.0412 }));
+        points.push((at + 0.2, if i == 1 { -6. } else { wet_db }));
+    }
+    // A routed performance still owns the same Master Post site. Insert
+    // a gain after switching, then move the upstream fader independently.
+    if routed {
+        for (index, expected) in [-30.0412, -36.0412].into_iter().enumerate() {
+            wait(cx, at + 0.55, "");
+            cx.update(|window, cx| {
+                shell.update(cx, |shell, cx| {
+                    let Playback::Project(project) = &shell.playback else {
+                        panic!()
+                    };
+                    let doc = project.read(cx).history().unwrap().document();
+                    let edit = if index == 0 {
+                        quarter_gain(doc)
+                    } else {
+                        blue_data::project::MixerEdit::SetChannelLevel {
+                            target: doc
+                                .mixer_channel_id_at(
+                                    blue_data::project::MixerChannelKind::Source,
+                                    Some(0),
+                                )
+                                .unwrap(),
+                            level: -6.,
+                        }
+                    };
+                    let op = ProjectOperation::Mixer(doc.mixer_patch(edit));
+                    assert!(shell.apply_project_command(op.into(), window, cx));
+                })
+            });
+            at = if index == 0 {
+                wait(
+                    cx,
+                    at,
+                    &format!("Live mixer revision {} · audible revision", initial + 4),
+                )
+            } else {
+                wait(cx, at + 0.65, "")
+            };
+            points.push((at + 0.25, expected));
+        }
     }
     let (status, log, _) = finish(&player, cx, 6.1);
     assert_eq!(status, "Finished", "{log}");
     for (time, db) in points {
         gain(&pcm, time, db);
     }
-    assert_eq!(fs::read_to_string(path).unwrap(), STUDY);
+    assert_eq!(fs::read_to_string(path).unwrap(), xml);
 }
 
 #[gpui::test]

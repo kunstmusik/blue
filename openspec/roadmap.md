@@ -143,7 +143,7 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 - [Phase 99](specs/desktop-workbench/evidence.md#phase-99-score-and-clips-handoff) adds handoff between Score and Clips. Compare real engine captures through stop, cancellation and replay.
 - [Phase 100](specs/desktop-workbench/evidence.md#phase-100-live-mixer-effects) reserves an empty Master post-effect site on a qualified stereo mixer. Verify insertion, bypass and removal against `live-mixer-v2`.
 - [Phase 101](specs/desktop-workbench/evidence.md#phase-101-live-instrument-replacement) replaces a qualified GenericInstrument definition during scheduled playback. Check held voices and future notes separately.
-- Phase 102 reassigns channel outputs between existing destinations under `live-mixer-routing-v1`. Check graph validity and audible adoption.
+- [Phase 102](specs/desktop-workbench/evidence.md#phase-102-live-mixer-routing) reassigns channel outputs between existing destinations under `live-mixer-routing-v1`. Check graph validity and audible adoption.
 
 Each phase needs a negotiated engine contract, audible evidence and recovery after rejection. Keep Blue Live, local audition and project permission decisions separate.
 
@@ -156,7 +156,7 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 ### Engine references
 
 - Extend [shared Score and Clips](../specs/129-shared-score-clips-playback/contracts/engine.md) in separate changes for parameterized scores and mixer bindings, track-free stock Score, prepared media and Track ownership, then Clip launching and handoffs. Prove parked transport, pause, device ownership and performed audio through release. Keep Blue Live and audition decisions separate.
-- Schedule [live effects](../specs/130-live-mixer-effects/contracts/mixer-revision.md), [Orchestra replacement](../specs/131-dynamic-orchestra-crud/contracts/engine.md) and [routing](../specs/132-dynamic-mixer-routing/contracts/engine.md) independently. An effect needs a qualified insertion site. Replacing an instrument needs a compatible shared session and reserved definitions. Routing needs the mixer contract and its own routing and automation capabilities. Require real audio, rejection and recovery for each.
+- Extend [live effects](../specs/130-live-mixer-effects/contracts/mixer-revision.md), [Orchestra replacement](../specs/131-dynamic-orchestra-crud/contracts/engine.md) and [routing](../specs/132-dynamic-mixer-routing/contracts/engine.md) beyond the initial Phase 100–102 profiles. An effect needs a qualified insertion site. Replacing an instrument needs a compatible shared session and reserved definitions. Routing needs the mixer contract and its own routing and automation capabilities. Require real audio, rejection and recovery for each.
 
 - For Windows, qualify the engine server over Electron’s loopback TCP transport. Verify startup, stop/replay, process ownership, controls, meters and scheduling. Diagnose unsupported platforms before library discovery. Qualify or distribute a reviewed libzmq build before relaxing the exact 4.3.5 requirement.
 

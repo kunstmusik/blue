@@ -3,7 +3,7 @@
 //! and the distinction between confirmed values and transient previews.
 use super::{EngineControl, EngineControlPolicy, EnginePlan};
 use crate::project::{
-    AutomationParameter, ProjectDocument, csd::authored_gates, format::blue_number,
+    AutomationParameter, ProjectDocument, csd::authored_gates, format::blue_number, mixer::Mixer,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -89,6 +89,16 @@ impl EnginePlan {
         &self,
         document: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
+        self.live_state_with_gate_mixer(document, None)
+    }
+
+    // The qualified routing profile can restore its single startup edge for
+    // gate binding comparison while keeping authored controls and revision.
+    pub(in crate::project) fn live_state_with_gate_mixer(
+        &self,
+        document: &ProjectDocument,
+        gate_mixer: Option<&Mixer>,
+    ) -> Result<EngineLiveState, LiveControlError> {
         let project = document
             .project()
             .filter(|_| !document.load_failed)
@@ -101,7 +111,7 @@ impl EnginePlan {
         {
             return Err(LiveControlError::ClockChanged);
         }
-        let mixer = &project.mixer;
+        let mixer = gate_mixer.unwrap_or(&project.mixer);
         let gates = match (
             self.playback.mixer_gate_bindings.as_ref(),
             authored_gates(mixer).map_err(|_| LiveControlError::BindingChanged)?,

@@ -49,7 +49,7 @@ pub(crate) struct PlaybackCompletion {
     pub(crate) meter_layout: Option<MeterLayout>,
     pub(crate) host_channels: Option<HashMap<String, u32>>,
     pub(crate) shared_score: Option<SharedScore>,
-    pub(crate) mixer: Option<blue_data::project::LiveMixerStartup>,
+    pub(crate) mixer: Option<crate::engine::MixerStartup>,
 }
 
 pub(crate) enum SharedScore {
@@ -132,7 +132,8 @@ impl PlaybackSnapshot {
                 && plan.playback.mixer_gate_bindings.is_some()
                 && !host.cancelled.load(Ordering::Acquire)
             {
-                completion.mixer = document.prepare_live_mixer_startup(&plan).ok();
+                use crate::engine::MixerStartup;
+                completion.mixer = MixerStartup::prepare(&document, &plan);
             }
             Ok(plan)
         });
