@@ -1,5 +1,233 @@
 # Rust development evidence
 
+## Phase 65.5 engineering stabilization
+
+Compared `f4017b047` with the integrated Phase 65.5 sources on an Apple M3 Pro, arm64, Darwin 27.0.0, Node 26.13.1. [Independent build instructions](../../../rust/README.md#standalone-builds) cover pinned installs and cache preparation. The [desktop](../../../apps/blue-gpui/AGENTS.md), [portable](../../../rust/AGENTS.md) and [shared](../../../AGENTS.md) guidance now cover editor ownership, deterministic calculations and measured history decisions. No new crate, XML migration, project execution authority or Electron release default.
+
+### Tool selection and development cycle
+
+Before the change, the shell selected Homebrew in both directories, the portable launcher preferred rustup stable, and CI used a floating stable version. Cargo metadata with all locked features found the highest declared minimums of 1.87 for rquickjs and 1.95 for oo7 across all platforms. These are dependency declarations. The builds below verified the actual selected versions on macOS.
+
+| Workspace | rustc and Cargo | rustfmt and Clippy      | Effective binaries on this machine                     | Cargo.lock SHA-256                                                 |
+| --------- | --------------- | ----------------------- | ------------------------------------------------------ | ------------------------------------------------------------------ |
+| Portable  | 1.91.0          | 1.8.0-stable and 0.1.91 | `~/.rustup/toolchains/stable-aarch64-apple-darwin/bin` | `f68e88d8d19c513b4f852a50e50e698f0a152c6840ca066699913ae58e81ed45` |
+| Desktop   | 1.100.1         | 1.11.0 and 0.1.100      | `/opt/homebrew/bin`                                    | `9fd5e3c24a592ca1ef5a948de92a079b00d5eede652d5a54fe0623b122280dc8` |
+
+Both PATH orders resolved the same binaries without changing the global default. The portable compiler includes `wasm32-unknown-unknown`. Used `rust/target/tools/bin/wasm-bindgen` 0.2.130 and an external copy for isolated generation. [CI](../../../.github/workflows/rust.yml) reads each exact channel and uses the same entry points. The [resolver tests](../../../scripts/rust-toolchain.test.mjs) reject a prerelease, an old compiler, a missing target, a CLI mismatch and build redirection even with a stale binary present. Hosted CI and Windows installers were not run locally.
+
+Diagnostic wall-clock times in milliseconds. Cold is one fresh target with compiler, dependency and OS caches already populated. Warm is median [min–max] of three runs after one warmup unless specified. Other processes ran on this machine. A clean build, an incremental edit and a cold process launch have different costs. The small sample sizes cannot establish a general speedup.
+
+| Workload                                  | Before cold | After cold |            Before warm |             After warm |
+| ----------------------------------------- | ----------: | ---------: | ---------------------: | ---------------------: |
+| Portable check                            |       6,257 |      6,053 |          764 [738–783] |          838 [837–848] |
+| project4 compilation and execution        |      10,063 |      8,398 |    1,453 [1,437–1,468] |    1,550 [1,549–1,588] |
+| Development WASM MIDI comparison          |      14,314 |     12,095 |    2,455 [2,406–2,560] |    2,510 [2,510–2,514] |
+| project4 compile and link alone           |      23,792 |      9,951 |    1,446 [1,350–1,568] |    1,727 [1,500–1,771] |
+| project4 direct executable                |       3,095 |        126 |           141 [83–142] |          142 [132–149] |
+| Node binding generation only              |         269 |        319 |          266 [250–269] |          285 [270–287] |
+| Desktop build                             |      47,156 |     47,455 |    6,877 [6,497–7,076] |    6,251 [6,004–6,511] |
+| Desktop test compile and link after build |      30,638 |     32,173 | 10,718 [10,550–11,256] | 10,313 [10,232–10,447] |
+| Direct redraw suite                       |       1,565 |      1,807 |          562 [561–564] |          788 [778–794] |
+| Two correct initial window paints         |         862 |        713 |          235 [224–249] |          245 [239–253] |
+
+- Run `node rust/benchmark.mjs --scenario check,test,wasm --mode clean --rounds 1 --warmups 0` and repeat with `--mode edit --rounds 3 --warmups 1`. The latter alternates the equivalent MIDI condition in private copies. For the separate link samples use the same edit and `cargo test --locked -p blue-data --test project4 --no-run --message-format=json`, then time the reported executable separately. Both runs of this extra test coincided with other compiles. The first launch outlier was retained. After building the development WASM once, time `wasm-bindgen --target nodejs --out-dir target/node-dev target/wasm32-unknown-unknown/wasm-dev/blue_data_wasm.wasm` separately, six runs, first then five warm.
+- In isolated desktop copies use `cargo build --locked` and `cargo test --locked --no-run`. Alternate the last digit of the `BACKGROUND` color between e and f in `style.rs` before each build/link pair. Direct redraw timing uses `timeline::tests::redraw --test-threads=1`. The after suite does additional edits. For startup build `--features zoom-probe`, use `--check-zoom-restarts 5` and time from immediately before child spawn to the second validated startup paint in [the probe](../../../apps/blue-gpui/src/zoom_probe.rs). In temporary copies the parent and child recorded system microseconds at those points. Report the first process and the next five. It covers initialization and scheduling to a usable painted workbench, excluding shutdown and physical presentation.
+- Warm portable checks cost more. Compiler discovery is an additional fixed cost. The measurements include that cost and do not isolate it. Keep the direct pinned Cargo loop for a single edit. No timing thresholds were added to CI.
+
+### Editor ownership and invalidation
+
+[Draft coordination](../../../apps/blue-gpui/src/workbench/drafts.rs) keeps preparation, publication and history decisions together. Field validation, composition, focus and local cancellation stay in the editor. [Mixer delivery tests](../../../apps/blue-gpui/src/workbench/mixer/publication_test.rs) exercise replaced roots, same-frame replacement inputs, delayed Cut, new and existing effect dialogs, stale send acknowledgment and dock changes. Review found a missing rejection cleanup, stale callback paths and competing effect and timeline rename starts. Fixes guard the initiating field before settlement, limit cleanup to the matching request, and prevent conflicting starts in both directions. Invalid edits and competing fields stay recoverable. Earlier accepted edits survive a later save conflict. Project redo preserves pending inspector input and the branch. Playback invalidation still precedes synchronous publication.
+
+The existing projection dependency check was already selective. [Redraw tests](../../../apps/blue-gpui/src/workbench/timeline/tests/redraw.rs) measured the following counts per transition in the order render / project notification / player notification / Score rebuild. Shared cases matched before and after. Pan and send cases extend the baseline.
+
+| Transition                                                                                                           | Counts        |
+| -------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Idle                                                                                                                 | 0 / 0 / 0 / 0 |
+| Unrelated project event, fader, tail, pan, send, effect definition, bypass, meter preference or unlinked Master gate | 1 / 1 / 0 / 0 |
+| Linked gate, linked group rename or Mixer enablement                                                                 | 1 / 1 / 0 / 1 |
+| Playback progress                                                                                                    | 1 / 0 / 1 / 0 |
+| Selection                                                                                                            | 2 / 1 / 0 / 0 |
+| Drag press or preview                                                                                                | 1 / 0 / 0 / 0 |
+| Drag release                                                                                                         | 1 / 1 / 1 / 1 |
+
+Mixer edits include commit, undo and redo. [Meter coverage](../../../apps/blue-gpui/src/workbench/mixer_test/meters.rs) includes ordinary changed frames from silence to −6.0 and +1.9 dBFS with clipping and a separate real-engine stop/restart. Neither advances project history or reconstructs the Score. Timeline, arrangement and Mixer registrations use their owning bind helpers. Window, docking, floating, fullscreen, restoration and close tests passed.
+
+**Keep the current desktop crate.** [History](../../../apps/blue-gpui/src/history.rs) uses blue-data. [File publication](../../../apps/blue-gpui/src/project/file.rs) needs the atomic-file helper. [Session](../../../apps/blue-gpui/src/project/session.rs) imports playback scope and snapshot types, which depend on engine meter layout. Tests and neighboring code also use parent imports and desktop fixture helpers. Extracting the pure parts would still leave the tested GPUI gestures and final binary link in the desktop crate. The timings establish a link cost, without demonstrating that a new crate eliminates it. Reconsider with a representative headless consumer or measured reduction in edit cost.
+
+Keep read-only compilation snapshots separate from history. Host preparation clones the document and ordinary refresh still generates CSD synchronously. Consider sharing after profiling generation on larger projects. Preserve the document and revision guard, prior project after failed replacement, explicit host grants, stop and cancellation, and rejection of stale results. A model clone alone cannot restore allocation state or redo authority.
+
+### Effect storage experiment
+
+**Retain the boxed variant with a reusable detached candidate.** The [experiment](../../../rust/experiments/effect-sharing/README.md) preserves exact alternatives against `f4017b047`, commands, source and prepared hashes, control IDs, definition sizes and deterministic edits. The active Box version validates structural transitions against the immediately previous state. Control and definition steps reuse a candidate. Only a successful complete edit swaps it into the document. History and the public adapters are unchanged.
+
+Compared baseline, Box and Arc in release mode with the same native example, CLI and inputs. First ran the native effect suites and full native, Node and Chromium live parity on each. The two final measurement passes used forward then reverse order, three warmups and twelve samples per version and input per pass. All per-operation Node XML and CSD digests matched. Kept startup, XML load, setup and output validation outside the timed edit. Independent review added a live reader immediately before bypass and separated the allocation pass from retained XML and extra documents. The final harness forwards zeroing and reallocation to the system allocator. Reran the reader tests on all variants and repeated the measurements.
+
+The study batch fell from 20.65 to 16.94 μs. The real project's native batch intervals overlap, while its WASM batch fell from 87.52 to 68.94 μs. The nested case also benefits. Some real single-edit timings varied across runs, with no consistent single-edit win. Arc substantially improved replay and document clones, but added 16,000 bytes per 1,000 retained records and raised the nested bypass cost with a retained reader from 0.17 to 13.12 μs. Copying a document accounts for a small portion of GPUI draft creation. No convincing paint improvement justifies shared effects throughout the model. A change back to the prior preparation can be made independently of the file format.
+
+#### Native storage and timings
+
+Live heap bytes relative to the loaded document after 1,000 undoable edits. The last column reports the signed delta after the history vector is dropped. All three results matched for that column. A negative value means the final document uses slightly less heap than the initial one.
+
+| Input    |   Baseline |        Box |        Arc | After release |
+| -------- | ---------: | ---------: | ---------: | ------------: |
+| study    |  2,293,000 |  2,293,000 |  2,309,000 |         -1814 |
+| nested   | 60,033,000 | 60,033,000 | 60,049,000 |         -8534 |
+| patterns |  4,686,000 |  4,686,000 |  4,702,000 |          -891 |
+
+The next tables show microseconds per operation, median [25th–75th percentile]. Each history sample covers 1,000 steps, divided by 1,000. Reader means a retained access to the previous document throughout the write. The projection excludes the full document copy.
+
+##### Insert study (native)
+
+| Operation                  |            Baseline |                 Box |                 Arc |
+| -------------------------- | ------------------: | ------------------: | ------------------: |
+| document clone             |    2.98 [2.86–3.70] |    2.83 [2.79–3.48] |    1.71 [1.67–1.76] |
+| effect projection          |    0.83 [0.83–0.83] |    0.79 [0.75–0.83] |    0.79 [0.75–0.83] |
+| draft clone and projection |    3.75 [3.71–3.79] |    3.67 [3.62–3.71] |    2.56 [2.49–2.62] |
+| generate csd               | 15.81 [15.57–17.57] | 15.54 [14.78–16.67] | 15.38 [14.90–15.93] |
+| control                    |    1.42 [1.36–1.46] |    1.42 [1.32–1.55] |    1.29 [1.25–1.38] |
+| control with reader        |    1.33 [1.32–1.38] |    1.33 [1.29–1.34] |    1.25 [1.25–1.29] |
+| definition                 |    1.21 [1.17–1.21] |    1.17 [1.16–1.17] |    1.17 [1.12–1.17] |
+| definition with reader     |    1.17 [1.17–1.21] |    1.17 [1.12–1.26] |    1.17 [1.12–1.17] |
+| batch                      | 20.65 [20.40–20.92] | 16.94 [16.61–17.25] | 17.12 [16.36–17.25] |
+| batch with reader          | 20.58 [20.49–20.97] | 17.29 [17.17–17.55] | 16.94 [16.62–17.12] |
+| late rejection             |    5.79 [5.67–5.92] |    2.29 [2.25–2.33] |    2.19 [2.12–2.29] |
+| late rejection with reader |    5.71 [5.67–5.81] |    2.25 [2.21–2.31] |    2.17 [2.12–2.25] |
+| bypass                     |    0.17 [0.17–0.21] |    0.21 [0.17–0.21] |    0.17 [0.17–0.21] |
+| bypass with reader         |    0.19 [0.17–0.21] |    0.17 [0.17–0.21] |    0.71 [0.71–0.75] |
+| bypass noop                |    0.17 [0.17–0.17] |    0.17 [0.17–0.17] |    0.12 [0.12–0.17] |
+| bypass noop with reader    |    0.17 [0.17–0.17] |    0.17 [0.12–0.17] |    0.17 [0.12–0.17] |
+| undo                       |    0.92 [0.90–0.92] |    0.90 [0.88–0.92] |    0.12 [0.12–0.13] |
+| redo                       |    0.91 [0.90–0.92] |    0.90 [0.88–0.91] |    0.12 [0.12–0.13] |
+
+##### Patterns (native)
+
+| Operation                  |            Baseline |                 Box |                 Arc |
+| -------------------------- | ------------------: | ------------------: | ------------------: |
+| document clone             | 22.90 [22.45–23.01] | 23.21 [22.80–23.33] | 14.12 [13.99–14.30] |
+| effect projection          |    1.29 [1.25–1.29] |    1.29 [1.29–1.33] |    1.31 [1.29–1.62] |
+| draft clone and projection | 24.19 [23.91–24.51] | 24.42 [23.91–24.89] | 15.21 [15.04–15.34] |
+| generate csd               |       739 [722–749] |       747 [718–766] |       727 [716–736] |
+| control                    |    3.90 [2.78–4.94] |    5.40 [2.57–7.31] |    3.79 [2.65–4.75] |
+| control with reader        |    4.40 [3.80–5.29] |    6.08 [3.12–7.92] |    3.90 [3.45–4.62] |
+| definition                 |    3.17 [2.00–3.54] |    4.21 [2.77–5.16] |    2.21 [2.02–2.34] |
+| definition with reader     |    4.17 [3.53–4.58] |    4.38 [3.08–5.59] |    3.08 [2.79–3.66] |
+| batch                      | 45.62 [43.40–47.05] | 41.98 [35.99–48.21] | 35.98 [35.54–37.53] |
+| batch with reader          | 49.48 [46.27–51.89] | 44.10 [39.09–51.72] | 38.77 [38.41–39.90] |
+| late rejection             | 13.79 [12.36–14.92] |   8.15 [5.88–11.55] |    6.35 [5.54–6.74] |
+| late rejection with reader | 14.33 [12.78–15.90] |    7.71 [6.22–9.42] |    7.19 [6.42–8.19] |
+| bypass                     |    0.92 [0.38–1.55] |    1.48 [0.38–2.16] |    0.38 [0.28–0.55] |
+| bypass with reader         |    1.25 [1.03–1.64] |    1.21 [0.71–1.58] |    2.54 [2.31–2.89] |
+| bypass noop                |    1.02 [0.89–1.41] |    1.38 [0.95–1.80] |    0.58 [0.50–0.75] |
+| bypass noop with reader    |    1.00 [0.95–1.18] |    1.15 [0.91–1.43] |    0.90 [0.75–1.11] |
+| undo                       |    1.61 [1.59–1.69] |    1.62 [1.57–1.63] |    0.13 [0.12–0.13] |
+| redo                       |    1.58 [1.54–1.60] |    1.57 [1.54–1.61] |    0.13 [0.13–0.13] |
+
+##### Nested study (native)
+
+| Operation                  |            Baseline |                 Box |                 Arc |
+| -------------------------- | ------------------: | ------------------: | ------------------: |
+| document clone             | 14.56 [14.38–14.75] | 14.42 [14.33–14.60] |    1.67 [1.62–1.68] |
+| effect projection          | 10.85 [10.71–11.01] | 10.50 [10.42–10.58] | 10.56 [10.45–10.79] |
+| draft clone and projection | 25.31 [25.25–25.76] | 25.15 [24.99–25.83] | 12.54 [12.08–12.89] |
+| generate csd               | 15.38 [15.29–15.54] | 15.60 [15.28–15.76] | 15.56 [15.17–15.93] |
+| control                    | 13.96 [13.62–14.14] | 13.75 [13.54–13.93] | 13.54 [13.45–13.62] |
+| control with reader        | 14.29 [14.02–14.43] | 13.79 [13.75–13.84] | 13.62 [13.49–13.88] |
+| definition                 | 13.50 [13.38–13.54] | 13.12 [13.03–13.21] | 12.94 [12.88–13.07] |
+| definition with reader     | 13.90 [13.61–14.39] | 13.38 [13.33–13.45] | 13.02 [12.88–14.81] |
+| batch                      |       439 [427–442] |       342 [334–346] |       348 [334–355] |
+| batch with reader          |       423 [418–428] |       345 [335–351] |       367 [337–685] |
+| late rejection             | 94.79 [91.90–96.40] | 21.17 [20.83–21.60] | 23.77 [20.88–25.22] |
+| late rejection with reader | 95.29 [92.85–99.35] | 21.38 [20.96–22.21] | 23.25 [20.82–27.72] |
+| bypass                     |    0.17 [0.17–0.17] |    0.21 [0.17–0.21] |    0.21 [0.17–0.21] |
+| bypass with reader         |    0.17 [0.17–0.22] |    0.25 [0.21–0.46] | 13.12 [12.32–14.79] |
+| bypass noop                |    0.17 [0.17–0.25] |    0.19 [0.17–0.29] |    0.27 [0.12–1.19] |
+| bypass noop with reader    |    0.23 [0.17–0.33] |    0.19 [0.17–0.26] |    0.58 [0.12–1.65] |
+| undo                       | 19.56 [19.40–19.79] | 19.21 [18.68–19.76] |    0.25 [0.21–0.26] |
+| redo                       | 18.53 [18.35–18.61] | 18.34 [17.93–18.67] |    0.14 [0.13–0.14] |
+
+#### Node WASM timings
+
+The same unit and distribution apply. Calls include the WASM wire transfer, Rust parsing and result construction. Each JS encoding row measures only JSON creation. This public adapter releases the inverse. It exposes neither private replay nor a native heap or retained document counter. Chromium participated in correctness checks.
+
+##### Insert study (wasm)
+
+| Operation                  |            Baseline |                 Box |                 Arc |
+| -------------------------- | ------------------: | ------------------: | ------------------: |
+| effect projection          | 10.96 [10.07–14.45] |  10.81 [9.98–14.35] |  10.81 [9.87–13.65] |
+| generate csd               | 39.98 [37.31–44.78] | 39.98 [37.91–42.60] | 39.44 [37.16–57.55] |
+| control                    |    8.44 [6.99–9.69] |    8.10 [6.93–9.14] |    7.96 [6.58–8.65] |
+| control JS encoding        |    0.38 [0.33–0.46] |    0.38 [0.33–0.42] |    0.38 [0.33–0.42] |
+| definition                 |    6.31 [6.21–6.82] |    6.38 [6.28–6.54] |    6.31 [6.21–6.46] |
+| definition JS encoding     |    0.33 [0.33–0.38] |    0.33 [0.33–0.33] |    0.33 [0.33–0.38] |
+| batch                      | 39.25 [38.23–40.16] | 33.50 [32.91–33.82] | 32.85 [32.49–33.52] |
+| batch JS encoding          |    0.67 [0.66–0.67] |    0.69 [0.67–0.71] |    0.67 [0.62–0.68] |
+| late rejection             | 27.56 [24.68–31.92] | 18.60 [17.70–20.08] | 18.15 [17.06–22.66] |
+| late rejection JS encoding |    0.71 [0.70–0.79] |    0.73 [0.71–0.83] |    0.71 [0.67–0.84] |
+| bypass                     |    2.29 [2.21–2.64] |    2.23 [2.12–2.33] |    2.46 [2.21–2.91] |
+| bypass JS encoding         |    0.25 [0.25–0.25] |    0.25 [0.25–0.25] |    0.25 [0.24–0.25] |
+| bypass noop                |    2.06 [2.00–2.17] |    2.10 [2.00–2.29] |    1.98 [1.95–2.09] |
+| bypass noop JS encoding    |    0.25 [0.25–0.29] |    0.25 [0.25–0.29] |    0.29 [0.25–0.43] |
+
+##### Patterns (wasm)
+
+| Operation                  |            Baseline |                 Box |                 Arc |
+| -------------------------- | ------------------: | ------------------: | ------------------: |
+| effect projection          | 11.12 [10.99–11.33] | 11.04 [10.77–11.35] | 10.85 [10.78–11.05] |
+| generate csd               |       925 [889–989] |     1025 [969–1085] |       907 [863–996] |
+| control                    | 25.60 [21.56–28.93] | 27.85 [21.27–33.92] | 20.08 [17.05–24.18] |
+| control JS encoding        |    0.29 [0.25–0.29] |    0.29 [0.29–0.29] |    0.29 [0.25–0.29] |
+| definition                 | 20.35 [16.82–25.51] | 22.33 [16.99–26.72] | 17.87 [15.08–23.72] |
+| definition JS encoding     |    0.33 [0.33–0.33] |    0.33 [0.33–0.34] |    0.37 [0.33–0.42] |
+| batch                      | 87.52 [84.85–94.80] | 68.94 [62.77–76.01] | 67.06 [62.25–70.12] |
+| batch JS encoding          |    0.67 [0.62–0.67] |    0.62 [0.62–0.67] |    0.62 [0.62–0.67] |
+| late rejection             | 53.90 [50.22–56.53] | 41.54 [35.52–49.30] | 34.85 [28.49–37.83] |
+| late rejection JS encoding |    1.04 [0.62–1.46] |    0.67 [0.62–0.67] |    0.62 [0.62–0.64] |
+| bypass                     |    8.48 [6.40–9.68] |  12.29 [6.38–14.75] |    6.31 [5.11–6.77] |
+| bypass JS encoding         |    0.21 [0.21–0.21] |    0.21 [0.17–0.21] |    0.17 [0.17–0.18] |
+| bypass noop                |   8.58 [6.94–11.22] |   8.62 [7.49–12.96] |    5.96 [5.31–7.24] |
+| bypass noop JS encoding    |    0.19 [0.17–0.21] |    0.19 [0.17–0.21] |    0.21 [0.17–0.21] |
+
+##### Nested study (wasm)
+
+| Operation                  |            Baseline |                 Box |                 Arc |
+| -------------------------- | ------------------: | ------------------: | ------------------: |
+| effect projection          |       106 [105–110] |       106 [106–106] |       109 [107–114] |
+| generate csd               | 25.12 [24.86–25.93] | 25.08 [24.94–25.84] | 24.29 [24.04–24.84] |
+| control                    | 34.17 [31.21–37.75] | 32.90 [31.21–36.29] | 30.46 [29.41–32.15] |
+| control JS encoding        |    0.29 [0.25–0.29] |    0.29 [0.28–0.29] |    0.29 [0.29–0.29] |
+| definition                 | 23.75 [22.62–26.66] | 26.83 [24.21–31.48] | 28.52 [25.08–33.85] |
+| definition JS encoding     |    0.29 [0.29–0.33] |    0.29 [0.29–0.33] |    0.29 [0.29–0.30] |
+| batch                      |       540 [531–556] |       468 [461–475] |       464 [459–471] |
+| batch JS encoding          |    0.62 [0.62–0.67] |    0.62 [0.58–0.62] |    0.62 [0.58–0.67] |
+| late rejection             |       108 [104–114] | 38.75 [35.88–47.45] | 33.40 [32.21–40.28] |
+| late rejection JS encoding |    0.67 [0.62–0.76] |    0.62 [0.62–0.64] |    0.62 [0.62–0.62] |
+| bypass                     |    2.02 [1.86–2.32] |    1.92 [1.77–2.22] |    2.31 [1.83–2.91] |
+| bypass JS encoding         |    0.21 [0.21–0.21] |    0.21 [0.21–0.21] |    0.25 [0.21–0.29] |
+| bypass noop                |    1.73 [1.71–1.84] |    1.69 [1.62–1.79] |    1.65 [1.62–1.84] |
+| bypass noop JS encoding    |    0.21 [0.21–0.21] |    0.21 [0.21–0.21] |    0.21 [0.21–0.21] |
+
+#### GPUI draft and paint
+
+Two offscreen runs per version in opposite order with four warmups then 12 samples per input, using the unoptimized desktop test profile. Times are microseconds, median [25th–75th percentile]. Draft creation includes registering the dialog. Clone is a separate document clone. Acceptance measures the headless input dispatch until the first row canvas paint with the expected key, changed name and committed revision. This includes GPUI scheduling. Every accepted gesture produced two callbacks on the measured row. These are logical paint callbacks and do not measure display scanout.
+
+| Input  | Version  |               Clone |   Draft creation | Accept to row paint |
+| ------ | -------- | ------------------: | ---------------: | ------------------: |
+| study  | Baseline | 18.94 [15.67–22.85] |    278 [187–322] | 14107 [12167–15833] |
+| nested | Baseline | 37.04 [33.34–40.56] | 1210 [1132–1279] | 13645 [13188–14348] |
+| study  | Box      | 20.71 [17.83–24.59] |    273 [258–308] | 13219 [12593–15217] |
+| nested | Box      | 35.92 [34.55–38.31] | 1184 [1148–1215] | 13558 [12926–14446] |
+| study  | Arc      | 16.58 [15.26–17.44] |    266 [244–275] | 12921 [12288–13550] |
+| nested | Arc      | 16.27 [14.93–17.41] | 1149 [1137–1201] | 13637 [13128–14330] |
+
+### Integrated checks and archive prerequisites
+
+- Run [the source check](../../../scripts/rust-source-check.mjs) with the external pinned CLI and verified engine as shown in the [guide](../../../rust/README.md#standalone-builds). The final rehearsal exported 715 tracked files. It denied filesystem access to the source and common checkouts and used fresh independent targets, an isolated home and provisioned offline Cargo caches. No packages, skills, workspace JS dependencies, inherited build wrappers or previous artifacts were available to the builds. Locked native data and blue-host builds, workspace tests, release Node and web WASM generation, desktop checks and unsigned local macOS packaging passed. Removing the sine fixture failed by name. The supplied arm64 engine from `f649dde350a912629d8a7b1b0ad5119cc3231dda` had SHA-256 `47582ecd76250085232406a18ee2fc230dc2e50944ef502373a1dee66c0fdcf8`. The original artifact verification, vcpkg baseline, SDK checks and release choices remain. Verified both executables, plist values, icon and 21 staged notice files. A missing explicit engine and damaged GPL text failed by name and restored inputs passed.
+- Verified the [helper distribution](../../../packages/blue-java/README.md) with clean Maven tests and verification independent of Electron. Only the helper tree and ten root license files were required. After review the 46 tests include full embedded Python inventory, byte equality and link checks. The new notice retains the versioned third-party table. The Java source remains EPL-2.0 with the existing mixed Python licenses. Staging without old assets succeeded and verified runtime health. Missing, unexpected and altered distribution or stage inputs and stale JAR modules were rejected. The installed CLI consumer passed all five smoke groups. The seven opt-in Rust tests with `BLUE_JAVA_JAR` passed including pmask, refusal, timeout and cancellation coverage across ordinary and explicit tests. No runtime path is granted by the test environment.
+- `pnpm rust:verify` passed 445 ordinary Rust tests, 16 harness and 54 adapter tests. Each of native Rust, Node and Chromium WASM passed 69 timing, 414 XML, 281 CSD, 211 playback and Blue Live, 30 runtime, five meter, 126 resource and 32 host comparisons. All 60 PianoRoll test bodies were retained and discovered under [nine modules](../../../rust/crates/blue-data/tests/piano_roll/main.rs). The BSB exports preserve 22 public names. The six [shared inputs](../../../rust/fixtures/README.md) preserve their original bytes and licensing.
+- Both `pnpm rust:ui:test` and `pnpm rust:ui:verify` passed 672 tests. Sixteen were opt-in. The thirteen offline tests and the separate measurement probe passed. Two physical audio tests were left off. The full cross-runtime offline audio suite included JavaScript, Python and Clojure with the explicit standalone helper. The ordinary unchanged-meter and injected changed-meter cases run without a device. See [desktop comparison](../desktop-workbench/evidence.md#phase-655-editor-coordination).
+- `pnpm test`, `pnpm lint`, `pnpm test:governance`, `pnpm spec:check`, `git diff --check` and both locked license inventories passed. Lint reported 127 warnings and no errors. There were 34 portable and 871 desktop declarations. Metadata checks and local unsigned staging do not certify a release.
+- Preserve all 134 source path identities and 77 distinct originals. All loaded and round-tripped. The [generation manifest](../../../rust/parity/generation-manifest.json) still pins 46 paths and 27 originals producing host-free realtime and disk CSD, with the other first diagnostics unchanged. Ten originals are unique to Electron, including six same-path variants and four additional paths. Before any archive, retain both licensed trees and reviewed digests, the live TypeScript sources and lockfile, matched visual baselines, release and SDK checks and the Electron path validation in [delivery tooling](../../../scripts/check-openspec-delivery.mjs). Keep the full differential and offline suites. Electron remains in maintenance mode.
+
 ## Rust editing and desktop review
 
 On 2026-12-18 the review of `8a9571755` was checked against `9073705b5`. The [Rust](../../../rust/AGENTS.md) and [desktop](../../../apps/blue-gpui/AGENTS.md) instructions and [delivery guide](../../delivery.md) now identify where each decision belongs and how to test it. Ordinary module directories replaced 27 path overrides. The isolated layout change passed 175 desktop tests.

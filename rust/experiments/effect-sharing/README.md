@@ -69,14 +69,14 @@ cargo build --manifest-path rust/Cargo.toml --locked --release -p blue-data --ex
 
 "$CARGO_TARGET_DIR/release/examples/effect_sharing" prepare \
   rust/crates/blue-data/tests/mixer-insert-study.blue examples/general/patternsLayerGroupExample.blue /path/to/inputs
-"$CARGO_TARGET_DIR/release/examples/effect_sharing" run /path/to/inputs 4 12 > native.jsonl
+"$CARGO_TARGET_DIR/release/examples/effect_sharing" run /path/to/inputs 3 12 > native.jsonl
 
 cargo build --manifest-path rust/Cargo.toml --locked --release \
   --target wasm32-unknown-unknown -p blue-data-wasm
 wasm-bindgen --target nodejs --out-dir /path/to/node-bindings \
   "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/blue_data_wasm.wasm"
 node rust/experiments/effect-sharing/wasm.mjs /path/to/node-bindings/blue_data_wasm.js \
-  /path/to/inputs 4 12 > wasm.jsonl
+  /path/to/inputs 3 12 > wasm.jsonl
 ```
 
 Use the baseline executable to prepare the shared inputs once. Select a

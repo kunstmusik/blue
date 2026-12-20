@@ -2,7 +2,7 @@
 
 ## Context
 
-The [Mixer sequence](../../roadmap.md#mixer-implementation-sequence) ended at `999e33e89`. It supplies a real editing workload before Score automation adds more parameters. The baseline includes [measured bars](../../specs/desktop-workbench/evidence.md#phase-65-mixer-meters), independent effect drafts and linked Track gates. Preserve these behaviors and the [engineering baseline](../../specs/rust-development/evidence.md). Remeasure current costs before choosing an optimization.
+The [Mixer sequence](../../../roadmap.md#mixer-implementation-sequence) ended at `999e33e89`. It supplies a real editing workload before Score automation adds more parameters. The baseline includes [measured bars](../../../specs/desktop-workbench/evidence.md#phase-65-mixer-meters), independent effect drafts and linked Track gates. Preserve these behaviors and the [engineering baseline](../../../specs/rust-development/evidence.md). Remeasure current costs before choosing an optimization.
 
 ## Goals / Non-Goals
 
@@ -10,7 +10,7 @@ A Rust contributor should be able to build, test and stage the desktop app from 
 
 ## UI scope
 
-No visible change. The work changes internal registration, publication and invalidation while retaining the same controls. Preserve the existing Electron behaviors in `packages/blue-app/src/renderer/components/workbench/WorkbenchShell.tsx`, `panels/mixer/ChannelStrip.tsx` beneath that directory and the current GPUI comparisons. Repeat the Mixer and detached effect checks, including a short dock and 120% zoom. If a visible change is required, record its running Electron baseline before editing the view, add the matched visual task and verify both captures under the [delivery rules](../../delivery.md).
+No visible change. The work changes internal registration, publication and invalidation while retaining the same controls. Preserve the existing Electron behaviors in `packages/blue-app/src/renderer/components/workbench/WorkbenchShell.tsx`, `panels/mixer/ChannelStrip.tsx` beneath that directory and the current GPUI comparisons. Repeat the Mixer and detached effect checks, including a short dock and 120% zoom. If a visible change is required, record its running Electron baseline before editing the view, add the matched visual task and verify both captures under the [delivery rules](../../../delivery.md).
 
 ## Decisions
 
@@ -77,4 +77,4 @@ Measure first. Run the standalone-build, draft and effects investigations in sep
 
 ## Constitution and license review
 
-Reviewed the Rust and host ownership rules, [constitution](../../constitution.md), [licensing inventory](../../../LICENSING.md) and current scope. No new XML form, Java loader change, dependency, asset or runtime authority is proposed. Rust and GPUI are GPL-3.0-or-later. Existing TypeScript data and native engine references are MIT. Electron remains a GPL application. The Java helper has EPL-2.0 Blue source and mixed Python resources, including GPL-2.0-or-later and wxWindows terms. Keep source, provenance, notices and distribution obligations with each component. Check headers and original terms before moving each fixture. Recheck both locked Cargo inventories, Java and Electron packaging and the staged macOS notices. Leave any unresolved material at its licensed source.
+Reviewed the Rust and host ownership rules, [constitution](../../../constitution.md), [licensing inventory](../../../../LICENSING.md) and current scope. No new XML form, Java loader change, dependency, asset or runtime authority is proposed. Rust and GPUI are GPL-3.0-or-later. Existing TypeScript data and native engine references are MIT. Electron remains a GPL application. The Java helper has EPL-2.0 Blue source and mixed Python resources, including GPL-2.0-or-later and wxWindows terms. Keep source, provenance, notices and distribution obligations with each component. Check headers and original terms before moving each fixture. Recheck both locked Cargo inventories, Java and Electron packaging and the staged macOS notices. Leave any unresolved material at its licensed source.
