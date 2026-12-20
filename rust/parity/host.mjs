@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { audioCase, trackAudioCases, verifyTrackAudio } from './audio-host.mjs';
 import { javaCases, replayNative } from './java-host.mjs';
 import { exercise } from './host-exercise.mjs';
+import { verifyTaps, withoutMetering } from './meters63.mjs';
 import { scripted, executable, expected } from './host-reference.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
@@ -116,9 +117,37 @@ try {
   const input = { fixtures: jsFixtures, failure, loop, java };
   const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
   const module = await data('quickjs-emscripten').getQuickJS();
-  assert.deepEqual(await exercise(bindings, module, input), cases);
+  function verifyHosted(results) {
+    const plain = results.map(({ metered, ...result }, index) => {
+      const fixture = jsFixtures[Math.floor(index / 2)];
+      if (!fixture?.audio) {
+        assert.equal(metered, undefined);
+      } else if (index % 2) {
+        assert.deepEqual(metered, { csdText: result.csd }, fixture.name + ' disk');
+      } else {
+        const { csdText, meterBindingMap } = metered;
+        assert.deepEqual(
+          meterBindingMap,
+          {
+            nchnls: Number(result.csd.match(/^nchnls=(\d+)$/m)?.[1]),
+            entries: [
+              { kind: 'source', displayName: 'Mono', channelIndex: 0, csdKey: '0' },
+              { kind: 'source', displayName: 'Stereo', channelIndex: 1, csdKey: '1' },
+              { kind: 'master', displayName: 'Master', csdKey: 'sub_Master' },
+            ],
+          },
+          fixture.name,
+        );
+        verifyTaps(csdText, meterBindingMap, fixture.name);
+        assert.equal(withoutMetering(csdText), result.csd, fixture.name);
+      }
+      return result;
+    });
+    assert.deepEqual(plain, cases);
+  }
+  verifyHosted(await exercise(bindings, module, input));
   console.log('Node WASM passed', cases.length, 'host CSD comparisons and execution order');
-  assert.deepEqual(await browserResults(input), cases);
+  verifyHosted(await browserResults(input));
   console.log('Chromium WASM passed', cases.length, 'host CSD comparisons and execution order');
 } finally {
   rmSync(directory, { recursive: true, force: true });

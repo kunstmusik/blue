@@ -146,6 +146,44 @@ The `pythonProcessor: true` compile option tells Rust that the supplied session 
 
 The [tested QuickJS example](../parity/quickjs-host.mjs) takes an initialized `quickjs-emscripten` module. Pass `openSession: quickJSHost(module)` only for trusted scripts. In a browser, host long-running script work in a worker so the UI can still cancel it. The built-in step protocol replays the pure Rust compiler with at most 256 replies and 8 MiB of serialized replies. External effects occur once per request. The protocol is intended for short sessions.
 
+## Optional mixer meter bindings
+
+The new method accepts a plain options record. Only the documented compile options
+and `emitMetering` are accepted. Invalid fields fail before opening a host session
+or interrupting an active compilation.
+
+`compileWithBindings({ emitMetering: true })` returns `{ csdText, meterBindingMap? }` for
+the standalone realtime score. Pass `openSession`, `audioLayout`, `pythonProcessor` or a
+cancellation signal as you would for `compile()`. CSD text and bindings come from the same
+compilation, including when a host resolves requests.
+
+```js
+const { csdText, meterBindingMap } = await project.compileWithBindings({
+  emitMetering: true,
+  openSession,
+});
+```
+
+The map contains `nchnls` output lanes and ordered `entries` with `kind` (`source`, `sub`,
+or `master`), `displayName`, and a compiled `csdKey`. A source or return has a zero-based
+`channelIndex` in its respective authored strip list. Master has no index. Use the result
+with the exact CSD and project snapshot that produced it. For each lane from zero through
+`nchnls - 1`, Csound exposes `bm_meter_rms_<csdKey>_<lane>` and
+`bm_meter_peak_<csdKey>_<lane>`. The portable compiler accepts up to 32,768 strip-output pairs per metered request
+to bound the additional generated DSP code. An oversized request fails without
+changing the project. Unmetered and disk requests retain their existing limits.
+
+Both values are linear Csound signal amplitudes. Divide by
+the CSD's `0dbfs` to normalize them to full scale. RMS and sample peak use the same window of
+whole control blocks, approximately 1/30 second.
+
+Raw WASM calls `toRealtimeCSD`, `toRealtimePlaybackCSD`, and `toBlueLiveCSD` accept an
+optional JSON options string, such as `'{"emitMetering":true}'`. Parse the returned JSON
+for `csdText` and, when present, `meterBindingMap`. The same options string can be passed
+as the fifth argument to the raw `compileStep` protocol, whose final result keeps its
+`csd` field. Default calls, disabled mixers, and disk renders omit the meter map and taps.
+`compile()`, `toCSD()`, and `toDiskCSD()` still return unmetered CSD strings.
+
 ## Checks
 
 Run `node --test *.test.mjs` here. The real binding test runs when the Node artifact exists. Set `BLUE_WASM_REQUIRED=1` to require it. Check declarations with `../../node_modules/.bin/tsc --noEmit --strict --module nodenext --target es2022 types.test.ts`.

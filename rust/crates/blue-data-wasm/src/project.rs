@@ -1,5 +1,8 @@
 //! A JS caller owns one handle per open document and frees it on close.
-use blue_data::project::{BlueData, ChangeKind, ProjectDocument, ProjectOperation};
+use blue_data::project::{
+    BlueData, ChangeKind, CsdOptions, ProjectDocument, ProjectOperation, RenderCsdResult,
+};
+use serde_json::json;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -317,6 +320,15 @@ impl Project {
         self.0.to_csd().map_err(|e| JsError::new(&e.to_string()))
     }
 
+    /// Generate the standalone realtime CSD and its optional meter bindings as JSON.
+    #[wasm_bindgen(js_name=toRealtimeCSD)]
+    pub fn to_realtime_csd(&self, options: Option<String>) -> Result<String, JsError> {
+        let result = self
+            .0
+            .to_csd_with_options(csd_options(options.as_deref())?)?;
+        standalone_csd_json("csdText", result)
+    }
+
     /// Generate a disk-render CSD string without writing or executing it.
     #[wasm_bindgen(js_name=toDiskCSD)]
     pub fn to_disk_csd(&self) -> Result<String, JsError> {
@@ -327,14 +339,22 @@ impl Project {
 
     /// A playback CSD and its disposable bindings, serialized together.
     #[wasm_bindgen(js_name=toRealtimePlaybackCSD)]
-    pub fn to_realtime_playback_csd(&self) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&self.0.to_realtime_playback_csd()?)?)
+    pub fn to_realtime_playback_csd(&self, options: Option<String>) -> Result<String, JsError> {
+        Ok(serde_json::to_string(
+            &self
+                .0
+                .to_realtime_playback_csd_with_options(csd_options(options.as_deref())?)?,
+        )?)
     }
 
     /// A Blue Live snapshot and its MIDI targets. No execution is requested.
     #[wasm_bindgen(js_name=toBlueLiveCSD)]
-    pub fn to_blue_live_csd(&self) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&self.0.to_blue_live_csd()?)?)
+    pub fn to_blue_live_csd(&self, options: Option<String>) -> Result<String, JsError> {
+        Ok(serde_json::to_string(
+            &self
+                .0
+                .to_blue_live_csd_with_options(csd_options(options.as_deref())?)?,
+        )?)
     }
 
     /// Prepare startup, events and routing for a scheduler owned by the host.
@@ -348,6 +368,7 @@ impl Project {
     /// Replay only the pure Rust part with responses from this operation.
     /// The JS owner performs each external request once outside this borrow.
     /// An optional JSON object supplies verified channel counts by authored path.
+    /// The final step includes meter bindings when explicitly requested for realtime.
     #[wasm_bindgen(js_name = compileStep)]
     pub fn compile_step(
         &self,
@@ -355,9 +376,9 @@ impl Project {
         replies: &str,
         python_processor: Option<bool>,
         audio_layout: Option<String>,
+        options: Option<String>,
     ) -> Result<String, JsError> {
         use blue_data::project::HostReply;
-        use serde_json::json;
         use std::collections::HashMap;
         const MAX_REQUESTS: usize = 256;
         if replies.len() > 8 * 1024 * 1024 {
@@ -387,10 +408,11 @@ impl Project {
         };
         let mut responses = items.into_iter();
         let mut pending = None;
-        let result = self.0.compile_with_host_audio_layout(
+        let result = self.0.compile_with_host_audio_layout_and_options(
             disk,
             python_processor.unwrap_or(false),
             &channels,
+            csd_options(options.as_deref())?,
             &mut |request| {
                 responses.next().ok_or_else(|| {
                     pending = Some(request);
@@ -407,7 +429,7 @@ impl Project {
             }
             return Ok(json!({"request": request}).to_string());
         }
-        Ok(json!({"csd": result?}).to_string())
+        standalone_csd_json("csd", result?)
     }
 
     /// Return a detached canonical XML string. Throws if no project has loaded.
@@ -417,6 +439,28 @@ impl Project {
             .checked_save_xml()
             .map_err(|error| JsError::new(&error))
     }
+}
+
+fn csd_options(input: Option<&str>) -> Result<CsdOptions, JsError> {
+    let Some(input) = input else {
+        return Ok(CsdOptions::default());
+    };
+    if !input.trim_start().starts_with('{') {
+        return Err(JsError::new("CSD options must be a JSON object"));
+    }
+    Ok(serde_json::from_str(input)?)
+}
+
+fn standalone_csd_json(field: &str, result: RenderCsdResult) -> Result<String, JsError> {
+    let mut response = serde_json::Map::new();
+    response.insert(field.to_owned(), serde_json::Value::String(result.csd_text));
+    if let Some(bindings) = result.meter_binding_map {
+        response.insert(
+            "meterBindingMap".to_owned(),
+            serde_json::to_value(bindings)?,
+        );
+    }
+    Ok(serde_json::to_string(&response)?)
 }
 
 impl Project {

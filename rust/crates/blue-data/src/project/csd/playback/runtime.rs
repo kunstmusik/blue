@@ -44,6 +44,7 @@ impl BlueData {
             orchestra::OutputLayout {
                 count,
                 mono_tracks: &Default::default(),
+                emit_metering: false,
             },
             false,
             0.,

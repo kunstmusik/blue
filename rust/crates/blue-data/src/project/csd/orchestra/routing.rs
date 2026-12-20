@@ -1,10 +1,11 @@
 pub(in crate::project) mod calls;
 mod pan;
 // Fixed channel routes, using the same bus and gate ordering as @blue/data.
+use super::super::meters::{MeterBindingMap, WINDOW, emit_taps};
 use super::processing::Processing;
-use super::{CompileError, Mixer, Orchestra, instrument};
+use super::{CompileError, Mixer, Orchestra, OutputLayout, instrument};
 use crate::project::mixer::gates::{resolve_routes, target_name};
-use std::{collections::HashSet, fmt::Write};
+use std::fmt::Write;
 
 pub(super) fn error(message: &str) -> CompileError {
     CompileError::new("/blueData/mixer", message)
@@ -174,14 +175,25 @@ pub(in crate::project) fn track_clip_output(
 pub(super) fn generate(
     o: &mut Orchestra,
     m: &Mixer,
-    count: u32,
+    OutputLayout {
+        count,
+        mono_tracks,
+        emit_metering,
+    }: OutputLayout<'_>,
     disk: bool,
-    mono_tracks: &HashSet<String>,
 ) -> Result<(), CompileError> {
+    // Each strip × output adds two declarations and a ten-line DSP block.
+    // Bound this optional expansion before building any per-output strings.
+    const MAX_METER_LANES: usize = 32_768;
+    let strips = m.sources.len() + m.subs.len() + 1;
+    if emit_metering && strips.saturating_mul(count as usize) > MAX_METER_LANES {
+        return Err(error("Metering exceeds 32768 strip output lanes."));
+    }
+    let sub_slots = m.render_sub_slots();
     let channels: Vec<_> = m
         .sources
         .iter()
-        .chain(m.render_subs())
+        .chain(sub_slots.iter().map(|&index| &m.subs[index]))
         .chain([&m.master])
         .collect();
     let last = channels.len() - 1;
@@ -236,9 +248,17 @@ pub(super) fn generate(
             writeln!(init, "{bus}\tinit\t0").unwrap();
         }
     }
+    let meters = emit_metering.then(|| MeterBindingMap::for_mixer(m, count));
+    if let Some(meters) = &meters {
+        meters.declare(&mut init);
+    }
     init.push('\n');
     let mut gates = String::new();
     let mut body = String::new();
+    let mut next_meter_id = 0;
+    if meters.is_some() {
+        body.push_str(WINDOW);
+    }
 
     if !disk {
         body.push_str("kMixGateStep init ksmps / (0.005 * sr)\nkMixGateCommit = gk_blue_mixgate_commit\nkMixGateBank = (kMixGateCommit % 2)\n");
@@ -280,6 +300,20 @@ pub(super) fn generate(
                 writeln!(body, "{v} = {v} * {factor}").unwrap();
             }
         }
+        if let Some(meters) = &meters {
+            // Meter bindings, like the declarations, are indexed in stored order.
+            let binding_index = if i < m.sources.len() || i == last {
+                i
+            } else {
+                m.sources.len() + sub_slots[i - m.sources.len()]
+            };
+            emit_taps(
+                &mut body,
+                &meters.entries[binding_index].csd_key,
+                &buses[i],
+                &mut next_meter_id,
+            );
+        }
         if i != last {
             for (dst, src) in buses[routes[i]].iter().zip(&buses[i]) {
                 writeln!(body, "{dst}\t+=\t{src}").unwrap();
@@ -312,6 +346,7 @@ pub(super) fn generate(
     if stereo {
         o.mixer_body.insert_str(0, pan::MACRO);
     }
+    o.meter_binding_map = meters;
     o.mixer_body.pop(); // Final generated mixer section has a single trailing newline.
     Ok(())
 }

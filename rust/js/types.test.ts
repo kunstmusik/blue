@@ -4,6 +4,7 @@ import {
   type BsbInterface,
   type EffectTransfer,
   type HostSession,
+  type MeterBindingMap,
   type MixerEdit,
   type MixerOutputChoice,
   type MixerRoutingIssue,
@@ -15,6 +16,7 @@ import {
   type PianoNotePaste,
   type ProjectBindings,
   type SendTransfer,
+  type StandaloneCsdResult,
 } from '@blue/project-wasm';
 
 export async function check(bindings: ProjectBindings, host: HostSession, xml: string) {
@@ -725,6 +727,20 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     });
     // @ts-expect-error audio layout values are numeric channel counts
     await project.compile({ openSession: () => host, audioLayout: { 'late.wav': '1' } });
+    const metered: StandaloneCsdResult = await project.compileWithBindings({
+      openSession: () => host,
+      emitMetering: true,
+    });
+    const meters: MeterBindingMap | undefined = metered.meterBindingMap;
+    const strip = meters?.entries[0];
+    if (strip && strip.kind !== 'master') {
+      const index: number = strip.channelIndex;
+      if (index < 0) throw new Error('Invalid meter strip index');
+    }
+    // @ts-expect-error the meter option is boolean
+    await project.compileWithBindings({ emitMetering: 'true' });
+    // @ts-expect-error compile always returns an unmetered CSD string
+    await project.compile({ emitMetering: true });
     // @ts-expect-error title must be text
     project.edit({ title: 12 });
     // @ts-expect-error every session must support disposal

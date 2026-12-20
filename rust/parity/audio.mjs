@@ -47,6 +47,13 @@ const cases = [
 const mixerSuite = projectSuite((_family, name) =>
   [effectCopyCaseName, routingCaseName, sendCaseName].includes(name),
 );
+const meterSuite = projectSuite(
+  (family, name) =>
+    family === 'playback' &&
+    (name.startsWith('meters stereo ') || name.startsWith('meters colliding ')),
+);
+const meterCases = meterSuite.cases.filter((c) => c.meters);
+assert.equal(meterCases.length, 2);
 const copyCase = mixerSuite.cases.find(({ name }) => name === effectCopyCaseName);
 const routingCase = mixerSuite.cases.find(({ name }) => name === routingCaseName);
 const sendCase = mixerSuite.cases.find(({ name }) => name === sendCaseName);
@@ -78,7 +85,7 @@ const host = fileURLToPath(
 );
 const native = JSON.parse(
   execFileSync(host, [], {
-    input: JSON.stringify([...cases, copyCase, routingCase, sendCase, postSendCase]),
+    input: JSON.stringify([...cases, copyCase, routingCase, sendCase, postSendCase, ...meterCases]),
     maxBuffer: 32 * 1024 * 1024,
     encoding: 'utf8',
   }),
@@ -278,6 +285,107 @@ function verifySendAudio() {
   );
 }
 
+// Read back published values inside a disposable instrumented copy. The
+// unchanged CSD has already been rendered separately for the PCM comparison.
+function verifyMeterSignals({ csdText, meterBindingMap }, stem, collision) {
+  const { entries, nchnls } = meterBindingMap;
+  assert.equal(nchnls, 2);
+  const probes = ['rms', 'peak'].flatMap((kind) =>
+    entries.flatMap(({ csdKey }, strip) =>
+      [0, 1].map((lane) => ({
+        strip,
+        lane,
+        kind,
+        name: 'bm_meter_' + kind + '_' + csdKey + '_' + lane,
+      })),
+    ),
+  );
+  const log = stem + '-taps.txt';
+  const probe = [
+    ...probes.map(({ name }, i) => 'kProbe' + i + ' chnget "' + name + '"'),
+    'if kMeterTrig == 1 then',
+    ...probes.map((_, i) => '  fprintks "' + log + '", "' + i + ' %f\\n", kProbe' + i),
+    'endif',
+  ].join('\n');
+  const monitored = csdText.replace(
+    /(\binstr BlueMixer\b[\s\S]*?)(\bendin\b)/,
+    '$1' + probe + '\n$2',
+  );
+  assert.notEqual(monitored, csdText);
+  render(stem + '-probe', monitored);
+  const peaks = probes.map(() => 0);
+  const counts = probes.map(() => 0);
+  for (const line of readFileSync(join(dir, log), 'utf8').trim().split(/\r?\n/)) {
+    const [index, value] = line.trim().split(/\s+/).map(Number);
+    assert.ok(Number.isInteger(index) && probes[index] && Number.isFinite(value) && value >= 0);
+    peaks[index] = Math.max(peaks[index], value);
+    counts[index]++;
+  }
+  assert.ok(counts[0] > 2 && counts.every((count) => count === counts[0]));
+  const levels = (strip, kind) =>
+    probes.flatMap((p, i) => (p.strip === strip && p.kind === kind ? [peaks[i]] : []));
+  const sub = entries.flatMap(({ kind }, i) => (kind === 'sub' ? [i] : []));
+  assert.equal(sub.length, 2);
+  for (const kind of ['peak', 'rms']) {
+    const [a, b] = sub.map((i) => levels(i, kind));
+    const master = levels(entries.length - 1, kind);
+    assert.ok(
+      master.every((v) => v > 0),
+      'silent Master',
+    );
+    if (collision) {
+      // A receives 0.16 directly plus 0.04 via B. Right inputs are half-scale.
+      for (const lane of [0, 1]) {
+        const scale = (lane ? 0.5 : 1) * (kind === 'rms' ? Math.SQRT1_2 : 1);
+        assert.ok(Math.abs(a[lane] - 0.2 * scale) < 0.002, kind + ' A ' + a);
+        assert.ok(Math.abs(b[lane] - 0.04 * scale) < 0.001, kind + ' B ' + b);
+      }
+    } else {
+      assert.deepEqual(levels(0, kind), [0, 0], 'muted track');
+      assert.deepEqual(levels(2, kind), [0, 0], 'solo-excluded dry signal');
+      const active = levels(1, kind);
+      for (const lane of [0, 1]) {
+        const target = (lane ? 0.02 : 0.04) * (kind === 'rms' ? Math.SQRT1_2 : 1);
+        assert.ok(Math.abs(active[lane] - target) < 0.001, 'active track ' + kind + ' ' + active);
+        // The Pre send contributes an equal signal to the soloed return.
+        assert.ok(Math.abs(a[lane] - target * 2) < 0.002, 'wet ' + kind + ' ' + a);
+      }
+      assert.deepEqual(a, b, 'return forwarding');
+    }
+  }
+  console.log(
+    stem,
+    counts[0],
+    'windows, return peaks',
+    sub.map((i) => levels(i, 'peak')),
+  );
+}
+
+function verifyMeterAudio() {
+  const wasm = exerciseProjects(Project, meterCases, meterSuite.setup);
+  const rust = native.slice(-meterCases.length);
+  for (const [i, { name, xml }] of meterCases.entries()) {
+    const collision = name.startsWith('meters colliding ');
+    const stem = collision ? 'meters-collision' : 'meters-sends';
+    const plain = readProjectXml(xml).value.toCSD();
+    const expected = render(stem + '-plain', plain);
+    assert.ok(
+      expected.some((sample) => sample !== 0),
+      name,
+    );
+    for (const [host, { meters }] of [
+      ['rust', rust[i]],
+      ['wasm', wasm[i]],
+    ]) {
+      assert.equal(meters.ordinary.realtime.csdText, plain);
+      const rendered = render(stem + '-' + host, meters.metered.realtime.csdText);
+      assert.ok(expected.equals(rendered), name + ' ' + host + ' meter PCM');
+    }
+    assert.deepEqual(rust[i].meters.metered.realtime, wasm[i].meters.metered.realtime, name);
+    verifyMeterSignals(rust[i].meters.metered.realtime, stem, collision);
+  }
+}
+
 try {
   const peaks = cases.map(({ xml, prefix, name, nested, edit, instrumentText }, i) => {
     const model = readProjectXml(xml).value;
@@ -358,6 +466,7 @@ try {
   verifyEffectCopyAudio();
   verifyRoutingAudio();
   verifySendAudio();
+  verifyMeterAudio();
 
   const disk = await expected(scripted, true);
   assert.match(disk, /^i1\t0\.0\t2\t440\t0\.2$/m);

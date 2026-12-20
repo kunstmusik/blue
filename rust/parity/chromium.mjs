@@ -11,6 +11,7 @@ export async function withChromium(run) {
     // Playwright fulfills these requests in memory. No local server or file URLs.
     const files = new Map([
       ['/exercise.mjs', new URL('exercise.mjs', import.meta.url)],
+      ['/js/index.mjs', new URL('../js/index.mjs', import.meta.url)],
       ['/blue_data_wasm.js', new URL('web/blue_data_wasm.js', target)],
       ['/blue_data_wasm_bg.wasm', new URL('web/blue_data_wasm_bg.wasm', target)],
     ]);

@@ -1,4 +1,4 @@
-use blue_data::project::{HostReply, HostRequest, ProjectDocument};
+use blue_data::project::{CsdOptions, HostReply, HostRequest, ProjectDocument};
 use std::collections::{HashMap, HashSet};
 
 const XML: &str = include_str!("mixer-track-audio.blue");
@@ -33,6 +33,85 @@ fn render(doc: &ProjectDocument, disk: bool) -> String {
         .unwrap();
     assert_eq!(paths, ["mono.wav", "stereo.wav"]);
     csd
+}
+
+#[test]
+fn standalone_metering_uses_one_host_session_and_preserves_layout_on_error() {
+    let doc = load(XML);
+    let saved = doc.project().unwrap().save_xml();
+    let options = CsdOptions {
+        emit_metering: true,
+    };
+    let seed = HashMap::new();
+    let mut denied = vec![];
+    let error = doc
+        .compile_with_host_audio_layout_and_options(false, false, &seed, options, &mut |request| {
+            let HostRequest::Audio { path } = request else {
+                panic!("{request:?}")
+            };
+            denied.push(path.clone());
+            if path == "mono.wav" {
+                Ok(audio(path, 1))
+            } else {
+                Err("denied".into())
+            }
+        })
+        .unwrap_err();
+    assert!(error.message.contains("denied"));
+    assert_eq!(denied, ["mono.wav", "stereo.wav"]);
+    for disk in [false, true] {
+        let mut requests = vec![];
+        let result = doc
+            .compile_with_host_audio_layout_and_options(
+                disk,
+                false,
+                &seed,
+                options,
+                &mut |request| {
+                    let HostRequest::Audio { path } = request else {
+                        panic!("{request:?}")
+                    };
+                    requests.push(path.clone());
+                    let channels = if path == "mono.wav" { 1 } else { 2 };
+                    Ok(audio(path, channels))
+                },
+            )
+            .unwrap();
+        assert_eq!(requests, ["mono.wav", "stereo.wav"]);
+        if disk {
+            assert_eq!(result.csd_text, render(&doc, true));
+            assert!(result.meter_binding_map.is_none());
+        } else {
+            let map = result.meter_binding_map.unwrap();
+            assert_eq!(map.nchnls, 2);
+            assert_eq!(
+                map.entries
+                    .iter()
+                    .map(|entry| entry.display_name.as_str())
+                    .collect::<Vec<_>>(),
+                ["Mono", "Stereo", "Master"]
+            );
+            assert!(
+                result
+                    .csd_text
+                    .contains("ga_bluemix_0_0 *= 1.4142135623730951 * k_pan_l")
+            );
+            assert!(
+                !result
+                    .csd_text
+                    .contains("ga_bluemix_1_0 *= 1.4142135623730951")
+            );
+            for strip in &map.entries {
+                for lane in 0..map.nchnls {
+                    for quantity in ["rms", "peak"] {
+                        let name = format!("\"bm_meter_{quantity}_{}_{lane}\"", strip.csd_key);
+                        assert_eq!(result.csd_text.matches(&name).count(), 2, "{name}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
 }
 
 #[test]

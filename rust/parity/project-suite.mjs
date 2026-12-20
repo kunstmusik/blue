@@ -18,7 +18,14 @@ import { patternGridCases, patternGridReference, verifyPatternGrid } from './pat
 import { pianoRollCases, pianoRollReference, verifyPianoRoll } from './piano-roll27.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
-import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
+import {
+  runtimeNames,
+  playbackCases,
+  playback,
+  playbackReference,
+  runtimeReference,
+} from './playback4.mjs';
+import { meterCases, meterReference, prepareMeterFixture } from './meters63.mjs';
 import { scoreCases } from './score4.mjs';
 import { orchestraCases } from './orchestra4.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
@@ -228,6 +235,21 @@ export function projectSuite(matches, prefixes = new Map()) {
         arrangementSteps,
       });
       expected.push(arrangementReference(name, xml, arrangementSteps, instrumentReference, load));
+    } else if (options?.meters) {
+      const saved = prepareMeterFixture(load(xml), options.meters);
+      const p = load(saved);
+      assert.equal(p.saveToString(), saved, name + ' canonical fixture');
+      cases.push({
+        name,
+        xml: saved,
+        edit: {},
+        prefix: prefixes.get(name) ?? randomUUID(),
+        meters: true,
+      });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        meters: meterReference(p, options.meters, playback),
+      });
     } else if (options?.mixerSteps) {
       const { mixerSteps } = options;
       cases.push({
@@ -774,7 +796,7 @@ for (const [category, suites] of Object.entries({
     machineCases,
   ],
   orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases],
-  playback: [playbackCases],
+  playback: [playbackCases, meterCases],
   'blue-x7': [blueX7Cases],
 })) {
   family = category;
@@ -885,6 +907,10 @@ function verifyProjects(host, results, cases, expected) {
       assert.deepEqual(result, reference, label);
       continue;
     }
+    if (reference?.meters) {
+      assert.deepEqual(result, reference, label);
+      continue;
+    }
     if (reference?.mixer) {
       verifyMixer(result, reference, label);
       continue;
@@ -961,7 +987,8 @@ function verifyProjects(host, results, cases, expected) {
       test.patternGridSteps ||
       test.pianoRollSteps ||
       test.arrangementSteps ||
-      test.mixerSteps,
+      test.mixerSteps ||
+      test.meters,
   ).length;
   console.log(
     host +
@@ -973,6 +1000,8 @@ function verifyProjects(host, results, cases, expected) {
       cases.filter((c) => c.playback).length +
       ' playback and Blue Live pairs, ' +
       cases.filter((c) => c.runtime).length +
-      ' runtime pairs',
+      ' runtime pairs, ' +
+      cases.filter((c) => c.meters).length +
+      ' optional meter cases',
   );
 }

@@ -3,7 +3,7 @@ mod always;
 mod automation;
 mod processing;
 mod routing;
-use super::CompileError;
+use super::{CompileError, MeterBindingMap};
 use crate::project::{
     format::blue_number, instrument::Arrangement, mixer::Mixer, opcode::OpcodeCompilation,
 };
@@ -24,6 +24,7 @@ pub(super) struct Orchestra {
     pub effect_opcodes: String,
     pub live_prelude: String,
     pub gates: Vec<u8>,
+    pub meter_binding_map: Option<MeterBindingMap>,
     mixer_body: String,
     extra: f64,
     start: f64,
@@ -116,17 +117,19 @@ impl Orchestra {
 pub(super) struct OutputLayout<'a> {
     pub count: u32,
     pub mono_tracks: &'a std::collections::HashSet<String>,
+    pub emit_metering: bool,
 }
 
 pub(super) fn render(
     arrangement: &Arrangement,
     mixer: &Mixer,
     opcodes: OpcodeCompilation,
-    OutputLayout { count, mono_tracks }: OutputLayout<'_>,
+    layout: OutputLayout<'_>,
     disk: bool,
     start: f64,
     shared: bool,
 ) -> Result<Orchestra, CompileError> {
+    let count = layout.count;
     let mut orc = Orchestra {
         next_id: 1,
         shared,
@@ -223,7 +226,7 @@ pub(super) fn render(
     orc.live_global_orc = globals.join("\n");
     orc.global_orc = process_globals(&orc.live_global_orc)?;
     if mixer.enabled {
-        routing::generate(&mut orc, mixer, count, disk, mono_tracks)?;
+        routing::generate(&mut orc, mixer, layout, disk)?;
     } else {
         orc.prelude = std::mem::take(&mut orc.parameter_init);
         orc.live_prelude = std::mem::take(&mut orc.live_parameter_init);

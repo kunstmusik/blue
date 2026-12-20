@@ -74,9 +74,9 @@ mod xml;
 
 use auxiliary::LiveData;
 pub use csd::{
-    BlueX7Binding, ChannelPannerBinding, CompileError, GateLocator, MidiInstrumentTarget,
-    MixerGate, MixerGateBindings, PannerBindings, PlaybackParameter, RenderCsdResult,
-    RuntimeScoreCsd,
+    BlueX7Binding, ChannelPannerBinding, CompileError, CsdOptions, GateLocator, MeterBindingMap,
+    MeterChannelBinding, MeterChannelKind, MidiInstrumentTarget, MixerGate, MixerGateBindings,
+    PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd,
 };
 use format::{blue_number, java_double};
 use instrument::Arrangement;

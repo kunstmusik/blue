@@ -5,10 +5,10 @@ use arrangement_exercise::{ArrangementStep, exercise_arrangement};
 use mixer_exercise::{MixerStep, exercise_mixer};
 
 use blue_data::project::{
-    ChangeKind, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState,
-    ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit, PianoRollEdit, PianoRollTarget,
-    PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation, SelectionChange, SelectionEdit,
-    SelectionMove, StructureEdit, StructurePatch,
+    ChangeKind, CsdOptions, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch,
+    MarkerState, ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit, PianoRollEdit,
+    PianoRollTarget, PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation,
+    SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,6 +59,8 @@ struct Case {
     arrangement_steps: Option<Vec<ArrangementStep>>,
     #[serde(rename = "mixerSteps")]
     mixer_steps: Option<Vec<MixerStep>>,
+    #[serde(default)]
+    meters: bool,
 }
 
 #[derive(Deserialize)]
@@ -190,6 +192,46 @@ fn compile_pair(doc: &ProjectDocument, reject: bool, playback: bool, runtime: bo
     let outputs = compile();
     assert_eq!(compile(), outputs, "unstable CSD");
     outputs
+}
+
+fn exercise_meters(doc: &mut ProjectDocument, name: &str, diagnostics: &Value) -> Value {
+    let saved = doc.project().unwrap().save_xml();
+    let render = |doc: &ProjectDocument, emit_metering| {
+        let options = CsdOptions { emit_metering };
+        let realtime = doc.to_csd_with_options(options).unwrap();
+        let mut realtime_json = json!({"csdText": realtime.csd_text});
+        if let Some(map) = realtime.meter_binding_map {
+            realtime_json["meterBindingMap"] = json!(map);
+        }
+        let disk = doc.to_disk_csd_with_options(options).unwrap();
+        assert_eq!(disk.csd_text, doc.to_disk_csd().unwrap(), "{name}");
+        assert!(disk.meter_binding_map.is_none(), "{name}");
+        let playback = doc.to_realtime_playback_csd_with_options(options).unwrap();
+        let live = doc.to_blue_live_csd_with_options(options).unwrap();
+        assert_eq!(doc.project().unwrap().save_xml(), saved, "{name}");
+        json!({
+            "realtime": realtime_json,
+            "disk": {"csdText": disk.csd_text},
+            "realtimePlayback": playback,
+            "blueLive": live,
+        })
+    };
+    let ordinary = render(doc, false);
+    assert_eq!(
+        ordinary,
+        json!({
+            "realtime": {"csdText": doc.to_csd().unwrap()},
+            "disk": {"csdText": doc.to_disk_csd().unwrap()},
+            "realtimePlayback": doc.to_realtime_playback_csd().unwrap(),
+            "blueLive": doc.to_blue_live_csd().unwrap(),
+        }),
+        "{name}: explicit false changed default generation",
+    );
+    let metered = render(doc, true);
+    assert_eq!(&reload(doc, &saved, name), diagnostics, "{name}");
+    assert_eq!(render(doc, true), metered, "{name}: metered reload");
+    assert_eq!(render(doc, false), ordinary, "{name}: ordinary reload");
+    json!({"ordinary": ordinary, "metered": metered})
 }
 
 fn reload(doc: &mut ProjectDocument, xml: &str, name: &str) -> Value {
@@ -1007,6 +1049,12 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         return json!({
             "report": report,
             "mixer": exercise_mixer(doc, edits, &case.name),
+        });
+    }
+    if case.meters {
+        return json!({
+            "report": report,
+            "meters": exercise_meters(doc, &case.name, &json!(report.diagnostics)),
         });
     }
     let project = doc.project().unwrap();

@@ -150,8 +150,22 @@ async function chromiumHost() {
         const wasm = await import('/blue_data_wasm.js');
         await wasm.default();
         const initMs = performance.now() - start;
+        const result = driver.exerciseSelected(wasm, input);
+        const meterIndex = input.projectCases.findIndex((fixture) => fixture.meters);
+        if (meterIndex !== -1) {
+          const { BlueProject } = await import('/js/index.mjs');
+          const fixture = input.projectCases[meterIndex];
+          const project = new BlueProject(wasm);
+          try {
+            const report = project.load(fixture.xml, fixture.name, fixture.prefix);
+            if (!report.ok) throw new Error(JSON.stringify(report.diagnostics));
+            result.wrapperMeter = await project.compileWithBindings({ emitMetering: true });
+          } finally {
+            project.close();
+          }
+        }
         return {
-          ...driver.exerciseSelected(wasm, input),
+          ...result,
           initMs,
           callUs: measuring ? driver.measureCalls(wasm.TimingContext) : null,
         };
@@ -159,6 +173,14 @@ async function chromiumHost() {
       { input, measuring },
     );
     verifySelected('Chromium WASM', result);
+    const meterIndex = projectCases.findIndex((fixture) => fixture.meters);
+    if (meterIndex !== -1) {
+      assert.deepEqual(
+        result.wrapperMeter,
+        result.projects[meterIndex].meters.metered.realtime,
+        'Chromium wrapper metered standalone generation',
+      );
+    }
     if (measuring) report('Chromium', 'web', result.initMs, result.callUs);
   });
 }

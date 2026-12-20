@@ -20,6 +20,39 @@ async function interruptible(signal, work) {
   }
 }
 
+// Validate the opt-in API before superseding a running compile. Keep the
+// legacy string-returning API's option handling for existing callers.
+function bindingOptions(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new TypeError('CSD options must be a record');
+  }
+  const prototype = Object.getPrototypeOf(input);
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
+    throw new TypeError('CSD options must be a record');
+  }
+  const options = Object.create(null);
+  for (const key of Reflect.ownKeys(input)) {
+    if (
+      !['emitMetering', 'disk', 'pythonProcessor', 'signal', 'openSession', 'audioLayout'].includes(
+        key,
+      )
+    ) {
+      throw new TypeError('Unknown CSD option ' + String(key));
+    }
+    const value = input[key];
+    if (value === undefined) continue;
+    if (key === 'signal') {
+      AbortSignal.prototype.throwIfAborted.call(value);
+    } else if (key === 'openSession') {
+      if (typeof value !== 'function') throw new TypeError('openSession must be a function');
+    } else if (key !== 'audioLayout' && typeof value !== 'boolean') {
+      throw new TypeError(key + ' must be a boolean');
+    }
+    options[key] = value;
+  }
+  return options;
+}
+
 function encodeAudioLayout(layout) {
   if (typeof layout !== 'object' || layout === null) {
     throw new TypeError('Host audio layout must be a record of path channel counts');
@@ -46,7 +79,15 @@ function encodeAudioLayout(layout) {
   return JSON.stringify(counts);
 }
 
-async function withSession(handle, disk, openSession, signal, pythonProcessor, audioLayout) {
+async function withSession(
+  handle,
+  disk,
+  openSession,
+  signal,
+  pythonProcessor,
+  audioLayout,
+  options,
+) {
   // Await acquisition even after cancellation. A session arriving late is
   // still ours to dispose, but must never touch the document.
   const session = await openSession(signal);
@@ -55,8 +96,14 @@ async function withSession(handle, disk, openSession, signal, pythonProcessor, a
     while (true) {
       const input = '[' + replies.join(',') + ']';
       signal.throwIfAborted();
-      const step = JSON.parse(handle.compileStep(disk, input, pythonProcessor, audioLayout));
-      if (typeof step.csd === 'string') return step.csd;
+      const step = JSON.parse(
+        handle.compileStep(disk, input, pythonProcessor, audioLayout, options),
+      );
+      if (typeof step.csd === 'string') {
+        const result = { csdText: step.csd };
+        if (step.meterBindingMap !== undefined) result.meterBindingMap = step.meterBindingMap;
+        return result;
+      }
       if (!step.request) throw new Error('Invalid WASM compilation step');
       const reply = await interruptible(signal, () => session.resolve(step.request, signal));
       signal.throwIfAborted();
@@ -328,12 +375,29 @@ export class BlueProject {
     return JSON.parse(inverse);
   }
 
-  async compile({ disk = false, openSession, signal, pythonProcessor = false, audioLayout } = {}) {
-    const handle = this.#current();
+  async compile(options = {}) {
+    return (await this.#compile(options)).csdText;
+  }
+
+  async compileWithBindings(options = {}) {
+    const validated = bindingOptions(options);
+    return this.#compile(validated, validated.emitMetering);
+  }
+
+  async #compile(
+    { disk = false, openSession, signal, pythonProcessor = false, audioLayout } = {},
+    emitMetering = false,
+  ) {
     let layout;
     if (audioLayout !== undefined) {
       if (!openSession) throw new TypeError('Host audio layout requires an openSession callback');
       layout = encodeAudioLayout(audioLayout);
+    }
+    // A caller-owned layout getter may have synchronously closed the project.
+    const handle = this.#current();
+    const csdOptions = emitMetering && !disk ? JSON.stringify({ emitMetering }) : undefined;
+    if (csdOptions !== undefined && typeof handle.toRealtimeCSD !== 'function') {
+      throw new TypeError('Project bindings do not support metered compilation');
     }
     const previous = this.#active;
     const owner = new AbortController();
@@ -344,9 +408,19 @@ export class BlueProject {
     try {
       previous?.abort();
       const result = await interruptible(active, () => {
-        if (openSession)
-          return withSession(handle, disk, openSession, active, pythonProcessor, layout);
-        return disk ? handle.toDiskCSD() : handle.toCSD();
+        if (openSession) {
+          return withSession(
+            handle,
+            disk,
+            openSession,
+            active,
+            pythonProcessor,
+            layout,
+            csdOptions,
+          );
+        }
+        if (csdOptions !== undefined) return JSON.parse(handle.toRealtimeCSD(csdOptions));
+        return { csdText: disk ? handle.toDiskCSD() : handle.toCSD() };
       });
       active.throwIfAborted();
       return result;

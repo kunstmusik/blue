@@ -47,12 +47,15 @@ export interface ProjectBindings {
     saveXml(): string;
     edit(input: string): string;
     toCSD(): string;
+    /** Standalone realtime CSD and optional meter bindings as JSON. */
+    toRealtimeCSD?(options?: string): string;
     toDiskCSD(): string;
     compileStep(
       disk: boolean,
       replies: string,
       pythonProcessor?: boolean,
       audioLayout?: string,
+      options?: string,
     ): string;
     free(): void;
   };
@@ -787,6 +790,29 @@ export interface CompileOptions {
   audioLayout?: Readonly<Record<string, number>>;
 }
 
+export interface CsdOptions {
+  /** Include gated mixer RMS and peak taps in realtime CSD. Defaults to false. */
+  emitMetering?: boolean;
+}
+
+export type MeterChannelBinding = {
+  /** Prefix for a strip's zero-indexed meter lanes in this CSD. */
+  csdKey: string;
+  displayName: string;
+} & ({ kind: 'source' | 'sub'; channelIndex: number } | { kind: 'master'; channelIndex?: never });
+
+export interface MeterBindingMap {
+  entries: MeterChannelBinding[];
+  /** Number of output lanes per strip. */
+  nchnls: number;
+}
+
+export interface StandaloneCsdResult {
+  csdText: string;
+  /** Present when realtime metering was requested and the mixer is enabled. */
+  meterBindingMap?: MeterBindingMap;
+}
+
 export class BlueProject {
   constructor(bindings: ProjectBindings);
   load(xml: string, label: string, idPrefix: string): LoadReport;
@@ -837,5 +863,7 @@ export class BlueProject {
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;
   compile(options?: CompileOptions): Promise<string>;
+  /** Generate the standalone score and optional meter bindings in one session. */
+  compileWithBindings(options?: CompileOptions & CsdOptions): Promise<StandaloneCsdResult>;
   close(): void;
 }

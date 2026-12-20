@@ -73,7 +73,23 @@ export async function exercise(bindings, quickjs, { fixtures, failure, loop, jav
         };
         const csd = await project.compile({ disk, openSession, audioLayout: fixture.audioLayout });
         if (saved !== project.saveXml()) throw new Error('Compilation changed XML');
-        results.push({ csd, log });
+        const result = { csd, log: [...log] };
+        results.push(result);
+        if (fixture.audio) {
+          // Reuse the same observations, with an independent host for this request.
+          const original = result.log;
+          log.length = 0;
+          const metered = await project.compileWithBindings({
+            disk,
+            openSession,
+            audioLayout: fixture.audioLayout,
+            emitMetering: true,
+          });
+          if (original.length !== log.length || original.some((entry, i) => entry !== log[i]))
+            throw new Error('Metering changed the host request sequence');
+          if (saved !== project.saveXml()) throw new Error('Metering changed XML');
+          result.metered = metered;
+        }
       }
     }
     for (const { xml, disk, replies } of java) {

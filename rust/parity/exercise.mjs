@@ -1102,6 +1102,52 @@ function exerciseMixer(handle, edits) {
   return { before, steps, reopened, diagnostics: report.diagnostics };
 }
 
+function exerciseMeters(handle, name, diagnostics) {
+  const saved = handle.saveXml();
+  const revision = handle.revision();
+  for (const malformed of ['{', 'null', '[]', '{"unknown":true}', '{"emitMetering":1}']) {
+    expectError(() => handle.toRealtimeCSD(malformed));
+    expectError(() => handle.toRealtimePlaybackCSD(malformed));
+    expectError(() => handle.toBlueLiveCSD(malformed));
+    expectError(() => handle.compileStep(true, '[]', undefined, undefined, malformed));
+  }
+  if (handle.saveXml() !== saved || handle.revision() !== revision)
+    throw new Error(name + ': invalid meter options changed the project');
+  const render = (options) => {
+    const realtime = JSON.parse(handle.toRealtimeCSD(options));
+    const disk = JSON.parse(handle.compileStep(true, '[]', undefined, undefined, options));
+    const realtimePlayback = JSON.parse(handle.toRealtimePlaybackCSD(options));
+    const blueLive = JSON.parse(handle.toBlueLiveCSD(options));
+    const hosted = JSON.parse(handle.compileStep(false, '[]', undefined, undefined, options));
+    const { csdText, ...bindings } = realtime;
+    if (JSON.stringify(hosted) !== JSON.stringify({ csd: csdText, ...bindings }))
+      throw new Error(name + ': host-free compile step differs from standalone realtime');
+    if (disk.csd !== handle.toDiskCSD() || Object.keys(disk).length !== 1)
+      throw new Error(name + ': disk render changed or returned meter metadata');
+    if (handle.saveXml() !== saved) throw new Error(name + ': compiling changed the project');
+    return { realtime, disk: { csdText: disk.csd }, realtimePlayback, blueLive };
+  };
+  const ordinary = render('{"emitMetering":false}');
+  const defaults = {
+    realtime: { csdText: handle.toCSD() },
+    disk: { csdText: handle.toDiskCSD() },
+    realtimePlayback: JSON.parse(handle.toRealtimePlaybackCSD()),
+    blueLive: JSON.parse(handle.toBlueLiveCSD()),
+  };
+  if (JSON.stringify(ordinary) !== JSON.stringify(defaults))
+    throw new Error(name + ': explicit false changed default generation');
+  const emit = '{"emitMetering":true}';
+  const metered = render(emit);
+  const report = JSON.parse(handle.loadXml(saved, 'saved.blue', 'meter-reload'));
+  if (!report.ok || JSON.stringify(report.diagnostics) !== JSON.stringify(diagnostics))
+    throw new Error(name + ': reload changed the meter fixture diagnostics');
+  if (JSON.stringify(render(emit)) !== JSON.stringify(metered))
+    throw new Error(name + ': reload changed metered generation');
+  if (JSON.stringify(render('{"emitMetering":false}')) !== JSON.stringify(ordinary))
+    throw new Error(name + ': reload changed ordinary generation');
+  return { ordinary, metered };
+}
+
 export function exerciseProjects(Project, cases, { canonical, voice }) {
   const handle = new Project();
   const independent = new Project();
@@ -1151,6 +1197,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         pianoRollSteps,
         arrangementSteps,
         mixerSteps,
+        meters,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -1176,6 +1223,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
         if (mixerSteps) return { report, mixer: exerciseMixer(handle, mixerSteps) };
+        if (meters) return { report, meters: exerciseMeters(handle, name, report.diagnostics) };
         let reopen;
         function reload(saved) {
           const status = JSON.parse(handle.loadXml(saved, 'saved.blue', 'reload'));

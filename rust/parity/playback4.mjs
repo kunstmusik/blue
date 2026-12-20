@@ -1,10 +1,11 @@
 // TypeScript's Channel instance numbers change on every new project. Map
 // these references to the persistent level IDs, including signature edges.
+import { portableMap } from './meters63.mjs';
 import { referenceRequire } from './reference-build.mjs';
 const { sortSubChannelsForRendering } = referenceRequire('mixer/mute-solo-policy.js');
 const { buildRuntimeScoreCSD } = referenceRequire('blue-data/csd-policy.js');
 
-function playback(result, project) {
+export function playback(result, project) {
   const start = project.getRenderStartTime();
   const mixer = project.getMixer();
   const stored = [...mixer.getAllSourceChannels(), ...mixer.getSubChannels(), mixer.getMaster()];
@@ -58,7 +59,9 @@ function playback(result, project) {
     parameterChannels: Object.fromEntries(b.parameterChannels),
     directGlobalChannels: Object.fromEntries(b.directGlobalChannels),
   }));
-  const copy = JSON.parse(JSON.stringify({ ...result, parameters, blueX7Bindings }));
+  const { meterBindingMap, ...render } = result;
+  const copy = JSON.parse(JSON.stringify({ ...render, parameters, blueX7Bindings }));
+  if (meterBindingMap) copy.meterBindingMap = portableMap(meterBindingMap);
   for (const binding of copy.pannerBindings?.channels ?? []) {
     binding.channelIdentity = channels[binding.channelOrdinal].getLevelParameter().getUniqueId();
   }

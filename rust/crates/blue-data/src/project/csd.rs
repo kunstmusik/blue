@@ -1,8 +1,10 @@
 //! Realtime, disk, playback and Blue Live CSD generation. No engine or filesystem access.
 //! Follows @blue/data blue-data/csd-policy.ts and csd-parameter-score.ts (MIT).
+mod meters;
 mod orchestra;
 mod playback;
 mod tempo;
+pub use meters::{MeterBindingMap, MeterChannelBinding, MeterChannelKind};
 pub(super) use orchestra::{mixer_calls, track_clip_output};
 pub(super) use playback::authored_tempo;
 pub use playback::{
@@ -40,6 +42,15 @@ impl fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
+/// Explicit generation requests for a disposable CSD.
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct CsdOptions {
+    /// Generate mixer output taps for realtime, Playback or Blue Live.
+    /// This request is independent of the saved mixer presentation settings.
+    pub emit_metering: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
     Realtime,
@@ -76,6 +87,26 @@ impl ProjectDocument {
         channels: &HashMap<String, u32>,
         host: &'a mut super::CompileHost<'a>,
     ) -> Result<String, CompileError> {
+        self.compile_with_host_audio_layout_and_options(
+            disk,
+            python_processor,
+            channels,
+            CsdOptions::default(),
+            host,
+        )
+        .map(|result| result.csd_text)
+    }
+
+    /// Compile the standalone score using host services and return its meter bindings.
+    /// The CSD carries the same score and initial controls as the string-only method.
+    pub fn compile_with_host_audio_layout_and_options<'a>(
+        &self,
+        disk: bool,
+        python_processor: bool,
+        channels: &HashMap<String, u32>,
+        options: CsdOptions,
+        host: &'a mut super::CompileHost<'a>,
+    ) -> Result<RenderCsdResult, CompileError> {
         let project = self.compilable()?;
         let mut session = super::host::Session {
             callback: Some(host),
@@ -83,17 +114,16 @@ impl ProjectDocument {
             track_channels: HashMap::new(),
         };
         project.score.on_load(project.live.sounds(), &mut session)?;
-        project
-            .compile_session(
-                if disk {
-                    Profile::Disk
-                } else {
-                    Profile::Realtime
-                },
-                &mut session,
-                channels,
-            )
-            .map(|result| result.csd_text)
+        project.compile_session(
+            if disk {
+                Profile::Disk
+            } else {
+                Profile::Realtime
+            },
+            options,
+            &mut session,
+            channels,
+        )
     }
 
     fn compilable(&self) -> Result<&BlueData, CompileError> {
@@ -112,27 +142,65 @@ impl ProjectDocument {
         self.compilable()?.to_csd()
     }
 
+    /// Build a standalone realtime CSD and its requested meter bindings.
+    pub fn to_csd_with_options(
+        &self,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
+        self.compilable()?.to_csd_with_options(options)
+    }
+
     /// Build a disk-render snapshot only if the latest load succeeded.
     pub fn to_disk_csd(&self) -> Result<String, CompileError> {
         self.compilable()?.to_disk_csd()
+    }
+
+    /// Build a disk-render CSD. Disk always suppresses meter generation.
+    pub fn to_disk_csd_with_options(
+        &self,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
+        self.compilable()?.to_disk_csd_with_options(options)
     }
 }
 
 impl BlueData {
     /// Generate an owned realtime CSD without executing code or changing this model.
     pub fn to_csd(&self) -> Result<String, CompileError> {
-        self.compile(Profile::Realtime)
+        self.to_csd_with_options(CsdOptions::default())
             .map(|result| result.csd_text)
+    }
+
+    /// Generate a standalone realtime CSD and its requested meter bindings.
+    pub fn to_csd_with_options(
+        &self,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
+        self.compile(Profile::Realtime, options)
     }
 
     /// Use the disk audio settings and optionally render the entire project.
     pub fn to_disk_csd(&self) -> Result<String, CompileError> {
-        self.compile(Profile::Disk).map(|result| result.csd_text)
+        self.to_disk_csd_with_options(CsdOptions::default())
+            .map(|result| result.csd_text)
     }
 
-    fn compile(&self, profile: Profile) -> Result<RenderCsdResult, CompileError> {
+    /// Generate a disk-render CSD. Disk always suppresses meter generation.
+    pub fn to_disk_csd_with_options(
+        &self,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
+        self.compile(Profile::Disk, options)
+    }
+
+    fn compile(
+        &self,
+        profile: Profile,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
         self.compile_session(
             profile,
+            options,
             &mut super::host::Session::default(),
             &HashMap::new(),
         )
@@ -140,6 +208,7 @@ impl BlueData {
     fn compile_session(
         &self,
         profile: Profile,
+        options: CsdOptions,
         session: &mut super::host::Session<'_>,
         layout: &HashMap<String, u32>,
     ) -> Result<RenderCsdResult, CompileError> {
@@ -211,6 +280,7 @@ impl BlueData {
             orchestra::OutputLayout {
                 count,
                 mono_tracks: &mono_tracks,
+                emit_metering: profile != Profile::Disk && options.emit_metering,
             },
             profile == Profile::Disk,
             start,
@@ -280,6 +350,7 @@ impl BlueData {
         if matches!(profile, Profile::Playback | Profile::Live) {
             self.bind_playback(&mut result, &arrangement, &instruments.gates, profile)?;
         }
+        result.meter_binding_map = instruments.meter_binding_map;
         Ok(result)
     }
 

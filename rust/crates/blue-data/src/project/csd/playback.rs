@@ -1,7 +1,10 @@
 //! Disposable playback state. The TS reference is blue-data/csd-policy.ts
 //! (MIT). Java CSDRender also omits the timeline for Blue Live, but adds
 //! arrangement Global Score and expands macros where TypeScript uses raw text.
-use super::{BlueData, CompileError, Profile, ProjectDocument, orchestra::Orchestra};
+use super::{
+    BlueData, CompileError, CsdOptions, MeterBindingMap, Profile, ProjectDocument,
+    orchestra::Orchestra,
+};
 use serde::Serialize;
 use std::fmt::Write;
 mod gates;
@@ -19,6 +22,8 @@ pub struct RenderCsdResult {
     pub midi_instrument_targets: Vec<MidiInstrumentTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mixer_gate_bindings: Option<MixerGateBindings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meter_binding_map: Option<MeterBindingMap>,
     // No supported source emits these yet.
     pub string_channels: [(); 0],
     #[serde(rename = "blueX7Bindings")]
@@ -35,6 +40,7 @@ impl RenderCsdResult {
             live_only_always_on_notes: vec![],
             midi_instrument_targets: vec![],
             mixer_gate_bindings: None,
+            meter_binding_map: None,
             string_channels: [],
             blue_x7_bindings: vec![],
             panner_bindings: None,
@@ -121,24 +127,57 @@ pub struct ChannelPannerBinding {
 impl ProjectDocument {
     /// Generate a disposable timeline CSD with its host control bindings.
     pub fn to_realtime_playback_csd(&self) -> Result<RenderCsdResult, CompileError> {
-        self.compilable()?.to_realtime_playback_csd()
+        self.to_realtime_playback_csd_with_options(CsdOptions::default())
+    }
+
+    /// Generate the timeline with host control bindings and optional meters.
+    pub fn to_realtime_playback_csd_with_options(
+        &self,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
+        self.compilable()?
+            .to_realtime_playback_csd_with_options(options)
     }
     /// Generate Blue Live startup, including MIDI targets and all-notes-off.
     /// The timeline and individual Live triggers are not scheduled here.
     pub fn to_blue_live_csd(&self) -> Result<RenderCsdResult, CompileError> {
-        self.compilable()?.to_blue_live_csd()
+        self.to_blue_live_csd_with_options(CsdOptions::default())
+    }
+
+    /// Generate Blue Live startup with optional meters.
+    pub fn to_blue_live_csd_with_options(
+        &self,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
+        self.compilable()?.to_blue_live_csd_with_options(options)
     }
 }
 
 impl BlueData {
     /// Generate a disposable timeline CSD with its host control bindings.
     pub fn to_realtime_playback_csd(&self) -> Result<RenderCsdResult, CompileError> {
-        self.compile(Profile::Playback)
+        self.to_realtime_playback_csd_with_options(CsdOptions::default())
+    }
+
+    /// Generate the timeline with host control bindings and optional meters.
+    pub fn to_realtime_playback_csd_with_options(
+        &self,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
+        self.compile(Profile::Playback, options)
     }
     /// Generate Blue Live startup, including MIDI targets and all-notes-off.
     /// The timeline and individual Live triggers are not scheduled here.
     pub fn to_blue_live_csd(&self) -> Result<RenderCsdResult, CompileError> {
-        self.compile(Profile::Live)
+        self.to_blue_live_csd_with_options(CsdOptions::default())
+    }
+
+    /// Generate Blue Live startup with optional meters.
+    pub fn to_blue_live_csd_with_options(
+        &self,
+        options: CsdOptions,
+    ) -> Result<RenderCsdResult, CompileError> {
+        self.compile(Profile::Live, options)
     }
 
     fn live_ids(&self) -> impl Iterator<Item = &str> {
