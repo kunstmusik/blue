@@ -2,8 +2,8 @@
 //! Public wire patches carry a revision. Only an opaque inverse can revisit
 //! its previous history state, and only from its exact successor.
 use super::{
-    EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectDocument, ProjectEdit,
-    ProjectPatch, RenderRange, TransportPatch,
+    EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectCodeField,
+    ProjectCodePatch, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
     editing::TextOrigin,
     instrument::editing::ArrangementAction,
     markers::MarkerAction,
@@ -84,6 +84,7 @@ impl Eq for HistoryState {}
 #[derive(Clone, Debug)]
 pub enum ProjectOperation {
     Text(ProjectPatch),
+    ProjectCode(ProjectCodePatch),
     ProjectOpcode(super::ProjectOpcodePatch),
     ProjectOpcodeDefinition(super::ProjectOpcodeDefinitionPatch),
     Arrangement(super::ArrangementPatch),
@@ -109,6 +110,7 @@ pub enum ChangeKind {
         score: bool,
         instrument: bool,
     },
+    ProjectCode(ProjectCodeField),
     ProjectOpcode,
     Transport,
     Marker,
@@ -170,6 +172,10 @@ enum UndoOperation {
         target: Option<String>,
         edit: ProjectEdit,
     },
+    ProjectCode {
+        field: ProjectCodeField,
+        text: String,
+    },
     ProjectOpcode {
         id: String,
         text: ProjectOpcodeText,
@@ -213,6 +219,14 @@ impl ProjectOperation {
                 UndoOperation::Text {
                     target: patch.target,
                     edit: patch.edit,
+                },
+            ),
+            Self::ProjectCode(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ProjectCode {
+                    field: patch.field,
+                    text: patch.text,
                 },
             ),
             Self::ProjectOpcode(patch) => (
@@ -374,6 +388,7 @@ impl ProjectDocument {
                     TextOrigin::Command
                 },
             )?,
+            UndoOperation::ProjectCode { field, text } => self.swap_project_code(*field, text)?,
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,
             UndoOperation::ProjectOpcodeDefinition(action) => {
                 self.swap_project_opcode_definition(action)?

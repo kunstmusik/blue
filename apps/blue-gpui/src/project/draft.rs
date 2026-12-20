@@ -1,11 +1,15 @@
-//! A single shared draft captures the selected score, assignment and title
+//! A single shared draft captures the project code, score, assignment and title
 //! against the same document revision. All confirmations check the live buffers.
+mod code;
 mod instrument;
+use code::CodeDraft;
 pub(crate) use instrument::InstrumentTab;
 pub(super) use instrument::InstrumentTabs;
 
 use super::{ProjectEditor, ScoreRevealed, ScoreTarget};
-use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectPatch, StructureChange};
+use blue_data::project::{
+    InstrumentEdit, ProjectCodeField, ProjectCodePatch, ProjectEdit, ProjectPatch, StructureChange,
+};
 use gpui_kit::{
     component::input::{EditorState, InputEvent, Rope, TabSize},
     *,
@@ -16,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 struct Values {
     title: Rope,
     score: Rope,
+    code: [Rope; 3],
     instrument: [Option<Rope>; InstrumentTab::EDITABLE.len()],
 }
 
@@ -46,6 +51,7 @@ pub(crate) struct Draft {
     _subscriptions: Vec<Subscription>,
     pub(crate) title: Entity<EditorState>,
     pub(crate) score: Entity<EditorState>,
+    code: CodeDraft,
     pub(crate) body: Option<Entity<EditorState>>,
     always_on: Option<Entity<EditorState>>,
     global_orc: Option<Entity<EditorState>>,
@@ -56,11 +62,18 @@ pub(crate) struct Draft {
 
 impl Draft {
     fn editors(&self) -> impl Iterator<Item = &Entity<EditorState>> {
-        [&self.title, &self.score].into_iter().chain(
-            InstrumentTab::EDITABLE
-                .into_iter()
-                .filter_map(|tab| self.instrument_editor(tab)),
-        )
+        [&self.title, &self.score]
+            .into_iter()
+            .chain(self.code.editors())
+            .chain(
+                InstrumentTab::EDITABLE
+                    .into_iter()
+                    .filter_map(|tab| self.instrument_editor(tab)),
+            )
+    }
+
+    pub(super) fn code_changes(&self, cx: &App) -> Vec<ProjectCodePatch> {
+        self.code.changes(&self.base, cx)
     }
 
     fn instrument_pending(&self, cx: &App) -> bool {
@@ -140,6 +153,19 @@ impl ProjectEditor {
         self.build_draft(None, Some(target), window, cx);
     }
 
+    pub(crate) fn project_code_editor(
+        &self,
+        field: ProjectCodeField,
+    ) -> Option<&Entity<EditorState>> {
+        Some(self.draft.as_ref()?.code.editor(field))
+    }
+
+    pub(crate) fn project_code_composing(&self, cx: &App) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| draft.code.composing(cx))
+    }
+
     pub(crate) fn selected_instrument(&self) -> Option<&str> {
         self.draft.as_ref()?.instrument_id.as_deref()
     }
@@ -209,6 +235,13 @@ impl ProjectEditor {
                 })
             });
         let score = score_buffer(previous, score_id, original, window, cx);
+        let code = CodeDraft::new(
+            previous.map(|draft| &draft.code),
+            h.document(),
+            cx.weak_entity(),
+            window,
+            cx,
+        );
         // Replacement can preserve the key and identical field text. Old
         // input handles and local undo belong to the prior instrument.
         let retained_instrument = previous.filter(|draft| {
@@ -234,6 +267,7 @@ impl ProjectEditor {
             base,
             title,
             score,
+            code,
             body,
             always_on,
             global_orc,
@@ -273,6 +307,12 @@ impl ProjectEditor {
             self.instrument_tabs.reset_content(builder);
         }
         if let Some(previous) = previous {
+            // A retained buffer can still show suggestions for a renamed UDO,
+            // including when its frame did not dispatch the project command.
+            previous
+                .code
+                .editor(ProjectCodeField::GlobalOrchestra)
+                .update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
             if let Some(input) = previous.instrument_editor(previous_tab) {
                 input.update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
             }
@@ -293,7 +333,7 @@ impl ProjectEditor {
                 }
                 editor
             } else {
-                None
+                previous.code.focus_replacement(&draft.code, window, cx)
             };
             if let Some(editor) = focus {
                 editor.update(cx, |e, cx| e.focus(window, cx));
@@ -309,6 +349,7 @@ impl ProjectEditor {
         let Some(d) = &self.draft else { return false };
         d.title.read(cx).text() != d.base.edit.title.as_deref().unwrap()
             || d.score.read(cx).text() != d.base.edit.score_text.as_deref().unwrap()
+            || d.code.pending(cx)
             || d.instrument_pending(cx)
     }
 
@@ -374,8 +415,9 @@ impl ProjectEditor {
         }
     }
 
-    fn can_select(&self, target: &Target) -> bool {
+    fn can_select(&self, target: &Target, cx: &App) -> bool {
         self.prompt.is_none()
+            && !self.project_code_composing(cx)
             && self.draft.is_some()
             && match target {
                 Target::Score(id) => self.session.targets.iter().any(|score| score.id == *id),
@@ -406,7 +448,7 @@ impl ProjectEditor {
     // An event can be delivered after another edit has changed the draft.
     // Recheck its authority before Workbench applies text or reveals a pane.
     pub(crate) fn selection_is_current(&self, selection: &Selection, cx: &App) -> bool {
-        self.can_select(&selection.target)
+        self.can_select(&selection.target, cx)
             && selection.revision == self.revision
             && selection.values == self.draft_values(cx)
     }
@@ -433,7 +475,7 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_select(target) {
+        if !self.can_select(target, cx) {
             return;
         }
         if let Target::Object(key) = target {
@@ -485,7 +527,7 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_select(&target) {
+        if !self.can_select(&target, cx) {
             return;
         }
         let same = self.matches_target(&target);
@@ -501,9 +543,7 @@ impl ProjectEditor {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Switch with pending project edits?",
-            Some(
-                "Apply or discard all pending title, score and instrument edits before switching.",
-            ),
+            Some("Apply or discard all pending project text before switching."),
             &["Cancel", "Apply", "Discard"],
             cx,
         );
@@ -623,6 +663,7 @@ impl ProjectEditor {
         Some(Values {
             title: draft.title.read(cx).text().clone(),
             score: draft.score.read(cx).text().clone(),
+            code: draft.code.values(cx),
             instrument: InstrumentTab::EDITABLE.map(|tab| {
                 draft
                     .instrument_editor(tab)

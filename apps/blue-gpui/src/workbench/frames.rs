@@ -293,6 +293,13 @@ impl Workbench {
             ),
         ]
         .into_iter()
+        .chain(PanelKey::PROJECT_CODE.into_iter().map(|key| {
+            let editor = key
+                .project_code()
+                .and_then(|field| p.project_code_editor(field))
+                .cloned();
+            (key, editor)
+        }))
         .filter_map(|(key, editor)| {
             let id = self.pane_for(key, cx)?.entity_id().into();
             self.frames.host(id)?;
@@ -663,6 +670,7 @@ impl Workbench {
         if self.frame_prompt_active(cx)
             || self.library_composing(cx)
             || self.arrangement_editing(cx)
+            || self.project_code_composing(cx)
             || self.timeline_renaming(cx)
             || self.property_draft(cx)
             || self.score_editor_draft(cx)

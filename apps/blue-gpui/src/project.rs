@@ -36,6 +36,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Transport(p) if p.range.end < 0. => "Set render start",
             ProjectOperation::Transport(_) => "Set render range",
             ProjectOperation::Text(_) => "Edit project",
+            ProjectOperation::ProjectCode(p) => p.field.label(),
             ProjectOperation::Arrangement(p) => p.op.label(),
             ProjectOperation::Marker(p) => p.op.label(),
             ProjectOperation::ProjectOpcode(p) => p.label(),
@@ -337,6 +338,10 @@ impl ProjectEditor {
         };
         cx.notify();
         self.message.clear();
+        if self.project_code_composing(cx) {
+            self.message = "Finish composing text in the project code editor first.".into();
+            return false;
+        }
         self.revision += 1;
         if matches!(cmd, Command::Discard) {
             self.reset_draft(window, cx);
@@ -372,6 +377,7 @@ impl ProjectEditor {
                 title: draft.title.read(cx).value().to_string(),
                 score: draft.score.read(cx).value().to_string(),
                 instrument: draft.instrument_edit(cx),
+                code: draft.code_changes(cx),
             },
         };
         let outcome = match self

@@ -4,8 +4,8 @@ use super::{
 };
 use crate::history::{CommandError, ProjectHistory};
 use blue_data::project::{
-    ChangeKind, InstrumentEdit, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation,
-    ProjectPatch, ScoreTarget, Transport,
+    ChangeKind, EditError, InstrumentEdit, InstrumentTarget, MarkerState, ProjectCodePatch,
+    ProjectDocument, ProjectOperation, ProjectPatch, ScoreTarget, Transport,
 };
 use std::{
     io,
@@ -28,6 +28,7 @@ pub(super) enum Edit<'a> {
         title: String,
         score: String,
         instrument: Option<InstrumentEdit>,
+        code: Vec<ProjectCodePatch>,
     },
     Operation(ProjectOperation, &'static str, Option<&'a str>),
     Undo,
@@ -315,6 +316,7 @@ impl ProjectSession {
                 title,
                 score,
                 instrument,
+                code,
             } => {
                 let kind = instrument.as_ref().and_then(|edit| {
                     self.instruments
@@ -322,7 +324,37 @@ impl ProjectSession {
                         .find(|row| row.id == edit.target)
                         .map(|row| row.kind)
                 });
-                history.commit(base, title, score, instrument, kind)
+                // All code buffers were captured at the same project revision.
+                // Validate them before the ordinary text commit can consume redo.
+                if !code.is_empty() {
+                    let ordinary_changed = base.edit.title.as_deref() != Some(title.as_str())
+                        || base.edit.score_text.as_deref() != Some(score.as_str())
+                        || base.edit.instrument != instrument;
+                    let steps = code.len() as u32 + u32::from(ordinary_changed);
+                    history
+                        .document()
+                        .revision()
+                        .checked_add(steps)
+                        .ok_or(EditError::RevisionExhausted)?;
+                }
+                for patch in &code {
+                    history.document().validate_project_code(patch)?;
+                }
+                let mut change = history.commit(base, title, score, instrument, kind)?;
+                for mut patch in code {
+                    // The ordinary text operation and earlier code operations
+                    // cannot change the backing text of this distinct field.
+                    patch.revision = history.document().revision();
+                    let label = patch.field.label();
+                    let field_change = history.perform(
+                        ProjectOperation::ProjectCode(patch),
+                        label,
+                        &self.selected,
+                        None,
+                    )?;
+                    change = change.or(field_change);
+                }
+                Ok(change)
             }
             Edit::Operation(operation, label, editor) => {
                 history.perform(operation, label, &self.selected, editor)
@@ -427,6 +459,7 @@ mod tests {
             title: title.into(),
             score: base.edit.score_text.clone().unwrap(),
             instrument: None,
+            code: Vec::new(),
         }
     }
 

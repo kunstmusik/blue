@@ -318,12 +318,17 @@ impl Workbench {
         p.can_set_range(cx)
     }
 
+    pub(super) fn project_code_composing(&self, cx: &App) -> bool {
+        matches!(&self.playback, Playback::Project(project) if project.read(cx).project_code_composing(cx))
+    }
+
     pub(super) fn settle_editor_drafts(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.settle_opcodes(window, cx)
+        !self.project_code_composing(cx)
+            && self.settle_opcodes(window, cx)
             && self.settle_mixer(None, window, cx)
             && self.settle_effects(window, cx)
             && self.settle_arrangement(window, cx)

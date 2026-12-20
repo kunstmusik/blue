@@ -29,6 +29,7 @@ import {
   type PianoNoteDetails,
   type PianoNotePaste,
   type ProjectBindings,
+  type ProjectCodePatch,
   type ProjectOpcodeDefinitionPatch,
   type ProjectOpcodePatch,
   type ProjectOpcodeSource,
@@ -47,6 +48,20 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     {
       const opcodeState: ProjectOpcodeState = project.projectOpcodeState();
       const { document, revision } = opcodeState;
+      for (const field of ['tables', 'globalOrchestra', 'globalScore'] as const) {
+        const code: ProjectCodePatch = {
+          document,
+          revision,
+          field,
+          text: project.projectCode(field),
+        };
+        const edited: boolean = project.applyProjectCode(code);
+        void edited;
+        // @ts-expect-error Project editor names are closed.
+        project.applyProjectCode({ ...code, field: 'globalOrc' });
+        // @ts-expect-error Clearing a source editor requires an empty string.
+        project.applyProjectCode({ ...code, text: null });
+      }
       const opcode = opcodeState.opcodes[0];
       const destination = { document, revision, id: opcode.id };
       const style: 'CLASSIC' | 'MODERN' = opcode.style;

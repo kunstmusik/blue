@@ -1,0 +1,302 @@
+use super::{PanelKey, Playback, Workbench};
+use crate::{
+    project::ProjectEditor,
+    test_support::{SINE, open_score},
+};
+use blue_data::project::ProjectCodeField::{self, GlobalOrchestra, GlobalScore, Tables};
+use gpui_kit::{
+    self as gpui, App, Entity, Focusable, TestAppContext, VisualTestContext,
+    component::dock::PanelId,
+    component::input::{EditorState, Position},
+};
+
+const FIELDS: [(PanelKey, ProjectCodeField, &str, &str); 3] = [
+    (
+        PanelKey::Tables,
+        Tables,
+        "project-code-tables",
+        "f 21 0 1024 10 1\n\t; tables <&>\n",
+    ),
+    (
+        PanelKey::GlobalOrchestra,
+        GlobalOrchestra,
+        "project-code-global-orchestra",
+        "giProjectGain init 0.125\n\t; orc <&>\n",
+    ),
+    (
+        PanelKey::GlobalScore,
+        GlobalScore,
+        "project-code-global-score",
+        "f 0 8\n\t; score <&>\n",
+    ),
+];
+
+fn editor_for(shell: &Entity<Workbench>, cx: &App) -> Entity<ProjectEditor> {
+    let Playback::Project(project) = &shell.read(cx).playback else {
+        unreachable!()
+    };
+    project.clone()
+}
+
+fn panel(shell: &Entity<Workbench>, key: PanelKey, cx: &App) -> PanelId {
+    shell.read(cx).pane_for(key, cx).unwrap().entity_id().into()
+}
+
+fn input(
+    project: &Entity<ProjectEditor>,
+    field: ProjectCodeField,
+    cx: &App,
+) -> Entity<EditorState> {
+    project.read(cx).project_code_editor(field).unwrap().clone()
+}
+
+fn enter(
+    view: &mut VisualTestContext,
+    project: &Entity<ProjectEditor>,
+    field: ProjectCodeField,
+    text: &str,
+) -> Entity<EditorState> {
+    let input = view.update(|window, cx| {
+        let input = input(project, field, cx);
+        input.update(cx, |input, cx| input.set_value(text, window, cx));
+        input
+    });
+    view.run_until_parked();
+    input
+}
+
+fn canonical(project: &ProjectEditor, field: ProjectCodeField) -> &str {
+    project
+        .history()
+        .unwrap()
+        .document()
+        .project_code(field)
+        .unwrap()
+}
+
+#[gpui::test]
+fn project_code_shortcuts_edit_three_fields_and_restore_the_savepoint(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = open_score(cx, SINE, true);
+    let project = cx.read(|cx| editor_for(&shell, cx));
+    let initial = cx.read(|cx| {
+        let project = project.read(cx);
+        FIELDS.map(|(key, field, _, _)| {
+            let shell = shell.read(cx);
+            let tab = shell.pane_for(key, cx).unwrap();
+            assert!(shell.area.read(cx).panel(tab.entity_id().into()).is_none());
+            canonical(project, field).to_owned()
+        })
+    });
+    for (key, field, selector, text) in FIELDS {
+        view.simulate_keystrokes(key.shortcut().unwrap());
+        view.run_until_parked();
+        assert!(view.debug_bounds(selector).is_some());
+        view.update(|window, cx| {
+            assert!(
+                input(&project, field, cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            )
+        });
+        enter(&mut view, &project, field, text);
+    }
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert!(project.pending(cx));
+        assert!(!project.history().unwrap().dirty());
+        for ((_, field, _, _), text) in FIELDS.iter().zip(&initial) {
+            assert_eq!(canonical(project, *field), text);
+        }
+    });
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reloaded = ProjectEditor::open(dir.path().join("score.blue"), true);
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert!(!project.pending(cx));
+        assert!(!project.history().unwrap().dirty());
+        let csd = project.csd().unwrap();
+        assert!(csd.contains("f 21 0 1024 10 1"));
+        assert!(csd.contains("giProjectGain init 0.125"));
+        assert!(csd.contains("f 0 8"));
+        for (_, field, _, text) in FIELDS {
+            assert_eq!(canonical(project, field), text);
+            assert_eq!(canonical(&reloaded, field), text);
+        }
+        assert_eq!(project.csd(), reloaded.csd());
+    });
+
+    for ((_, field, _, _), text) in FIELDS.iter().zip(&initial).rev() {
+        cx.read(|cx| {
+            assert_eq!(
+                project.read(cx).history().unwrap().undo_label(),
+                Some(field.label())
+            )
+        });
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        cx.read(|cx| {
+            let project = project.read(cx);
+            assert_eq!(canonical(project, *field), text);
+            assert!(project.history().unwrap().dirty());
+        });
+    }
+    for (_, field, _, text) in FIELDS {
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+        cx.read(|cx| assert_eq!(canonical(project.read(cx), field), text));
+    }
+    cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn invalid_project_code_retains_all_drafts_and_existing_redo(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    let project = cx.read(|cx| editor_for(&shell, cx));
+    view.dispatch_action(crate::ShowTables);
+    view.run_until_parked();
+    let initial = cx.read(|cx| canonical(project.read(cx), Tables).to_owned());
+    enter(&mut view, &project, Tables, "f 2 0 1024 10 1");
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+
+    let tables = enter(&mut view, &project, Tables, "f 9 0 1024 10 1");
+    let score = enter(&mut view, &project, GlobalScore, "f 0 9\0");
+    let title = view.update(|window, cx| {
+        let title = project.read(cx).draft.as_ref().unwrap().title.clone();
+        title.update(cx, |title, cx| {
+            title.set_value("Unpublished title", window, cx)
+        });
+        title
+    });
+    view.run_until_parked();
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("XML"));
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert!(project.pending(cx));
+        assert_eq!(canonical(project, Tables), initial);
+        assert_eq!(tables.read(cx).text(), "f 9 0 1024 10 1");
+        assert_eq!(score.read(cx).text(), "f 0 9\0");
+        assert_eq!(title.read(cx).text(), "Unpublished title");
+        let history = project.history().unwrap();
+        assert!(!history.dirty());
+        assert_eq!(history.redo_label(), Some("Edit Tables"));
+    });
+
+    view.dispatch_action(crate::DiscardProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert!(!project.pending(cx));
+        assert_eq!(canonical(project, Tables), "f 2 0 1024 10 1");
+    });
+}
+
+#[gpui::test]
+fn floating_project_code_keeps_focus_and_scope_after_replay(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, SINE, true);
+    let (_other, other_shell, mut other) = open_score(cx, SINE, true);
+    let project = cx.read(|cx| editor_for(&shell, cx));
+    let other_project = cx.read(|cx| editor_for(&other_shell, cx));
+    main.dispatch_action(crate::ShowGlobalOrchestra);
+    main.run_until_parked();
+    let id = cx.read(|cx| panel(&shell, PanelKey::GlobalOrchestra, cx));
+    main.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.float_panels(id, false, window, cx))
+    });
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(id).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    main.dispatch_action(crate::ShowGlobalOrchestra);
+    main.run_until_parked();
+    child.run_until_parked();
+    child.update(|window, cx| {
+        assert!(
+            input(&project, GlobalOrchestra, cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        )
+    });
+    enter(&mut child, &project, GlobalOrchestra, "giGlobal init 21");
+    child.dispatch_action(crate::ApplyProject);
+    child.run_until_parked();
+    let committed = cx.read(|cx| input(&project, GlobalOrchestra, cx));
+    main.dispatch_action(crate::UndoProject);
+    main.run_until_parked();
+    child.run_until_parked();
+    child.update(|window, cx| {
+        let next = input(&project, GlobalOrchestra, cx);
+        assert_ne!(next, committed);
+        assert!(next.focus_handle(cx).is_focused(window));
+        assert_ne!(
+            canonical(project.read(cx), GlobalOrchestra),
+            "giGlobal init 21"
+        );
+    });
+
+    other.dispatch_action(crate::ShowGlobalOrchestra);
+    other.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            canonical(project.read(cx), GlobalOrchestra),
+            canonical(other_project.read(cx), GlobalOrchestra)
+        );
+        assert!(!other_project.read(cx).history().unwrap().dirty());
+        assert_eq!(shell.read(cx).frames.host(id).unwrap().0, host);
+    });
+}
+
+#[gpui::test]
+fn only_global_orchestra_completes_project_udos(cx: &mut TestAppContext) {
+    let xml = include_str!("../../../../rust/fixtures/instrument-udos.blue");
+    let (_dir, shell, mut view) = open_score(cx, xml, true);
+    let project = cx.read(|cx| editor_for(&shell, cx));
+    view.dispatch_action(crate::ShowGlobalOrchestra);
+    view.run_until_parked();
+    enter(&mut view, &project, Tables, "; independent revision");
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    let orchestra = view.update(|window, cx| {
+        let editor = input(&project, GlobalOrchestra, cx);
+        editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(Position::new(0, 0), window, cx);
+            editor.show_completions(window, cx);
+        });
+        editor
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let menu = orchestra.read(cx).completion_menu_state();
+        let [udo] = menu.items.as_slice() else {
+            panic!("expected just the project definition")
+        };
+        assert_eq!(udo.label, "ToneGain");
+        assert!(udo.detail.as_deref().unwrap().ends_with("Project UDO"));
+        for field in [Tables, GlobalScore] {
+            assert!(
+                input(&project, field, cx)
+                    .read(cx)
+                    .lsp()
+                    .completion_provider
+                    .is_none()
+            );
+        }
+        assert!(menu.open);
+    });
+    // Undo a different editor while retaining the Global Orchestra input.
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(input(&project, GlobalOrchestra, cx), orchestra);
+        assert!(!orchestra.read(cx).completion_menu_state().open);
+    });
+}

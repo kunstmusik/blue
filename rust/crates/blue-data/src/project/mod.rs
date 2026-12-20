@@ -18,6 +18,8 @@ pub use bsb::{
     BsbPreset, BsbPresetEdit, BsbPresetNode, BsbProperty, BsbResolution, BsbWidget, BsbWidgetType,
 };
 mod clips;
+mod code;
+pub use code::{ProjectCodeField, ProjectCodePatch};
 mod coordinate;
 mod csd;
 mod engine_plan;

@@ -319,6 +319,22 @@ export function projectSuite(matches, prefixes = new Map()) {
         arrangementSteps,
       });
       expected.push(arrangementReference(name, xml, arrangementSteps, instrumentReference, load));
+    } else if (options?.projectCode) {
+      const { projectCode } = options;
+      const prefix = prefixes.get(name) ?? randomUUID();
+      const project = load(xml);
+      assignIds(project, prefix);
+      cases.push({ name, xml, edit: {}, prefix, projectCode });
+      for (const [field, text] of projectCode) {
+        if (field === 'tables') project.getTableSet().setTables(text);
+        else if (field === 'globalOrchestra') project.getGlobalOrcSco().setGlobalOrc(text);
+        else if (field === 'globalScore') project.getGlobalOrcSco().setGlobalSco(text);
+        else throw new Error('Unknown project field ' + field);
+      }
+      const state = (p) => ({ xml: p.saveToString(), ...compilePair(p, () => p.saveToString()) });
+      const projectSource = state(project);
+      assert.deepEqual(state(load(projectSource.xml)), projectSource);
+      expected.push({ report: { ok: true, diagnostics: [] }, projectSource });
     } else if (options?.projectOpcodeSteps) {
       const { projectOpcodeSteps } = options;
       const prefix = prefixes.get(name) ?? randomUUID();
@@ -1087,7 +1103,12 @@ function verifyProjects(host, results, cases, expected) {
       );
       continue;
     }
-    if (reference?.arrangement || reference?.automation || reference?.projectOpcodes) {
+    if (
+      reference?.arrangement ||
+      reference?.automation ||
+      reference?.projectSource ||
+      reference?.projectOpcodes
+    ) {
       assert.deepEqual(result, reference, label);
       continue;
     }
@@ -1171,6 +1192,7 @@ function verifyProjects(host, results, cases, expected) {
       test.patternGridSteps ||
       test.pianoRollSteps ||
       test.arrangementSteps ||
+      test.projectCode ||
       test.projectOpcodeSteps ||
       test.automation ||
       test.automationPlayback ||

@@ -224,10 +224,17 @@ Use **Window → Editors**, **Properties** and **Output** to bring a tab forward
 | Score                   | Cmd/Ctrl+1       |
 | Orchestra               | Cmd/Ctrl+2       |
 | UDOs                    | Cmd/Ctrl+3       |
+| Tables                  | Cmd/Ctrl+4       |
+| Global Orchestra        | Cmd/Ctrl+5       |
+| Global Score            | Cmd/Ctrl+6       |
 | Project details         | Cmd/Ctrl+7       |
 | Score Object Properties | F3               |
 | Score Object Editor     | Cmd/Ctrl+Shift+E |
 | Output                  | Cmd/Ctrl+Shift+O |
+
+Use **Tables**, **Global Orchestra** and **Global Score** to edit project-wide
+Csound text. Save commits each changed section as a separate undo step. Global
+Orchestra offers project UDO completion. Instrument globals stay independent.
 
 Use **Float** or **Float Group** on a project tab to move its live view into a native window. **Dock** returns one tab and **Dock Group** returns the group. The Window menu and panel shortcuts find an existing floating tab even when another tab covers it. A floating frame’s close button or Cmd/Ctrl+W closes its panels. Reopen them from **Window**. A pending project decision or invalid field can prevent a transfer. The project window still owns playback and the save-before-close prompt. Standalone Source stays in its document window.
 

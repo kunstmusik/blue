@@ -1527,6 +1527,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         patternGridSteps,
         pianoRollSteps,
         arrangementSteps,
+        projectCode,
         projectOpcodeSteps,
         automation,
         automationPointSteps,
@@ -1572,6 +1573,27 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
+        if (projectCode) {
+          for (const [field, text] of projectCode) {
+            const { document, revision } = JSON.parse(handle.patch(null, '{}'));
+            if (
+              !handle.applyProjectCode(JSON.stringify({ document, revision, field, text })) ||
+              handle.projectCode(field) !== text
+            )
+              throw new Error('Rejected project code ' + field);
+          }
+          const state = () => ({
+            xml: handle.saveXml(),
+            ...compilePair(handle, () => handle.saveXml()),
+          });
+          const projectSource = state();
+          if (
+            !JSON.parse(handle.loadXml(projectSource.xml, name, prefix)).ok ||
+            JSON.stringify(state()) !== JSON.stringify(projectSource)
+          )
+            throw new Error('Changed project source after reload');
+          return { report, projectSource };
+        }
         if (projectOpcodeSteps)
           return {
             report,

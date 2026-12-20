@@ -90,6 +90,20 @@ impl Project {
         Ok(serde_json::to_string(&change)?)
     }
 
+    /// Read a single project source editor without compiling its contents.
+    #[wasm_bindgen(js_name=projectCode)]
+    pub fn project_code(&self, field: &str) -> Result<String, JsError> {
+        let field = blue_data::project::ProjectCodeField::try_from(field.to_owned())
+            .map_err(JsError::new)?;
+        Ok(self.0.project_code(field)?.to_owned())
+    }
+
+    #[wasm_bindgen(js_name=applyProjectCode)]
+    pub fn apply_project_code(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ProjectCode(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Return a detached JSON projection of the authored project opcode list.
     #[wasm_bindgen(js_name=projectOpcodeState)]
     pub fn project_opcode_state(&self) -> Result<String, JsError> {

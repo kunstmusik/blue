@@ -5,6 +5,13 @@ import { referenceRequire } from './reference-build.mjs';
 
 export function projectOpcodeCases({ add }) {
   const xml = readFileSync(new URL('../fixtures/project-udos.blue', import.meta.url), 'utf8');
+  add('project code sections with reserved table numbers', xml, {
+    projectCode: [
+      ['tables', 'f 1 0 1024 10 1\n; λ < & >\n'],
+      ['globalOrchestra', '\tgiWave ftgen 2, 0, 1024, 10, 1\n'],
+      ['globalScore', '; independent score\nf 3 0 1024 10 1\n'],
+    ],
+  });
   const modernCode = '\tkAdjusted = kLevel - kOffset\r\n\r\n  xout kAdjusted\n\n';
   const withVoid = xml.replace(
     '</opcodeList>',

@@ -300,6 +300,29 @@ export class BlueProject {
     return change;
   }
 
+  projectCode(field) {
+    if (typeof field !== 'string') throw new TypeError('Expected a project code field');
+    return this.#current().projectCode(field);
+  }
+
+  applyProjectCode(patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new TypeError('Expected a project code patch');
+    }
+    const fields = Object.create(null);
+    for (const key of Reflect.ownKeys(patch)) {
+      if (!['document', 'revision', 'field', 'text'].includes(key))
+        throw new TypeError('Unknown project code field');
+      const value = patch[key];
+      if (typeof value !== (key === 'revision' ? 'number' : 'string'))
+        throw new TypeError('Invalid project code patch field ' + key);
+      fields[key] = value;
+    }
+    const changed = this.#current().applyProjectCode(JSON.stringify(fields));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   projectOpcodeState() {
     return JSON.parse(this.#current().projectOpcodeState());
   }

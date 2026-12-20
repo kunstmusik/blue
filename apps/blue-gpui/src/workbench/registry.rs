@@ -1,6 +1,7 @@
 //! Panel identity belongs to a workbench. Titles can change after generation,
 //! and GPUI entity IDs are only meaningful for the current app process.
 use super::{Pane, Playback, Workbench, locations::PanelLocations};
+use blue_data::project::ProjectCodeField;
 use gpui_kit::{
     component::{
         WindowExt,
@@ -14,6 +15,9 @@ pub(crate) enum PanelKey {
     Score,
     Orchestra,
     Opcodes,
+    Tables,
+    GlobalOrchestra,
+    GlobalScore,
     Generated,
     Source,
     Details,
@@ -28,10 +32,13 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
+        Self::Tables,
+        Self::GlobalOrchestra,
+        Self::GlobalScore,
         Self::Generated,
         Self::Source,
         Self::Details,
@@ -45,11 +52,26 @@ impl PanelKey {
         Self::Syntax,
     ];
 
+    pub(super) const PROJECT_CODE: [Self; 3] =
+        [Self::Tables, Self::GlobalOrchestra, Self::GlobalScore];
+
+    pub(super) fn project_code(self) -> Option<ProjectCodeField> {
+        Some(match self {
+            Self::Tables => ProjectCodeField::Tables,
+            Self::GlobalOrchestra => ProjectCodeField::GlobalOrchestra,
+            Self::GlobalScore => ProjectCodeField::GlobalScore,
+            _ => return None,
+        })
+    }
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Score => "ScoreTopComponent",
             Self::Orchestra => "OrchestraTopComponent",
             Self::Opcodes => "UserDefinedOpcodeTopComponent",
+            Self::Tables => "TablesTopComponent",
+            Self::GlobalOrchestra => "GlobalOrchestraTopComponent",
+            Self::GlobalScore => "GlobalScoreTopComponent",
             Self::Generated => "GeneratedCsd",
             Self::Source => "Source",
             Self::Details => "ProjectDetails",
@@ -69,6 +91,9 @@ impl PanelKey {
             Self::Score => "Score",
             Self::Orchestra => "Orchestra",
             Self::Opcodes => "UDOs",
+            Self::Tables => "Tables",
+            Self::GlobalOrchestra => "Global Orchestra",
+            Self::GlobalScore => "Global Score",
             Self::Generated => "Generated CSD",
             Self::Source => "Source",
             Self::Details => "Project details",
@@ -88,6 +113,9 @@ impl PanelKey {
             Self::Score
             | Self::Orchestra
             | Self::Opcodes
+            | Self::Tables
+            | Self::GlobalOrchestra
+            | Self::GlobalScore
             | Self::LibraryItem
             | Self::Generated
             | Self::Source => DockPlacement::Center,
@@ -111,6 +139,9 @@ impl PanelKey {
             self,
             Self::Orchestra
                 | Self::Opcodes
+                | Self::Tables
+                | Self::GlobalOrchestra
+                | Self::GlobalScore
                 | Self::Properties
                 | Self::Mixer
                 | Self::Libraries
@@ -149,6 +180,27 @@ impl PanelKey {
                     "ctrl-3"
                 }
             }
+            Self::Tables => {
+                if mac {
+                    "cmd-4"
+                } else {
+                    "ctrl-4"
+                }
+            }
+            Self::GlobalOrchestra => {
+                if mac {
+                    "cmd-5"
+                } else {
+                    "ctrl-5"
+                }
+            }
+            Self::GlobalScore => {
+                if mac {
+                    "cmd-6"
+                } else {
+                    "ctrl-6"
+                }
+            }
             Self::Details => {
                 if mac {
                     "cmd-7"
@@ -184,6 +236,9 @@ impl PanelKey {
             Self::Score => Box::new(crate::ShowScore),
             Self::Orchestra => Box::new(crate::ShowOrchestra),
             Self::Opcodes => Box::new(crate::ShowOpcodes),
+            Self::Tables => Box::new(crate::ShowTables),
+            Self::GlobalOrchestra => Box::new(crate::ShowGlobalOrchestra),
+            Self::GlobalScore => Box::new(crate::ShowGlobalScore),
             Self::Generated => Box::new(crate::ShowGenerated),
             Self::Source => Box::new(crate::ShowSource),
             Self::Details => Box::new(crate::ShowDetails),
@@ -326,6 +381,20 @@ impl Workbench {
             (PanelKey::Orchestra, Playback::Project(project)) => {
                 let p = project.read(cx);
                 if let Some(editor) = self.orchestra_editor(p, cx) {
+                    editor.update(cx, |editor, cx| editor.focus(window, cx));
+                    return;
+                }
+                None
+            }
+            (
+                PanelKey::Tables | PanelKey::GlobalOrchestra | PanelKey::GlobalScore,
+                Playback::Project(project),
+            ) => {
+                if let Some(editor) = key
+                    .project_code()
+                    .and_then(|field| project.read(cx).project_code_editor(field))
+                    .cloned()
+                {
                     editor.update(cx, |editor, cx| editor.focus(window, cx));
                     return;
                 }

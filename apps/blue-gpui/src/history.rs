@@ -231,7 +231,8 @@ impl ProjectHistory {
                 (false, true, false) => "Edit GenericScore text",
                 (false, false, false) => unreachable!("no-op edits have no inverse"),
             },
-            ChangeKind::Transport
+            ChangeKind::ProjectCode(_)
+            | ChangeKind::Transport
             | ChangeKind::Arrangement(_)
             | ChangeKind::ObjectProperties
             | ChangeKind::PatternGrid

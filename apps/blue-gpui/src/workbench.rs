@@ -14,6 +14,9 @@ mod movement;
 mod origin;
 pub(crate) mod preferences;
 mod presentation;
+mod project_code;
+#[cfg(test)]
+mod project_code_test;
 mod project_sounds;
 mod rail;
 pub(crate) mod registry;
@@ -408,6 +411,12 @@ impl Workbench {
                     ));
                     opcodes = Some(view);
                     center.push(tab);
+                    for key in PanelKey::PROJECT_CODE {
+                        let field = key.project_code().expect("a project code pane has a field");
+                        let view =
+                            cx.new(|cx| project_code::ProjectCodePane::new(&preview, field, cx));
+                        center.push(pane(key, view, PaneFocus::TrackContainer, cx));
+                    }
                     score_editor = Some(ScorePanel::install(
                         &preview,
                         &area,
@@ -774,6 +783,7 @@ impl Workbench {
             }
             self.show_panel(editor.id, window, cx);
         }
+        let focused = self.detached_draft_editors(cx);
         let focus_target = match selection.target {
             Target::Score(_) => PanelKey::ScoreEditor,
             Target::Instrument(_) => PanelKey::Orchestra,
@@ -784,6 +794,7 @@ impl Workbench {
                 p.accept_selection(&selection.target, window, cx)
             })
         });
+        self.restore_draft_focus(focused, window, cx);
         if matches!(selection.target, Target::Instrument(_)) {
             // Assignment changes can happen without a document revision.
             self.sync_opcodes(window, cx);

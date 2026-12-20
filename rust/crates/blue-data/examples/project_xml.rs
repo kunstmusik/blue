@@ -70,6 +70,8 @@ struct Case {
     arrangement_steps: Option<Vec<ArrangementStep>>,
     #[serde(rename = "mixerSteps")]
     mixer_steps: Option<Vec<MixerStep>>,
+    #[serde(rename = "projectCode")]
+    project_code: Option<Vec<(blue_data::project::ProjectCodeField, String)>>,
     #[serde(rename = "projectOpcodeSteps")]
     project_opcode_steps: Option<Vec<ProjectOpcodeStep>>,
     #[serde(default)]
@@ -1189,6 +1191,30 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             "report": report,
             "arrangement": exercise_arrangement(doc, edits, &case.name),
         });
+    }
+    if let Some(edits) = case.project_code {
+        for (field, text) in edits {
+            let patch = doc.project_code_patch(field, text.clone());
+            assert!(
+                doc.submit(ProjectOperation::ProjectCode(patch))
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(doc.project_code(field).unwrap(), text);
+        }
+        let state = |doc: &ProjectDocument| {
+            json!({
+                "xml": doc.project().unwrap().save_xml(),
+                "toCSD": doc.to_csd().unwrap(), "toDiskCSD": doc.to_disk_csd().unwrap()
+            })
+        };
+        let saved = state(doc);
+        assert!(
+            doc.load_xml(saved["xml"].as_str().unwrap(), &case.name, &case.prefix)
+                .ok
+        );
+        assert_eq!(state(doc), saved);
+        return json!({"report":report,"projectSource":saved});
     }
     if let Some(edits) = case.project_opcode_steps {
         return json!({

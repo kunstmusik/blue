@@ -15,6 +15,8 @@ export interface ProjectBindings {
     copyBsbWidgets(target: string, widgets: string): string;
     copyInstrument(target: string): string;
     applyArrangement(input: string): string;
+    projectCode(field: ProjectCodeField): string;
+    applyProjectCode(patch: string): boolean;
     projectOpcodeState(): string;
     applyProjectOpcode(input: string): boolean;
     applyProjectOpcodeDefinition(input: string): boolean;
@@ -140,6 +142,14 @@ export interface ProjectOpcodeState {
   revision: number;
   opcodes: ProjectOpcodeSnapshot[];
 }
+
+export type ProjectCodeField = 'tables' | 'globalOrchestra' | 'globalScore';
+export type ProjectCodePatch = {
+  document: string;
+  revision: number;
+  field: ProjectCodeField;
+  text: string;
+};
 
 export type ProjectOpcodePatch = { document: string; revision: number; id: string } & (
   | { code: string; comments?: string }
@@ -1181,6 +1191,8 @@ export class BlueProject {
   copyInstrument(target: string): InstrumentClipboard;
   /** Commit a revision-bound assignment edit and return its effect, or null when unchanged. */
   applyArrangement(patch: ArrangementPatch): ArrangementChange | null;
+  projectCode(field: ProjectCodeField): string;
+  applyProjectCode(patch: ProjectCodePatch): boolean;
   /** Read project opcodes in authored order with distinct document-local IDs. */
   projectOpcodeState(): ProjectOpcodeState;
   /** Replace one definition's code, comments or both. Return whether it changed. */
