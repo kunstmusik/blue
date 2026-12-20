@@ -6,12 +6,18 @@
 
 mod discovery;
 mod exchange;
+mod share;
 mod transport;
 mod wire;
 
 pub use exchange::{
     ExportOutput, ExportPreview, ExportScope, ImportDiagnostic, ImportFolderChoice,
     ImportFolderConflict, ImportPreview, ImportResult, ImportSource, ImportStatus, RecoveryAction,
+};
+pub use share::{
+    ShareAccount, ShareAccountState, ShareCategory, ShareCategoryRef, ShareError, ShareIdentity,
+    ShareImport, ShareKey, ShareKind, ShareOutcome, SharePage, ShareRequest, ShareResource,
+    ShareResponse, ShareSource,
 };
 pub use wire::{
     BrowsePage, ItemCounts, ItemPayload, LibraryType, Node, NodeKind, SearchItem, SearchPage,

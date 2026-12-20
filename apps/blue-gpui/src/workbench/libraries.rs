@@ -2,6 +2,7 @@
 //! whether a preview still belongs to its project and presentation.
 pub(super) mod exchange;
 pub(super) mod organization;
+pub(super) mod share;
 mod view;
 pub(super) mod worker;
 

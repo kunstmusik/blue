@@ -14,6 +14,7 @@ import { UnifiedLibraryRepositoryClient } from '../../packages/blue-app/src/main
 import { openUnifiedLibraryRepository } from '../../packages/blue-app/src/main/unified-library/startup';
 import { absolutePath, Exchange } from './exchange';
 import { recoverLibrary } from './recovery';
+import { Share } from './share';
 
 const version = 1;
 const maxLineBytes = 16 * 1024 * 1024;
@@ -448,6 +449,7 @@ async function start() {
       );
   let client = startup.client;
   let exchange = client ? new Exchange(client, profile) : null;
+  let share: Share | undefined;
   try {
     const migrationWarning = client
       ? describeMigrationWarning(options.migrationStatePath)
@@ -476,10 +478,19 @@ async function start() {
         } else {
           if (!client || !exchange)
             throw startup.error ?? new Error('A recovery request is required.');
-          result = {
-            ok: true,
-            value: await dispatch(client, operation, request.args, migrationWarning, exchange),
-          };
+          if (operation === 'share') {
+            count(request.args, 1);
+            const input = record(request.args[0]);
+            writeMayHaveCommitted =
+              input.type === 'import' || input.type === 'publish' || input.type === 'remove';
+            share ??= new Share(client);
+            result = { ok: true, value: await share.request(id, input) };
+          } else {
+            result = {
+              ok: true,
+              value: await dispatch(client, operation, request.args, migrationWarning, exchange),
+            };
+          }
           close = operation === 'close';
         }
       } catch (error) {
@@ -490,6 +501,7 @@ async function start() {
       if (!client || close) return;
     }
   } finally {
+    share?.dispose();
     exchange?.dispose();
     await client?.close();
   }

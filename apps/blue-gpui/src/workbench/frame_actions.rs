@@ -233,6 +233,10 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
     for (available, action) in [
         (can_undo, Box::new(UndoProject) as Box<dyn Action>),
         (can_redo, Box::new(RedoProject)),
+        (
+            owner.share_source(cx).is_some(),
+            Box::new(crate::OpenBlueShare),
+        ),
         (history.is_some(), Box::new(SaveProject)),
         (history.is_some(), Box::new(SaveAsProject)),
         (history.is_some(), Box::new(ToggleFollow)),

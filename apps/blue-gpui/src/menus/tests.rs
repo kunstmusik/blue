@@ -14,6 +14,7 @@ struct MenuHost {
     next: bool,
     previous: bool,
     orchestra: bool,
+    sharing: bool,
 }
 
 impl Render for MenuHost {
@@ -21,6 +22,7 @@ impl Render for MenuHost {
         div()
             .size_full()
             .on_action(cx.listener(|this, _: &crate::PreviousMarker, _, _| this.previous = true))
+            .on_action(cx.listener(|this, _: &crate::OpenBlueShare, _, _| this.sharing = true))
             .child(row(window, cx, super::PlaybackChecks::default()))
             .child(
                 div()
@@ -53,6 +55,7 @@ fn open(
             next: false,
             previous: false,
             orchestra: false,
+            sharing: false,
         });
         host = Some(content.clone());
         Root::new(content, window, cx)
@@ -74,10 +77,10 @@ fn keyboard_first(cx: &mut TestAppContext) {
         assert!(window.is_action_available(&crate::PreviousMarker, cx));
         assert!(!window.is_action_available(&crate::NextMarker, cx));
     });
-    view.simulate_keystrokes("enter up up up up up enter");
+    view.simulate_keystrokes("enter up up up up up up enter");
     view.run_until_parked();
     assert!(zoom.get());
-    view.simulate_keystrokes("space up up up up enter");
+    view.simulate_keystrokes("space up up up up up enter");
     view.run_until_parked();
     view.update(|_, cx| assert!(host.read(cx).previous));
 }
@@ -90,7 +93,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         (
             "blue-view",
             if compact {
-                "up up up up up up enter"
+                "up up up up up up up enter"
             } else {
                 "down enter"
             },
@@ -98,9 +101,17 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         (
             "blue-playback",
             if compact {
-                "up up up up enter"
+                "up up up up up enter"
             } else {
                 "up enter"
+            },
+        ),
+        (
+            "blue-tools",
+            if compact {
+                "up up up up enter"
+            } else {
+                "down enter"
             },
         ),
         (
@@ -128,6 +139,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         let host = host.read(cx);
         assert!(host.next);
         assert!(host.orchestra);
+        assert!(host.sharing);
     });
 }
 

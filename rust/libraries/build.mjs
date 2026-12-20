@@ -41,6 +41,35 @@ const unavailableInterpreter = {
   },
 };
 
+// Electron's Blue Share service is also used by the Node helper. Native
+// Electron calls stay unavailable, even if the host request adapter is absent.
+const shareHost = {
+  name: 'blue-share-node-host',
+  setup(builder) {
+    builder.onResolve({ filter: /^electron$/ }, ({ importer }) => {
+      const share = join(root, 'packages', 'blue-app', 'src', 'main', 'blueshare');
+      if (
+        dirname(importer) !== share ||
+        !['service.ts', 'transport.ts'].includes(basename(importer))
+      ) {
+        throw new Error('Unexpected Electron import in the library helper.');
+      }
+      return { path: 'unavailable', namespace: 'share-node-host' };
+    });
+    builder.onLoad({ filter: /^unavailable$/, namespace: 'share-node-host' }, () => ({
+      contents: `
+        function unavailable() {
+          throw new Error('Electron Blue Share APIs are unavailable in the library helper.');
+        }
+        export const net = { request: unavailable };
+        export const session = { fromPartition: unavailable };
+        export const shell = { openExternal: unavailable };
+      `,
+      loader: 'js',
+    }));
+  },
+};
+
 export function bundleLibrarySource(entry, outfile) {
   return build({
     ...entry,
@@ -55,7 +84,7 @@ export function bundleLibrarySource(entry, outfile) {
     metafile: true,
     write: false,
     outfile,
-    plugins: [unavailableInterpreter],
+    plugins: [unavailableInterpreter, shareHost],
   });
 }
 
@@ -103,10 +132,19 @@ async function dependencyInventory(metadata) {
   return [...dependencies.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 }
 
-export async function buildLibraryHelper(output = join(root, 'rust', 'target', 'libraries')) {
+export async function buildLibraryHelper(
+  output = join(root, 'rust', 'target', 'libraries'),
+  { fixtureOrigin } = {},
+) {
   const outfile = join(output, 'blue-libraries.cjs');
   const { outputFiles, metafile } = await bundleLibrarySource(
-    { entryPoints: [join(here, 'helper.ts')] },
+    {
+      entryPoints: [join(here, 'helper.ts')],
+      define: {
+        BLUE_SHARE_FIXTURE_ORIGIN:
+          fixtureOrigin === undefined ? 'undefined' : JSON.stringify(fixtureOrigin),
+      },
+    },
     outfile,
   );
   const notices = join(output, 'licenses');

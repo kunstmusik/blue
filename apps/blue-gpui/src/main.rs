@@ -64,6 +64,7 @@ gpui::actions!(
         ShowOutput,
         ShowMixer,
         ShowLibraries,
+        OpenBlueShare,
         ShowProjectSounds,
         ShowLibraryItem,
         ShowSyntax,

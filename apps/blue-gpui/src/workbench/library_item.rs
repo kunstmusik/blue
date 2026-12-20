@@ -27,7 +27,7 @@ use gpui_kit::{
 };
 
 pub(super) struct LibraryPanels {
-    user: Entity<Libraries>,
+    pub(super) user: Entity<Libraries>,
     project: Entity<ProjectSounds>,
     item: Entity<Item>,
     item_id: PanelId,
@@ -491,6 +491,14 @@ impl LibraryPanels {
 impl Workbench {
     pub(super) fn library_panels(&self) -> Option<&LibraryPanels> {
         self.project_panels.as_ref()?.libraries.as_ref()
+    }
+
+    pub(super) fn share_source(
+        &self,
+        cx: &App,
+    ) -> Option<(super::libraries::worker::Source, Entity<Libraries>)> {
+        let user = &self.library_panels()?.user;
+        Some((user.read(cx).source()?, user.clone()))
     }
 
     pub(super) fn retire_closed_libraries(&self, cx: &mut App) {

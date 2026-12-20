@@ -42,11 +42,11 @@ pub(crate) fn sync_native(checks: PlaybackChecks, cx: &mut App) {
     }
 }
 
-pub(crate) fn application() -> [Menu; 6] {
+pub(crate) fn application() -> [Menu; 7] {
     with_checks(PlaybackChecks::default())
 }
 
-fn with_checks(checks: PlaybackChecks) -> [Menu; 6] {
+fn with_checks(checks: PlaybackChecks) -> [Menu; 7] {
     [
         Menu::new("Blue").items([MenuItem::action("Quit Blue", crate::Quit)]),
         crate::workbench::files::menu(),
@@ -87,6 +87,7 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 6] {
             MenuItem::action("Edit Tempo Map…", crate::EditTempoMap),
             MenuItem::action("Edit Time Signature Map…", crate::EditMeterMap),
         ]),
+        Menu::new("Tools").items([MenuItem::action("Blue Share", crate::OpenBlueShare)]),
         window_menu(),
     ]
 }
@@ -145,7 +146,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         });
     };
     let click = capture.clone();
-    let compact = window.viewport_size().width / window.rem_size() < 20.;
+    let compact = window.viewport_size().width / window.rem_size() < 23.;
     let mut row = div()
         .capture_any_mouse_down(move |_, window, cx| click(window, cx))
         // Enter and Space are consumed by the popover before raw key handlers.
@@ -160,7 +161,8 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         (2, "blue-edit", "Edit"),
         (3, "blue-view", "View"),
         (4, "blue-playback", PLAYBACK_MENU),
-        (5, "blue-window", "Window"),
+        (5, "blue-tools", "Tools"),
+        (6, "blue-window", "Window"),
     ] {
         let title = if compact { "Menu" } else { title };
         let commands = commands.clone();

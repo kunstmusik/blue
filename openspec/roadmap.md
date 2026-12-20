@@ -149,9 +149,27 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 
 ### Sharing and live performance
 
-- Phase 103 covers [BlueShare](../specs/117-blueshare-parity/spec.md) as a separate library workflow. Verify browsing and preview, controlled import, attribution and explicit publication. Use isolated fixtures for remote actions.
-- Before Blue Live, qualify live MIDI input permissions, device loss, note release and the virtual keyboard.
+- [Phase 103](specs/desktop-workbench/evidence.md#phase-103-blue-share) covers [BlueShare](../specs/117-blueshare-parity/spec.md) as a separate library workflow. Verify browsing and preview, controlled import, attribution and explicit publication. Use isolated fixtures for remote actions.
+- Phase 103.5 qualifies managed note input, the virtual keyboard and project MIDI mapping. Check physical device permission, selection, disconnection and release separately.
 - Phase 104 covers [Blue Live](../specs/065-blue-live-parity/spec.md), its performance controls, authoring, triggering and scene transfers. Qualify [audio sharing](../specs/133-share-bluelive-audio/spec.md) independently and verify release, stop and ownership changes with Score and Clips.
+
+### Playback and mixer expansion
+
+- Phase 105 extends live Master effects to additional qualified chains and processors. Prove audible adoption, bypass and recovery without losing existing controls.
+- Phase 106 extends live routing beyond a single return and tests mixed graphs, channel state, feedback rejection and stale revisions.
+- Phase 107 expands managed playback ownership and input across Score, Clips and Blue Live. Test stop, panic, release, handoff and device loss separately.
+
+### File workflows and rendering
+
+- Phase 108 covers Open Example, Revert and controlled CSD or paired ORC/SCO import. Check dirty prompts, relative paths and conflicting edits.
+- Phase 109 adds generated CSD export and Render to Disk, with cancellation, conflict handling and measured WAV output.
+- Phase 110 covers Freeze and Unfreeze. Preserve the authored source and identity through history and XML reload. Protect missing media and failed renders.
+
+### AudioClip workflows
+
+- Phase 111 adds media selection, missing-file relinking and waveform previews. Keep decoding off the UI thread and reject superseded reads.
+- Phase 112 covers AudioClip creation, placement, trimming and fades through history with waveform-aligned hit tests.
+- Phase 113 adds stretching and duration changes. Verify source offsets and timing on reload and compare rendered audio independently from the waveform.
 
 ### Engine references
 

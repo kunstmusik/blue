@@ -25,6 +25,12 @@ cargo run --locked -- ../../rust/fixtures/sine.blue
 cargo run --locked -- --edit-project /path/to/study.blue
 ```
 
+## Blue Share
+
+From an editable project choose **Tools → Blue Share**. Choose Instruments, Effects or SoundObjects. Use **Import** to browse the latest submissions or a category, check the author and description, and add an independent copy to the user library. This uses the existing library database and does not edit the project.
+
+Use **Manage** to sign in for this app session. **Export** prepares a saved user library item. Choose a category, review the public description and confirm before publishing. Remove only your own submissions from **Manage** after checking the selected item. If delivery is uncertain, refresh My Submissions for that resource type and load through the final page before deciding whether to retry. **Sign Out** clears the local session.
+
 ## Library storage
 
 In an editable project use **Window → Properties → Libraries** for the shared user tree. Search or filter by type and select an item to inspect it. Open **Project SoundObjects** with **F4** to inspect definitions stored in that project. Both panels can float. Opening the user panel starts the storage helper and can trigger migration. Opening Project SoundObjects alone does not start it.

@@ -1248,6 +1248,13 @@ impl Render for Workbench {
                     },
                 ))
             })
+            .when(self.share_source(cx).is_some(), |el| {
+                el.on_action(cx.listener(|this, _: &crate::OpenBlueShare, window, cx| {
+                    if let Some((source, library)) = this.share_source(cx) {
+                        libraries::share::open(source, Some(library), window, cx);
+                    }
+                }))
+            })
             .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
                 if this.settle_frame_change(window, cx) {
                     this.reset_preferences(window, cx);

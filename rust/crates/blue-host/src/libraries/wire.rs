@@ -162,6 +162,8 @@ pub(super) enum Operation {
     ApplyExport,
     RecoverFresh,
     RecoverBackup,
+    ShareRead,
+    ShareWrite,
     Close,
 }
 
@@ -181,6 +183,7 @@ impl Operation {
                 | Self::ApplyExport
                 | Self::RecoverFresh
                 | Self::RecoverBackup
+                | Self::ShareWrite
         )
     }
 
@@ -208,6 +211,7 @@ impl Operation {
             Self::ApplyExport => "applyExport",
             Self::RecoverFresh => "recoverFresh",
             Self::RecoverBackup => "recoverBackup",
+            Self::ShareRead | Self::ShareWrite => "share",
             Self::Close => "close",
         }
     }
