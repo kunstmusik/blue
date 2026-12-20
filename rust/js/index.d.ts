@@ -981,7 +981,9 @@ export interface AudioClipPatch {
     | { type: 'relink'; path: string; channels: 1 | 2; durationSeconds: number }
     | { type: 'move' | 'trimLeft'; startBeat: number }
     | { type: 'trimRight'; endBeat: number }
-    | { type: 'fadeIn' | 'fadeOut'; seconds: number };
+    | { type: 'fadeIn' | 'fadeOut'; seconds: number }
+    | { type: 'fitToBeats'; beats: number }
+    | { type: 'setSpeedMode'; mode: 'original' | 'sync' | 'repitch' };
 }
 
 export interface PatternGridTarget {

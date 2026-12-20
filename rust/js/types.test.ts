@@ -1343,6 +1343,12 @@ export function checkClipEditing(project: BlueProject) {
   project.applyAudioClip({ ...clip, op: { type: 'trimRight', endBeat: 2 } });
   project.applyAudioClip({ ...clip, op: { type: 'fadeIn', seconds: 0.1 } });
   project.applyAudioClip({ ...clip, op: { type: 'fadeOut', seconds: 0.3 } });
+  project.applyAudioClip({ ...clip, op: { type: 'fitToBeats', beats: 4 } });
+  project.applyAudioClip({ ...clip, op: { type: 'setSpeedMode', mode: 'repitch' } });
+  // @ts-expect-error Only supported playback modes may cross the document boundary.
+  project.applyAudioClip({ ...clip, op: { type: 'setSpeedMode', mode: 'tape' } });
+  // @ts-expect-error Fitting requires a beat count.
+  project.applyAudioClip({ ...clip, op: { type: 'fitToBeats', seconds: 2 } });
   // @ts-expect-error Fade duration is in seconds.
   project.applyAudioClip({ ...clip, op: { type: 'fadeOut', endBeat: 3 } });
 }

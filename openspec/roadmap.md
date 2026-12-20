@@ -170,7 +170,9 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 
 - [Phase 111](specs/desktop-workbench/evidence.md#phase-111-track-media-and-waveforms) adds media selection, missing-file relinking and waveform previews. Keep decoding off the UI thread and reject superseded reads.
 - [Phase 112](specs/desktop-workbench/evidence.md#phase-112-track-clip-editing) covers AudioClip creation, placement, trimming and fades through history with waveform-aligned hit tests.
-- Phase 113 adds stretching and duration changes. Verify source offsets and timing on reload and compare rendered audio independently from the waveform.
+- [Phase 113](specs/desktop-workbench/evidence.md#phase-113-track-clip-speed-and-stretching) adds stretching and duration changes. Verify source offsets and timing on reload and compare rendered audio independently from the waveform.
+
+Before extending scheduled media in Phase 127, compare the full AudioClip editor with Electron. Cover the lower waveform editor and preview, explicit source boundaries, direct BPM and seconds entry, legacy clip calibration, fades and cross-Track moves. Evaluate tempo ramps and larger recordings with measured real output. Keep bulk relinking and copy-on-import distinct from editing a linked recording.
 
 ### Score authoring and desktop completion (provisional)
 
@@ -211,7 +213,7 @@ Keep Electron and GPUI on the same writable `blue_libraries.sqlite` and profile 
 
 ## Carry forward
 
-- At the next relevant change check zmq_getsockopt result sizes, name SIGTERM and handle a poisoned layout queue lock and condition wait. Measure large-project open and save before changing I/O and keep conflict checks at publication. Reconsider Electron archival after feature parity.
+- Measure large-project open and save before changing I/O and keep conflict checks at publication. Reconsider Electron archival after feature parity.
 
 - Electron accepts a project containing only project properties and an opcode list. Rust currently requires an arrangement and a Score with a layer group. Check absent versus explicitly empty sections against historical projects and both loaders before changing those diagnostics. The shared UDO study includes an empty arrangement and one Score layer.
 - App zoom is implemented. Controlled visible latency, physical keyboard and display checks remain open under `add-app-zoom`. Check active changes before scheduling. See [desktop verification](specs/desktop-workbench/evidence.md).

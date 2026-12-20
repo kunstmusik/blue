@@ -28,6 +28,10 @@ impl LineResources {
         }
     }
 
+    pub(super) fn next_audio_table(&mut self) -> Option<u32> {
+        self.cursor.as_mut().and_then(TableNumbers::next_audio)
+    }
+
     fn table(&mut self, line: &Line, first: &mut bool) -> Result<u32, CompileError> {
         self.points_left = self
             .points_left

@@ -709,6 +709,7 @@ impl Timeline {
                         menu_scope.clone(),
                         generation,
                         target.clone(),
+                        cx,
                     );
                     copy_to_clips(menu, &target).item(clipboard(
                         "Copy",

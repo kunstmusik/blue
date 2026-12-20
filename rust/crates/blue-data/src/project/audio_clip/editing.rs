@@ -1,5 +1,5 @@
 //! Revision-bound edits of a single Track AudioClip.
-use super::{AudioClip, Excerpt};
+use super::{AudioClip, AudioClipSpeedMode, Excerpt};
 use crate::{
     project::{
         ChangeKind, EditError, ProjectDocument,
@@ -11,6 +11,12 @@ use crate::{
     time::{TimeContext, TimeInput, TimePosition, TimeValue},
 };
 use serde::{Deserialize, Serialize};
+
+// Only string names are valid on the document wire, even inside a tagged edit.
+fn speed_mode_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AudioClipSpeedMode, D::Error> {
+    use serde::de::IntoDeserializer;
+    AudioClipSpeedMode::deserialize(String::deserialize(d)?.into_deserializer())
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -41,6 +47,13 @@ pub enum AudioClipEdit {
     TrimRight {
         end_beat: f64,
     },
+    FitToBeats {
+        beats: f64,
+    },
+    SetSpeedMode {
+        #[serde(deserialize_with = "speed_mode_name")]
+        mode: AudioClipSpeedMode,
+    },
     FadeIn {
         seconds: f64,
     },
@@ -63,6 +76,8 @@ impl AudioClipEdit {
             Self::Relink { .. } => "Replace Audio Clip File",
             Self::Move { .. } => "Move Audio Clip",
             Self::TrimLeft { .. } | Self::TrimRight { .. } => "Trim Audio Clip",
+            Self::FitToBeats { .. } => "Fit Audio Clip to Beats",
+            Self::SetSpeedMode { .. } => "Change Audio Clip Speed Mode",
             Self::FadeIn { .. } => "Edit Audio Clip Fade In",
             Self::FadeOut { .. } => "Edit Audio Clip Fade Out",
         }
@@ -225,12 +240,38 @@ impl AudioClip {
                 }
                 candidate.trim(start, end, start, *end_beat, clock)?;
             }
+            AudioClipEdit::FitToBeats { beats } => {
+                let mode = if self
+                    .excerpt
+                    .as_ref()
+                    .is_some_and(|excerpt| excerpt.mode() == AudioClipSpeedMode::Repitch)
+                {
+                    AudioClipSpeedMode::Repitch
+                } else {
+                    AudioClipSpeedMode::Sync
+                };
+                candidate.apply_speed(mode, Some(*beats))?;
+            }
+            AudioClipEdit::SetSpeedMode { mode } => {
+                if self
+                    .excerpt
+                    .as_ref()
+                    .map_or(AudioClipSpeedMode::Original, Excerpt::mode)
+                    == *mode
+                {
+                    return Ok(candidate);
+                }
+                candidate.apply_speed(*mode, None)?;
+            }
             AudioClipEdit::FadeIn { seconds } => candidate.fade_in = *seconds,
             AudioClipEdit::FadeOut { seconds } => candidate.fade_out = *seconds,
             AudioClipEdit::Create { .. } => unreachable!("creation is handled by the score"),
         }
         let (start, duration) = candidate.edit_bounds(clock)?;
         let output = clock.seconds_at_beat(start + duration) - clock.seconds_at_beat(start);
+        if !output.is_finite() || output <= 0. {
+            return Err(EditError::InvalidAudioClipGeometry);
+        }
         if !candidate.fade_in.is_finite()
             || !candidate.fade_out.is_finite()
             || candidate.fade_in < 0.
@@ -240,6 +281,21 @@ impl AudioClip {
             return Err(EditError::InvalidAudioClipFades);
         }
         Ok(candidate)
+    }
+
+    fn apply_speed(
+        &mut self,
+        mode: AudioClipSpeedMode,
+        beats: Option<f64>,
+    ) -> Result<(), EditError> {
+        let excerpt = self
+            .excerpt
+            .as_mut()
+            .ok_or(EditError::InvalidAudioClipSpeed)?;
+        self.duration = excerpt
+            .set_mode(self.file_start, mode, beats)
+            .ok_or(EditError::InvalidAudioClipSpeed)?;
+        Ok(())
     }
 
     pub(in crate::project) fn edit_bounds(

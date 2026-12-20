@@ -300,13 +300,22 @@ impl BlueData {
             None
         } else {
             let tables = self.timeline_table_numbers(&arrangement);
+            let rate = if profile == Profile::Disk {
+                &props.disk_sample_rate
+            } else {
+                &props.sample_rate
+            };
+            let sample_rate = rate
+                .trim()
+                .parse()
+                .expect("validated audio header sample rate");
             Some(self.score.render_timeline(
                 start,
                 end,
                 Some(&self.mixer),
                 Some((&mut arrangement, tables)),
                 session,
-                count,
+                (count, sample_rate),
             )?)
         };
         // Timeline generation appends private voices. Allocate controls and
@@ -350,6 +359,26 @@ impl BlueData {
                 return Err(CompileError::new(
                     "/blueData/score",
                     "LineObject table conflicts with a private instrument global.",
+                ));
+            }
+            if notes.stretched_audio
+                && [&self.tables, &self.global_sco, &instruments.global_sco]
+                    .into_iter()
+                    .any(|score| !super::TableNumbers::static_audio_score_tables(score))
+            {
+                return Err(CompileError::new(
+                    "/blueData/score",
+                    "AudioClip stretching requires explicit integer Score table numbers.",
+                ));
+            }
+            if super::TableNumbers::audio_conflicts_with_globals(
+                &notes.stretch_tables,
+                &instruments.global_sco,
+                &instruments.global_orc,
+            ) {
+                return Err(CompileError::new(
+                    "/blueData/score",
+                    "AudioClip table conflicts with a private instrument global.",
                 ));
             }
             (
@@ -455,7 +484,7 @@ impl BlueData {
         profile: Profile,
         mut notes: super::score::RenderedNotes,
     ) -> Result<String, CompileError> {
-        if notes.qualified_track_audio {
+        if notes.qualified_track_audio || notes.stretched_audio {
             for (path, score) in [
                 ("/blueData/tables", self.tables.as_str()),
                 ("/blueData/globalOrcSco/globalSco", self.global_sco.as_str()),
@@ -522,9 +551,21 @@ fn uses_project_track_clock(score: &str) -> bool {
             || line.starts_with("//")
             || (line.starts_with(['i', 'f'])
                 && !line.contains(['#', '$', '\\', '{', '}', '<', '\0'])
-                && !line.contains("/*")
+                && closed_inline_comments(line)
                 && line.bytes().filter(|&byte| byte == b'"').count() % 2 == 0)
     })
+}
+
+// Table numbers can follow an inline comment, as in f/*name*/1.
+// A comment spanning lines could hide a clock or a section statement.
+fn closed_inline_comments(mut line: &str) -> bool {
+    while let Some((_, tail)) = line.split_once("/*") {
+        let Some((_, rest)) = tail.split_once("*/") else {
+            return false;
+        };
+        line = rest;
+    }
+    true
 }
 
 fn opcode_section(project: &str, effects: &str) -> String {

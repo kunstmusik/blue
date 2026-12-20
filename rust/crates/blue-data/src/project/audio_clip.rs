@@ -9,6 +9,7 @@ use super::{
 use crate::time::TimeValue;
 pub(super) use editing::AudioClipAction;
 pub use editing::{AudioClipEdit, AudioClipPatch};
+pub use settings::AudioClipSpeedMode;
 use settings::{Excerpt, Processing};
 
 /// Authored source geometry for a placed audio recording.
@@ -18,6 +19,8 @@ pub struct AudioClipMediaView {
     pub source_start_seconds: f64,
     pub source_end_seconds: Option<f64>,
     pub synchronized: bool,
+    pub speed_mode: AudioClipSpeedMode,
+    pub source_bpm: Option<f64>,
     pub reverse: bool,
     pub looping: bool,
     pub fade_in_seconds: f64,
@@ -211,6 +214,8 @@ impl AudioClip {
             source_start_seconds: self.file_start,
             source_end_seconds: self.excerpt.as_ref().map(Excerpt::source_end_seconds),
             synchronized: self.excerpt.as_ref().is_some_and(Excerpt::synchronized),
+            speed_mode: self.speed_mode(),
+            source_bpm: self.excerpt.as_ref().and_then(Excerpt::bpm),
             reverse: self.processing.reverse(),
             looping: self.looping,
             fade_in_seconds: self.fade_in,
@@ -343,10 +348,14 @@ impl AudioClip {
             })
     }
 
+    pub(super) fn speed_mode(&self) -> AudioClipSpeedMode {
+        self.excerpt
+            .as_ref()
+            .map_or(AudioClipSpeedMode::Original, Excerpt::mode)
+    }
+
     pub(super) fn bounded_source(&self) -> Option<BoundedTrackAudio<'_>> {
-        if self.processing != Processing::default()
-            || self.excerpt.as_ref().is_some_and(Excerpt::synchronized)
-        {
+        if self.processing != Processing::default() {
             return None;
         }
         Some(BoundedTrackAudio {

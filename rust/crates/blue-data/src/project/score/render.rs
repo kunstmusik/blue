@@ -393,7 +393,8 @@ use std::borrow::Cow;
 mod launcher;
 mod render_host;
 mod render_lines;
-use crate::project::{csd::track_clip_output, host::Session, mixer::Mixer};
+mod stretch;
+use crate::project::{AudioClipSpeedMode, csd::track_clip_output, host::Session, mixer::Mixer};
 struct Generation<'a, 'h> {
     session: &'a mut Session<'h>,
     lines: render_lines::LineResources,
@@ -408,6 +409,9 @@ struct Generation<'a, 'h> {
     window: (f64, f64),
     voice_bytes: usize,
     qualified_track_audio: bool,
+    stretch_samples: u64,
+    stretch_tables: Vec<u32>,
+    sample_rate: f64,
     track: Option<String>,
     track_instrument: Option<String>,
     private: Vec<(String, GenericInstrument, Option<String>)>,
@@ -505,7 +509,7 @@ impl Score {
         start: f64,
         end: f64,
     ) -> Result<RenderedNotes, CompileError> {
-        self.render_timeline(start, end, None, None, &mut Session::default(), 0)
+        self.render_timeline(start, end, None, None, &mut Session::default(), (0, 0.))
     }
     pub(in crate::project) fn render_timeline(
         &self,
@@ -514,7 +518,7 @@ impl Score {
         mixer: Option<&Mixer>,
         resources: Option<(&mut Cow<'_, Arrangement>, crate::project::TableNumbers)>,
         session: &mut Session<'_>,
-        count: u32,
+        (count, sample_rate): (u32, f64),
     ) -> Result<RenderedNotes, CompileError> {
         finite(start)?;
         finite(end)?;
@@ -554,6 +558,9 @@ impl Score {
             window: (start, end),
             voice_bytes: 64 * 1024 * 1024,
             qualified_track_audio: false,
+            stretch_samples: stretch::MAX_STRETCH_SAMPLES,
+            stretch_tables: vec![],
+            sample_rate,
             track: None,
             track_instrument: None,
             lines: render_lines::LineResources::new(tables),
@@ -635,6 +642,8 @@ impl Score {
         let mut output = RenderedNotes {
             generated_tables: generation.lines.tables,
             qualified_track_audio: generation.qualified_track_audio,
+            stretched_audio: !generation.stretch_tables.is_empty(),
+            stretch_tables: generation.stretch_tables,
             ..Default::default()
         };
         for note in notes {
@@ -772,7 +781,7 @@ impl Score {
                     "Track audio does not support these processing or synchronization settings.",
                 ));
             };
-            let source = bounded.source;
+            let source = &bounded.source;
             let fades = bounded.fades;
             let ends_at_source = bounded.source_end.is_some();
             let needs_clock = ends_at_source || fades.fade_in > 0. || fades.fade_out > 0.;
@@ -831,52 +840,68 @@ impl Score {
             } else {
                 at + duration
             };
-            let entered = self.seek(at, from - at)?;
-            let offset = if source.looping {
-                // Adjust against verified media, not the saved audioDuration.
-                // Reduce both terms before adding so a large authored seek
-                // does not lose the render-window contribution.
-                (source.offset.rem_euclid(media.seconds) + entered.rem_euclid(media.seconds))
-                    .rem_euclid(media.seconds)
+            let mode = clip.speed_mode();
+            let (instrument, fields) = if mode != AudioClipSpeedMode::Original {
+                let fields = stretch::score_fields(
+                    self.time_context(),
+                    at..at + duration,
+                    from,
+                    bounded.fades,
+                )?;
+                (
+                    generation.stretched_voice(bounded, mode, &media, &post)?,
+                    fields,
+                )
             } else {
-                finite(source.offset + entered)?
-            };
-            let mut fields = vec![number(offset)];
-            let envelope = if needs_clock {
-                let full_pass = if let Some(source_end) = bounded.source_end {
-                    source_end - source.offset
+                let entered = self.seek(at, from - at)?;
+                let offset = if source.looping {
+                    // Adjust against verified media, not the saved audioDuration.
+                    // Reduce both terms before adding so a large authored seek
+                    // does not lose the render-window contribution.
+                    (source.offset.rem_euclid(media.seconds) + entered.rem_euclid(media.seconds))
+                        .rem_euclid(media.seconds)
                 } else {
-                    self.seek(at, duration)?
+                    finite(source.offset + entered)?
                 };
-                if ends_at_source && entered >= full_pass {
-                    continue;
-                }
-                if fades.fade_in + fades.fade_out > full_pass + 1e-9 {
-                    return Err(CompileError::new(
-                        location,
-                        "The fades must fit within the audio clip.",
-                    ));
-                }
-                fields.extend([number(entered), number(full_pass)]);
-                generation.qualified_track_audio = true;
-                Some(render_host::TrackEnvelope {
-                    fades,
-                    ends_at_source,
-                })
-            } else {
-                None
-            };
-            local.push(Note {
-                envelope: None,
-                private_instrument_target: false,
-                instrument: generation.track_voice(
+                let mut fields = vec![number(offset)];
+                let envelope = if needs_clock {
+                    let full_pass = if let Some(source_end) = bounded.source_end {
+                        source_end - source.offset
+                    } else {
+                        self.seek(at, duration)?
+                    };
+                    if ends_at_source && entered >= full_pass {
+                        continue;
+                    }
+                    if fades.fade_in + fades.fade_out > full_pass + 1e-9 {
+                        return Err(CompileError::new(
+                            location,
+                            "The fades must fit within the audio clip.",
+                        ));
+                    }
+                    fields.extend([number(entered), number(full_pass)]);
+                    generation.qualified_track_audio = true;
+                    Some(render_host::TrackEnvelope {
+                        fades,
+                        ends_at_source,
+                    })
+                } else {
+                    None
+                };
+                let instrument = generation.track_voice(
                     source.name,
                     &media.path,
                     channels,
                     &post,
                     source.looping,
                     envelope,
-                )?,
+                )?;
+                (instrument, fields)
+            };
+            local.push(Note {
+                envelope: None,
+                private_instrument_target: mode != AudioClipSpeedMode::Original,
+                instrument,
                 start: from,
                 duration: until - from,
                 p2: None,

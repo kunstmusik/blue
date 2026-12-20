@@ -1,6 +1,7 @@
 //! The Score owns media selection and waveform presentation. Its host, placement, selection, project
 //! revision and grant must still match after both the picker and the worker.
 mod gesture;
+mod stretch;
 pub(super) use gesture::{ClipGeometry, ClipGesture};
 
 use super::{structure::StructureScope, *};
@@ -105,7 +106,9 @@ pub(super) fn clip_media_items(
     scope: StructureScope,
     generation: u64,
     target: String,
+    cx: &App,
 ) -> PopupMenu {
+    let menu = stretch::items(menu, &timeline, &scope, generation, &target, cx);
     let refresh_view = timeline.clone();
     let refresh_scope = scope.clone();
     let refresh_target = target.clone();

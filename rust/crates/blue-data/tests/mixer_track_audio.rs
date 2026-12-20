@@ -257,23 +257,25 @@ fn unrendered_observations_seed_layout_without_granting_media_access() {
 #[test]
 fn unsupported_audio_and_output_preserve_diagnostics() {
     let looped = XML.replace("<looping>false", "<looping>true");
-    for unsupported in [
-        looped.replacen(
+    let synced = looped.replacen(
+        "<duration>1</duration>",
+        r#"<subjectiveDuration>1</subjectiveDuration><audioTiming version="1" mode="sync" endSeconds="1" sourceBpm="60"/>"#,
+        1,
+    );
+    assert!(render(&load(&synced), false).contains("BlueScoreSyncMincer"));
+    for source in [looped, synced] {
+        let unsupported = source.replacen(
             "</audioClip>",
-            "<audioProcessing version=\"1\" gainDb=\"3\"/></audioClip>",
+            r#"<audioProcessing version="1" gainDb="3"/></audioClip>"#,
             1,
-        ),
-        looped.replacen(
-            "<duration>1</duration>",
-            "<subjectiveDuration>1</subjectiveDuration><audioTiming version=\"1\" mode=\"sync\" endSeconds=\"1\" sourceBpm=\"60\"/>",
-            1,
-        ),
-    ] {
+        );
         let error = load(&unsupported)
             .compile_with_host(false, &mut |_| panic!("unsupported clip dispatched"))
             .unwrap_err();
         assert!(
-            error.message.contains("does not support these processing or synchronization settings"),
+            error
+                .message
+                .contains("does not support these processing or synchronization settings"),
             "{error}"
         );
     }

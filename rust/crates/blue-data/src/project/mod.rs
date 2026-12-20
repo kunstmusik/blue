@@ -1,6 +1,6 @@
 //! In-memory .blue models. File access, application state and playback belong to the host.
 mod audio_clip;
-pub use audio_clip::{AudioClipEdit, AudioClipMediaView, AudioClipPatch};
+pub use audio_clip::{AudioClipEdit, AudioClipMediaView, AudioClipPatch, AudioClipSpeedMode};
 mod automation;
 mod auxiliary;
 pub use automation::{

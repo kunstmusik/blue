@@ -60,6 +60,17 @@ pub(super) struct Opcode {
 }
 
 impl OpcodeList {
+    pub(super) fn generated(name: &str, outputs: &str, inputs: &str, code: String) -> Self {
+        Self(vec![Opcode {
+            modern: false,
+            name: name.into(),
+            outputs: outputs.into(),
+            inputs: inputs.into(),
+            code,
+            comments: String::new(),
+        }])
+    }
+
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }

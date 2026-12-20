@@ -85,4 +85,19 @@ fn table_reservations_are_local_to_each_compilation() {
     assert_eq!(data.table_numbers().take(2).collect::<Vec<_>>(), [3, 4]);
     assert!(doc.to_csd().unwrap().contains("f2 0 16 10 1"));
     assert_eq!(data.clone().table_numbers().next(), Some(3));
+
+    let signed = SINE.replacen(
+        "<score>",
+        "<tables>f-1 1 0\nf+2 0 16 10 1</tables><score>",
+        1,
+    );
+    assert!(doc.load_xml(&signed, "signed.blue", "signed").ok);
+    assert_eq!(
+        doc.project()
+            .unwrap()
+            .table_numbers()
+            .take(2)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
 }

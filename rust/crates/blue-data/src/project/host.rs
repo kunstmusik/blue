@@ -70,6 +70,8 @@ pub(super) struct AudioSource {
     pub path: String,
     pub channels: u32,
     pub seconds: f64,
+    pub sample_rate: u32,
+    pub frames: u64,
 }
 
 impl Session<'_> {
@@ -138,6 +140,8 @@ impl Session<'_> {
                     path: path.replace('\\', "/").replace('"', "\\\""),
                     channels,
                     seconds: frames as f64 / f64::from(sample_rate),
+                    sample_rate,
+                    frames,
                 })
             }
             _ => Err(error("Invalid resolved audio path or metadata".into())),

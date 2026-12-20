@@ -402,6 +402,97 @@ fn clicking_duplicate_in_the_popup_updates_preview_and_invalidates_playback(
 }
 
 #[gpui::test]
+fn fit_audio_clip_to_beats_cancels_and_commits_by_key(cx: &mut TestAppContext) {
+    use crate::test_support::TRACK_MEDIA;
+    use blue_data::project::AudioClipSpeedMode;
+
+    const BEATS: &str = "audio-fit-beats";
+    let xml = TRACK_MEDIA.replacen(
+        "<duration>0.75</duration>",
+        concat!(
+            "<subjectiveDuration type=\"SECONDS\"><totalSeconds>0.75</totalSeconds></subjectiveDuration>",
+            "<audioTiming version=\"1\" mode=\"original\" endSeconds=\"0.875\"/>"
+        ),
+        1,
+    );
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let clip = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()[0]
+            .layers[0]
+            .clips[0]
+            .clone()
+    };
+    let original = cx.read(clip);
+    assert_eq!(original.media.speed_mode, AudioClipSpeedMode::Original);
+    assert_eq!(original.media.source_end_seconds, Some(0.875));
+    let open_fit = |view: &mut VisualTestContext| {
+        let center = view.debug_bounds("timeline-clip-0-0-0").unwrap().center();
+        right_click(view, center);
+        click(view, "score-fit-to-beats");
+        assert!(view.debug_bounds(BEATS).is_some());
+    };
+
+    open_fit(&mut view);
+    replace_field(&mut view, BEATS, "2");
+    click(&mut view, "audio-fit-cancel");
+    assert!(view.debug_bounds(BEATS).is_none());
+    assert_eq!(cx.read(clip), original);
+    cx.read(|cx| {
+        let history = project.read(cx).history().unwrap();
+        assert_eq!(history.undo_label(), None);
+        assert!(!history.dirty());
+    });
+
+    open_fit(&mut view);
+    replace_field(&mut view, BEATS, "2");
+    choose(&mut view, "enter");
+    assert!(view.debug_bounds(BEATS).is_none());
+    let fitted = cx.read(clip);
+    assert_eq!(fitted.key, original.key);
+    assert_eq!(fitted.start_beat, original.start_beat);
+    assert_eq!(fitted.duration_beats, Some(2.));
+    assert_eq!(fitted.media.speed_mode, AudioClipSpeedMode::Sync);
+    assert_eq!(fitted.media.source_start_seconds, 0.125);
+    assert_eq!(fitted.media.source_end_seconds, Some(0.875));
+    cx.read(|cx| {
+        let history = project.read(cx).history().unwrap();
+        assert_eq!(history.undo_label(), Some("Fit Audio Clip to Beats"));
+        assert!(history.dirty());
+    });
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(clip), original);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(clip), fitted);
+
+    // An undo dispatched from another frame invalidates the open draft.
+    open_fit(&mut view);
+    replace_field(&mut view, BEATS, "3");
+    assert!(view.update(|window, cx| shell.update(cx, |shell, cx| {
+        shell.apply_project_command(crate::project::Command::Undo, window, cx)
+    })));
+    view.run_until_parked();
+    if view.debug_bounds(BEATS).is_some() {
+        choose(&mut view, "enter");
+    }
+    assert!(view.debug_bounds(BEATS).is_none());
+    assert_eq!(cx.read(clip), original);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(clip), fitted);
+}
+
+#[gpui::test]
 fn relink_missing_recording_refreshes_peaks_and_preserves_history(cx: &mut TestAppContext) {
     use crate::{
         project::WaveformPreview,

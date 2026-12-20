@@ -170,26 +170,36 @@ impl Generation<'_, '_> {
                     body.push_str(&format!("aChannel{channel} *= aClipGate\n"));
                 }
             }
-            for (name, seconds, distance, shape) in [
-                ("In", fades.fade_in, "aClipTime", fades.in_type),
-                ("Out", fades.fade_out, "(p6 - aClipTime)", fades.out_type),
-            ] {
-                if seconds > 0. {
-                    let progress = format!("aFade{name}");
-                    let gain = fade_gain(&progress, shape);
-                    body.push_str(&format!(
-                        "{progress} limit {distance} / {}, 0, 1\n{progress} = {gain}\n",
-                        number(seconds)
-                    ));
-                    for channel in 1..=required {
-                        body.push_str(&format!("aChannel{channel} *= {progress}\n"));
-                    }
-                }
-            }
+            append_track_fades(&mut body, required, fades, "p6");
         }
         body.push_str(post);
         body.push('\n');
         self.reserve(&GenericInstrument::audio(name, body))
+    }
+}
+
+pub(super) fn append_track_fades(
+    body: &mut String,
+    channels: u32,
+    fades: TrackFades,
+    duration: &str,
+) {
+    let remaining = format!("({duration} - aClipTime)");
+    for (name, seconds, distance, shape) in [
+        ("In", fades.fade_in, "aClipTime", fades.in_type),
+        ("Out", fades.fade_out, remaining.as_str(), fades.out_type),
+    ] {
+        if seconds > 0. {
+            let progress = format!("aFade{name}");
+            let gain = fade_gain(&progress, shape);
+            body.push_str(&format!(
+                "{progress} limit {distance} / {}, 0, 1\n{progress} = {gain}\n",
+                number(seconds)
+            ));
+            for channel in 1..=channels {
+                body.push_str(&format!("aChannel{channel} *= {progress}\n"));
+            }
+        }
     }
 }
 

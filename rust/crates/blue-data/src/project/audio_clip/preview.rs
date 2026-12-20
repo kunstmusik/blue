@@ -88,6 +88,8 @@ mod tests {
             source_start_seconds: start,
             source_end_seconds: None,
             synchronized: false,
+            speed_mode: super::super::AudioClipSpeedMode::Original,
+            source_bpm: None,
             reverse: false,
             looping: true,
             fade_in_seconds: 0.,

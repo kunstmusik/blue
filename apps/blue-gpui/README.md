@@ -331,9 +331,9 @@ scale. The **−** and **+** controls adjust local magnification. Scroll to see
 later beats or other layers. These controls leave the saved project and app
 zoom alone. **Generated CSD** remains a separate tab.
 
-The score shows source material. Pattern rows display their source objects,
-and tracks report audio clip counts. Playback transformations, pattern triggers,
-automation and audio waveforms are outside this view.
+The Score shows authored source material. Pattern rows display their source
+objects. Tracks show placed clips with waveform previews for
+[authorized recordings](#use-local-track-audio).
 
 Edit **Title** or select a numbered **GenericScore** in **Project details**.
 Rows follow document order, including nested scores.
@@ -932,8 +932,24 @@ The audio option works without Java. Both options may be supplied explicitly.
 A linked track containing only verified mono clips with no active effects
 gets **Mono Pan**. Other strips keep their stereo controls. Simple mono and
 stereo Track clips can loop over the original source. Playback can start
-within a loop. Processing, fades and excerpts remain unsupported. Missing or changed files can prevent playback. Review
-**Output** for details. Mixer panning supports one or two project outputs.
+within a loop. Ordinary Score playback also supports bounded excerpts and
+fades. Missing or changed files can prevent playback. Review **Output** for
+details. Mixer panning supports one or two project outputs.
+
+To stretch a WAV added with **Add AudioClip…**, right-click the clip,
+choose **Fit to Beats…**, enter a positive beat count and choose **Fit**.
+The first fit uses **Sync Speed**, which preserves pitch. Choose **Re-Pitch
+Speed** in the clip menu to let the pitch follow the playback rate.
+For example, doubling the playback time drops the pitch one octave.
+**Original Speed** restores the original length of the selected passage.
+Changing speed leaves the recording on disk untouched.
+
+These commands require an explicit source end. Older duration-only clips
+lack that boundary. Stretch playback requires constant tempo across the
+clip, a mono or stereo recording and sufficient space in the Csound table
+budget of 16,777,216 samples per render, including channels and padding.
+Very short excerpts may require Re-Pitch. Reverse and additional clip
+processing remain unsupported.
 
 With audio access enabled, a single fixed-tempo Track clip can use a prepared reader for an authorized mono or stereo WAV up to 64 MiB. Blue checks the file again before playback. If it changes during preparation, press Play again to use the new recording. Live Mixer controls and meters continue to use ordinary playback.
 

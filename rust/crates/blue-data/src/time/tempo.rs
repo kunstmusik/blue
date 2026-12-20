@@ -148,6 +148,38 @@ impl TempoMap {
         self.segments[index].seconds_at(beats)
     }
 
+    pub(crate) fn constant_seconds_per_beat(&self, from: f64, to: f64) -> Option<f64> {
+        if !from.is_finite() || !to.is_finite() || to <= from {
+            return None;
+        }
+        if !self.enabled {
+            return Some(1.);
+        }
+        let index = self
+            .segments
+            .partition_point(|segment| segment.point.beat <= from)
+            .saturating_sub(1);
+        let bpm = self.segments[index].point.bpm;
+        for (offset, segment) in self.segments[index..].iter().enumerate() {
+            let next = self.segments.get(index + offset + 1);
+            let beat = segment.point.beat;
+            // A derived pass end can round just above its exclusive boundary.
+            if offset > 0 && (beat >= to || beat.to_bits().abs_diff(to.to_bits()) <= 4) {
+                break;
+            }
+            // Coincident points have no elapsed time between them.
+            if next.is_some_and(|next| {
+                next.point.beat <= from || next.point.beat == segment.point.beat
+            }) {
+                continue;
+            }
+            if segment.point.bpm != bpm || segment.rate_change.is_some() {
+                return None;
+            }
+        }
+        Some(DEFAULT_BPM / bpm)
+    }
+
     /// Converts seconds to Csound beats. Zero seconds selects the starting beat.
     ///
     /// An enabled map uses the first curve before the first point and the last tempo
@@ -250,6 +282,33 @@ mod tests {
         )
         .unwrap();
         assert_mapping(&map, &[(3.0, 3.0), (4.0, 4.0), (6.0, 5.0)]);
+    }
+
+    #[test]
+    fn constant_rate_ignores_only_roundoff_at_the_exclusive_end() {
+        let map = TempoMap::new(
+            true,
+            vec![
+                point(0.0, 120.0, Curve::Constant),
+                point(4.0, 90.0, Curve::Constant),
+            ],
+        )
+        .unwrap();
+        let boundary = 4.0_f64.to_bits();
+        for ulps in 0..=4 {
+            let end = f64::from_bits(boundary + ulps);
+            assert_eq!(map.constant_seconds_per_beat(0.0, end), Some(0.5));
+        }
+        for end in [f64::from_bits(boundary + 5), 5.0] {
+            assert_eq!(map.constant_seconds_per_beat(0.0, end), None);
+        }
+        assert_eq!(map.constant_seconds_per_beat(4.0, 5.0), Some(60.0 / 90.0));
+        for map in [map, TempoMap::default()] {
+            assert_eq!(map.constant_seconds_per_beat(0.0, f64::INFINITY), None);
+            assert_eq!(map.constant_seconds_per_beat(f64::NAN, 4.0), None);
+            assert_eq!(map.constant_seconds_per_beat(4.0, 4.0), None);
+            assert_eq!(map.constant_seconds_per_beat(4.0, 3.0), None);
+        }
     }
 
     #[test]

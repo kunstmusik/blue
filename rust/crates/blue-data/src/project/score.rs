@@ -116,6 +116,8 @@ pub(super) struct RenderedNotes {
     pub(super) lines: Vec<String>,
     pub(super) generated_tables: String,
     pub(super) qualified_track_audio: bool,
+    pub(super) stretched_audio: bool,
+    pub(super) stretch_tables: Vec<u32>,
     pub(super) duration: f64,
 }
 

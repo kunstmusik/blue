@@ -1,9 +1,37 @@
 use super::{Element, Result, TimeValue, Writer};
 use crate::project::xml::number;
 
+/// How a bounded source passage traverses project time.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioClipSpeedMode {
+    Original,
+    Sync,
+    Repitch,
+}
+
+impl AudioClipSpeedMode {
+    fn as_xml(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Sync => "sync",
+            Self::Repitch => "repitch",
+        }
+    }
+
+    fn read_xml(value: &str) -> Option<Self> {
+        match value {
+            "original" => Some(Self::Original),
+            "sync" => Some(Self::Sync),
+            "repitch" => Some(Self::Repitch),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Excerpt {
-    mode: String,
+    mode: AudioClipSpeedMode,
     end: f64,
     bpm: Option<f64>,
 }
@@ -11,7 +39,7 @@ pub(super) struct Excerpt {
 impl Excerpt {
     pub(super) fn original(end: f64) -> Self {
         Self {
-            mode: "original".into(),
+            mode: AudioClipSpeedMode::Original,
             end,
             bpm: None,
         }
@@ -57,19 +85,18 @@ impl Excerpt {
                 "Unsupported or missing AudioClip timing version.",
             ));
         }
-        let mode = node.attr("mode").unwrap_or("");
-        if !matches!(mode, "original" | "sync" | "repitch") {
+        let Some(mode) = node.attr("mode").and_then(AudioClipSpeedMode::read_xml) else {
             return Err(fail(
                 "@mode",
                 "AudioClip mode must be original, sync, or repitch.",
             ));
-        }
+        };
         let end = node.parse_number(node.attr("endSeconds").unwrap_or(""), "@endSeconds")?;
         let bpm = node
             .attr("sourceBpm")
             .map(|_| node.attr_number("sourceBpm"))
             .transpose()?;
-        if bpm.map_or(mode != "original", |b| b <= 0.0) {
+        if bpm.map_or(mode != AudioClipSpeedMode::Original, |b| b <= 0.0) {
             return Err(fail(
                 "@sourceBpm",
                 "Source BPM must be positive and is required for Sync and Re-Pitch.",
@@ -82,11 +109,7 @@ impl Excerpt {
                 "Source end must be later than fileStart.",
             ));
         }
-        let excerpt = Self {
-            mode: mode.into(),
-            end,
-            bpm,
-        };
+        let excerpt = Self { mode, end, bpm };
         let Some(derived) = excerpt.match_duration(start, *duration) else {
             return Err(fail(
                 "subjectiveDuration",
@@ -108,10 +131,10 @@ impl Excerpt {
     pub(super) fn match_duration(&self, start: f64, proposed: TimeValue) -> Option<TimeValue> {
         let seconds = self.end - start;
         let (value, actual, derived) = match proposed {
-            TimeValue::Seconds(actual) if self.mode == "original" => {
+            TimeValue::Seconds(actual) if self.mode == AudioClipSpeedMode::Original => {
                 (seconds, actual, TimeValue::Seconds(seconds))
             }
-            TimeValue::Beats(actual) if self.mode != "original" => {
+            TimeValue::Beats(actual) if self.mode != AudioClipSpeedMode::Original => {
                 let beats = seconds * (self.bpm? / 60.);
                 (beats, actual, TimeValue::Beats(beats))
             }
@@ -121,16 +144,66 @@ impl Excerpt {
             .then_some(derived)
     }
 
+    pub(super) fn bpm(&self) -> Option<f64> {
+        self.bpm
+    }
+
+    pub(super) fn mode(&self) -> AudioClipSpeedMode {
+        self.mode
+    }
+
+    pub(super) fn set_mode(
+        &mut self,
+        start: f64,
+        mode: AudioClipSpeedMode,
+        beats: Option<f64>,
+    ) -> Option<TimeValue> {
+        let length = self.end - start;
+        let bpm = if let Some(beats) = beats {
+            if !beats.is_finite() || beats <= 0. {
+                return None;
+            }
+            // Reapplying the displayed duration must preserve the calibration.
+            Some(
+                self.bpm
+                    .filter(|bpm| {
+                        let calibrated = length * (bpm / 60.);
+                        calibrated.is_finite()
+                            && calibrated > 0.
+                            && calibrated.to_bits().abs_diff(beats.to_bits()) <= 4
+                    })
+                    .unwrap_or_else(|| (beats / length) * 60.),
+            )
+        } else {
+            self.bpm
+        };
+        if bpm.is_some_and(|bpm| !bpm.is_finite() || bpm <= 0.) {
+            return None;
+        }
+        let duration = if mode == AudioClipSpeedMode::Original {
+            TimeValue::Seconds(length)
+        } else {
+            let calibrated = length * (bpm? / 60.);
+            if !calibrated.is_finite() || calibrated <= 0. {
+                return None;
+            }
+            TimeValue::Beats(calibrated)
+        };
+        self.mode = mode;
+        self.bpm = bpm;
+        Some(duration)
+    }
+
     pub(super) fn source_end_seconds(&self) -> f64 {
         self.end
     }
 
     pub(super) fn synchronized(&self) -> bool {
-        self.mode != "original"
+        self.mode != AudioClipSpeedMode::Original
     }
 
     pub(super) fn original_length(&self, start: f64) -> Option<f64> {
-        (self.mode == "original").then_some(self.end - start)
+        (self.mode == AudioClipSpeedMode::Original).then_some(self.end - start)
     }
 
     pub(super) fn cut_prefix(
@@ -141,7 +214,7 @@ impl Excerpt {
         reverse: bool,
     ) -> Option<(f64, TimeValue)> {
         let seconds = match self.bpm {
-            Some(bpm) if self.mode != "original" => beats * (60. / bpm),
+            Some(bpm) if self.mode != AudioClipSpeedMode::Original => beats * (60. / bpm),
             _ => elapsed_seconds,
         };
         let (from, through) = if reverse {
@@ -158,7 +231,7 @@ impl Excerpt {
             return None;
         }
         let length = through - from;
-        let duration = if self.mode == "original" {
+        let duration = if self.mode == AudioClipSpeedMode::Original {
             TimeValue::Seconds(length)
         } else {
             let beats_for_source = length * (self.bpm? / 60.);
@@ -173,7 +246,11 @@ impl Excerpt {
 
     pub(super) fn write(&self, w: &mut Writer) {
         let end = number(self.end);
-        let mut attrs = vec![("version", "1"), ("mode", &self.mode), ("endSeconds", &end)];
+        let mut attrs = vec![
+            ("version", "1"),
+            ("mode", self.mode.as_xml()),
+            ("endSeconds", &end),
+        ];
         let bpm = self.bpm.map(number);
         if let Some(b) = &bpm {
             attrs.push(("sourceBpm", b))

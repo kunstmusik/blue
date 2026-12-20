@@ -132,3 +132,52 @@ test(
     assert.equal(doc.saveXml(), relinked);
   },
 );
+
+test(
+  'AudioClip fit and speed operations preserve the selected source in canonical XML',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../fixtures/mixer-track-audio-interleaved.blue', import.meta.url),
+      'utf8',
+    ).replace(
+      '<numChannels>1</numChannels>',
+      '<numChannels>1</numChannels><fileStart>0.25</fileStart><audioTiming version="1" mode="original" endSeconds="0.75"/>',
+    );
+    assert.ok(doc.load(xml, 'stretch.blue', 'stretch').ok);
+    const clip = () => doc.keyedScoreTimeline()[0].layers[0].clips[0];
+    const original = doc.saveXml();
+    const target = clip().key;
+    const edit = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return doc.applyAudioClip({ document, revision, target, op });
+    };
+
+    assert.throws(() => edit({ type: 'setSpeedMode', mode: 'tape' }));
+    assert.throws(() => edit({ type: 'fitToBeats', beats: 0 }), /positive beat duration/);
+    assert.equal(doc.saveXml(), original);
+    assert.equal(edit({ type: 'fitToBeats', beats: 4 }), true);
+    assert.equal(clip().durationBeats, 4);
+    assert.equal(clip().key, target);
+    assert.match(doc.saveXml(), /mode="sync" endSeconds="0.75" sourceBpm="480"/);
+    const fitted = doc.saveXml();
+    assert.throws(() => edit({ type: 'setSpeedMode', mode: { repitch: null } }));
+    assert.equal(doc.saveXml(), fitted);
+    assert.equal(edit({ type: 'setSpeedMode', mode: 'repitch' }), true);
+    assert.equal(edit({ type: 'setSpeedMode', mode: 'repitch' }), false);
+    const saved = doc.saveXml();
+    assert.match(saved, /<fileStart>0.25<\/fileStart>/);
+    assert.match(saved, /mode="repitch" endSeconds="0.75" sourceBpm="480"/);
+    assert.ok(doc.load(saved, 'stretch.blue', 'reopened').ok);
+    assert.equal(clip().durationBeats, 4);
+    assert.equal(doc.saveXml(), saved);
+  },
+);
