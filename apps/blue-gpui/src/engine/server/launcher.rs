@@ -251,7 +251,7 @@ impl Player {
                 .as_ref()
                 .is_some_and(EngineLiveState::requires_ordinary_writer)
         {
-            self.start_plan(plan, bindings, cwd, looping, meters, cx);
+            self.start_plan((None, plan), bindings, cwd, looping, meters, cx);
             return;
         }
         self.failed = false;
@@ -920,6 +920,7 @@ mod tests {
         let log = Log::default();
         let request = Request {
             shared: None,
+            mixer: None,
             queue: Default::default(),
             plan,
             directory: Some(directory.path().into()),

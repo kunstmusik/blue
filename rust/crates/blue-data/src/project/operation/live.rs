@@ -1,14 +1,18 @@
 //! Only typed mutations known to preserve the sounding graph can reconcile.
 use super::{UndoOperation, UndoRecord};
 use crate::project::{
-    ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, ProjectDocument,
-    instrument::editing::ArrangementAction, mixer::MixerAction, score::layers::LayerAction,
+    ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, MixerTap,
+    ProjectDocument,
+    instrument::editing::ArrangementAction,
+    mixer::{Entry, MixerAction, MixerChannelSlot},
+    score::layers::LayerAction,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveEdit {
     Manual,
     Gates,
+    MixerEffects,
     Automation,
     ScheduledNoteMove,
     Clips,
@@ -51,6 +55,30 @@ impl UndoOperation {
                 | MixerEdit::SetPanValue { .. }
                 | MixerEdit::SetSendAmount { .. } => Some(LiveEdit::Manual),
                 MixerEdit::SetChannelGates { .. } => Some(LiveEdit::Gates),
+                MixerEdit::AddEffect { channel, tap, .. }
+                | MixerEdit::PasteEffect { channel, tap, .. }
+                    if *tap == MixerTap::Post
+                        && document
+                            .resolve_mixer_channel(channel)
+                            .is_ok_and(|(_, slot)| slot == MixerChannelSlot::Master) =>
+                {
+                    Some(LiveEdit::MixerEffects)
+                }
+                MixerEdit::DuplicateEffect { target }
+                | MixerEdit::SetEntryEnabled { target, .. }
+                | MixerEdit::RemoveEntry { target }
+                    if master_post_effect(document, target) =>
+                {
+                    Some(LiveEdit::MixerEffects)
+                }
+                MixerEdit::EditEffect { target, edits }
+                    if master_post_effect(document, target)
+                        && edits
+                            .iter()
+                            .all(|edit| matches!(edit, EffectEdit::Definition { .. })) =>
+                {
+                    Some(LiveEdit::MixerEffects)
+                }
                 MixerEdit::EditEffect { target, edits } => document
                     .effect_snapshot(target)
                     .ok()
@@ -85,4 +113,18 @@ impl UndoOperation {
         };
         kind.map_or(Candidate::Incompatible, Candidate::Classified)
     }
+}
+
+fn master_post_effect(document: &ProjectDocument, target: &str) -> bool {
+    let Ok((_, location)) = document.resolve_mixer_entry(target) else {
+        return false;
+    };
+    location.channel == MixerChannelSlot::Master
+        && location.tap == MixerTap::Post
+        && document.project().is_some_and(|project| {
+            matches!(
+                project.mixer.master.chains[MixerTap::Post.slot()].get(location.index),
+                Some(Entry::Effect(_))
+            )
+        })
 }

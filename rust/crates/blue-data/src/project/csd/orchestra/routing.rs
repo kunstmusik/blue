@@ -198,6 +198,9 @@ pub(super) fn generate(
         .chain([&m.master])
         .collect();
     let last = channels.len() - 1;
+    let live_site_count =
+        super::super::live_mixer::startup_site_count(m, count).filter(|_| !disk && !o.shared);
+    let mut master_post = 0;
     let mut routes = Vec::new();
     let mut buses = Vec::new();
     let mut names = std::collections::BTreeMap::new();
@@ -282,6 +285,9 @@ pub(super) fn generate(
     }
     for (i, c) in channels.iter().enumerate() {
         processing.apply_channel(o, c, &buses[i], &mut body)?;
+        if i == last {
+            master_post = body.len();
+        }
         if m.panning && count == 2 {
             let mono = i < m.sources.len() && mono_tracks.contains(&c.association);
             if !disk {
@@ -354,6 +360,15 @@ pub(super) fn generate(
     }
     o.live_prelude = format!("\n{init}\n{gates}\n{panner}{params}");
     o.mixer_body = instrument("BlueMixer", "Blue Mixer Instrument", &body);
+    if let Some(site_count) = live_site_count {
+        let header = o.mixer_body.find('\n').unwrap() + 1;
+        o.live_mixer = Some(super::super::live_mixer::Layout::new(
+            site_count,
+            header,
+            header + master_post,
+            header + body.len(),
+        ));
+    }
     if stereo {
         o.mixer_body.insert_str(0, pan::MACRO);
     }

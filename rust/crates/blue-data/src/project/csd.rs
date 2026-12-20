@@ -1,6 +1,8 @@
 //! Realtime, disk, playback and Blue Live CSD generation. No engine or filesystem access.
 //! Follows @blue/data blue-data/csd-policy.ts and csd-parameter-score.ts (MIT).
+mod live_mixer;
 mod meters;
+pub use live_mixer::{LiveMixerCandidate, LiveMixerGain, LiveMixerStartup};
 mod orchestra;
 mod playback;
 mod tempo;
@@ -376,12 +378,16 @@ impl BlueData {
                 &instruments.global_orc
             },
             &opcodes,
-            &instruments.body,
         ] {
             output.push_str(section);
             output.push_str("\n\n");
         }
-        output.push_str("</CsInstruments>\n\n<CsScore>\n\n");
+        let live_mixer = (profile == Profile::Playback)
+            .then_some(instruments.live_mixer)
+            .flatten()
+            .map(|layout| layout.offset(output.len()));
+        output.push_str(&instruments.body);
+        output.push_str("\n\n</CsInstruments>\n\n<CsScore>\n\n");
         output.push_str(&self.tables);
         if !generated_tables.is_empty() {
             if !self.tables.is_empty() {
@@ -399,6 +405,7 @@ impl BlueData {
         if profile == Profile::Playback {
             result.manual_channels = instruments.manual_channels;
         }
+        result.live_mixer = live_mixer;
         result.meter_binding_map = instruments.meter_binding_map;
         Ok(result)
     }

@@ -9,6 +9,7 @@ use blue_data::project::{
 use blue_host::engine::{AutomationUpdate, DeliveryError, EngineSession};
 
 mod automation;
+mod mixer;
 
 enum Pending {
     Controls(EngineLiveUpdate),
@@ -33,6 +34,8 @@ struct Overlay {
 
 #[derive(Default)]
 struct Desired {
+    mixer: mixer::Mailbox,
+    mixer_revision: Arc<std::sync::atomic::AtomicU32>,
     epoch: u64,
     pending: std::collections::VecDeque<Pending>,
     notice: Option<String>,
@@ -51,7 +54,7 @@ impl Queue {
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
         desired.preview = None;
         desired.changed = true;
-        if !desired.pending.is_empty() {
+        if desired.mixer.retire() || !desired.pending.is_empty() {
             return Err("Playback ended before the live edit was applied. Play again to hear committed values.".into());
         }
         Ok(())
@@ -71,6 +74,7 @@ pub(super) struct Live {
     plan: Arc<EnginePlan>,
     state: Arc<EngineLiveState>,
     revision: u32,
+    bindings_current: bool,
     queue: Queue,
 }
 
@@ -79,6 +83,7 @@ impl Live {
         Self {
             epoch: 0,
             revision: plan.revision,
+            bindings_current: true,
             plan,
             state: Arc::new(state),
             queue: Queue::default(),
@@ -90,6 +95,9 @@ impl Live {
     }
 
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
+        if kind == LiveEdit::MixerEffects {
+            return self.commit_mixer(doc);
+        }
         let next = self.plan.live_state(doc).map_err(|e| e.to_string())?;
         let edit = if kind == LiveEdit::Automation {
             Pending::Automation(
@@ -208,7 +216,11 @@ impl Player {
             return None;
         }
         let live = self.live.as_ref()?;
-        if self.position.is_none() || live.plan.document != document || live.revision != revision {
+        if !live.bindings_current
+            || self.position.is_none()
+            || live.plan.document != document
+            || live.revision != revision
+        {
             return None;
         }
         let values = resolve(&live.state, targets)?;

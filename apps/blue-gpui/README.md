@@ -758,9 +758,23 @@ own shortcuts.
 Double-click an effect or press Enter on its row to open the interface.
 A second request focuses the same window. Each insert has its own controls
 even when two effects have the same name. Changes share the project's
-history and take effect on the next run. To try two instances, open
+history. For ordinary insert chains, replay to hear the change. To try two instances, open
 [the insert study](../../rust/fixtures/mixer-insert-study.blue)
 and compare the Gain controls on either side of Master.
+
+To try live insertion, open a copy of the [gain study](../../rust/fixtures/automation-gain.blue).
+Start Play with looping off, panning disabled and empty stereo mixer chains.
+While the tone plays, add one effect to **Master → Post** with this code.
+
+```csound
+aout1 = ain1 * 0.25
+aout2 = ain2 * 0.25
+```
+
+Confirm the effect, then try bypass, Undo or Redo. Output reports the applied
+frame. This requires a Blue Engine with qualified live mixer startup. Only
+fixed per-channel gain is supported here. Replay for other processors,
+additional effects or a changed automation definition.
 
 Right-click an effect and choose **Edit Effect Definition** to change its name,
 input and output counts, style, interface, Csound code or comments. In

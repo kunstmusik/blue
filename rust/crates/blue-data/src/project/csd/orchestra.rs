@@ -28,6 +28,7 @@ pub(super) struct Orchestra {
     pub gates: Vec<u8>,
     pub meter_binding_map: Option<MeterBindingMap>,
     mixer_body: String,
+    pub(super) live_mixer: Option<super::live_mixer::Layout>,
     extra: f64,
     start: f64,
     shared: bool,
@@ -104,6 +105,7 @@ impl Orchestra {
             lines.push(format!("i\"BlueMixer\"\t0.0\t{}", blue_number(*duration)));
         }
         self.emit_automation(lines, *duration)?;
+        self.live_mixer = self.live_mixer.map(|layout| layout.offset(self.body.len()));
         self.body.push_str(&self.mixer_body);
         Ok(())
     }

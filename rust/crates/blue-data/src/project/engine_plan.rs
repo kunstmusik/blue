@@ -39,7 +39,7 @@ pub struct EnginePlan {
     #[serde(skip)]
     clock_source: Arc<ClockSource>,
     #[serde(skip)]
-    binding_generation: Arc<()>,
+    pub(super) binding_generation: Arc<()>,
     #[serde(skip)]
     source_state: super::HistoryState,
     #[serde(skip)]
@@ -49,6 +49,12 @@ pub struct EnginePlan {
 }
 
 impl EnginePlan {
+    pub(super) fn matches_document(&self, document: &ProjectDocument) -> bool {
+        self.document == document.document
+            && self.revision == document.revision
+            && self.source_state == document.history_state
+    }
+
     /// Only a single-clip playback pass with the same verified recording
     /// can serve as the ordinary fallback for a prepared Track.
     pub fn matches_track_source(&self, score: &super::PreparedTrackScore) -> bool {

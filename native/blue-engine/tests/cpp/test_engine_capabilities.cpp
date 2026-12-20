@@ -68,6 +68,12 @@ int main() {
     }
   }
 
+  if (blue::CsoundLoader::isLoaded() ||
+      json.find(blue::BLUE_ENGINE_QUALIFIED_LIVE_MIXER_START_FEATURE) != std::string::npos) {
+    std::cerr << "Qualified live mixer startup requires a compatible loaded Csound runtime\n";
+    return 1;
+  }
+
   blue::CsoundLoadReport loadReport;
   loadReport.status = blue::CsoundLoadStatus::READY;
   loadReport.versionRaw = 7000;

@@ -1096,6 +1096,7 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
                 meter_layout: None,
                 host_channels: Some(Default::default()),
                 shared_score: None,
+                mixer: None,
             };
             let prepare = |cx: &mut gpui::App| shell.player.update(cx, |p, _| p.prepare());
             let failed = prepare(cx);

@@ -810,7 +810,7 @@ impl ProjectDocument {
         format!("{CHANNEL_PREFIX}{}", key.score_target_id(&self.document))
     }
 
-    fn mixer_entry_id(&self, key: NodeId) -> String {
+    pub(in crate::project) fn mixer_entry_id(&self, key: NodeId) -> String {
         format!("{ENTRY_PREFIX}{}", key.score_target_id(&self.document))
     }
 

@@ -138,6 +138,86 @@ fn gain(path: &Path, elapsed: f64, expected_db: f64) {
 
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio only"]
+fn master_effect_history_reaches_the_same_performance(cx: &mut TestAppContext) {
+    use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectOperation};
+    let (dir, path, input) = editable(STUDY);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("mix.pcm");
+    let player = capture(&shell, cx, &pcm);
+    let (operation, initial) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let history = project.read(cx).history().unwrap();
+        let doc = history.document();
+        let channel = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+        (
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::AddEffect {
+                channel,
+                tap: MixerTap::Post,
+                edits: vec![EffectEdit::Definition {
+                    name: "Quarter".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: true,
+                    code: "aout1 = ain1 * 0.25\naout2 = ain2 * 0.25".into(),
+                    comments: String::new(),
+                }],
+            })),
+            doc.revision(),
+        )
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let wait = |cx: &mut VisualTestContext, time: f64, marker: &str| loop {
+        drive(cx);
+        let (active, elapsed, log) = cx.update(|_, cx| {
+            let p = player.read(cx);
+            (p.active(), p.elapsed(), p.messages())
+        });
+        assert!(
+            active && Instant::now() < deadline,
+            "waiting for {marker} at {elapsed:?}: {log}"
+        );
+        if let Some(at) = elapsed
+            && at >= time
+            && log.contains(marker)
+        {
+            break at;
+        }
+    };
+    click_transport(cx, "blue-play");
+    let mut at = wait(cx, 0.4, "");
+    let mut points = vec![(0.15, -6.)];
+    for (i, cmd) in [operation.into(), Command::Undo, Command::Redo]
+        .into_iter()
+        .enumerate()
+    {
+        wait(cx, at + 0.55, "");
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(shell.apply_project_command(cmd, window, cx))
+            })
+        });
+        at = wait(
+            cx,
+            at,
+            &format!(
+                "Live mixer revision {} · audible revision",
+                initial + i as u32 + 1
+            ),
+        );
+        points.push((at + 0.2, if i == 1 { -6. } else { -18.0412 }));
+    }
+    let (status, log, _) = finish(&player, cx, 6.1);
+    assert_eq!(status, "Finished", "{log}");
+    for (time, db) in points {
+        gain(&pcm, time, db);
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), STUDY);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio only"]
 fn automated_play_without_meters_reaches_natural_completion(cx: &mut TestAppContext) {
     let xml = study(0., 4.6, false, false);
     let (dir, path, input) = editable(&xml);

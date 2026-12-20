@@ -1111,6 +1111,7 @@ impl Workbench {
             cx.spawn_in(window, async move |shell, cx| {
                 let mut completion = worker.await;
                 let candidate = completion.shared_score.take();
+                let mixer = completion.mixer.take();
                 // A detached panel also reads the shell. Resolving the
                 // entity's current window can therefore pick a child frame.
                 // Complete in the project window captured by spawn_in.
@@ -1136,7 +1137,7 @@ impl Workbench {
                                     );
                                 } else {
                                     player.start_plan(
-                                        plan,
+                                        (mixer, plan),
                                         (live, candidate),
                                         scope.directory(),
                                         scope.looping(),

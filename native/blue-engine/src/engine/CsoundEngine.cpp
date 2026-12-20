@@ -1143,7 +1143,7 @@ bool CsoundEngine::readScore(const std::string &sco, bool qualifiedStartup) {
     return false;
   }
 
-  if (qualifiedStartup && runtimeScoreStartupAvailable_ && !runtimeScore_ && !liveMixer_ &&
+  if (qualifiedStartup && runtimeScoreStartupAvailable_ && !runtimeScore_ &&
       !running_.load(std::memory_order_acquire) && canObserveOrdinaryScoreSubmission()) {
     if (qualifiedScoreRejected_) {
       setLastError("The rejected Score requires a fresh Csound instance");
@@ -1617,7 +1617,7 @@ bool CsoundEngine::seedQualifiedControls(
 
 bool CsoundEngine::prepareMeterWindows(std::string_view request) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
-  if (!csound_ || running_.load() || !runtimeScoreStartupAvailable_ || runtimeScore_ || liveMixer_) {
+  if (!csound_ || running_.load() || !runtimeScoreStartupAvailable_ || runtimeScore_) {
     setLastError("Meter windows require a fresh ordinary orchestra");
     return false;
   }
@@ -1676,7 +1676,7 @@ bool CsoundEngine::start(
     setLastError("Prepared meter windows require qualified ordinary startup");
     return false;
   }
-  if (qualifiedControls && (!runtimeScoreStartupAvailable_ || runtimeScore_ || liveMixer_ ||
+  if (qualifiedControls && (!runtimeScoreStartupAvailable_ || runtimeScore_ ||
                             !pendingChannelValues_.empty() || !pendingChannelBatches_.empty())) {
     setLastError("Qualified startup requires a fresh ordinary orchestra without staged writes");
     return false;
@@ -1866,7 +1866,11 @@ bool CsoundEngine::start(
       }, mixerStringResolver, liveMixer_->hasColdBank()
                                  ? openStockColdBank(csound_, liveMixer_.get(), liveMixerMacros_, compileMixer)
                                  : MixerRevisionPublication::PrepareCold{})) {
-    // The startup mix can still render. Only live publication is declined.
+    if (qualifiedControls) {
+      destroyLocked("Cannot initialize the live mixer before qualified startup");
+      return false;
+    }
+    // Legacy startup can still render with the authored mix.
     liveMixer_->end();
   }
 

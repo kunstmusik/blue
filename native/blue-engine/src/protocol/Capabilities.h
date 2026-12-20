@@ -39,6 +39,7 @@ constexpr const char* BLUE_ENGINE_PROJECT_EVALUATE_FEATURE = "project-evaluate-v
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_FEATURE = "runtime-score-v6";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_ROUTING_FEATURE = "live-mixer-routing-v1";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_FEATURE = "live-mixer-route-automation-v1";
+constexpr const char* BLUE_ENGINE_QUALIFIED_LIVE_MIXER_START_FEATURE = "qualified-live-mixer-start-v1";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_FEATURE = "live-mixer-v2";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_INSTR_FEATURE = "live-mixer-instr-v1";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_FAILURE_FEATURE = "live-mixer-failure-v1";

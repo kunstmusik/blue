@@ -24,6 +24,8 @@ pub struct RenderCsdResult {
     /// stays independent of manual reconciliation support.
     #[serde(skip)]
     pub(in crate::project) manual_channels: std::collections::HashSet<String>,
+    #[serde(skip)]
+    pub(super) live_mixer: Option<super::live_mixer::Layout>,
     pub parameters: Vec<PlaybackParameter>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub live_only_always_on_notes: Vec<String>,
@@ -45,6 +47,7 @@ impl RenderCsdResult {
         Self {
             csd_text,
             manual_channels: Default::default(),
+            live_mixer: None,
             parameters: vec![],
             live_only_always_on_notes: vec![],
             midi_instrument_targets: vec![],

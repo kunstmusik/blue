@@ -374,6 +374,12 @@ A private client checks protocol 2, feature `qualified-ordinary-start-v1` and th
 
 Csound 7 executes global channel declarations during initialization. After `csoundStart`, before any audio block, the engine checks the complete list against native writable control exports and verifies all active curves have destinations and fit the 256 performer slots. It applies the initial values together. A failed qualification retires the initialized instance. A client must discard a failed launch and cannot replay an uncertain start. Use state events and polling to distinguish successful admission from completed performance. Legacy `START` retains its existing behavior.
 
+A peer advertising `qualified-live-mixer-start-v1` also accepts a generated
+ordinary live mixer orchestra through this startup. Require the applicable
+mixer capabilities separately and confirm the running layout with its
+revision status before publishing an edit. Control seeds and ordinary meter
+exports still have to qualify before the performer starts.
+
 The optional test pair `BLUE_SHARED_PLAYBACK_TEST_PROFILE=1` and `BLUE_EXAMPLE_MASTER_CAPTURE_PATH` requires double samples and the null backend. `BLUE_EXAMPLE_MASTER_CAPTURE_PACED=1` keeps the null clock for mid-run verification. See the [Rust host tests](../../rust/README.md#verify-ordinary-realtime-automation).
 
 ### Ordered mixer gate writes

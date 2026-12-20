@@ -49,6 +49,7 @@ pub(crate) struct PlaybackCompletion {
     pub(crate) meter_layout: Option<MeterLayout>,
     pub(crate) host_channels: Option<HashMap<String, u32>>,
     pub(crate) shared_score: Option<SharedScore>,
+    pub(crate) mixer: Option<blue_data::project::LiveMixerStartup>,
 }
 
 pub(crate) enum SharedScore {
@@ -85,6 +86,7 @@ impl PlaybackSnapshot {
             meter_layout: None,
             host_channels: host.as_ref().map(|_| HashMap::new()),
             shared_score: None,
+            mixer: None,
         };
         let Ok(_guard) = jobs.lock() else {
             return completion;
@@ -120,6 +122,14 @@ impl PlaybackSnapshot {
             {
                 completion.shared_score =
                     prepare_shared_score(&document, &plan, &host, host_granted)?;
+            }
+            if !completion.scope.looping()
+                && completion.shared_score.is_none()
+                && !document.has_launch_items()
+                && plan.playback.mixer_gate_bindings.is_some()
+                && !host.cancelled.load(Ordering::Acquire)
+            {
+                completion.mixer = document.prepare_live_mixer_startup(&plan).ok();
             }
             Ok(plan)
         });

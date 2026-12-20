@@ -5,12 +5,14 @@
 mod automation;
 mod clips;
 mod delivery;
+mod mixer;
+pub(super) use mixer::Startup as LiveMixerPreparation;
 mod scheduled;
 mod stock;
 mod track_media;
 use super::{
     Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, GateCatalog, Lifecycle,
-    SharedPreparation, StopReason, checked_deadline,
+    Preparation, StopReason, checked_deadline,
     protocol::{self, Request},
     zmq::{Api, Context, Socket},
 };
@@ -342,6 +344,7 @@ struct Peer<'a> {
     gates: Option<GateCatalog>,
     scheduled: Option<scheduled::Session>,
     stock: Option<stock::Session>,
+    mixer: Option<mixer::Session>,
     clips: Option<clips::Session>,
     track_media: Option<track_media::Session>,
     events: Socket<'a>,
@@ -387,6 +390,7 @@ impl<'a> Peer<'a> {
             gates: None,
             scheduled: None,
             stock: None,
+            mixer: None,
             clips: None,
             track_media: None,
             events,
@@ -500,7 +504,7 @@ impl<'a> Peer<'a> {
         program: EngineProgram,
         config: &EngineConfig,
         context: &'a Context<'a>,
-        shared: Option<SharedPreparation>,
+        preparation: Option<Preparation>,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut expected = protocol::LAUNCH_QUERY.to_vec();
@@ -519,10 +523,21 @@ impl<'a> Peer<'a> {
                 .as_array()
                 .is_some_and(|features| features.iter().any(|capability| capability == name))
         };
-        let clips = matches!(shared, Some(SharedPreparation::Clips(_)));
-        let stock = matches!(shared, Some(SharedPreparation::Stock(_)));
-        let track_media = matches!(shared, Some(SharedPreparation::TrackMedia(_)));
-        if shared.is_some() && !has("runtime-score-shared-v1") {
+        let clips = matches!(preparation, Some(Preparation::Clips(_)));
+        let stock = matches!(preparation, Some(Preparation::Stock(_)));
+        let track_media = matches!(preparation, Some(Preparation::TrackMedia(_)));
+        let live_mixer = matches!(preparation, Some(Preparation::LiveMixer(_)));
+        let shared = preparation.is_some() && !live_mixer;
+        if live_mixer
+            && (!has("qualified-live-mixer-start-v1")
+                || !has("live-mixer-v2")
+                || !has("live-mixer-instr-v1"))
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks qualified live mixer revisions",
+            ));
+        }
+        if shared && !has("runtime-score-shared-v1") {
             return Err(EngineError::UnsupportedCapability(
                 "shared Score playback is unavailable",
             ));
@@ -543,7 +558,7 @@ impl<'a> Peer<'a> {
             ));
         }
         if let Some(project) = &config.project
-            && shared.is_none()
+            && !shared
         {
             self.observations = super::observation::Observations::project(
                 &capabilities,
@@ -555,7 +570,7 @@ impl<'a> Peer<'a> {
                 &capabilities,
                 context,
                 &expected,
-                shared.is_some(),
+                shared || live_mixer,
                 deadline,
             )?;
         }
@@ -583,25 +598,26 @@ impl<'a> Peer<'a> {
             protocol::ack(self.send(Request::Option, option.as_bytes(), deadline)?)?;
         }
         protocol::ack(self.send(Request::Compile, program.orchestra.as_bytes(), deadline)?)?;
-        match shared {
-            Some(SharedPreparation::Scheduled(score)) => {
+        let mixer = match preparation {
+            Some(Preparation::Scheduled(score)) => {
                 self.admit_scheduled(*score, &program, deadline)?;
                 return self.state(deadline);
             }
-            Some(SharedPreparation::Stock(score)) => {
+            Some(Preparation::Stock(score)) => {
                 self.admit_stock(score, &program, deadline)?;
                 return self.state(deadline);
             }
-            Some(SharedPreparation::TrackMedia(media)) => {
+            Some(Preparation::TrackMedia(media)) => {
                 self.admit_track_media(*media, &program, deadline)?;
                 return self.state(deadline);
             }
-            Some(SharedPreparation::Clips(score)) => {
+            Some(Preparation::Clips(score)) => {
                 self.admit_clips(*score, &program, deadline)?;
                 return self.state(deadline);
             }
-            None => {}
-        }
+            Some(Preparation::LiveMixer(mixer)) => Some(mixer),
+            None => None,
+        };
         let curves: Vec<_> = program
             .channels
             .iter()
@@ -643,6 +659,9 @@ impl<'a> Peer<'a> {
             return Err(EngineError::Protocol(
                 "START did not reach a performance state",
             ));
+        }
+        if let Some(startup) = mixer {
+            return self.admit_mixer(startup, state, deadline);
         }
         Ok(state)
     }
@@ -745,6 +764,15 @@ impl<'a> Peer<'a> {
                     }
                     continue;
                 }
+                Command::PublishMixer(revision, desired, candidate, answer) => {
+                    let result = self.publish_mixer(revision, candidate, &desired, deadline);
+                    let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if retire {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Command::PublishScheduled(candidate, answer) => {
                     let result = self.publish_scheduled(*candidate, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
@@ -843,7 +871,7 @@ pub(super) fn run(
     config: EngineConfig,
     program: EngineProgram,
     gates: Option<GateCatalog>,
-    shared: Option<SharedPreparation>,
+    preparation: Option<Preparation>,
     input: Receiver<Command>,
     report: SyncSender<String>,
     dropped: Arc<AtomicBool>,
@@ -897,7 +925,7 @@ pub(super) fn run(
         )?;
         peer.gates = gates;
         let outcome = peer
-            .admit(program, &config, &context, shared, deadline)
+            .admit(program, &config, &context, preparation, deadline)
             .and_then(|_| {
                 if report.send(peer.private.name.clone()).is_ok() {
                     peer.actions(input)

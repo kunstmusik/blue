@@ -2,6 +2,7 @@
 #include "../csound/LiveMixerHost.h"
 #include "../csound/OrdinaryScore.h"
 #include "../csound/RuntimeScoreHost.h"
+#include "../csound/StockColdMixer.h"
 #include "revision.h"
 
 #include <string>
@@ -163,6 +164,9 @@ std::string engineCapabilitiesJson() {
          (liveMixerHostBuilt()
               ? ",\"" + std::string(BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE) + "\",\"" +
                     BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE + "\"" : "") +
+         (liveMixerHostAvailable() && stockColdBankAvailable() &&
+                  CsoundLoader::csoundErrCnt && canObserveOrdinaryScoreSubmission()
+              ? ",\"" + std::string(BLUE_ENGINE_QUALIFIED_LIVE_MIXER_START_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_ROUTING_FEATURE) + "\"" : "") +
          (liveMixerHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_FEATURE) + "\"" : "") +

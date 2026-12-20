@@ -65,6 +65,7 @@ impl SharedRequest {
 
 struct Request {
     shared: Option<SharedRequest>,
+    mixer: Option<blue_data::project::LiveMixerStartup>,
     queue: live::Queue,
     plan: Arc<EnginePlan>,
     directory: Option<PathBuf>,
@@ -239,7 +240,34 @@ impl Request {
             if cancelled.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let mut session = match EngineSession::start_plan(config, &self.plan, pass) {
+            let mut mixer = self.mixer.take();
+            let qualified = if let Some(startup) = &mixer {
+                match EngineSession::start_live_mixer(configure(), &base, startup, pass) {
+                    Ok(session) => {
+                        self.queue.activate_mixer();
+                        Some(session)
+                    }
+                    Err(EngineError::UnsupportedCapability(capability)) => {
+                        capture(
+                            format!("Engine lacks {capability}. Using ordinary mixer playback.\n")
+                                .as_bytes(),
+                            self.log.clone(),
+                        );
+                        mixer = None;
+                        None
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Project Play failed during live mixer startup. {e} Play again."
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            let mut session = match qualified
+                .map_or_else(|| EngineSession::start_plan(config, &self.plan, pass), Ok)
+            {
                 Ok(session) => session,
                 Err(EngineError::UnsupportedCapability(capability))
                     if pass == 1 && self.compatible() =>
@@ -302,6 +330,9 @@ impl Request {
                         ));
                     }
                     break;
+                }
+                if let Some(startup) = &mixer {
+                    self.queue.flush_mixer(startup, &mut session, &self.log)?;
                 }
                 delivery.flush(&base,&self.queue,&mut session).map_err(|e|{
                     format!("Live edit could not be confirmed. Play again to hear committed values. {e}")
@@ -396,6 +427,7 @@ impl Run {
         Self::start(
             Request {
                 shared: None,
+                mixer: None,
                 queue: Default::default(),
                 plan: Arc::new(plan),
                 directory: Some(dir.to_owned()),
@@ -486,7 +518,10 @@ fn select_shared(
 impl Player {
     pub(crate) fn start_plan(
         &mut self,
-        plan: Arc<EnginePlan>,
+        (mixer, plan): (
+            Option<blue_data::project::LiveMixerStartup>,
+            Arc<EnginePlan>,
+        ),
         bindings: (Option<EngineLiveState>, Option<SharedScore>),
         cwd: Option<&Path>,
         looping: bool,
@@ -498,7 +533,10 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
-        let (request, live) = self.plan_request(plan, bindings, cwd, looping, meters);
+        let (mut request, live) = self.plan_request(plan, bindings, cwd, looping, meters);
+        if live.is_some() && !looping {
+            request.mixer = mixer;
+        }
         match Run::start(request, self.generation.clone()) {
             Ok(run) => {
                 self.live = live;
@@ -525,6 +563,7 @@ impl Player {
             .map(|state| live::Live::new(plan.clone(), state));
         let request = Request {
             shared,
+            mixer: None,
             queue: live.as_ref().map(live::Live::queue).unwrap_or_default(),
             plan,
             directory: cwd.map(Path::to_path_buf),
@@ -616,6 +655,7 @@ mod tests {
                 .unwrap();
         Request {
             shared: None,
+            mixer: None,
             queue: Default::default(),
             plan: Arc::new(plan),
             directory: None,
@@ -753,6 +793,7 @@ mod tests {
             let observation = Arc::new(Mutex::new(Observation::default()));
             let request = Request {
                 shared: Some(SharedRequest::Stock(stock.clone())),
+                mixer: None,
                 queue: Default::default(),
                 plan: plan.clone(),
                 directory: Some(dir.path().to_owned()),
@@ -833,6 +874,7 @@ mod tests {
                 assert!(matches!(&shared, Some(SharedRequest::TrackMedia(_))));
                 let request = Request {
                     shared,
+                    mixer: None,
                     queue: Default::default(),
                     plan: plan.clone(),
                     directory: Some(dir.path().to_owned()),

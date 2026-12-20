@@ -1,3 +1,4 @@
+mod mixer;
 use super::*;
 use crate::engine::{
     AutomationUpdate, Control, Curve, CurveKind, DeliveryError, EngineSession, Pass,
@@ -82,6 +83,7 @@ fn scripted_peer() {
     let mut batch_writes = 0;
     let mut automation_writes = 0;
     let mut scheduled = SharedScript::default();
+    let mut mixer = mixer::Script::default();
     let mut writer = Vec::new();
     let mut bytes = vec![0; 4096];
     loop {
@@ -98,6 +100,8 @@ fn scripted_peer() {
             }
         }
         let (status, payload) = match code {
+            9 if mode.starts_with("mixer-") => (0, mixer::capabilities(mode != "mixer-old")),
+            0x40..=0x44 if mode.starts_with("mixer-") => (0, mixer.reply(&mode, code, &bytes[5..n])),
             9 if mode == "bad-meter" => (0,protocol::CAPABILITIES.replace("\"engine-state-v1\"", "\"engine-state-v1\",\"ordinary-terminal-v1\",\"ordinary-meter-windows-v1\"").into_bytes()),
             8 if mode == "bad-meter" => {
                 state_requests += 1;
@@ -1207,7 +1211,7 @@ fn stock_score_fallback_ends_at_publication_and_lost_play_retires_the_child() {
             pass(1),
             program(),
             None,
-            Some(SharedPreparation::Stock(StockPreparation {
+            Some(Preparation::Stock(StockPreparation {
                 revision: 1,
                 start: 0.,
                 end: 0.,

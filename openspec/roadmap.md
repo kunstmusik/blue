@@ -141,7 +141,11 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 - [Phase 97](specs/desktop-workbench/evidence.md#phase-97-clip-transfers) connects [library and grid transfers](../specs/128-library-grid-transfers/spec.md). Drag a library SoundObject or Score placement into a bin and place a clip or finite scene pass back at a Score beat. Check stale drops, copying and history.
 - [Phase 98](specs/desktop-workbench/evidence.md#phase-98-clip-and-scene-launch) adds Clip and scene launching, quantization, release and confirmed playback feedback.
 - [Phase 99](specs/desktop-workbench/evidence.md#phase-99-score-and-clips-handoff) adds handoff between Score and Clips. Compare real engine captures through stop, cancellation and replay.
-- Phases 100–102 cover live effect insertion, Orchestra replacement and mixer routing in that order. Each requires a separately negotiated engine contract and proof of audible adoption and recovery. Keep Blue Live, local audition and project permission decisions separate.
+- [Phase 100](specs/desktop-workbench/evidence.md#phase-100-live-mixer-effects) reserves an empty Master post-effect site on a qualified stereo mixer. Verify insertion, bypass and removal against `live-mixer-v2`.
+- Phase 101 replaces a qualified GenericInstrument definition during scheduled playback. Check held voices and future notes separately.
+- Phase 102 reassigns channel outputs between existing destinations under `live-mixer-routing-v1`. Check graph validity and audible adoption.
+
+Each phase needs a negotiated engine contract, audible evidence and recovery after rejection. Keep Blue Live, local audition and project permission decisions separate.
 
 ### Sharing and live performance
 

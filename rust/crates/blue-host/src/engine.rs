@@ -23,7 +23,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{Receiver, SyncSender},
     },
     thread::JoinHandle,
@@ -398,11 +398,12 @@ impl From<&blue_data::project::MixerGateBindings> for GateCatalog {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-enum SharedPreparation {
+enum Preparation {
     Scheduled(Box<blue_data::project::ScheduledScore>),
     Stock(shared::StockPreparation),
     TrackMedia(Box<crate::PreparedTrackMedia>),
     Clips(Box<blue_data::project::PreparedClipScore>),
+    LiveMixer(unix::LiveMixerPreparation),
 }
 
 enum StockAction {
@@ -427,10 +428,25 @@ enum Command {
     Stock(StockAction, SyncSender<Result<ScheduledState, EngineError>>),
     ClipsState(SyncSender<Result<ClipSessionState, EngineError>>),
     Clips(ClipAction, SyncSender<Result<ClipTicket, DeliveryError>>),
+    PublishMixer(
+        u32,
+        Arc<AtomicU32>,
+        blue_data::project::LiveMixerCandidate,
+        SyncSender<Result<Option<MixerApplied>, DeliveryError>>,
+    ),
     PublishScheduled(
         Box<blue_data::project::ScheduledScore>,
         SyncSender<Result<ScheduledApplied, DeliveryError>>,
     ),
+}
+
+/// Native proof that a mixer publication completed an audible control block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MixerApplied {
+    pub revision: u32,
+    pub audible_revision: u64,
+    pub sample_frame: u64,
+    pub order: u32,
 }
 
 /// A session is tied to its launch and pass for its whole lifetime. Only a
@@ -472,6 +488,60 @@ impl EngineSession {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = (config, plan, id);
+            Err(EngineError::UnsupportedPlatform)
+        }
+    }
+
+    /// Start an ordinary performance with one qualified empty live effect site.
+    /// A capability refusal precedes compilation. Any failure after this
+    /// point retires the launch without selecting ordinary playback again.
+    pub fn start_live_mixer(
+        config: EngineConfig,
+        plan: &blue_data::project::EnginePlan,
+        startup: &blue_data::project::LiveMixerStartup,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if !startup.matches_plan(plan) {
+                return Err(EngineError::InvalidInput(
+                    "Stale compiled live mixer layout".into(),
+                ));
+            }
+            let mut program = EngineProgram::try_from(plan)?;
+            let (orchestra, score) = split_csd(&startup.csd_text)?;
+            if program.score != score {
+                return Err(EngineError::InvalidInput(
+                    "Live mixer startup must keep the ordinary Score".into(),
+                ));
+            }
+            program.orchestra = orchestra.into();
+            let startup = unix::LiveMixerPreparation::new(
+                &plan.document,
+                plan.revision,
+                startup.site_count,
+                startup.post_site,
+            )?;
+            let gates = plan
+                .playback
+                .mixer_gate_bindings
+                .as_ref()
+                .map(GateCatalog::from);
+            Self::start_worker(
+                config,
+                Pass {
+                    document: plan.document.clone(),
+                    revision: plan.revision.into(),
+                    id,
+                },
+                program,
+                gates,
+                Some(Preparation::LiveMixer(startup)),
+            )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (config, plan, startup, id);
             Err(EngineError::UnsupportedPlatform)
         }
     }
@@ -518,7 +588,7 @@ impl EngineSession {
                     channels: Vec::new(),
                 },
                 None,
-                Some(SharedPreparation::Scheduled(Box::new(score.clone()))),
+                Some(Preparation::Scheduled(Box::new(score.clone()))),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -562,7 +632,7 @@ impl EngineSession {
                 pass,
                 program,
                 None,
-                Some(SharedPreparation::Stock(preparation)),
+                Some(Preparation::Stock(preparation)),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -598,7 +668,7 @@ impl EngineSession {
                     channels: Vec::new(),
                 },
                 None,
-                Some(SharedPreparation::TrackMedia(Box::new(media.clone()))),
+                Some(Preparation::TrackMedia(Box::new(media.clone()))),
             )
             .or_else(|error| {
                 if matches!(error, EngineError::UnsupportedCapability(_)) {
@@ -636,7 +706,7 @@ impl EngineSession {
                     channels: Vec::new(),
                 },
                 None,
-                Some(SharedPreparation::Clips(Box::new(score.clone()))),
+                Some(Preparation::Clips(Box::new(score.clone()))),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -652,7 +722,7 @@ impl EngineSession {
         pass: Pass,
         program: EngineProgram,
         gates: Option<GateCatalog>,
-        shared: Option<SharedPreparation>,
+        preparation: Option<Preparation>,
     ) -> Result<Self, EngineError> {
         let (commands, input) = std::sync::mpsc::sync_channel(0);
         let (report, started) = std::sync::mpsc::sync_channel(1);
@@ -680,7 +750,7 @@ impl EngineSession {
             .collect();
         let worker = std::thread::Builder::new()
             .name("blue-engine".into())
-            .spawn(move || unix::run(config, program, gates, shared, input, report, stop))
+            .spawn(move || unix::run(config, program, gates, preparation, input, report, stop))
             .map_err(|e| EngineError::Io("Start Blue Engine worker", e))?;
         let mut session = Self {
             pass,
@@ -791,6 +861,42 @@ impl EngineSession {
             return Err(self.join().err().unwrap_or(EngineError::Worker));
         }
         self.receive(receive)?
+    }
+
+    /// Publish a candidate derived from this pass's authored startup layout.
+    /// A no-op has no boundary receipt. Uncertain results retire the child
+    /// before returning so the caller can require explicit replay.
+    pub fn publish_mixer(
+        &mut self,
+        revision: u32,
+        candidate: blue_data::project::LiveMixerCandidate,
+    ) -> Result<Option<MixerApplied>, DeliveryError> {
+        self.publish_current_mixer(revision, candidate, Arc::new(AtomicU32::new(revision)))
+    }
+
+    /// A newer desired revision during native preparation revokes this
+    /// request before publication. The worker still obtains a final receipt.
+    pub fn publish_current_mixer(
+        &mut self,
+        revision: u32,
+        candidate: blue_data::project::LiveMixerCandidate,
+        desired: Arc<AtomicU32>,
+    ) -> Result<Option<MixerApplied>, DeliveryError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::PublishMixer(revision, desired, candidate, send))
+            .is_err()
+        {
+            return Err(DeliveryError::Unresolved(
+                self.join().err().unwrap_or(EngineError::Worker),
+            ));
+        }
+        let result = self.receive(receive).map_err(DeliveryError::Unresolved)?;
+        if matches!(result, Err(DeliveryError::Unresolved(_))) {
+            let _ = self.join();
+        }
+        result
     }
 
     /// Publish one verified future note move and wait for its application

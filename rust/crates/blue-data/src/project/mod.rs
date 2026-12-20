@@ -28,6 +28,7 @@ mod code;
 pub use code::{ProjectCodeField, ProjectCodePatch};
 mod coordinate;
 mod csd;
+pub use csd::{LiveMixerCandidate, LiveMixerGain, LiveMixerStartup};
 mod engine_plan;
 pub use engine_plan::{
     EngineAutomation, EngineAutomationValue, EngineControl, EngineControlPolicy, EngineCurve,
@@ -400,11 +401,15 @@ impl BlueData {
 
     /// Produce detached canonical XML in the TypeScript writer's section order.
     pub fn save_xml(&self) -> String {
+        self.save_xml_with_mixer(&self.mixer)
+    }
+
+    fn save_xml_with_mixer(&self, mixer: &Mixer) -> String {
         let mut w = Writer::default();
         w.open("blueData", &[("version", VERSION)]);
         self.properties.write(&mut w);
         self.assignment.write(&mut w);
-        self.mixer.write(&mut w);
+        mixer.write(&mut w);
         w.leaf("tables", &self.tables);
         self.score.write_library(&mut w);
         w.open("globalOrcSco", &[]);
