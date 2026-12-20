@@ -95,6 +95,14 @@ impl Excerpt {
             .then_some(derived)
     }
 
+    pub(super) fn source_end_seconds(&self) -> f64 {
+        self.end
+    }
+
+    pub(super) fn synchronized(&self) -> bool {
+        self.mode != "original"
+    }
+
     pub(super) fn original_length(&self, start: f64) -> Option<f64> {
         (self.mode == "original").then_some(self.end - start)
     }

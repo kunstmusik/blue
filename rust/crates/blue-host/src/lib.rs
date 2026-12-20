@@ -11,7 +11,8 @@ use blue_data::project::{
 };
 pub use java::{JavaConfig, test_python_instrument};
 pub use media::{
-    PreparedTrackMedia, TrackMediaPreparationError, observe_audio, prepare_track_media,
+    AudioWaveform, PreparedTrackMedia, TrackAudioFile, TrackMediaPreparationError, observe_audio,
+    prepare_track_media, read_track_waveform, select_track_audio,
 };
 #[cfg(feature = "javascript")]
 use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};
@@ -250,7 +251,7 @@ impl JavaScript {
     }
 }
 
-fn resolve_audio_path(root: &Path, path: &str) -> io::Result<PathBuf> {
+fn resolve_audio_path(root: &Path, path: impl AsRef<Path>) -> io::Result<PathBuf> {
     // The grant is already canonical. Re-resolving it here could grant a
     // different directory after a move followed by a symlink replacement.
     let file = root.join(path).canonicalize()?;
@@ -279,7 +280,6 @@ fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
     })
 }
 
-// Only uncompressed PCM and IEEE float RIFF/WAVE. Read headers, never sample payloads.
 fn wav(file: &mut (impl Read + Seek), len: u64) -> io::Result<(u32, u32, u64)> {
     read_wave(file, len, false)
 }
@@ -314,6 +314,30 @@ fn read_wave(
     len: u64,
     managed_render: bool,
 ) -> io::Result<(u32, u32, u64)> {
+    let header = parse_header(file, len, managed_render)?;
+    Ok((header.channels, header.rate, header.frames))
+}
+
+struct WavHeader {
+    channels: u32,
+    rate: u32,
+    frames: u64,
+    data_offset: u64,
+    align: usize,
+    format: u32,
+    bits: u32,
+}
+
+// Only uncompressed PCM and IEEE float RIFF/WAVE. Read headers, never sample payloads.
+fn wav_header(file: &mut (impl Read + Seek), len: u64) -> io::Result<WavHeader> {
+    parse_header(file, len, false)
+}
+
+fn parse_header(
+    file: &mut (impl Read + Seek),
+    len: u64,
+    managed_render: bool,
+) -> io::Result<WavHeader> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid or unsupported WAV");
     let mut header = [0; 12];
     file.read_exact(&mut header)?;
@@ -339,7 +363,8 @@ fn read_wave(
         let mut chunk = [0; 8];
         file.read_exact(&mut chunk)?;
         let bytes = u64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
-        pos += 8 + bytes + (bytes % 2);
+        let offset = pos + 8;
+        pos = offset + bytes + (bytes % 2);
         if pos > end {
             return Err(invalid());
         }
@@ -388,19 +413,34 @@ fn read_wave(
                 {
                     return Err(invalid());
                 }
-                format = Some((channels, rate, u64::from(align)));
+                format = Some((
+                    channels,
+                    rate,
+                    align,
+                    if word(0) == 0xfffe { 1 } else { word(0) },
+                    bits,
+                ));
             }
             b"data" if data.is_some() => return Err(invalid()),
-            b"data" => data = Some(bytes),
+            b"data" => data = Some((offset, bytes)),
             _ => {}
         }
     }
-    let (channels, rate, align) = format.ok_or_else(invalid)?;
-    let size = data.ok_or_else(invalid)?;
-    if pos != end || size == 0 || size % align != 0 {
+    let (channels, rate, align, format, bits) = format.ok_or_else(invalid)?;
+    let (data_offset, size) = data.ok_or_else(invalid)?;
+    let frames = size / u64::from(align);
+    if pos != end || size == 0 || size % u64::from(align) != 0 {
         return Err(invalid());
     }
-    Ok((channels, rate, size / align))
+    Ok(WavHeader {
+        channels,
+        rate,
+        frames,
+        data_offset,
+        align: align as usize,
+        format,
+        bits,
+    })
 }
 
 #[cfg(test)]

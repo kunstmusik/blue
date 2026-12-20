@@ -5,6 +5,7 @@ use super::ProjectEditor;
 use gpui_kit::{AnyWindowHandle, Context, EntityId};
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,9 +20,24 @@ pub(super) struct MediaLayout {
     paths: Vec<String>,
     mono: HashSet<String>,
     revision: u64,
+    wave_request: Option<Arc<AtomicBool>>,
+    waveforms: HashMap<String, WaveformPreview>,
+}
+
+#[derive(Clone)]
+pub(crate) enum WaveformPreview {
+    Ready(Arc<blue_host::AudioWaveform>),
+    Missing,
+    Unavailable,
 }
 
 impl MediaLayout {
+    fn cancel_waveforms(&mut self) {
+        if let Some(token) = self.wave_request.take() {
+            token.store(true, Ordering::Release);
+        }
+    }
+
     fn cancel(&mut self) {
         if let Some(token) = self.pending.take() {
             token.store(true, Ordering::Release);
@@ -39,6 +55,7 @@ impl MediaLayout {
 impl Drop for MediaLayout {
     fn drop(&mut self) {
         self.cancel();
+        self.cancel_waveforms();
     }
 }
 
@@ -51,6 +68,7 @@ impl ProjectEditor {
     ) {
         self.media.owner = Some((window, root));
         self.refresh_media(cx);
+        self.refresh_waveforms(None, cx);
     }
 
     pub(crate) fn mono_track(&self, association: &str) -> bool {
@@ -63,6 +81,90 @@ impl ProjectEditor {
 
     pub(crate) fn cancel_media_observation(&mut self) {
         self.media.cancel();
+        self.media.cancel_waveforms();
+    }
+
+    pub(crate) fn track_audio_root(&self) -> Option<&Path> {
+        self.session.audio_root.as_deref()
+    }
+
+    pub(crate) fn waveform(&self, path: &str) -> Option<&WaveformPreview> {
+        self.media.waveforms.get(path)
+    }
+
+    pub(crate) fn refresh_waveforms(&mut self, priority: Option<&str>, cx: &mut Context<Self>) {
+        // Keep a bounded overview cache per document. Explicit refresh puts the
+        // selected clip first even on scores with many distinct recordings.
+        const MAX_SOURCES: usize = 32;
+        self.media.cancel_waveforms();
+        let Some((window, owner)) = self.media.owner else {
+            return;
+        };
+        let Some(root) = self.session.audio_root.clone() else {
+            self.media.waveforms.clear();
+            return;
+        };
+        let mut paths = self.media.paths.clone();
+        if let Some(path) = priority
+            && let Some(index) = paths.iter().position(|p| p == path)
+        {
+            paths.swap(0, index);
+            self.media.waveforms.remove(path);
+            cx.notify();
+        }
+        paths.truncate(MAX_SOURCES);
+        self.media.waveforms.retain(|path, _| paths.contains(path));
+        paths.retain(|path| !path.is_empty() && !self.media.waveforms.contains_key(path));
+        if paths.is_empty() {
+            return;
+        }
+
+        let token = Arc::new(AtomicBool::new(false));
+        self.media.wave_request = Some(token.clone());
+        let options = blue_host::Options {
+            audio_root: Some(root),
+            cancelled: token.clone(),
+            timeout: std::time::Duration::from_secs(2),
+            ..Default::default()
+        };
+        let worker = cx.background_executor().spawn(async move {
+            let mut waveforms = Vec::new();
+            for path in paths {
+                if options.cancelled.load(Ordering::Acquire) {
+                    break;
+                }
+                let result = match blue_host::read_track_waveform(&path, &options) {
+                    Ok(waveform) => WaveformPreview::Ready(Arc::new(waveform)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        WaveformPreview::Missing
+                    }
+                    Err(_) => WaveformPreview::Unavailable,
+                };
+                waveforms.push((path, result));
+            }
+            waveforms
+        });
+        cx.spawn(async move |editor, cx| {
+            let waveforms = worker.await;
+            let _ = window.update(cx, |_, window, cx| {
+                if crate::window_content_id(window, cx) == Some(owner) {
+                    let _ = editor.update(cx, |editor, cx| {
+                        if editor
+                            .media
+                            .wave_request
+                            .as_ref()
+                            .is_some_and(|pending| Arc::ptr_eq(pending, &token))
+                            && !token.load(Ordering::Acquire)
+                        {
+                            editor.media.wave_request = None;
+                            editor.media.waveforms.extend(waveforms);
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        })
+        .detach();
     }
 
     fn update_layout(&mut self, observations_changed: bool, cx: &mut Context<Self>) {
@@ -109,13 +211,15 @@ impl ProjectEditor {
         }
     }
 
-    pub(super) fn media_edited(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn media_edited(&mut self, relink: Option<[&str; 2]>, cx: &mut Context<Self>) {
         let Some(doc) = self
             .session
             .document()
             .filter(|_| self.session.audio_root.is_some())
         else {
             self.media.cancel();
+            self.media.cancel_waveforms();
+            self.media.waveforms.clear();
             self.media.channels.clear();
             self.media.paths.clear();
             if !self.media.mono.is_empty() {
@@ -131,9 +235,18 @@ impl ProjectEditor {
         if inputs_changed {
             self.media.channels.clear();
         }
-        self.update_layout(inputs_changed, cx);
-        if inputs_changed || self.media.pending.is_some() {
+        if let Some(paths) = relink {
+            for path in paths {
+                self.media.channels.remove(path);
+                self.media.waveforms.remove(path);
+            }
+        }
+        self.update_layout(inputs_changed || relink.is_some(), cx);
+        if inputs_changed || relink.is_some() || self.media.pending.is_some() {
             self.refresh_media(cx);
+        }
+        if inputs_changed || relink.is_some() {
+            self.refresh_waveforms(relink.map(|[_, current]| current), cx);
         }
     }
 

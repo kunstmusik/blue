@@ -1,4 +1,5 @@
 //! One beat axis for the score and its time rulers, independent of app zoom.
+mod audio;
 mod bar;
 mod curves;
 use curves::{CurveDisplay, CurveFrame};
@@ -327,6 +328,7 @@ pub(super) struct Timeline {
     pub(super) paste_dialog:
         std::rc::Weak<std::cell::Cell<Option<gpui_kit::component::dialog::DialogId>>>,
     structure_generation: u64,
+    audio_picker: audio::RelinkPicker,
     structure_popup: Option<structure::OpenMenu>,
     manager: Option<manager::OpenManager>,
     layer_activity: Option<LayerActivity>,
@@ -450,6 +452,7 @@ impl Timeline {
             track_copy_target: None,
             paste_dialog: Default::default(),
             structure_generation: 0,
+            audio_picker: Default::default(),
             structure_popup: None,
             manager: None,
             layer_activity: None,
@@ -973,10 +976,14 @@ impl Timeline {
                             .w(bounds.size.width)
                             .h(bounds.size.height)
                             .overflow_hidden()
-                            .child(bar::paint(
-                                clip.color,
+                            .when_some(self.audio_clip_tooltip(clip, cx), |el, tip| {
+                                el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                            })
+                            .child(self.audio_clip_bar(
+                                clip,
+                                clip_bounds(clip, *authored),
                                 self.multi.selected(&id) || copy_focused,
-                                clip.name.clone(),
+                                cx,
                             ));
                         if let Some(scope) = &scope {
                             let target = id.clone();

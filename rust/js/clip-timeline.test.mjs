@@ -88,5 +88,20 @@ test(
     );
     assert.notEqual(track().clips[0].key, clips[0].key);
     assert.equal(doc.saveXml(), saved);
+
+    const [clip] = track().clips;
+    const relink = () => ({
+      ...live({ type: 'relink', path: 'media/take.wav', channels: 2, durationSeconds: 4 }),
+      target: clip.key,
+    });
+    const stale = relink();
+    assert.equal(doc.applyAudioClip(stale), true);
+    assert.throws(() => doc.applyAudioClip(stale), /stale/i);
+    assert.equal(doc.applyAudioClip(relink()), false);
+    const relinked = doc.saveXml();
+    assert.match(relinked, /<audioFile>media\/take\.wav<\/audioFile>/);
+    assert.deepEqual(track().clips[0], clip);
+    assert.ok(doc.load(relinked, 'interleaved.blue', 'relinked').ok);
+    assert.equal(doc.saveXml(), relinked);
   },
 );

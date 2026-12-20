@@ -2,7 +2,7 @@
 //! bar-renderers/color-utils.ts. Keep all authored channels, ignoring ARGB alpha.
 use super::{
     FluentBuilder, FontWeight, IntoElement, ParentElement, Styled, div, linear_color_stop,
-    linear_gradient, px, rems, rgb,
+    linear_gradient, px, rems, rgb, rgba,
 };
 
 struct Palette {
@@ -64,7 +64,26 @@ impl Palette {
     }
 }
 
+pub(super) fn wave_color(argb: i32, selected: bool) -> super::Hsla {
+    let base = (argb as u32) & 0xffffff;
+    if selected {
+        rgba(0xffffff80).into()
+    } else {
+        let light = Palette::new(argb, false).label == 0;
+        rgb(scale(base, if light { 0.5 } else { 1.4 })).into()
+    }
+}
+
 pub(super) fn paint(argb: i32, selected: bool, label: String) -> impl IntoElement {
+    with_body(argb, selected, label, None)
+}
+
+pub(super) fn with_body(
+    argb: i32,
+    selected: bool,
+    label: String,
+    body: Option<super::AnyElement>,
+) -> impl IntoElement {
     let palette = Palette::new(argb, selected);
     div()
         .absolute()
@@ -74,6 +93,7 @@ pub(super) fn paint(argb: i32, selected: bool, label: String) -> impl IntoElemen
             linear_color_stop(rgb(scale(palette.fill, 1.2)), 0.),
             linear_color_stop(rgb(palette.fill), 6. / 21.),
         ))
+        .children(body)
         .when_some(palette.header, |el, color| {
             el.child(
                 div()

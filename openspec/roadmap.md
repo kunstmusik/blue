@@ -168,7 +168,7 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 
 ### AudioClip workflows
 
-- Phase 111 adds media selection, missing-file relinking and waveform previews. Keep decoding off the UI thread and reject superseded reads.
+- [Phase 111](specs/desktop-workbench/evidence.md#phase-111-track-media-and-waveforms) adds media selection, missing-file relinking and waveform previews. Keep decoding off the UI thread and reject superseded reads.
 - Phase 112 covers AudioClip creation, placement, trimming and fades through history with waveform-aligned hit tests.
 - Phase 113 adds stretching and duration changes. Verify source offsets and timing on reload and compare rendered audio independently from the waveform.
 

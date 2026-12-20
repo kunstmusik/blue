@@ -1,11 +1,26 @@
 //! Audio references and processing settings. Loading is independent of audio I/O.
+mod editing;
+mod preview;
 mod settings;
 use super::{
     coordinate,
     xml::{Element, Result, Writer, double},
 };
 use crate::time::TimeValue;
+pub(super) use editing::AudioClipAction;
+pub use editing::{AudioClipEdit, AudioClipPatch};
 use settings::{Excerpt, Processing};
+
+/// Authored source geometry for a placed audio recording.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioClipMediaView {
+    pub path: String,
+    pub source_start_seconds: f64,
+    pub source_end_seconds: Option<f64>,
+    pub synchronized: bool,
+    pub reverse: bool,
+    pub looping: bool,
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct AudioClip {
@@ -188,6 +203,17 @@ impl AudioClip {
     pub(super) fn file(&self) -> &str {
         &self.file
     }
+    pub(super) fn media_view(&self) -> AudioClipMediaView {
+        AudioClipMediaView {
+            path: self.file.clone(),
+            source_start_seconds: self.file_start,
+            source_end_seconds: self.excerpt.as_ref().map(Excerpt::source_end_seconds),
+            synchronized: self.excerpt.as_ref().is_some_and(Excerpt::synchronized),
+            reverse: self.processing.reverse(),
+            looping: self.looping,
+        }
+    }
+
     pub(super) fn bounds(
         &self,
         context: &crate::time::TimeContext,

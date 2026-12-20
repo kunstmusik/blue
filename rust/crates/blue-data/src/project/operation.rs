@@ -4,6 +4,7 @@
 use super::{
     EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectCodeField,
     ProjectCodePatch, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
+    audio_clip::AudioClipAction,
     auxiliary::BlueLiveAction,
     clips::{ClipsAction, ClipsPlacementAction},
     editing::TextOrigin,
@@ -93,6 +94,7 @@ pub enum ProjectOperation {
     MidiInput(super::MidiInputPatch),
     BlueLive(super::BlueLivePatch),
     Clips(super::ClipsPatch),
+    AudioClip(super::AudioClipPatch),
     ClipsPlacement(super::ClipsPlacementPatch),
     ProjectOpcode(super::ProjectOpcodePatch),
     ProjectOpcodeDefinition(super::ProjectOpcodeDefinitionPatch),
@@ -126,6 +128,11 @@ pub enum ChangeKind {
     MidiInput,
     BlueLive,
     Clips,
+    AudioClip,
+    AudioClipMedia {
+        previous: String,
+        current: String,
+    },
     ProjectOpcode,
     Transport,
     ScoreTiming,
@@ -199,6 +206,10 @@ enum UndoOperation {
     MidiInput(super::MidiInputEdit),
     BlueLive(BlueLiveAction),
     Clips(ClipsAction),
+    AudioClip {
+        target: String,
+        action: AudioClipAction,
+    },
     ClipsPlacement(ClipsPlacementAction),
     ProjectOpcode {
         id: String,
@@ -277,6 +288,14 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::Clips(ClipsAction::Edit(patch.op)),
+            ),
+            Self::AudioClip(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::AudioClip {
+                    target: patch.target,
+                    action: AudioClipAction::Edit(patch.op),
+                },
             ),
             Self::ClipsPlacement(patch) => (
                 patch.document,
@@ -469,6 +488,7 @@ impl ProjectDocument {
             UndoOperation::MidiInput(edit) => self.swap_midi_input(edit, travel.is_some())?,
             UndoOperation::BlueLive(action) => self.swap_blue_live(action)?,
             UndoOperation::Clips(action) => self.swap_clips(action)?,
+            UndoOperation::AudioClip { target, action } => self.swap_audio_clip(target, action)?,
             UndoOperation::ClipsPlacement(action) => self.swap_clips_placement(action)?,
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,
             UndoOperation::ProjectOpcodeDefinition(action) => {

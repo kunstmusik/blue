@@ -168,6 +168,13 @@ always-on instruments and processed layers. **Unfreeze SoundObject** restores
 the original even if the WAV is missing. Undo and Unfreeze leave the
 recording on disk for other references and saved versions.
 
+Open the project with `--audio-root` pointing to the recording folder to
+see Track waveforms. Right-click a clip and choose **Relink Audio File…**
+to repair a missing or changed mono or stereo WAV. For a saved project,
+turn off **Copy Imported Media** first. This workflow references the file
+in place. Choose **Refresh Waveform** to read its peaks again. A tooltip
+identifies missing recordings and sampled previews of large files.
+
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
 UTF-8 source file opens just that file. **Play** uses the CSD buffer.
 The source status strip hides in very short windows to preserve editing space.

@@ -1,0 +1,397 @@
+//! Bounded, read-only inspection for Track media selection and visual previews.
+use crate::{Options, WavHeader, resolve_audio_path, wav_header};
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    ops::Range,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+const BINS: u64 = 256;
+const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
+const READ_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackAudioFile {
+    /// An authored path that resolves to the same file from the project and grant.
+    pub path: String,
+    pub channels: u32,
+    pub duration_seconds: f64,
+}
+
+/// Per-channel min/max amplitudes in equally spaced source bins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioWaveform {
+    pub duration_seconds: f64,
+    pub channels: Vec<Vec<(f32, f32)>>,
+    /// Large sources contribute a bounded sample of each source bin.
+    pub sampled: bool,
+}
+
+impl AudioWaveform {
+    /// Merge every bin intersecting the source portions drawn in one column.
+    pub fn peaks(&self, channel: usize, ranges: &[Option<Range<f64>>; 2]) -> Option<(f32, f32)> {
+        let bins = self.channels.get(channel)?;
+        let bin_at =
+            |seconds: f64| (seconds / self.duration_seconds).clamp(0., 1.) * bins.len() as f64;
+        let mut peaks = None;
+        for range in ranges.iter().flatten() {
+            let start = bin_at(range.start).floor() as usize;
+            let end = bin_at(range.end).ceil() as usize;
+            for &(low, high) in bins.get(start..end).unwrap_or_default() {
+                peaks = match peaks {
+                    Some((min, max)) => Some((f32::min(min, low), f32::max(max, high))),
+                    None => Some((low, high)),
+                };
+            }
+        }
+        peaks
+    }
+}
+
+fn open_audio(path: impl AsRef<Path>, options: &Options) -> io::Result<(PathBuf, File, WavHeader)> {
+    options.check().map_err(io::Error::other)?;
+    let root = options
+        .audio_root
+        .as_deref()
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "Audio access disabled"))?;
+    let path = resolve_audio_path(root, path)?;
+    let mut file = File::open(&path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose a regular WAV file.",
+        ));
+    }
+    let header = wav_header(&mut file, metadata.len())?;
+    Ok((path, file, header))
+}
+
+pub fn select_track_audio(
+    path: &Path,
+    project_file: Option<&Path>,
+    options: &Options,
+) -> io::Result<TrackAudioFile> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose an absolute audio path.",
+        ));
+    }
+    let (path, _, header) = open_audio(path, options)?;
+    if !matches!(header.channels, 1 | 2) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Choose a mono or stereo WAV.",
+        ));
+    }
+    let project_dir = project_file.and_then(Path::parent).and_then(|dir| {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        dir.canonicalize().ok()
+    });
+    let reference = match (options.audio_root.as_deref(), project_dir.as_deref()) {
+        (Some(root), Some(directory)) if root == directory => {
+            path.strip_prefix(root).unwrap_or(&path)
+        }
+        _ => &path,
+    };
+    let reference = reference
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid audio reference."))?;
+    options.check().map_err(io::Error::other)?;
+    Ok(TrackAudioFile {
+        path: authored_audio_path(reference),
+        channels: header.channels,
+        duration_seconds: duration(&header),
+    })
+}
+
+#[cfg(windows)]
+fn authored_audio_path(reference: &str) -> String {
+    // Canonical native paths have a verbatim prefix. Author conventional
+    // drive and UNC text so Electron and Blue's Csound path handling agree.
+    if let Some(unc) = reference.strip_prefix(r"\\?\UNC\") {
+        return format!("//{}", unc.replace('\\', "/"));
+    }
+    reference
+        .strip_prefix(r"\\?\")
+        .unwrap_or(reference)
+        .replace('\\', "/")
+}
+
+#[cfg(not(windows))]
+fn authored_audio_path(reference: &str) -> String {
+    reference.to_owned()
+}
+
+pub fn read_track_waveform(path: &str, options: &Options) -> io::Result<AudioWaveform> {
+    let deadline = Instant::now()
+        .checked_add(options.timeout)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid waveform timeout"))?;
+    let (_, mut file, header) = open_audio(path, options)?;
+    if !matches!(header.channels, 1 | 2) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Choose a mono or stereo WAV.",
+        ));
+    }
+
+    // Long recordings sample a centered window per bin. Both bytes read and
+    // seek count are bounded independently of the duration in the file.
+    let bins = header.frames.min(BINS);
+    let frames_per_bin = (MAX_SCAN_BYTES / bins as usize / header.align) as u64;
+    let mut channels = vec![Vec::with_capacity(bins as usize); header.channels as usize];
+    let mut buffer = vec![0; READ_BYTES / header.align * header.align];
+    let mut sampled = false;
+    for bin in 0..bins {
+        let start = bin * header.frames / bins;
+        let end = (bin + 1) * header.frames / bins;
+        let frames = (end - start).min(frames_per_bin);
+        sampled |= frames < end - start;
+        let first = start + (end - start - frames) / 2;
+        file.seek(SeekFrom::Start(
+            header.data_offset + first * header.align as u64,
+        ))?;
+        let mut peaks = [(f32::INFINITY, f32::NEG_INFINITY); 2];
+        let mut remaining = frames as usize * header.align;
+        while remaining != 0 {
+            options.check().map_err(io::Error::other)?;
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Waveform read timed out",
+                ));
+            }
+            let count = remaining.min(buffer.len());
+            file.read_exact(&mut buffer[..count])?;
+            let word = header.bits as usize / 8;
+            for frame in buffer[..count].chunks_exact(header.align) {
+                for (bytes, (low, high)) in frame.chunks_exact(word).zip(&mut peaks) {
+                    if let Some(value) = sample(bytes, header.format) {
+                        *low = low.min(value);
+                        *high = high.max(value);
+                    }
+                }
+            }
+            remaining -= count;
+        }
+        for (channel, (low, high)) in channels.iter_mut().zip(peaks) {
+            channel.push(if low.is_finite() {
+                (low, high)
+            } else {
+                (0., 0.)
+            });
+        }
+    }
+    options.check().map_err(io::Error::other)?;
+    Ok(AudioWaveform {
+        duration_seconds: duration(&header),
+        channels,
+        sampled,
+    })
+}
+
+fn duration(header: &WavHeader) -> f64 {
+    header.frames as f64 / f64::from(header.rate)
+}
+
+fn sample(bytes: &[u8], format: u32) -> Option<f32> {
+    let value = match (format, bytes) {
+        (1, [a]) => (f32::from(*a) - 128.) / 128.,
+        (1, [a, b]) => f32::from(i16::from_le_bytes([*a, *b])) / 32_768.,
+        (1, [a, b, c]) => i32::from_le_bytes([0, *a, *b, *c]) as f32 / 2_147_483_648.,
+        (1, bytes) => i32::from_le_bytes(bytes.try_into().ok()?) as f32 / 2_147_483_648.,
+        (3, [a, b, c, d]) => f32::from_le_bytes([*a, *b, *c, *d]),
+        (3, bytes) => f64::from_le_bytes(bytes.try_into().ok()?).clamp(-1., 1.) as f32,
+        _ => return None,
+    };
+    value.is_finite().then(|| value.clamp(-1., 1.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    struct Directory(PathBuf);
+
+    impl Directory {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "blue-waveform-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&root).unwrap();
+            Self(root.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn stereo_wav() -> Vec<u8> {
+        let mut wav = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
+        wav.extend_from_slice(&4_u32.to_le_bytes());
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(b"\x04\0\x10\0data\x08\0\0\0");
+        for sample in [i16::MIN, 16384, 0, -8192] {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[test]
+    fn reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant() {
+        let root = Directory::new();
+        let path = root.0.join("sample.wav");
+        fs::write(&path, stereo_wav()).unwrap();
+        let options = Options {
+            audio_root: Some(root.0.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            select_track_audio(&path, Some(&root.0.join("track.blue")), &options).unwrap(),
+            TrackAudioFile {
+                path: "sample.wav".into(),
+                channels: 2,
+                duration_seconds: 0.5
+            }
+        );
+        assert_eq!(
+            read_track_waveform("sample.wav", &options).unwrap(),
+            AudioWaveform {
+                duration_seconds: 0.5,
+                channels: vec![vec![(-1., -1.), (0., 0.)], vec![(0.5, 0.5), (-0.25, -0.25)]],
+                sampled: false,
+            }
+        );
+        assert_eq!(
+            read_track_waveform("missing.wav", &options)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            select_track_audio(&path, None, &Options::default())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+
+        let outside = Directory::new();
+        let different_base = outside.0.join("track.blue");
+        let absolute = authored_audio_path(path.to_str().unwrap());
+        let selection = select_track_audio(&path, Some(&different_base), &options).unwrap();
+        assert_eq!(selection.path, absolute);
+        assert!(read_track_waveform(&selection.path, &options).is_ok());
+        assert_eq!(
+            select_track_audio(&path, None, &options).unwrap().path,
+            absolute
+        );
+        let external = outside.0.join("outside.wav");
+        fs::write(&external, stereo_wav()).unwrap();
+        assert_eq!(
+            select_track_audio(&external, None, &options)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&external, root.0.join("escape.wav")).unwrap();
+            assert_eq!(
+                read_track_waveform("escape.wav", &options)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        options.cancelled.store(true, Ordering::Release);
+        assert!(read_track_waveform("sample.wav", &options).is_err());
+    }
+
+    #[test]
+    fn merges_intersecting_bins_across_wrap_with_no_midpoint_bias() {
+        let data = AudioWaveform {
+            duration_seconds: 4.,
+            channels: vec![vec![(-1., 0.), (0., 0.25), (0., 1.), (-0.5, 0.)]],
+            sampled: false,
+        };
+        assert_eq!(data.peaks(0, &[Some(0. ..4.), None]), Some((-1., 1.)));
+        assert_eq!(
+            data.peaks(0, &[Some(3.5..4.), Some(0. ..0.25)]),
+            Some((-1., 0.))
+        );
+        assert_eq!(data.peaks(0, &[Some(1. ..2.), None]), Some((0., 0.25)));
+        assert_eq!(data.peaks(0, &[None, None]), None);
+    }
+
+    #[test]
+    fn marks_bounded_large_source_reads_as_sampled() {
+        let root = Directory::new();
+        let path = root.0.join("long.wav");
+        let mut header = stereo_wav();
+        header.truncate(44);
+        let bytes = (MAX_SCAN_BYTES + READ_BYTES) as u32;
+        header[4..8].copy_from_slice(&(bytes + 36).to_le_bytes());
+        header[40..44].copy_from_slice(&bytes.to_le_bytes());
+        fs::write(&path, &header).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(u64::from(bytes) + header.len() as u64)
+            .unwrap();
+        let options = Options {
+            audio_root: Some(root.0.clone()),
+            ..Default::default()
+        };
+        let waveform = read_track_waveform("long.wav", &options).unwrap();
+        assert!(waveform.sampled);
+        assert_eq!(waveform.channels[0].len(), BINS as usize);
+        assert!(
+            waveform
+                .channels
+                .iter()
+                .flatten()
+                .all(|&peak| peak == (0., 0.))
+        );
+    }
+
+    #[test]
+    fn rejects_truncated_sample_data_and_ignores_nonfinite_float_amplitudes() {
+        let root = Directory::new();
+        let path = root.0.join("truncated.wav");
+        let mut wav = stereo_wav();
+        wav.pop();
+        fs::write(&path, wav).unwrap();
+        let options = Options {
+            audio_root: Some(root.0.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            read_track_waveform("truncated.wav", &options)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(sample(&f32::NAN.to_le_bytes(), 3), None);
+        assert_eq!(sample(&1.5_f32.to_le_bytes(), 3), Some(1.));
+        assert_eq!(sample(&[0, 0, 128], 1), Some(-1.));
+    }
+}

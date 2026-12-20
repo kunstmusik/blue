@@ -146,6 +146,12 @@ impl Transport {
         self.initial_tempo
     }
 
+    /// Retain the project ruler context for view preparation without cloning
+    /// marker and render-clock state.
+    pub fn project_time_context(&self) -> Arc<TimeContext> {
+        self.context.clone()
+    }
+
     /// Project ruler time excludes Global Score statements and render-only tempo points.
     pub fn project_seconds_at(&self, beat: f64) -> f64 {
         self.context.tempo.beats_to_seconds(beat)

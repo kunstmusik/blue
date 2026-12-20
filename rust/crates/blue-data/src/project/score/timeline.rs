@@ -4,7 +4,7 @@ use super::Group;
 use super::layers::LayerMuteSoloAuthority;
 use super::nodes::{KeyedNode, ScoreNodeKind};
 use super::structure::NewPlacement;
-use crate::project::{ClipKey, GroupKey, LayerKey, PlacementKey};
+use crate::project::{AudioClipMediaView, ClipKey, GroupKey, LayerKey, PlacementKey};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -100,6 +100,8 @@ pub struct KeyedTimelineClip {
     pub start_beat: Option<f64>,
     pub duration_beats: Option<f64>,
     pub color: i32,
+    #[serde(skip)]
+    pub media: AudioClipMediaView,
 }
 
 impl ProjectDocument {
@@ -175,6 +177,7 @@ impl ProjectDocument {
                         start_beat: bounds.map(|(start, _)| start),
                         duration_beats: bounds.map(|(_, duration)| duration),
                         color: clip.color(),
+                        media: clip.media_view(),
                     });
                 }
                 ScoreNodeKind::Placement(_) => {

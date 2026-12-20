@@ -1305,6 +1305,22 @@ export function checkClipTimeline(project: BlueProject): [string, number, number
   return [key, slot, durationBeats];
 }
 
+export function checkClipRelink(project: BlueProject) {
+  const { document, revision } = project.patch(null, {});
+  const target = project.keyedScoreTimeline()[0].layers[0].clips[0].key;
+  const patch = { document, revision, target };
+  const changed: boolean = project.applyAudioClip({
+    ...patch,
+    op: { type: 'relink', path: 'take.wav', channels: 2, durationSeconds: 4 },
+  });
+  project.applyAudioClip({
+    ...patch,
+    // @ts-expect-error Track relinking requires a verified mono or stereo channel count.
+    op: { type: 'relink', path: 'take.wav', channels: 3, durationSeconds: 4 },
+  });
+  return changed;
+}
+
 export function checkScheduledScore(project: BlueProject) {
   const prepared: ScheduledScore = project.prepareScheduledScore();
   const first = prepared.events[0];

@@ -76,6 +76,7 @@ export interface ProjectBindings {
     scoreObjectProperties(target: string): string;
     scoreObjectPropertiesTargets(): string;
     applyScoreObjectProperties(input: string): boolean;
+    applyAudioClip(input: string): boolean;
     patternGrid(target: string): string;
     patternGridTargets(): string;
     applyPatternGrid(input: string): boolean;
@@ -964,6 +965,13 @@ export interface ScoreObjectPropertiesPatch {
   op: ScoreObjectPropertyEdit;
 }
 
+export interface AudioClipPatch {
+  document: string;
+  revision: number;
+  target: string;
+  op: { type: 'relink'; path: string; channels: 1 | 2; durationSeconds: number };
+}
+
 export interface PatternGridTarget {
   /** Opaque placement identifier. */
   id: string;
@@ -1639,6 +1647,7 @@ export class BlueProject {
   scoreObjectProperties(target: string): ScoreObjectProperties;
   scoreObjectPropertiesTargets(): ScoreObjectProperties[];
   applyScoreObjectProperties(patch: ScoreObjectPropertiesPatch): boolean;
+  applyAudioClip(patch: AudioClipPatch): boolean;
   patternGrid(target: string): PatternGridProjection;
   patternGridTargets(): PatternGridTarget[];
   applyPatternGrid(patch: PatternGridPatch): boolean;

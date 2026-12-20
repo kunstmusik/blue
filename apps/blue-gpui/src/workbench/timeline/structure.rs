@@ -86,6 +86,7 @@ impl Timeline {
         host: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
+        self.audio_picker.host_changed(host);
         if self
             .structure_popup
             .as_ref()
@@ -155,7 +156,12 @@ impl Timeline {
         })
     }
 
-    fn structure_current(&self, scope: &StructureScope, window: &Window, cx: &App) -> bool {
+    pub(super) fn structure_current(
+        &self,
+        scope: &StructureScope,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         self.curve_host(window, cx) && self.structure_context_current(scope, window, cx)
     }
 
@@ -686,11 +692,20 @@ impl Timeline {
                         menu.item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
                     }
                 }
-                Choices::TrackClip { target } => copy_to_clips(menu, &target).item(clipboard(
-                    "Copy",
-                    ScoreClipboardRequest::Copy,
-                    &[target],
-                )),
+                Choices::TrackClip { target } => {
+                    let menu = audio::clip_media_items(
+                        menu,
+                        timeline.clone(),
+                        menu_scope.clone(),
+                        generation,
+                        target.clone(),
+                    );
+                    copy_to_clips(menu, &target).item(clipboard(
+                        "Copy",
+                        ScoreClipboardRequest::Copy,
+                        &[target],
+                    ))
+                }
                 Choices::Create(options, paste) => {
                     let menu = menu.submenu("Add SoundObject", window, cx, {
                         let timeline = timeline.clone();

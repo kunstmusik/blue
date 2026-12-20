@@ -521,6 +521,13 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Relink one placed AudioClip from host-verified source metadata.
+    #[wasm_bindgen(js_name=applyAudioClip)]
+    pub fn apply_audio_clip(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::AudioClip(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Return a detached step and row snapshot for a placed PatternObject.
     #[wasm_bindgen(js_name=patternGrid)]
     pub fn pattern_grid(&self, target: &str) -> Result<String, JsError> {

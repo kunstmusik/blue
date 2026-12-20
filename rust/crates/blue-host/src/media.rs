@@ -4,7 +4,9 @@ use super::{HostReply, Options, resolve};
 use std::collections::HashMap;
 
 mod prepared;
+mod waveform;
 pub use prepared::{PreparedTrackMedia, TrackMediaPreparationError, prepare_track_media};
+pub use waveform::{AudioWaveform, TrackAudioFile, read_track_waveform, select_track_audio};
 
 /// No runtime or project code runs here. Pass the canonical directory
 /// selected on launch, including for subsequent probes.

@@ -1,9 +1,27 @@
 //! Track layout uses authored references and host-provided counts.
 use super::{Group, Score, SoundLayer};
-use crate::project::{BlueData, ProjectDocument, mixer::Entry};
+use crate::project::{
+    BlueData, ChangeKind, EditError, ProjectDocument, audio_clip::AudioClipAction, mixer::Entry,
+};
 use std::collections::{HashMap, HashSet};
 
 impl ProjectDocument {
+    pub(in crate::project) fn swap_audio_clip(
+        &mut self,
+        target: &str,
+        action: &mut AudioClipAction,
+    ) -> Result<Option<ChangeKind>, EditError> {
+        let (_, path) = self.placed_clip_address(target)?;
+        let clip = self
+            .current
+            .as_mut()
+            .ok_or(EditError::NoProject)?
+            .score
+            .placed_clip_mut(&path)
+            .ok_or(EditError::MissingClipTarget)?;
+        action.swap(clip)
+    }
+
     /// Distinct authored Track audio paths in score order.
     pub fn track_audio_paths(&self) -> Vec<String> {
         let Some(project) = self.project() else {

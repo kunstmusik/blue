@@ -251,6 +251,7 @@ impl ProjectHistory {
         if matches!(
             change.kind,
             ChangeKind::Freeze { .. }
+                | ChangeKind::AudioClipMedia { .. }
                 | ChangeKind::Clips
                 | ChangeKind::Structure(_)
                 | ChangeKind::Selection(_)
@@ -282,6 +283,8 @@ impl ProjectHistory {
             | ChangeKind::Transport
             | ChangeKind::Arrangement(_)
             | ChangeKind::ObjectProperties
+            | ChangeKind::AudioClip
+            | ChangeKind::AudioClipMedia { .. }
             | ChangeKind::Freeze { .. }
             | ChangeKind::PatternGrid
             | ChangeKind::PianoRoll

@@ -100,6 +100,11 @@ impl TimeContext {
         })
     }
 
+    /// Elapsed seconds on this context's authored project tempo map.
+    pub fn seconds_at_beat(&self, beat: f64) -> f64 {
+        self.tempo.beats_to_seconds(beat)
+    }
+
     pub(crate) fn meter_starts(&self) -> &[(MeterChange, f64)] {
         self.meters.entries()
     }

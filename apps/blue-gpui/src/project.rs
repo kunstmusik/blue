@@ -4,6 +4,7 @@ mod file;
 mod inspection;
 pub(crate) use inspection::{PatternBinding, PianoRollBinding};
 mod media;
+pub(crate) use media::WaveformPreview;
 mod playback;
 mod session;
 pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore};
@@ -38,6 +39,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Transport(_) => "Set render range",
             ProjectOperation::ScoreTiming(p) => p.edit.label(),
             ProjectOperation::Clips(p) => p.op.label(),
+            ProjectOperation::AudioClip(p) => p.op.label(),
             ProjectOperation::ClipsPlacement(p) if p.request.clip_id.is_some() => {
                 "Place Clip in Score"
             }
@@ -432,6 +434,13 @@ impl ProjectEditor {
                 })
             )
         );
+        let relink_path = match &cmd {
+            Command::Operation(operation, _) => match operation.as_ref() {
+                ProjectOperation::AudioClip(patch) => patch.op.relink_path().map(str::to_owned),
+                _ => None,
+            },
+            _ => None,
+        };
         let edit = match cmd {
             Command::Operation(operation, label) => {
                 Edit::Operation(*operation, label, draft.base.target.as_deref())
@@ -485,6 +494,8 @@ impl ProjectEditor {
                         | ChangeKind::MixerAndScore
                         | ChangeKind::ObjectProperties
                         | ChangeKind::Freeze { .. }
+                        | ChangeKind::AudioClip
+                        | ChangeKind::AudioClipMedia { .. }
                         | ChangeKind::Placement
                         | ChangeKind::AutomationRange {
                             placements: true,
@@ -529,8 +540,24 @@ impl ProjectEditor {
         if retargeted {
             self.identify(window);
         }
+        let media_paths = match &outcome.change {
+            Some(ChangeKind::AudioClipMedia { previous, current }) => {
+                Some([previous.as_str(), current.as_str()])
+            }
+            None => relink_path.as_deref().map(|path| [path, path]),
+            _ => None,
+        };
+        // An explicit same-path repair may replace bytes outside the document.
+        // Revoke any pending render even though the XML revision did not move.
+        if !changed && media_paths.is_some() {
+            reconcile(cx, None);
+            self.generated(None);
+            cx.notify();
+        }
+        if changed || retargeted || media_paths.is_some() {
+            self.media_edited(media_paths, cx);
+        }
         if changed || retargeted {
-            self.media_edited(cx);
             let shared = matches!(
                 outcome.change,
                 Some(ChangeKind::Selection(

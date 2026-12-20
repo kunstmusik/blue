@@ -400,3 +400,74 @@ fn clicking_duplicate_in_the_popup_updates_preview_and_invalidates_playback(
     view.run_until_parked();
     cx.read(|cx| assert_eq!(p.read(cx).csd().unwrap(), source));
 }
+
+#[gpui::test]
+fn relink_missing_recording_refreshes_peaks_and_preserves_history(cx: &mut TestAppContext) {
+    use crate::{
+        project::WaveformPreview,
+        test_support::{self, TRACK_MEDIA},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repair.blue");
+    std::fs::write(
+        &path,
+        TRACK_MEDIA.replace(
+            "<projectProperties>",
+            "<projectProperties><copyToMediaFileOnImport>false</copyToMediaFileOnImport>",
+        ),
+    )
+    .unwrap();
+    let audio = dir.path().join("new.wav");
+    test_support::write_track_wave(&audio, 3000, -2000);
+    let input = crate::parse_input(
+        [
+            "--edit-project".into(),
+            "--audio-root".into(),
+            dir.path().as_os_str().to_owned(),
+            path.into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(cx, input);
+    let project = cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        project.clone()
+    });
+    let pick = |view: &mut VisualTestContext| {
+        let from = view.debug_bounds("timeline-clip-0-0-0").unwrap().center();
+        right_click(view, from);
+        click(view, "score-relink-audio");
+    };
+    assert!(cx.read(|cx| matches!(
+        project.read(cx).waveform("source.wav"),
+        Some(WaveformPreview::Missing)
+    )));
+    pick(&mut view);
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    pick(&mut view);
+    cx.simulate_path_prompt_response(|_| Some(vec![audio.clone()]));
+    view.run_until_parked();
+    let linked = |cx: &App| {
+        matches!(
+            project.read(cx).waveform("new.wav"),
+            Some(WaveformPreview::Ready(_))
+        )
+    };
+    assert!(cx.read(linked));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    assert!(cx.read(|cx| matches!(
+        project.read(cx).waveform("source.wav"),
+        Some(WaveformPreview::Missing)
+    )));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert!(cx.read(linked));
+}
