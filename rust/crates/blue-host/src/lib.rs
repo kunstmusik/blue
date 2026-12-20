@@ -8,7 +8,7 @@ use blue_data::project::{
     CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest, ProjectDocument,
     RenderCsdResult,
 };
-pub use java::JavaConfig;
+pub use java::{JavaConfig, test_python_instrument};
 pub use media::observe_audio;
 #[cfg(feature = "javascript")]
 use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};

@@ -248,7 +248,7 @@ fn malformed_unsupported_and_stale_imports_preserve_history() {
         ("<blueData/>", EditError::InvalidInstrumentImport),
         ("<instrument", EditError::InvalidInstrumentImport),
         (
-            r#"<instrument type="blue.orchestra.PythonInstrument"/>"#,
+            r#"<instrument type="blue.orchestra.UnknownInstrument"/>"#,
             EditError::UnsupportedInstrumentImport,
         ),
     ] {

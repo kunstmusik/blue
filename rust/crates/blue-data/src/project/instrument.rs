@@ -227,6 +227,10 @@ impl GenericInstrument {
     pub(super) fn scripted(&self) -> bool {
         matches!(self.kind, PYTHON | JS)
     }
+
+    pub(super) fn supports_code_editing(&self) -> bool {
+        self.kind == GENERIC || self.has_widgets() || self.scripted()
+    }
     pub(super) fn expand_score(&self, text: &str) -> String {
         self.builder
             .as_ref()
@@ -467,6 +471,28 @@ impl GenericInstrument {
 
     fn blue_x7() -> Self {
         Self::with_blue_x7(BlueX7::default_voice())
+    }
+
+    // Default source and names follow the MIT TypeScript instrument models
+    // at 09d6598da (python-instrument.ts and javascript-instrument.ts).
+    fn python() -> Self {
+        Self {
+            kind: PYTHON,
+            ..Self::audio(
+                "PythonInstrument",
+                "#use variable instrument at end of script to bring instrument back into blue\n\ninstrument = \"aout oscili 32000, 440, 1\"".into(),
+            )
+        }
+    }
+
+    fn javascript() -> Self {
+        Self {
+            kind: JS,
+            ..Self::audio(
+                "JavaScriptInstrument",
+                "//use variable instrument at end of script to bring instrument back into blue\n\ninstrument = \"aout oscili 32000, 440, 1\";".into(),
+            )
+        }
     }
 
     fn blue_synth_builder() -> Self {

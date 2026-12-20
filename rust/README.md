@@ -176,7 +176,7 @@ pnpm rust:host --java-jar "$jar" --disk /path/to/trusted.blue > trusted.csd
 pnpm rust:ui --java-jar "$jar" /path/to/trusted.blue
 ```
 
-`--java-jar` enables Jython 2.7 and Clojure for the selected project. Each compile creates a private helper on the first Java request. Its working directory is the project directory. No project-declared Maven libraries are downloaded. Missing libraries, invalid replies, rejected scripts, cancellation or timeout fail the current generation. CLI `--javascript` and `--audio-root` remain independent. In GPUI only Play can start Java. See [Java execution evidence](../openspec/specs/host-execution/evidence.md#java-execution).
+`--java-jar` enables Jython 2.7 and Clojure for the selected project. Each compile creates a private helper on the first Java request. Its working directory is the project directory. No project-declared Maven libraries are downloaded. Missing libraries, invalid replies, rejected scripts, cancellation or timeout fail the current generation. CLI `--javascript` and `--audio-root` remain independent. In GPUI, Play can run project scripts. The explicit Python instrument Test command can also start a fresh helper for the selected source under the same project grant. See [Java execution evidence](../openspec/specs/host-execution/evidence.md#java-execution).
 
 Ordinary verification uses deterministic host responses and requires no JAR. After `pnpm rust:verify` and the helper build, exercise the real runtimes and the optional offline engine path with the following commands.
 

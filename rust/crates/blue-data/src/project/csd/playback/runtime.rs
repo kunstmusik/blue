@@ -49,7 +49,7 @@ impl BlueData {
         }
         let (header, count) = audio_header(&self.properties, Profile::Realtime)?;
         let (arrangement, opcodes) =
-            self.compile_opcodes(std::borrow::Cow::Borrowed(&self.assignment));
+            self.compile_opcodes(std::borrow::Cow::Borrowed(&self.assignment), None)?;
         self.validate_automation_bindings(&arrangement)?;
         let mut instruments = orchestra::render(
             &arrangement,

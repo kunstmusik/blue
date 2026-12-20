@@ -282,16 +282,7 @@ impl BlueData {
         };
         // Timeline generation appends private voices. Allocate controls and
         // merge local opcodes in the same order as the rendered orchestra.
-        let (mut arrangement, opcodes) = self.compile_opcodes(arrangement);
-        if session.callback.is_some()
-            && arrangement
-                .iter()
-                .any(|a| a.enabled && a.instrument.scripted())
-        {
-            for assignment in arrangement.to_mut().iter_mut().filter(|a| a.enabled) {
-                assignment.instrument.evaluate(session)?;
-            }
-        }
+        let (arrangement, opcodes) = self.compile_opcodes(arrangement, Some(session))?;
         let mono_tracks = if self.mixer.enabled && self.mixer.panning && count == 2 {
             // Only fill gaps for authored clips outside this render. One
             // fresh observation can supersede a seed, never another reader.

@@ -286,13 +286,18 @@ impl BlueData {
     pub(super) fn compile_opcodes<'a>(
         &'a self,
         mut arrangement: Cow<'a, Arrangement>,
-    ) -> (Cow<'a, Arrangement>, OpcodeCompilation) {
+        session: Option<&mut super::host::Session<'_>>,
+    ) -> std::result::Result<(Cow<'a, Arrangement>, OpcodeCompilation), super::CompileError> {
+        let mut scripts = session.filter(|s| s.callback.is_some());
         let mut opcodes = OpcodeCompilation {
             list: self.opcodes.clone(),
             ..OpcodeCompilation::default()
         };
         if arrangement.iter().any(|a| {
-            a.enabled && (!a.instrument.opcodes.0.is_empty() || a.instrument.has_widgets())
+            a.enabled
+                && (!a.instrument.opcodes.0.is_empty()
+                    || a.instrument.has_widgets()
+                    || (scripts.is_some() && a.instrument.scripted()))
         }) {
             let mut base = 0;
             let mixer_controls = self.mixer.control_count();
@@ -303,14 +308,23 @@ impl BlueData {
                     base
                 });
                 base += a.instrument.control_count();
+                // Resolve local UDO names in generated Csound, never in the
+                // source sent to the runtime. Electron applies them to Python
+                // output, while its JavaScript instrument returns raw output.
+                let rewrite_body = !a.instrument.scripted()
+                    || a.instrument.kind == "blue.orchestra.PythonInstrument";
+                if let Some(host) = scripts.as_deref_mut() {
+                    a.instrument.evaluate(host)?;
+                }
                 names::append(
                     &mut opcodes.list,
                     &mut a.instrument,
                     &mut opcodes.counter,
                     a.private,
+                    rewrite_body,
                 );
             }
         }
-        (arrangement, opcodes)
+        Ok((arrangement, opcodes))
     }
 }

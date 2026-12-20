@@ -2182,10 +2182,34 @@ test(
       'blue.orchestra.PythonInstrument',
     );
     assert.ok(doc.load(script, 'script.blue', 'script').ok);
-    const [readOnly] = doc.instrumentTargets();
-    for (const field of ['text', 'comment', 'globalOrc', 'globalSco', 'udoCode'])
-      assert.equal(readOnly[field], null);
-    rejectBody(readOnly.id, /incompatible editable instrument target/i);
+    const [scriptRow] = doc.instrumentTargets();
+    assert.equal(scriptRow.text, newTarget.text);
+    const saved = doc.saveXml();
+    const original = doc.edit({
+      instrument: { target: scriptRow.id, text: "instrument = 'out 0'" },
+    });
+    doc.edit(original);
+    assert.equal(doc.saveXml(), saved);
+    for (const language of ['Python', 'JavaScript']) {
+      const op = { type: 'add' + language };
+      const { document, revision } = doc.patch(null, {});
+      assert.throws(() =>
+        doc.applyArrangement({ document, revision, op: { ...op, target: scriptRow.id } }),
+      );
+      const { target, action } = doc.applyArrangement({ document, revision, op });
+      assert.equal(action, 'add');
+      const row = doc.instrumentTargets().find((r) => r.id === target);
+      assert.equal(row.kind, 'blue.orchestra.' + language + 'Instrument');
+      for (const key of ['text', 'globalOrc', 'globalSco', 'udoCode', 'comment'])
+        assert.equal(typeof row[key], 'string');
+      const source =
+        language === 'Python' ? 'raise Exception("never run")' : 'throw new Error("never run")';
+      doc.edit({ instrument: { target, text: source } });
+      assert.equal(doc.instrumentTargets().find((r) => r.id === target).text, source);
+    }
+    const authored = doc.saveXml();
+    assert.ok(doc.load(authored, 'script.blue', 'reopened').ok);
+    assert.equal(doc.saveXml(), authored);
   },
 );
 

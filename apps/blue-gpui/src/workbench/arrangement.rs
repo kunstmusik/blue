@@ -139,7 +139,10 @@ impl Workbench {
             let id = pane.entity_id().into();
             let host = self.active_panel(id, cx).then(|| self.panel_window(id, cx));
             let surface = view.read(cx).surface.clone();
-            view.update(cx, |view, cx| view.cancel_blue_x7_gesture(cx));
+            view.update(cx, |view, cx| {
+                view.cancel_blue_x7_gesture(cx);
+                view.python_test_host_changed(host, cx);
+            });
             surface.update(cx, |s, cx| s.dock_changed(host, cx));
         }
     }

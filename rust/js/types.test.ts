@@ -125,6 +125,16 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     }
     {
       const { document, revision } = project.patch(null, {});
+      project.applyArrangement({ document, revision, op: { type: 'addPython' } });
+      project.applyArrangement({ document, revision, op: { type: 'addJavaScript' } });
+      project.applyArrangement({
+        document,
+        revision,
+        // @ts-expect-error New scripts are assigned an identity by the document.
+        op: { type: 'addPython', target: 'existing' },
+      });
+      // @ts-expect-error Source is edited through an instrument patch.
+      project.applyArrangement({ document, revision, op: { type: 'addJavaScript', text: '123' } });
       const created = project.applyArrangement({ document, revision, op: { type: 'addBlueX7' } });
       if (created?.action === 'add') {
         const target = created.target;

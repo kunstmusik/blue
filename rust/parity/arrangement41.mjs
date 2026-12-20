@@ -6,6 +6,8 @@ import { referenceRequire } from './reference-build.mjs';
 
 const reference = referenceRequire('index.js');
 const {
+  PythonInstrument,
+  JavaScriptInstrument,
   BlueX7,
   decodeBankVoice,
   decodeSingleVoice,
@@ -163,6 +165,27 @@ export function arrangementCases({ add, canonical }) {
       ],
     },
   );
+  // Exercise history without invoking a script host on either side.
+  for (const [language, text] of [
+    ['Python', 'raise Exception("must stay inert")'],
+    ['JavaScript', 'throw new Error("must stay inert")'],
+  ]) {
+    add('arrangement ' + language + ' instrument authoring', canonical, {
+      arrangementSteps: [
+        { op: { type: 'add' + language }, remember: 'script', outcome: 'add' },
+        {
+          edit: {
+            target: 'script',
+            text,
+            globalOrc: '; authored orchestra',
+            globalSco: '; authored score',
+            comment: 'Separate & retained',
+          },
+        },
+        { op: { type: 'rename', target: 'script', name: 'Script ' + language }, outcome: 'rename' },
+      ],
+    });
+  }
   const preserved =
     '<instrumentAssignment arrangementId="Py" isEnabled="false"><instrument type="blue.orchestra.PythonInstrument"><name>Keep Me</name><instrumentText># retained source</instrumentText></instrument></instrumentAssignment>';
   const xml = canonical.replace('</arrangement>', voice + preserved + '</arrangement>');
@@ -215,7 +238,11 @@ export function arrangementReference(name, xml, steps, inspect, load) {
           .getArrangement()
           .getArrangement()
           .filter(
-            ({ instr }) => instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder,
+            ({ instr }) =>
+              instr instanceof GenericInstrument ||
+              instr instanceof BlueSynthBuilder ||
+              instr instanceof PythonInstrument ||
+              instr instanceof JavaScriptInstrument,
           )
           .map(({ arrangementId, instr }) => ({
             arrangementId,
@@ -224,7 +251,16 @@ export function arrangementReference(name, xml, steps, inspect, load) {
       },
     }),
     xml: p.saveToString(),
-    csd: compilePair(p, () => p.saveToString()),
+    // Never evaluate authored scripts in the reference builder.
+    csd: p
+      .getArrangement()
+      .getArrangement()
+      .some(
+        ({ instr, enabled }) =>
+          enabled && (instr instanceof PythonInstrument || instr instanceof JavaScriptInstrument),
+      )
+      ? {}
+      : compilePair(p, () => p.saveToString()),
   });
   const before = snapshot(project);
   if (includeOpcodes) {
@@ -245,7 +281,11 @@ export function arrangementReference(name, xml, steps, inspect, load) {
       instrument.setComment(edit.comment);
     } else if (edit) {
       const instrument = aliases.get(edit.target).instr;
-      assert.ok(instrument instanceof GenericInstrument);
+      assert.ok(
+        instrument instanceof GenericInstrument ||
+          instrument instanceof PythonInstrument ||
+          instrument instanceof JavaScriptInstrument,
+      );
       instrument.setText(edit.text);
       instrument.setComment(edit.comment);
       instrument.setGlobalOrc(edit.globalOrc);
@@ -397,12 +437,18 @@ export function arrangementReference(name, xml, steps, inspect, load) {
           assert.ok(arrangement.replaceInstrument(target.arrangementId, next));
           break;
         }
+        case 'addJavaScript':
+        case 'addPython':
         case 'addBsb':
         case 'add': {
           const id = arrangement.getNextInstrumentId();
-          arrangement.addInstrument(
-            op.type === 'addBsb' ? new BlueSynthBuilder() : new GenericInstrument(),
-          );
+          const Type = {
+            add: GenericInstrument,
+            addBsb: BlueSynthBuilder,
+            addPython: PythonInstrument,
+            addJavaScript: JavaScriptInstrument,
+          }[op.type];
+          arrangement.addInstrument(new Type());
           aliases.set(
             remember,
             arrangement.getArrangement().find((a) => a.arrangementId === id),

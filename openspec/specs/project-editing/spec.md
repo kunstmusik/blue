@@ -1166,3 +1166,17 @@ Native Rust and WASM SHALL allow assignment-scoped BlueX7 creation, editing and 
 
 - **WHEN** a voice request targets stale or invalid data
 - **THEN** no part of the edit is published and history is preserved
+
+### Requirement: Script instrument authoring
+
+The portable project SHALL support Python and JavaScript assignment creation, source editing and standalone transfer without running the source.
+
+#### Scenario: Revise a script
+
+- **WHEN** an instrument is edited, undone and redone
+- **THEN** the stable assignment and its local code survive canonical reload
+
+#### Scenario: Reject invalid input
+
+- **WHEN** an incompatible resource is imported
+- **THEN** the existing instrument and history are unchanged

@@ -27,7 +27,7 @@ pub(super) struct Scope {
 }
 
 impl Scope {
-    fn owns_panel(owner: &super::super::Workbench, window: &Window, cx: &App) -> bool {
+    pub(super) fn owns_panel(owner: &super::super::Workbench, window: &Window, cx: &App) -> bool {
         let Some(pane) = owner.pane_for(super::super::PanelKey::Orchestra, cx) else {
             return false;
         };
@@ -638,6 +638,8 @@ fn library_instrument(row: &InstrumentTarget) -> bool {
         "blue.orchestra.GenericInstrument"
             | "blue.orchestra.BlueSynthBuilder"
             | "blue.orchestra.BlueX7"
+            | "blue.orchestra.PythonInstrument"
+            | "blue.orchestra.JavaScriptInstrument"
     )
 }
 
@@ -666,11 +668,18 @@ fn add_instrument_choices(
             Some(Choice::Edit(ArrangementEdit::Add {})),
         ))
         .item(item(
-            "orchestra-add-bsb",
-            "BlueSynthBuilder",
+            "orchestra-add-python",
+            "Python Instrument",
             view,
             scope,
-            Some(Choice::Edit(ArrangementEdit::AddBsb {})),
+            Some(Choice::Edit(ArrangementEdit::AddPython {})),
+        ))
+        .item(item(
+            "orchestra-add-javascript",
+            "JavaScript Instrument",
+            view,
+            scope,
+            Some(Choice::Edit(ArrangementEdit::AddJavaScript {})),
         ))
         .item(item(
             "orchestra-add-blue-x7",
@@ -678,6 +687,13 @@ fn add_instrument_choices(
             view,
             scope,
             Some(Choice::Edit(ArrangementEdit::AddBlueX7 {})),
+        ))
+        .item(item(
+            "orchestra-add-bsb",
+            "BlueSynthBuilder",
+            view,
+            scope,
+            Some(Choice::Edit(ArrangementEdit::AddBsb {})),
         ))
 }
 

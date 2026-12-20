@@ -1,6 +1,6 @@
 //! Opt-in tests for the local shaded helper. All guest programs are synthetic.
 use blue_data::project::{CsdOptions, ProjectDocument};
-use blue_host::{JavaConfig, Options, compile, compile_playback_observed};
+use blue_host::{JavaConfig, Options, compile, compile_playback_observed, test_python_instrument};
 use std::{
     env, fs,
     path::PathBuf,
@@ -39,6 +39,37 @@ fn python(code: &str) -> String {
         "PythonObject\" onLoadProcessable=\"true\"",
     )
     .replace(SCORE, &format!("<pythonCode>{code}</pythonCode>"))
+}
+
+#[test]
+fn cancelled_instrument_test_does_not_open_java_helper() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let config = JavaConfig::new(env::temp_dir(), env::temp_dir());
+    let error = test_python_instrument(
+        "instrument = 'unused'".into(),
+        &config,
+        Arc::new(AtomicBool::new(true)),
+    )
+    .unwrap_err();
+    assert_eq!(error, "Python instrument test cancelled");
+}
+
+#[test]
+#[ignore = "requires BLUE_JAVA_JAR"]
+fn instrument_test_returns_only_generated_body_from_a_fresh_jython_helper() {
+    let options = enabled(env::temp_dir());
+    let config = options.java.as_ref().unwrap();
+    let source = "counter = globals().get('counter', 0) + 1\ninstrument = 'out %d' % counter";
+    for _ in 0..2 {
+        assert_eq!(
+            test_python_instrument(source.into(), config, options.cancelled.clone()).unwrap(),
+            "out 1"
+        );
+    }
+    let error =
+        test_python_instrument("if :".into(), config, options.cancelled.clone()).unwrap_err();
+    assert!(error.contains("JYTHON_SYNTAX_ERROR"), "{error}");
 }
 
 #[test]

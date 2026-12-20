@@ -65,7 +65,9 @@ pub(in crate::project) fn instrument_writer_targets(
     mixer: &Mixer,
 ) -> Result<(), EditError> {
     let mut writers = Writers::default();
-    writers.instrument(&assignment.instrument, Some(assignment), 0);
+    // Qualify only authored Csound when importing a detached script. Its
+    // generated body remains unresolved to later project-wide route changes.
+    writers.instrument_fields(&assignment.instrument, Some(assignment), 0);
     writers.targets(mixer).map(|_| ())
 }
 
@@ -110,6 +112,16 @@ impl Writers {
         assignment: Option<&Assignment>,
         base: usize,
     ) {
+        self.unresolved |= source.scripted();
+        self.instrument_fields(source, assignment, base);
+    }
+
+    fn instrument_fields(
+        &mut self,
+        source: &GenericInstrument,
+        assignment: Option<&Assignment>,
+        base: usize,
+    ) {
         let expand = |text: &str| {
             let body = source.expand_controls(text, base);
             match assignment {
@@ -119,9 +131,7 @@ impl Writers {
         };
         if let Some(voice) = &source.blue_x7 {
             self.code(&expand(&voice.instrument(0)));
-        } else if source.scripted() {
-            self.unresolved = true;
-        } else {
+        } else if !source.scripted() {
             self.code(&expand(&source.text));
         }
         self.code(&expand(&source.global_orc));

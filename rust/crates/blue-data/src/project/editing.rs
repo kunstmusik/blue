@@ -1,7 +1,6 @@
 //! Session identities never enter BlueData or XML.
 pub(super) mod error;
 pub(super) mod identity;
-use super::instrument::GENERIC;
 use super::operation::{named, named_patch, named_with_description};
 use super::{EditError, ProjectDocument, ProjectEdit, valid_text};
 use identity::{AssignmentKey, Kind, NodeId};
@@ -188,7 +187,7 @@ impl ProjectDocument {
             .zip(self.identities.assignments())
             .map(|(assignment, &key)| {
                 let voice = &assignment.instrument;
-                let editable = voice.kind == GENERIC || voice.has_widgets();
+                let editable = voice.supports_code_editing();
                 let blue_x7 = voice.blue_x7.as_deref();
                 InstrumentTarget {
                     id: instrument_id(&self.document, key),
@@ -313,7 +312,7 @@ impl ProjectDocument {
                 .nth(index)
                 .filter(|a| {
                     a.instrument.has_widgets()
-                        || (a.instrument.kind == GENERIC && change.always_on.is_none())
+                        || (a.instrument.supports_code_editing() && change.always_on.is_none())
                         || (a.instrument.blue_x7.is_some()
                             && change.always_on.is_none()
                             && change.global_orc.is_none()

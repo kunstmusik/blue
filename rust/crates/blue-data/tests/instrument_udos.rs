@@ -357,11 +357,8 @@ fn unshadowed_fixture() -> String {
 
 #[test]
 fn unsupported_and_malformed_wire_owners_reject() {
-    let xml = XML.replace(
-        "</arrangement>",
-        "<instrumentAssignment arrangementId=\"3\" isEnabled=\"false\"><instrument type=\"blue.orchestra.PythonInstrument\"><name>Script</name></instrument></instrumentAssignment></arrangement>",
-    );
-    let mut document = load(&xml);
+    let mut document = load(XML);
+    apply(&mut document, ArrangementEdit::AddBlueX7 {});
     let target = owner(&document, "3");
     assert_eq!(
         document.instrument_opcode_state(&target).unwrap_err(),

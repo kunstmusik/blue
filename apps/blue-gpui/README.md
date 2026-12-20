@@ -183,8 +183,12 @@ the current draft as read-only Csound source. It does not start playback.
 
 Blue checks for known callers
 and can decline destructive changes when it cannot resolve references.
-In **Orchestra**, open **UDO** on a Generic instrument or BlueSynthBuilder
-to edit the selected assignment's local definitions. Switching instruments
+In **Orchestra**, open **UDO** on a Generic, BlueSynthBuilder, Python or
+JavaScript instrument to edit the selected assignment’s local definitions.
+For nonempty scripts, use **Import** or paste a definition with its final
+name and signature. Blue can edit its body and comments but guards against
+renaming, changing signatures or removing a definition that generated code
+might call. Switching instruments
 applies the current UDO draft when valid. Resolve competing drafts in their
 own editors before saving. The [instrument study](../../rust/fixtures/instrument-udos.blue)
 plays two tones through different local definitions of ToneGain.
@@ -581,6 +585,13 @@ In `samples/Untitled.blue`, change `aTone poscil aEnv, p4` to `aTone poscil aEnv
 and apply. **Generated CSD** shows the updated body and the next playback
 sounds an octave lower. Editing does not replace code in a running engine.
 
+Choose **+ Add → Python Instrument** or **JavaScript Instrument** to author
+script source. Each has local **UDO**, **Global Orc**, **Global Sco** and
+**Comments** tabs. Opening, changing or transferring an instrument does
+not run its code. For a trusted Python instrument, see [Test and Java playback](#play-a-trusted-java-project).
+JavaScript generation requires an external host such as the
+[opt-in Rust CLI](../../rust/README.md#trusted-java-projects).
+
 Use **+ Add → BlueX7** to create a DX7 voice. Choose **Voice & Global** for the
 algorithm and operator switches, **Operators** or **Pitch Envelope** for envelopes,
 and **Csound** for post-processing. Apply pending text before importing a voice.
@@ -833,9 +844,13 @@ first to include them. Play compiles the committed snapshot in the background
 and starts an owned engine session with the prepared Score and controls.
 Stop, committing a change, undo, redo or closing the app cancels pending
 generation. A failed attempt leaves a diagnostic in the project and
-**Output**. The next Play starts a fresh session. Saving or inspecting a
-project never starts Java. GPUI supports separate Java and local WAV grants.
-JavaScript execution is unavailable.
+**Output**. The next Play starts a fresh session.
+
+In the Python instrument editor, **Test** or **Cmd/Ctrl+T** evaluates
+the current body with the same per-project Java grant. The result opens
+as read-only Csound text. Each Test starts a fresh helper, so project
+on-load definitions are unavailable in the preview. Cancel stops the
+helper and discards its result. JavaScript execution is unavailable.
 
 ## Play audio
 

@@ -56,6 +56,8 @@ const {
   GenericInstrument,
   BlueSynthBuilder,
   BlueX7,
+  PythonInstrument,
+  JavaScriptInstrument,
   PolyObject,
   PianoRoll,
   PatternObject,
@@ -68,6 +70,10 @@ const sparse = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), '
 const edit = { title: 'Rust & Blue', scoreText: 'i1 0 2 660 0.25' };
 
 function instrumentReference(project) {
+  const source = (instr) =>
+    instr instanceof GenericInstrument ||
+    instr instanceof PythonInstrument ||
+    instr instanceof JavaScriptInstrument;
   return project
     .getArrangement()
     .getArrangement()
@@ -81,26 +87,18 @@ function instrumentReference(project) {
           ? instr.getCsoundPostCode()
           : instr instanceof BlueSynthBuilder
             ? instr.getInstrumentText()
-            : instr instanceof GenericInstrument
+            : source(instr)
               ? instr.getText()
               : null,
       ...(instr instanceof BlueSynthBuilder ? { alwaysOn: instr.getAlwaysOnInstrumentText() } : {}),
       comment:
-        instr instanceof BlueX7 ||
-        instr instanceof GenericInstrument ||
-        instr instanceof BlueSynthBuilder
+        instr instanceof BlueX7 || source(instr) || instr instanceof BlueSynthBuilder
           ? instr.getComment()
           : null,
-      globalOrc:
-        instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder
-          ? instr.getGlobalOrc()
-          : null,
-      globalSco:
-        instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder
-          ? instr.getGlobalSco()
-          : null,
+      globalOrc: source(instr) || instr instanceof BlueSynthBuilder ? instr.getGlobalOrc() : null,
+      globalSco: source(instr) || instr instanceof BlueSynthBuilder ? instr.getGlobalSco() : null,
       udoCode:
-        instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder
+        source(instr) || instr instanceof BlueSynthBuilder
           ? instr.getOpcodeList().toString()
           : null,
     }));

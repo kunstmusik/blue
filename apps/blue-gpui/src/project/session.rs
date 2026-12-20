@@ -190,6 +190,10 @@ impl ProjectSession {
         self.java.is_some()
     }
 
+    pub(super) fn java_config(&self) -> Option<&blue_host::JavaConfig> {
+        self.java.as_ref()
+    }
+
     pub(super) fn host_enabled(&self) -> bool {
         self.java_enabled() || self.audio_root.is_some()
     }
@@ -311,7 +315,15 @@ impl ProjectSession {
                 title,
                 score,
                 instrument,
-            } => history.commit(base, title, score, instrument),
+            } => {
+                let kind = instrument.as_ref().and_then(|edit| {
+                    self.instruments
+                        .iter()
+                        .find(|row| row.id == edit.target)
+                        .map(|row| row.kind)
+                });
+                history.commit(base, title, score, instrument, kind)
+            }
             Edit::Operation(operation, label, editor) => {
                 history.perform(operation, label, &self.selected, editor)
             }

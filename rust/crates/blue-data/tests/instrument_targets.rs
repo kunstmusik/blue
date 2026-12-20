@@ -88,17 +88,6 @@ fn invalid_combined_edits_leave_all_fields_untouched() {
 }
 
 #[test]
-fn script_bodies_are_read_only() {
-    let mut doc = load(&SINE.replace("GenericInstrument", "PythonInstrument"));
-    let original = doc.project().unwrap().save_xml();
-    let voice = &doc.instrument_targets()[0];
-    assert_eq!(voice.kind, "blue.orchestra.PythonInstrument");
-    assert_eq!(voice.text, None);
-    assert!(doc.edit(change(&voice.id)).is_err());
-    assert_eq!(doc.project().unwrap().save_xml(), original);
-}
-
-#[test]
 fn expanded_editor_fields_commit_atomically_and_replay_without_retargeting() {
     use blue_data::project::{ChangeKind, EditError, ProjectOperation};
     let mut doc = load(SINE);

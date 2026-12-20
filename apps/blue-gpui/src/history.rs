@@ -73,7 +73,11 @@ impl ScoreSelection {
     }
 }
 
-fn instrument_label(old: &InstrumentEdit, next: &InstrumentEdit) -> &'static str {
+fn instrument_label(
+    old: &InstrumentEdit,
+    next: &InstrumentEdit,
+    instrument_kind: Option<&str>,
+) -> &'static str {
     let changed =
         |old: Option<&str>, next: Option<&str>| next.is_some_and(|value| old != Some(value));
     let fields = [
@@ -83,6 +87,27 @@ fn instrument_label(old: &InstrumentEdit, next: &InstrumentEdit) -> &'static str
         changed(old.global_sco.as_deref(), next.global_sco.as_deref()),
         changed(old.comment.as_deref(), next.comment.as_deref()),
     ];
+    match instrument_kind {
+        Some("blue.orchestra.PythonInstrument") => {
+            return match fields {
+                [true, false, false, false, false] => "Edit Python instrument source",
+                [false, false, true, false, false] => "Edit Python instrument global orchestra",
+                [false, false, false, true, false] => "Edit Python instrument global score",
+                [false, false, false, false, true] => "Edit Python instrument comments",
+                _ => "Edit Python instrument fields",
+            };
+        }
+        Some("blue.orchestra.JavaScriptInstrument") => {
+            return match fields {
+                [true, false, false, false, false] => "Edit JavaScript instrument source",
+                [false, false, true, false, false] => "Edit JavaScript instrument global orchestra",
+                [false, false, false, true, false] => "Edit JavaScript instrument global score",
+                [false, false, false, false, true] => "Edit JavaScript instrument comments",
+                _ => "Edit JavaScript instrument fields",
+            };
+        }
+        _ => {}
+    }
     // Only BlueX7 has a post-processing buffer without global code buffers.
     if old.global_orc.is_none() && old.global_sco.is_none() && old.always_on.is_none() {
         return match fields {
@@ -148,9 +173,12 @@ impl ProjectHistory {
         title: String,
         score: String,
         instrument: Option<InstrumentEdit>,
+        instrument_kind: Option<&str>,
     ) -> Result<Option<ChangeKind>, CommandError> {
         let label = match (&base.edit.instrument, &instrument) {
-            (Some(old), Some(next)) if old.target == next.target => instrument_label(old, next),
+            (Some(old), Some(next)) if old.target == next.target => {
+                instrument_label(old, next, instrument_kind)
+            }
             (None, None) => "Edit project",
             _ => return Err(CommandError::InstrumentDraftMismatch),
         };
@@ -311,7 +339,8 @@ mod tests {
     fn stale_and_replaced_drafts_do_not_branch_history() {
         let mut h = opened();
         let stale = base(&h);
-        h.commit(&stale, "First".into(), "".into(), None).unwrap();
+        h.commit(&stale, "First".into(), "".into(), None, None)
+            .unwrap();
         h.travel(false).unwrap();
         let before = h.document().project().unwrap().save_xml();
         for (rejected, expected) in [
@@ -319,7 +348,7 @@ mod tests {
             (base(&opened()), EditError::WrongDocument),
         ] {
             assert!(matches!(
-                h.commit(&rejected, "Later".into(), "changed".into(), None),
+                h.commit(&rejected, "Later".into(), "changed".into(), None, None),
                 Err(CommandError::Edit(actual)) if actual == expected
             ));
             assert!(!h.dirty());
@@ -364,6 +393,7 @@ mod tests {
                 patch.edit.title.clone().unwrap(),
                 patch.edit.score_text.clone().unwrap(),
                 Some(draft),
+                Some(row.kind),
             )
             .unwrap();
             assert_eq!(h.undo_label(), Some(label));
@@ -395,7 +425,7 @@ mod tests {
         let score = base.edit.score_text.clone().unwrap();
 
         assert!(
-            h.commit(&base, title, score, Some(next.clone()))
+            h.commit(&base, title, score, Some(next.clone()), Some(original.kind))
                 .unwrap()
                 .is_some()
         );
@@ -428,9 +458,15 @@ mod tests {
         };
         let before = ids(&h);
         assert!(
-            h.commit(&base(&h), "New".into(), "i1 0 2 660 0.25".into(), None)
-                .unwrap()
-                .is_some()
+            h.commit(
+                &base(&h),
+                "New".into(),
+                "i1 0 2 660 0.25".into(),
+                None,
+                None
+            )
+            .unwrap()
+            .is_some()
         );
         assert_eq!(h.undo_label(), Some("Edit project title and score"));
         assert!(h.dirty());
@@ -441,7 +477,7 @@ mod tests {
         assert_eq!(xml(&h), original);
         assert!(h.dirty());
         assert!(
-            h.commit(&base(&h), "bad\0".into(), "".into(), None)
+            h.commit(&base(&h), "bad\0".into(), "".into(), None, None)
                 .is_err()
         );
         assert_eq!(xml(&h), original);
@@ -451,7 +487,8 @@ mod tests {
         assert!(!h.dirty());
         h.travel(false).unwrap();
         let score = h.document.project().unwrap().view().score_text.to_owned();
-        h.commit(&base(&h), "Branch".into(), score, None).unwrap();
+        h.commit(&base(&h), "Branch".into(), score, None, None)
+            .unwrap();
         assert_eq!(h.undo_label(), Some("Rename project"));
         assert!(h.dirty());
         assert!(h.travel(true).unwrap().is_none());

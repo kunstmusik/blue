@@ -4,7 +4,7 @@ use crate::project::{
     BlueData, EditError, ProjectDocument,
     blue_x7::BLUE_X7,
     bsb::editing::{project_binding_ids, subchannels, validate_design_depth},
-    instrument::{BSB, GENERIC, GenericInstrument},
+    instrument::{BSB, GENERIC, GenericInstrument, JS, PYTHON},
     mixer::instrument_writer_targets,
     xml::{Element, Writer},
 };
@@ -25,7 +25,7 @@ impl InstrumentClipboard {
     }
 
     pub(super) fn capture(instrument: &GenericInstrument) -> Result<Self, EditError> {
-        if !matches!(instrument.kind, GENERIC | BSB | BLUE_X7) {
+        if !matches!(instrument.kind, GENERIC | BSB | BLUE_X7 | PYTHON | JS) {
             return Err(EditError::UnsupportedInstrumentClipboard);
         }
         let mut writer = Writer::for_effect_transfer();
@@ -65,7 +65,7 @@ fn read(xml: &str, normalize: bool) -> Result<GenericInstrument, EditError> {
         return Err(invalid);
     }
     match node.attr("type") {
-        Some(GENERIC | BSB | BLUE_X7) => {}
+        Some(GENERIC | BSB | BLUE_X7 | PYTHON | JS) => {}
         Some(_) if normalize => return Err(EditError::UnsupportedInstrumentClipboard),
         _ => return Err(invalid),
     }

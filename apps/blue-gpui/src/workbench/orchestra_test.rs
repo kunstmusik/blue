@@ -10,6 +10,7 @@ mod performance;
 mod presets;
 mod replace_cut;
 mod rows;
+mod script_instruments;
 mod tabs;
 
 use super::{Playback, ProjectEditor, Workbench};
@@ -226,14 +227,25 @@ fn switch_answers_are_bound_to_the_current_body_and_protect_scripts(cx: &mut Tes
     cx.simulate_prompt_answer("Discard");
     view.run_until_parked();
     assert!(view.debug_bounds("instrument-body").is_none());
-    assert!(view.debug_bounds("instrument-info").is_some());
+    assert!(view.debug_bounds("python-instrument-source").is_some());
     cx.read(|cx| {
         let preview = p.read(cx);
         assert_eq!(
             preview.selected_instrument(),
             Some(preview.instruments()[2].id.as_str())
         );
-        assert!(preview.draft.as_ref().unwrap().body.is_none());
+        assert_eq!(
+            preview
+                .draft
+                .as_ref()
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .text(),
+            "# retained"
+        );
         assert_eq!(preview.instruments()[0].text.as_deref(), Some(BODY));
         assert!(
             preview.instruments()[1]

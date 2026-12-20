@@ -17,7 +17,12 @@ The workbench MUST retain text and undo state across dock layout resets. Tree-si
 
 ### Requirement: Project and raw CSD sources
 
-The workbench SHALL distinguish the editable CSD buffer from a read-only projection of a project. It MUST show load and generation failures, suppress unavailable playback and leave project execution capabilities disabled by default. With explicit Java opt-in, only deliberate playback SHALL request Java execution on a committed snapshot.
+The workbench SHALL distinguish the editable CSD buffer from a read-only projection of a project. It MUST show load and generation failures, suppress unavailable playback and leave project execution capabilities disabled by default. Java MUST require an explicit project grant. Only Play may run a committed project. Python Test MAY evaluate only the selected source in a fresh helper.
+
+#### Scenario: No implicit script execution
+
+- **WHEN** a project is opened or an assignment is selected or edited
+- **THEN** neither project scripts nor an instrument preview run
 
 #### Scenario: Open a project
 
@@ -1414,3 +1419,17 @@ Orchestra SHALL present the selected BlueX7 voice with operator and common contr
 
 - **WHEN** the target changes during a review
 - **THEN** the reply cannot change another assignment
+
+### Requirement: Script instrument workspace
+
+Orchestra SHALL keep Python and JavaScript instrument editing available independently of execution hosts.
+
+#### Scenario: Open source
+
+- **WHEN** a composer selects either script type
+- **THEN** its source, UDO and global code are available without script execution
+
+#### Scenario: Request a Python test
+
+- **WHEN** a composer requests a test
+- **THEN** only explicitly authorized execution may return generated text and stale responses cannot replace a newer editor

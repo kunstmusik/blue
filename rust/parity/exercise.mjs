@@ -782,7 +782,12 @@ function exerciseArrangement(handle, edits) {
         project: opcodeListSnapshot(handle, JSON.parse(handle.projectOpcodeState())),
         instruments: targets()
           .filter(({ kind }) =>
-            ['blue.orchestra.GenericInstrument', 'blue.orchestra.BlueSynthBuilder'].includes(kind),
+            [
+              'blue.orchestra.GenericInstrument',
+              'blue.orchestra.BlueSynthBuilder',
+              'blue.orchestra.PythonInstrument',
+              'blue.orchestra.JavaScriptInstrument',
+            ].includes(kind),
           )
           .map(({ arrangementId, id }) => ({
             arrangementId,
@@ -791,7 +796,15 @@ function exerciseArrangement(handle, edits) {
       },
     }),
     xml: save(),
-    csd: compilePair(handle, save),
+    csd: compilePair(
+      handle,
+      save,
+      targets().some(
+        ({ kind, enabled }) =>
+          enabled &&
+          ['blue.orchestra.PythonInstrument', 'blue.orchestra.JavaScriptInstrument'].includes(kind),
+      ),
+    ),
   });
   const ids = new Map(targets().map(({ id, arrangementId }) => [arrangementId, id]));
   const apply = (input) => JSON.parse(handle.applyArrangement(JSON.stringify(input)));

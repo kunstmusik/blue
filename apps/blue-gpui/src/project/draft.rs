@@ -217,6 +217,7 @@ impl ProjectEditor {
         let [body, always_on, global_orc, global_sco, comments] = instrument::buffers(
             retained_instrument,
             instrument_edit.as_ref(),
+            instrument.map(|item| item.kind),
             cx.weak_entity(),
             window,
             cx,

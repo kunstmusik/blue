@@ -198,6 +198,10 @@ impl ProjectEditor {
         self.session.java_enabled()
     }
 
+    pub(crate) fn java_config(&self) -> Option<&blue_host::JavaConfig> {
+        self.session.java_config()
+    }
+
     pub fn host_enabled(&self) -> bool {
         self.session.host_enabled()
     }

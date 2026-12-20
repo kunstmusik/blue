@@ -905,7 +905,7 @@ export interface InstrumentTarget {
   name: string;
   kind: string;
   enabled: boolean;
-  /** Editable GenericInstrument or BlueSynthBuilder body, BlueX7 post code, otherwise null. */
+  /** Editable Generic, BlueSynthBuilder, Python or JavaScript source, BlueX7 post code, otherwise null. */
   text: string | null;
   comment: string | null;
   globalOrc: string | null;
@@ -957,6 +957,8 @@ export type ArrangementEdit =
   | { type: 'add' }
   | { type: 'addBsb' }
   | { type: 'addBlueX7' }
+  | { type: 'addPython' }
+  | { type: 'addJavaScript' }
   | { type: 'convertGenericToBsb'; target: string }
   | { type: 'replaceWithGeneric'; target: string }
   | { type: 'importInstrument'; insertAfter: string; xml: string }

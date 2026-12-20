@@ -43,6 +43,8 @@ use std::{cmp::Ordering, mem, sync::Arc};
 pub enum ArrangementEdit {
     Add {},
     AddBsb {},
+    AddPython {},
+    AddJavaScript {},
     #[serde(rename = "addBlueX7")]
     AddBlueX7 {},
     #[serde(rename = "blueX7")]
@@ -100,6 +102,8 @@ impl ArrangementEdit {
             Self::Opcode { edit, .. } => edit.instrument_label(),
             Self::Add {} => "Add Instrument",
             Self::AddBsb {} => "Add BlueSynthBuilder Instrument",
+            Self::AddPython {} => "Add Python Instrument",
+            Self::AddJavaScript {} => "Add JavaScript Instrument",
             Self::AddBlueX7 {} => "Add BlueX7 Instrument",
             Self::ConvertGenericToBsb { .. } => "Convert Instrument to Blue Synth Builder",
             Self::Paste { .. } => "Paste Instrument",
@@ -344,7 +348,7 @@ impl ProjectDocument {
         let project = self.project().ok_or(EditError::NoProject)?;
         let (_, slot) = resolve(&self.document, &self.identities, target)?;
         let instrument = &project.assignment.0[slot].instrument;
-        if instrument.kind == BLUE_X7 {
+        if instrument.kind == BLUE_X7 || instrument.scripted() {
             return InstrumentClipboard::capture(instrument);
         }
         if instrument.kind != GENERIC {
@@ -372,6 +376,8 @@ impl ProjectDocument {
                     edit,
                     ArrangementEdit::Add {}
                         | ArrangementEdit::AddBsb {}
+                        | ArrangementEdit::AddPython {}
+                        | ArrangementEdit::AddJavaScript {}
                         | ArrangementEdit::AddBlueX7 {}
                         | ArrangementEdit::Renumber { .. }
                 );
@@ -447,7 +453,7 @@ fn assignment_slot(index: &IdentityIndex, key: NodeId) -> Result<usize, EditErro
 }
 
 fn check_opcode_owner(instrument: &GenericInstrument) -> Result<(), EditError> {
-    if matches!(instrument.kind, GENERIC | BSB) && instrument.blue_x7.is_none() {
+    if instrument.supports_code_editing() {
         Ok(())
     } else {
         Err(EditError::UnsupportedInstrumentOpcodeOwner)
@@ -580,6 +586,20 @@ fn prepare(
             index,
             assignments.len(),
             GenericInstrument::blue_synth_builder(),
+            ArrangementActionKind::Add,
+        )?,
+        ArrangementEdit::AddPython {} => attach_new(
+            project,
+            index,
+            assignments.len(),
+            GenericInstrument::python(),
+            ArrangementActionKind::Add,
+        )?,
+        ArrangementEdit::AddJavaScript {} => attach_new(
+            project,
+            index,
+            assignments.len(),
+            GenericInstrument::javascript(),
             ArrangementActionKind::Add,
         )?,
         ArrangementEdit::AddBlueX7 {} => attach_new(

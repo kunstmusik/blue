@@ -4,7 +4,14 @@ mod transport;
 
 use super::{HostReply, HostRequest, Options, ProjectDocument};
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use transport::Helper;
 
 #[derive(Debug, Clone)]
@@ -24,6 +31,22 @@ impl JavaConfig {
             timeout: Duration::from_secs(30),
         }
     }
+}
+
+/// Evaluate just this Python instrument in a fresh, explicitly granted helper.
+/// The caller must authorize the project before capturing its source and config.
+/// This does not compile a project, load its initializers, or start an engine.
+pub fn test_python_instrument(
+    code: String,
+    config: &JavaConfig,
+    cancelled: Arc<AtomicBool>,
+) -> Result<String, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Python instrument test cancelled".into());
+    }
+    let mut session = Session::default();
+    let helper = session.helper(config, &cancelled, true)?;
+    run_script(helper, "python", "instrument", code, 0., None)
 }
 
 // Lazy by design. An ordinary project never needs a Java installation.
@@ -56,20 +79,7 @@ impl Session {
         if !python && doc.project().is_some_and(|p| p.has_clojure_dependencies()) {
             return Err("Project Clojure dependencies require a resolver. Automatic downloads are disabled.".into());
         }
-        let helper = match &mut self.helper {
-            Some(helper) => helper,
-            None => {
-                let (helper, ready) = Helper::start(config, options.cancelled.clone())?;
-                self.jython_ready = ready;
-                self.helper.insert(helper)
-            }
-        };
-        if python && !self.jython_ready {
-            return Err(
-                "Jython unavailable. Check the pythonLib/blue directory beside the helper JAR."
-                    .into(),
-            );
-        }
+        let helper = self.helper(config, &options.cancelled, python)?;
         match request {
             HostRequest::PythonProcessor { code, notes } => {
                 let mut result = helper.call(
@@ -87,19 +97,50 @@ impl Session {
                 duration,
                 command,
             } => {
-                let (method, params, key) =
-                    script_request(&language, &phase, code, duration, command)?;
-                let result = helper.call(method, params)?;
-                let text = result[key]
-                    .as_str()
-                    .ok_or_else(|| format!("Missing Java {method} {key}"))?;
-                Ok(HostReply::Text {
-                    text: text.to_owned(),
-                })
+                let text = run_script(helper, &language, &phase, code, duration, command)?;
+                Ok(HostReply::Text { text })
             }
             HostRequest::Audio { .. } => unreachable!(),
         }
     }
+
+    fn helper(
+        &mut self,
+        config: &JavaConfig,
+        cancelled: &Arc<AtomicBool>,
+        python: bool,
+    ) -> Result<&mut Helper, String> {
+        let helper = match &mut self.helper {
+            Some(helper) => helper,
+            slot @ None => {
+                let (helper, ready) = Helper::start(config, cancelled.clone())?;
+                self.jython_ready = ready;
+                slot.insert(helper)
+            }
+        };
+        if python && !self.jython_ready {
+            return Err(
+                "Jython unavailable. Check the pythonLib/blue directory beside the helper JAR."
+                    .into(),
+            );
+        }
+        Ok(helper)
+    }
+}
+
+fn run_script(
+    helper: &mut Helper,
+    language: &str,
+    phase: &str,
+    code: String,
+    duration: f64,
+    command: Option<String>,
+) -> Result<String, String> {
+    let (method, params, key) = script_request(language, phase, code, duration, command)?;
+    helper.call(method, params)?[key]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Missing Java {method} {key}"))
 }
 
 fn script_request(

@@ -605,6 +605,10 @@ impl Workbench {
                     .push(cx.observe_release(&root, |this, _, cx| {
                         this.player.update(cx, |player, _| player.stop());
                         this.cancel_media_observation(cx);
+                        if let Some(orchestra) = &this.orchestra {
+                            orchestra
+                                .update(cx, |view, cx| view.python_test_host_changed(None, cx));
+                        }
                         this.effects.reset(cx);
                         this.reset_frames(cx);
                     }));

@@ -4,6 +4,7 @@ mod arrangement;
 mod blue_x7;
 mod field;
 mod menu;
+mod python_test;
 mod split;
 
 pub(super) use field::{FieldKind, FinishField};
@@ -64,6 +65,7 @@ pub(super) struct Orchestra {
     pub(super) opcodes: Entity<OpcodePanel>,
     split: split::Split,
     blue_x7: blue_x7::Editor,
+    python_test: python_test::State,
     field: Option<field::Field>,
     clipboard: Option<InstrumentClipboard>,
     table_focus: FocusHandle,
@@ -78,11 +80,13 @@ impl Orchestra {
         cx.subscribe(&project, |this, project, _: &DraftReplaced, cx| {
             this.blue_x7.sync(project.read(cx));
             this.cancel_blue_x7_gesture(cx);
+            this.sync_python_test(cx);
             cx.notify();
         })
         .detach();
         let mut can_edit = project.read(cx).can_set_range(cx);
         cx.observe(&project, move |this, project, cx| {
+            this.sync_python_test(cx);
             let next = project.read(cx).can_set_range(cx);
             if this.blue_x7.visible() && next != can_edit {
                 cx.notify();
@@ -128,6 +132,7 @@ impl Orchestra {
             opcodes,
             split: split::Split::new(cx),
             blue_x7,
+            python_test: Default::default(),
             field: None,
             clipboard: None,
             table_focus: cx.focus_handle().tab_stop(true),
@@ -162,6 +167,7 @@ impl Orchestra {
             project.instrument_tab()
         });
         if previous != current {
+            self.sync_python_test(cx);
             if current == InstrumentTab::Udo {
                 self.opcodes
                     .update(cx, |panel, cx| panel.refresh(window, cx));
@@ -267,7 +273,7 @@ impl Orchestra {
         let Some(_) = project.instrument_editor(InstrumentTab::Body) else {
             let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
             return panel.child(editor_header()).child(guidance(format!(
-                "{kind} editing is unavailable. Select a GenericInstrument or BlueSynthBuilder to edit Csound text."
+                "{kind} editing is unavailable for this instrument."
             )));
         };
 
@@ -296,6 +302,16 @@ impl Orchestra {
         if item.kind == blue_x7::KIND {
             return panel.child(self.blue_x7_editor(item, window, cx));
         }
+        let panel = if item.kind == python_test::KIND {
+            let target = item.id.clone();
+            panel
+                .child(self.python_test_toolbar(item, window, cx))
+                .on_key_down(cx.listener(move |this, event, window, cx| {
+                    this.python_test_key(&target, event, window, cx)
+                }))
+        } else {
+            panel
+        };
         let panel = if builder {
             let builder_tabs = [
                 (
@@ -329,7 +345,7 @@ impl Orchestra {
             InstrumentTab::Interface => panel.child(self.surface.clone()),
             InstrumentTab::Udo => panel.child(self.opcode_workspace(!builder)),
             _ => panel
-                .children(input.map(|input| self.code_view(input, active, builder)))
+                .children(input.map(|input| self.code_view(input, active, item.kind, builder)))
                 .when(builder, |panel| {
                     panel.child(self.tabs(
                         "orchestra-code-tabs",
@@ -359,14 +375,29 @@ impl Orchestra {
         &self,
         input: &Entity<gpui_kit::component::input::EditorState>,
         active: InstrumentTab,
+        kind: &str,
         builder: bool,
     ) -> Div {
         let (selector, label) = match active {
             InstrumentTab::AlwaysOn => ("instrument-always-on", "Always-on instrument code"),
             InstrumentTab::GlobalOrc => ("instrument-global-orc", "Global orchestra code"),
             InstrumentTab::GlobalSco => ("instrument-global-sco", "Global score code"),
+            _ if kind == python_test::KIND => (
+                "python-instrument-source",
+                "Python instrument source editor",
+            ),
+            _ if kind == "blue.orchestra.JavaScriptInstrument" => (
+                "javascript-instrument-source",
+                "JavaScript instrument source editor",
+            ),
             _ if builder => ("instrument-body", "BlueSynthBuilder body"),
             _ => ("instrument-body", "GenericInstrument body"),
+        };
+        let plain = active == InstrumentTab::Body && kind == "blue.orchestra.JavaScriptInstrument";
+        let fill = if plain {
+            arrangement::INPUT
+        } else {
+            EDITOR_FILL
         };
         div()
             .flex()
@@ -375,16 +406,20 @@ impl Orchestra {
             .min_h_0()
             .p(unit(12.))
             .child(
-                code_frame().py(unit(8.)).child(
-                    self.viewport
-                        .element_with(input, label, |editor| {
-                            editor
-                                .appearance(false)
-                                .bg(rgb(EDITOR_FILL))
-                                .line_height(unit(18.2))
-                        })
-                        .debug_selector(move || selector.into()),
-                ),
+                code_frame()
+                    .bg(rgb(fill))
+                    .py(unit(if plain { 12. } else { 8. }))
+                    .child(
+                        self.viewport
+                            .element_with(input, label, |editor| {
+                                editor
+                                    .appearance(false)
+                                    .bg(rgb(fill))
+                                    .when(plain, |editor| editor.px(unit(16.)))
+                                    .line_height(unit(if plain { 16. } else { 18.2 }))
+                            })
+                            .debug_selector(move || selector.into()),
+                    ),
             )
     }
 }

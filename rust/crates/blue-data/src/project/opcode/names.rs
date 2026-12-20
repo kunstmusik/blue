@@ -264,6 +264,7 @@ pub(super) fn append(
     instrument: &mut GenericInstrument,
     counter: &mut usize,
     private: bool,
+    rewrite_body: bool,
 ) {
     let aliases = if private {
         Aliases::Private
@@ -271,7 +272,9 @@ pub(super) fn append(
         Aliases::Authored
     };
     let renames = merge(master, &mut instrument.opcodes, counter, aliases);
-    aliases.apply(&mut instrument.text, &renames, false);
+    if rewrite_body {
+        aliases.apply(&mut instrument.text, &renames, false);
+    }
     aliases.apply(&mut instrument.always_on, &renames, false);
     aliases.apply(&mut instrument.global_orc, &renames, true);
 }

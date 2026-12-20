@@ -4,7 +4,10 @@ use crate::{
     project::{DraftReplaced, ProjectEditor},
 };
 use blue_data::project::InstrumentEdit;
-use gpui_kit::{component::input::EditorState, *};
+use gpui_kit::{
+    component::input::{EditorState, TabSize},
+    *,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum InstrumentTab {
@@ -49,12 +52,32 @@ impl InstrumentTab {
         self,
         text: &str,
         edit: &InstrumentEdit,
+        kind: Option<&str>,
         owner: WeakEntity<ProjectEditor>,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<EditorState> {
         cx.new(|cx| {
-            let mut editor = if self == Self::Comments {
+            let python = self == Self::Body && kind == Some("blue.orchestra.PythonInstrument");
+            let javascript =
+                self == Self::Body && kind == Some("blue.orchestra.JavaScriptInstrument");
+            let mut editor = if python || javascript {
+                EditorState::new(window, cx)
+                    .line_number(python)
+                    .indent_guides(false)
+                    .folding(false)
+                    .auto_close(false)
+                    .soft_wrap(true)
+                    .tab_size(TabSize {
+                        tab_size: 4,
+                        hard_tabs: false,
+                    })
+                    .placeholder(if python {
+                        "Enter Python instrument source"
+                    } else {
+                        "Enter JavaScript instrument source"
+                    })
+            } else if self == Self::Comments {
                 EditorState::new(window, cx)
                     .placeholder("Instrument comments")
                     .auto_close(false)
@@ -70,7 +93,7 @@ impl InstrumentTab {
                     "Enter instrument Csound code"
                 })
             };
-            if self.is_code() && self != Self::GlobalSco {
+            if self.is_code() && self != Self::GlobalSco && !python && !javascript {
                 let source = cx.entity_id();
                 let target = edit.target.clone();
                 let cache = Cache::default();
@@ -138,6 +161,7 @@ impl InstrumentTabs {
 pub(super) fn buffers(
     previous: Option<&Draft>,
     edit: Option<&InstrumentEdit>,
+    kind: Option<&str>,
     owner: WeakEntity<ProjectEditor>,
     window: &mut Window,
     cx: &mut App,
@@ -163,7 +187,7 @@ pub(super) fn buffers(
                 .and_then(|draft| draft.instrument_editor(tab))
                 .filter(|editor| editor.read(cx).text() == text)
                 .cloned()
-                .unwrap_or_else(|| tab.buffer(text, edit, owner.clone(), window, cx)),
+                .unwrap_or_else(|| tab.buffer(text, edit, kind, owner.clone(), window, cx)),
         )
     })
 }

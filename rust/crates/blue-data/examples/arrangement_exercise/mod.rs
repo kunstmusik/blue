@@ -27,10 +27,17 @@ fn snapshot(doc: &ProjectDocument, include_ids: bool, include_opcodes: bool) -> 
             target.as_object_mut().unwrap().remove("id");
         }
     }
+    let requires_host = targets.iter().any(|t| {
+        t.enabled
+            && matches!(
+                t.kind,
+                "blue.orchestra.PythonInstrument" | "blue.orchestra.JavaScriptInstrument"
+            )
+    });
     let mut state = json!({
         "targets": serialized_targets,
         "xml": doc.project().unwrap().save_xml(),
-        "csd": super::compile_pair(doc, false, false, false),
+        "csd": super::compile_pair(doc, requires_host, false, false),
     });
     if include_opcodes {
         let project = doc.project_opcode_state().unwrap();
@@ -39,7 +46,10 @@ fn snapshot(doc: &ProjectDocument, include_ids: bool, include_opcodes: bool) -> 
             .filter(|target| {
                 matches!(
                     target.kind,
-                    "blue.orchestra.GenericInstrument" | "blue.orchestra.BlueSynthBuilder"
+                    "blue.orchestra.GenericInstrument"
+                        | "blue.orchestra.BlueSynthBuilder"
+                        | "blue.orchestra.PythonInstrument"
+                        | "blue.orchestra.JavaScriptInstrument"
                 )
             })
             .map(|target| {
