@@ -281,11 +281,30 @@ fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
 
 // Only uncompressed PCM and IEEE float RIFF/WAVE. Read headers, never sample payloads.
 fn wav(file: &mut (impl Read + Seek), len: u64) -> io::Result<(u32, u32, u64)> {
+    read_wave(file, len, false)
+}
+
+/// Verify the ordinary 16-bit PCM RIFF file produced by a one-shot render.
+pub fn validate_render_wave(mut file: &File) -> io::Result<()> {
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(0))?;
+    read_wave(&mut file, len, true).map(|_| ())
+}
+
+fn read_wave(
+    file: &mut (impl Read + Seek),
+    len: u64,
+    managed_render: bool,
+) -> io::Result<(u32, u32, u64)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid or unsupported WAV");
     let mut header = [0; 12];
     file.read_exact(&mut header)?;
     let end = 8 + u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
-    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" || end > len {
+    if &header[..4] != b"RIFF"
+        || &header[8..] != b"WAVE"
+        || end > len
+        || (managed_render && end != len)
+    {
         return Err(invalid());
     }
     let mut pos = 12;
@@ -318,7 +337,31 @@ fn wav(file: &mut (impl Read + Seek), len: u64) -> io::Result<(u32, u32, u64)> {
                 let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
                 let align = word(12);
                 let bits = word(14);
-                if !matches!((word(0), bits), (1, 8 | 16 | 24 | 32) | (3, 32 | 64))
+                let supported = if managed_render {
+                    bits == 16
+                        && match word(0) {
+                            1 => true,
+                            0xfffe if bytes >= 40 => {
+                                // WAVEFORMATEXTENSIBLE adds valid bits, a speaker
+                                // mask and the little-endian PCM subformat GUID.
+                                const PCM: [u8; 16] =
+                                    [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+                                let mut extra = [0; 24];
+                                file.read_exact(&mut extra)?;
+                                let extra_size =
+                                    u64::from(u16::from_le_bytes([extra[0], extra[1]]));
+                                let valid_bits =
+                                    u32::from(u16::from_le_bytes([extra[2], extra[3]]));
+                                (22..=bytes - 18).contains(&extra_size)
+                                    && (1..=bits).contains(&valid_bits)
+                                    && extra[8..] == PCM
+                            }
+                            _ => false,
+                        }
+                } else {
+                    matches!((word(0), bits), (1, 8 | 16 | 24 | 32) | (3, 32 | 64))
+                };
+                if !supported
                     || channels == 0
                     || rate == 0
                     || align != channels * (bits / 8)

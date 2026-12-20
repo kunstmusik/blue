@@ -163,7 +163,7 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 
 - [Phase 108](specs/desktop-workbench/evidence.md#phase-108-file-sources-and-project-reversion) covers Open Example, Revert and controlled CSD or paired ORC/SCO import. Check dirty prompts, relative paths and conflicting edits.
 - [Phase 108.5](specs/desktop-workbench/evidence.md#phase-1085-standard-midi-file-import) imports MIDI files independently of live device input. Verify timing, channels, cancellation, generated notes and save/reopen.
-- Phase 109 adds generated CSD export and Render to Disk, with cancellation, conflict handling and measured WAV output. Run the [cumulative scenario](electron-parity.md#cumulative-desktop-acceptance) from New Project through instruments, notes, layers and tempo/meter. Exercise undo/redo, save, undo to clean, reopen, play/stop/replay, verify WAV channels, duration, pitches and silence, then cancel a second render.
+- [Phase 109](specs/desktop-workbench/evidence.md#phase-109-disk-export-and-cumulative-authoring) adds generated CSD export and Render to Disk, with cancellation, conflict handling and measured WAV output. Run the [cumulative scenario](electron-parity.md#cumulative-desktop-acceptance) from New Project through instruments, notes, layers and tempo/meter. Exercise undo/redo, save, undo to clean, reopen, play/stop/replay, verify WAV channels, duration, pitches and silence, then cancel a second render.
 - Phase 110 covers Freeze and Unfreeze. Preserve the authored source and identity through history and XML reload. Protect missing media and failed renders.
 
 ### AudioClip workflows

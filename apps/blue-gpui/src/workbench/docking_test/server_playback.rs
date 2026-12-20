@@ -47,7 +47,11 @@ fn editable(xml: &str) -> (tempfile::TempDir, PathBuf, crate::Input) {
     (dir, path, input)
 }
 
-fn capture(shell: &Entity<Workbench>, cx: &mut VisualTestContext, path: &Path) -> Entity<Player> {
+pub(in crate::workbench) fn capture(
+    shell: &Entity<Workbench>,
+    cx: &mut VisualTestContext,
+    path: &Path,
+) -> Entity<Player> {
     cx.update(|_, cx| {
         let player = shell.read(cx).player.clone();
         player.update(cx, |player, _| {
@@ -58,13 +62,13 @@ fn capture(shell: &Entity<Workbench>, cx: &mut VisualTestContext, path: &Path) -
     })
 }
 
-fn drive(cx: &mut VisualTestContext) {
+pub(in crate::workbench) fn drive(cx: &mut VisualTestContext) {
     thread::sleep(Duration::from_millis(10));
     cx.executor().advance_clock(Duration::from_millis(32));
     cx.run_until_parked();
 }
 
-fn finish(
+pub(in crate::workbench) fn finish(
     player: &Entity<Player>,
     cx: &mut VisualTestContext,
     limit: f64,

@@ -6,7 +6,7 @@ use gpui_kit::{component::WindowExt, *};
 pub(crate) use sources::{Prepared, Request, open_source, show_examples};
 use std::{future::Future, path::PathBuf};
 
-fn items() -> [MenuItem; 13] {
+fn items() -> [MenuItem; 15] {
     [
         MenuItem::action("New Project", crate::NewProject),
         MenuItem::action("Open for Editing…", crate::OpenProject),
@@ -19,6 +19,8 @@ fn items() -> [MenuItem; 13] {
         MenuItem::action("Revert", crate::RevertProject),
         MenuItem::action("Save", crate::SaveProject),
         MenuItem::action("Save As…", crate::SaveAsProject),
+        MenuItem::separator(),
+        MenuItem::action("Render to Disk", crate::RenderToDisk),
         MenuItem::separator(),
         MenuItem::action("Close Window", crate::CloseWindow),
     ]
@@ -80,9 +82,7 @@ impl Workbench {
     pub(crate) fn quit(cx: &mut App) {
         let windows = cx.windows();
         if windows.is_empty() {
-            #[cfg(target_os = "macos")]
-            crate::macos::guard(None);
-            cx.quit();
+            super::offline::quit(cx);
             return;
         }
         cx.defer(move |cx| {
@@ -91,7 +91,7 @@ impl Workbench {
                     let Ok(root) = root.downcast::<component::Root>() else {
                         return;
                     };
-                    let view = root.read(cx).view().clone();
+                    let view = crate::window_content(root.read(cx), cx);
                     if let Ok(shell) = view.clone().downcast::<Workbench>() {
                         shell.update(cx, |s, cx| s.close(window, cx));
                     } else if view.downcast::<crate::welcome::Welcome>().is_ok() {
@@ -214,7 +214,8 @@ impl Workbench {
     }
 
     fn revert_blocked(&self, cx: &App) -> bool {
-        self.clips_modal.active()
+        self.offline.is_some()
+            || self.clips_modal.active()
             || self.library_pending(cx)
             || self.competing_project_draft(cx)
             || self.timeline_renaming(cx)
@@ -226,7 +227,10 @@ impl Workbench {
         let Playback::Project(project) = &self.playback else {
             return;
         };
-        if self.picking || !Self::owns_window(window, cx) || !Self::can_revert(project.read(cx), cx)
+        if self.picking
+            || window.has_active_dialog(cx)
+            || !Self::owns_window(window, cx)
+            || !Self::can_revert(project.read(cx), cx)
         {
             return;
         }
@@ -255,7 +259,10 @@ impl Workbench {
             _ = owner.update_in(cx, |shell, window, cx| {
                 shell.picking = false;
                 let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
-                if !matches!(answer, Ok(0)) || !Self::owns_window(window, cx) {
+                if !matches!(answer, Ok(0))
+                    || window.has_active_dialog(cx)
+                    || !Self::owns_window(window, cx)
+                {
                     return;
                 }
                 if !current
@@ -274,12 +281,10 @@ impl Workbench {
                     Err(error) => alert(&error, window, cx),
                     Ok(replacement) => {
                         shell.stop_playback(cx);
+                        shell.cancel_media_observation(cx);
+                        shell.effects.reset(cx);
                         shell.reset_frames(cx);
-                        window.replace_root(cx, |window, cx| {
-                            let view =
-                                cx.new(|cx| Workbench::new(Input::from(replacement), window, cx));
-                            component::Root::new(view, window, cx)
-                        });
+                        crate::replace_project(replacement, window, cx);
                     }
                 }
             });

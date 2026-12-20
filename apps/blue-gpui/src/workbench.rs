@@ -39,6 +39,7 @@ mod keyboard;
 mod midi;
 mod midi_import;
 mod mixer;
+pub(crate) mod offline;
 mod opcode_drafts;
 mod opcodes;
 mod orchestra;
@@ -261,6 +262,7 @@ pub struct Workbench {
     player: Entity<Player>,
     output: PanelId,
     picking: bool,
+    offline: Option<Arc<offline::Job>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -325,6 +327,7 @@ impl Workbench {
         let owner = cx.weak_entity();
         subscriptions.push(cx.on_release(|this, cx| {
             this.player.update(cx, |player, _| player.stop());
+            this.cancel_offline();
             this.cancel_media_observation(cx);
             this.effects.reset(cx);
             this.reset_frames(cx)
@@ -333,6 +336,7 @@ impl Workbench {
             if closed == window_id {
                 let _ = closing_player.update(cx, |player, _| player.stop());
                 let _ = owner.update(cx, |this, cx| {
+                    this.cancel_offline();
                     this.cancel_media_observation(cx);
                     this.effects.reset(cx);
                     this.reset_frames(cx)
@@ -683,6 +687,7 @@ impl Workbench {
             player,
             output,
             picking: false,
+            offline: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -705,6 +710,7 @@ impl Workbench {
                 this._subscriptions
                     .push(cx.observe_release(&root, |this, _, cx| {
                         this.player.update(cx, |player, _| player.stop());
+                        this.cancel_offline();
                         this.cancel_media_observation(cx);
                         if let Some(orchestra) = &this.orchestra {
                             orchestra
@@ -1083,6 +1089,9 @@ impl Workbench {
     }
 
     fn can_toggle_playback(&self, cx: &App) -> bool {
+        if self.offline.is_some() {
+            return self.player.read(cx).active();
+        }
         self.player.read(cx).active()
             || match &self.playback {
                 Playback::SourceOnly(_) => false,
@@ -1111,6 +1120,12 @@ impl Workbench {
     }
 
     fn toggle_csd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.offline.is_some() {
+            if self.player.read(cx).active() {
+                self.stop_playback(cx);
+            }
+            return;
+        }
         // Project Play joins a rolling launcher or parked Project Audio. The explicit Stop control
         // remains unconditional, including during startup or a local draft.
         if let Some((run, _)) = self.joinable_run(cx) {
@@ -1332,6 +1347,16 @@ impl Render for Workbench {
                 }))
                 .on_action(cx.listener(
                     |this, _: &crate::SaveAsProject, window, cx| this.save_as(window, cx),
+                ))
+            })
+            .when(self.can_export_project(cx), |el| {
+                el.on_action(cx.listener(|this, _: &crate::RenderToDisk, window, cx| {
+                    this.export_project(offline::Export::Wave, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &crate::ExportGeneratedCsd, window, cx| {
+                        this.export_project(offline::Export::Csd, window, cx)
+                    },
                 ))
             })
             .when(pending, |el| {

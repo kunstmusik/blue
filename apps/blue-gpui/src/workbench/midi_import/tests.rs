@@ -41,7 +41,7 @@ fn import_midi_cancels_or_opens_an_independent_unsaved_project(cx: &mut TestAppC
                 handle
                     .downcast::<Root>()
                     .and_then(|root| root.read(cx).ok())
-                    .and_then(|root| root.view().clone().downcast::<Workbench>().ok())
+                    .and_then(|root| crate::window_content(root, cx).downcast::<Workbench>().ok())
                     .is_some_and(|found| found != original)
             })
             .unwrap()

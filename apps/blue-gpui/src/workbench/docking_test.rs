@@ -1,4 +1,4 @@
-mod server_playback;
+pub(super) mod server_playback;
 
 use super::Workbench;
 use crate::{csound, editor::Source, project::PlaybackCompletion};
@@ -162,9 +162,11 @@ fn real_csd_playback(cx: &mut TestAppContext) {
     assert!(log.to_lowercase().contains("error"));
 }
 
-fn click_transport(cx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click_transport(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
-    let button = cx.debug_bounds(id).unwrap();
+    let button = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
     cx.simulate_click(button.center(), Modifiers::default());
     cx.run_until_parked();
 }

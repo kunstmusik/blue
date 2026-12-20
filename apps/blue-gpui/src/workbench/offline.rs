@@ -1,0 +1,644 @@
+//! Project-owned Render to Disk and CSD export. The worker owns the captured
+//! document, Csound process and unpublished files. The dialog owns presentation.
+use super::{Playback, Workbench, files};
+use crate::{
+    engine::{
+        Log,
+        offline::{Cancellation, Destination, stage_wave},
+    },
+    style::{palette, unit},
+};
+use blue_data::project::{ProjectDocument, ProjectProperties};
+use gpui_kit::{
+    component::{
+        Disableable, WindowExt,
+        button::Button,
+        dialog::{DialogEntrance, DialogId},
+    },
+    prelude::*,
+    *,
+};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Export {
+    Wave,
+    Csd,
+}
+
+impl Export {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Wave => "Render to Disk",
+            Self::Csd => "Generate CSD to File",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Wave => "wav",
+            Self::Csd => "csd",
+        }
+    }
+
+    fn destination(self, mut path: PathBuf) -> Result<PathBuf, String> {
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err("Choose an absolute output file path.".into());
+        }
+        if path.extension().is_none() {
+            path.set_extension(self.extension());
+        }
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(self.extension()))
+        {
+            return Err(format!("Choose a .{} file.", self.extension()));
+        }
+        Ok(path)
+    }
+
+    fn configured(
+        self,
+        properties: &ProjectProperties,
+        directory: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let name = Path::new(properties.filename.trim());
+        if self != Self::Wave || properties.ask_on_render || name.as_os_str().is_empty() {
+            return None;
+        }
+        if name.is_absolute() {
+            return Some(name.to_owned());
+        }
+        // A relative name on an unsaved project needs an explicit location.
+        directory.map(|directory| directory.join(name))
+    }
+
+    fn suggested_name(self, properties: &ProjectProperties, path: Option<&Path>) -> String {
+        let name = (self == Self::Wave)
+            .then(|| Path::new(properties.filename.trim()).file_name())
+            .flatten()
+            .and_then(|name| name.to_str())
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_none_or(|ext| ext.eq_ignore_ascii_case(self.extension()))
+            });
+        if let Some(name) = name {
+            return Path::new(name)
+                .with_extension(self.extension())
+                .to_string_lossy()
+                .into_owned();
+        }
+        let stem = path
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled");
+        format!("{stem}.{}", self.extension())
+    }
+}
+
+#[cfg(test)]
+type BeforeWavePublication = Box<dyn FnOnce(&Cancellation) -> io::Result<()> + Send>;
+
+#[derive(Default)]
+pub(super) struct Job {
+    #[cfg(test)]
+    before_wave_publication: std::sync::Mutex<Option<BeforeWavePublication>>,
+    cancel: Cancellation,
+    rendering: AtomicBool,
+    micros: AtomicU64,
+    log: Log,
+}
+
+impl Job {
+    pub(super) fn cancel(&self) {
+        self.cancel.request();
+    }
+
+    fn run(
+        &self,
+        export: Export,
+        path: &Path,
+        configured: bool,
+        directory: Option<&Path>,
+        document: &ProjectDocument,
+        mut host: blue_host::Options,
+    ) -> Result<PathBuf, String> {
+        let output_error = |error: io::Error| {
+            if configured && error.kind() == io::ErrorKind::AlreadyExists {
+                "The configured output file already exists. Choose a different filename or enable Ask on Render in Project Properties.".to_owned()
+            } else {
+                error.to_string()
+            }
+        };
+        let destination = Destination::new(path).map_err(output_error)?;
+        let message_level = if export == Export::Wave {
+            let properties = document.project_properties().map_err(|e| e.to_string())?;
+            if properties.disk_complete_override || !properties.disk_advanced.trim().is_empty() {
+                return Err("Render to Disk uses managed PCM WAV output. Clear the complete override and any advanced disk options in Project Properties before rendering a WAV.".into());
+            }
+            u8::from(properties.disk_amps)
+                | (u8::from(properties.disk_range) << 1)
+                | (u8::from(properties.disk_warnings) << 2)
+                | (u8::from(properties.disk_benchmark) << 7)
+        } else {
+            0
+        };
+        host.cancelled = self.cancel.compilation();
+        // The session already bound the audio root. Re-canonicalizing here
+        // could grant a replacement symlink's target after the original moved.
+        let csd = blue_host::compile_observed(document, true, &host)
+            .0
+            .map_err(|error| format!("CSD generation failed: {error}"))?;
+        self.cancel.check().map_err(|e| e.to_string())?;
+        if export == Export::Csd {
+            return destination
+                .export_csd(&csd, &self.cancel)
+                .map_err(|e| e.to_string());
+        }
+        // An unsaved project gets a private working directory, independently
+        // of the chosen destination and any local-audio grant.
+        let temporary;
+        let cwd = match directory {
+            Some(directory) => directory,
+            None => {
+                temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
+                temporary.path()
+            }
+        };
+        self.rendering.store(true, Ordering::Release);
+        stage_wave(
+            &csd,
+            cwd,
+            destination,
+            message_level,
+            &self.cancel,
+            self.log.clone(),
+            |seconds| {
+                self.micros
+                    .store((seconds * 1_000_000.) as u64, Ordering::Relaxed);
+            },
+        )
+        .and_then(|staged| {
+            #[cfg(test)]
+            if let Some(before) = self.before_wave_publication.lock().unwrap().take() {
+                before(&self.cancel)?;
+            }
+            staged.publish(&self.cancel)
+        })
+        .map_err(output_error)
+    }
+}
+
+type WorkerResult = Result<PathBuf, String>;
+
+struct Worker {
+    job: Arc<Job>,
+    thread: thread::JoinHandle<WorkerResult>,
+}
+
+enum WorkerStatus {
+    Running,
+    Exited(Worker),
+    Released,
+}
+
+#[derive(Default)]
+struct Workers {
+    #[cfg(test)]
+    before_wave_publication: Option<BeforeWavePublication>,
+    active: Vec<Worker>,
+    quit_waiting: bool,
+}
+
+impl Global for Workers {}
+
+impl Workers {
+    fn cancel_all(&self) {
+        for worker in &self.active {
+            worker.job.cancel();
+        }
+    }
+
+    fn poll(&mut self, job: &Arc<Job>) -> WorkerStatus {
+        let Some(index) = self
+            .active
+            .iter()
+            .position(|worker| Arc::ptr_eq(&worker.job, job))
+        else {
+            return WorkerStatus::Released;
+        };
+        if self.active[index].thread.is_finished() {
+            WorkerStatus::Exited(self.active.swap_remove(index))
+        } else {
+            WorkerStatus::Running
+        }
+    }
+}
+
+pub(crate) fn install(cx: &mut App) {
+    if cx.has_global::<Workers>() {
+        return;
+    }
+    cx.set_global(Workers::default());
+    cx.on_app_quit(|cx| {
+        // Fallback for platform shutdown that bypasses the last-window path.
+        let workers = cx.global_mut::<Workers>();
+        workers.cancel_all();
+        let active = std::mem::take(&mut workers.active);
+        let executor = cx.background_executor().clone();
+        async move {
+            if !active.is_empty() {
+                executor
+                    .spawn(async move {
+                        for worker in active {
+                            let _ = worker.thread.join();
+                        }
+                    })
+                    .await;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Give the renderer time to cancel, reap the child and clean its private
+/// stage before the last window's close exits the process.
+pub(crate) fn quit(cx: &mut App) {
+    if let Some(workers) = cx.try_global::<Workers>()
+        && !workers.active.is_empty()
+    {
+        let workers = cx.global_mut::<Workers>();
+        workers.quit_waiting = true;
+        workers.cancel_all();
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    crate::macos::guard(None);
+    cx.quit();
+}
+
+impl Workbench {
+    pub(super) fn can_export_project(&self, cx: &App) -> bool {
+        !self.picking
+            && self.offline.is_none()
+            && matches!(&self.playback, Playback::Project(project) if project.read(cx).transport().is_some())
+    }
+
+    pub(super) fn export_project(
+        &mut self,
+        export: Export,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_export_project(cx) || !Self::owns_window(window, cx) {
+            return;
+        }
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let project = project.clone();
+        if !self.settle_timeline_edits(window, cx) {
+            return;
+        }
+        let editor = project.read(cx);
+        if editor.pending(cx) {
+            files::alert(
+                "Apply or discard pending edits before generating the project.",
+                window,
+                cx,
+            );
+            return;
+        }
+        let Some(properties) = editor.project_properties() else {
+            return;
+        };
+        // Unsaved imports have a media base, never a trusted output path.
+        if editor.path().is_some()
+            && let Some(path) = export.configured(&properties, editor.save_directory())
+        {
+            self.start_offline(export, path, true, window, cx);
+            return;
+        }
+        let directory = editor
+            .save_directory()
+            .map(PathBuf::from)
+            .or_else(std::env::home_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let name = export.suggested_name(&properties, editor.path());
+        let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
+            return;
+        };
+        self.picking = true;
+        cx.notify();
+        let selection = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn_in(window, async move |shell, cx| {
+            let result = selection.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            // Clear the originating project's prompt even if the window now
+            // shows a different Kit root.
+            let _ = cx.update(|window, cx| {
+                let current = project.update(cx, |project, cx| project.finish_prompt(snapshot, cx));
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.picking = false;
+                    cx.notify();
+                    if !Self::owns_window(window, cx) {
+                        return;
+                    }
+                    match result {
+                        Ok(None) => {}
+                        Ok(Some(path)) if current
+                            && matches!(&shell.playback, Playback::Project(current) if current == &project)
+                            && !shell.competing_project_draft(cx)
+                            && !shell.timeline_renaming(cx) =>
+                        {
+                            shell.start_offline(export, path, false, window, cx);
+                        }
+                        Ok(Some(_)) => files::alert("The project changed while choosing a file. Try again.", window, cx),
+                        Err(error) => files::alert(&error, window, cx),
+                    }
+                });
+            });
+        }).detach();
+    }
+
+    fn start_offline(
+        &mut self,
+        export: Export,
+        path: PathBuf,
+        configured: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let path = match export.destination(path) {
+            Ok(path) => path,
+            Err(error) => {
+                files::alert(&error, window, cx);
+                return;
+            }
+        };
+        let editor = project.read(cx);
+        if let Some(source) = editor.source_directory()
+            && let Err(error) = source.save_changes_base(&path)
+        {
+            files::alert(&error.to_string(), window, cx);
+            return;
+        }
+        let Some((host, document)) = editor.disk_snapshot() else {
+            return;
+        };
+        let directory = editor.directory().map(PathBuf::from);
+        let job = Arc::new(Job {
+            #[cfg(test)]
+            before_wave_publication: cx
+                .global_mut::<Workers>()
+                .before_wave_publication
+                .take()
+                .into(),
+            ..Job::default()
+        });
+        let worker_job = job.clone();
+        let destination = path.clone();
+        let thread = match thread::Builder::new()
+            .name("blue-disk-render".into())
+            .spawn(move || {
+                worker_job.run(
+                    export,
+                    &destination,
+                    configured,
+                    directory.as_deref(),
+                    &document,
+                    host,
+                )
+            }) {
+            Ok(worker) => worker,
+            Err(error) => {
+                files::alert(&error.to_string(), window, cx);
+                return;
+            }
+        };
+        cx.global_mut::<Workers>().active.push(Worker {
+            job: job.clone(),
+            thread,
+        });
+        self.offline = Some(job.clone());
+        let restore = window.focused(cx);
+        let parent = cx.weak_entity();
+        let dialog = cx.new(|cx| Status {
+            job: job.clone(),
+            path,
+            focus: cx.focus_handle(),
+            owner: parent,
+            restore,
+            id: None,
+            phase: "Generating disk CSD…".into(),
+            log: None,
+            finished: false,
+        });
+        // The Workbench owns the operation. The dialog remains open after
+        // completion so progress and final diagnostics are readable.
+        let body = dialog.clone();
+        let id = window.open_dialog(cx, move |view, window, _| {
+            let escape = body.clone();
+            view.centered()
+                .entrance(DialogEntrance::None)
+                .w(unit(490.)
+                    .to_pixels(window.rem_size())
+                    .min(window.viewport_size().width * 0.93))
+                .rounded(unit(8.))
+                .bg(rgb(palette::POPOVER))
+                .border_color(rgba(palette::MENU_BORDER))
+                .title(export.title())
+                .close_button(false)
+                .overlay_closable(false)
+                .on_ok(|_, _, _| false)
+                .on_cancel(move |_, window, cx| {
+                    escape.update(cx, |status, cx| status.dismiss(window, cx));
+                    false
+                })
+                .child(body.clone())
+        });
+        dialog.update(cx, |status, cx| {
+            status.id = Some(id);
+            status.focus.focus(window, cx);
+        });
+        let host_window = window.window_handle();
+        let executor = cx.background_executor().clone();
+        // This observer lives with the app, even after its window closes.
+        // It releases the join handle only after the worker's cleanup completed.
+        cx.to_async()
+            .spawn(async move |cx| {
+                loop {
+                    match cx.update(|cx| cx.global_mut::<Workers>().poll(&job)) {
+                        WorkerStatus::Released => break,
+                        WorkerStatus::Running => {
+                            let _ = host_window.update(cx, |_, _, cx| {
+                                dialog.update(cx, |status, cx| status.refresh(cx))
+                            });
+                        }
+                        WorkerStatus::Exited(worker) => {
+                            let result = worker.thread.join().unwrap_or_else(|_| {
+                                Err("The disk render worker stopped unexpectedly.".into())
+                            });
+                            let _ = host_window.update(cx, |_, _, cx| {
+                                dialog.update(cx, |status, cx| status.finish(result, cx))
+                            });
+                            cx.update(|cx| {
+                                let workers = cx.global_mut::<Workers>();
+                                if workers.active.is_empty()
+                                    && std::mem::take(&mut workers.quit_waiting)
+                                    && cx.windows().is_empty()
+                                {
+                                    quit(cx);
+                                }
+                            });
+                            break;
+                        }
+                    }
+                    executor.timer(Duration::from_millis(75)).await;
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub(super) fn cancel_offline(&mut self) {
+        if let Some(job) = self.offline.take() {
+            job.cancel();
+        }
+    }
+}
+
+struct Status {
+    job: Arc<Job>,
+    path: PathBuf,
+    focus: FocusHandle,
+    owner: WeakEntity<Workbench>,
+    restore: Option<FocusHandle>,
+    id: Option<DialogId>,
+    phase: SharedString,
+    log: Option<SharedString>,
+    finished: bool,
+}
+
+impl Status {
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let log = self
+            .job
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .snapshot();
+        let phase: SharedString = if self.job.cancel.cancelled() {
+            "Cancelling…".into()
+        } else if self.job.rendering.load(Ordering::Acquire) {
+            let micros = self.job.micros.load(Ordering::Relaxed);
+            format!(
+                "Rendering… {:.1} seconds processed",
+                micros as f64 / 1_000_000.
+            )
+            .into()
+        } else {
+            "Generating disk CSD…".into()
+        };
+        if let Some(log) = log {
+            self.log = Some(log);
+            cx.notify();
+        }
+        if phase != self.phase {
+            self.phase = phase;
+            cx.notify();
+        }
+    }
+
+    fn finish(&mut self, result: Result<PathBuf, String>, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        self.finished = true;
+        self.phase = match result {
+            Ok(path) => {
+                self.path = path;
+                "Complete".into()
+            }
+            Err(_) if self.job.cancel.cancelled() => "Cancelled".into(),
+            Err(message) => format!("Failed. {message}").into(),
+        };
+        cx.notify();
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.finished {
+            self.job.cancel();
+            self.refresh(cx);
+            return;
+        }
+        let _ = self.owner.update(cx, |owner, cx| {
+            if owner
+                .offline
+                .as_ref()
+                .is_some_and(|job| Arc::ptr_eq(job, &self.job))
+            {
+                owner.offline = None;
+                cx.notify();
+            }
+        });
+        if let Some(id) = self.id.take() {
+            window.close_dialog_by_id(id, cx);
+        }
+        if let Some(focus) = &self.restore {
+            focus.focus(window, cx);
+        }
+    }
+}
+
+impl Render for Status {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "offline-status".into())
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .gap(unit(10.))
+            .child(self.phase.clone())
+            .child(
+                div()
+                    .truncate()
+                    .text_color(rgb(palette::MUTED))
+                    .child(self.path.to_string_lossy().into_owned()),
+            )
+            .when_some(self.log.clone(), |el, log| {
+                el.child(
+                    div()
+                        .id("offline-output")
+                        .max_h(unit(160.))
+                        .overflow_y_scroll()
+                        .bg(rgb(palette::CANVAS))
+                        .p(unit(8.))
+                        .text_size(unit(12.))
+                        .child(log),
+                )
+            })
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("offline-dismiss")
+                        .debug_selector(|| "offline-dismiss".into())
+                        .label(if self.finished { "Close" } else { "Cancel" })
+                        .disabled(!self.finished && self.job.cancel.cancelled())
+                        .on_click(cx.listener(|status, _, window, cx| status.dismiss(window, cx))),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests;

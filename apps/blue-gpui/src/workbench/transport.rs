@@ -371,7 +371,10 @@ impl Workbench {
             }
             return;
         }
-        if self.player.read(cx).active() || !self.settle_editor_drafts(window, cx) {
+        if self.offline.is_some()
+            || self.player.read(cx).active()
+            || !self.settle_editor_drafts(window, cx)
+        {
             return;
         }
         let Playback::Project(project) = &self.playback else {

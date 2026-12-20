@@ -303,7 +303,7 @@ impl ProjectSession {
         self.java_enabled() || self.audio_root.is_some()
     }
 
-    fn host_options(&self) -> Option<blue_host::Options> {
+    pub(super) fn host_options(&self) -> Option<blue_host::Options> {
         self.host_enabled().then(|| blue_host::Options {
             java: self.java.clone(),
             audio_root: self.audio_root.clone(),

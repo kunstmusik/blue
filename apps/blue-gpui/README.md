@@ -151,6 +151,14 @@ folder until the first save. Copy linked assets if you save elsewhere.
 **Revert** discards changes to a saved project after confirmation and
 reloads its current disk contents.
 
+Use **Project → Generate CSD to File** (Cmd/Ctrl+G) to save the disk CSD.
+**File → Render to Disk** (Cmd/Ctrl+Shift+F9) runs Blue Engine on a snapshot
+of the project. Choose a new WAV file, or configure a new output path in
+Project Properties and turn off **Ask on Render**. Blue leaves existing
+files untouched. The managed output is 16-bit PCM WAV. Clear advanced
+disk options and the complete override before rendering. Cancel before
+publication to discard the temporary output.
+
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
 UTF-8 source file opens just that file. **Play** uses the CSD buffer.
 The source status strip hides in very short windows to preserve editing space.

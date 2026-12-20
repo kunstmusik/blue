@@ -23,7 +23,7 @@ fn launch(cx: &mut TestAppContext) -> (Entity<ProjectEditor>, VisualTestContext)
 fn open_welcome(cx: &mut TestAppContext) -> VisualTestContext {
     let handle = cx.open_window(gpui::size(gpui::px(1200.), gpui::px(800.)), |window, cx| {
         let welcome = cx.new(|cx| Welcome::new(window, cx));
-        Root::new(welcome, window, cx)
+        Root::new(crate::document_content(welcome, cx), window, cx)
     });
     let mut view = VisualTestContext::from_window(handle.into(), cx);
     view.update(|window, _| window.activate_window());
@@ -34,9 +34,7 @@ fn open_welcome(cx: &mut TestAppContext) -> VisualTestContext {
 fn workbench(view: &mut VisualTestContext) -> Entity<Workbench> {
     view.update(|window, cx| {
         let root = window.root::<Root>().flatten().unwrap();
-        root.read(cx)
-            .view()
-            .clone()
+        crate::window_content(root.read(cx), cx)
             .downcast::<Workbench>()
             .ok()
             .unwrap()
@@ -102,6 +100,23 @@ fn revert_confirms_and_preserves_edits_on_stale_or_failed_reload(cx: &mut TestAp
     assert!(cx.pending_prompt().unwrap().1.contains("Could not revert"));
     cx.simulate_prompt_answer("OK");
     assert!(cx.read(|cx| p.read(cx).pending(cx)));
+    // A floating frame can dispatch Revert while the main window owns a
+    // dialog. Never let a late answer carry that dialog into a new document.
+    use gpui_kit::component::WindowExt as _;
+    view.dispatch_action(crate::RevertProject);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.open_dialog(cx, |dialog, _, _| dialog.title("Project settings"));
+    });
+    cx.simulate_prompt_answer("Revert");
+    view.run_until_parked();
+    assert_eq!(workbench(&mut view), shell);
+    view.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        shell.update(cx, |shell, cx| shell.revert_project(window, cx));
+        window.close_dialog(cx);
+    });
+    assert!(cx.pending_prompt().is_none());
     let disk = START.replace("293.66", "480.25");
     fs::write(&file, &disk).unwrap();
     view.dispatch_action(crate::RevertProject);
@@ -110,6 +125,8 @@ fn revert_confirms_and_preserves_edits_on_stale_or_failed_reload(cx: &mut TestAp
     view.run_until_parked();
     let loaded = project(cx, &workbench(&mut view));
     assert_ne!(loaded, p);
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
     cx.read(|cx| {
         let session = loaded.read(cx);
         assert!(session.csd().unwrap().contains("480.25"));
@@ -402,13 +419,7 @@ fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAp
     for handle in handles {
         let mut window = VisualTestContext::from_window(handle, cx);
         let shell = cx.read(|cx| {
-            handle
-                .downcast::<Root>()
-                .unwrap()
-                .read(cx)
-                .unwrap()
-                .view()
-                .clone()
+            crate::window_content(handle.downcast::<Root>().unwrap().read(cx).unwrap(), cx)
                 .downcast::<Workbench>()
                 .ok()
                 .unwrap()

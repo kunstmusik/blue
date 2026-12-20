@@ -2,6 +2,7 @@ pub(crate) mod input;
 mod live;
 pub(crate) use live::{MixerStartup, Preview};
 mod meter;
+pub(crate) mod offline;
 mod output;
 mod server;
 #[cfg(test)]
@@ -15,7 +16,8 @@ use gpui_kit::{Context, SharedString, Task};
 use meter::MeterPass;
 pub(crate) use meter::{MeterFrame, MeterLane, MeterObservation, MeterPassId};
 pub(crate) use meter::{MeterLayout, MeterStrip, meter_layout_supported};
-use output::{Log, capture};
+pub(crate) use output::Log;
+use output::capture;
 use std::{
     env,
     io::{self, Read, Write},
@@ -112,12 +114,7 @@ struct Performance {
 }
 
 impl Performance {
-    fn stage(
-        engine: &Path,
-        text: &str,
-        cwd: Option<&Path>,
-        output: &str,
-    ) -> io::Result<(Command, TempPath)> {
+    fn command(engine: &Path, text: &str, cwd: Option<&Path>) -> io::Result<(Command, TempPath)> {
         let mut file = Builder::new()
             .prefix("blue-gpui-")
             .suffix(".csd")
@@ -129,10 +126,23 @@ impl Performance {
             command.current_dir(dir);
         }
         blue_host::engine::clear_engine_profiles(&mut command);
-        command
-            .env("BLUE_ENGINE_REPORT_PROGRESS", "1")
-            .args(["--run-csound", "--", "-d", "-+msg_color=0", output])
-            .arg(&snapshot);
+        command.env("BLUE_ENGINE_REPORT_PROGRESS", "1").args([
+            "--run-csound",
+            "--",
+            "-d",
+            "-+msg_color=0",
+        ]);
+        Ok((command, snapshot))
+    }
+
+    fn stage(
+        engine: &Path,
+        text: &str,
+        cwd: Option<&Path>,
+        output: &str,
+    ) -> io::Result<(Command, TempPath)> {
+        let (mut command, snapshot) = Self::command(engine, text, cwd)?;
+        command.arg(output).arg(&snapshot);
         Ok((command, snapshot))
     }
 

@@ -21,7 +21,7 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, VisualTestContext, Entity<
     let handle = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
         let view = cx.new(|cx| Welcome::new(window, cx));
         welcome = Some(view.clone());
-        Root::new(view, window, cx)
+        Root::new(crate::document_content(view, cx), window, cx)
     });
     let mut view = VisualTestContext::from_window(handle.into(), cx);
     view.update(|window, _| window.activate_window());
@@ -59,7 +59,10 @@ fn click(view: &mut VisualTestContext, selector: &'static str) {
 fn assert_welcome(view: &mut VisualTestContext, welcome: &Entity<Welcome>) {
     view.update(|window, cx| {
         let root = window.root::<Root>().flatten().unwrap();
-        assert_eq!(root.read(cx).view().entity_id(), welcome.entity_id());
+        assert_eq!(
+            crate::window_content(root.read(cx), cx).entity_id(),
+            welcome.entity_id()
+        );
     });
     assert_eq!(view.document_path(), None);
     assert!(view.debug_bounds("welcome-new").is_some());
@@ -74,8 +77,14 @@ fn assert_project(
     assert_eq!(cx.read(|cx| cx.windows()), [handle]);
     view.update(|window, cx| {
         let root = window.root::<Root>().flatten().unwrap();
-        assert!(root.read(cx).view().clone().downcast::<Workbench>().is_ok());
+        assert!(
+            crate::window_content(root.read(cx), cx)
+                .downcast::<Workbench>()
+                .is_ok()
+        );
     });
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
     assert_eq!(view.document_path().as_deref(), path);
     assert!(view.debug_bounds("welcome-new").is_none());
     assert!(!view.window_title().unwrap().contains("Read only"));

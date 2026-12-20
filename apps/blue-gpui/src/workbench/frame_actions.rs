@@ -248,6 +248,11 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         (project.is_some(), Box::new(crate::ImportMidiFile)),
         (history.is_some(), Box::new(SaveProject)),
         (history.is_some(), Box::new(SaveAsProject)),
+        (owner.can_export_project(cx), Box::new(crate::RenderToDisk)),
+        (
+            owner.can_export_project(cx),
+            Box::new(crate::ExportGeneratedCsd),
+        ),
         (history.is_some(), Box::new(ToggleFollow)),
         (history.is_some(), Box::new(crate::EditTempoMap)),
         (history.is_some(), Box::new(crate::EditMeterMap)),

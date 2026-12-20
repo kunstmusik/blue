@@ -270,6 +270,15 @@ impl ProjectEditor {
         self.session.host_snapshot()
     }
 
+    pub(crate) fn disk_snapshot(
+        &self,
+    ) -> Option<(blue_host::Options, blue_data::project::ProjectDocument)> {
+        Some((
+            self.session.host_options().unwrap_or_default(),
+            self.session.document()?.clone(),
+        ))
+    }
+
     pub(crate) fn playback_snapshot(&self) -> Option<PlaybackSnapshot> {
         self.session.playback_snapshot()
     }

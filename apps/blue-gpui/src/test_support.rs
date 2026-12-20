@@ -47,7 +47,7 @@ pub(crate) fn open(
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let view = cx.new(|cx| Workbench::new(input, window, cx));
         shell = Some(view.clone());
-        Root::new(view, window, cx)
+        Root::new(crate::document_content(view, cx), window, cx)
     });
     let view = VisualTestContext::from_window(handle.into(), cx);
     view.run_until_parked();

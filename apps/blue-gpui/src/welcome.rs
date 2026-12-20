@@ -4,13 +4,13 @@ mod view;
 mod tests;
 
 use crate::{
-    CloseWindow, ImportCsd, ImportOrcSco, Input, NewProject, OpenExample, OpenProject, Workbench,
+    CloseWindow, ImportCsd, ImportOrcSco, NewProject, OpenExample, OpenProject,
     menus::{self, PlaybackChecks},
     project::ProjectEditor,
     workbench::{files, transport},
 };
 use gpui_kit::{
-    component::{ActiveTheme, Root, WindowExt},
+    component::{ActiveTheme, WindowExt},
     prelude::FluentBuilder,
     *,
 };
@@ -155,10 +155,7 @@ impl Welcome {
     }
 
     fn enter_workbench(preview: ProjectEditor, window: &mut Window, cx: &mut App) {
-        window.replace_root(cx, |window, cx| {
-            let view = cx.new(|cx| Workbench::new(Input::from(preview), window, cx));
-            Root::new(view, window, cx)
-        });
+        crate::replace_project(preview, window, cx);
     }
 }
 

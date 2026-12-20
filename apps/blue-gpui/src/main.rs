@@ -89,6 +89,8 @@ gpui::actions!(
     ]
 );
 
+gpui::actions!(blue, [RenderToDisk, ExportGeneratedCsd]);
+
 const RUN_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-r"
 } else {
@@ -149,6 +151,15 @@ fn bind_actions(cx: &mut App) {
         KeyBinding::new(apply, ApplyProject, None),
         KeyBinding::new(undo, UndoProject, None),
         KeyBinding::new(redo, RedoProject, None),
+    ]);
+    let (render, export) = if cfg!(target_os = "macos") {
+        ("cmd-shift-f9", "cmd-g")
+    } else {
+        ("ctrl-shift-f9", "ctrl-g")
+    };
+    cx.bind_keys([
+        KeyBinding::new(render, RenderToDisk, None),
+        KeyBinding::new(export, ExportGeneratedCsd, None),
     ]);
     menus::bind_panel_shortcuts(cx);
     cx.on_action(|_: &NewProject, cx| {
@@ -271,6 +282,7 @@ fn startup_input(args: impl Iterator<Item = OsString>) -> std::io::Result<Option
 }
 
 fn configure(cx: &mut App) {
+    workbench::offline::install(cx);
     gpui::init(cx);
     csound::register();
     Theme::change(ThemeMode::Dark, None, cx);
@@ -279,12 +291,51 @@ fn configure(cx: &mut App) {
     bind_actions(cx);
 }
 
-// A native window outlives its Kit content when replace_root is used.
+// Kit registers component state per native window. Keep its Root alive across
+// New, Open and Revert so releasing the old document cannot unregister it.
+struct WindowContent(AnyView);
+
+impl Render for WindowContent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+fn document_content<V: Render>(view: Entity<V>, cx: &mut App) -> Entity<WindowContent> {
+    cx.new(|_| WindowContent(view.into()))
+}
+
+fn window_content(root: &gpui::component::Root, cx: &App) -> AnyView {
+    let view = root.view().clone();
+    match view.clone().downcast::<WindowContent>() {
+        Ok(host) => host.read(cx).0.clone(),
+        Err(_) => view, // Floating tool windows own their view directly.
+    }
+}
+
+fn replace_project(project: project::ProjectEditor, window: &mut Window, cx: &mut App) {
+    let host = window
+        .root::<gpui::component::Root>()
+        .flatten()
+        .and_then(|root| {
+            root.read(cx)
+                .view()
+                .clone()
+                .downcast::<WindowContent>()
+                .ok()
+        })
+        .expect("document windows own a persistent content host");
+    let next = cx.new(|cx| Workbench::new(Input::from(project), window, cx));
+    host.update(cx, |host, cx| {
+        host.0 = next.into();
+        cx.notify();
+    });
+}
 fn window_content_id(window: &Window, cx: &App) -> Option<EntityId> {
     window
         .root::<gpui::component::Root>()
         .flatten()
-        .map(|root| root.read(cx).view().entity_id())
+        .map(|root| window_content(root.read(cx), cx).entity_id())
 }
 
 fn open_app_window<V: Render>(
@@ -304,7 +355,7 @@ fn open_app_window<V: Render>(
         let view = build(window, cx);
         #[cfg(target_os = "macos")]
         macos::guard(Some(cx.to_async()));
-        view
+        document_content(view, cx)
     })
     .detach_and_log_err(cx);
 }
@@ -324,6 +375,9 @@ fn main() -> std::io::Result<()> {
     }
     let input = startup_input(std::env::args_os().skip(1))?;
     gpui::application()
+        // The last-window observer waits for render workers to clean up.
+        // Platform auto-quit could otherwise interrupt an in-flight write.
+        .with_quit_mode(gpui::QuitMode::Explicit)
         .with_assets(assets::AllAssets)
         .run(move |cx| {
             configure(cx);
@@ -332,9 +386,7 @@ fn main() -> std::io::Result<()> {
             workbench::preferences::install(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    #[cfg(target_os = "macos")]
-                    macos::guard(None);
-                    cx.quit();
+                    workbench::offline::quit(cx);
                 }
             })
             .detach();

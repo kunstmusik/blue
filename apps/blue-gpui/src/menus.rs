@@ -42,11 +42,11 @@ pub(crate) fn sync_native(checks: PlaybackChecks, cx: &mut App) {
     }
 }
 
-pub(crate) fn application() -> [Menu; 7] {
+pub(crate) fn application() -> [Menu; 8] {
     with_checks(PlaybackChecks::default())
 }
 
-fn with_checks(checks: PlaybackChecks) -> [Menu; 7] {
+fn with_checks(checks: PlaybackChecks) -> [Menu; 8] {
     [
         Menu::new("Blue").items([MenuItem::action("Quit Blue", crate::Quit)]),
         crate::workbench::files::menu(),
@@ -64,6 +64,10 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 7] {
             MenuItem::action("Apply Project Edits", crate::ApplyProject),
             MenuItem::action("Discard Draft", crate::DiscardProject),
         ]),
+        Menu::new("Project").items([MenuItem::action(
+            "Generate CSD to File",
+            crate::ExportGeneratedCsd,
+        )]),
         Menu::new("View").items([
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
@@ -146,7 +150,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         });
     };
     let click = capture.clone();
-    let compact = window.viewport_size().width / window.rem_size() < 23.;
+    let compact = window.viewport_size().width / window.rem_size() < 26.;
     let mut row = div()
         .capture_any_mouse_down(move |_, window, cx| click(window, cx))
         // Enter and Space are consumed by the popover before raw key handlers.
@@ -159,15 +163,17 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
     for (index, id, title) in [
         (1, "blue-file", "File"),
         (2, "blue-edit", "Edit"),
-        (3, "blue-view", "View"),
-        (4, "blue-playback", PLAYBACK_MENU),
-        (5, "blue-tools", "Tools"),
-        (6, "blue-window", "Window"),
+        (3, "blue-project", "Project"),
+        (4, "blue-view", "View"),
+        (5, "blue-playback", PLAYBACK_MENU),
+        (6, "blue-tools", "Tools"),
+        (7, "blue-window", "Window"),
     ] {
         let title = if compact { "Menu" } else { title };
         let commands = commands.clone();
         let button = Button::new(id)
             .ghost()
+            .compact()
             .label(title)
             .accessibility_label(title)
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {

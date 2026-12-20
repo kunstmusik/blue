@@ -765,7 +765,9 @@ impl Clips {
             && (!self.project.read(cx).can_set_range(cx)
                 || self.owner.upgrade().is_some_and(|owner| {
                     let owner = owner.read(cx);
-                    owner.competing_project_draft(cx) || owner.timeline_renaming(cx)
+                    owner.offline.is_some()
+                        || owner.competing_project_draft(cx)
+                        || owner.timeline_renaming(cx)
                 }))
         {
             files::alert(

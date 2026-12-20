@@ -14,10 +14,10 @@ use std::{
 };
 
 pub(super) const LOG_LIMIT: usize = 32 * 1024;
-pub(super) type Log = Arc<Mutex<LogTail>>;
+pub(crate) type Log = Arc<Mutex<LogTail>>;
 
 #[derive(Default)]
-pub(super) struct LogTail {
+pub(crate) struct LogTail {
     bytes: VecDeque<u8>,
     notice: Option<String>,
     changed: bool,
@@ -30,7 +30,7 @@ impl LogTail {
         self.changed = true;
     }
 
-    pub(super) fn snapshot(&mut self) -> Option<SharedString> {
+    pub(crate) fn snapshot(&mut self) -> Option<SharedString> {
         if !std::mem::take(&mut self.changed) {
             return None;
         }
