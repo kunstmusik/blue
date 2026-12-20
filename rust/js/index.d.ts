@@ -120,6 +120,9 @@ export interface MarkerPatch {
 export interface AutomationParameter {
   owner: string;
   ownerLabel: string;
+  mixerChannel: string | null;
+  mixerEntryIndex: number | null;
+  semanticGroup: string | null;
   path: string[];
   name: string;
   label: string;

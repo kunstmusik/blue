@@ -385,9 +385,10 @@ impl ScorePanel {
 impl Workbench {
     pub(super) fn bind_timeline(
         score: &Entity<Timeline>,
+        panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 7] {
+    ) -> [Subscription; 8] {
         [
             Self::subscribe_main(
                 cx,
@@ -456,11 +457,38 @@ impl Workbench {
                     this.project_command(operation.clone().into(), window, cx);
                 },
             ),
+            Self::subscribe_panel(
+                score,
+                panel,
+                cx,
+                |this, _, request: &timeline::AutomationRequest, window, cx| {
+                    if window.window_handle() != request.host
+                        || this.timeline_host(cx) != Some(request.host)
+                    {
+                        return;
+                    }
+                    let operation = ProjectOperation::Automation(request.patch.clone());
+                    let command = if request.moving {
+                        Command::Operation(Box::new(operation), "Move Automation")
+                    } else {
+                        operation.into()
+                    };
+                    this.project_command(command, window, cx);
+                },
+            ),
             Self::observe_main(cx, score, window, |this, _, window, cx| {
                 this.sync_native_menu(window, cx);
                 cx.notify();
             }),
         ]
+    }
+
+    pub(super) fn timeline_host(&self, cx: &App) -> Option<AnyWindowHandle> {
+        let id = self
+            .pane_for(super::PanelKey::Score, cx)?
+            .entity_id()
+            .into();
+        self.active_panel(id, cx).then(|| self.panel_window(id, cx))
     }
 
     pub(super) fn score_panel(&self) -> Option<&ScorePanel> {
@@ -510,6 +538,12 @@ impl Workbench {
     pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {
         self.orchestra_layout_changed(cx);
         self.mixer_layout_changed(cx);
+        if let Some(timeline) = &self.timeline {
+            let host = self.timeline_host(cx);
+            timeline.update(cx, |timeline, cx| {
+                timeline.automation_host_changed(host, cx)
+            });
+        }
         if let Some(panel) = self.score_panel() {
             let host = self.panel_window(panel.id, cx);
             panel.pattern.update(cx, |view, cx| view.set_host(host, cx));

@@ -4,7 +4,11 @@ mod drag;
 mod layer_controls;
 use crate::style::{palette, unit};
 use drag::{DragGuard, DragSpace};
-use layer_controls::{LayerActivity, LayerContext, LayerHeader, LayerPosition};
+pub(super) use layer_controls::automation::AutomationRequest;
+use layer_controls::{
+    LayerActivity, LayerContext, LayerHeader, LayerPosition,
+    automation::{AutomationUi, Catalog},
+};
 mod marker_controls;
 mod markers;
 pub(super) mod marks;
@@ -296,6 +300,7 @@ pub(super) struct Timeline {
     structure_generation: u64,
     structure_popup: Option<structure::OpenMenu>,
     layer_activity: Option<LayerActivity>,
+    automation: AutomationUi,
     paste_point: Option<PastePoint>,
     last_start: Option<f64>,
     reveal_zero: bool,
@@ -350,6 +355,20 @@ impl Timeline {
             },
         )
         .detach();
+        cx.subscribe(
+            &project,
+            |this, project, _: &crate::project::AutomationCatalogChanged, cx| {
+                this.refresh_automation(&project, cx);
+            },
+        )
+        .detach();
+        let mut automation = AutomationUi::default();
+        if let Some(history) = project.read(cx).history() {
+            automation.replace_catalog(Catalog::new(
+                history.document().automation_snapshot(),
+                &groups,
+            ));
+        }
         cx.observe(&project, |_this, _, cx| {
             #[cfg(test)]
             {
@@ -382,6 +401,7 @@ impl Timeline {
             structure_generation: 0,
             structure_popup: None,
             layer_activity: None,
+            automation,
             paste_point: None,
             last_start: None,
             reveal_zero: false,
@@ -392,6 +412,17 @@ impl Timeline {
             zoom: 0,
             scroll: ScrollHandle::new(),
         }
+    }
+
+    fn refresh_automation(&mut self, project: &Entity<ProjectEditor>, cx: &mut Context<Self>) {
+        let catalog = project
+            .read(cx)
+            .history()
+            .map_or_else(Catalog::default, |history| {
+                Catalog::new(history.document().automation_snapshot(), &self.groups)
+            });
+        self.automation.replace_catalog(catalog);
+        cx.notify();
     }
 
     // Local view positions change when a sibling is removed. Follow the
@@ -457,6 +488,7 @@ impl Timeline {
         self.marker_activity = None;
         self.cancel_placement(cx);
         self.cancel_layer_activity(cx);
+        self.cancel_automation(cx);
         self.structure_generation += 1;
         self.reveal_zero = false;
         self.paste_point = None;
@@ -695,6 +727,7 @@ impl Timeline {
                     position,
                     context: LayerContext::from_kind(section.kind),
                     minimum,
+                    height: row_height,
                 },
                 layer,
                 axis,
@@ -850,6 +883,7 @@ impl Render for Timeline {
         }
         self.invalidate_placement(window, cx);
         self.invalidate_layer_activity(window, cx);
+        self.invalidate_automation(window, cx);
         let menu_axis = self.open_menu_axis(window, cx);
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
@@ -912,6 +946,7 @@ impl Render for Timeline {
             });
         let secondary = transport.is_some_and(Transport::secondary_ruler_enabled);
         if can_reveal
+            && self.automation_quiet_for_follow()
             && let Some(beat) = cue.or(pointer.filter(|_| self.follow_playhead)).or(reveal)
         {
             self.follow(axis, beat, window.rem_size());

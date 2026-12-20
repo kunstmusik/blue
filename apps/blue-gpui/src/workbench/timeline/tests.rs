@@ -16,7 +16,7 @@ use crate::test_support::TARGETS;
 const FIRST: &str = "timeline-block-0-0-0";
 const SECOND: &str = "timeline-block-0-0-1";
 
-fn setup(
+pub(super) fn setup(
     cx: &mut TestAppContext,
     xml: &str,
 ) -> (
@@ -36,7 +36,7 @@ fn setup(
     (dir, shell, p, view)
 }
 
-fn click(view: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click(view: &mut VisualTestContext, id: &'static str) {
     let bounds = view
         .debug_bounds(id)
         .unwrap_or_else(|| panic!("missing {id}"));
@@ -45,7 +45,11 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
     view.run_until_parked();
 }
 
-fn replace_field(view: &mut VisualTestContext, field: &'static str, value: &'static str) {
+pub(super) fn replace_field(
+    view: &mut VisualTestContext,
+    field: &'static str,
+    value: &'static str,
+) {
     click(view, field);
     view.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-a"

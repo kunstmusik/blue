@@ -150,7 +150,17 @@ impl Workbench {
                 || self.arrangement_dirty(cx)
                 || self.effect_dirty(cx))
         {
-            self.settle_editor_drafts(window, cx);
+            let automation = matches!(
+                &cmd,
+                Command::Operation(op, _) if matches!(op.as_ref(), ProjectOperation::Automation(_))
+            );
+            if self.settle_editor_drafts(window, cx) && automation {
+                files::alert(
+                    "The pending edit was applied. Reopen Automation and choose again.",
+                    window,
+                    cx,
+                );
+            }
             return false;
         }
         if matches!(cmd, Command::Save) {

@@ -211,7 +211,7 @@ impl fmt::Display for EditError {
             Self::MixerWriterReference => "Change the named destination in the literal or expanded Csound writer before editing this subchannel",
             Self::MixerUnresolvedWriter => "Resolve the unclassified Csound writer before renaming or removing this subchannel",
             Self::MixerEntryIndex => "Choose a valid position in this channel",
-            Self::MixerAutomationReference => "Remove the linked automation before deleting this mixer entry",
+            Self::MixerAutomationReference => "Cannot delete this mixer entry while it has an automation assignment or a retained curve",
             Self::InvalidInstrumentTarget => "Invalid instrument target",
             Self::MissingInstrumentTarget => "Missing or incompatible editable instrument target",
             Self::MissingAssignmentTarget => "Instrument assignment no longer exists",

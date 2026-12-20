@@ -36,6 +36,7 @@ pub(in crate::workbench::timeline) struct LayerHeader {
     pub(in crate::workbench::timeline) position: LayerPosition,
     pub(in crate::workbench::timeline) context: LayerContext,
     pub(in crate::workbench::timeline) minimum: u64,
+    pub(in crate::workbench::timeline) height: f32,
 }
 
 struct LayerControls<'a> {
@@ -47,7 +48,7 @@ struct LayerControls<'a> {
     rem: Pixels,
 }
 
-fn header_button(id: &'static str, width: f32) -> Button {
+pub(super) fn header_button(id: &'static str, width: f32) -> Button {
     Button::new(id)
         .ghost()
         .compact()
@@ -71,6 +72,7 @@ impl Timeline {
             position,
             context,
             minimum,
+            height,
         } = header;
         let scope = self.scope_for_layer(layer, cx);
         let name = if layer.name.is_empty() {
@@ -143,6 +145,8 @@ impl Timeline {
         let panel = div()
             .id("layer-header")
             .relative()
+            .flex()
+            .flex_col()
             .h_full()
             .flex_1()
             .min_w_0()
@@ -161,10 +165,23 @@ impl Timeline {
                         self.layer_toggle(&controls, LayerToggle::Mute, cx),
                         self.layer_toggle(&controls, LayerToggle::Solo, cx),
                     ])
-                    .when(
-                        !matches!(context, LayerContext::Pattern) && axis.header >= HEADER,
-                        |el| el.pr(unit(47.)),
-                    ),
+                    .when(!matches!(context, LayerContext::Pattern), |el| {
+                        el.when(axis.header >= HEADER, |el| {
+                            // The reference leaves this slot for the note processor control.
+                            el.child(div().w(unit(24.)).flex_none())
+                        })
+                        .children(self.automation_button(
+                            position,
+                            layer,
+                            scope.as_ref(),
+                            compact,
+                            cx,
+                        ))
+                    }),
+            )
+            .when(
+                !matches!(context, LayerContext::Pattern) && height >= crate::style::rem_value(44.),
+                |el| el.children(self.automation_line(position, layer, scope.as_ref(), cx)),
             );
         let panel = if let Some(scope) = scope.filter(|_| layer.default_height.is_some()) {
             let grip = self.layer_resize_handle(

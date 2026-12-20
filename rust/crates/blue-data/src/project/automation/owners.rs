@@ -19,6 +19,9 @@ use std::{collections::HashMap, sync::Arc};
 pub struct AutomationParameter {
     pub owner: String,
     pub owner_label: String,
+    pub mixer_channel: Option<String>,
+    pub mixer_entry_index: Option<usize>,
+    pub semantic_group: Option<String>,
     pub path: Vec<String>,
     pub name: String,
     pub label: String,
@@ -83,6 +86,9 @@ impl Location {
 }
 
 struct Owner<'a> {
+    mixer_channel: Option<String>,
+    mixer_entry_index: Option<usize>,
+    blue_x7: bool,
     interface: Option<&'a crate::project::bsb::Interface>,
     key: String,
     label: String,
@@ -109,6 +115,9 @@ impl Owner<'_> {
         AutomationParameter {
             owner: self.key.clone(),
             owner_label: self.label.clone(),
+            mixer_channel: self.mixer_channel.clone(),
+            mixer_entry_index: self.mixer_entry_index,
+            semantic_group: self.blue_x7.then(|| blue_x7_group(control.name)),
             path: self.path.clone(),
             name: control.name.into(),
             label: label.into(),
@@ -128,6 +137,16 @@ impl Owner<'_> {
             kind: self.kind.into(),
             policy: policy.into(),
         }
+    }
+}
+
+// The semantic name is already canonical for every reconciled BlueX7 parameter.
+fn blue_x7_group(name: &str) -> String {
+    match name.split('.').next() {
+        Some("common") => "Common".into(),
+        Some("lfo") => "LFO".into(),
+        Some("pitchEnvelope") => "Pitch Envelope".into(),
+        _ => format!("Operator {}", name.split('.').nth(1).unwrap_or_default()),
     }
 }
 
@@ -156,6 +175,9 @@ fn visit(
             menu: model.enabled,
             track: None,
             kind: "arrangement",
+            mixer_channel: None,
+            mixer_entry_index: None,
+            blue_x7: model.instrument.blue_x7.is_some(),
             interface: model.instrument.automation_interface(),
         };
         for (parameter, value) in model.instrument.automation_parameters().iter().enumerate() {
@@ -186,6 +208,9 @@ fn visit(
                 menu: instrument.enabled(),
                 track: Some(key),
                 kind: "track",
+                mixer_channel: None,
+                mixer_entry_index: None,
+                blue_x7: instrument.blue_x7.is_some(),
                 interface: instrument.automation_interface(),
             };
             for (parameter, value) in instrument.automation_parameters().iter().enumerate() {
@@ -231,8 +256,12 @@ fn visit(
             MixerChannelSlot::Master => None,
         };
         path.push(channel.name.clone());
+        let channel_key = format!("{CHANNEL_PREFIX}{}", key.score_target_id(document));
         let channel_owner = Owner {
-            key: format!("{CHANNEL_PREFIX}{}", key.score_target_id(document)),
+            key: channel_key.clone(),
+            mixer_channel: Some(channel_key),
+            mixer_entry_index: None,
+            blue_x7: false,
             label: channel.name.clone(),
             path,
             eligible: mixer.enabled,
@@ -245,6 +274,9 @@ fn visit(
             let owner = match slot {
                 ChannelControlSlot::Fader(0) => &channel_owner,
                 ChannelControlSlot::Fader(_) => &Owner {
+                    mixer_channel: channel_owner.mixer_channel.clone(),
+                    mixer_entry_index: None,
+                    blue_x7: false,
                     eligible: mixer.enabled && mixer.panning,
                     menu: false,
                     key: channel_owner.key.clone(),
@@ -271,6 +303,9 @@ fn visit(
                         key: format!("{ENTRY_PREFIX}{}", key.score_target_id(document)),
                         label,
                         path,
+                        mixer_channel: channel_owner.mixer_channel.clone(),
+                        mixer_entry_index: Some(entry),
+                        blue_x7: false,
                         eligible: mixer.enabled,
                         menu: mixer.enabled,
                         track: channel_owner.track.clone(),

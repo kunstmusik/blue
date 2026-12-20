@@ -331,9 +331,19 @@ impl Workbench {
                     let score = cx.new(|cx| {
                         Timeline::new(preview.clone(), groups, player.clone(), owner, cx)
                     });
-                    subscriptions.extend(Self::bind_timeline(&score, window, cx));
                     timeline = Some(score.clone());
-                    let tab = pane(PanelKey::Score, score, PaneFocus::TrackContainer, cx);
+                    let tab = pane(
+                        PanelKey::Score,
+                        score.clone(),
+                        PaneFocus::TrackContainer,
+                        cx,
+                    );
+                    subscriptions.extend(Self::bind_timeline(
+                        &score,
+                        tab.entity_id().into(),
+                        window,
+                        cx,
+                    ));
                     timeline_pane = Some(tab.clone());
                     center.push(tab);
                     let owner = cx.weak_entity();

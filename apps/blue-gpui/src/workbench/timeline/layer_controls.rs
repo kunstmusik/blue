@@ -8,6 +8,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 
 const MIN_HEIGHT: i64 = 22;
 const MAX_HEIGHT: i64 = 660;
+pub(super) mod automation;
 mod header;
 mod resize;
 pub(super) use header::{LayerContext, LayerHeader, LayerPosition};
@@ -231,6 +232,7 @@ impl Timeline {
         self.marker_activity = None;
         self.cancel_placement(cx);
         self.structure_generation += 1;
+        self.cancel_automation(cx);
         true
     }
 

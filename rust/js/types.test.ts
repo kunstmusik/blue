@@ -33,7 +33,13 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       layers,
       parameters,
     } = project.automationSnapshot();
-    const { owner, id } = parameters[0];
+    const { owner, id, mixerChannel, mixerEntryIndex, semanticGroup } = parameters[0];
+    const location: [string | null, number | null, string | null] = [
+      mixerChannel,
+      mixerEntryIndex,
+      semanticGroup,
+    ];
+    void location;
     const row = { document: automationDocument, revision: automationRevision, layer: layers[0].id };
     project.applyAutomation({ ...row, op: { type: 'assign', id, owner, enable: true } });
     project.applyAutomation({ ...row, op: { type: 'move', id, owner, from: layers[1].id } });

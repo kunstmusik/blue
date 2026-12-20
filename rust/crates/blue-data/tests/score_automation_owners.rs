@@ -195,6 +195,35 @@ fn a_moved_linked_send_keeps_its_owner_and_can_be_removed() {
     assert_eq!((loaded.manual, loaded.fixed), (Some(0.4), 0.4));
     assert_eq!(loaded.points, removed.points);
 
+    // Removing the row reference must not turn a seeded send into disposable data.
+    let delete = doc.mixer_patch(MixerEdit::RemoveEntry {
+        target: source.pre[0].id.clone(),
+    });
+    assert_eq!(
+        doc.submit(ProjectOperation::Mixer(delete)).unwrap_err(),
+        EditError::MixerAutomationReference
+    );
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    let destination = doc
+        .automation_snapshot()
+        .layers
+        .iter()
+        .find(|row| !row.track)
+        .unwrap()
+        .id
+        .clone();
+    let again = automate(
+        &mut doc,
+        destination,
+        AutomationEdit::Assign {
+            owner: removed.owner.clone(),
+            id: removed.id.clone(),
+            enable: true,
+        },
+    );
+    assert_eq!(parameter(&doc, &before.id).points, removed.points);
+    doc.replay(&again.inverse).unwrap();
+
     doc.replay(&remove.inverse).unwrap();
     doc.replay(&moved.inverse).unwrap();
     let restored = parameter(&doc, &before.id);

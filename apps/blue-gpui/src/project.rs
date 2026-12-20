@@ -59,6 +59,9 @@ impl EventEmitter<DraftReplaced> for ProjectEditor {}
 pub(crate) struct ScoreChanged;
 impl EventEmitter<ScoreChanged> for ProjectEditor {}
 
+pub(crate) struct AutomationCatalogChanged;
+impl EventEmitter<AutomationCatalogChanged> for ProjectEditor {}
+
 pub(crate) struct ScoreRevealed;
 
 impl EventEmitter<ScoreRevealed> for ProjectEditor {}
@@ -345,7 +348,6 @@ impl ProjectEditor {
             &outcome.change,
             Some(
                 ChangeKind::Layer
-                    | ChangeKind::Automation
                     | ChangeKind::MixerAndScore
                     | ChangeKind::ObjectProperties
                     | ChangeKind::Placement
@@ -354,6 +356,26 @@ impl ProjectEditor {
             )
         ) {
             cx.emit(ScoreChanged);
+        }
+        if matches!(
+            &outcome.change,
+            Some(
+                ChangeKind::Automation
+                    | ChangeKind::Arrangement(_)
+                    | ChangeKind::Text {
+                        instrument: true,
+                        ..
+                    }
+                    | ChangeKind::Mixer
+                    | ChangeKind::MixerAndScore
+                    | ChangeKind::Layer
+                    | ChangeKind::ObjectProperties
+                    | ChangeKind::Placement
+                    | ChangeKind::Structure(_)
+                    | ChangeKind::Selection(_)
+            )
+        ) {
+            cx.emit(AutomationCatalogChanged);
         }
         let changed = outcome.change.is_some();
         // Only publication under a new path changes document identity.
