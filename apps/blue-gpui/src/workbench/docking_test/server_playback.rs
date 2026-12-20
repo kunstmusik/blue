@@ -5,7 +5,10 @@ use super::{click_transport, open_input};
 use crate::{
     engine::{MeterObservation, MeterPassId, Player},
     project::{Command, ProjectEditor},
-    workbench::{Playback, Workbench, transport::format::display_position},
+    workbench::{
+        Playback, Workbench,
+        transport::format::{PlayheadClock, display_position},
+    },
 };
 use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
 use std::{
@@ -208,7 +211,8 @@ fn range_loop_resets_progress_and_meters_with_the_same_automation(cx: &mut TestA
             let project = project.read(cx);
             let transport = project.transport().unwrap();
             let range = transport.patch.range;
-            let (beat, seconds) = display_position(transport, range.start, Some(elapsed));
+            let (beat, seconds) =
+                display_position(transport, range.start, PlayheadClock::Elapsed(elapsed));
             let expected_beat = if elapsed < 1. {
                 2.5 + elapsed
             } else {

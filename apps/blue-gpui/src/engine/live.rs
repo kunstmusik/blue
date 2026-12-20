@@ -204,6 +204,9 @@ impl Player {
         revision: u32,
         targets: Vec<Target>,
     ) -> Option<Preview> {
+        if self.clips_active() {
+            return None;
+        }
         let live = self.live.as_ref()?;
         if self.position.is_none() || live.plan.document != document || live.revision != revision {
             return None;

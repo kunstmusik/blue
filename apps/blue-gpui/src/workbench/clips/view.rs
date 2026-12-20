@@ -1,4 +1,4 @@
-use super::launch::{BinState, TransportAction, timing_label, track_key};
+use super::launch::{BinState, LaunchFence, TransportAction, timing_label, track_key};
 use super::*;
 use crate::style::{palette, unit};
 use blue_data::project::{
@@ -119,6 +119,34 @@ fn menu_entries(
     menu
 }
 
+fn playback_item(
+    selector: String,
+    label: &'static str,
+    fence: LaunchFence,
+    view: WeakEntity<Clips>,
+    action: Option<TransportAction>,
+) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| {
+        let selector = selector.clone();
+        div().debug_selector(move || selector.clone()).child(label)
+    })
+    .accessibility_label(label)
+    .disabled(action.is_none())
+    .on_click(move |_, window, cx| {
+        let Some(action) = action.clone() else { return };
+        let host = window.window_handle();
+        let view = view.clone();
+        let fence = fence.clone();
+        cx.defer(move |cx| {
+            let _ = host.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |clips, cx| {
+                    clips.transport_action(&fence, action.clone(), window, cx);
+                });
+            });
+        });
+    })
+}
+
 pub(super) fn authored_color(text: &str) -> Rgba {
     rgb(text
         .strip_prefix('#')
@@ -207,6 +235,37 @@ fn drag_label(drag: &Drag, _: Point<Pixels>, _: &mut Window, cx: &mut App) -> En
 }
 
 impl Clips {
+    fn score_menu(&self, scope: &Scope, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let fence = self.launch_fence(scope);
+        let entity = cx.weak_entity();
+        let (play_label, can_play) = self.play_score_action(cx);
+        let tracks = self.return_tracks();
+        label_button("clips-score-actions", "Score ⌄")
+            .debug_selector(|| "clips-score-actions".into())
+            .accessibility_label("Score actions")
+            .dropdown_menu(move |menu, _, _| {
+                menu.item(playback_item(
+                    if play_label == "Join Score" {
+                        "clips-score-join"
+                    } else {
+                        "clips-score-play"
+                    }
+                    .into(),
+                    play_label,
+                    fence.clone(),
+                    entity.clone(),
+                    can_play.then_some(TransportAction::PlayScore),
+                ))
+                .item(playback_item(
+                    "clips-score-return-all".into(),
+                    "Return All to Score",
+                    fence.clone(),
+                    entity.clone(),
+                    (!tracks.is_empty()).then_some(TransportAction::ReturnAll),
+                ))
+            })
+    }
+
     fn track_header(
         &self,
         column: usize,
@@ -227,6 +286,11 @@ impl Clips {
                 })
         });
         let fence = self.launch_fence(scope);
+        let menu_fence = fence.clone();
+        let entity = cx.weak_entity();
+        let return_ready = self.return_track_available(track);
+        let cancel = pending.and_then(|pending| self.cancel_request(pending));
+        let action_label = format!("{label} actions");
         let cancel_stop = pending.is_some_and(|pending| pending.source == ClipSource::Stopped);
         let transport_label = if cancel_stop {
             format!("Cancel queued stop for {label}")
@@ -263,6 +327,40 @@ impl Clips {
                                 }))
                                 .child(status),
                         )
+                    }),
+            )
+            .child(
+                Button::new(("clips-track-actions", column))
+                    .debug_selector(move || format!("clips-track-actions-{column}"))
+                    .compact()
+                    .ghost()
+                    .w(unit(24.))
+                    .p_0()
+                    .accessibility_label(action_label)
+                    .label("⋯")
+                    .disabled(!return_ready && cancel.is_none())
+                    .dropdown_menu(move |menu, _, _| {
+                        menu.item(playback_item(
+                            format!("clips-track-return-{column}"),
+                            "Return to Score",
+                            menu_fence.clone(),
+                            entity.clone(),
+                            return_ready.then_some(TransportAction::Return(track, false)),
+                        ))
+                        .item(playback_item(
+                            format!("clips-track-return-now-{column}"),
+                            "Return to Score Now",
+                            menu_fence.clone(),
+                            entity.clone(),
+                            return_ready.then_some(TransportAction::Return(track, true)),
+                        ))
+                        .item(playback_item(
+                            format!("clips-track-cancel-{column}"),
+                            "Cancel queued change",
+                            menu_fence.clone(),
+                            entity.clone(),
+                            cancel.map(|request| TransportAction::CancelTrack(request, track)),
+                        ))
                     }),
             )
             .child(
@@ -409,6 +507,7 @@ impl Clips {
                     this.transport_action(&release, TransportAction::StopAll, window, cx);
                 })),
             )
+            .child(self.score_menu(scope, cx))
             .when(view.tracks.is_empty(), |bar| {
                 bar.child(
                     label_button("clips-add-track", "Add Track Layer")

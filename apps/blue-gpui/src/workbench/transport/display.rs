@@ -1,5 +1,5 @@
 //! Match the two fixed-width cards in Electron's ToolbarDisplays.
-use super::{Layout, details, format};
+use super::{Layout, PlayheadClock, details, format};
 use crate::style::{palette, unit};
 use blue_data::project::{RenderRange, Transport};
 use gpui_kit::{
@@ -12,16 +12,16 @@ pub(super) fn cards(
     layout: Layout,
     project: Option<&Transport>,
     preview: Option<RenderRange>,
-    elapsed: Option<f64>,
+    clock: PlayheadClock,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let (playhead, selection, tip) = if let Some(t) = project {
         // Use the same transient interval the timeline is currently painting.
         let range = preview.unwrap_or(t.patch.range);
         (
-            format::playhead(t, range.start, elapsed),
+            format::playhead(t, range.start, clock),
             format::selection(t, range),
-            Some(details(t, range, elapsed).join("\n")),
+            Some(details(t, range, clock).join("\n")),
         )
     } else {
         (

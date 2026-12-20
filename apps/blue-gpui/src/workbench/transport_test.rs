@@ -1,6 +1,6 @@
 use super::{
     Command, Playback, ProjectEditor, Workbench,
-    transport::format::{clock, playhead},
+    transport::format::{PlayheadClock, clock, playhead},
 };
 use crate::Input;
 use crate::test_support::{init, open};
@@ -79,7 +79,11 @@ fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let p = project.read(cx);
         assert_eq!(
-            playhead(p.transport().unwrap(), one.range.start, Some(0.75)),
+            playhead(
+                p.transport().unwrap(),
+                one.range.start,
+                PlayheadClock::Elapsed(0.75)
+            ),
             ["2.50", "0:01.250"]
         );
         assert_eq!(
@@ -289,7 +293,7 @@ fn details_preserve_large_coordinates_and_display_the_effective_clock() {
     let mut t = ProjectEditor::untitled().transport().unwrap().clone();
     t.patch.range.start = 100_000.;
     t.patch.range.end = 100_001.;
-    let lines = super::transport::details(&t, t.patch.range, Some(0.25));
+    let lines = super::transport::details(&t, t.patch.range, PlayheadClock::Elapsed(0.25));
     assert_eq!(
         lines,
         [
@@ -302,9 +306,27 @@ fn details_preserve_large_coordinates_and_display_the_effective_clock() {
     );
     t.patch.range.end = t.patch.range.start;
     assert_eq!(
-        &super::transport::details(&t, t.patch.range, None)[3..],
+        &super::transport::details(&t, t.patch.range, PlayheadClock::Idle)[3..],
         ["END  —", "LENGTH  —"]
     );
+}
+
+#[test]
+fn shared_playhead_and_details_follow_join_and_rewind_before_render_start() {
+    let mut t = ProjectEditor::untitled().transport().unwrap().clone();
+    t.patch.range.start = 4.;
+    t.patch.range.end = 6.;
+    for (beat, beat_label, time_label) in [(1., "1.00", "0:01.000"), (0., "0.00", "0:00.000")] {
+        let clock = PlayheadClock::SharedBeat(beat);
+        assert_eq!(
+            playhead(&t, t.patch.range.start, clock),
+            [beat_label, time_label]
+        );
+        let details = super::transport::details(&t, t.patch.range, clock);
+        assert_eq!(details[0], format!("Beat {beat}"));
+        assert_eq!(details[1], time_label);
+        assert_eq!(&details[2..], ["START  4", "END  6", "LENGTH  2"]);
+    }
 }
 
 fn menu(view: &mut VisualTestContext, group: &str, label: &str) {

@@ -1096,10 +1096,10 @@ impl Timeline {
                                 .transport()
                                 .filter(|_| this.path.is_empty());
                             let pointer = transport.and_then(|t| {
-                                this.player
-                                    .read(cx)
-                                    .elapsed()
-                                    .map(|e| t.bounded_playhead(e).0)
+                                let player = this.player.read(cx);
+                                player
+                                    .shared_score_beat()
+                                    .or_else(|| player.elapsed().map(|e| t.bounded_playhead(e).0))
                             });
                             let next = this.axis(
                                 sections.iter().flat_map(|s| s.layers),
@@ -1173,10 +1173,10 @@ impl Render for Timeline {
         }
         let sections = self.sections();
         let pointer = transport.and_then(|t| {
-            self.player
-                .read(cx)
-                .elapsed()
-                .map(|e| t.bounded_playhead(e).0)
+            let player = self.player.read(cx);
+            player
+                .shared_score_beat()
+                .or_else(|| player.elapsed().map(|e| t.bounded_playhead(e).0))
         });
         let axis = self
             .gesture

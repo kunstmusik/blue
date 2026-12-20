@@ -138,8 +138,11 @@ fn mono(path: &Path) -> Vec<f64> {
 }
 
 fn gain(pcm: &[f64], first: u64, frequency: f64) -> f64 {
+    gain_over(pcm, first, frequency, RATE as usize / 20)
+}
+
+fn gain_over(pcm: &[f64], first: u64, frequency: f64, count: usize) -> f64 {
     let first = first as usize;
-    let count = RATE as usize / 20;
     let (real, imag) = pcm[first..first + count].iter().enumerate().fold(
         (0., 0.),
         |(real, imag), (index, sample)| {
@@ -414,4 +417,198 @@ fn launcher_real_quantized_scene_cancel_one_shot_stop_and_replay() {
             220.
         ) > 0.11
     );
+}
+
+fn graph_with_score() -> PreparedClipScore {
+    let mut graph = graph();
+    graph.end_beat = 16.;
+    graph.bounded = true;
+    for index in 0..8 {
+        for (track, frequency) in [(1, 330.), (2, 550.)] {
+            let order = graph.events.len() as u32;
+            let start = f64::from(index) * 2.;
+            graph.events.push(PreparedClipEvent {
+                key: u64::from(order) + 100,
+                source_order: order,
+                start_beat: start,
+                end_beat: start + 1.9,
+                pfields: vec![1., start, 1.9, frequency, 0.12],
+            });
+            graph.score_track_keys.push(track);
+        }
+    }
+    graph
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn launcher_handoff_score_return_clips_first_join_and_live_timing() {
+    let graph = graph_with_score();
+    let root = Capture::new();
+    let launch = ClipLaunch {
+        track_key: 1,
+        instance_id: 10,
+        entry: ClipEntry::FromStart,
+    };
+    let mut session =
+        EngineSession::prepare_clips(root.config("score-first.pcm"), &graph, 1).unwrap();
+    let owner = session.launch_name().to_owned();
+    let play = session.play_shared_score().unwrap();
+    let start = frame(&applied(&mut session, play));
+    assert!(state_after(&mut session, start + 6_000).score_participating);
+
+    let clip = session
+        .reserve_clips(&[launch], ClipGrid::Immediate, true)
+        .unwrap();
+    let override_frame = frame(&applied(&mut session, clip));
+    let overridden = state_after(&mut session, override_frame + 6_000);
+    assert_eq!(overridden.tracks[0].source, ClipSource::Clip(10));
+    assert_eq!(overridden.tracks[1].source, ClipSource::Score);
+
+    let returning = session.return_tracks(&[1], ClipGrid::Bar).unwrap();
+    let returned = applied(&mut session, returning);
+    let return_frame = frame(&returned);
+    assert_eq!(return_frame, returning.crossing().unwrap().frame);
+    assert_eq!(returned.receipt.members[0].source, ClipSource::Score);
+    assert_eq!(returned.receipt.run_token, 1);
+    let _ = state_after(&mut session, return_frame + 5_000);
+    assert_eq!(session.launch_name(), owner);
+
+    let pending = session
+        .reserve_clips(&[launch], ClipGrid::Bar, false)
+        .unwrap();
+    wait(&mut session, |state| {
+        state.tracks[0]
+            .pending
+            .filter(|group| group.command_id == pending.id())
+    });
+    let looping = session.set_shared_loop(Some((2., 6.))).unwrap();
+    let _ = applied(&mut session, looping);
+    let seek = session.seek_shared_score(5.8).unwrap();
+    let seeked = applied(&mut session, seek);
+    let seek_position = seeked.receipt.crossing.unwrap();
+    assert!((seek_position.beat - 5.8).abs() < 1e-12);
+    assert_eq!(seeked.receipt.run_token, 1);
+    let wrapped = wait(&mut session, |state| {
+        (state.pass > seek_position.pass).then_some(state)
+    });
+    assert!(wrapped.score_participating);
+    assert_eq!(wrapped.run_token, 1);
+    assert_eq!(wrapped.tracks[0].source, ClipSource::Score);
+    assert!(wrapped.tracks[0].pending.is_none());
+    assert!(matches!(
+        session.ready_clips(&pending),
+        Err(DeliveryError::Fenced)
+    ));
+    session.stop().unwrap();
+
+    let score_first = mono(&root.0.join("score-first.pcm"));
+    let amplitude = |frame, hz| gain_over(&score_first, frame + BLOCK * 2, hz, RATE as usize / 10);
+    assert!(amplitude(start, 330.) > 0.11);
+    assert!(amplitude(start, 550.) > 0.11);
+    assert!(amplitude(override_frame, 220.) > 0.11);
+    assert!(amplitude(override_frame, 330.) < 0.005);
+    assert!(amplitude(override_frame, 550.) > 0.11);
+    assert!(amplitude(return_frame, 330.) > 0.11);
+    assert!(amplitude(return_frame, 220.) < 0.005);
+
+    let mut session =
+        EngineSession::prepare_clips(root.config("clips-first.pcm"), &graph, 2).unwrap();
+    let owner = session.launch_name().to_owned();
+    let clip = session
+        .reserve_clips(&[launch], ClipGrid::Immediate, true)
+        .unwrap();
+    let start = frame(&applied(&mut session, clip));
+    assert!(!state_after(&mut session, start + 6_000).score_participating);
+    let returning = session.return_tracks(&[1], ClipGrid::Immediate).unwrap();
+    let returned = applied(&mut session, returning);
+    let quiet = frame(&returned);
+    assert_eq!(returned.receipt.run_token, 1);
+    assert_eq!(returned.receipt.members[0].source, ClipSource::Score);
+    assert!(returned.releases > 0);
+    let returned_state = state_after(&mut session, quiet + 5_000);
+    assert!(!returned_state.score_participating);
+    assert_eq!(returned_state.tracks[0].source, ClipSource::Score);
+    let rearmed = session
+        .reserve_clips(&[launch], ClipGrid::Immediate, true)
+        .unwrap();
+    assert_eq!(applied(&mut session, rearmed).receipt.run_token, 1);
+    let join = session.play_shared_score().unwrap();
+    let joined = applied(&mut session, join);
+    assert_eq!(joined.receipt.run_token, clip.run_token() + 1);
+    assert_eq!(joined.releases, 0);
+    let later = state_after(&mut session, start + u64::from(RATE) * 7 / 6);
+    assert!(later.score_participating);
+    assert_eq!(later.tracks[0].source, ClipSource::Clip(10));
+    assert_eq!(later.tracks[1].source, ClipSource::Score);
+    assert_eq!(session.launch_name(), owner);
+    session.stop().unwrap();
+    let clips_first = mono(&root.0.join("clips-first.pcm"));
+    assert!(gain(&clips_first, quiet + BLOCK * 2, 220.) < 0.005);
+    assert!(gain(&clips_first, quiet + BLOCK * 2, 330.) < 0.005);
+    let after_onset = start + u64::from(RATE) + BLOCK * 2;
+    let amplitude = |hz| gain_over(&clips_first, after_onset, hz, RATE as usize / 10);
+    assert!(amplitude(220.) > 0.11);
+    assert!(amplitude(550.) > 0.11);
+    assert!(amplitude(330.) < 0.005);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn shared_launcher_observes_score_completion_while_owner_stays_warm() {
+    let mut graph = graph_with_score();
+    graph.end_beat = 2.;
+    let root = Capture::new();
+    let mut session = EngineSession::prepare_clips(root.config("bound.pcm"), &graph, 1).unwrap();
+    let start = session.play_shared_score().unwrap();
+    let started = frame(&applied(&mut session, start));
+    let clip = session
+        .reserve_clips(
+            &[ClipLaunch {
+                track_key: 1,
+                instance_id: 10,
+                entry: ClipEntry::FromStart,
+            }],
+            ClipGrid::Immediate,
+            true,
+        )
+        .unwrap();
+    let adopted = frame(&applied(&mut session, clip));
+    assert!(adopted >= started);
+    let overridden = state_after(&mut session, adopted + 5_000);
+    assert!(overridden.score_participating);
+    assert_eq!(overridden.tracks[0].source, ClipSource::Clip(10));
+    // Deliberately withhold polling past the authored half-second end. An
+    // action based on the last shown rolling frame must not start run 3.
+    thread::sleep(Duration::from_millis(600));
+    assert!(matches!(
+        session.reserve_clips(
+            &[ClipLaunch {
+                track_key: 1,
+                instance_id: 10,
+                entry: ClipEntry::FromStart
+            }],
+            ClipGrid::Immediate,
+            true
+        ),
+        Err(DeliveryError::Fenced)
+    ));
+    let completed = wait(&mut session, |state| {
+        (state.transport == ScheduledTransport::Parked && state.run_token == 2).then_some(state)
+    });
+    assert!(!completed.score_participating);
+    assert_eq!(completed.beat, 2.);
+    assert!(
+        completed
+            .tracks
+            .iter()
+            .all(|track| track.source == ClipSource::Score)
+    );
+    assert!(matches!(
+        session.seek_shared_score(0.25),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    let start = session.play_shared_score().unwrap();
+    assert_eq!(applied(&mut session, start).receipt.run_token, 3);
+    session.stop().unwrap();
 }

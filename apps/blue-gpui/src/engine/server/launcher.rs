@@ -1,16 +1,19 @@
 //! The launcher uses the same Player run and exclusive project-engine lock
 //! as Score playback. GPUI submits intents; this worker owns all engine I/O.
-use super::{Endpoint, Observation, Run, spawn_worker};
-use crate::engine::{Log, Player, capture, next_run};
-use blue_data::project::{PreparedClipScore, ProjectDocument};
+use super::{Endpoint, Observation, Request, Run, SharedRequest, spawn_worker};
+use crate::{
+    engine::{Log, MeterLayout, Player, capture, next_run},
+    project::SharedScore,
+};
+use blue_data::project::{EngineLiveState, EnginePlan, PreparedClipScore, ProjectDocument};
 use blue_host::engine::{
     ClipChange, ClipEntry, ClipGrid, ClipResultCode, ClipSessionState, ClipSource, ClipTicket,
-    DeliveryError, EngineConfig, EngineSession,
+    DeliveryError, EngineConfig, EngineError, EngineSession,
 };
 use gpui_kit::Context;
 use std::{
     collections::VecDeque,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -39,6 +42,10 @@ pub(crate) enum LauncherCommand {
     StopAll(ClipGrid),
     Cancel(u64),
     CancelTrack(u64, u32),
+    PlayScore,
+    Return(Vec<u32>, ClipGrid),
+    Seek(f64),
+    Loop(Option<(f64, f64)>),
 }
 
 #[derive(Clone, Debug)]
@@ -64,9 +71,13 @@ pub(crate) struct LauncherStatus {
     pub(crate) state: Option<Arc<ClipSessionState>>,
     pub(crate) bindings: Arc<[LauncherBinding]>,
     pub(crate) results: Vec<LauncherResult>,
+    pub(crate) ordinary: bool,
+    pub(crate) score_clock: Option<(f64, f64)>,
+    pub(crate) score_end: Option<f64>,
 }
 
 struct Job {
+    observed_run: u64,
     id: u64,
     command: LauncherCommand,
 }
@@ -77,28 +88,71 @@ pub(super) struct Handle {
     latest: LauncherStatus,
 }
 
+struct Startup {
+    document: ProjectDocument,
+    directory: Option<PathBuf>,
+    ordinary: Option<Request>,
+    log: Log,
+    #[cfg(test)]
+    capture_path: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+enum LauncherError {
+    Unavailable(String),
+    Failed(String),
+}
+
+impl LauncherError {
+    fn message(self) -> String {
+        match self {
+            Self::Unavailable(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
+impl From<String> for LauncherError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for LauncherError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.into())
+    }
+}
+
 impl Handle {
     fn queue(
         &mut self,
         document: &ProjectDocument,
         command: LauncherCommand,
     ) -> Result<u64, String> {
+        if self.latest.ordinary {
+            return Err("Score is using ordinary playback in this run.".into());
+        }
         if document.document_id() != self.latest.document
             || document.revision() != self.latest.revision
         {
             return Err("The project changed. Start a new Clip performance.".into());
         }
-        if self
+        let Some(observed_run) = self
             .latest
             .state
             .as_ref()
-            .is_none_or(|state| state.run_token == 0)
-        {
+            .map(|state| state.run_token)
+            .filter(|&run| run != 0)
+        else {
             return Err("The Clip performance is still starting.".into());
-        }
+        };
         let id = next_run();
         self.requests
-            .try_send(Job { id, command })
+            .try_send(Job {
+                id,
+                command,
+                observed_run,
+            })
             .map_err(|error| match error {
                 std::sync::mpsc::TrySendError::Full(_) => {
                     "The Clip engine is still handling earlier requests."
@@ -106,6 +160,14 @@ impl Handle {
                 std::sync::mpsc::TrySendError::Disconnected(_) => "The Clip performance has ended.",
             })?;
         Ok(id)
+    }
+
+    pub(super) fn elapsed(&self) -> Option<f64> {
+        let state = self.latest.state.as_ref()?;
+        let (start, seconds_per_beat) = self.latest.score_clock?;
+        state
+            .score_participating
+            .then_some((state.beat - start).max(0.) * seconds_per_beat)
     }
 
     pub(super) fn refresh(&mut self) {
@@ -128,39 +190,18 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
-        let (handle, pending, first_id) = channel(&document, first);
-        let run = handle.latest.run;
-        let published = handle.published.clone();
-        let directory = cwd.map(Path::to_owned);
-        let log = self.log.clone();
-        let cancelled = Arc::<AtomicBool>::default();
-        let token = cancelled.clone();
-        #[cfg(test)]
-        let capture_path = self.test_capture_path.clone();
-        let worker = spawn_worker("blue-clip-launcher", self.generation.clone(), move || {
-            if token.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            let score = document
-                .prepare_clip_score()
-                .map_err(|error| error.to_string())?;
-            if token.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            let config = Endpoint::open()?.configure(token.clone(), directory, None);
+        let startup = Startup {
+            document,
+            directory: cwd.map(Path::to_owned),
+            ordinary: None,
+            log: self.log.clone(),
             #[cfg(test)]
-            let config = capture_config(config, capture_path);
-            perform(score, config, run, pending, published, &token, &log)
-        })
-        .map_err(|error| error.to_string())?;
-        self.server = Some(Run {
-            schedule: None,
-            launcher: Some(handle),
-            cancelled,
-            current: Arc::default(),
-            worker: Some(worker),
-            latest: Observation::default(),
-        });
+            capture_path: self.test_capture_path.clone(),
+        };
+        let (run, first_id) = startup
+            .start(first, self.generation.clone())
+            .map_err(|error| error.to_string())?;
+        self.server = Some(run);
         self.monitor_run(cx);
         cx.notify();
         Ok(first_id)
@@ -171,7 +212,68 @@ impl Player {
     }
 
     pub(crate) fn clips_status(&self) -> Option<&LauncherStatus> {
-        Some(&self.server.as_ref()?.launcher.as_ref()?.latest)
+        let status = &self.server.as_ref()?.launcher.as_ref()?.latest;
+        (!status.ordinary).then_some(status)
+    }
+
+    pub(crate) fn shared_score_beat(&self) -> Option<f64> {
+        let snapshot = self.clips_status()?.state.as_ref()?;
+        snapshot.score_participating.then_some(snapshot.beat)
+    }
+
+    /// Try a shared launcher before admitting Score. Only an ineligible
+    /// compilation or pre-publication capability refusal can fall back.
+    pub(crate) fn start_score_with_clips(
+        &mut self,
+        prepared: (ProjectDocument, Arc<EnginePlan>),
+        bindings: (Option<EngineLiveState>, Option<SharedScore>),
+        cwd: Option<&Path>,
+        looping: bool,
+        meters: Option<MeterLayout>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active() {
+            return;
+        }
+        let (document, plan) = prepared;
+        if plan.document != document.document_id() || plan.revision != document.revision() {
+            self.fail("The prepared Score belongs to another project revision.".into());
+            cx.notify();
+            return;
+        }
+        if looping
+            || meters.is_some()
+            || !plan.controls.is_empty()
+            || plan.playback.mixer_gate_bindings.is_some()
+            || plan.playback.panner_bindings.is_some()
+            || bindings
+                .0
+                .as_ref()
+                .is_some_and(EngineLiveState::requires_ordinary_writer)
+        {
+            self.start_plan(plan, bindings, cwd, looping, meters, cx);
+            return;
+        }
+        self.failed = false;
+        self.reset_messages();
+        let (ordinary, live) = self.plan_request(plan, bindings, cwd, looping, meters);
+        let startup = Startup {
+            document,
+            directory: cwd.map(Path::to_owned),
+            ordinary: Some(ordinary),
+            log: self.log.clone(),
+            #[cfg(test)]
+            capture_path: self.test_capture_path.clone(),
+        };
+        match startup.start(LauncherCommand::PlayScore, self.generation.clone()) {
+            Ok((run, _)) => {
+                self.server = Some(run);
+                self.live = live;
+                self.monitor_run(cx);
+            }
+            Err(error) => self.fail(error.to_string()),
+        }
+        cx.notify();
     }
 
     /// A callback must carry the owner observed when it captured its intent.
@@ -200,6 +302,98 @@ impl Player {
     }
 }
 
+impl Startup {
+    fn start(
+        self,
+        first: LauncherCommand,
+        generation: Arc<Mutex<()>>,
+    ) -> std::io::Result<(Run, u64)> {
+        let (handle, pending, first_id) = channel(&self.document, first);
+        let run = handle.latest.run;
+        let published = handle.published.clone();
+        let cancelled = Arc::<AtomicBool>::default();
+        let token = cancelled.clone();
+        let current = Arc::<Mutex<Observation>>::default();
+        let monitor = current.clone();
+        let schedule = self
+            .ordinary
+            .as_ref()
+            .and_then(|request| match &request.shared {
+                Some(SharedRequest::Scheduled(_, schedule)) => Some(schedule.clone()),
+                _ => None,
+            });
+        let worker = spawn_worker("blue-clip-launcher", generation, move || {
+            self.perform(run, pending, published, token, monitor)
+        })?;
+        Ok((
+            Run {
+                schedule,
+                launcher: Some(handle),
+                cancelled,
+                current,
+                worker: Some(worker),
+                latest: Observation::default(),
+            },
+            first_id,
+        ))
+    }
+
+    fn perform(
+        self,
+        run: u64,
+        pending: Receiver<Job>,
+        published: Arc<Mutex<LauncherStatus>>,
+        token: Arc<AtomicBool>,
+        observation: Arc<Mutex<Observation>>,
+    ) -> Result<(), String> {
+        if token.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let attempt = (|| {
+            let score = self
+                .document
+                .prepare_clip_score()
+                .map_err(|error| LauncherError::Unavailable(error.to_string()))?;
+            if token.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if let Some(ordinary) = &self.ordinary {
+                if score.start_beat != ordinary.plan.render_start {
+                    return Err(LauncherError::Unavailable(
+                        "Prepared Clips and Score have different render ranges.".into(),
+                    ));
+                }
+                if score.events.is_empty() {
+                    return Err(LauncherError::Unavailable(
+                        "There are no eligible Score events for shared playback.".into(),
+                    ));
+                }
+            }
+            let config = Endpoint::open()?.configure(token.clone(), self.directory.clone(), None);
+            #[cfg(test)]
+            let config = capture_config(config, self.capture_path.clone());
+            perform(score, config, run, pending, &published, &token, &self.log)
+        })();
+        match (attempt, self.ordinary) {
+            (Ok(()), _) => Ok(()),
+            (Err(_), _) if token.load(Ordering::Acquire) => Ok(()),
+            (Err(LauncherError::Unavailable(reason)), Some(ordinary)) => {
+                capture(
+                    format!("Shared Clips unavailable ({reason}). Playing the prepared Score.\n")
+                        .as_bytes(),
+                    self.log.clone(),
+                );
+                published
+                    .lock()
+                    .map_err(|_| "Clip observation failed")?
+                    .ordinary = true;
+                ordinary.perform(token, observation)
+            }
+            (Err(error), _) => Err(error.message()),
+        }
+    }
+}
+
 fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Receiver<Job>, u64) {
     let latest = LauncherStatus {
         document: document.document_id().into(),
@@ -208,12 +402,16 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
         state: None,
         bindings: Arc::from([]),
         results: vec![],
+        ordinary: false,
+        score_clock: None,
+        score_end: None,
     };
     let (requests, worker) = sync_channel(REQUESTS);
     // A fresh queue always accepts its first command.
     let first_id = next_run();
     let _ = requests.try_send(Job {
         id: first_id,
+        observed_run: 0,
         command,
     });
     (
@@ -239,10 +437,10 @@ fn perform(
     config: EngineConfig,
     run: u64,
     pending: Receiver<Job>,
-    published: Arc<Mutex<LauncherStatus>>,
+    published: &Mutex<LauncherStatus>,
     cancelled: &AtomicBool,
     log: &Log,
-) -> Result<(), String> {
+) -> Result<(), LauncherError> {
     let mut status = published
         .lock()
         .map_err(|_| "Clip observation failed")?
@@ -259,20 +457,29 @@ fn perform(
             instance_id: clip.instance_id,
         })
         .collect();
+    status.score_end = (!score.events.is_empty()).then_some(score.end_beat);
+    status.score_clock = score
+        .tempo
+        .first()
+        .map(|point| (score.start_beat, 60. / point.bpm));
     let startup_timeout = config.request_timeout;
     let mut session = match EngineSession::prepare_clips(config, &score, run) {
         Ok(session) => session,
         Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
-        Err(error) => return Err(error.to_string()),
+        Err(EngineError::UnsupportedCapability(reason)) => {
+            return Err(LauncherError::Unavailable(reason.into()));
+        }
+        Err(error) => return Err(error.to_string().into()),
     };
     let mut reports: VecDeque<Report> = VecDeque::new();
     let mut first = true;
+    let mut score_first = false;
     let mut confirmation = None;
     while !cancelled.load(Ordering::Acquire) {
         let state = match session.clips_state() {
             Ok(state) => state,
             Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.to_string().into()),
         };
         if !state.output.is_empty() {
             capture(state.output.as_slice(), log.clone());
@@ -284,6 +491,10 @@ fn perform(
                 confirmation = None;
             }
         }
+        let score_finished = score_first
+            && state.run_token > 1
+            && state.transport == blue_host::engine::ScheduledTransport::Parked
+            && !state.score_participating;
         status.results = reports.iter().map(|entry| entry.result.clone()).collect();
         status.state = Some(Arc::new(state));
         *published.lock().map_err(|_| "Clip observation failed")? = status.clone();
@@ -291,11 +502,27 @@ fn perform(
             thread::park_timeout(Duration::from_millis(16));
             continue;
         }
+        if score_finished {
+            return session
+                .stop()
+                .map_err(|error| LauncherError::Failed(error.to_string()));
+        }
 
         match pending.try_recv() {
             Ok(job) => {
                 let initial = std::mem::take(&mut first);
-                let result = submit(&mut session, &status, &reports, &job.command);
+                if initial {
+                    score_first = matches!(job.command, LauncherCommand::PlayScore);
+                }
+                let result = if status
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.run_token == job.observed_run)
+                {
+                    submit(&mut session, &status, &reports, &job.command)
+                } else {
+                    Err(DeliveryError::Fenced)
+                };
                 let report = match result {
                     Ok(ticket) => {
                         if initial {
@@ -307,10 +534,10 @@ fn perform(
                         return Ok(());
                     }
                     Err(DeliveryError::Unresolved(error)) => {
-                        return Err(format!("{error} Start playback again."));
+                        return Err(format!("{error} Start playback again.").into());
                     }
                     Err(error) if initial => {
-                        return Err(error.to_string());
+                        return Err(error.to_string().into());
                     }
                     Err(error) => {
                         let message = error.to_string();
@@ -472,6 +699,10 @@ fn submit(
             session.stop_clip(binding.track_key, binding.instance_id)
         }
         LauncherCommand::StopAll(grid) => session.stop_all_clips(*grid),
+        LauncherCommand::PlayScore => session.play_shared_score(),
+        LauncherCommand::Return(tracks, grid) => session.return_tracks(tracks, *grid),
+        LauncherCommand::Seek(beat) => session.seek_shared_score(*beat),
+        LauncherCommand::Loop(range) => session.set_shared_loop(*range),
         LauncherCommand::Cancel(request) | LauncherCommand::CancelTrack(request, _) => {
             let ticket = reports
                 .iter()
@@ -522,6 +753,7 @@ mod tests {
             ksmps: 64,
             transport: blue_host::engine::ScheduledTransport::Parked,
             score_participating: false,
+            loop_range: None,
             tracks: vec![],
             results: vec![],
             effects: vec![],
@@ -571,7 +803,9 @@ mod tests {
         assert!(matches!(pending.try_recv(), Err(TryRecvError::Empty)));
         let next = handle.queue(&doc, launch()).unwrap();
         assert!(next > first);
-        assert_eq!(pending.try_recv().unwrap().id, next);
+        let queued = pending.try_recv().unwrap();
+        assert_eq!(queued.id, next);
+        assert_eq!(queued.observed_run, 1);
     }
 
     #[test]
@@ -626,10 +860,11 @@ mod tests {
                 config,
                 run,
                 pending,
-                published,
+                &published,
                 &cancelled,
                 &Log::default(),
             )
+            .map_err(LauncherError::message)
         })
         .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -662,6 +897,62 @@ mod tests {
         assert_eq!(&captured[..8], b"BLUEMAST");
         assert!(
             captured[16..]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .any(|sample| f64::from_le_bytes(*sample).abs() > 0.1)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound; paced null backend"]
+    fn launcher_score_refusal_reuses_the_ordinary_worker() {
+        let mut doc = ProjectDocument::default();
+        let loaded = doc.load_xml(
+            include_str!("../../../../../rust/fixtures/sine.blue"),
+            "score.blue",
+            "score-worker-fallback",
+        );
+        assert!(loaded.ok, "{loaded:?}");
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ordinary.pcm");
+        let log = Log::default();
+        let request = Request {
+            shared: None,
+            queue: Default::default(),
+            plan,
+            directory: Some(directory.path().into()),
+            looping: false,
+            meters: None,
+            log: log.clone(),
+            capture_path: Some(path.clone()),
+        };
+        let startup = Startup {
+            document: doc,
+            directory: Some(directory.path().into()),
+            ordinary: Some(request),
+            log: log.clone(),
+            capture_path: Some(path.clone()),
+        };
+        let (mut run, _) = startup
+            .start(LauncherCommand::PlayScore, Arc::default())
+            .unwrap();
+        let worker = run.worker.take().unwrap();
+        worker.join().unwrap().unwrap();
+        let mut handle = run.launcher.take().unwrap();
+        handle.refresh();
+        assert!(handle.latest.ordinary);
+        assert!(handle.latest.state.is_none());
+        let messages = log.lock().unwrap().snapshot().unwrap_or_default();
+        assert!(
+            messages.contains("Playing the prepared Score"),
+            "{messages}"
+        );
+        let pcm = std::fs::read(path).unwrap();
+        assert_eq!(&pcm[..8], b"BLUEMAST");
+        assert!(
+            pcm[16..]
                 .as_chunks::<8>()
                 .0
                 .iter()

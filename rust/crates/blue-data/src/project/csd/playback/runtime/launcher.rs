@@ -92,6 +92,15 @@ fn qualify_event_timing(
 }
 
 impl ProjectDocument {
+    /// Cheap admission hint. The worker validates every bin and the Score
+    /// before publishing a shared performance.
+    pub fn has_launch_items(&self) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|p| p.clips.as_ref())
+            .is_some_and(|c| c.launch_items().next().is_some())
+    }
+
     pub fn prepare_clip_score(&self) -> Result<PreparedClipScore, CompileError> {
         let error = |reason| CompileError::new("/blueData/clips", reason);
         let data = self.compilable()?;

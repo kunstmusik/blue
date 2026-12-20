@@ -123,6 +123,7 @@ pub struct ClipMember {
 pub struct ClipReceipt {
     pub command_id: u64,
     pub code: ClipResultCode,
+    pub reason_code: u8,
     pub frame_order: Option<(u64, u32)>,
     pub crossing: Option<ClipCrossing>,
     pub run_token: u64,
@@ -149,6 +150,7 @@ pub struct ClipSessionState {
     pub ksmps: u32,
     pub transport: ScheduledTransport,
     pub score_participating: bool,
+    pub loop_range: Option<(f64, f64)>,
     pub tracks: Vec<ClipTrackState>,
     /// Current retained command outcomes. Admissions may precede these.
     pub results: Vec<ClipReceipt>,
@@ -164,6 +166,11 @@ pub(crate) enum ClipAction {
     Cancel(ClipTicket, Option<u32>),
     StopClip { track: u32, instance: u64 },
     StopAll(ClipGrid),
+    PlayScore,
+    StartScore { start: f64, end: Option<f64> },
+    JoinScore,
+    Seek(f64),
+    SetLoop(Option<(f64, f64)>),
     Stop,
 }
 
@@ -175,6 +182,10 @@ impl ClipAction {
             Self::Cancel(..) => 10,
             Self::StopAll(_) => 11,
             Self::StopClip { .. } => 12,
+            Self::PlayScore | Self::StartScore { .. } => 1,
+            Self::JoinScore => 7,
+            Self::Seek(_) => 4,
+            Self::SetLoop(_) => 5,
             Self::Stop => 6,
         }
     }

@@ -910,6 +910,42 @@ impl EngineSession {
         self.clips(ClipAction::StopAll(grid))
     }
 
+    /// Play the prepared Score from rest, or join a running launcher at
+    /// its current position without changing its established Clip sources.
+    pub fn play_shared_score(&mut self) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::PlayScore)
+    }
+
+    /// Return these Tracks to the participating Score at one shared boundary.
+    pub fn return_tracks(
+        &mut self,
+        tracks: &[u32],
+        grid: ClipGrid,
+    ) -> Result<ClipTicket, DeliveryError> {
+        let changes = tracks
+            .iter()
+            .map(|&track_key| ClipChange {
+                track_key,
+                source: ClipSource::Score,
+                entry: ClipEntry::FromStart,
+            })
+            .collect::<Vec<_>>();
+        self.reserve_clip_changes(&changes, grid, true)
+    }
+
+    /// Seek the participating Score without moving the sounding Clip phases
+    /// or clearing the captured render range.
+    pub fn seek_shared_score(&mut self, beat: f64) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Seek(beat))
+    }
+
+    pub fn set_shared_loop(
+        &mut self,
+        range: Option<(f64, f64)>,
+    ) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::SetLoop(range))
+    }
+
     fn clips(&mut self, action: ClipAction) -> Result<ClipTicket, DeliveryError> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self.commands.send(Command::Clips(action, send)).is_err() {

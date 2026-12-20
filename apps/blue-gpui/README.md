@@ -841,6 +841,12 @@ Choose the triangle on a bin or scene, or select it and press Space. Escape canc
 
 Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared Blue Engine. The initial launcher supports one eligible synth, fixed tempo and numeric GenericScore, PianoRoll and linked bins. Every occupied bin must qualify. Audio, Machine and automated or mixed projects are outside this launcher. Editing the project retires the current performance.
 
+### Switch between Clips and Score
+
+Put notes on the project's root Tracks. Start with **Play**, then launch a clip on one Track. Use its **Return to Score** action for a quantized switch, or **Return to Score Now** at the next engine boundary. **Return All to Score** restores the arrangement across Tracks. A Track stop leaves that Track silent until you launch another clip or return it to Score.
+
+You can also start with a clip or scene, then choose **Join Score** or use the top Play control. Score joins the running clock and leaves overridden Tracks alone. While the shared Score is running, marker navigation, Rewind and Loop affect this performance only. Stop ends the entire performance. A project with looping already enabled at startup or requiring unsupported controls uses ordinary Score playback.
+
 ## Use local Track audio
 
 ```sh

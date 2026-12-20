@@ -131,7 +131,22 @@ pub(crate) fn clip_control(
             bytes.extend_from_slice(&instance.to_le_bytes());
         }
         ClipAction::StopAll(grid) => bytes.push(*grid as u8),
-        ClipAction::Stop => {}
+        ClipAction::StartScore { start, end } => {
+            bytes.extend_from_slice(&start.to_le_bytes());
+            bytes.push(u8::from(end.is_some()));
+            if let Some(end) = end {
+                bytes.extend_from_slice(&end.to_le_bytes());
+            }
+        }
+        ClipAction::Seek(beat) => bytes.extend_from_slice(&beat.to_le_bytes()),
+        ClipAction::SetLoop(range) => {
+            bytes.push(u8::from(range.is_some()));
+            if let Some((start, end)) = range {
+                bytes.extend_from_slice(&start.to_le_bytes());
+                bytes.extend_from_slice(&end.to_le_bytes());
+            }
+        }
+        ClipAction::PlayScore | ClipAction::JoinScore | ClipAction::Stop => {}
     }
     bytes
 }
@@ -602,6 +617,7 @@ pub(crate) struct ClipDetails {
     pub crossing: Option<ClipCrossing>,
     pub target: Option<u64>,
     pub members: Vec<ClipMember>,
+    pub loop_range: Option<(f64, f64)>,
 }
 
 impl ClipDetails {
@@ -609,6 +625,7 @@ impl ClipDetails {
         ClipReceipt {
             command_id: self.proof.identity,
             code: self.proof.code,
+            reason_code: self.proof.reason,
             frame_order: self.proof.effective,
             crossing: self.crossing,
             run_token: self.proof.run,
@@ -821,6 +838,7 @@ impl Reader<'_> {
             crossing,
             target: (command != 0).then_some(command),
             members,
+            loop_range: None,
         })
     }
 }
@@ -971,7 +989,7 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
     let mut previous_frame = None;
     for _ in 0..r.count(limits.records)? {
         let id = r.u64()?;
-        let details = r.receipt()?;
+        let mut details = r.receipt()?;
         let result = details.proof;
         let effective = result.effective.ok_or_else(malformed)?;
         expect(id > previous_id && previous_frame.is_none_or(|prior| effective > prior))?;
@@ -988,7 +1006,9 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
         expect(loop_code <= 2 && (loop_code != 0) == (result.kind == 5))?;
         if loop_code == 1 {
             let start = r.beat()?;
-            expect(r.beat()? > start)?;
+            let end = r.beat()?;
+            expect(end > start)?;
+            details.loop_range = Some((start, end));
         }
         records.push((id, result));
         if clip_phase {

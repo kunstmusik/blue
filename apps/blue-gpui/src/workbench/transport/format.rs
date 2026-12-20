@@ -1,28 +1,38 @@
 //! Electron toolbar-formatters.ts with both displays synced to the project ruler.
 use blue_data::project::{RenderRange, Transport};
 
+#[derive(Clone, Copy)]
+pub(in crate::workbench) enum PlayheadClock {
+    Idle,
+    Elapsed(f64),
+    SharedBeat(f64),
+}
+
 pub(in crate::workbench) fn display_position(
     t: &Transport,
     start: f64,
-    elapsed: Option<f64>,
+    clock: PlayheadClock,
 ) -> (f64, f64) {
-    match elapsed {
+    match clock {
         // Engine beats can follow a relative Global Score tempo. Advance the
         // committed project clock directly so it stays continuous.
-        Some(elapsed) => {
+        PlayheadClock::Elapsed(elapsed) => {
             let (beat, seconds) = t.bounded_playhead(elapsed);
             (beat, t.project_seconds_at(t.patch.range.start) + seconds)
         }
-        None => (start, t.project_seconds_at(start)),
+        // Shared playback can seek below the authored start and join at a
+        // launcher beat. Read its position on the project ruler clock.
+        PlayheadClock::SharedBeat(beat) => (beat, t.project_seconds_at(beat)),
+        PlayheadClock::Idle => (start, t.project_seconds_at(start)),
     }
 }
 
 pub(in crate::workbench) fn playhead(
     t: &Transport,
     start: f64,
-    elapsed: Option<f64>,
+    clock: PlayheadClock,
 ) -> [String; 2] {
-    let (beat, seconds) = display_position(t, start, elapsed);
+    let (beat, seconds) = display_position(t, start, clock);
     t.ruler_formats()
         .map(|unit| position(t, beat, seconds, unit))
 }
@@ -134,7 +144,7 @@ mod tests {
         assert_eq!(selection(&t, t.patch.range), ["8.00", "12.00", "4.00"]);
         t.patch.range.end = -1.;
         assert_eq!(
-            playhead(&t, t.patch.range.start, Some(3591.9999)),
+            playhead(&t, t.patch.range.start, PlayheadClock::Elapsed(3591.9999)),
             ["3600.00", "1:00:00.000"]
         );
         assert_eq!(clock(360061.125), "100:01:01.125");
@@ -160,11 +170,11 @@ mod tests {
         );
         t.patch.range.start = 4.;
         assert_eq!(
-            playhead(&t, t.patch.range.start, None),
+            playhead(&t, t.patch.range.start, PlayheadClock::Idle),
             ["2.1.1.0", "0:02.000"]
         );
         assert_eq!(
-            playhead(&t, t.patch.range.start, Some(0.25)),
+            playhead(&t, t.patch.range.start, PlayheadClock::Elapsed(0.25)),
             ["2.1.3.480", "0:02.250"]
         );
         assert_eq!(
@@ -189,7 +199,10 @@ mod tests {
         );
         t.patch.range.start = 60.06;
         t.patch.range.end = 600.;
-        assert_eq!(playhead(&t, t.patch.range.start, None), ["00:01:00;02"; 2]);
+        assert_eq!(
+            playhead(&t, t.patch.range.start, PlayheadClock::Idle),
+            ["00:01:00;02"; 2]
+        );
         assert_eq!(
             selection(&t, t.patch.range),
             ["00:01:00;02", "00:10:00;00", "00:08:59;28"]
@@ -209,7 +222,7 @@ mod tests {
         assert_eq!(selection(&t, t.patch.range), ["1.8", "3.3", "2.1"]);
         // 3.125 seconds gives 137812.5 samples at 44100 Hz.
         assert_eq!(
-            playhead(&t, t.patch.range.start, Some(1.375)),
+            playhead(&t, t.patch.range.start, PlayheadClock::Elapsed(1.375)),
             ["3.1", "137813"]
         );
     }
@@ -222,7 +235,7 @@ mod tests {
         t.patch.range.start = 0.0049;
         t.patch.range.end = 3.9999;
         assert_eq!(
-            playhead(&t, t.patch.range.start, None),
+            playhead(&t, t.patch.range.start, PlayheadClock::Idle),
             ["1.1.01", "1.1.1.5"]
         );
         assert_eq!(selection(&t, t.patch.range), ["1.1.01", "2.1.00", "1.4.99"]);
@@ -246,9 +259,15 @@ mod tests {
             selection(&t, t.patch.range),
             ["0:02.000", "0:04.000", "0:02.000"]
         );
-        assert_eq!(playhead(&t, 2., None), ["0:02.000", "96000"]);
-        assert_eq!(playhead(&t, 3., None), ["0:03.000", "144000"]);
-        assert_eq!(display_position(&t, 3., Some(1.)), (4., 3.));
+        assert_eq!(playhead(&t, 2., PlayheadClock::Idle), ["0:02.000", "96000"]);
+        assert_eq!(
+            playhead(&t, 3., PlayheadClock::Idle),
+            ["0:03.000", "144000"]
+        );
+        assert_eq!(
+            display_position(&t, 3., PlayheadClock::Elapsed(1.)),
+            (4., 3.)
+        );
     }
 
     #[test]
@@ -258,15 +277,15 @@ mod tests {
         t.patch.range.end = 4.5;
         let duration = t.seconds_at(2.);
         let block = 64. / 44100.;
-        let (beat, seconds) = display_position(&t, 2.5, Some(duration - block));
+        let (beat, seconds) = display_position(&t, 2.5, PlayheadClock::Elapsed(duration - block));
         assert!((2.5..4.5).contains(&beat));
         assert_eq!(seconds, 2.5 + (duration - block));
         assert_eq!(
-            display_position(&t, 2.5, Some(duration + block)),
+            display_position(&t, 2.5, PlayheadClock::Elapsed(duration + block)),
             (4.5, 2.5 + duration)
         );
         t.patch.range.end = t.patch.range.start;
-        let (_, seconds) = display_position(&t, 2.5, Some(duration + block));
+        let (_, seconds) = display_position(&t, 2.5, PlayheadClock::Elapsed(duration + block));
         assert_eq!(seconds, 2.5 + (duration + block));
     }
 
@@ -282,8 +301,8 @@ mod tests {
             selection(&t, t.patch.range),
             ["0:00.000", "0:01.000", "0:00.000"]
         );
-        assert_eq!(playhead(&t, 2., None)[0], "0:00.000");
-        assert_eq!(playhead(&t, 2., Some(1.))[0], "0:01.000");
+        assert_eq!(playhead(&t, 2., PlayheadClock::Idle)[0], "0:00.000");
+        assert_eq!(playhead(&t, 2., PlayheadClock::Elapsed(1.))[0], "0:01.000");
     }
 
     #[test]

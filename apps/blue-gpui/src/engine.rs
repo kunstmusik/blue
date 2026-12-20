@@ -330,10 +330,16 @@ impl Player {
             return status.state.as_ref().map_or_else(
                 || "Preparing Clips…".into(),
                 |state| {
-                    if state.transport == blue_host::engine::ScheduledTransport::Parked {
-                        "Clips ready".into()
-                    } else {
-                        "Clips".into()
+                    use blue_host::engine::ClipSource;
+                    let clips_sound = state
+                        .tracks
+                        .iter()
+                        .any(|track| matches!(track.source, ClipSource::Clip(_)));
+                    match (state.score_participating, clips_sound) {
+                        (true, true) => "Score and Clips".into(),
+                        (true, false) => "Score".into(),
+                        (false, true) => "Clips".into(),
+                        (false, false) => "Clips ready".into(),
                     }
                 },
             );

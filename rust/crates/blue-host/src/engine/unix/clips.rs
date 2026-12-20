@@ -30,9 +30,26 @@ pub(super) struct Session {
     quantum: u32,
     record: u64,
     frame: u64,
-    run: u64,
+    clock: ObservedClock,
+    score_range: Option<ScoreRange>,
     next_id: u64,
     issued: HashMap<u64, Issued>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct ObservedClock {
+    run: u64,
+    pass: u64,
+    score: bool,
+    launcher: bool,
+    bounded: bool,
+    loop_range: Option<(f64, f64)>,
+}
+
+struct ScoreRange {
+    start: f64,
+    end: f64,
+    bounded: bool,
 }
 
 struct Issued {
@@ -102,7 +119,12 @@ impl Peer<'_> {
             quantum,
             record: 0,
             frame: 0,
-            run: 0,
+            clock: ObservedClock::default(),
+            score_range: (!score.events.is_empty()).then_some(ScoreRange {
+                start: score.start_beat,
+                end: score.end_beat,
+                bounded: score.bounded,
+            }),
             next_id: 1,
             issued: HashMap::new(),
         };
@@ -177,10 +199,9 @@ impl Peer<'_> {
     ) -> Result<ClipSessionState, EngineError> {
         let mut session = self.clips.take().ok_or(EngineError::Worker)?;
         let snapshot = self.read_clips(session.owner, session.record, deadline)?;
-        session.verify_snapshot(&snapshot)?;
+        session.clock = session.verify_snapshot(&snapshot)?;
         session.prune(&snapshot);
         session.frame = snapshot.frame;
-        session.run = snapshot.run;
         if let Some((record, _)) = snapshot.records.last() {
             session.record = *record;
         }
@@ -197,6 +218,7 @@ impl Peer<'_> {
             ksmps: snapshot.quantum,
             transport: snapshot.transport,
             score_participating: snapshot.participating,
+            loop_range: session.clock.loop_range,
             tracks: snapshot.clip_tracks,
             results: snapshot
                 .clip_commands
@@ -241,8 +263,14 @@ impl Peer<'_> {
         let before = self
             .read_clips(session.owner, session.record, deadline)
             .map_err(unresolved)?;
-        session.verify_snapshot(&before).map_err(unresolved)?;
-        session.validate_action(&before, &action)?;
+        let clock = session.verify_snapshot(&before).map_err(unresolved)?;
+        // Commands belong to the last snapshot exposed to the caller. Reading
+        // a newly parked clock here must not turn a late launch into a restart.
+        if clock.run != session.clock.run && !matches!(action, ClipAction::Stop) {
+            return Err(DeliveryError::Fenced);
+        }
+        let action = session.resolve_action(&before, action)?;
+        session.validate_action(&before, clock, &action)?;
         session.prune(&before);
         let revision = wire_revision(session.revision);
         let id = session.next_id;
@@ -256,9 +284,11 @@ impl Peer<'_> {
             .map_err(unresolved)?;
         let proof = admission.proof;
         check_identity(proof, action.kind(), id).map_err(unresolved)?;
+        let advanced = before.run.checked_add(1) == Some(proof.run);
+        let check_retirement = advanced && !matches!(action, ClipAction::Stop);
         expect_revision(
             proof.revision == revision
-                && proof.run == before.run
+                && (proof.run == before.run || advanced)
                 && admission.target == action.target().map(|ticket| ticket.id)
                 && admission.members.is_empty()
                 && proof.effective.is_none(),
@@ -283,6 +313,22 @@ impl Peer<'_> {
                 crossing: admission.crossing,
             },
         );
+        if check_retirement {
+            // The bounded end may fall between observation and admission.
+            // Register the old-run command first: a STALE_RUN result can be
+            // present in this very snapshot or arrive on a later poll.
+            let after = self
+                .read_clips(session.owner, session.record, deadline)
+                .map_err(unresolved)?;
+            let confirmed = session.verify_snapshot(&after).map_err(unresolved)?;
+            expect_revision(
+                confirmed.run == proof.run
+                    && after.transport == ScheduledTransport::Parked
+                    && !confirmed.score,
+            )
+            .map_err(unresolved)?;
+            return Err(DeliveryError::Fenced);
+        }
         Ok(ClipTicket {
             owner: session.owner.session,
             generation: session.owner.generation,
@@ -305,11 +351,18 @@ impl Peer<'_> {
                 })?;
         loop {
             let state = self.clips_state(deadline)?;
-            if state
+            let applied = state
                 .effects
                 .iter()
-                .any(|effect| effect.receipt.command_id == ticket.id)
-            {
+                .any(|effect| effect.receipt.command_id == ticket.id);
+            let terminal_race = state.results.iter().any(|proof| {
+                proof.command_id == ticket.id
+                    && proof.run_token == state.run_token
+                    && proof.code == ResultCode::Stale
+                    && proof.reason_code == 4 // Native STALE_RUN.
+                    && proof.frame_order.is_none()
+            });
+            if applied || terminal_race {
                 return expect_revision(
                     state.transport == ScheduledTransport::Parked
                         && !state.score_participating
@@ -337,7 +390,7 @@ impl Session {
         )
     }
 
-    fn verify_snapshot(&self, snapshot: &Snapshot) -> Result<(), EngineError> {
+    fn verify_snapshot(&self, snapshot: &Snapshot) -> Result<ObservedClock, EngineError> {
         self.check_layout(snapshot)?;
         let revision = wire_revision(self.revision);
         expect_revision(
@@ -345,8 +398,6 @@ impl Session {
                 && snapshot.applied == revision
                 && snapshot.track_keys == self.tracks
                 && snapshot.last_command < self.next_id
-                && snapshot.pass == 0
-                && !snapshot.participating
                 && snapshot.clip_retirement.is_some(),
         )?;
         for track in &snapshot.clip_tracks {
@@ -362,24 +413,89 @@ impl Session {
                     }),
             )?;
         }
-        for proof in &snapshot.clip_commands {
-            self.verify_command(proof)?;
+        for packet in &snapshot.clip_commands {
+            self.verify_command(packet)?;
         }
-        let mut active_run = self.run;
-        for (_, proof, _) in &snapshot.clip_records {
-            let issued = self.verify_command(proof)?;
-            let starts_run = issued.parked && matches!(issued.action, ClipAction::Reserve(..));
+        let mut clock = self.clock;
+        for (_, packet, _) in &snapshot.clip_records {
+            let issued = self.verify_command(packet)?;
+            let proof = packet.proof;
+            let starts_run = matches!(issued.action, ClipAction::StartScore { .. })
+                || issued.parked && matches!(issued.action, ClipAction::Reserve(..));
             let retires_run = matches!(issued.action, ClipAction::Stop);
             expect_revision(
-                proof.proof.code == ResultCode::Applied
-                    && proof.proof.reason == 0
-                    && issued.run == active_run
-                    && active_run.checked_add(u64::from(starts_run || retires_run))
-                        == Some(proof.proof.run),
+                proof.code == ResultCode::Applied
+                    && proof.reason == 0
+                    && issued.run == clock.run
+                    && clock.run.checked_add(u64::from(starts_run || retires_run))
+                        == Some(proof.run),
             )?;
-            active_run = proof.proof.run;
+            match &issued.action {
+                ClipAction::StartScore { end, .. } => {
+                    clock.score = true;
+                    clock.bounded = end.is_some();
+                    clock.pass = 0;
+                }
+                ClipAction::JoinScore => {
+                    clock.score = true;
+                    clock.bounded = false;
+                }
+                ClipAction::Reserve(_, _, _)
+                    if packet
+                        .members
+                        .iter()
+                        .any(|member| matches!(member.source, ClipSource::Clip(_))) =>
+                {
+                    clock.launcher = true;
+                    if starts_run {
+                        clock.pass = 0;
+                    }
+                }
+                ClipAction::SetLoop(range) => {
+                    expect_revision(packet.loop_range == *range)?;
+                    clock.loop_range = *range;
+                }
+                ClipAction::Seek(beat) => {
+                    let position = packet
+                        .crossing
+                        .ok_or(EngineError::Protocol("missing shared Score Seek position"))?;
+                    expect_revision(position.pass > clock.pass && same_beat(position.beat, *beat))?;
+                    clock.pass = position.pass;
+                }
+                ClipAction::Stop => {
+                    clock.score = false;
+                    clock.launcher = false;
+                    clock.bounded = false;
+                }
+                _ => {}
+            }
+            clock.run = proof.run;
         }
-        expect_revision(snapshot.run == active_run)
+        if snapshot.run != clock.run {
+            let end = self.score_range.as_ref().map(|range| range.end);
+            // A bounded Score ends the run at its confirmed end even when
+            // Clips are playing. Native parks without a client command record.
+            expect_revision(
+                clock.score
+                    && (!clock.launcher || clock.bounded)
+                    && clock.loop_range.is_none()
+                    && clock.run.checked_add(1) == Some(snapshot.run)
+                    && !snapshot.participating
+                    && snapshot.transport == ScheduledTransport::Parked
+                    && end.is_some_and(|beat| same_beat(snapshot.beat, beat))
+                    && snapshot
+                        .clip_tracks
+                        .iter()
+                        .all(|track| track.source == ClipSource::Score && track.pending.is_none()),
+            )?;
+            clock.run = snapshot.run;
+            clock.score = false;
+            clock.launcher = false;
+            clock.bounded = false;
+        }
+        expect_revision(snapshot.participating == clock.score && snapshot.pass >= clock.pass)?;
+        clock.pass = snapshot.pass;
+        Ok(clock)
     }
 
     fn verify_command(&self, packet: &ClipDetails) -> Result<&Issued, EngineError> {
@@ -426,7 +542,13 @@ impl Session {
                         })
                     })
             }
-            ClipAction::Ready(_) | ClipAction::Stop => packet.members.is_empty(),
+            ClipAction::Ready(_)
+            | ClipAction::PlayScore
+            | ClipAction::StartScore { .. }
+            | ClipAction::JoinScore
+            | ClipAction::Seek(_)
+            | ClipAction::SetLoop(_)
+            | ClipAction::Stop => packet.members.is_empty(),
         };
         expect_revision(
             proof.kind == issued.action.kind()
@@ -466,9 +588,33 @@ impl Session {
         });
     }
 
+    fn resolve_action(
+        &self,
+        snapshot: &Snapshot,
+        action: ClipAction,
+    ) -> Result<ClipAction, DeliveryError> {
+        if !matches!(action, ClipAction::PlayScore) {
+            return Ok(action);
+        }
+        let Some(range) = self.score_range.as_ref() else {
+            return Err(DeliveryError::Unsupported);
+        };
+        match (snapshot.transport, snapshot.participating) {
+            (ScheduledTransport::Parked, false) => Ok(ClipAction::StartScore {
+                start: range.start,
+                end: range.bounded.then_some(range.end),
+            }),
+            (ScheduledTransport::Playing, false) => Ok(ClipAction::JoinScore),
+            _ => Err(DeliveryError::Rejected(
+                "The Score cannot join this transport state".into(),
+            )),
+        }
+    }
+
     fn validate_action(
         &self,
         snapshot: &Snapshot,
+        clock: ObservedClock,
         action: &ClipAction,
     ) -> Result<(), DeliveryError> {
         let invalid =
@@ -488,7 +634,10 @@ impl Session {
                                     !self.tracks.contains(&launch.track_key)
                                         || launch.entry != ClipEntry::FromStart
                                 }
-                                ClipSource::Score => true,
+                                ClipSource::Score => {
+                                    !self.tracks.contains(&launch.track_key)
+                                        || launch.entry != ClipEntry::FromStart
+                                }
                             }
                     })
                 {
@@ -514,8 +663,50 @@ impl Session {
                     || !(ticket.kind == 8
                         || (ticket.kind == 11 && matches!(action, ClipAction::Cancel(..))))
                     || !self.issued.contains_key(&ticket.id)
+                    || (snapshot
+                        .clip_retirement
+                        .is_some_and(|fence| fence >= ticket.id)
+                        && !snapshot.clip_tracks.iter().any(|track| {
+                            track
+                                .pending
+                                .is_some_and(|pending| pending.command_id == ticket.id)
+                        }))
                 {
                     return Err(DeliveryError::Fenced);
+                }
+            }
+            ClipAction::Seek(beat) => {
+                let Some(range) = self.score_range.as_ref() else {
+                    return Err(DeliveryError::Unsupported);
+                };
+                let within_loop = clock
+                    .loop_range
+                    .is_none_or(|(start, end)| (start..end).contains(beat));
+                if snapshot.transport != ScheduledTransport::Playing
+                    || !snapshot.participating
+                    || !beat.is_finite()
+                    || *beat < 0.
+                    || *beat >= range.end
+                    || !within_loop
+                {
+                    return Err(DeliveryError::InvalidInput(
+                        "Seek outside the active Score range or loop".into(),
+                    ));
+                }
+            }
+            ClipAction::SetLoop(Some((start, end))) => {
+                let Some(range) = self.score_range.as_ref() else {
+                    return Err(DeliveryError::Unsupported);
+                };
+                if !start.is_finite()
+                    || !end.is_finite()
+                    || *start < 0.
+                    || start >= end
+                    || *end > range.end
+                {
+                    return Err(DeliveryError::InvalidInput(
+                        "Invalid shared Score loop range".into(),
+                    ));
                 }
             }
             ClipAction::StopClip { track, instance } if self.clips.get(instance) != Some(track) => {
@@ -525,4 +716,8 @@ impl Session {
         }
         Ok(())
     }
+}
+
+fn same_beat(actual: f64, expected: f64) -> bool {
+    (actual - expected).abs() <= 8. * f64::EPSILON * expected.abs().max(1.)
 }

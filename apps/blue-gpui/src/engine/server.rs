@@ -498,6 +498,26 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
+        let (request, live) = self.plan_request(plan, bindings, cwd, looping, meters);
+        match Run::start(request, self.generation.clone()) {
+            Ok(run) => {
+                self.live = live;
+                self.server = Some(run);
+                self.monitor_run(cx);
+            }
+            Err(error) => self.fail(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn plan_request(
+        &self,
+        plan: Arc<EnginePlan>,
+        bindings: (Option<EngineLiveState>, Option<SharedScore>),
+        cwd: Option<&Path>,
+        looping: bool,
+        meters: Option<MeterLayout>,
+    ) -> (Request, Option<live::Live>) {
         let (state, candidate) = bindings;
         let shared = select_shared(candidate, &plan, state.as_ref(), looping, meters.is_some());
         let live = state
@@ -514,15 +534,7 @@ impl Player {
             #[cfg(test)]
             capture_path: self.test_capture_path.clone(),
         };
-        match Run::start(request, self.generation.clone()) {
-            Ok(run) => {
-                self.live = live;
-                self.server = Some(run);
-                self.monitor_run(cx);
-            }
-            Err(error) => self.fail(error.to_string()),
-        }
-        cx.notify();
+        (request, live)
     }
 
     pub(super) fn request_note_move(&mut self, doc: &blue_data::project::ProjectDocument) {
@@ -558,7 +570,11 @@ impl Player {
         if let Some(launcher) = &mut run.launcher {
             launcher.refresh();
         }
-        self.position = run.latest.elapsed;
+        self.position = run
+            .launcher
+            .as_ref()
+            .and_then(launcher::Handle::elapsed)
+            .or(run.latest.elapsed);
         if run.schedule.as_ref().is_some_and(Schedule::take_notice) {
             self.new_notice = true;
         }

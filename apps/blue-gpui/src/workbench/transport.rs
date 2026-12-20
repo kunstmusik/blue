@@ -3,8 +3,11 @@
 mod display;
 pub(super) mod format;
 use super::{Command, Playback, ProjectEditor, Workbench};
+use crate::engine::{LauncherCommand, LauncherStatus};
 use crate::style::{palette, unit};
 use blue_data::project::{ProjectOperation, RenderRange, Transport};
+use blue_host::engine::ScheduledTransport;
+use format::PlayheadClock;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -144,6 +147,63 @@ impl Cue {
     }
 }
 
+struct LiveScore {
+    beat: f64,
+    end: f64,
+    loop_range: Option<(f64, f64)>,
+}
+
+impl LiveScore {
+    fn from_status(status: &LauncherStatus) -> Option<Self> {
+        let state = status.state.as_ref()?;
+        let end = status
+            .score_end
+            .filter(|end| end.is_finite() && *end > 0.)?;
+        (state.score_participating && state.transport == ScheduledTransport::Playing).then_some(
+            Self {
+                beat: state.beat,
+                end,
+                loop_range: state.loop_range,
+            },
+        )
+    }
+
+    fn command(&self, cue: Cue, t: &Transport) -> Option<LauncherCommand> {
+        let (lower, upper) = self.loop_range.map_or((0., self.end), |(lower, upper)| {
+            (lower, upper.min(self.end))
+        });
+        let markers = t
+            .markers
+            .iter()
+            .map(|(_, beat)| *beat)
+            .filter(|beat| (lower..upper).contains(beat));
+        match cue {
+            Cue::Previous => markers
+                .filter(|beat| *beat < self.beat)
+                .max_by(f64::total_cmp)
+                .or((lower < upper && self.beat > lower).then_some(lower))
+                .map(LauncherCommand::Seek),
+            Cue::Next => markers
+                .filter(|beat| *beat > self.beat)
+                .min_by(f64::total_cmp)
+                .map(LauncherCommand::Seek),
+            Cue::Rewind => (lower < upper).then_some(LauncherCommand::Seek(lower)),
+            Cue::Loop if self.loop_range.is_some() => Some(LauncherCommand::Loop(None)),
+            Cue::Loop => {
+                let range = t.patch.range;
+                let end = if range.end > range.start {
+                    range.end.min(self.end)
+                } else {
+                    self.end
+                };
+                (range.start >= 0. && range.start < end)
+                    .then_some(LauncherCommand::Loop(Some((range.start, end))))
+            }
+            Cue::Follow => None,
+        }
+    }
+}
+
 impl Workbench {
     pub(super) fn follow(&self, cx: &App) -> bool {
         self.timeline
@@ -175,6 +235,25 @@ impl Workbench {
         let p = project.read(cx);
         let Some(t) = p.transport() else { return };
         if !cue.enabled(p, cx) {
+            return;
+        }
+        // A shared performance holds one immutable document revision.
+        // Navigate its live clock without moving the saved render markers.
+        if cue != Cue::Follow
+            && let Some(status) = self.player.read(cx).clips_status()
+        {
+            let Some(target) = LiveScore::from_status(status).and_then(|live| live.command(cue, t))
+            else {
+                return;
+            };
+            let run = status.run;
+            let outcome = self.player.update(cx, |player, cx| {
+                let history = project.read(cx).history().ok_or("The project closed.")?;
+                player.command_clips_for(history.document(), run, target)
+            });
+            if let Err(error) = outcome {
+                super::files::alert(&error, window, cx);
+            }
             return;
         }
         let mut patch = t.patch.clone();
@@ -234,8 +313,23 @@ impl Workbench {
     }
 
     fn cue_button(&self, cue: Cue, project: Option<&ProjectEditor>, cx: &Context<Self>) -> Div {
-        let selected = project.is_some_and(|p| cue.selected(p, self.follow(cx)));
-        let enabled = project.is_some_and(|p| cue.enabled(p, cx));
+        let launcher = self.player.read(cx).clips_status();
+        let captured = launcher.map(|s| s.run);
+        let state = launcher.and_then(|s| s.state.as_ref());
+        let selected = if cue == Cue::Loop && launcher.is_some() {
+            state.is_some_and(|s| s.loop_range.is_some())
+        } else {
+            project.is_some_and(|p| cue.selected(p, self.follow(cx)))
+        };
+        let enabled = project.is_some_and(|p| {
+            cue.enabled(p, cx)
+                && (cue == Cue::Follow
+                    || launcher.is_none_or(|status| {
+                        LiveScore::from_status(status)
+                            .zip(p.transport())
+                            .is_some_and(|(live, t)| live.command(cue, t).is_some())
+                    }))
+        });
         let (id, name, button) = cue.button(selected, cx);
         let tip = if cue == Cue::Follow {
             if cfg!(target_os = "macos") {
@@ -250,15 +344,22 @@ impl Workbench {
         };
         let button = button
             .tooltip(tip)
-            .on_click(cx.listener(move |s, _, window, cx| s.cue(cue, window, cx)));
+            .on_click(cx.listener(move |s, _, window, cx| {
+                if s.player.read(cx).clips_status().map(|status| status.run) == captured {
+                    s.cue(cue, window, cx)
+                }
+            }));
         control(id, button, enabled)
     }
 
     fn controls(&self, layout: Layout, project: Option<&ProjectEditor>, cx: &Context<Self>) -> Div {
         let active = self.player.read(cx).active();
+        let joinable = self.joinable_run(cx);
         let blocked = !self.can_toggle_playback(cx);
         let tip = if blocked {
             "Open a playable CSD or Blue project"
+        } else if joinable.is_some() {
+            "Join Score"
         } else if project.is_some_and(ProjectEditor::java_enabled) {
             "Play runs Java scripts with your permissions"
         } else if cfg!(target_os = "macos") {
@@ -266,20 +367,24 @@ impl Workbench {
         } else {
             "Play or stop (Ctrl+R)"
         };
-        let play = icon_button("Play", Glyph::Icon(IconName::Play), false, cx)
+        let label = if joinable.is_some() {
+            "Join Score"
+        } else {
+            "Play"
+        };
+        let play = icon_button(label, Glyph::Icon(IconName::Play), false, cx)
             .tooltip(tip)
-            .on_click(cx.listener(|s, _, w, cx| {
-                if !s.player.read(cx).active() {
+            .on_click(cx.listener(move |s, _, w, cx| {
+                let current = match joinable {
+                    Some(run) => s.joinable_run(cx) == Some(run),
+                    None => !s.player.read(cx).active(),
+                };
+                if current {
                     s.toggle_csd(w, cx);
                 }
             }));
-        let stop = icon_button("Stop playback", Glyph::Stop, false, cx).on_click(cx.listener(
-            |s, _, w, cx| {
-                if s.player.read(cx).active() {
-                    s.toggle_csd(w, cx);
-                }
-            },
-        ));
+        let stop = icon_button("Stop playback", Glyph::Stop, false, cx)
+            .on_click(cx.listener(|s, _, _, cx| s.stop_playback(cx)));
 
         let audio = (layout.width >= 354.).then(|| {
             let audio = icon_button("Project Audio", Glyph::Icon(IconName::Power), false, cx)
@@ -289,7 +394,11 @@ impl Workbench {
         control_row(
             layout,
             |cue| self.cue_button(cue, project, cx),
-            control("blue-play", play, !blocked && !active),
+            control(
+                "blue-play",
+                play,
+                !blocked && (!active || joinable.is_some()),
+            ),
             control("blue-stop", stop, active),
             audio,
         )
@@ -301,11 +410,20 @@ impl Workbench {
             _ => None,
         };
         let controls = self.controls(layout, project, cx);
+        let player = self.player.read(cx);
+        let clock = player.shared_score_beat().map_or_else(
+            || {
+                player
+                    .elapsed()
+                    .map_or(PlayheadClock::Idle, PlayheadClock::Elapsed)
+            },
+            PlayheadClock::SharedBeat,
+        );
         let cards = display::cards(
             layout,
             project.and_then(ProjectEditor::transport),
             self.preview_range(cx),
-            self.player.read(cx).elapsed(),
+            clock,
             cx,
         );
         bar(layout, controls, cards, cx)
@@ -479,8 +597,8 @@ fn live(cx: &App) -> Div {
 }
 
 // Keep precise coordinates available even when card values truncate.
-pub(super) fn details(t: &Transport, range: RenderRange, elapsed: Option<f64>) -> Vec<String> {
-    let (beat, seconds) = format::display_position(t, range.start, elapsed);
+pub(super) fn details(t: &Transport, range: RenderRange, clock: PlayheadClock) -> Vec<String> {
+    let (beat, seconds) = format::display_position(t, range.start, clock);
     let mut lines = vec![format!("Beat {beat}"), format::clock(seconds)];
     let end = if range.end > range.start {
         range.end
@@ -500,4 +618,59 @@ pub(super) fn details(t: &Transport, range: RenderRange, elapsed: Option<f64>) -
         lines.push(format!("{label}  {text}"));
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cue, LiveScore};
+    use crate::{engine::LauncherCommand, project::ProjectEditor};
+
+    #[test]
+    fn shared_cues_use_compiled_end_and_skip_the_exclusive_loop_endpoint() {
+        let mut t = ProjectEditor::untitled().transport().unwrap().clone();
+        // The authored GenericScore box is four beats. Its compiled note is one beat.
+        t.score_end = 4.;
+        t.patch.range.start = 0.;
+        t.patch.range.end = -1.;
+        t.markers = vec![
+            ("outside left".into(), 0.1),
+            ("first".into(), 0.5),
+            ("loop end".into(), 0.75),
+            ("compiled end".into(), 1.),
+            ("outside right".into(), 2.),
+        ];
+        let live = LiveScore {
+            beat: 0.75,
+            end: 1.,
+            loop_range: None,
+        };
+        assert!(matches!(
+            live.command(Cue::Loop, &t),
+            Some(LauncherCommand::Loop(Some((0., 1.))))
+        ));
+        assert!(live.command(Cue::Next, &t).is_none());
+        let mut looped = LiveScore {
+            beat: 0.3,
+            loop_range: Some((0.25, 0.75)),
+            ..live
+        };
+        assert!(matches!(
+            looped.command(Cue::Next, &t),
+            Some(LauncherCommand::Seek(0.5))
+        ));
+        assert!(matches!(
+            looped.command(Cue::Previous, &t),
+            Some(LauncherCommand::Seek(0.25))
+        ));
+        looped.beat = 0.5;
+        assert!(looped.command(Cue::Next, &t).is_none());
+        assert!(matches!(
+            looped.command(Cue::Rewind, &t),
+            Some(LauncherCommand::Seek(0.25))
+        ));
+        assert!(matches!(
+            looped.command(Cue::Loop, &t),
+            Some(LauncherCommand::Loop(None))
+        ));
+    }
 }

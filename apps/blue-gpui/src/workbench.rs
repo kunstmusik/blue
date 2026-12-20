@@ -1037,14 +1037,50 @@ impl Workbench {
             }
     }
 
+    fn joinable_run(&self, cx: &App) -> Option<u64> {
+        let status = self.player.read(cx).clips_status()?;
+        let state = status.state.as_ref()?;
+        (status.score_end.is_some()
+            && !state.score_participating
+            && state.transport == blue_host::engine::ScheduledTransport::Playing)
+            .then_some(status.run)
+    }
+
+    fn stop_playback(&mut self, cx: &mut Context<Self>) {
+        self.player.update(cx, |player, cx| {
+            player.stop();
+            cx.notify();
+        });
+    }
+
     fn toggle_csd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Stopping a running or preparing performance must always work,
-        // including while an inspector field is incomplete.
+        // Project Play joins a rolling launcher. The explicit Stop control
+        // remains unconditional, including during startup or a local draft.
+        if let Some(run) = self.joinable_run(cx) {
+            if let Playback::Project(project) = &self.playback {
+                let project = project.clone();
+                let result = self.player.update(cx, |player, cx| {
+                    let editor = project.read(cx);
+                    if !editor.can_set_range(cx) {
+                        return Err(
+                            "Apply or discard pending edits before joining the Score.".to_owned()
+                        );
+                    }
+                    let history = editor.history().ok_or("The project closed.")?;
+                    player.command_clips_for(
+                        history.document(),
+                        run,
+                        crate::engine::LauncherCommand::PlayScore,
+                    )
+                });
+                if let Err(reason) = result {
+                    files::alert(&reason, window, cx);
+                }
+            }
+            return;
+        }
         if self.player.read(cx).active() {
-            self.player.update(cx, |player, cx| {
-                player.stop();
-                cx.notify();
-            });
+            self.stop_playback(cx);
             return;
         }
         if !self.settle_timeline_edits(window, cx) {
@@ -1086,18 +1122,28 @@ impl Workbench {
                             window,
                             cx,
                             |player, plan, scope, meters, cx| {
-                                let live = project
-                                    .read(cx)
-                                    .history()
-                                    .and_then(|history| plan.live_state(history.document()).ok());
-                                player.start_plan(
-                                    plan,
-                                    (live, candidate),
-                                    scope.directory(),
-                                    scope.looping(),
-                                    meters,
-                                    cx,
-                                );
+                                let doc =
+                                    project.read(cx).history().map(|history| history.document());
+                                let live = doc.and_then(|doc| plan.live_state(doc).ok());
+                                if let Some(document) = doc.filter(|doc| doc.has_launch_items()) {
+                                    player.start_score_with_clips(
+                                        (document.clone(), plan),
+                                        (live, candidate),
+                                        scope.directory(),
+                                        scope.looping(),
+                                        meters,
+                                        cx,
+                                    );
+                                } else {
+                                    player.start_plan(
+                                        plan,
+                                        (live, candidate),
+                                        scope.directory(),
+                                        scope.looping(),
+                                        meters,
+                                        cx,
+                                    );
+                                }
                             },
                         );
                     });

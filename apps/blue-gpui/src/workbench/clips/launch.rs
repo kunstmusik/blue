@@ -23,6 +23,9 @@ pub(super) enum TransportAction {
     StopAll,
     Cancel(u64),
     CancelTrack(u64, u32),
+    PlayScore,
+    Return(u32, bool),
+    ReturnAll,
 }
 
 #[derive(Default)]
@@ -180,6 +183,9 @@ enum ActionState {
         preparing_clips: bool,
     },
     Cancel(Option<u64>),
+    PlayScore(Option<(ScheduledTransport, bool)>),
+    ReturnTrack(Option<ScheduledTransport>, Option<TrackActionState>),
+    ReturnAll(Option<ScheduledTransport>, Vec<(u32, TrackActionState)>),
 }
 
 #[derive(PartialEq)]
@@ -276,6 +282,27 @@ fn pending_for_request(
                     .is_some_and(|pending| pending.command_id == native)
         })
         .then_some(native)
+}
+
+fn can_return(track: &ClipTrackState) -> bool {
+    track
+        .pending
+        .map_or(track.source != ClipSource::Score, |pending| {
+            pending.source != ClipSource::Score
+        })
+}
+
+fn return_track_keys(status: &LauncherStatus) -> Vec<u32> {
+    let Some(state) = &status.state else {
+        return vec![];
+    };
+    // One native reservation supersedes the selected Tracks together.
+    state
+        .tracks
+        .iter()
+        .filter(|track| can_return(track))
+        .map(|track| track.track_key)
+        .collect()
 }
 
 fn grid(value: ClipLaunchQuantization) -> ClipGrid {
@@ -507,6 +534,39 @@ impl Clips {
         })
     }
 
+    pub(super) fn play_score_action(&self, cx: &App) -> (&'static str, bool) {
+        match self
+            .playback
+            .status
+            .as_ref()
+            .and_then(|status| status.state.as_ref())
+        {
+            Some(state) if state.transport == ScheduledTransport::Playing => (
+                "Join Score",
+                !state.score_participating
+                    && self
+                        .playback
+                        .status
+                        .as_ref()
+                        .is_some_and(|s| s.score_end.is_some()),
+            ),
+            Some(state) => ("Play Score", state.transport == ScheduledTransport::Parked),
+            None => ("Play Score", !self.player.read(cx).active()),
+        }
+    }
+
+    pub(super) fn return_track_available(&self, key: u32) -> bool {
+        self.track_feedback(key).is_some_and(can_return)
+    }
+
+    pub(super) fn return_tracks(&self) -> Vec<u32> {
+        self.playback
+            .status
+            .as_deref()
+            .map(return_track_keys)
+            .unwrap_or_default()
+    }
+
     fn playback_command(&self, action: &TransportAction) -> Option<LauncherCommand> {
         let view = self.snapshot.as_ref()?;
         let grid = grid(view.launch_quantization);
@@ -560,6 +620,27 @@ impl Clips {
             TransportAction::CancelTrack(request, track) => {
                 LauncherCommand::CancelTrack(*request, *track)
             }
+            TransportAction::PlayScore => LauncherCommand::PlayScore,
+            TransportAction::Return(track, immediate) => {
+                if !self.return_track_available(*track) {
+                    return None;
+                }
+                LauncherCommand::Return(
+                    vec![*track],
+                    if *immediate {
+                        ClipGrid::Immediate
+                    } else {
+                        grid
+                    },
+                )
+            }
+            TransportAction::ReturnAll => {
+                let tracks = self.return_tracks();
+                if tracks.is_empty() {
+                    return None;
+                }
+                LauncherCommand::Return(tracks, grid)
+            }
         };
         Some(command)
     }
@@ -593,6 +674,26 @@ impl Clips {
             }
             TransportAction::CancelTrack(request, key) => {
                 ActionState::Cancel(pending_for_request(status, *request, Some(*key)))
+            }
+            TransportAction::PlayScore => ActionState::PlayScore(
+                status
+                    .and_then(|status| status.state.as_ref())
+                    .map(|state| (state.transport, state.score_participating)),
+            ),
+            TransportAction::Return(track, _) => ActionState::ReturnTrack(
+                status
+                    .and_then(|status| status.state.as_ref())
+                    .map(|state| state.transport),
+                track_in(status, *track).map(TrackActionState::from),
+            ),
+            TransportAction::ReturnAll => {
+                let state = status.and_then(|status| status.state.as_ref());
+                let tracks = state
+                    .into_iter()
+                    .flat_map(|state| &state.tracks)
+                    .map(|track| (track.track_key, TrackActionState::from(track)))
+                    .collect();
+                ActionState::ReturnAll(state.map(|state| state.transport), tracks)
             }
         })
     }
@@ -646,8 +747,11 @@ impl Clips {
             (TransportAction::Scene(scene), LauncherCommand::Scene { .. }) => Some(scene.clone()),
             _ => None,
         };
-        let needs_commit = matches!(&command, LauncherCommand::Scene { changes, .. }
-            if changes.iter().any(|change| matches!(change, LauncherChange::Play { .. })));
+        let needs_commit = matches!(
+            command,
+            LauncherCommand::PlayScore | LauncherCommand::Return(..)
+        ) || matches!(&command, LauncherCommand::Scene { changes, .. }
+                if changes.iter().any(|change| matches!(change, LauncherChange::Play { .. })));
         if needs_commit
             && self
                 .playback
@@ -665,11 +769,43 @@ impl Clips {
                 }))
         {
             files::alert(
-                "Apply or discard pending project edits before launching Clips.",
+                "Apply or discard pending project edits before starting playback.",
                 window,
                 cx,
             );
             return false;
+        }
+
+        if matches!(command, LauncherCommand::PlayScore) && actual.is_none() {
+            // Cold Score starts use the same compilation, fallback and
+            // publication fences as the top-level Play command.
+            if self.player.read(cx).active() {
+                files::alert(
+                    "Stop the current performance before playing Score.",
+                    window,
+                    cx,
+                );
+                return false;
+            }
+            let Some(owner) = self.owner.upgrade() else {
+                return false;
+            };
+            let main = owner.read(cx).main_window;
+            let play = |window: &mut Window, cx: &mut App| {
+                if crate::window_content_id(window, cx) != Some(owner.entity_id()) {
+                    return false;
+                }
+                owner.update(cx, |owner, cx| owner.toggle_csd(window, cx));
+                true
+            };
+            // The Score preparation completion belongs to the main
+            // Workbench window even when this launcher is detached.
+            return if main == window.window_handle() {
+                play(window, cx)
+            } else {
+                main.update(cx, |_, window, cx| play(window, cx))
+                    .unwrap_or(false)
+            };
         }
 
         let result = self.player.update(cx, |player, cx| {
@@ -777,8 +913,8 @@ impl Clips {
 #[cfg(test)]
 mod tests {
     use super::{
-        Playback, bin_action_state, grid, pending_for_request, project_bin, scene_changes,
-        sounding_scene, track_stop,
+        Playback, bin_action_state, can_return, grid, pending_for_request, project_bin,
+        return_track_keys, scene_changes, sounding_scene, track_stop,
     };
     use crate::engine::{
         LauncherBinding, LauncherChange, LauncherCommand, LauncherResult, LauncherStatus,
@@ -808,6 +944,9 @@ mod tests {
             document: "project".into(),
             revision: 1,
             run: 7,
+            ordinary: false,
+            score_clock: None,
+            score_end: Some(16.),
             state: Some(Arc::new(ClipSessionState {
                 frame: 0,
                 run_token: 1,
@@ -818,6 +957,7 @@ mod tests {
                 ksmps: 64,
                 transport: ScheduledTransport::Playing,
                 score_participating: false,
+                loop_range: None,
                 tracks,
                 results: vec![],
                 effects: vec![],
@@ -997,5 +1137,31 @@ mod tests {
         preparing.state = None;
         assert!(playback.preparing_at(Some(&preparing)));
         assert!(!playback.preparing_at(Some(&sounding)));
+    }
+    #[test]
+    fn return_controls_allow_tracks_before_join_without_skipping_queued_changes() {
+        let stopped = track(1, ClipSource::Stopped, None);
+        let clip = track(2, ClipSource::Clip(12), None);
+        let pending = track(3, ClipSource::Clip(13), Some((31, ClipSource::Stopped)));
+        assert!(can_return(&stopped));
+        assert!(can_return(&clip));
+        assert!(can_return(&pending));
+        assert!(can_return(&track(
+            4,
+            ClipSource::Score,
+            Some((32, ClipSource::Clip(14)))
+        )));
+        assert!(!can_return(&track(
+            5,
+            ClipSource::Stopped,
+            Some((33, ClipSource::Score))
+        )));
+        let unjoined = status(vec![stopped.clone(), clip.clone()]);
+        assert!(!unjoined.state.as_ref().unwrap().score_participating);
+        assert_eq!(return_track_keys(&unjoined), vec![1, 2]);
+        assert_eq!(
+            return_track_keys(&status(vec![stopped, clip, pending])),
+            vec![1, 2, 3]
+        );
     }
 }
