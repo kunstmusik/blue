@@ -71,8 +71,6 @@ impl MeterLayout {
     }
 }
 
-// Phase 65 reads the owner and strip map when projecting lanes onto Mixer.
-#[allow(dead_code)]
 impl MeterLayout {
     pub(crate) fn document(&self) -> &str {
         &self.document
@@ -108,8 +106,6 @@ pub(crate) struct MeterLane {
     pub max_peak: f32,
 }
 
-// Mixer uses these take-once peak maxima in Phase 65.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct MeterFrame {
     pub pass: MeterPassId,
@@ -119,7 +115,6 @@ pub(crate) struct MeterFrame {
     pub lanes: Vec<MeterLane>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) enum MeterObservation {
     /// No active playback pass.
@@ -187,11 +182,27 @@ impl MeterPass {
         let trailer = 8 + count * 8;
         let mut bytes = vec![0; trailer + 8];
         let mut levels = vec![(0., 0.); count];
-        while pipe.read_exact(&mut bytes).is_ok() {
+        loop {
+            // A clean end after a complete packet may precede the Player's last
+            // poll. Preserve it. Never leave old levels live on a broken stream.
+            let received = match pipe.read(&mut bytes) {
+                Ok(0) => return,
+                Ok(n) => n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    self.invalidate();
+                    return;
+                }
+            };
+            if pipe.read_exact(&mut bytes[received..]).is_err() {
+                self.invalidate();
+                return;
+            }
             let sequence = u64::from_le_bytes(bytes[..8].try_into().unwrap());
             // Never treat the next frame's sequence as an absent lane. An
             // invalid boundary leaves no reliable point to resume decoding.
             if bytes[trailer..] != (!sequence).to_le_bytes() {
+                self.invalidate();
                 return;
             }
             if sequence == 0 || !decode_levels(&bytes[8..trailer], &mut levels) {
@@ -215,10 +226,15 @@ impl MeterPass {
         }
     }
 
+    fn invalidate(&self) {
+        if let Ok(mut samples) = self.samples.lock() {
+            *samples = Samples::default();
+        }
+    }
+
     // The current pass owns all consumption. A frame retains the latest values,
     // and each consume transfers the independent lane maxima accumulated since
     // the preceding consume. Repeated reads of one sequence add no peak.
-    #[allow(dead_code)]
     pub(super) fn consume(&self) -> MeterObservation {
         if let Ok(mut samples) = self.samples.lock()
             && samples.sequence != 0
@@ -242,7 +258,6 @@ impl MeterPass {
 
     // Serialize clear against publication. The returned boundary lets the
     // display discard previously consumed peaks from the cleared strip.
-    #[allow(dead_code)]
     pub(super) fn clear_peaks(&self, pass: MeterPassId, strip_id: &str) -> Option<u64> {
         if self.id != pass {
             return None;
@@ -358,6 +373,22 @@ mod tests {
         for truncation in 1..valid.len() {
             let pass = meter_pass();
             pass.read(&valid[..truncation]);
+            assert!(matches!(
+                pass.consume(),
+                MeterObservation::Unavailable { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_broken_packet_retires_previously_valid_levels() {
+        let pass = meter_pass();
+        let levels = [(0.5, 1.); 4];
+        let mut bytes = packet(&pass, &[(1, levels), (2, levels)]);
+        let end = bytes.len();
+        bytes[end - 1] ^= 1;
+        for input in [&bytes[..end - 1], &bytes[..]] {
+            pass.read(input);
             assert!(matches!(
                 pass.consume(),
                 MeterObservation::Unavailable { .. }

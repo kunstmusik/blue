@@ -6,10 +6,8 @@ mod meter_signals;
 
 use gpui_kit::{Context, SharedString, Task};
 use meter::MeterPass;
-pub(crate) use meter::{MeterLayout, MeterStrip, meter_layout_supported};
-// The display consumes these types in Phase 65.
-#[allow(unused_imports)]
 pub(crate) use meter::{MeterFrame, MeterLane, MeterObservation, MeterPassId};
+pub(crate) use meter::{MeterLayout, MeterStrip, meter_layout_supported};
 use output::{Log, capture};
 use std::{
     env,
@@ -352,8 +350,6 @@ impl Player {
         self.launch_project(source, cwd, looping, Some(layout), cx);
     }
 
-    // The Mixer display consumes these observations from its Player in Phase 65.
-    #[allow(dead_code)]
     pub(crate) fn consume_meters(&self) -> MeterObservation {
         match &self.run {
             None => MeterObservation::Idle,
@@ -365,7 +361,6 @@ impl Player {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn clear_meter_peaks(&self, pass: MeterPassId, strip_id: &str) -> Option<u64> {
         self.meter_pass()?.clear_peaks(pass, strip_id)
     }

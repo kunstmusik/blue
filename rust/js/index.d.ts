@@ -135,6 +135,12 @@ export interface MixerSend {
 
 export type MixerTap = 'pre' | 'post';
 
+export type MixerMeterProfile =
+  | 'peak-rms-linear-plus-6'
+  | 'peak-rms-mixing-plus-6'
+  | 'k20-rms-peak'
+  | 'k14-rms-peak'
+  | 'k12-rms-peak';
 export type MixerPanMode = 'balance' | 'stereoPan' | 'dualPan';
 export type MixerPanControl = 'position' | 'width' | 'left' | 'right';
 export type MixerPanLaw = 0 | -3 | -4.5 | -6;
@@ -205,6 +211,10 @@ export interface MixerChannel {
 
 export interface MixerSnapshot {
   enabled: boolean;
+  metersEnabled: boolean;
+  meterProfile: MixerMeterProfile;
+  /** Authored realtime output lanes, or null when the channel count cannot be used. */
+  outputChannels: number | null;
   extraRenderTime: number;
   panningEnabled: boolean;
   panLawDb: MixerPanLaw;
@@ -256,6 +266,8 @@ export type MixerEdit =
       effect: EffectTransfer;
     }
   | { type: 'setEnabled'; enabled: boolean }
+  | { type: 'setMetersEnabled'; enabled: boolean }
+  | { type: 'setMeterProfile'; profile: MixerMeterProfile }
   | { type: 'setExtraRenderTime'; beats: number }
   | { type: 'renameGroup'; association: string; name: string }
   | { type: 'setChannelGates'; target: string; muted?: boolean; solo?: boolean }

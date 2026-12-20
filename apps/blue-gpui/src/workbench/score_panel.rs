@@ -22,7 +22,7 @@ const REGIONS: [DockPlacement; 4] = [
     DockPlacement::Bottom,
 ];
 
-fn visible_tab(area: &DockArea, panel: PanelId) -> Option<(DockPlacement, NodeId)> {
+pub(super) fn visible_tab(area: &DockArea, panel: PanelId) -> Option<(DockPlacement, NodeId)> {
     REGIONS.into_iter().find_map(|placement| {
         if placement != DockPlacement::Center && !area.is_dock_open(placement) {
             return None;

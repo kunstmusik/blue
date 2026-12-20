@@ -619,6 +619,35 @@ shows the embedded opcodes read-only. **OK** applies the whole draft as one
 undo step. **Cancel** discards it. If the project changes in another window
 or Save As changes the path, cancel and reopen the definition.
 
+### Read mixer levels
+
+Open **Mixer Settings** with the gear and check **Enable Meters**. Enable
+the Mixer and press **Play** to measure the next performance. A new project
+has meters selected and the Mixer bypassed. Older projects without meter
+settings open with meters off.
+
+The bar shows RMS level. The light marker holds a sample peak for one second.
+A red indicator latches for two seconds at or above 0 dBFS. The number holds
+the loudest peak on any output for this pass. **-inf** means idle or below
+the display floor. A dash means readings are unavailable. When outputs
+outnumber screen pixels, each visible column shows the loudest values and
+any overload among its neighboring outputs.
+
+Click the meter or the number, or focus either and press **Enter** or **Space**,
+to clear the strip's peaks and clip indicators. Playback and saved settings
+stay unchanged. Right-click or press **Shift+F10** for **Clear Meter**,
+**Disable Meters** or a profile choice.
+
+- **Peak/RMS** gives more space to levels above −20 dBFS.
+- **Peak/RMS Linear** spaces decibels evenly from −60 to +6 dBFS.
+- **K20**, **K14** and **K12** mark zero at −20, −14 and −12 dBFS RMS.
+  These are visual references. Peak numbers and clipping stay in dBFS.
+  Monitor calibration is separate.
+
+Profile and enablement changes are undoable and saved in the project.
+They stop playback. Press **Play** again to hear the project with the new
+settings. See the [engine requirements](#play-audio) if readings are unavailable.
+
 ### Apply and save
 
 Switching tabs keeps your edits. Choosing a different score or instrument

@@ -162,6 +162,13 @@ fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
             0,
         ),
         (MixerEdit::SetExtraRenderTime { beats: 0.75 }, 0),
+        (MixerEdit::SetMetersEnabled { enabled: true }, 0),
+        (
+            MixerEdit::SetMeterProfile {
+                profile: "k20-rms-peak".into(),
+            },
+            0,
+        ),
         (
             MixerEdit::SetChannelGates {
                 target: channels[4].id.clone(),

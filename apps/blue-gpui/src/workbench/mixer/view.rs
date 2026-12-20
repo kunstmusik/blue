@@ -3,6 +3,7 @@ use super::{
     drafts::{Field, MixerDraft, format_beats},
     inserts::Scope,
     level::MIN_HEIGHT as MIN_FADER_HEIGHT,
+    meters::view::PEAK_HEIGHT,
 };
 use crate::style::{palette, unit};
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, MixerEntryKind, MixerTap};
@@ -50,6 +51,11 @@ impl Render for MixerPanel {
         };
 
         let channels = &state.mixer.channels;
+        let peak_height = if state.mixer.meters_enabled {
+            PEAK_HEIGHT
+        } else {
+            0.
+        };
         let rem = window.rem_size();
         let mut index = 0;
         let mut group_index: usize = 0;
@@ -195,7 +201,9 @@ impl Render for MixerPanel {
                         div()
                             .flex()
                             .h_full()
-                            .min_h(unit(MIN_STRIP_HEIGHT + self.pan_section_height()))
+                            .min_h(unit(
+                                MIN_STRIP_HEIGHT + self.pan_section_height() + peak_height,
+                            ))
                             .child(
                                 div()
                                     .id("mixer-channels-scroll")
@@ -341,6 +349,14 @@ impl MixerPanel {
         let master = channel.kind == MixerChannelKind::Master;
         let (display, is_fallback) = display_name_parts(channel, index);
         let displayed_level = self.displayed_level(channel);
+        let meters = self.state.as_ref().unwrap().mixer.meters_enabled;
+        let peak = meters
+            .then(|| self.meter_peak(index, channel, &display, scope, cx))
+            .flatten();
+        let meter = meters
+            .then(|| self.meter_area(index, channel, &display, scope, cx))
+            .flatten();
+        let level_height = LEVEL_HEIGHT + if meters { PEAK_HEIGHT } else { 0. };
         let strip = div()
             .id(SharedString::from(format!("mixer-strip-{}", channel.id)))
             .debug_selector(move || format!("mixer-strip-{index}"))
@@ -402,12 +418,24 @@ impl MixerPanel {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(unit(LEVEL_HEIGHT))
+                    .min_h(unit(level_height))
                     .items_center()
                     .border_y_1()
                     .border_color(rgba(palette::DIVIDER))
                     .child(section_label("LEVEL".into()))
-                    .child(self.fader(index, channel, &display, displayed_level, scope, cx))
+                    .children(peak)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h(unit(MIN_FADER_HEIGHT))
+                            .w_full()
+                            .px(unit(1.))
+                            .gap(unit(2.))
+                            .justify_center()
+                            .child(self.fader(index, channel, &display, displayed_level, scope, cx))
+                            .children(meter),
+                    )
                     .child(self.level_readout(index, channel, displayed_level, scope, cx)),
             )
             .child(self.chain_view(

@@ -1,8 +1,8 @@
 //! Read projections and reversible edits for the authored mixer.
 use super::{
-    DEFAULT_PAN_LAW_DB, Effect, EffectEdit, EffectSnapshot, EffectTransfer, Entry, LISTS, MASTER,
-    MixerChannelSlot, MixerSend, PAN_LAWS_DB, SendTransfer, UNLINKED_ASSOCIATION,
-    automation::PARAMETERS, gates, valid_text,
+    DEFAULT_PAN_LAW_DB, Effect, EffectEdit, EffectSnapshot, EffectTransfer, Entry,
+    LEGACY_METER_PROFILE, LISTS, MASTER, METER_PROFILES, MixerChannelSlot, MixerSend, PAN_LAWS_DB,
+    SendTransfer, UNLINKED_ASSOCIATION, automation::PARAMETERS, gates, valid_text,
 };
 use super::{
     routing::{MixerOutputChoice, MixerRoutingIssue, RouteKey, RoutingGraph},
@@ -17,6 +17,7 @@ use crate::project::{
         target_key,
     },
     operation::{named, named_patch},
+    properties::channel_count,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, mem};
@@ -147,6 +148,10 @@ impl TryFrom<String> for MixerPanControl {
 #[serde(rename_all = "camelCase")]
 pub struct MixerSnapshot {
     pub enabled: bool,
+    pub meters_enabled: bool,
+    pub meter_profile: String,
+    /// Realtime output lanes, including when metering or the mixer is disabled.
+    pub output_channels: Option<u32>,
     pub extra_render_time: f64,
     pub panning_enabled: bool,
     pub pan_law_db: f64,
@@ -228,6 +233,12 @@ pub enum MixerEdit {
     },
     SetEnabled {
         enabled: bool,
+    },
+    SetMetersEnabled {
+        enabled: bool,
+    },
+    SetMeterProfile {
+        profile: String,
     },
     SetExtraRenderTime {
         beats: f64,
@@ -349,6 +360,9 @@ impl MixerEdit {
             Self::SetOutput { .. } => "Set Channel Output",
             Self::SetEnabled { enabled: true } => "Enable Mixer",
             Self::SetEnabled { enabled: false } => "Disable Mixer",
+            Self::SetMetersEnabled { enabled: true } => "Enable Mixer Meters",
+            Self::SetMetersEnabled { enabled: false } => "Disable Mixer Meters",
+            Self::SetMeterProfile { .. } => "Set Mixer Meter Profile",
             Self::SetExtraRenderTime { .. } => "Set Extra Render Time",
             Self::RenameGroup { .. } => "Rename Channel List Group",
             Self::SetChannelGates {
@@ -421,6 +435,8 @@ pub(in crate::project) enum MixerAction {
     Routing(RoutingAction),
     Send(SendAction),
     RestoreEnabled(bool),
+    RestoreMetersEnabled(bool),
+    RestoreMeterProfile(String),
     RestoreExtraRenderTime(f64),
     RestoreGroupNames {
         association: String,
@@ -521,7 +537,7 @@ impl ProjectDocument {
         }
         Some((
             mixer.sources.len() + mixer.subs.len() + 1,
-            project.properties.channels.trim().parse().ok()?,
+            channel_count(&project.properties.channels)?,
         ))
     }
 
@@ -549,6 +565,9 @@ impl ProjectDocument {
         let Some(project) = self.project() else {
             return MixerSnapshot {
                 enabled: false,
+                meters_enabled: false,
+                meter_profile: LEGACY_METER_PROFILE.into(),
+                output_channels: None,
                 extra_render_time: 0.,
                 panning_enabled: false,
                 pan_law_db: DEFAULT_PAN_LAW_DB,
@@ -678,6 +697,9 @@ impl ProjectDocument {
             .collect();
         MixerSnapshot {
             enabled: mixer.enabled,
+            meters_enabled: mixer.meters,
+            meter_profile: mixer.profile.clone(),
+            output_channels: channel_count(&project.properties.channels),
             extra_render_time: mixer.extra,
             panning_enabled: mixer.panning,
             pan_law_db: mixer.law,
@@ -850,6 +872,26 @@ impl ProjectDocument {
                     return Ok(None);
                 }
                 MixerAction::RestoreEnabled(mem::replace(current, *enabled))
+            }
+            MixerAction::Edit(MixerEdit::SetMetersEnabled { enabled })
+            | MixerAction::RestoreMetersEnabled(enabled) => {
+                let current = &mut self.current.as_mut().unwrap().mixer.meters;
+                if *enabled == *current {
+                    return Ok(None);
+                }
+                MixerAction::RestoreMetersEnabled(mem::replace(current, *enabled))
+            }
+            MixerAction::Edit(MixerEdit::SetMeterProfile { profile })
+            | MixerAction::RestoreMeterProfile(profile) => {
+                if !METER_PROFILES.contains(&profile.as_str()) {
+                    return Err(EditError::InvalidMixerMeterProfile);
+                }
+                let current = &mut self.current.as_mut().unwrap().mixer.profile;
+                if *profile == *current {
+                    return Ok(None);
+                }
+                mem::swap(current, profile);
+                MixerAction::RestoreMeterProfile(mem::take(profile))
             }
             MixerAction::Edit(MixerEdit::SetExtraRenderTime { beats })
             | MixerAction::RestoreExtraRenderTime(beats) => {

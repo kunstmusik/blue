@@ -2,6 +2,10 @@
 //! as ProjectProperties. Keep field name, type, default and write order together.
 use super::xml::{Element, Issue, Result, Writer};
 
+pub(super) fn channel_count(value: &str) -> Option<u32> {
+    value.trim().parse().ok().filter(|n| (1..=256).contains(n))
+}
+
 macro_rules! properties {
     ($($name:literal => $field:ident : $ty:ty = $default:expr),+ $(,)?) => {
         #[derive(Clone, Debug)]

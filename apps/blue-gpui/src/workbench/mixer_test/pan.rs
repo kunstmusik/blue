@@ -1,7 +1,7 @@
 use super::*;
 use crate::workbench::PanelKey;
 use blue_data::project::{MixerEdit, MixerPanMode, ProjectOperation};
-use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, Pixels, Point, point, px, size};
+use gpui_kit::{Keystroke, Pixels, Point, point, px, size};
 
 const GEAR: &str = "mixer-settings-gear";
 const ENABLED: &str = "mixer-panning-enabled";
@@ -31,17 +31,6 @@ fn focus_label(view: &mut VisualTestContext) -> Option<String> {
     tree["nodes"][focused]["aria"]["label"]
         .as_str()
         .map(str::to_owned)
-}
-
-fn space(view: &mut VisualTestContext) {
-    let keystroke = Keystroke::parse("space").unwrap();
-    view.simulate_event(KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    view.simulate_event(KeyUpEvent { keystroke });
-    view.run_until_parked();
 }
 
 fn choose(view: &mut VisualTestContext, selector: &'static str) {
@@ -381,9 +370,10 @@ fn default_mixer_rail_keeps_settings_and_the_mode_menu_reachable(cx: &mut TestAp
     view.simulate_accessibility_activation();
     click(&mut view, GEAR);
     assert!(view.debug_bounds("mixer-settings-form").is_some());
+    assert_eq!(focus_label(&mut view).as_deref(), Some("Enable Meters"));
+    key(&mut view, "tab");
     assert_eq!(focus_label(&mut view).as_deref(), Some("Enable Panning"));
-    // The first tab stop receives initial focus without a click.
-    space(&mut view);
+    activate_control(&mut view, "space");
     assert!(mixer(cx, &project).panning_enabled);
     key(&mut view, "tab");
     assert_eq!(focus_label(&mut view).as_deref(), Some("−3 dB (Default)"));
@@ -397,7 +387,7 @@ fn default_mixer_rail_keeps_settings_and_the_mode_menu_reachable(cx: &mut TestAp
         assert_eq!(mixer(cx, &project).pan_law_db, expected);
     }
     key(&mut view, "tab");
-    space(&mut view);
+    activate_control(&mut view, "space");
     assert!(view.debug_bounds("mixer-pan-boost-warning").is_some());
     key(&mut view, "escape");
     assert!(view.debug_bounds("mixer-settings-form").is_none());
@@ -416,7 +406,13 @@ fn default_mixer_rail_keeps_settings_and_the_mode_menu_reachable(cx: &mut TestAp
     click(&mut view, "blue-rail-Mixer");
     let rail = view.debug_bounds("blue-slideout").unwrap();
     click(&mut view, GEAR);
-    assert!(!rail.contains(&view.debug_bounds("mixer-pan-law-3").unwrap().center()));
+    // Toggle a setting outside the slideout first. The new top control
+    // moves the law row down over the rail in this constrained window.
+    let meters = "mixer-meters-enabled";
+    assert!(!rail.contains(&view.debug_bounds(meters).unwrap().center()));
+    click(&mut view, meters);
+    assert!(mixer(cx, &project).meters_enabled);
+    assert!(view.debug_bounds("blue-slideout").is_some());
     click(&mut view, "mixer-pan-law-3");
     assert_eq!(mixer(cx, &project).pan_law_db, -3.);
     assert!(view.debug_bounds("mixer-settings-form").is_some());

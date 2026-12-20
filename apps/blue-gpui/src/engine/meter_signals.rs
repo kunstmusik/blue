@@ -91,10 +91,35 @@ fn wait_for(mut check: impl FnMut() -> bool) {
     }
 }
 
-fn last_frame(player: &mut Player) -> MeterFrame {
+impl Player {
+    // Leave the completed readers attached until the test sends the next
+    // notification, so only the real Mixer consumes the accumulated maxima.
+    pub(crate) fn render_meter_test(
+        &mut self,
+        csd: &str,
+        dir: &Path,
+        meters: Option<(MeterLayout, u64)>,
+    ) {
+        self.stop();
+        self.run = Some(
+            Performance::launch(
+                &executable().unwrap(),
+                csd,
+                Some(dir),
+                false,
+                "-Wsosignal.wav",
+                self.log.clone(),
+                meters,
+            )
+            .unwrap(),
+        );
+        wait_for_output(self);
+    }
+}
+
+fn wait_for_output(player: &mut Player) {
     let run = player.run.as_mut().unwrap();
     let process = &mut run.process;
-    let receiver = process.meters.as_ref().expect("meter reader").clone();
     let mut previous = 0.;
     wait_for(|| {
         let current = process.progress.seconds().unwrap_or(0.);
@@ -105,11 +130,15 @@ fn last_frame(player: &mut Player) -> MeterFrame {
             && process
                 .meter_reader
                 .as_ref()
-                .is_some_and(thread::JoinHandle::is_finished)
+                .is_none_or(thread::JoinHandle::is_finished)
     });
     player.refresh_messages();
     assert!(previous > 0., "{}", player.messages());
-    let MeterObservation::Data(frame) = receiver.consume() else {
+}
+
+fn last_frame(player: &mut Player) -> MeterFrame {
+    wait_for_output(player);
+    let MeterObservation::Data(frame) = player.consume_meters() else {
         panic!(
             "no measured frame. Check BLUE_ENGINE_PATH and Csound. {}",
             player.messages()

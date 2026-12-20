@@ -810,3 +810,86 @@ test(
     assert.equal(doc.mixerSendMoveChoices(invalid.id)[0].issue, 'invalidSendAmount');
   },
 );
+
+test(
+  'mixer meter preferences use strict revision-bound edits and preserve default generation',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(fixture, 'utf8');
+    assert.ok(doc.load(xml, 'meters.blue', 'meters').ok);
+    const patch = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, op };
+    };
+    const apply = (op) => doc.applyMixer(patch(op));
+    const { metersEnabled, meterProfile, outputChannels, channels } = doc.mixerSnapshot();
+    assert.equal(metersEnabled, false);
+    assert.equal(meterProfile, 'peak-rms-linear-plus-6');
+    assert.equal(outputChannels, 2);
+
+    const realtime = await doc.compile();
+    const disk = await doc.compile({ disk: true });
+    const metered = await doc.compileWithBindings({ emitMetering: true });
+    assert.equal(metered.meterBindingMap.nchnls, 2);
+
+    const original = doc.saveXml();
+    const rev = doc.revision();
+    const read = doc.compile();
+    assert.equal(apply({ type: 'setMetersEnabled', enabled: false }), false);
+    assert.equal(apply({ type: 'setMeterProfile', profile: meterProfile }), false);
+    assert.throws(
+      () => apply({ type: 'setMeterProfile', profile: 'other' }),
+      /supported mixer meter profile/i,
+    );
+    for (const op of [
+      ['setMeterProfile', 'k20-rms-peak'],
+      { type: 'setMeterProfile', profile: 'k20-rms-peak', history: true },
+      { type: 'restoreMeterProfile', profile: 'k20-rms-peak' },
+      { type: 'setMeterProfile', profile: null },
+      ['setMetersEnabled', true],
+      { type: 'setMetersEnabled', enabled: 'true' },
+      { type: 'setMetersEnabled', enabled: true, history: true },
+      { type: 'restoreMetersEnabled', enabled: true },
+    ])
+      assert.throws(() => apply(op));
+    assert.equal(doc.saveXml(), original);
+    assert.equal(doc.revision(), rev);
+    assert.equal(await read, realtime);
+
+    const select = patch({ type: 'setMeterProfile', profile: 'k12-rms-peak' });
+    const pending = doc.compile();
+    assert.equal(doc.applyMixer(select), true);
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.throws(() => doc.applyMixer(select), /stale project revision/i);
+    assert.equal(apply({ type: 'setMetersEnabled', enabled: true }), true);
+    const snapshot = doc.mixerSnapshot();
+    assert.equal(snapshot.metersEnabled, true);
+    assert.equal(snapshot.meterProfile, 'k12-rms-peak');
+    assert.deepEqual(snapshot.channels, channels);
+    assert.equal(await doc.compile(), realtime);
+    assert.equal(await doc.compile({ disk: true }), disk);
+    assert.deepEqual(await doc.compileWithBindings({ emitMetering: true }), metered);
+    assert.deepEqual(await doc.compileWithBindings({ disk: true, emitMetering: true }), {
+      csdText: disk,
+    });
+
+    assert.equal(apply({ type: 'setMetersEnabled', enabled: false }), true);
+    const saved = doc.saveXml();
+    assert.match(saved, /<enableMeters>false<\/enableMeters>/);
+    assert.match(saved, /<meterProfile>k12-rms-peak<\/meterProfile>/);
+    assert.ok(doc.load(saved, 'meters-saved.blue', 'reopen').ok);
+    assert.throws(() => doc.applyMixer(select), /wrong document/i);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(doc.mixerSnapshot().metersEnabled, false);
+    assert.equal(doc.mixerSnapshot().meterProfile, 'k12-rms-peak');
+    assert.equal(doc.mixerSnapshot().outputChannels, 2);
+  },
+);

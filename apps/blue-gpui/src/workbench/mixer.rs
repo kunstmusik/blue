@@ -5,6 +5,7 @@ pub(super) use clipboard::NewEffect;
 mod drafts;
 mod inserts;
 mod level;
+mod meters;
 mod number;
 mod pan;
 mod pointer;
@@ -41,6 +42,7 @@ pub(super) struct MixerPanel {
     routing: routing::Routing,
     faders: HashMap<String, Fader>,
     level_drag: Option<LevelDrag>,
+    meters: meters::Meters,
     panners: HashMap<String, Panner>,
     pan_drag: Option<PanDrag>,
     media_revision: u64,
@@ -103,11 +105,17 @@ impl Chain {
 
 impl Workbench {
     pub(super) fn mixer_layout_changed(&self, cx: &mut App) {
-        if let Some(view) = &self.mixer
-            && let Some(pane) = self.pane_for(PanelKey::Mixer, cx)
-        {
-            let id = pane.entity_id().into();
-            let host = self.active_panel(id, cx).then(|| self.panel_window(id, cx));
+        if let Some(view) = &self.mixer {
+            let host = self.pane_for(PanelKey::Mixer, cx).and_then(|pane| {
+                let id = pane.entity_id().into();
+                let rails = self.rails.read(cx);
+                let area = rails
+                    .host(id)
+                    .map_or_else(|| self.area.clone(), |(_, area)| area);
+                (rails.active(id).is_some()
+                    || super::score_panel::visible_tab(area.read(cx), id).is_some())
+                .then(|| self.panel_window(id, cx))
+            });
             view.update(cx, |view, cx| view.presentation_changed(host, cx));
         }
     }
@@ -177,6 +185,7 @@ impl MixerPanel {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
         owner: WeakEntity<Workbench>,
+        player: &Entity<crate::engine::Player>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&project, |this, _, cx| this.refresh(cx))
@@ -193,6 +202,7 @@ impl MixerPanel {
             routing: routing::Routing::new(cx),
             faders: HashMap::new(),
             level_drag: None,
+            meters: meters::Meters::new(player),
             panners: HashMap::new(),
             pan_drag: None,
             media_revision: 0,
@@ -223,6 +233,7 @@ impl MixerPanel {
         self.pan_drag = None;
         self.dismiss_settings(cx);
         self.dismiss_send(cx);
+        self.sync_meters(cx);
         cx.notify();
     }
 
@@ -313,6 +324,7 @@ impl MixerPanel {
             .collect();
         self.refresh_panners(cx);
         self.refresh_send(cx);
+        self.sync_meters(cx);
         cx.notify();
     }
 

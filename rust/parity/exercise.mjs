@@ -733,8 +733,17 @@ function exerciseMixer(handle, edits) {
     );
   const sendKeys = new Map();
   const snapshot = () => {
-    const { enabled, extraRenderTime, channels, panningEnabled, panLawDb, panOffCenterBoost } =
-      read();
+    const {
+      enabled,
+      extraRenderTime,
+      metersEnabled,
+      meterProfile,
+      outputChannels,
+      channels,
+      panningEnabled,
+      panLawDb,
+      panOffCenterBoost,
+    } = read();
     if (sendAware) {
       const destinations = new Map(
         channels.filter(({ kind }) => kind !== 'source').map(({ name, id }) => [name, id]),
@@ -796,6 +805,9 @@ function exerciseMixer(handle, edits) {
     return {
       state: {
         enabled,
+        metersEnabled,
+        meterProfile,
+        outputChannels,
         panningEnabled,
         panLawDb,
         panOffCenterBoost,
@@ -981,6 +993,14 @@ function exerciseMixer(handle, edits) {
     { ...patch, op: { ...pan, value: '0.7' } },
     { ...patch, op: { ...pan, extra: true } },
     { ...patch, op: { ...pan, type: 'restorePanValue' } },
+    { ...patch, op: ['setMeterProfile', 'k14-rms-peak'] },
+    { ...patch, op: { type: 'setMeterProfile', profile: null } },
+    { ...patch, op: { type: 'setMeterProfile', profile: 'k14-rms-peak', extra: true } },
+    { ...patch, op: { type: 'restoreMeterProfile', profile: 'k14-rms-peak' } },
+    { ...patch, op: ['setMetersEnabled', true] },
+    { ...patch, op: { type: 'setMetersEnabled', enabled: 'true' } },
+    { ...patch, op: { type: 'setMetersEnabled', enabled: true, extra: true } },
+    { ...patch, op: { type: 'restoreMetersEnabled', enabled: true } },
     { ...patch, op: { type: 'restore' } },
     { ...patch, extra: true },
     ...badTransfers,
@@ -1037,6 +1057,8 @@ function exerciseMixer(handle, edits) {
             ? 'Mixer channel level must be a finite number from -96 to +12 dB'
             : 'Mixer channel level is under automation';
         if (error.message !== diagnostic) throw error;
+      } else if (op.type === 'setMeterProfile') {
+        if (error.message !== 'Choose a supported mixer meter profile') throw error;
       } else if (op.type === 'setPanLaw') {
         if (error.message !== 'Mixer pan law must be 0, -3, -4.5 or -6 dB') throw error;
       } else if (op.type === 'setPanValue') {

@@ -6,6 +6,7 @@ import {
   type HostSession,
   type MeterBindingMap,
   type MixerEdit,
+  type MixerMeterProfile,
   type MixerOutputChoice,
   type MixerRoutingIssue,
   type MixerSend,
@@ -27,6 +28,9 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     const undo = project.edit({ title });
     project.edit(undo);
     const mixer = project.mixerSnapshot();
+    const profile: MixerMeterProfile = mixer.meterProfile;
+    const lanes: number | null = mixer.outputChannels;
+    void lanes;
     const channel = mixer.channels[0];
     const entry = channel.pre[0];
     const choices: MixerOutputChoice[] = channel.outputChoices;
@@ -48,6 +52,8 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         ? ([{ type: 'setOutput', target: channel.id, destination }] satisfies MixerEdit[])
         : []),
       { type: 'setEnabled', enabled: !mixer.enabled },
+      { type: 'setMetersEnabled', enabled: !mixer.metersEnabled },
+      { type: 'setMeterProfile', profile },
       { type: 'setExtraRenderTime', beats: mixer.extraRenderTime + 0.5 },
       { type: 'renameGroup', association: channel.groupAssociation ?? 'group', name: 'Rhythm' },
       { type: 'setChannelGates', target: channel.id, muted: true, solo: false },
@@ -150,6 +156,16 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     edits.push({ type: 'restorePanValue', target: channel.id, control: 'width', value: 0.5 });
     // @ts-expect-error bypass takes a boolean
     edits.push({ type: 'setEnabled', enabled: 1 });
+    // @ts-expect-error meter enablement takes a boolean
+    edits.push({ type: 'setMetersEnabled', enabled: 'true' });
+    // @ts-expect-error profiles use one of the five supported keys
+    edits.push({ type: 'setMeterProfile', profile: 'unrecognized' });
+    // @ts-expect-error public edits use named fields
+    edits.push(['setMeterProfile', 'k14-rms-peak']);
+    // @ts-expect-error extra fields are rejected
+    edits.push({ type: 'setMeterProfile', profile: 'k14-rms-peak', restore: true });
+    // @ts-expect-error meter history inverses are private
+    edits.push({ type: 'restoreMeterProfile', profile: 'k14-rms-peak' });
     // @ts-expect-error tail time uses beats
     edits.push({ type: 'setExtraRenderTime', seconds: 0.75 });
     // @ts-expect-error group operations require an association

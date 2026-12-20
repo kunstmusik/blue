@@ -4,6 +4,7 @@ mod clipboard;
 mod definition;
 mod history;
 mod level;
+mod meters;
 mod number;
 mod pan;
 mod pan_audio;
@@ -76,6 +77,18 @@ fn setup_with_xml_focus(
 
 fn key(view: &mut VisualTestContext, shortcut: &str) {
     view.simulate_keystrokes(shortcut);
+    view.run_until_parked();
+}
+
+// GPUI activates a focused button on release, not just key down.
+fn activate_control(view: &mut VisualTestContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    view.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    view.simulate_event(gpui::KeyUpEvent { keystroke });
     view.run_until_parked();
 }
 

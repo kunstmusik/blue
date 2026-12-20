@@ -23,6 +23,11 @@ out aTone, aTone</instrumentText>
       </instrument>
     </instrumentAssignment>
   </arrangement>
+  <mixer>
+    <enabled>false</enabled>
+    <enableMeters>true</enableMeters>
+    <meterProfile>peak-rms-mixing-plus-6</meterProfile>
+  </mixer>
   <score>
     <soundObject type="blue.soundObject.PolyObject">
       <name>SoundObject Layer Group</name>

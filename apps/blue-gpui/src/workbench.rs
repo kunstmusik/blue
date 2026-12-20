@@ -274,6 +274,11 @@ impl Workbench {
             window,
             |this, player, window, cx| {
                 if Self::owns_window(window, cx) {
+                    // Keep one clock for all meter holds, even while a tab is
+                    // hidden. Only a visible Mixer can request a repaint.
+                    if let Some(mixer) = &this.mixer {
+                        mixer.update(cx, |mixer, cx| mixer.update_meters(cx));
+                    }
                     // A background failure must not displace a sibling tab
                     // that still owns unsaved text. Output remains available.
                     if player.read(cx).failed && !this.mixer_editing(cx) {
@@ -442,7 +447,9 @@ impl Workbench {
                     ));
                     orchestra = Some(instruments);
                     let owner = cx.weak_entity();
-                    mixer = Some(cx.new(|cx| mixer::MixerPanel::new(preview.clone(), owner, cx)));
+                    mixer = Some(
+                        cx.new(|cx| mixer::MixerPanel::new(preview.clone(), owner, &player, cx)),
+                    );
                     center.push(orchestra_tab);
                     score_editor = Some(ScorePanel::install(
                         &preview,

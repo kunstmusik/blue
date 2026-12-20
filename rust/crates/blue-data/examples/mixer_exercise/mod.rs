@@ -114,6 +114,9 @@ fn comparable_snapshot(
                 field.as_str(),
                 "enabled"
                     | "extraRenderTime"
+                    | "metersEnabled"
+                    | "meterProfile"
+                    | "outputChannels"
                     | "groups"
                     | "gates"
                     | "channels"
@@ -127,7 +130,14 @@ fn comparable_snapshot(
         state.retain(|field, _| {
             matches!(
                 field.as_str(),
-                "enabled" | "channels" | "panningEnabled" | "panLawDb" | "panOffCenterBoost"
+                "enabled"
+                    | "metersEnabled"
+                    | "meterProfile"
+                    | "outputChannels"
+                    | "channels"
+                    | "panningEnabled"
+                    | "panLawDb"
+                    | "panOffCenterBoost"
             )
         });
     }
@@ -417,6 +427,7 @@ pub(super) fn exercise_mixer(
                     EditError::InvalidMixerChannelLevel
                 }
                 "setChannelLevel" => EditError::AutomatedMixerChannelLevel,
+                "setMeterProfile" => EditError::InvalidMixerMeterProfile,
                 "setPanLaw" => EditError::InvalidMixerPanLaw,
                 "setPanValue" if !(0.0..=1.0).contains(&op["value"].as_f64().unwrap()) => {
                     EditError::InvalidMixerPanValue
@@ -442,6 +453,8 @@ pub(super) fn exercise_mixer(
                 op["type"].as_str(),
                 Some(
                     "setChannelLevel"
+                        | "setMetersEnabled"
+                        | "setMeterProfile"
                         | "setPanningEnabled"
                         | "setPanLaw"
                         | "setPanBoost"

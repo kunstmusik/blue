@@ -10,10 +10,12 @@ const {
   BSBTextField,
   Channel,
   Effect,
+  METER_PROFILE_KEYS,
   Send,
   TrackLayerGroup,
   UDOStyle,
   computeMixerGateStateForMixer,
+  isMeterProfileKey,
   projectLiveRoutingMixer,
   readProjectXml,
   sortSubChannelsForRendering,
@@ -66,6 +68,49 @@ export function mixerCases({ add }) {
   addEffectCopyCase(add, canonical);
   addRoutingCase(add, canonical);
   addSendCase(add, canonical);
+  const legacyMeters = canonical
+    .replace('<enableMeters>false</enableMeters>', '')
+    .replace('<meterProfile>peak-rms-linear-plus-6</meterProfile>', '');
+  assert.notEqual(legacyMeters, canonical);
+  add('mixer meter preferences with legacy absence and independent saved profile', legacyMeters, {
+    mixerSteps: [
+      { op: { type: 'setMetersEnabled', enabled: false }, changed: false },
+      { op: { type: 'setMetersEnabled', enabled: true }, changed: true },
+      ...[
+        ...METER_PROFILE_KEYS.filter((key) => key !== 'peak-rms-linear-plus-6'),
+        'peak-rms-linear-plus-6',
+      ].map((profile) => ({
+        op: { type: 'setMeterProfile', profile },
+        changed: true,
+      })),
+      {
+        op: { type: 'setMeterProfile', profile: 'unknown' },
+        changed: false,
+        rejected: true,
+      },
+      { op: { type: 'setMetersEnabled', enabled: false }, changed: true },
+      { op: { type: 'setMeterProfile', profile: 'k14-rms-peak' }, changed: true },
+      { op: { type: 'setMeterProfile', profile: 'k14-rms-peak' }, changed: false },
+    ],
+  });
+  add(
+    'mixer XML trims line-wrapped meter profile tokens',
+    canonical.replace(
+      '<meterProfile>peak-rms-linear-plus-6</meterProfile>',
+      '<meterProfile>\n \uFEFFk14-rms-peak\t </meterProfile>',
+    ),
+    {
+      mixerSteps: [
+        { op: { type: 'setMeterProfile', profile: 'k14-rms-peak' }, changed: false },
+        {
+          op: { type: 'setMeterProfile', profile: ' k14-rms-peak ' },
+          changed: false,
+          rejected: true,
+        },
+        { op: { type: 'setMetersEnabled', enabled: true }, changed: true },
+      ],
+    },
+  );
   add('mixer entry edits across both taps', canonical, {
     mixerSteps: [
       { op: { type: 'setEnabled', enabled: false }, changed: true },
@@ -850,6 +895,9 @@ export function mixerReference(name, xml, edits, load) {
     return {
       state: {
         enabled: m.isEnabled(),
+        metersEnabled: m.isEnableMeters(),
+        meterProfile: m.getMeterProfileKey(),
+        outputChannels: Number(project.getProjectProperties().channels),
         panningEnabled: m.isPanningEnabled(),
         panLawDb: m.getPanLawDb(),
         panOffCenterBoost: m.isPanOffCenterBoost(),
@@ -921,6 +969,9 @@ export function mixerReference(name, xml, edits, load) {
           ids,
         );
       }
+    } else if (op.type === 'setMeterProfile') {
+      assert.equal(rejected, !isMeterProfileKey(op.profile));
+      if (!rejected) mixer.setMeterProfileKey(op.profile);
     } else if (op.type === 'setPanLaw') {
       assert.equal(rejected, ![0, -3, -4.5, -6].includes(op.db));
       if (!rejected) mixer.setPanLawDb(op.db);
@@ -956,6 +1007,8 @@ export function mixerReference(name, xml, edits, load) {
         channel.setStereoPanMode(op.mode);
       } else if (op.type === 'setEnabled') {
         mixer.setEnabled(op.enabled);
+      } else if (op.type === 'setMetersEnabled') {
+        mixer.setEnableMeters(op.enabled);
       } else if (op.type === 'setExtraRenderTime') {
         mixer.setExtraRenderTime(op.beats);
       } else if (op.type === 'renameGroup') {
@@ -1038,6 +1091,8 @@ export function mixerReference(name, xml, edits, load) {
     }
     const current = snapshot(project);
     assert.equal(current.xml !== previous.xml, changed, op.type);
+    if (['setMetersEnabled', 'setMeterProfile'].includes(op.type))
+      assert.deepEqual(current.csd, previous.csd);
     if (['editEffect', 'setChannelLevel'].includes(op.type)) {
       for (const method of ['toCSD', 'toDiskCSD'])
         assert.equal(

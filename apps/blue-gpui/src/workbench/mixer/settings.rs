@@ -31,6 +31,7 @@ pub(super) struct SettingsDialog {
 
 struct SettingsForm {
     panel: WeakEntity<MixerPanel>,
+    meters_focus: FocusHandle,
     enable_focus: FocusHandle,
     law_focus: [FocusHandle; LAWS.len()],
 }
@@ -60,22 +61,9 @@ impl MixerPanel {
                     .child(Icon::empty().path("icons/settings.svg").size(unit(14.)))
                     .on_click(move |_, window, cx| {
                         let Some(panel) = view.upgrade() else { return };
-                        if !scope.current(panel.read(cx), window, cx) {
-                            return;
+                        if MixerPanel::prepare_popup(&panel, &scope, window, cx).is_some() {
+                            panel.update(cx, |panel, cx| panel.open_settings(window, cx));
                         }
-                        if panel.read(cx).draft.is_some() {
-                            let owner = panel.read(cx).owner.clone();
-                            if !owner
-                                .update(cx, |owner, cx| owner.settle_mixer(None, window, cx))
-                                .unwrap_or(false)
-                            {
-                                return;
-                            }
-                        }
-                        panel.update(cx, |panel, cx| {
-                            panel.refresh(cx);
-                            panel.open_settings(window, cx);
-                        });
                     }),
             )
     }
@@ -94,15 +82,16 @@ impl MixerPanel {
         self.cancel_slider_drag(cx);
         let view = cx.entity();
         let form = cx.new(|cx: &mut Context<SettingsForm>| {
-            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            cx.observe(&self.project, |_, _, cx| cx.notify()).detach();
             SettingsForm {
                 panel: view.downgrade(),
+                meters_focus: cx.focus_handle(),
                 enable_focus: cx.focus_handle(),
                 law_focus: std::array::from_fn(|_| cx.focus_handle()),
             }
         });
         let form_id = form.entity_id();
-        let initial_focus = form.read(cx).enable_focus.clone();
+        let initial_focus = form.read(cx).meters_focus.clone();
         let panel = view.downgrade();
         let quit = panel.clone();
         let id = window.open_dialog(cx, move |dialog, window, _| {
@@ -337,9 +326,19 @@ impl Render for SettingsForm {
         let Some(scope) = Scope::new(panel, window, cx) else {
             return form;
         };
+        let meters = state.mixer.meters_enabled;
         let enabled = state.mixer.panning_enabled;
         let boost = state.mixer.pan_off_center_boost;
         let law = state.mixer.pan_law_db;
+        let meters_scope = scope.clone();
+        let set_meters = cx.listener(move |form, checked: &bool, window, cx| {
+            form.apply(
+                &meters_scope,
+                MixerEdit::SetMetersEnabled { enabled: *checked },
+                window,
+                cx,
+            );
+        });
         let enabled_scope = scope.clone();
         let boost_scope = scope.clone();
         let set_enabled = cx.listener(move |form, checked: &bool, window, cx| {
@@ -365,6 +364,13 @@ impl Render for SettingsForm {
                 .child(message)
         };
         form.child(note("Settings apply to this project and persist in the project file."))
+            .child(
+                div().debug_selector(|| "mixer-meters-enabled".into()).child(
+                    settings_checkbox("mixer-meters-enabled", "Enable Meters", meters)
+                        .track_focus(&self.meters_focus)
+                        .on_change(move |state, _, window, cx| set_meters(&(state == CheckboxState::Checked), window, cx)),
+                ),
+            )
             .child(div()
                 .flex()
                 .items_center()

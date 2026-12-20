@@ -27,7 +27,14 @@ pub(super) use effects::{Effect, Entry, Send};
 
 pub(super) const UNLINKED_ASSOCIATION: &str = "null";
 const MASTER: &str = "Master";
-const METER_PROFILE: &str = "peak-rms-linear-plus-6";
+const LEGACY_METER_PROFILE: &str = "peak-rms-linear-plus-6";
+const METER_PROFILES: [&str; 5] = [
+    LEGACY_METER_PROFILE,
+    "peak-rms-mixing-plus-6",
+    "k20-rms-peak",
+    "k14-rms-peak",
+    "k12-rms-peak",
+];
 const DEFAULT_PAN_LAW_DB: f64 = -3.0;
 const PAN_LAWS_DB: [f64; 4] = [0.0, DEFAULT_PAN_LAW_DB, -4.5, -6.0];
 
@@ -286,7 +293,7 @@ impl Mixer {
         let node = root.one("mixer");
         let mut result = Self {
             law: DEFAULT_PAN_LAW_DB,
-            profile: METER_PROFILE.into(),
+            profile: LEGACY_METER_PROFILE.into(),
             ..Self::default()
         };
         if let Some(mixer) = node {
@@ -318,18 +325,11 @@ impl Mixer {
                 result.meters = meters.boolean()?;
             }
             if let Some(profile) = mixer.one("meterProfile") {
-                fixed_text(
-                    profile,
-                    matches!(
-                        profile.text()?,
-                        METER_PROFILE
-                            | "peak-rms-mixing-plus-6"
-                            | "k20-rms-peak"
-                            | "k14-rms-peak"
-                            | "k12-rms-peak"
-                    ),
-                )?;
-                result.profile = profile.text()?.into();
+                let key = profile
+                    .text()?
+                    .trim_matches(super::format::is_ecmascript_whitespace);
+                fixed_text(profile, METER_PROFILES.contains(&key))?;
+                result.profile = key.into();
             }
             if let Some(extra) = mixer.one("extraRenderTime") {
                 result.extra = extra.number()?;

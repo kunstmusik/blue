@@ -295,8 +295,9 @@ fn a_table_paste_respects_id_gaps_and_leaves_focused_text_alone(cx: &mut TestApp
 
 #[gpui::test]
 fn removing_a_linked_instrument_cannot_orphan_a_mixer_channel(cx: &mut TestAppContext) {
-    let xml=XML.replace("</arrangement>",r#"</arrangement><mixer><enabled>true</enabled>
-      <channelList list="channels"><channel association="1"><name>Sends</name></channel></channelList></mixer>"#);
+    let xml = XML
+        .replace("<enabled>false</enabled>", "<enabled>true</enabled>")
+        .replace("</mixer>", r#"<channelList list="channels"><channel association="1"><name>Sends</name></channel></channelList></mixer>"#);
     let (_dir, shell, mut view) = open_score(cx, &xml, true);
     show(&mut view, &shell);
     menu(&mut view, "instrument-0");

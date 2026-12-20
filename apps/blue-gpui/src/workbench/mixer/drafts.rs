@@ -259,6 +259,30 @@ impl MixerPanel {
         });
     }
 
+    /// Opening a popup will blur the input. Finish that edit before capturing
+    /// the popup's revision or the delayed blur could invalidate every choice.
+    pub(super) fn prepare_popup(
+        view: &Entity<Self>,
+        scope: &Scope,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Scope> {
+        if !scope.current(view.read(cx), window, cx) {
+            return None;
+        }
+        if view.read(cx).draft.is_some() {
+            let owner = view.read(cx).owner.clone();
+            if !owner
+                .update(cx, |owner, cx| owner.settle_mixer(None, window, cx))
+                .ok()?
+            {
+                return None;
+            }
+            view.update(cx, |panel, cx| panel.refresh(cx));
+        }
+        Scope::new(view.read(cx), window, cx)
+    }
+
     pub(super) fn confirm(&self, input: EntityId, window: &Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.draft
             && draft.input_id == input

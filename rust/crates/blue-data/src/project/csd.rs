@@ -12,7 +12,10 @@ pub use playback::{
     MixerGateBindings, PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd,
 };
 
-use super::{BlueData, ProjectDocument, VERSION, java_double, properties::Properties};
+use super::{
+    BlueData, ProjectDocument, VERSION, java_double,
+    properties::{Properties, channel_count},
+};
 use std::{
     collections::HashMap,
     fmt::{self, Write},
@@ -450,12 +453,7 @@ fn audio_header(p: &Properties, profile: Profile) -> Result<(String, u32), Compi
     if !positive(rate) {
         return Err(invalid("sample rate", rate));
     }
-    let count = channels
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|n| (1..=256).contains(n))
-        .ok_or_else(|| invalid("channel count", channels))?;
+    let count = channel_count(channels).ok_or_else(|| invalid("channel count", channels))?;
     if block.contains(['\n', '\r'])
         || !block
             .trim()

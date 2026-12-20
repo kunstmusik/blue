@@ -237,8 +237,9 @@ impl MixerPanel {
             .aria_numeric_value(level)
             .aria_value(level_label(level))
             .w(unit(WIDTH))
+            .h_full()
             .min_h(unit(MIN_HEIGHT))
-            .flex_1()
+            .flex_none()
             .rounded(unit(3.))
             .child(paint);
 
