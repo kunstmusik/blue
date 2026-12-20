@@ -18,13 +18,16 @@ use crate::project::{
         identity::{DetachedKeys, IdentityIndex, NodeId, allocate_id},
         target_key,
     },
-    opcode::{INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner},
+    opcode::{
+        INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner, guard_inserted_instrument_opcodes,
+    },
     operation::{named, named_patch},
     xml::{Writer, valid_text},
 };
 use crate::project::{BsbEdit, BsbInterface, ProjectOpcodeEdit, ProjectOpcodeState};
 use references::{
-    ChannelIdentity, next_assignment, prepare_enable, prepare_removal, prepare_renumber,
+    ChannelIdentity, next_assignment, prepare_discard_instrument, prepare_enable, prepare_removal,
+    prepare_renumber,
 };
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, mem, sync::Arc};
@@ -56,6 +59,13 @@ pub enum ArrangementEdit {
         insert_after: Option<String>,
         clipboard: InstrumentClipboard,
     },
+    ImportInstrument {
+        insert_after: String,
+        xml: String,
+    },
+    ReplaceWithGeneric {
+        target: String,
+    },
     SetEnabled {
         target: String,
         enabled: bool,
@@ -82,6 +92,8 @@ impl ArrangementEdit {
             Self::AddBsb {} => "Add BlueSynthBuilder Instrument",
             Self::ConvertGenericToBsb { .. } => "Convert Instrument to Blue Synth Builder",
             Self::Paste { .. } => "Paste Instrument",
+            Self::ImportInstrument { .. } => "Import Instrument",
+            Self::ReplaceWithGeneric { .. } => "Replace with Generic Instrument",
             Self::SetEnabled { enabled: true, .. } => "Enable Instrument",
             Self::SetEnabled { enabled: false, .. } => "Disable Instrument",
             Self::Renumber { .. } => "Renumber Instrument",
@@ -136,6 +148,8 @@ pub enum ArrangementActionKind {
     Bsb,
     Opcode,
     Paste,
+    Import,
+    Replace,
     Enable,
     Disable,
     Renumber,
@@ -171,6 +185,10 @@ enum Restore {
         action: OpcodeListAction,
     },
     Attach(Arc<DetachedAssignment>),
+    Replace {
+        key: NodeId,
+        contents: Arc<InstrumentContents>,
+    },
     Detach {
         key: NodeId,
         restore_as: ArrangementActionKind,
@@ -188,6 +206,12 @@ enum Restore {
         key: NodeId,
         name: String,
     },
+}
+
+#[derive(Clone, Debug)]
+struct InstrumentContents {
+    instrument: GenericInstrument,
+    opcode_keys: Vec<NodeId>,
 }
 
 #[derive(Debug)]
@@ -503,7 +527,7 @@ fn prepare(
             project,
             index,
             assignments.len(),
-            GenericInstrument::audio("untitled", String::new()),
+            GenericInstrument::blank_generic(),
             ArrangementActionKind::Add,
         )?,
         ArrangementEdit::AddBsb {} => attach_new(
@@ -538,6 +562,34 @@ fn prepare(
                 clipboard.read()?,
                 ArrangementActionKind::Paste,
             )?
+        }
+        ArrangementEdit::ImportInstrument { insert_after, xml } => {
+            let (_, slot) = resolve(document, index, insert_after)?;
+            attach_new(
+                project,
+                index,
+                slot + 1,
+                library::read_import(xml)?,
+                ArrangementActionKind::Import,
+            )?
+        }
+        ArrangementEdit::ReplaceWithGeneric { target } => {
+            let (key, slot) = resolve(document, index, target)?;
+            let active = &assignments[slot].instrument;
+            if !matches!(active.kind, GENERIC | BSB) {
+                return Err(EditError::UnsupportedInstrumentReplacement);
+            }
+            if active.is_blank_generic() {
+                return Ok(None);
+            }
+            prepare_discard_instrument(project, slot)?;
+            Restore::Replace {
+                key,
+                contents: Arc::new(InstrumentContents {
+                    instrument: GenericInstrument::blank_generic(),
+                    opcode_keys: Vec::new(),
+                }),
+            }
         }
         ArrangementEdit::SetEnabled { target, enabled } => {
             let (key, slot) = resolve(document, index, target)?;
@@ -586,7 +638,7 @@ fn prepare(
         }
         ArrangementEdit::Remove { target } => {
             let (key, slot) = resolve(document, index, target)?;
-            prepare_removal(project, &assignments[slot])?;
+            prepare_removal(project, slot)?;
             Restore::Detach {
                 key,
                 restore_as: ArrangementActionKind::Add,
@@ -603,7 +655,12 @@ fn attach_new(
     instrument: GenericInstrument,
     restore_as: ArrangementActionKind,
 ) -> Result<Restore, EditError> {
-    let id = next_assignment(project, slot)?;
+    let id_slot = if restore_as == ArrangementActionKind::Import {
+        project.assignment.0.len()
+    } else {
+        slot
+    };
+    let id = next_assignment(project, id_slot)?;
     let mut assignment = Assignment {
         id,
         enabled: true,
@@ -611,7 +668,11 @@ fn attach_new(
         track: None,
         instrument,
     };
-    if restore_as == ArrangementActionKind::Paste {
+    if matches!(
+        restore_as,
+        ArrangementActionKind::Paste | ArrangementActionKind::Import
+    ) {
+        guard_inserted_instrument_opcodes(project, slot, &assignment)?;
         library::prepare_assignment(project, &mut assignment)?;
     }
     let keys = index.allocate_assignment(assignment.instrument.opcodes.len())?;
@@ -666,6 +727,20 @@ impl Restore {
                 index.insert(None, detached.slot, detached.keys.clone());
                 let restore_as = detached.restore_as;
                 (Self::Detach { key, restore_as }, key, restore_as)
+            }
+            Self::Replace { key, contents } => {
+                let slot = assignment_slot(index, key)?;
+                let InstrumentContents {
+                    instrument,
+                    opcode_keys,
+                } = Arc::unwrap_or_clone(contents);
+                let instrument = mem::replace(&mut assignments[slot].instrument, instrument);
+                let opcode_keys = mem::replace(index.assignment_opcodes_mut(key), opcode_keys);
+                let contents = Arc::new(InstrumentContents {
+                    instrument,
+                    opcode_keys,
+                });
+                (Self::Replace { key, contents }, key, Kind::Replace)
             }
             Self::Detach { key, restore_as } => {
                 let slot = assignment_slot(index, key)?;

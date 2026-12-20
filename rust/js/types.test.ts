@@ -148,6 +148,20 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error Creation allocates a new assignment
         op: { type: 'addBsb', target: instrument.id },
       });
+      project.applyArrangement({
+        document,
+        revision,
+        op: { type: 'replaceWithGeneric', target: instrument.id },
+      });
+      project.applyArrangement({
+        document,
+        revision,
+        op: { type: 'importInstrument', insertAfter: instrument.id, xml: '' },
+      });
+      // @ts-expect-error Replacement needs a stable assignment key
+      project.applyArrangement({ document, revision, op: { type: 'replaceWithGeneric' } });
+      // @ts-expect-error Import requires a row anchor
+      project.applyArrangement({ document, revision, op: { type: 'importInstrument', xml: '' } });
       const patch: ArrangementPatch = {
         document,
         revision,

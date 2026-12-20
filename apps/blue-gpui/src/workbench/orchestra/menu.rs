@@ -1,5 +1,7 @@
 //! Kit owns popup lifetime and focus. Each choice keeps the document and host
 //! that supplied its stable assignment, even if the table is later reordered.
+mod files;
+
 use super::Orchestra;
 use crate::{
     style::{palette, unit},
@@ -61,13 +63,16 @@ impl Scope {
         let Some(owner) = orchestra.owner.upgrade() else {
             return false;
         };
-        Self::owns_panel(owner.read(cx), window, cx)
-            && Self::new(orchestra, window, cx).is_some_and(|current| {
-                current.window == self.window
-                    && current.root == self.root
-                    && current.envelope.document == self.envelope.document
-                    && current.envelope.revision == self.envelope.revision
-            })
+        Self::owns_panel(owner.read(cx), window, cx) && self.matches_host(orchestra, window, cx)
+    }
+
+    fn matches_host(&self, orchestra: &Orchestra, window: &Window, cx: &App) -> bool {
+        Self::new(orchestra, window, cx).is_some_and(|current| {
+            current.window == self.window
+                && current.root == self.root
+                && current.envelope.document == self.envelope.document
+                && current.envelope.revision == self.envelope.revision
+        })
     }
 
     fn operation(&self, op: ArrangementEdit) -> ProjectOperation {
@@ -80,7 +85,61 @@ impl Scope {
 enum Choice {
     Edit(ArrangementEdit),
     Copy(String),
+    Cut(String),
+    Import(String),
+    Export(String),
     LibraryPaste(ArrangementEdit, Transfer),
+}
+
+#[derive(Clone)]
+struct InstrumentCopy {
+    transfer: Transfer,
+    local: Option<InstrumentClipboard>,
+}
+
+pub(in crate::workbench) struct CutInstrument {
+    scope: Scope,
+    target: String,
+    clipboard: InstrumentCopy,
+    clipboard_generation: u64,
+}
+
+impl EventEmitter<CutInstrument> for Orchestra {}
+
+impl CutInstrument {
+    pub(in crate::workbench) fn current(
+        &self,
+        orchestra: &Orchestra,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        self.scope.matches_host(orchestra, window, cx)
+            && library_transfer::generation(cx) == self.clipboard_generation
+    }
+
+    pub(in crate::workbench) fn removal(&self) -> ProjectOperation {
+        self.scope.operation(ArrangementEdit::Remove {
+            target: self.target.clone(),
+        })
+    }
+
+    pub(in crate::workbench) fn publish(
+        &self,
+        orchestra: &mut Orchestra,
+        cx: &mut Context<Orchestra>,
+    ) {
+        let project = orchestra.project.read(cx);
+        if project.transport().is_some_and(|transport| {
+            transport.patch.document == self.scope.envelope.document
+                && transport.patch.revision != self.scope.envelope.revision
+        }) && project
+            .instruments()
+            .iter()
+            .all(|row| row.id != self.target)
+        {
+            orchestra.publish_copy(self.clipboard.clone(), cx);
+        }
+    }
 }
 
 impl Orchestra {
@@ -136,8 +195,17 @@ impl Orchestra {
                 return menu;
             };
             let enabled = row.enabled;
-            let copy_allowed = library_instrument(row) && orchestra.copy_ready(&target, cx);
+            let supported = library_instrument(row);
+            // Any assignment can anchor an import, including one whose class
+            // cannot be copied. Match the picker’s draft checks here.
+            let import_allowed = orchestra.copy_ready(&target, cx);
+            let copy_allowed = supported && import_allowed;
             let paste = orchestra.paste_choice(Some(&target), cx);
+            let replace = supported.then(|| {
+                Choice::Edit(ArrangementEdit::ReplaceWithGeneric {
+                    target: target.clone(),
+                })
+            });
             let remove = ArrangementEdit::Remove {
                 target: target.clone(),
             };
@@ -171,8 +239,37 @@ impl Orchestra {
                     &scope,
                     copy_allowed.then(|| Choice::Copy(target.clone())),
                 ))
+                .item(item(
+                    "orchestra-cut",
+                    "Cut",
+                    &view,
+                    &scope,
+                    copy_allowed.then(|| Choice::Cut(target.clone())),
+                ))
                 .item(item("orchestra-paste", "Paste", &view, &scope, paste))
                 .separator()
+                .item(item(
+                    "orchestra-import",
+                    "Import…",
+                    &view,
+                    &scope,
+                    import_allowed.then(|| Choice::Import(target.clone())),
+                ))
+                .item(item(
+                    "orchestra-export",
+                    "Export…",
+                    &view,
+                    &scope,
+                    copy_allowed.then(|| Choice::Export(target.clone())),
+                ))
+                .separator()
+                .item(item(
+                    "orchestra-replace-generic",
+                    "Replace with Generic",
+                    &view,
+                    &scope,
+                    replace,
+                ))
                 .item(item(
                     "orchestra-convert-bsb",
                     "Convert Generic to BSB",
@@ -227,6 +324,7 @@ impl Orchestra {
         }
         let handled = match event.keystroke.key.as_str() {
             "c" => self.copy_selected(window, cx),
+            "x" => self.cut_selected(window, cx),
             "v" => self.paste_selected(window, cx),
             _ => false,
         };
@@ -235,7 +333,20 @@ impl Orchestra {
         }
     }
 
-    pub(super) fn copy_selected(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn copy_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.copy_or_cut_selected(false, window, cx)
+    }
+
+    pub(super) fn cut_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.copy_or_cut_selected(true, window, cx)
+    }
+
+    fn copy_or_cut_selected(
+        &mut self,
+        cut: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.table_focus.is_focused(window) {
             return false;
         }
@@ -247,13 +358,18 @@ impl Orchestra {
         if let Some(target) = selected
             && let Some(scope) = Scope::new(self, window, cx)
         {
-            self.choose(&scope, &Choice::Copy(target), window, cx);
+            let choice = if cut {
+                Choice::Cut(target)
+            } else {
+                Choice::Copy(target)
+            };
+            self.choose(&scope, &choice, window, cx);
             return true;
         }
         false
     }
 
-    pub(super) fn paste_selected(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn paste_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.table_focus.is_focused(window) {
             return false;
         }
@@ -329,7 +445,33 @@ impl Orchestra {
         ))
     }
 
-    fn choose(&mut self, scope: &Scope, choice: &Choice, window: &Window, cx: &mut Context<Self>) {
+    fn prepare_copy(&self, scope: &Scope, target: &str, cx: &App) -> Option<InstrumentCopy> {
+        let transfer = self
+            .copy_to_library(target, cx)?
+            .restrict_project_paste(scope.envelope.document.clone());
+        let local = self
+            .project
+            .read(cx)
+            .history()?
+            .document()
+            .copy_instrument(target)
+            .ok();
+        Some(InstrumentCopy { transfer, local })
+    }
+
+    fn publish_copy(&mut self, clipboard: InstrumentCopy, cx: &mut Context<Self>) {
+        self.clipboard = clipboard.local;
+        library_transfer::copy(clipboard.transfer, cx);
+        cx.notify();
+    }
+
+    fn choose(
+        &mut self,
+        scope: &Scope,
+        choice: &Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !scope.current(self, window, cx) {
             return;
         }
@@ -347,18 +489,28 @@ impl Orchestra {
                 }
             }
             Choice::Copy(target) => {
-                if let Some(value) = self.copy_to_library(target, cx) {
-                    self.clipboard = self
-                        .project
-                        .read(cx)
-                        .history()
-                        .and_then(|history| history.document().copy_instrument(target).ok());
-                    library_transfer::copy(
-                        value.restrict_project_paste(scope.envelope.document.clone()),
-                        cx,
-                    );
-                    cx.notify();
+                if let Some(copy) = self.prepare_copy(scope, target, cx) {
+                    self.publish_copy(copy, cx);
                 }
+            }
+            Choice::Cut(target) => {
+                if let Some(clipboard) = self.prepare_copy(scope, target, cx) {
+                    cx.emit(CutInstrument {
+                        scope: scope.clone(),
+                        target: target.clone(),
+                        clipboard,
+                        clipboard_generation: library_transfer::generation(cx),
+                    });
+                }
+            }
+            Choice::Import(target) | Choice::Export(target) => {
+                self.pick_instrument_file(
+                    scope,
+                    target,
+                    matches!(choice, Choice::Import(_)),
+                    window,
+                    cx,
+                );
             }
         }
     }

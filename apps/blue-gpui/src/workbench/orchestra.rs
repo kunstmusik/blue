@@ -6,6 +6,7 @@ mod menu;
 mod split;
 
 pub(super) use field::{FieldKind, FinishField};
+pub(super) use menu::CutInstrument;
 
 use super::opcodes::OpcodePanel;
 use crate::panels::CodeViewport;

@@ -14,6 +14,7 @@ pub(super) const GENERIC: &str = "blue.orchestra.GenericInstrument";
 
 const PYTHON: &str = "blue.orchestra.PythonInstrument";
 const JS: &str = "blue.orchestra.JavaScriptInstrument";
+const DEFAULT_GENERIC_NAME: &str = "untitled";
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Arrangement(Vec<Assignment>);
@@ -383,7 +384,14 @@ impl GenericInstrument {
             opcodes: OpcodeList::read(node.one("opcodeList"), warnings)?,
             kind,
             enabled: node.attr("enabled").is_none() || node.attr_bool("enabled")?,
-            name: node.string_or("name", if kind == GENERIC { "untitled" } else { "" })?,
+            name: node.string_or(
+                "name",
+                if kind == GENERIC {
+                    DEFAULT_GENERIC_NAME
+                } else {
+                    ""
+                },
+            )?,
             comment: node.string_or("comment", "")?,
             global_orc: node.string_or("globalOrc", "")?,
             global_sco: node.string_or("globalSco", "")?,
@@ -443,11 +451,26 @@ impl GenericInstrument {
             opcodes: Default::default(),
         }
     }
+    fn blank_generic() -> Self {
+        Self::audio(DEFAULT_GENERIC_NAME, String::new())
+    }
+
+    fn is_blank_generic(&self) -> bool {
+        self.kind == GENERIC
+            && self.enabled
+            && self.name == DEFAULT_GENERIC_NAME
+            && self.text.is_empty()
+            && self.comment.is_empty()
+            && self.global_orc.is_empty()
+            && self.global_sco.is_empty()
+            && self.opcodes.len() == 0
+    }
+
     fn blue_synth_builder() -> Self {
         Self {
             kind: BSB,
             builder: Some(Arc::new(Builder::default())),
-            ..Self::audio("untitled", String::new())
+            ..Self::blank_generic()
         }
     }
 

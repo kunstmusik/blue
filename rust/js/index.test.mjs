@@ -2491,5 +2491,45 @@ test(
     assert.equal(doc.revision(), after);
     assert.equal(doc.saveXml(), converted);
     assert.match(await doc.compile({ disk: true }), /giVoice2 init 1/);
+
+    const imported = submit({
+      type: 'importInstrument',
+      insertAfter: reopened.id,
+      xml: originalClipboard.instrumentXml,
+    });
+    assert.equal(imported.action, 'import');
+    assert.equal(doc.instrumentTargets()[2].id, imported.target);
+    const replace = { type: 'replaceWithGeneric', target: reopened.id };
+    assert.deepEqual(submit(replace), { action: 'replace', target: reopened.id });
+    assert.equal(doc.instrumentTargets()[1].kind, 'blue.orchestra.GenericInstrument');
+    const replaced = doc.saveXml();
+    const latestRevision = doc.revision();
+    assert.equal(submit(replace), null);
+    assert.throws(() =>
+      submit({ type: 'importInstrument', insertAfter: reopened.id, xml: '<udo/>' }),
+    );
+    assert.equal(doc.saveXml(), replaced);
+    assert.equal(doc.revision(), latestRevision);
+
+    // A valid standalone UDO can still change what another voice calls.
+    const study = readFileSync(new URL('../fixtures/instrument-udos.blue', import.meta.url), 'utf8')
+      .replace('ToneGain</opcodeName>', 'GlobalTone</opcodeName>')
+      .replace('ToneGain</opcodeName>', 'PrivateTone</opcodeName>');
+    assert.ok(doc.load(study, 'study.blue', 'instrument-exchange').ok);
+    const [caller] = doc.instrumentTargets();
+    const beforeImport = doc.saveXml();
+    const conflicting = doc
+      .copyInstrument(caller.id)
+      .instrumentXml.replace('PrivateTone</opcodeName>', 'ToneGain</opcodeName>')
+      .replace('aSignal * 0.5', 'aSignal * 0.25');
+    assert.throws(
+      () => submit({ type: 'importInstrument', insertAfter: caller.id, xml: conflicting }),
+      /refers to this UDO/,
+    );
+    assert.equal(doc.saveXml(), beforeImport);
+    assert.match(
+      await doc.compile({ disk: true }),
+      /opcode ToneGain\(aSignal\):a\s+aOut = aSignal \* 3/,
+    );
   },
 );

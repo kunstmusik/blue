@@ -49,6 +49,14 @@ impl ProjectDocument {
     }
 }
 
+pub(super) fn read_import(xml: &str) -> Result<GenericInstrument, EditError> {
+    read(xml, true).map_err(|error| match error {
+        EditError::InvalidInstrumentClipboard => EditError::InvalidInstrumentImport,
+        EditError::UnsupportedInstrumentClipboard => EditError::UnsupportedInstrumentImport,
+        error => error,
+    })
+}
+
 fn read(xml: &str, normalize: bool) -> Result<GenericInstrument, EditError> {
     let invalid = EditError::InvalidInstrumentClipboard;
     let node = Element::parse(xml).map_err(|_| invalid)?;

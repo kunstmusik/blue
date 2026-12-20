@@ -191,6 +191,26 @@ plays two tones through different local definitions of ToneGain.
 The [project UDO study](../../rust/fixtures/project-udos.blue) contains two
 AdjustLevel overloads for trying the editor.
 
+## Create and exchange instruments
+
+Open **Orchestra** with Cmd/Ctrl+2. Use **+ Add** to create a Generic
+Instrument or BlueSynthBuilder. Right-click a Generic row and choose
+**Convert Generic to BSB** to retain its code, comments, globals and
+local UDOs. New and converted builders start in Edit Mode when selected.
+Reopened projects start in performance mode.
+
+**Replace with Generic** clears an eligible instrument while retaining
+its assignment. Undo restores the previous instrument. **Cut** removes
+an eligible row and puts an independent copy on Blue’s clipboard. Paste
+uses the numeric gap after the chosen row. Blue rejects changes that
+would break known references. Resolve pending edits before trying again.
+
+Choose **Export…** and **Import…** from the row menu for standalone
+Generic and BlueSynthBuilder `.binstr` files. An import gets a new
+number and appears after the clicked row even if there is no numeric
+gap. To replace an existing export, select its full filename explicitly
+and confirm. Project automation lanes are separate from these files.
+
 ## Arrange the workbench
 
 Use **Window → Editors**, **Properties** and **Output** to bring a tab forward or reopen it. Orchestra and UDOs open on demand. On macOS use Cmd, elsewhere Ctrl.

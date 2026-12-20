@@ -24,7 +24,10 @@ pub use definition_editing::{ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, Pr
 pub(super) use editing::ProjectOpcodeText;
 pub use editing::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
 pub use exchange::OpcodeDefinition;
-pub(super) use references::{guard_effect_aliases, guard_retired_effect_opcodes};
+pub(super) use references::{
+    guard_effect_aliases, guard_inserted_instrument_opcodes, guard_removed_instrument_opcodes,
+    guard_retired_effect_opcodes,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct OpcodeList(Vec<Opcode>);

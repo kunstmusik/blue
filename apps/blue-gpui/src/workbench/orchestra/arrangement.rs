@@ -99,6 +99,13 @@ impl Orchestra {
                             },
                         ))
                         .on_action(cx.listener(
+                            |this, _: &gpui_kit::component::input::Cut, window, cx| {
+                                if !this.cut_selected(window, cx) {
+                                    cx.propagate();
+                                }
+                            },
+                        ))
+                        .on_action(cx.listener(
                             |this, _: &gpui_kit::component::input::Paste, window, cx| {
                                 if !this.paste_selected(window, cx) {
                                     cx.propagate();

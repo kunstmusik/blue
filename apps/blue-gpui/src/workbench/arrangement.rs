@@ -1,9 +1,11 @@
 //! The Orchestra view captures row identity. Workbench serializes publication
 //! with other drafts, history, playback and native-window actions.
-use super::orchestra::{BeginField, FinishField};
+use super::orchestra::{BeginField, CutInstrument, FinishField};
 use super::{
     EditOwner, Orchestra, Pane, PaneActivity, PanelKey, ProjectOperation, Workbench, files,
 };
+use crate::project::Command;
+use blue_data::project::{ArrangementEdit, ArrangementPatch};
 use gpui_kit::{component::dock::PanelId, *};
 
 impl Workbench {
@@ -12,7 +14,7 @@ impl Workbench {
         pane: &Entity<Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 6] {
+    ) -> [Subscription; 7] {
         let panel = PanelId::from(pane.entity_id());
         let mut dirty = false;
         let surface = view.read(cx).surface.clone();
@@ -66,13 +68,41 @@ impl Workbench {
                 view,
                 window,
                 move |owner, _, op: &ProjectOperation, window, cx| {
-                    if owner.active_panel(panel, cx)
-                        && owner.project_accepts_editor_edits(window, cx)
-                        && owner.settle_timeline_edits(window, cx)
+                    if !owner.active_panel(panel, cx)
+                        || !owner.project_accepts_editor_edits(window, cx)
                     {
-                        // A simultaneous rename may have advanced the revision.
-                        // Publish only the operation the user actually invoked.
+                        return;
+                    }
+                    let ready = match op {
+                        ProjectOperation::Arrangement(ArrangementPatch {
+                            op:
+                                ArrangementEdit::ImportInstrument { .. }
+                                | ArrangementEdit::ReplaceWithGeneric { .. },
+                            ..
+                        }) => owner.arrangement_transaction_ready(window, cx),
+                        _ => owner.settle_timeline_edits(window, cx),
+                    };
+                    if ready {
                         owner.project_command(op.clone().into(), window, cx);
+                    }
+                },
+            ),
+            Self::subscribe_panel(
+                view,
+                panel,
+                cx,
+                move |owner, view, cut: &CutInstrument, window, cx| {
+                    if owner.active_panel(panel, cx)
+                        && cut.current(view.read(cx), window, cx)
+                        && owner.project_accepts_editor_edits(window, cx)
+                        && owner.arrangement_transaction_ready(window, cx)
+                        && owner.apply_project_command(
+                            Command::Operation(Box::new(cut.removal()), "Cut Instrument"),
+                            window,
+                            cx,
+                        )
+                    {
+                        view.update(cx, |orchestra, cx| cut.publish(orchestra, cx));
                     }
                 },
             ),
@@ -85,6 +115,20 @@ impl Workbench {
                 }
             }),
         ]
+    }
+
+    fn arrangement_transaction_ready(&self, window: &mut Window, cx: &mut App) -> bool {
+        // These commands can fail validation. Settling an unrelated draft
+        // would revise the captured operation and consume the redo branch.
+        if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
+            files::alert(
+                "Finish the pending edit or press Escape in its field before changing the arrangement.",
+                window,
+                cx,
+            );
+            return false;
+        }
+        true
     }
 
     pub(super) fn orchestra_layout_changed(&self, cx: &mut App) {

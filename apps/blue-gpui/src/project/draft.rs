@@ -128,14 +128,29 @@ fn score_buffer(
 
 impl ProjectEditor {
     pub fn reset_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.build_draft(None, window, cx);
+        self.build_draft(None, None, window, cx);
+    }
+
+    pub(super) fn reset_replaced_instrument(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.build_draft(None, Some(target), window, cx);
     }
 
     pub(crate) fn selected_instrument(&self) -> Option<&str> {
         self.draft.as_ref()?.instrument_id.as_deref()
     }
 
-    fn build_draft(&mut self, next: Option<&Target>, window: &mut Window, cx: &mut Context<Self>) {
+    fn build_draft(
+        &mut self,
+        next: Option<&Target>,
+        replaced_instrument: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(h) = self.history() else { return };
         let target = match next {
             Some(Target::Score(id)) => {
@@ -194,8 +209,13 @@ impl ProjectEditor {
                 })
             });
         let score = score_buffer(previous, score_id, original, window, cx);
+        // Replacement can preserve the key and identical field text. Old
+        // input handles and local undo belong to the prior instrument.
+        let retained_instrument = previous.filter(|draft| {
+            replaced_instrument.is_none_or(|target| draft.instrument_id.as_deref() != Some(target))
+        });
         let [body, always_on, global_orc, global_sco, comments] = instrument::buffers(
-            previous,
+            retained_instrument,
             instrument_edit.as_ref(),
             cx.weak_entity(),
             window,
@@ -448,7 +468,7 @@ impl ProjectEditor {
             return;
         }
         if !self.matches_target(target) {
-            self.build_draft(Some(target), window, cx);
+            self.build_draft(Some(target), None, window, cx);
         }
         if let Target::Score(id) = target {
             self.session.selected = vec![id.clone()];
@@ -545,7 +565,7 @@ impl ProjectEditor {
             .cloned()
             .or(previous_editor)
             .map(Target::Score);
-        self.build_draft(primary.as_ref(), window, cx);
+        self.build_draft(primary.as_ref(), None, window, cx);
         if primary.is_some() {
             cx.emit(ScoreRevealed);
         }
@@ -571,7 +591,7 @@ impl ProjectEditor {
             }
             StructureChange::Added { target } => {
                 let target = Target::Score(target.clone());
-                self.build_draft(Some(&target), window, cx);
+                self.build_draft(Some(&target), None, window, cx);
                 cx.emit(self.selection(target, cx));
             }
             StructureChange::Removed { .. }

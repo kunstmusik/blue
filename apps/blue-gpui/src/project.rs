@@ -10,8 +10,8 @@ pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot};
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
-    ArrangementEdit, ArrangementPatch, ChangeKind, InstrumentTarget, MarkerState,
-    PianoNoteClipboard, ProjectOperation, ScoreTarget, Transport,
+    ArrangementActionKind, ArrangementEdit, ArrangementPatch, ChangeKind, InstrumentTarget,
+    MarkerState, PianoNoteClipboard, ProjectOperation, ScoreTarget, Transport,
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::{Draft, InstrumentTabs};
@@ -480,6 +480,11 @@ impl ProjectEditor {
                         .is_some_and(|id| self.selected_score() != Some(id.as_str())) =>
                 {
                     self.restore_score_selection(outcome.previous_editor, window, cx)
+                }
+                Some(ChangeKind::Arrangement(change))
+                    if change.action == ArrangementActionKind::Replace =>
+                {
+                    self.reset_replaced_instrument(&change.target, window, cx);
                 }
                 _ => self.reset_draft(window, cx),
             }

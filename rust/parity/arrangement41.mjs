@@ -130,6 +130,31 @@ export function arrangementCases({ add, canonical }) {
       ],
     },
   );
+  const standalone =
+    '<instrument type="blue.orchestra.GenericInstrument"><name>From file</name><instrumentText>; standalone</instrumentText><comment>Retain &amp; reload</comment></instrument>';
+  add(
+    'arrangement import after a row and replace a disabled builder',
+    canonical.replace('</arrangement>', voice + '</arrangement>'),
+    {
+      arrangementSteps: [
+        { op: { type: 'convertGenericToBsb', target: '7' }, outcome: 'convert' },
+        { op: { type: 'setEnabled', target: '7', enabled: false }, outcome: 'disable' },
+        {
+          op: { type: 'importInstrument', insertAfter: '1', xml: standalone },
+          remember: 'file',
+          outcome: 'import',
+        },
+        {
+          op: { type: 'importInstrument', insertAfter: '1', xml: '<udo/>' },
+          reject: true,
+          outcome: null,
+        },
+        { op: { type: 'replaceWithGeneric', target: '7' }, outcome: 'replace' },
+        { op: { type: 'replaceWithGeneric', target: '7' }, outcome: null },
+        { op: { type: 'rename', target: 'file', name: 'Separate voice' }, outcome: 'rename' },
+      ],
+    },
+  );
   const preserved =
     '<instrumentAssignment arrangementId="Py" isEnabled="false"><instrument type="blue.orchestra.PythonInstrument"><name>Keep Me</name><instrumentText># retained source</instrumentText></instrument></instrumentAssignment>';
   const xml = canonical.replace('</arrangement>', voice + preserved + '</arrangement>');
@@ -294,6 +319,22 @@ export function arrangementReference(name, xml, steps, inspect, load) {
             default:
               assert.fail('Unknown designer fixture operation');
           }
+          break;
+        }
+        case 'replaceWithGeneric':
+          arrangement.replaceInstrument(target.arrangementId, new GenericInstrument());
+          break;
+        case 'importInstrument': {
+          const result = reference.readResourceXml('instrument', op.xml, {
+            kind: 'instrument',
+            label: 'test.binstr',
+          });
+          assert.equal(result.ok, !reject);
+          if (reject) break;
+          const anchor = arrangement.getArrangement().indexOf(aliases.get(op.insertAfter));
+          assert.ok(anchor >= 0);
+          arrangement.addInstrumentAtIndex(result.value, anchor + 1);
+          aliases.set(remember, arrangement.getArrangement()[anchor + 1]);
           break;
         }
         case 'convertGenericToBsb': {

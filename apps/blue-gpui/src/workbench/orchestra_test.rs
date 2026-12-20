@@ -7,6 +7,7 @@ mod fields;
 mod opcodes;
 mod performance;
 mod presets;
+mod replace_cut;
 mod rows;
 mod tabs;
 

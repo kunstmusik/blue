@@ -22,6 +22,7 @@ pub(super) fn is_generated_alias(name: &str) -> bool {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum BindingOwner {
     Assignment(usize),
+    InsertedAssignment,
     Track(usize),
     Effect(MixerEntryLocation),
 }
@@ -35,12 +36,18 @@ pub(super) struct AuthoredBindings {
     pub chains: HashSet<(BindingOwner, String, String, String)>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AssignmentCandidate<'a> {
+    Replace(usize, &'a OpcodeList),
+    Insert(usize, &'a OpcodeList),
+}
+
 /// Replay the compiler's binding pass with one detached candidate. Mixer
 /// returns use their render order and effects follow each stored pre/post tap.
 pub(super) fn authored_bindings(
     project: &BlueData,
     project_opcodes: &OpcodeList,
-    assignment_candidate: Option<(usize, &OpcodeList)>,
+    assignment_candidate: Option<AssignmentCandidate<'_>>,
     effect_candidate: Option<(MixerEntryLocation, &Effect)>,
 ) -> AuthoredBindings {
     let mut master = project_opcodes.clone();
@@ -53,11 +60,25 @@ pub(super) fn authored_bindings(
         ..AuthoredBindings::default()
     };
     let mut counter = 0;
-    for (slot, assignment) in project.assignment.iter().enumerate() {
-        if assignment.enabled {
-            let local = assignment_candidate
-                .filter(|(owner, _)| *owner == slot)
-                .map_or(&assignment.instrument.opcodes, |(_, list)| list);
+    let assignments = project.assignment.iter();
+    for slot in 0..=assignments.len() {
+        if let Some(AssignmentCandidate::Insert(position, local)) = assignment_candidate
+            && position == slot
+        {
+            bindings.merge(
+                BindingOwner::InsertedAssignment,
+                &mut master,
+                local,
+                &mut counter,
+            );
+        }
+        if let Some(assignment) = assignments.as_slice().get(slot)
+            && assignment.enabled
+        {
+            let local = match assignment_candidate {
+                Some(AssignmentCandidate::Replace(position, local)) if position == slot => local,
+                _ => &assignment.instrument.opcodes,
+            };
             bindings.merge(
                 BindingOwner::Assignment(slot),
                 &mut master,

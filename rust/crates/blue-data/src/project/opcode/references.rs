@@ -2,7 +2,7 @@
 //! cannot assign an overload safely, so protect every same-name definition.
 use super::{
     Opcode, OpcodeList,
-    names::{AuthoredBindings, BindingOwner, active_code, authored_bindings},
+    names::{AssignmentCandidate, AuthoredBindings, BindingOwner, active_code, authored_bindings},
     signatures::modern_inputs,
 };
 use crate::project::{
@@ -180,6 +180,7 @@ pub(super) fn guard_project_insert_aliases(
         project,
         authored_bindings(project, &project.opcodes, None, None),
         authored_bindings(project, candidate, None, None),
+        None,
     )
 }
 
@@ -194,9 +195,62 @@ pub(super) fn guard_instrument_aliases(
         authored_bindings(
             project,
             &project.opcodes,
-            Some((owner_slot, candidate)),
+            Some(AssignmentCandidate::Replace(owner_slot, candidate)),
             None,
         ),
+        None,
+    )
+}
+
+pub(in crate::project) fn guard_inserted_instrument_opcodes(
+    project: &BlueData,
+    slot: usize,
+    candidate: &Assignment,
+) -> Result<(), EditError> {
+    let opcodes = &candidate.instrument.opcodes;
+    if !candidate.enabled || opcodes.len() == 0 {
+        return Ok(());
+    }
+    // Simulate insertion in compile order without shifting the identities
+    // used to compare existing owners before and after transfer.
+    let before = authored_bindings(project, &project.opcodes, None, None);
+    let after = authored_bindings(
+        project,
+        &project.opcodes,
+        Some(AssignmentCandidate::Insert(slot, opcodes)),
+        None,
+    );
+    let mut names: HashSet<_> = before.exports.iter().map(|(name, _)| name.trim()).collect();
+    for (name, _) in &after.exports {
+        let name = name.trim();
+        if !name.is_empty() && names.insert(name) {
+            // An existing call can also resolve to a builtin or an include.
+            guard_project_insert(project, name)?;
+        }
+    }
+    compare_bindings(project, before, after, None)
+}
+
+pub(in crate::project) fn guard_removed_instrument_opcodes(
+    project: &BlueData,
+    slot: usize,
+) -> Result<(), EditError> {
+    let removed = &project.assignment.iter().as_slice()[slot];
+    if !removed.enabled || removed.instrument.opcodes.len() == 0 {
+        return Ok(());
+    }
+    // Retain the slot during comparison to keep the surviving owner
+    // positions stable. The disappearing body cannot depend on itself.
+    compare_bindings(
+        project,
+        authored_bindings(project, &project.opcodes, None, None),
+        authored_bindings(
+            project,
+            &project.opcodes,
+            Some(AssignmentCandidate::Replace(slot, &OpcodeList::default())),
+            None,
+        ),
+        Some(slot),
     )
 }
 
@@ -209,6 +263,7 @@ pub(in crate::project) fn guard_effect_aliases(
         project,
         authored_bindings(project, &project.opcodes, None, None),
         authored_bindings(project, &project.opcodes, None, Some((location, candidate))),
+        None,
     )
 }
 
@@ -216,6 +271,7 @@ fn compare_bindings(
     project: &BlueData,
     before: AuthoredBindings,
     after: AuthoredBindings,
+    removed_assignment: Option<usize>,
 ) -> Result<(), EditError> {
     // Equivalent bodies can induce A → B and an unrelated name collision
     // B → C. Sequential compiler replacement would call C instead of A.
@@ -228,6 +284,8 @@ fn compare_bindings(
         if after.overload_aliases.get(&(*owner, name.clone())) != Some(destinations) {
             let mut callers = References::new(name, None);
             match *owner {
+                BindingOwner::InsertedAssignment => continue,
+                BindingOwner::Assignment(slot) if Some(slot) == removed_assignment => continue,
                 BindingOwner::Assignment(slot) => {
                     let assignment = &project.assignment.iter().as_slice()[slot];
                     callers.instrument(&assignment.instrument, Some(assignment));
@@ -250,7 +308,7 @@ fn compare_bindings(
                 }
             }
             callers.check()?;
-            guard_export(project, None, name)?;
+            guard_export(project, removed_assignment, name)?;
         }
     }
     let mut surviving = HashMap::new();
@@ -261,7 +319,7 @@ fn compare_bindings(
     for (name, owner) in &before.exports {
         let name = name.trim();
         if !name.is_empty() && checked.insert(name) && surviving.get(name) != Some(owner) {
-            guard_export(project, None, name)?;
+            guard_export(project, removed_assignment, name)?;
         }
     }
     Ok(())

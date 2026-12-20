@@ -2,6 +2,7 @@ use super::super::{ALL_NOTES_OFF_ID, Assignment, arrangement_number, named_alway
 use crate::project::{
     BlueData, EditError,
     mixer::{Channel, Mixer, UNLINKED_ASSOCIATION},
+    opcode::guard_removed_instrument_opcodes,
 };
 use std::{collections::HashSet, mem};
 
@@ -205,11 +206,8 @@ pub(super) fn prepare_renumber(
     Ok(linked)
 }
 
-pub(super) fn prepare_removal(
-    project: &BlueData,
-    assignment: &Assignment,
-) -> Result<(), EditError> {
-    let id = &assignment.id;
+pub(super) fn prepare_removal(project: &BlueData, slot: usize) -> Result<(), EditError> {
+    let id = &project.assignment.0[slot].id;
     check_track(project, id, None)?;
     if project.mixer.sources.iter().any(|source| {
         let association = source.association.trim();
@@ -217,7 +215,15 @@ pub(super) fn prepare_removal(
     }) {
         return Err(EditError::ArrangementMixerReference);
     }
-    let parameters = assignment.instrument.automation_parameters();
+    prepare_discard_instrument(project, slot)
+}
+
+/// Check dependencies on the instrument contents. Replacement keeps the
+/// assignment itself, so its mixer and Track associations do not move.
+pub(super) fn prepare_discard_instrument(project: &BlueData, slot: usize) -> Result<(), EditError> {
+    let parameters = project.assignment.0[slot]
+        .instrument
+        .automation_parameters();
     let ids: HashSet<_> = parameters
         .iter()
         .map(|parameter| parameter.id.as_str())
@@ -229,7 +235,7 @@ pub(super) fn prepare_removal(
     {
         return Err(EditError::ArrangementAutomationReference);
     }
-    Ok(())
+    guard_removed_instrument_opcodes(project, slot)
 }
 
 pub(super) fn next_assignment(project: &BlueData, slot: usize) -> Result<String, EditError> {
