@@ -8,7 +8,7 @@ use super::{
     instrument::editing::ArrangementAction,
     markers::MarkerAction,
     mixer::MixerAction,
-    opcode::ProjectOpcodeText,
+    opcode::{ProjectOpcodeAction, ProjectOpcodeText},
     score::{
         automation_range::AutomationRangeAction, layers::LayerAction,
         object_properties::ObjectPropertiesAction, pattern_grid::PatternGridAction,
@@ -85,6 +85,7 @@ impl Eq for HistoryState {}
 pub enum ProjectOperation {
     Text(ProjectPatch),
     ProjectOpcode(super::ProjectOpcodePatch),
+    ProjectOpcodeDefinition(super::ProjectOpcodeDefinitionPatch),
     Arrangement(super::ArrangementPatch),
     Transport(TransportPatch),
     Structure(super::StructurePatch),
@@ -173,6 +174,7 @@ enum UndoOperation {
         id: String,
         text: ProjectOpcodeText,
     },
+    ProjectOpcodeDefinition(ProjectOpcodeAction),
     Transport(RenderRange),
     Structure(StructureAction),
     Selection(SelectionAction),
@@ -223,6 +225,11 @@ impl ProjectOperation {
                         comments: patch.comments,
                     },
                 },
+            ),
+            Self::ProjectOpcodeDefinition(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ProjectOpcodeDefinition(ProjectOpcodeAction::Edit(patch.edit)),
             ),
             Self::Arrangement(patch) => (
                 patch.document,
@@ -368,6 +375,9 @@ impl ProjectDocument {
                 },
             )?,
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,
+            UndoOperation::ProjectOpcodeDefinition(action) => {
+                self.swap_project_opcode_definition(action)?
+            }
             UndoOperation::Arrangement(action) => self.swap_arrangement(action)?,
             UndoOperation::Transport(range) => self.swap_transport(range, false)?,
             UndoOperation::Marker(action) => self.swap_marker(action)?,

@@ -132,6 +132,27 @@ impl super::BlueData {
         templates
     }
 
+    /// Authored postprocessing can call a project opcode just like an
+    /// instrument body. Inspect stored templates without rendering score.
+    pub(super) fn audio_post_code(&self) -> Vec<&str> {
+        use nodes::{ScoreNode, ScoreNodeKind};
+        fn collect<'a>(node: ScoreNode<'a>, sources: &mut Vec<&'a str>) {
+            if let ScoreNodeKind::Placement(object) = node.0
+                && let Content::Audio { post, .. } = &object.content
+            {
+                sources.push(post);
+            }
+            for child in node.children() {
+                collect(child, sources);
+            }
+        }
+        let mut sources = vec![];
+        for root in self.stored_score_roots() {
+            collect(root, &mut sources);
+        }
+        sources
+    }
+
     fn stored_score_roots(&self) -> impl Iterator<Item = nodes::ScoreNode<'_>> {
         self.score.group_nodes().chain(
             self.score

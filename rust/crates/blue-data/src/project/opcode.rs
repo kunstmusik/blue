@@ -1,8 +1,11 @@
 //! UDOs use the same typed reader in projects, instruments and standalone resources.
 //! XML normalization and formatting follow @blue/data/src/opcodes (MIT).
+mod definition_editing;
 mod editing;
 mod legacy;
 mod names;
+mod references;
+mod signatures;
 use super::{
     BlueData,
     instrument::Arrangement,
@@ -10,6 +13,8 @@ use super::{
 };
 use std::borrow::Cow;
 
+pub(super) use definition_editing::ProjectOpcodeAction;
+pub use definition_editing::{ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeStyle};
 pub(super) use editing::ProjectOpcodeText;
 pub use editing::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
 

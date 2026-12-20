@@ -1,4 +1,6 @@
 //! End-to-end editor actions in actual Kit roots, including a detached pane.
+mod definitions;
+
 use super::{PanelKey, Playback, ProjectEditor, Workbench, opcodes::OpcodePanel};
 use crate::test_support::open_score;
 use blue_data::project::ProjectOpcodeState;

@@ -4,7 +4,7 @@ use crate::project::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
-const PREFIX: &str = "project-opcode:";
+pub(super) const PREFIX: &str = "project-opcode:";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +43,7 @@ impl ProjectOpcodePatch {
     }
 }
 
-fn present_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+pub(super) fn present_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
 

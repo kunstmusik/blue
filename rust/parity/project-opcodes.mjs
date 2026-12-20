@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { compilePair } from './exercise.mjs';
+import { referenceRequire } from './reference-build.mjs';
 
 export function projectOpcodeCases({ add }) {
   const xml = readFileSync(new URL('../fixtures/project-udos.blue', import.meta.url), 'utf8');
@@ -15,6 +16,58 @@ export function projectOpcodeCases({ add }) {
       { index: 1, code: modernCode },
       { index: 0, comments: '' },
       { index: 0, code: '\taSignal, kGain xin\n\n  xout aSignal * kGain * 0.5\n\n' },
+    ],
+  });
+  add('project UDO definition commands', withVoid, {
+    projectOpcodeSteps: [
+      {
+        edit: { kind: 'add', style: 'CLASSIC', after: 0 },
+        order: [0, null, 1, 2],
+        createdName: 'newOpcode',
+      },
+      {
+        edit: { kind: 'add' },
+        order: [0, 1, 2, 3, null],
+        createdName: 'newOpcode2',
+      },
+      {
+        edit: {
+          kind: 'edit',
+          id: 1,
+          name: 'ShapeSignal',
+          inputs: 'ak',
+          outTypes: 'a',
+          code: 'aSignal, kGain xin\nxout aSignal * kGain',
+          comments: '  Authored together.\nSecond line.  ',
+        },
+      },
+      {
+        edit: {
+          kind: 'edit',
+          id: 2,
+          name: 'ShiftLevel',
+          inputs: 'kValue, kBias, kScale',
+          outTypes: 'k, k',
+          code: 'xout kValue + kBias, kValue * kScale',
+        },
+      },
+      {
+        edit: { kind: 'duplicate', id: 2 },
+        order: [0, 1, 2, null, 3, 4],
+        createdName: 'ShiftLevelCopy',
+      },
+      { edit: { kind: 'move', id: 3, to: 0 }, order: [3, 0, 1, 2, 4, 5] },
+      { edit: { kind: 'move', id: 0, to: 0 } },
+      {
+        edit: { kind: 'edit', id: 0, name: 'line\nbreak', comments: 'Must not be committed' },
+        reject: true,
+      },
+      {
+        edit: { kind: 'edit', id: 0, inputs: 'xValue:z', comments: 'Must not be committed' },
+        reject: true,
+      },
+      { edit: { kind: 'move', id: 0, to: 6 }, reject: true },
+      { edit: { kind: 'remove', id: 3 }, order: [0, 1, 2, 4, 5] },
     ],
   });
 }
@@ -35,6 +88,49 @@ function snapshot(project) {
   return { opcodes, xml: save(), csd: compilePair(project, save) };
 }
 
+function applyReferenceDefinition(list, { edit, createdName }, OpcodeDefinition) {
+  switch (edit.kind) {
+    case 'add': {
+      const opcode = new OpcodeDefinition();
+      opcode.setName(createdName);
+      opcode.setStyle(edit.style ?? 'MODERN');
+      if (opcode.getStyle() === 'CLASSIC') opcode.setInTypes('0');
+      list.addOpcodeAt(
+        edit.after === undefined ? list.size() : edit.after + 1,
+        OpcodeDefinition.loadFromXML(opcode.saveAsXML()),
+      );
+      break;
+    }
+    case 'edit': {
+      const opcode = list.getOpcode(edit.id);
+      if (edit.name !== undefined) opcode.setName(edit.name);
+      if (edit.outTypes !== undefined) opcode.setOutTypes(edit.outTypes);
+      if (edit.inputs !== undefined) {
+        if (opcode.getStyle() === 'MODERN') opcode.setInputArguments(edit.inputs);
+        else opcode.setInTypes(edit.inputs);
+      }
+      if (edit.code !== undefined) opcode.setCode(edit.code);
+      if (edit.comments !== undefined) opcode.setComments(edit.comments);
+      assert(list.replaceOpcodeAt(edit.id, OpcodeDefinition.loadFromXML(opcode.saveAsXML())));
+      break;
+    }
+    case 'duplicate': {
+      const copy = list.getOpcode(edit.id).deepCopy();
+      copy.setName(createdName);
+      list.addOpcodeAt(edit.id + 1, copy);
+      break;
+    }
+    case 'move':
+      assert(list.moveOpcode(edit.id, edit.to));
+      break;
+    case 'remove':
+      assert(list.removeOpcodeAt(edit.id));
+      break;
+    default:
+      throw new Error('Unknown project UDO definition case ' + edit.kind);
+  }
+}
+
 // Use the live TypeScript opcode setters and generator behind Electron.
 export function projectOpcodeReference(project, edits, reload) {
   const before = snapshot(project);
@@ -46,23 +142,35 @@ export function projectOpcodeReference(project, edits, reload) {
       ['LogValue', 'MODERN', '', 'iValue'],
     ],
   );
+  const { OpcodeDefinition } = referenceRequire('index.js');
+  const list = project.getOpcodeList();
   let previous = before;
-  const steps = edits.map(({ index, code, comments }) => {
-    const opcode = project.getOpcodeList().getOpcode(index);
-    if (code !== undefined) opcode.setCode(code);
-    if (comments !== undefined) opcode.setComments(comments);
+  const steps = edits.map((step) => {
+    const { index, code, comments, edit, reject } = step;
+    if (edit) {
+      // Native authoring rejects these commands before applying a model mutation.
+      if (!reject) applyReferenceDefinition(list, step, OpcodeDefinition);
+    } else {
+      const opcode = list.getOpcode(index);
+      if (code !== undefined) opcode.setCode(code);
+      if (comments !== undefined) opcode.setComments(comments);
+    }
     const next = snapshot(project);
     const changed = next.xml !== previous.xml;
-    const codeChanged = next.opcodes[index].code !== previous.opcodes[index].code;
-    for (const key of ['toCSD', 'toDiskCSD']) {
-      assert.equal(next.csd[key] !== previous.csd[key], codeChanged, key);
+    if (!edit) {
+      const codeChanged = next.opcodes[index].code !== previous.opcodes[index].code;
+      for (const key of ['toCSD', 'toDiskCSD']) {
+        assert.equal(next.csd[key] !== previous.csd[key], codeChanged, key);
+      }
     }
     previous = next;
     return { changed, ...next };
   });
   assert.deepEqual(
     steps.map(({ changed }) => changed),
-    [true, false, true, true],
+    edits[0].edit
+      ? [true, true, true, true, true, true, false, false, false, false, true]
+      : [true, false, true, true],
   );
   const reopened = snapshot(reload(previous.xml));
   assert.deepEqual(reopened, previous);

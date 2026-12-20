@@ -41,7 +41,10 @@ pub use mixer::{
     MixerRoutingIssue, MixerSend, MixerSendMoveChoice, MixerSnapshot, MixerTap, SendTransfer,
 };
 mod opcode;
-pub use opcode::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
+pub use opcode::{
+    ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodePatch, ProjectOpcodeSnapshot,
+    ProjectOpcodeState, ProjectOpcodeStyle,
+};
 mod properties;
 mod resource;
 pub use resource::{

@@ -522,6 +522,18 @@ impl IdentityIndex {
         self.project_opcodes.iter().position(|&id| id == key)
     }
 
+    pub(in crate::project) fn allocate_project_opcode(&self) -> Result<NodeId, EditError> {
+        self.allocate(allocate_id)
+    }
+
+    pub(in crate::project) fn insert_project_opcode(&mut self, slot: usize, key: NodeId) {
+        self.project_opcodes.insert(slot, key);
+    }
+
+    pub(in crate::project) fn remove_project_opcode(&mut self, slot: usize) -> NodeId {
+        self.project_opcodes.remove(slot)
+    }
+
     pub(in crate::project) fn assignments(&self) -> &[NodeId] {
         &self.assignments
     }

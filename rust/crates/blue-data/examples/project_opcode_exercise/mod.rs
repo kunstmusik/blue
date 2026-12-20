@@ -1,12 +1,22 @@
 use blue_data::project::{ChangeKind, ProjectDocument, ProjectOpcodePatch, ProjectOperation};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 #[derive(Deserialize)]
-pub(super) struct ProjectOpcodeStep {
-    index: usize,
-    code: Option<String>,
-    comments: Option<String>,
+#[serde(untagged)]
+pub(super) enum ProjectOpcodeStep {
+    Definition {
+        edit: Value,
+        order: Option<Vec<Option<usize>>>,
+        #[serde(default)]
+        reject: bool,
+    },
+    Text {
+        index: usize,
+        code: Option<String>,
+        comments: Option<String>,
+    },
 }
 
 fn snapshot(doc: &ProjectDocument) -> Value {
@@ -27,39 +37,78 @@ pub(super) fn exercise_project_opcodes(
     name: &str,
 ) -> Value {
     let initial = doc.project_opcode_state().unwrap();
-    let ids: Vec<_> = initial
+    let mut known_ids: HashSet<_> = initial
         .opcodes
-        .into_iter()
-        .map(|opcode| opcode.id)
+        .iter()
+        .map(|opcode| opcode.id.clone())
         .collect();
-    for (index, id) in ids.iter().enumerate() {
-        assert!(!id.is_empty() && !ids[..index].contains(id));
-    }
+    assert!(!known_ids.contains("") && known_ids.len() == initial.opcodes.len());
     let before = snapshot(doc);
     let mut steps = Vec::new();
-    for ProjectOpcodeStep {
-        index,
-        code,
-        comments,
-    } in edits
-    {
-        let revision = doc.revision();
-        let result = doc
-            .submit(ProjectOperation::ProjectOpcode(ProjectOpcodePatch {
-                document: initial.document.clone(),
-                revision,
-                id: ids[index].clone(),
+    let mut state = initial.clone();
+    for edit in edits {
+        let revision = state.revision;
+        let unchanged_order = || (0..state.opcodes.len()).map(Some).collect();
+        let (result, expected_order) = match edit {
+            ProjectOpcodeStep::Text {
+                index,
                 code,
                 comments,
-            }))
-            .unwrap();
+            } => (
+                doc.submit(ProjectOperation::ProjectOpcode(ProjectOpcodePatch {
+                    document: state.document.clone(),
+                    revision,
+                    id: state.opcodes[index].id.clone(),
+                    code,
+                    comments,
+                }))
+                .unwrap(),
+                unchanged_order(),
+            ),
+            ProjectOpcodeStep::Definition {
+                mut edit,
+                order,
+                reject,
+            } => {
+                for key in ["id", "after"] {
+                    if let Some(index) = edit.get(key).and_then(Value::as_u64) {
+                        edit[key] = json!(state.opcodes[usize::try_from(index).unwrap()].id);
+                    }
+                }
+                let patch = serde_json::from_value(json!({
+                    "document": state.document,
+                    "revision": revision,
+                    "edit": edit,
+                }))
+                .unwrap();
+                let result = doc.submit(ProjectOperation::ProjectOpcodeDefinition(patch));
+                let change = if reject {
+                    assert!(
+                        result.is_err(),
+                        "{name}: invalid project UDO edit succeeded"
+                    );
+                    None
+                } else {
+                    result.unwrap()
+                };
+                (change, order.unwrap_or_else(unchanged_order))
+            }
+        };
         if let Some(change) = &result {
             assert_eq!(change.kind, ChangeKind::ProjectOpcode);
         }
-        let state = doc.project_opcode_state().unwrap();
-        assert_eq!(state.document, initial.document);
-        assert_eq!(state.revision, revision + u32::from(result.is_some()));
-        assert!(state.opcodes.iter().map(|opcode| &opcode.id).eq(&ids));
+        let next = doc.project_opcode_state().unwrap();
+        assert_eq!(next.document, initial.document);
+        assert_eq!(next.revision, revision + u32::from(result.is_some()));
+        assert_eq!(next.opcodes.len(), expected_order.len());
+        for (opcode, prior) in next.opcodes.iter().zip(expected_order) {
+            if let Some(prior) = prior {
+                assert_eq!(opcode.id, state.opcodes[prior].id);
+            } else {
+                assert!(!opcode.id.is_empty() && known_ids.insert(opcode.id.clone()));
+            }
+        }
+        state = next;
         let mut step = snapshot(doc);
         step["changed"] = json!(result.is_some());
         steps.push(step);
@@ -68,6 +117,11 @@ pub(super) fn exercise_project_opcodes(
     assert_eq!(super::reload(doc, xml, name), json!([]));
     let state = doc.project_opcode_state().unwrap();
     assert_ne!(state.document, initial.document);
-    assert!(state.opcodes.iter().all(|opcode| !ids.contains(&opcode.id)));
+    assert!(
+        state
+            .opcodes
+            .iter()
+            .all(|opcode| !known_ids.contains(&opcode.id))
+    );
     json!({ "before": before, "steps": steps, "reopened": snapshot(doc) })
 }

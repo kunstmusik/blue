@@ -1,0 +1,234 @@
+use super::super::opcodes::{OpcodeCommand, OpcodeField};
+use super::*;
+use gpui_kit::{MouseButton, point};
+
+fn field(
+    workspace: &Workspace,
+    view: &mut VisualTestContext,
+    field: OpcodeField,
+    value: &'static str,
+) {
+    view.update(|window, cx| {
+        let input = workspace.panel.read(cx).signature_input(field).unwrap();
+        input.update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+            input.focus(window, cx);
+        });
+    });
+    view.run_until_parked();
+}
+
+fn action(workspace: &Workspace, view: &mut VisualTestContext, command: OpcodeCommand) {
+    view.update(|window, cx| {
+        workspace.panel.update(cx, |panel, cx| {
+            assert!(panel.request_command(command, window, cx));
+        });
+    });
+    view.run_until_parked();
+}
+
+fn menu(view: &mut VisualTestContext, selector: &'static str, command: &'static str) {
+    let start = view.debug_bounds(selector).unwrap().center();
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, MouseButton::Right, mods);
+    view.simulate_mouse_up(start, MouseButton::Right, mods);
+    view.run_until_parked();
+    let item = view
+        .debug_bounds(command)
+        .unwrap_or_else(|| panic!("missing {command}"))
+        .center();
+    view.simulate_mouse_move(item, None, mods);
+    view.simulate_click(item, mods);
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn opcode_signature_and_code_apply_in_one_revision_and_reopen(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    let initial = w.state(cx);
+    click(&mut v, "opcode-row-1");
+    w.edit(&mut v, "kValue = kLevel + kAmount\n\txout kValue");
+    field(&w, &mut v, OpcodeField::Name, "Adjusted");
+    field(&w, &mut v, OpcodeField::Inputs, "kLevel, kAmount");
+    assert_eq!(w.state(cx), initial);
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    let changed = w.state(cx);
+    assert_eq!(changed.revision, initial.revision + 1);
+    assert_eq!(changed.opcodes[0], initial.opcodes[0]);
+    let row = &changed.opcodes[1];
+    assert_eq!(row.id, initial.opcodes[1].id);
+    assert_eq!(row.name, "Adjusted");
+    assert_eq!(row.inputs, "kLevel, kAmount");
+    assert!(row.code.contains("kAmount"));
+    assert!(!cx.read(|cx| w.panel.read(cx).dirty(cx)));
+    v.dispatch_action(crate::SaveProject);
+    v.run_until_parked();
+    let opened = ProjectEditor::open(w.dir.path().join("score.blue"), true);
+    let saved = opened
+        .history()
+        .unwrap()
+        .document()
+        .project_opcode_state()
+        .unwrap();
+    assert_eq!(saved.opcodes[1].inputs, row.inputs);
+    assert_eq!(saved.opcodes[1].name, row.name);
+    assert_eq!(saved.opcodes[1].code, row.code);
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, initial.opcodes);
+    assert!(cx.read(|cx| w.project.read(cx).history().unwrap().dirty()));
+    v.dispatch_action(crate::RedoProject);
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, changed.opcodes);
+    assert!(!cx.read(|cx| w.project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn opcode_menu_copy_and_reorder_keep_the_selected_key_and_original(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    let original = w.state(cx);
+    click(&mut v, "opcode-row-0");
+    menu(&mut v, "opcode-row-1", "opcode-duplicate");
+    let copied = w.state(cx);
+    assert_eq!(copied.opcodes.len(), 3);
+    assert_eq!(copied.opcodes[..2], original.opcodes);
+    let copy = &copied.opcodes[2];
+    assert_ne!(copy.id, original.opcodes[1].id);
+    assert_eq!(copy.code, original.opcodes[1].code);
+    assert!(cx.read(|cx| w.panel.read(cx).selected_key() == Some(&copy.id)));
+    menu(&mut v, "opcode-row-2", "opcode-move-up");
+    let moved = w.state(cx);
+    assert_eq!(&moved.opcodes[1], copy);
+    assert!(cx.read(|cx| w.panel.read(cx).selected_key() == Some(&copy.id)));
+    menu(&mut v, "opcode-row-1", "opcode-move-down");
+    assert_eq!(w.state(cx).opcodes, copied.opcodes);
+    menu(&mut v, "opcode-row-2", "opcode-remove");
+    cx.simulate_prompt_answer("Remove");
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, original.opcodes);
+    assert!(cx.read(|cx| w.panel.read(cx).selected_key().is_none()));
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, copied.opcodes);
+}
+
+#[gpui::test]
+fn opcode_add_after_an_overload_and_invalid_name_preserve_redo(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    let before = w.state(cx);
+    click(&mut v, "opcode-row-0");
+    click(&mut v, "opcode-add");
+    let added = w.state(cx);
+    assert_eq!(added.opcodes[0], before.opcodes[0]);
+    assert_eq!(added.opcodes[2], before.opcodes[1]);
+    assert_eq!(added.opcodes[1].name, "newOpcode");
+    assert_eq!(added.opcodes[1].style, "MODERN");
+    assert!(cx.read(|cx| w.panel.read(cx).selected_key() == Some(&added.opcodes[1].id)));
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    click(&mut v, "opcode-row-0");
+    field(&w, &mut v, OpcodeField::Name, "bad name");
+    v.dispatch_action(crate::ApplyProject);
+    v.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    v.run_until_parked();
+    assert!(cx.read(|cx| w.panel.read(cx).dirty(cx)));
+    assert_eq!(w.state(cx).opcodes, before.opcodes);
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    v.dispatch_action(crate::RedoProject);
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, added.opcodes);
+}
+
+#[gpui::test]
+fn opcode_remove_cancel_and_late_text_preserve_both_definitions(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    let before = w.state(cx);
+    click(&mut v, "opcode-row-1");
+    let remove = OpcodeCommand::Remove(before.opcodes[1].id.clone());
+    action(&w, &mut v, remove.clone());
+    cx.simulate_prompt_answer("Cancel");
+    v.run_until_parked();
+    assert_eq!(w.state(cx), before);
+    action(&w, &mut v, remove);
+    w.edit(&mut v, BODY);
+    cx.simulate_prompt_answer("Remove");
+    v.run_until_parked();
+    assert_eq!(w.state(cx), before);
+    assert_eq!(w.visible(cx), BODY);
+    assert!(!cx.read(|cx| w.project.read(cx).prompt_active()));
+}
+
+#[gpui::test]
+fn opcode_split_is_local_and_escape_restores_the_prior_height(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    v.simulate_resize(size(px(1200.), px(980.)));
+    v.run_until_parked();
+    let before = w.state(cx);
+    let divider = |v: &mut VisualTestContext| v.debug_bounds("opcode-divider").unwrap().center();
+    let start = divider(&mut v);
+    let mods = Modifiers::default();
+    let left = MouseButton::Left;
+    let to = start - point(px(0.), px(25.));
+    v.simulate_mouse_down(start, left, mods);
+    v.simulate_mouse_move(to, left, mods);
+    v.simulate_mouse_up(to, left, mods);
+    v.run_until_parked();
+    assert_eq!(divider(&mut v).y, to.y);
+    v.simulate_mouse_down(to, left, mods);
+    v.simulate_mouse_move(start, left, mods);
+    v.run_until_parked();
+    assert_eq!(divider(&mut v).y, start.y);
+    v.simulate_keystrokes("escape");
+    v.simulate_mouse_up(start, left, mods);
+    v.run_until_parked();
+    assert_eq!(divider(&mut v).y, to.y);
+    assert_eq!(w.state(cx), before);
+}
+
+#[gpui::test]
+fn opcode_switching_tabs_and_returning_invalidates_pending_removal(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    let before = w.state(cx);
+    click(&mut v, "opcode-row-1");
+    action(
+        &w,
+        &mut v,
+        OpcodeCommand::Remove(before.opcodes[1].id.clone()),
+    );
+    assert!(cx.has_pending_prompt());
+    for key in [PanelKey::Score, PanelKey::Opcodes] {
+        v.update(|window, cx| {
+            let shell = w.shell.read(cx);
+            let id = shell.pane_for(key, cx).unwrap().entity_id().into();
+            shell
+                .area
+                .clone()
+                .update(cx, |area, cx| area.select_panel(id, window, cx));
+        });
+        v.run_until_parked();
+    }
+    cx.simulate_prompt_answer("Remove");
+    v.run_until_parked();
+    assert_eq!(w.state(cx), before);
+    assert!(!cx.read(|cx| w.project.read(cx).prompt_active()));
+}
+
+#[gpui::test]
+fn opcode_normalized_noop_clears_the_field_without_creating_history(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    click(&mut v, "opcode-add");
+    let before = w.state(cx);
+    field(&w, &mut v, OpcodeField::OutTypes, "void");
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    assert_eq!(w.state(cx), before);
+    assert!(!cx.read(|cx| w.panel.read(cx).dirty(cx)));
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes.len(), 2);
+}

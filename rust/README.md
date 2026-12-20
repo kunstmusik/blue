@@ -153,7 +153,7 @@ pnpm rust:host --audio-root /path/to/assets /path/to/trusted.blue > trusted.csd
 
 The command prints CSD to stdout. Diagnostics go to stderr. JavaScript and local WAV metadata require separate flags. The audio root resolves relative paths and limits the files available for metadata. The CLI does not invoke Csound or offer an external-command score runner. With a separate engine, Csound runs with the host user's permissions.
 
-Browser and Node consumers can use the private [JS wrapper and type declarations](js/README.md). Hosts can supply script execution or resource lookup through an abortable session. Run `pnpm rust:measure-js` after `pnpm rust:verify` for load, save, compile, copying and disposal diagnostics. See [GPUI project opening and editing](../apps/blue-gpui/README.md#preview-and-edit-blue-projects).
+Browser and Node consumers can use the private [JS wrapper and type declarations](js/README.md), including stable, revision-bound [project UDO edits](js/README.md#project-udos). Hosts can supply script execution or resource lookup through an abortable session. Run `pnpm rust:measure-js` after `pnpm rust:verify` for load, save, compile, copying and disposal diagnostics. See [GPUI project opening and editing](../apps/blue-gpui/README.md#preview-and-edit-blue-projects).
 
 ### Trusted Java projects
 

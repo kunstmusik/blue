@@ -19,6 +19,7 @@ import {
   type PianoNoteDetails,
   type PianoNotePaste,
   type ProjectBindings,
+  type ProjectOpcodeDefinitionPatch,
   type ProjectOpcodePatch,
   type ProjectOpcodeState,
   type ScheduledScore,
@@ -51,8 +52,44 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyProjectOpcode(destination);
       // @ts-expect-error Use an empty string to clear text
       project.applyProjectOpcode({ ...destination, code: null });
-      // @ts-expect-error Signature fields are read-only through this operation
+      // @ts-expect-error The text patch accepts only code and comments
       project.applyProjectOpcode({ ...destination, code: '', outTypes: 'a' });
+
+      const owner = { document, revision };
+      const definition: ProjectOpcodeDefinitionPatch = {
+        ...owner,
+        edit: { kind: 'edit', id: opcode.id, name: 'AnotherUDO', inputs: 'ak', outTypes: 'a' },
+      };
+      const definitionChanged: boolean = project.applyProjectOpcodeDefinition(definition);
+      void definitionChanged;
+      project.applyProjectOpcodeDefinition({ ...owner, edit: { kind: 'add' } });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        edit: { kind: 'add', style: 'CLASSIC', after: opcode.id },
+      });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        edit: { kind: 'duplicate', id: opcode.id },
+      });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        edit: { kind: 'move', id: opcode.id, to: 0 },
+      });
+      project.applyProjectOpcodeDefinition({ ...owner, edit: { kind: 'remove', id: opcode.id } });
+      // @ts-expect-error A definition edit requires one authored field
+      project.applyProjectOpcodeDefinition({ ...owner, edit: { kind: 'edit', id: opcode.id } });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        // @ts-expect-error The active style is selected at creation
+        edit: { kind: 'edit', id: opcode.id, style },
+      });
+      // @ts-expect-error Structural commands use opaque IDs
+      project.applyProjectOpcodeDefinition({ ...owner, edit: { kind: 'add', after: 0 } });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        // @ts-expect-error Move destinations are numeric slots
+        edit: { kind: 'move', id: opcode.id, to: '0' },
+      });
     }
     const undo = project.edit({ title });
     project.edit(undo);

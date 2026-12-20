@@ -1,0 +1,182 @@
+use super::{OpcodeEvent, OpcodePanel, OpcodeSelection};
+use crate::style::{palette, rem_value, unit};
+use gpui_kit::{
+    base::Disableable,
+    component::{
+        Icon, IconName,
+        button::{Button, ButtonVariants},
+        menu::{ContextMenuExt, PopupMenuItem},
+    },
+    *,
+};
+
+#[derive(Clone)]
+pub(in crate::workbench) enum OpcodeCommand {
+    Add,
+    Duplicate(String),
+    MoveUp(String),
+    MoveDown(String),
+    Remove(String),
+}
+
+impl OpcodePanel {
+    pub(in crate::workbench) fn state(&self) -> Option<&blue_data::project::ProjectOpcodeState> {
+        self.state.as_ref()
+    }
+
+    pub(in crate::workbench) fn request_command(
+        &self,
+        action: OpcodeCommand,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(from) = self.command_scope(window, cx) else {
+            return false;
+        };
+        self.emit_command(action, &from, window, cx)
+    }
+
+    fn emit_command(
+        &self,
+        action: OpcodeCommand,
+        from: &OpcodeSelection,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.accepts_command(&action, from, window, cx) {
+            return false;
+        }
+        cx.emit(OpcodeEvent::Command {
+            action,
+            from: Box::new(from.clone()),
+        });
+        true
+    }
+
+    pub(in crate::workbench) fn accepts_command(
+        &self,
+        action: &OpcodeCommand,
+        from: &OpcodeSelection,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        self.accepts_scope(from, window, cx)
+            && self.project.read(cx).can_set_range(cx)
+            && self.command_enabled(action)
+    }
+
+    fn command_enabled(&self, action: &OpcodeCommand) -> bool {
+        let Some(state) = self.state.as_ref() else {
+            return false;
+        };
+        let id = match action {
+            OpcodeCommand::Add => return true,
+            OpcodeCommand::Duplicate(id)
+            | OpcodeCommand::MoveUp(id)
+            | OpcodeCommand::MoveDown(id)
+            | OpcodeCommand::Remove(id) => id,
+        };
+        let Some(index) = state.opcodes.iter().position(|row| row.id == *id) else {
+            return false;
+        };
+        match action {
+            OpcodeCommand::MoveUp(_) => index > 0,
+            OpcodeCommand::MoveDown(_) => index + 1 < state.opcodes.len(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn toolbar(&self, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .h(unit(41.))
+            .flex_none()
+            .px(unit(12.))
+            .bg(rgb(palette::SIDEBAR))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .child(
+                Button::new("opcode-add")
+                    .debug_selector(|| "opcode-add".into())
+                    .ghost()
+                    .h(unit(26.))
+                    .px(unit(8.))
+                    .py_0()
+                    .gap(unit(4.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(unit(13.))
+                    .text_color(rgb(palette::BRIGHT))
+                    .accessibility_label("Add UDO")
+                    .disabled(self.composing(cx) || !self.project.read(cx).can_set_range(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(unit(4.))
+                            .child(Icon::new(IconName::Plus).size(unit(14.)))
+                            .child("Add"),
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.request_command(OpcodeCommand::Add, window, cx);
+                    })),
+            )
+    }
+
+    pub(super) fn row_menu(
+        &self,
+        row: Stateful<Div>,
+        target: String,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        row.context_menu(move |menu, window, cx| {
+            let Some(entity) = view.upgrade() else {
+                return menu;
+            };
+            let panel = entity.read(cx);
+            let Some(from) = panel.command_scope(window, cx) else {
+                return menu;
+            };
+            let item = |selector: &'static str, label: &'static str, action: OpcodeCommand| {
+                let enabled = panel.accepts_command(&action, &from, window, cx);
+                let view = view.clone();
+                let from = from.clone();
+                PopupMenuItem::element(move |_, _| {
+                    div().debug_selector(move || selector.into()).child(label)
+                })
+                .accessibility_label(label)
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |panel, cx| {
+                        panel.emit_command(action.clone(), &from, window, cx);
+                    });
+                })
+            };
+            menu.min_w(window.rem_size() * rem_value(176.))
+                .item(item(
+                    "opcode-move-up",
+                    "Push Up",
+                    OpcodeCommand::MoveUp(target.clone()),
+                ))
+                .item(item(
+                    "opcode-move-down",
+                    "Push Down",
+                    OpcodeCommand::MoveDown(target.clone()),
+                ))
+                .separator()
+                .item(item(
+                    "opcode-duplicate",
+                    "Duplicate",
+                    OpcodeCommand::Duplicate(target.clone()),
+                ))
+                .separator()
+                .item(item(
+                    "opcode-remove",
+                    "Remove",
+                    OpcodeCommand::Remove(target.clone()),
+                ))
+        })
+    }
+}

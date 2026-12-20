@@ -102,15 +102,20 @@ with playback disabled. Source edits stay in memory. Blue prompts before discard
 
 ## Edit project UDOs
 
-In an editable project, choose **Window → Editors → UDOs**. Select a row by
-its signature. Two user-defined opcodes can share a name. **Code** and
-**Comments** keep separate buffers for that definition. Choose **Edit → Apply
-Project Edits**, switch rows or save to commit both together. Press Escape in
-the editor to cancel both drafts. With multiple cursors, the first Escape
+In an editable project, choose **Window → Editors → UDOs**. Choose **Add**
+to insert a Modern definition after the selection or append it to an empty
+list. Right-click a row to duplicate, reorder or remove it. Drag the divider
+to resize the list.
+
+Select by signature when two definitions share a name. The name, output,
+inputs, Code and Comments form one draft. Press Enter in a signature field,
+choose **Edit → Apply Project Edits**, switch rows or save to commit the draft.
+Escape in the editor cancels it. With multiple cursors, the first Escape
 returns to one cursor. Undo and redo follow project history after publication.
 Play again to hear a changed definition.
 
-This panel edits existing project definitions. The signature is read-only.
+Apply or discard pending edits before removal. Blue checks for known callers
+and can decline destructive changes when it cannot resolve references.
 Instrument and effect UDO tabs still show their own embedded definitions.
 The [project UDO study](../../rust/fixtures/project-udos.blue) contains two
 AdjustLevel overloads for trying the editor.

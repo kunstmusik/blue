@@ -31,7 +31,23 @@ Pass the stable ID in `project.patch(null, { instrument: { target: id, text } })
 
 Use `applyArrangement({ document, revision, op })` to add a GenericInstrument, change an assignment’s enabled state, renumber, rename, remove or paste. Capture `document` and `revision` with `patch(null, {})`. Use stable IDs in `op.target` and `op.insertAfter`. Renumbering preserves the stable ID. Use `copyInstrument(target)` to capture a GenericInstrument with its authored opcodes. Paste allocates a fresh assignment ID and stable target and accepts an optional insertion anchor. The arrangement method returns `{ target, action }` for a commit or `null` when unchanged. Rejected and unchanged commands preserve the revision and pending compilation.
 
+### Project UDOs
+
 Use `projectOpcodeState()` to read the detached project UDO list in authored order. Each row has an opaque `id`, name, style, output types, active input declaration, code and comments. Overloads have distinct IDs. Pass the captured `document`, `revision` and row `id` to `applyProjectOpcode({ document, revision, id, code?, comments? })`. Supply at least one text field. Omit a field to retain it or use an empty string to clear it. Code and comments preserve whitespace. A commit returns `true` and cancels pending compilation. Identical edits return `false`, and malformed or stale requests throw. Both leave the revision and pending compilation intact. Read a fresh snapshot after a change or reload.
+
+Use `applyProjectOpcodeDefinition({ document, revision, edit })` to author the list. Read the document, revision and stable IDs from `projectOpcodeState()`.
+
+| `edit.kind` | Fields and behavior                                                                                                                                                |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `add`       | Optional `style` (`MODERN` by default). Insert after the optional `after` target, or append.                                                                       |
+| `edit`      | Target `id` and one or more of `name`, `inputs`, `outTypes`, `code` and `comments`. The fields commit together. `inputs` describes the existing declaration style. |
+| `duplicate` | Target `id`. Insert a copy with a new name and ID immediately after the source.                                                                                    |
+| `move`      | Target `id` and final zero-based slot `to`. The definition keeps its ID.                                                                                           |
+| `remove`    | Target `id`.                                                                                                                                                       |
+
+A committed command returns `true` and cancels pending compilation. No-ops return `false`. Rejected requests throw. Both leave the revision and pending compilation intact. Refresh the snapshot after a commit.
+
+### Other project edits
 
 Use `bsbInterface(target)` to inspect a BlueSynthBuilder by its stable assignment ID. The snapshot includes nested widgets, bound parameter IDs and fixed values, available subchannels and authored presets. Use widget or preset IDs from that snapshot when editing. For example, submit a changed knob value with the current document and revision.
 

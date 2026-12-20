@@ -112,24 +112,47 @@ function exerciseProjectOpcodes(handle, edits) {
     csd: compilePair(handle, save),
   });
   const initial = read();
-  const ids = initial.opcodes.map(({ id }) => id);
-  if (ids.some((id) => !id) || new Set(ids).size !== ids.length)
+  const knownIds = new Set(initial.opcodes.map(({ id }) => id));
+  if (knownIds.has('') || knownIds.size !== initial.opcodes.length)
     throw new Error('Missing or duplicate project UDO key');
   const before = snapshot(initial);
   let state = initial;
-  const steps = edits.map(({ index, ...patch }) => {
-    const { document, revision } = state;
-    const changed = handle.applyProjectOpcode(
-      JSON.stringify({ document, revision, id: ids[index], ...patch }),
-    );
+  const steps = edits.map(({ index, code, comments, edit, order, reject }) => {
+    const { document, revision, opcodes } = state;
+    let changed = false;
+    if (edit) {
+      const operation = { ...edit };
+      for (const key of ['id', 'after']) {
+        if (typeof edit[key] === 'number') operation[key] = opcodes[edit[key]].id;
+      }
+      const apply = () =>
+        handle.applyProjectOpcodeDefinition(
+          JSON.stringify({ document, revision, edit: operation }),
+        );
+      if (reject) expectError(apply);
+      else changed = apply();
+    } else {
+      changed = handle.applyProjectOpcode(
+        JSON.stringify({ document, revision, id: opcodes[index].id, code, comments }),
+      );
+    }
     state = read();
+    const expected = order ?? opcodes.map((_, index) => index);
     if (
       state.document !== document ||
       state.revision !== revision + Number(changed) ||
-      state.opcodes.length !== ids.length ||
-      state.opcodes.some(({ id }, index) => id !== ids[index])
+      state.opcodes.length !== expected.length
     )
-      throw new Error('Project UDO edit changed identity or advanced the wrong revision');
+      throw new Error('Project UDO edit advanced the wrong revision or changed list size');
+    for (const [index, prior] of expected.entries()) {
+      const { id } = state.opcodes[index];
+      if (prior === null) {
+        if (!id || knownIds.has(id)) throw new Error('Project UDO edit reused an allocated ID');
+        knownIds.add(id);
+      } else if (opcodes[prior].id !== id) {
+        throw new Error('Project UDO edit changed an existing identity');
+      }
+    }
     return { changed, ...snapshot(state) };
   });
   const xml = steps.at(-1).xml;
@@ -137,7 +160,7 @@ function exerciseProjectOpcodes(handle, edits) {
   if (!report.ok || report.diagnostics.length || save() !== xml)
     throw new Error('Project UDO XML changed after reload');
   state = read();
-  if (state.document === initial.document || state.opcodes.some(({ id }) => ids.includes(id)))
+  if (state.document === initial.document || state.opcodes.some(({ id }) => knownIds.has(id)))
     throw new Error('Project UDO reload reused runtime identity');
   return { before, steps, reopened: snapshot(state) };
 }

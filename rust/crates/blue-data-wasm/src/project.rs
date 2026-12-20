@@ -95,6 +95,13 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Submit a revision-bound project opcode definition command. Return whether it committed.
+    #[wasm_bindgen(js_name=applyProjectOpcodeDefinition)]
+    pub fn apply_project_opcode_definition(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ProjectOpcodeDefinition(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     #[wasm_bindgen(js_name=scoreTargets)]
     pub fn score_targets(&self) -> Result<String, JsError> {
         self.current()?;

@@ -1016,3 +1016,17 @@ The document SHALL expose project UDOs in authored order with distinct runtime i
 - **WHEN** a request is stale, foreign, empty, malformed, contains invalid XML text or names a missing key
 - **THEN** the caller receives a diagnostic without changing the document, revision, history or playback
 - **AND** an identical valid replacement reports no change and preserves redo
+
+### Requirement: Project UDO definitions and order
+
+The portable document SHALL support adding, editing, duplicating, reordering and removing project UDOs by stable identity on native and WASM.
+
+#### Scenario: Copy and replay
+
+- **WHEN** the second of two overloads is duplicated and moved then removed and restored
+- **THEN** the copy has an independent key, replay restores that key and the original order and authored text survive reload
+
+#### Scenario: Reject unsafe definition changes
+
+- **WHEN** an edit is stale, malformed or would break known references
+- **THEN** the project, history, revision and redo authority remain unchanged

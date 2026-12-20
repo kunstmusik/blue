@@ -16,6 +16,7 @@ export interface ProjectBindings {
     applyArrangement(input: string): string;
     projectOpcodeState(): string;
     applyProjectOpcode(input: string): boolean;
+    applyProjectOpcodeDefinition(input: string): boolean;
     scoreTargets(): string;
     transport(): string;
     applyTransport(input: string): string;
@@ -91,6 +92,36 @@ export type ProjectOpcodePatch = { document: string; revision: number; id: strin
   | { code: string; comments?: string }
   | { code?: string; comments: string }
 );
+
+interface ProjectOpcodeDefinitionFields {
+  name?: string;
+  /** Classic input types or the modern argument declaration, according to the existing style. */
+  inputs?: string;
+  outTypes?: string;
+  code?: string;
+  comments?: string;
+}
+
+export type ProjectOpcodeDefinitionEdit =
+  /** Insert after an existing target, or append. Style defaults to MODERN. */
+  | { kind: 'add'; style?: ProjectOpcodeSnapshot['style']; after?: string }
+  /** Commit one or more definition fields atomically. */
+  | ({ kind: 'edit'; id: string } & {
+      [Field in keyof ProjectOpcodeDefinitionFields]-?: Required<
+        Pick<ProjectOpcodeDefinitionFields, Field>
+      > &
+        ProjectOpcodeDefinitionFields;
+    }[keyof ProjectOpcodeDefinitionFields])
+  | { kind: 'duplicate'; id: string }
+  /** Move an existing target to its final zero-based slot. */
+  | { kind: 'move'; id: string; to: number }
+  | { kind: 'remove'; id: string };
+
+export interface ProjectOpcodeDefinitionPatch {
+  document: string;
+  revision: number;
+  edit: ProjectOpcodeDefinitionEdit;
+}
 
 export interface TransportPatch {
   document: string;
@@ -1028,6 +1059,8 @@ export class BlueProject {
   projectOpcodeState(): ProjectOpcodeState;
   /** Replace one definition's code, comments or both. Return whether it changed. */
   applyProjectOpcode(patch: ProjectOpcodePatch): boolean;
+  /** Author a project opcode definition at the captured revision. Return whether it committed. */
+  applyProjectOpcodeDefinition(patch: ProjectOpcodeDefinitionPatch): boolean;
   scoreTargets(): ScoreTarget[];
   revision(): number;
   patch(target: string | null, change: ProjectEdit): ProjectPatch;

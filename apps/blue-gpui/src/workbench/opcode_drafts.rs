@@ -1,7 +1,10 @@
-//! Workbench coordinates the two UDO buffers with the owning project's history.
+//! Workbench coordinates the UDO definition draft with the owning project's history.
 use super::{
-    EditOwner, Pane, PanelKey, Playback, ProjectOperation, Workbench, files,
-    opcodes::{OpcodeEvent, OpcodePanel},
+    EditOwner, Pane, PaneActivity, PanelKey, Playback, ProjectOperation, Workbench, files,
+    opcodes::{OpcodeCommand, OpcodeEvent, OpcodePanel, OpcodeSelection},
+};
+use blue_data::project::{
+    ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeState, ProjectOpcodeStyle,
 };
 use gpui_kit::{component::dock::PanelId, *};
 
@@ -14,22 +17,50 @@ impl Workbench {
         pane: &Entity<Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 2] {
+    ) -> [Subscription; 3] {
         let panel = PanelId::from(pane.entity_id());
         let mut pending = false;
         [
+            Self::subscribe_main(
+                cx,
+                pane,
+                window,
+                |owner, _, active: &PaneActivity, _, cx| {
+                    if !active.0
+                        && let Some(view) = &owner.opcodes
+                    {
+                        view.update(cx, |panel, cx| panel.deactivate(cx));
+                    }
+                },
+            ),
             Self::subscribe_panel(view, panel, cx, move |owner, view, event, window, cx| {
-                let OpcodeEvent::Select { id, from } = event else {
+                if owner.opcodes.as_ref() != Some(view) || !owner.active_panel(panel, cx) {
                     return;
-                };
-                if owner.opcodes.as_ref() == Some(view)
-                    && owner.active_panel(panel, cx)
-                    && view.read(cx).accepts_selection(id, from, window, cx)
-                    && owner.settle_opcodes(window, cx)
-                    && owner.active_panel(panel, cx)
-                    && owner.panel_window(panel, cx) == window.window_handle()
-                {
-                    view.update(cx, |view, cx| view.select(id, window, cx));
+                }
+                match event {
+                    OpcodeEvent::Select { id, from }
+                        if view.read(cx).accepts_selection(id, from, window, cx)
+                            && owner.settle_opcodes(window, cx)
+                            && owner.active_panel(panel, cx)
+                            && owner.panel_window(panel, cx) == window.window_handle() =>
+                    {
+                        view.update(cx, |view, cx| view.select(id, window, cx));
+                    }
+                    OpcodeEvent::Commit { from }
+                        if view.read(cx).accepts_commit(from, window, cx) =>
+                    {
+                        owner.settle_opcodes(window, cx);
+                    }
+                    OpcodeEvent::Command { action, from }
+                        if view.read(cx).accepts_command(action, from, window, cx) =>
+                    {
+                        if matches!(action, OpcodeCommand::Remove(_)) {
+                            owner.confirm_opcode_removal(action, from, window, cx);
+                        } else {
+                            owner.apply_opcode_list(view, action, from, window, cx);
+                        }
+                    }
+                    _ => {}
                 }
             }),
             Self::subscribe_main(cx, view, window, move |owner, view, event, window, cx| {
@@ -44,6 +75,122 @@ impl Workbench {
                 }
             }),
         ]
+    }
+
+    fn confirm_opcode_removal(
+        &self,
+        action: &OpcodeCommand,
+        from: &OpcodeSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Playback::Project(project), Some(view), OpcodeCommand::Remove(id)) =
+            (&self.playback, &self.opcodes, action)
+        else {
+            return;
+        };
+        if self.opcode_draft(cx) {
+            files::alert(
+                "Apply or discard the pending UDO edit before removing a definition.",
+                window,
+                cx,
+            );
+            return;
+        }
+        let Some(state) = view.read(cx).state() else {
+            return;
+        };
+        let Some(row) = state.opcodes.iter().find(|item| &item.id == id) else {
+            return;
+        };
+        let title = format!(
+            "Remove {} ({}, {} → {})?",
+            row.name, row.style, row.inputs, row.out_types
+        );
+        let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
+            return;
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some("Remove this definition from the project?"),
+            &["Cancel", "Remove"],
+            cx,
+        );
+        let host = window.window_handle();
+        let project = project.downgrade();
+        let view = view.downgrade();
+        let from = from.clone();
+        let action = action.clone();
+        // Release the project prompt even if its detached window closed.
+        cx.spawn(async move |shell, cx| {
+            let remove = matches!(answer.await, Ok(1));
+            cx.update(|cx| {
+                let current = project
+                    .update(cx, |p, cx| p.finish_prompt(snapshot, cx))
+                    .unwrap_or(false);
+                if !remove || !current {
+                    return;
+                }
+                let _ = host.update(cx, |_, window, cx| {
+                    let _ = shell.update(cx, |owner, cx| {
+                        let Some(view) = view.upgrade() else { return };
+                        let Some(pane) = owner.pane_for(PanelKey::Opcodes, cx) else {
+                            return;
+                        };
+                        let panel = pane.entity_id().into();
+                        if owner.opcodes.as_ref() == Some(&view)
+                            && owner.owns_project_window(window, cx)
+                            && owner.active_panel(panel, cx)
+                            && owner.panel_window(panel, cx) == host
+                            && view.read(cx).accepts_command(&action, &from, window, cx)
+                        {
+                            owner.apply_opcode_list(&view, &action, &from, window, cx);
+                        }
+                    });
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn apply_opcode_list(
+        &mut self,
+        view: &Entity<OpcodePanel>,
+        action: &OpcodeCommand,
+        from: &OpcodeSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settle_opcodes(window, cx) || self.opcode_draft(cx) {
+            return;
+        }
+        let Some(state) = view.read(cx).state() else {
+            return;
+        };
+        let Some((edit, select)) = list_edit(state, action, from.selected_key()) else {
+            return;
+        };
+        let patch = ProjectOpcodeDefinitionPatch {
+            document: state.document.clone(),
+            revision: state.revision,
+            edit,
+        };
+        if self.run_prepared_project_command(
+            ProjectOperation::ProjectOpcodeDefinition(patch).into(),
+            EditOwner::Opcode,
+            window,
+            cx,
+        ) && let Some(index) = select
+        {
+            // Resolve an insertion's newly allocated key from the committed list.
+            view.update(cx, |view, cx| {
+                if let Some(row) = view.state().and_then(|s| s.opcodes.get(index)) {
+                    let id = row.id.clone();
+                    view.select(&id, window, cx);
+                }
+            });
+        }
     }
 
     pub(super) fn opcode_draft(&self, cx: &App) -> bool {
@@ -85,7 +232,7 @@ impl Workbench {
         }
         if !project.read(cx).can_set_range(cx) {
             files::alert(
-                "Finish the pending project edit or prompt before applying UDO text.",
+                "Finish the pending project edit or prompt before applying a UDO edit.",
                 window,
                 cx,
             );
@@ -104,7 +251,7 @@ impl Workbench {
         };
         let panel = pane.entity_id().into();
         if !self.run_prepared_project_command(
-            ProjectOperation::ProjectOpcode(patch.clone()).into(),
+            ProjectOperation::ProjectOpcodeDefinition(patch.clone()).into(),
             EditOwner::Opcode,
             window,
             cx,
@@ -116,4 +263,41 @@ impl Workbench {
         })
         .is_some()
     }
+}
+
+fn list_edit(
+    state: &ProjectOpcodeState,
+    action: &OpcodeCommand,
+    selected: Option<&str>,
+) -> Option<(ProjectOpcodeEdit, Option<usize>)> {
+    let slot = |id: &str| state.opcodes.iter().position(|row| row.id == id);
+    Some(match action {
+        OpcodeCommand::Add => {
+            let index = match selected {
+                Some(id) => slot(id)? + 1,
+                None => state.opcodes.len(),
+            };
+            (
+                ProjectOpcodeEdit::Add {
+                    style: ProjectOpcodeStyle::Modern,
+                    after: selected.map(str::to_owned),
+                },
+                Some(index),
+            )
+        }
+        OpcodeCommand::Duplicate(id) => (
+            ProjectOpcodeEdit::Duplicate { id: id.clone() },
+            Some(slot(id)? + 1),
+        ),
+        OpcodeCommand::MoveUp(id) | OpcodeCommand::MoveDown(id) => {
+            let from = slot(id)?;
+            let to = if matches!(action, OpcodeCommand::MoveUp(_)) {
+                from.checked_sub(1)?
+            } else {
+                (from + 1 < state.opcodes.len()).then_some(from + 1)?
+            };
+            (ProjectOpcodeEdit::Move { id: id.clone(), to }, Some(to))
+        }
+        OpcodeCommand::Remove(id) => (ProjectOpcodeEdit::Remove { id: id.clone() }, None),
+    })
 }

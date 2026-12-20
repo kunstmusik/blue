@@ -53,6 +53,27 @@ function bindingOptions(input) {
   return options;
 }
 
+function opcodeDefinitionFields(record, numberField, mapEdit) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    throw new TypeError('Expected a project opcode definition record');
+  }
+  const fields = Object.create(null);
+  for (const key of Reflect.ownKeys(record)) {
+    const value = record[key];
+    if (mapEdit && key === 'edit') {
+      fields.edit = opcodeDefinitionFields(value, 'to', false);
+    } else if (
+      typeof key !== 'string' ||
+      (key === numberField ? !Number.isInteger(value) : typeof value !== 'string')
+    ) {
+      throw new TypeError('Invalid project opcode definition field ' + String(key));
+    } else {
+      fields[key] = value;
+    }
+  }
+  return fields;
+}
+
 function encodeAudioLayout(layout) {
   if (typeof layout !== 'object' || layout === null) {
     throw new TypeError('Host audio layout must be a record of path channel counts');
@@ -211,6 +232,14 @@ export class BlueProject {
       fields[key] = value;
     }
     const changed = this.#current().applyProjectOpcode(JSON.stringify(fields));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
+  applyProjectOpcodeDefinition(patch) {
+    // Copy primitive fields before JSON can discard values or invoke toJSON.
+    const fields = opcodeDefinitionFields(patch, 'revision', true);
+    const changed = this.#current().applyProjectOpcodeDefinition(JSON.stringify(fields));
     if (changed) this.#active?.abort();
     return changed;
   }

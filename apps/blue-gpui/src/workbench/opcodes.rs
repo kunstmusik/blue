@@ -1,11 +1,18 @@
 //! Project UDO selection and text drafts. Workbench owns publication and history.
+mod commands;
+mod split;
 mod view;
+
+pub(super) use commands::OpcodeCommand;
 
 use super::ProjectEditor;
 use crate::csound;
-use blue_data::project::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
+use blue_data::project::{
+    ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeSnapshot, ProjectOpcodeState,
+};
 use gpui_kit::{
-    component::input::{EditorState, Rope, TabSize},
+    base::input::{InputBaseState, InputModeKind},
+    component::input::{EditorState, Rope, TabSize, TextareaState},
     *,
 };
 
@@ -15,20 +22,37 @@ pub(super) enum OpcodeTab {
     Comments,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum OpcodeField {
+    Name,
+    OutTypes,
+    Inputs,
+}
+
 pub(super) enum OpcodeEvent {
     Select {
         id: String,
         from: Box<OpcodeSelection>,
     },
+    Command {
+        action: OpcodeCommand,
+        from: Box<OpcodeSelection>,
+    },
+    Commit {
+        from: Box<OpcodeSelection>,
+    },
     Changed,
 }
 
+#[derive(Clone)]
 pub(super) struct OpcodeSelection {
     host: AnyWindowHandle,
+    root: EntityId,
     document: String,
     revision: u32,
     epoch: u64,
-    values: Option<[Rope; 2]>,
+    selected: Option<String>,
+    values: Option<[Rope; 5]>,
 }
 
 pub(super) struct OpcodePanel {
@@ -38,17 +62,19 @@ pub(super) struct OpcodePanel {
     tab: OpcodeTab,
     table_focus: FocusHandle,
     table_scroll: ScrollHandle,
+    split: split::Split,
     // Invalidate queued selection across cancellation, rebasing and entity replacement.
     epoch: u64,
     reported_dirty: bool,
-    _escape: Subscription,
+    _keys: Subscription,
 }
 
 struct Buffers {
     id: String,
     code: Entity<EditorState>,
     comments: Entity<EditorState>,
-    _events: [Subscription; 2],
+    signature: [Entity<TextareaState>; 3],
+    _events: [Subscription; 5],
 }
 
 impl EventEmitter<OpcodeEvent> for OpcodePanel {}
@@ -61,23 +87,35 @@ impl OpcodePanel {
     ) -> Self {
         let state = Self::load(&project, cx);
         let view = cx.weak_entity();
-        let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key != "escape" || event.keystroke.modifiers != Modifiers::default()
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let key = event.keystroke.key.as_str();
+            if !matches!(key, "escape" | "enter")
+                || event.keystroke.modifiers != Modifiers::default()
             {
                 return;
             }
             let Some(view) = view.upgrade() else { return };
             let panel = view.read(cx);
-            if !panel.composing(cx)
-                && panel.dirty(cx)
-                && panel.editor().is_some_and(|editor| {
-                    // The first Escape belongs to Kit when multiple carets are active.
-                    editor.focus_handle(cx).is_focused(window)
-                        && editor.read(cx).selections().len() == 1
-                })
-                && view.update(cx, |view, cx| view.cancel(window, cx))
-            {
-                cx.stop_propagation();
+            if panel.composing(cx) {
+                return;
+            }
+            let signature_focused = panel.signature_focused(window, cx);
+            // The first Escape belongs to Kit when multiple carets are active.
+            let body_focused = panel.editor().is_some_and(|editor| {
+                editor.focus_handle(cx).is_focused(window)
+                    && editor.read(cx).selections().len() == 1
+            });
+            match key {
+                "escape" if signature_focused || body_focused => {
+                    if view.update(cx, |view, cx| view.cancel(window, cx)) {
+                        cx.stop_propagation();
+                    }
+                }
+                "enter" if signature_focused => {
+                    view.update(cx, |view, cx| view.request_commit(window, cx));
+                    cx.stop_propagation();
+                }
+                _ => {}
             }
         });
         Self {
@@ -87,9 +125,10 @@ impl OpcodePanel {
             tab: OpcodeTab::Code,
             table_focus: cx.focus_handle().tab_stop(true),
             table_scroll: ScrollHandle::new(),
+            split: split::Split::new(cx),
             epoch: 0,
             reported_dirty: false,
-            _escape: escape,
+            _keys: keys,
         }
     }
 
@@ -122,9 +161,27 @@ impl OpcodePanel {
         })
     }
 
+    pub(super) fn signature_input(&self, field: OpcodeField) -> Option<Entity<TextareaState>> {
+        Some(self.buffers.as_ref()?.signature[field as usize].clone())
+    }
+
+    fn signature_focused(&self, window: &Window, cx: &App) -> bool {
+        self.buffers.as_ref().is_some_and(|buffers| {
+            buffers
+                .signature
+                .iter()
+                .any(|input| input.focus_handle(cx).is_focused(window))
+        })
+    }
+
     pub(super) fn composing(&self, cx: &App) -> bool {
         self.buffers.as_ref().is_some_and(|buffers| {
-            buffers.code.read(cx).is_composing() || buffers.comments.read(cx).is_composing()
+            buffers.code.read(cx).is_composing()
+                || buffers.comments.read(cx).is_composing()
+                || buffers
+                    .signature
+                    .iter()
+                    .any(|input| input.read(cx).is_composing())
         })
     }
 
@@ -134,18 +191,46 @@ impl OpcodePanel {
                 .buffers
                 .as_ref()
                 .zip(self.selected())
-                .is_some_and(|(b, original)| {
-                    b.code.read(cx).text() != original.code.as_str()
-                        || b.comments.read(cx).text() != original.comments.as_str()
+                .is_some_and(|(buffers, row)| {
+                    buffers
+                        .values(cx)
+                        .into_iter()
+                        .zip(canonical_values(row))
+                        .any(|(draft, committed)| draft != committed)
                 })
     }
 
-    fn draft_values(&self, cx: &App) -> Option<[Rope; 2]> {
-        let buffers = self.buffers.as_ref()?;
-        Some([
-            buffers.code.read(cx).text().clone(),
-            buffers.comments.read(cx).text().clone(),
-        ])
+    fn draft_values(&self, cx: &App) -> Option<[Rope; 5]> {
+        Some(self.buffers.as_ref()?.values(cx).map(Clone::clone))
+    }
+
+    pub(super) fn command_scope(&self, window: &Window, cx: &App) -> Option<OpcodeSelection> {
+        let state = self.state.as_ref()?;
+        if self.composing(cx) || Some(state.revision) != self.revision(cx) {
+            return None;
+        }
+        Some(OpcodeSelection {
+            host: window.window_handle(),
+            root: crate::window_content_id(window, cx)?,
+            document: state.document.clone(),
+            revision: state.revision,
+            epoch: self.epoch,
+            selected: self.selected_key().map(str::to_owned),
+            values: self.draft_values(cx),
+        })
+    }
+
+    fn accepts_scope(&self, from: &OpcodeSelection, window: &Window, cx: &App) -> bool {
+        window.window_handle() == from.host
+            && crate::window_content_id(window, cx) == Some(from.root)
+            && self.epoch == from.epoch
+            && self.selected_key() == from.selected.as_deref()
+            && !self.composing(cx)
+            && from.values == self.draft_values(cx)
+            && self.revision(cx) == Some(from.revision)
+            && self.state.as_ref().is_some_and(|state| {
+                state.document == from.document && state.revision == from.revision
+            })
     }
 
     pub(super) fn request_select(
@@ -154,25 +239,20 @@ impl OpcodePanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(state) = self.state.as_ref() else {
+        let Some(from) = self.command_scope(window, cx) else {
             return false;
         };
-        if self.composing(cx)
-            || Some(id) == self.selected_key()
-            || !state.opcodes.iter().any(|row| row.id == id)
-            || Some(state.revision) != self.revision(cx)
+        if Some(id) == self.selected_key()
+            || !self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.opcodes.iter().any(|row| row.id == id))
         {
             return false;
         }
         cx.emit(OpcodeEvent::Select {
             id: id.to_owned(),
-            from: Box::new(OpcodeSelection {
-                host: window.window_handle(),
-                document: state.document.clone(),
-                revision: state.revision,
-                epoch: self.epoch,
-                values: self.draft_values(cx),
-            }),
+            from: Box::new(from),
         });
         true
     }
@@ -184,16 +264,25 @@ impl OpcodePanel {
         window: &Window,
         cx: &App,
     ) -> bool {
-        window.window_handle() == from.host
-            && self.epoch == from.epoch
-            && !self.composing(cx)
-            && from.values == self.draft_values(cx)
-            && self.revision(cx) == Some(from.revision)
-            && self.state.as_ref().is_some_and(|state| {
-                state.document == from.document
-                    && state.revision == from.revision
-                    && state.opcodes.iter().any(|row| row.id == id)
-            })
+        self.accepts_scope(from, window, cx)
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.opcodes.iter().any(|row| row.id == id))
+    }
+
+    fn request_commit(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.dirty(cx)
+            && let Some(from) = self.command_scope(window, cx)
+        {
+            cx.emit(OpcodeEvent::Commit {
+                from: Box::new(from),
+            });
+        }
+    }
+
+    pub(super) fn accepts_commit(&self, from: &OpcodeSelection, window: &Window, cx: &App) -> bool {
+        self.accepts_scope(from, window, cx) && self.signature_focused(window, cx) && self.dirty(cx)
     }
 
     pub(super) fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -201,9 +290,6 @@ impl OpcodePanel {
             return false;
         }
         self.refresh(window, cx);
-        if self.selected_key() == Some(id) {
-            return true;
-        }
         let Some((index, item)) = self.state.as_ref().and_then(|state| {
             state
                 .opcodes
@@ -213,8 +299,12 @@ impl OpcodePanel {
         }) else {
             return false;
         };
-        self.buffers = Some(Buffers::new(item, window, cx));
         self.table_scroll.scroll_to_item(index);
+        if self.selected_key() == Some(id) {
+            cx.notify();
+            return true;
+        }
+        self.buffers = Some(Buffers::new(item, window, cx));
         window.focus(&self.table_focus, cx);
         self.epoch += 1;
         cx.notify();
@@ -245,7 +335,7 @@ impl OpcodePanel {
     pub(super) fn prepare_draft(
         &self,
         cx: &App,
-    ) -> Result<Option<ProjectOpcodePatch>, &'static str> {
+    ) -> Result<Option<ProjectOpcodeDefinitionPatch>, &'static str> {
         if self.composing(cx) {
             return Err("Finish composing text in UDOs first.");
         }
@@ -260,27 +350,38 @@ impl OpcodePanel {
         Ok(Some(patch))
     }
 
-    fn text_patch(&self, cx: &App) -> Option<ProjectOpcodePatch> {
+    fn text_patch(&self, cx: &App) -> Option<ProjectOpcodeDefinitionPatch> {
         let state = self.state.as_ref()?;
         let buffers = self.buffers.as_ref()?;
-        let original = self.selected()?;
-        let code = buffers.code.read(cx);
-        let comments = buffers.comments.read(cx);
-        let code = (code.text() != original.code.as_str()).then(|| code.value().to_string());
-        let comments =
-            (comments.text() != original.comments.as_str()).then(|| comments.value().to_string());
-        (code.is_some() || comments.is_some()).then(|| ProjectOpcodePatch {
+        let draft = buffers.values(cx);
+        let committed = canonical_values(self.selected()?);
+        let [name, out_types, inputs, code, comments] =
+            std::array::from_fn(|i| (draft[i] != committed[i]).then(|| draft[i].to_string()));
+        if name.is_none()
+            && out_types.is_none()
+            && inputs.is_none()
+            && code.is_none()
+            && comments.is_none()
+        {
+            return None;
+        }
+        Some(ProjectOpcodeDefinitionPatch {
             document: state.document.clone(),
             revision: state.revision,
-            id: buffers.id.clone(),
-            code,
-            comments,
+            edit: ProjectOpcodeEdit::Edit {
+                id: buffers.id.clone(),
+                name,
+                inputs,
+                out_types,
+                code,
+                comments,
+            },
         })
     }
 
     pub(super) fn finish(
         &mut self,
-        patch: &ProjectOpcodePatch,
+        patch: &ProjectOpcodeDefinitionPatch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -288,20 +389,15 @@ impl OpcodePanel {
             return;
         }
         let state = Self::load(&self.project, cx);
+        // Workbench calls finish after successful synchronous publication.
+        // An accepted edit may normalize its text or be a canonical no-op.
         let applied = state.as_ref().is_some_and(|state| {
             state.document == patch.document
-                && state.revision > patch.revision
-                && state
-                    .opcodes
-                    .iter()
-                    .find(|row| row.id == patch.id)
-                    .is_some_and(|row| {
-                        patch.code.as_ref().is_none_or(|code| code == &row.code)
-                            && patch
-                                .comments
-                                .as_ref()
-                                .is_none_or(|comments| comments == &row.comments)
-                    })
+                && (state.revision == patch.revision
+                    || state.revision == patch.revision.saturating_add(1))
+                && self
+                    .selected_key()
+                    .is_some_and(|id| state.opcodes.iter().any(|row| row.id == id))
         });
         if applied {
             self.rebase(state, true, window, cx);
@@ -332,6 +428,13 @@ impl OpcodePanel {
         self.epoch
     }
 
+    // A menu or confirmation from a previous activation cannot regain
+    // authority just because the user returned to this tab.
+    pub(super) fn deactivate(&mut self, cx: &mut Context<Self>) {
+        self.epoch += 1;
+        self.cancel_split(cx);
+    }
+
     pub(super) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let revision = self.revision(cx);
         if self.state.as_ref().map(|state| state.revision) == revision || self.dirty(cx) {
@@ -358,21 +461,12 @@ impl OpcodePanel {
     ) {
         self.state = state;
         if let Some((buffers, item)) = self.buffers.as_ref().zip(self.selected()) {
-            for (buffer, value) in [
-                (&buffers.code, &item.code),
-                (&buffers.comments, &item.comments),
-            ] {
-                let unchanged = buffer.read(cx).text() == value.as_str();
-                if clear_history || !unchanged {
-                    buffer.update(cx, |buffer, cx| {
-                        let selections = unchanged.then(|| buffer.selections());
-                        buffer.set_value(value.clone(), window, cx);
-                        if let Some(selections) = selections {
-                            buffer.set_selections(selections, cx);
-                        }
-                    });
-                }
+            let [name, out_types, inputs, code, comments] = canonical_values(item);
+            for (buffer, value) in buffers.signature.iter().zip([name, out_types, inputs]) {
+                sync_buffer(buffer, value, clear_history, window, cx);
             }
+            sync_buffer(&buffers.code, code, clear_history, window, cx);
+            sync_buffer(&buffers.comments, comments, clear_history, window, cx);
         } else {
             self.buffers = None;
         }
@@ -406,24 +500,103 @@ impl Buffers {
                 .placeholder("Add comments about this UDO...")
                 .default_value(item.comments.clone())
         });
-        let events = [&code, &comments].map(|editor| {
-            // Marked IME text and programmatic changes notify the entity even
-            // when Kit does not emit InputEvent::Change.
-            cx.observe(editor, |panel, source, cx| {
-                if panel
-                    .buffers
-                    .as_ref()
-                    .is_some_and(|b| source == b.code || source == b.comments)
-                {
-                    panel.draft_changed(cx);
-                }
+        let signature = [
+            item.name.as_str(),
+            item.out_types.as_str(),
+            item.inputs.as_str(),
+        ]
+        .map(|value| {
+            cx.new(|cx| {
+                // InputState strips significant tabs and line breaks, including from
+                // pasted text. One visible textarea row keeps the original bytes.
+                TextareaState::new(window, cx)
+                    .rows(1)
+                    .soft_wrap(false)
+                    .default_value(value.to_owned())
             })
         });
+        let events = [
+            observe_buffer(&signature[0], cx),
+            observe_buffer(&signature[1], cx),
+            observe_buffer(&signature[2], cx),
+            observe_buffer(&code, cx),
+            observe_buffer(&comments, cx),
+        ];
         Self {
             id: item.id.clone(),
             code,
             comments,
+            signature,
             _events: events,
         }
+    }
+
+    fn values<'a>(&self, cx: &'a App) -> [&'a Rope; 5] {
+        let [name, out_types, inputs] = &self.signature;
+        [
+            name.read(cx).text(),
+            out_types.read(cx).text(),
+            inputs.read(cx).text(),
+            self.code.read(cx).text(),
+            self.comments.read(cx).text(),
+        ]
+    }
+
+    fn contains(&self, id: EntityId) -> bool {
+        self.signature.iter().any(|input| input.entity_id() == id)
+            || self.code.entity_id() == id
+            || self.comments.entity_id() == id
+    }
+}
+
+impl OpcodeSelection {
+    pub(super) fn selected_key(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+}
+
+fn canonical_values(row: &ProjectOpcodeSnapshot) -> [&str; 5] {
+    [
+        &row.name,
+        &row.out_types,
+        &row.inputs,
+        &row.code,
+        &row.comments,
+    ]
+}
+
+fn observe_buffer<M: InputModeKind>(
+    buffer: &Entity<InputBaseState<M>>,
+    cx: &mut Context<OpcodePanel>,
+) -> Subscription {
+    // IME preedit and programmatic changes can notify the entity without a
+    // Kit Change event. Detached buffers cannot dirty a new selection.
+    cx.observe(buffer, |panel, source, cx| {
+        if panel
+            .buffers
+            .as_ref()
+            .is_some_and(|b| b.contains(source.entity_id()))
+        {
+            panel.draft_changed(cx);
+        }
+    })
+}
+
+fn sync_buffer<M: InputModeKind>(
+    buffer: &Entity<InputBaseState<M>>,
+    value: &str,
+    clear_history: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let unchanged = buffer.read(cx).text() == value;
+    if clear_history || !unchanged {
+        buffer.update(cx, |buffer, cx| {
+            let selections = unchanged.then(|| buffer.selections());
+            buffer.set_value(value.to_owned(), window, cx);
+            if let Some(selections) = selections {
+                buffer.set_selections(selections, cx);
+            }
+        });
     }
 }

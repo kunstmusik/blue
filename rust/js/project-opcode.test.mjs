@@ -141,3 +141,159 @@ test('raw opcode binding rejects malformed JSON without changing project text', 
   assert.equal(committed.revision, revision + 1);
   assert.deepEqual(committed.opcodes, [opcodes[0], { ...opcodes[1], code: value.code }]);
 });
+
+test(
+  'project opcode definition commands preserve IDs and only abort compilation on commit',
+  options,
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const project = new BlueProject(bindings);
+    t.after(() => project.close());
+    assert.ok(project.load(readFileSync(fixture, 'utf8'), 'project-udos.blue', 'definition').ok);
+    const initial = project.projectOpcodeState();
+    const {
+      document,
+      revision,
+      opcodes: [classic, modern],
+    } = initial;
+    const apply = (edit) =>
+      project.applyProjectOpcodeDefinition({
+        document,
+        revision: project.projectOpcodeState().revision,
+        edit,
+      });
+
+    const xml = project.saveXml();
+    const csd = await project.compile();
+    const pending = project.compile();
+    assert.equal(apply({ kind: 'edit', id: modern.id, inputs: modern.inputs }), false);
+    assert.equal(apply({ kind: 'move', id: modern.id, to: 1 }), false);
+    assert.throws(
+      () => apply({ kind: 'edit', id: modern.id, name: 'bad name', code: 'xout 0' }),
+      /identifier/i,
+    );
+    assert.throws(() => apply({ kind: 'move', id: modern.id, to: 2 }), /position/i);
+    for (const edit of [
+      ['remove', modern.id],
+      null,
+      { kind: 'move', id: modern.id, to: Infinity },
+      { kind: 'add', after: { toJSON: () => modern.id } },
+      { kind: 'add', style: undefined },
+      { kind: 'remove', id: modern.id, toJSON: () => ({ kind: 'add' }) },
+      { kind: 'remove', id: modern.id, [Symbol('extra')]: true },
+    ]) {
+      assert.throws(() => apply(edit), TypeError);
+    }
+    assert.deepEqual(project.projectOpcodeState(), initial);
+    assert.equal(project.saveXml(), xml);
+    assert.equal(await pending, csd);
+
+    const superseded = project.compile();
+    assert.equal(apply({ kind: 'duplicate', id: modern.id }), true);
+    await assert.rejects(superseded, { name: 'AbortError' });
+    const { opcodes: duplicated } = project.projectOpcodeState();
+    const copy = duplicated[2];
+    assert.deepEqual(duplicated.slice(0, 2), [classic, modern]);
+    assert.notEqual(copy.id, modern.id);
+    assert.deepEqual(copy, { ...modern, id: copy.id, name: 'AdjustLevelCopy' });
+    assert.throws(
+      () =>
+        project.applyProjectOpcodeDefinition({
+          document,
+          revision,
+          edit: { kind: 'remove', id: copy.id },
+        }),
+      /stale/i,
+    );
+
+    assert.equal(
+      apply({
+        kind: 'edit',
+        id: copy.id,
+        name: 'Shaped',
+        outTypes: 'k',
+        code: 'xout kLevel - kOffset',
+      }),
+      true,
+    );
+    assert.equal(apply({ kind: 'move', id: copy.id, to: 0 }), true);
+    const { opcodes: reordered } = project.projectOpcodeState();
+    assert.deepEqual(reordered, [
+      { ...copy, name: 'Shaped', code: 'xout kLevel - kOffset' },
+      classic,
+      modern,
+    ]);
+    assert.equal(apply({ kind: 'remove', id: copy.id }), true);
+    assert.throws(() => apply({ kind: 'remove', id: copy.id }), /no longer exists/i);
+    assert.equal(apply({ kind: 'add', after: classic.id, style: 'CLASSIC' }), true);
+    const committed = project.projectOpcodeState();
+    assert.equal(committed.revision, revision + 5);
+    const added = committed.opcodes[1];
+    assert.notEqual(added.id, copy.id);
+    assert.deepEqual(committed.opcodes, [
+      classic,
+      {
+        id: added.id,
+        name: 'newOpcode',
+        style: 'CLASSIC',
+        outTypes: '0',
+        inputs: '0',
+        code: '',
+        comments: '',
+      },
+      modern,
+    ]);
+  },
+);
+
+test('raw opcode definition binding rejects malformed named commands atomically', options, (t) => {
+  const { Project } = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+  const raw = new Project();
+  t.after(() => raw.free());
+  const report = JSON.parse(
+    raw.loadXml(readFileSync(fixture, 'utf8'), 'project-udos.blue', 'raw-definitions'),
+  );
+  assert.ok(report.ok, JSON.stringify(report.diagnostics));
+
+  const state = raw.projectOpcodeState();
+  const xml = raw.saveXml();
+  const { document, revision, opcodes } = JSON.parse(state);
+  const id = opcodes[0].id;
+  const withEdit = (edit) => ({ document, revision, edit });
+  const valid = withEdit({ kind: 'edit', id, outTypes: 'a' });
+  for (const invalid of [
+    null,
+    [document, revision, valid.edit],
+    { ...valid, id },
+    { ...valid, revision: 0x100000000 },
+    withEdit(null),
+    withEdit(['remove', id]),
+    withEdit({ kind: 'restore', id }),
+    withEdit({ kind: 'add', style: null }),
+    withEdit({ kind: 'add', style: 'modern' }),
+    withEdit({ kind: 'add', after: null }),
+    withEdit({ kind: 'edit', id }),
+    withEdit({ kind: 'edit', id, name: 'Valid', inputs: null }),
+    withEdit({ kind: 'edit', id, style: 'MODERN' }),
+    withEdit({ kind: 'move', id, to: '1' }),
+    withEdit({ kind: 'move', id, to: -1 }),
+    withEdit({ kind: 'move', id, to: 0.5 }),
+    withEdit({ kind: 'remove', id, code: '' }),
+    { ...valid, document: 'another-document' },
+  ]) {
+    assert.throws(() => raw.applyProjectOpcodeDefinition(JSON.stringify(invalid)));
+  }
+  for (const field of ['kind', 'id', 'outTypes']) {
+    const repeated =
+      JSON.stringify(valid).slice(0, -2) +
+      ',' +
+      JSON.stringify(field) +
+      ':' +
+      JSON.stringify(valid.edit[field]) +
+      '}}';
+    assert.throws(() => raw.applyProjectOpcodeDefinition(repeated));
+  }
+  assert.equal(raw.applyProjectOpcodeDefinition(JSON.stringify(valid)), false);
+  assert.equal(raw.projectOpcodeState(), state);
+  assert.equal(raw.saveXml(), xml);
+});

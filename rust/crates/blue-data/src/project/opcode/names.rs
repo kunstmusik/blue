@@ -102,7 +102,7 @@ pub(super) fn append(
 
 // Keep byte offsets and line boundaries so the original spelling of non-code
 // survives replacement. Csound block comments can separate declaration tokens.
-fn active_code(text: &str) -> String {
+pub(super) fn active_code(text: &str) -> String {
     let mut bytes = text.as_bytes().to_vec();
     let mut i = 0;
     while i < bytes.len() {

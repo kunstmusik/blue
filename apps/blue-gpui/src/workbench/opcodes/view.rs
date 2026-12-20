@@ -1,11 +1,11 @@
-use super::{OpcodePanel, OpcodeTab};
+use super::{OpcodeField, OpcodePanel, OpcodeTab};
 use crate::style::{palette, unit};
 use blue_data::project::ProjectOpcodeSnapshot;
 use gpui_kit::{
     base::{Tab, Tabs},
     component::{
         ActiveTheme,
-        input::{Editor, GutterStyle},
+        input::{Editor, GutterStyle, Textarea, TextareaState},
     },
     prelude::FluentBuilder,
     *,
@@ -26,38 +26,13 @@ impl Focusable for OpcodePanel {
 }
 
 impl Render for OpcodePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .debug_selector(|| "project-opcodes".into())
-            .id("project-opcodes")
-            .size_full()
-            .overflow_y_scroll()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.split
+            .layout(self.table(cx), self.definition(window, cx), window, cx)
             .bg(rgb(INPUT_FILL))
             .text_size(unit(13.))
             .line_height(unit(16.))
             .text_color(rgb(palette::FOREGROUND))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    // Leave an editor viewport even when panel docks take most
-                    // of the height. The enclosing workspace can still scroll.
-                    .min_h(unit(332.))
-                    .child(self.table(cx))
-                    .child(
-                        div()
-                            .debug_selector(|| "opcode-divider".into())
-                            .h(unit(12.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(palette::SIDEBAR))
-                            .child(div().w(unit(40.)).h(px(1.)).bg(rgba(palette::DIVIDER))),
-                    )
-                    .child(self.definition(cx)),
-            )
     }
 }
 
@@ -72,12 +47,11 @@ impl OpcodePanel {
             .flex()
             .flex_col()
             .w_full()
-            .h(unit(200.))
-            .max_h(relative(0.39))
             .flex_none()
             .min_w_0()
             .overflow_hidden()
             .bg(rgb(TABLE_FILL))
+            .child(self.toolbar(cx))
             .child(
                 div()
                     .flex()
@@ -135,7 +109,9 @@ impl OpcodePanel {
         let style = row.style;
         let edited_out_types = display_types(&row.out_types);
         let edited_inputs = display_types(&row.inputs);
-        div()
+        let target = id.clone();
+        let context_id = id.clone();
+        let row = div()
             .id(SharedString::from(id.clone()))
             .debug_selector(move || format!("opcode-row-{index}"))
             .role(Role::Row)
@@ -189,6 +165,18 @@ impl OpcodePanel {
             )
             .child(cell(2).child(div().truncate().child(edited_out_types.to_owned())))
             .child(cell(3).child(div().truncate().child(edited_inputs.to_owned())))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |panel, _, window, cx| {
+                    // Opening a menu must not apply or discard an unfinished edit.
+                    if !panel.dirty(cx)
+                        && panel.project.read(cx).can_set_range(cx)
+                        && panel.selected_key() != Some(context_id.as_str())
+                    {
+                        panel.select(&context_id, window, cx);
+                    }
+                }),
+            )
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 // The current buffer keeps focus until its owner accepts a switch.
                 window.prevent_default();
@@ -199,7 +187,8 @@ impl OpcodePanel {
                 } else {
                     panel.request_select(&id, window, cx);
                 }
-            }))
+            }));
+        self.row_menu(row, target, cx)
     }
 
     fn select_relative(
@@ -232,7 +221,7 @@ impl OpcodePanel {
         }
     }
 
-    fn definition(&self, cx: &Context<Self>) -> Div {
+    fn definition(&self, window: &Window, cx: &Context<Self>) -> Div {
         let content = div().flex().flex_col().flex_1().min_h_0().min_w_0();
         let Some((selected, editor)) = self.selected().zip(self.editor()) else {
             return content
@@ -243,6 +232,14 @@ impl OpcodePanel {
                 .child("Select a single UDO to edit its properties.");
         };
         let modern = selected.style == "MODERN";
+        let [Some(name), Some(out_types), Some(inputs)] = [
+            OpcodeField::Name,
+            OpcodeField::OutTypes,
+            OpcodeField::Inputs,
+        ]
+        .map(|field| self.signature_input(field)) else {
+            return content;
+        };
         let code = self.tab == OpcodeTab::Code;
         let selector = if code {
             "opcode-code-editor"
@@ -271,9 +268,12 @@ impl OpcodePanel {
                         div()
                             .flex()
                             .gap(unit(12.))
-                            .child(field("Opcode Name", &selected.name).flex_1())
                             .child(
-                                field("Style", if modern { "Modern" } else { "Classic" })
+                                editable_field("Opcode Name", "opcode-name", &name, window, cx)
+                                    .flex_1(),
+                            )
+                            .child(
+                                style_field(if modern { "Modern" } else { "Classic" })
                                     .w(unit(128.))
                                     .max_w(relative(0.4)),
                             ),
@@ -282,15 +282,27 @@ impl OpcodePanel {
                         div()
                             .flex()
                             .gap(unit(12.))
-                            .child(field("Out Types", &selected.out_types).flex_1())
                             .child(
-                                field(
+                                editable_field(
+                                    "Out Types",
+                                    "opcode-out-types",
+                                    &out_types,
+                                    window,
+                                    cx,
+                                )
+                                .flex_1(),
+                            )
+                            .child(
+                                editable_field(
                                     if modern {
                                         "Input Arguments"
                                     } else {
                                         "In Types"
                                     },
-                                    &selected.inputs,
+                                    "opcode-inputs",
+                                    &inputs,
+                                    window,
+                                    cx,
                                 )
                                 .flex_1(),
                             ),
@@ -397,30 +409,58 @@ fn cell(index: usize) -> Div {
         .px(unit(12.))
 }
 
-fn field(label: &'static str, value: &str) -> Div {
+fn field_label(label: &'static str) -> Div {
+    div().flex().flex_col().min_w_0().gap(unit(4.)).child(
+        div()
+            .truncate()
+            .text_color(rgb(LABEL_TEXT))
+            .child(label.to_uppercase()),
+    )
+}
+
+fn field_chrome(focused: bool) -> Div {
     div()
+        .h(unit(26.))
         .flex()
-        .flex_col()
+        .items_center()
         .min_w_0()
-        .gap(unit(4.))
-        .child(
-            div()
-                .truncate()
-                .text_color(rgb(LABEL_TEXT))
-                .child(label.to_uppercase()),
-        )
-        .child(
-            div()
-                .h(unit(26.))
-                .flex()
-                .items_center()
-                .min_w_0()
-                .px(unit(8.))
-                .rounded(unit(4.))
-                .border_1()
-                .border_color(rgb(palette::SURFACE_EDGE))
-                .bg(rgb(INPUT_FILL))
-                .text_color(rgb(palette::BRIGHT))
-                .child(div().truncate().child(value.to_owned())),
-        )
+        .rounded(unit(4.))
+        .border_1()
+        .border_color(rgb(if focused {
+            palette::PRIMARY
+        } else {
+            palette::SURFACE_EDGE
+        }))
+        .bg(rgb(INPUT_FILL))
+        .text_color(rgb(palette::BRIGHT))
+}
+
+fn style_field(value: &'static str) -> Div {
+    field_label("Style").child(
+        field_chrome(false)
+            .px(unit(8.))
+            .child(div().truncate().child(value)),
+    )
+}
+
+fn editable_field(
+    label: &'static str,
+    selector: &'static str,
+    input: &Entity<TextareaState>,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    field_label(label).child(
+        field_chrome(input.focus_handle(cx).is_focused(window))
+            .debug_selector(move || selector.into())
+            .overflow_hidden()
+            .child(
+                Textarea::new(input)
+                    .h(relative(1.))
+                    .w_full()
+                    .appearance(false)
+                    .bordered(false)
+                    .aria_label(label),
+            ),
+    )
 }
