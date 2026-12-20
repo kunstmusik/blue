@@ -2533,3 +2533,104 @@ test(
     );
   },
 );
+
+test(
+  'BlueX7 arrangement commands author and import a voice through WASM',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
+    const fixtures = new URL(
+      '../../packages/blue-data/src/instruments/blue-x7/test-fixtures/',
+      import.meta.url,
+    );
+    const single = Array.from(readFileSync(new URL('single-voice.syx', fixtures)));
+    const bank = Array.from(readFileSync(new URL('voice-bank.syx', fixtures)));
+    assert.ok(doc.load(xml, 'targets.blue', 'blue-x7-authoring').ok);
+    const [generic] = doc.instrumentTargets();
+
+    const submit = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return doc.applyArrangement({ document, revision, op });
+    };
+    const added = submit({ type: 'addBlueX7' });
+    const target = added.target;
+    assert.equal(added.action, 'add');
+    assert.notEqual(target, generic.id);
+    assert.equal(
+      doc.instrumentTargets().find(({ id }) => id === target).kind,
+      'blue.orchestra.BlueX7',
+    );
+    const editVoice = (edit) => submit({ type: 'blueX7', target, edit });
+    const initial = doc.saveXml();
+    const parameterIds = (source) =>
+      Array.from(
+        source
+          .match(/<instrument type="blue\.orchestra\.BlueX7"[\s\S]*?<\/instrument>/)[0]
+          .matchAll(/<parameter uniqueId="([^"]+)"/g),
+        ([, id]) => id,
+      );
+    const identities = parameterIds(initial);
+    assert.ok(identities.length > 100);
+    assert.deepEqual(editVoice({ type: 'setControl', key: 'common.algorithm', value: 5 }), {
+      target,
+      action: 'blueX7',
+    });
+    assert.match(doc.saveXml(), /<algorithm>5<\/algorithm>/);
+    assert.equal(editVoice({ type: 'setControl', key: 'common.algorithm', value: 5 }), null);
+    editVoice({ type: 'setEnvelopePoint', operator: 0, stage: 0, rate: 82, level: 73 });
+    editVoice({ type: 'setEnvelopePoint', operator: null, stage: 0, rate: 83, level: 54 });
+    assert.match(doc.saveXml(), /<envelopePoint x="82" y="73"\/>/);
+    assert.match(doc.saveXml(), /<envelopePoint x="83" y="54"\/>/);
+    editVoice({ type: 'resetControl', key: 'common.algorithm' });
+    assert.doesNotMatch(doc.saveXml(), /<algorithm>5<\/algorithm>/);
+    editVoice({ type: 'resetVoice' });
+    assert.equal(doc.saveXml(), initial);
+
+    const revision = doc.revision();
+    assert.throws(() => submit({ type: 'addBlueX7', target }));
+    assert.throws(() =>
+      submit({ type: 'blueX7', target: generic.id, edit: { type: 'resetVoice' } }),
+    );
+    for (const edit of [
+      ['setControl', 'common.algorithm', 5],
+      { type: 'setControl', key: 'common.algorithm', value: 33 },
+      { type: 'setControl', key: 'common.algorithm', value: 5, unknown: true },
+      { type: 'setEnvelopePoint', operator: 6, stage: 0, rate: 0, level: 0 },
+      { type: 'restore', value: null },
+      { type: 'importSysex', bytes: [256] },
+      { type: 'importSysex', bytes: bank, slot: 32 },
+    ]) {
+      assert.throws(() => editVoice(edit));
+    }
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), initial);
+
+    assert.deepEqual(editVoice({ type: 'importSysex', bytes: single }), {
+      target,
+      action: 'blueX7',
+    });
+    const singleImported = doc.saveXml();
+    assert.match(singleImported, /<algorithm>19<\/algorithm>/);
+    assert.deepEqual(parameterIds(singleImported), identities);
+    assert.deepEqual(editVoice({ type: 'importSysex', bytes: bank, slot: 2 }), {
+      target,
+      action: 'blueX7',
+    });
+    const bankImported = doc.saveXml();
+    assert.notEqual(bankImported, singleImported);
+    assert.deepEqual(parameterIds(bankImported), identities);
+
+    const csd = await doc.compile({ disk: true });
+    assert.ok(doc.load(bankImported, 'voice.blue', 'reopen').ok);
+    assert.equal(doc.saveXml(), bankImported);
+    assert.equal(await doc.compile({ disk: true }), csd);
+  },
+);

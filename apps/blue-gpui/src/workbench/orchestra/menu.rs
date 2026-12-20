@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 #[derive(Clone)]
-struct Scope {
+pub(super) struct Scope {
     window: AnyWindowHandle,
     root: EntityId,
     envelope: ArrangementPatch,
@@ -50,7 +50,7 @@ impl Scope {
         Self::new(entity.read(cx), window, cx)
     }
 
-    fn new(orchestra: &Orchestra, window: &Window, cx: &App) -> Option<Self> {
+    pub(super) fn new(orchestra: &Orchestra, window: &Window, cx: &App) -> Option<Self> {
         let document = orchestra.project.read(cx).history()?.document();
         Some(Self {
             window: window.window_handle(),
@@ -59,7 +59,7 @@ impl Scope {
         })
     }
 
-    fn current(&self, orchestra: &Orchestra, window: &Window, cx: &App) -> bool {
+    pub(super) fn current(&self, orchestra: &Orchestra, window: &Window, cx: &App) -> bool {
         let Some(owner) = orchestra.owner.upgrade() else {
             return false;
         };
@@ -75,7 +75,7 @@ impl Scope {
         })
     }
 
-    fn operation(&self, op: ArrangementEdit) -> ProjectOperation {
+    pub(super) fn operation(&self, op: ArrangementEdit) -> ProjectOperation {
         let mut patch = self.envelope.clone();
         patch.op = op;
         ProjectOperation::Arrangement(patch)
@@ -201,7 +201,11 @@ impl Orchestra {
             let import_allowed = orchestra.copy_ready(&target, cx);
             let copy_allowed = supported && import_allowed;
             let paste = orchestra.paste_choice(Some(&target), cx);
-            let replace = supported.then(|| {
+            let replace = matches!(
+                row.kind,
+                "blue.orchestra.GenericInstrument" | "blue.orchestra.BlueSynthBuilder"
+            )
+            .then(|| {
                 Choice::Edit(ArrangementEdit::ReplaceWithGeneric {
                     target: target.clone(),
                 })
@@ -418,7 +422,7 @@ impl Orchestra {
                 .is_some_and(|transport| value.can_paste_into(&transport.patch.document))
     }
 
-    fn copy_ready(&self, target: &str, cx: &App) -> bool {
+    pub(super) fn copy_ready(&self, target: &str, cx: &App) -> bool {
         let local = self.opcodes.read(cx);
         self.project.read(cx).can_set_range(cx)
             && !self.field_dirty(cx)
@@ -631,7 +635,9 @@ impl Orchestra {
 fn library_instrument(row: &InstrumentTarget) -> bool {
     matches!(
         row.kind,
-        "blue.orchestra.GenericInstrument" | "blue.orchestra.BlueSynthBuilder"
+        "blue.orchestra.GenericInstrument"
+            | "blue.orchestra.BlueSynthBuilder"
+            | "blue.orchestra.BlueX7"
     )
 }
 
@@ -665,6 +671,13 @@ fn add_instrument_choices(
             view,
             scope,
             Some(Choice::Edit(ArrangementEdit::AddBsb {})),
+        ))
+        .item(item(
+            "orchestra-add-blue-x7",
+            "BlueX7",
+            view,
+            scope,
+            Some(Choice::Edit(ArrangementEdit::AddBlueX7 {})),
         ))
 }
 

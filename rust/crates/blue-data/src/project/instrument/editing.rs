@@ -6,7 +6,8 @@ pub(in crate::project) use references::check_always_on;
 
 use super::{Assignment, BSB, Builder, GENERIC, GenericInstrument};
 use crate::project::{
-    AssignmentKey, BlueData, ChangeKind, EditError, ProjectDocument,
+    AssignmentKey, BlueData, BlueX7Edit, BlueX7View, ChangeKind, EditError, ProjectDocument,
+    blue_x7::{BLUE_X7, VoiceChange},
     bsb::{
         editing::{
             removes_assigned_binding, reserve_new_bindings, subchannels, validate_design_depth,
@@ -42,6 +43,14 @@ use std::{cmp::Ordering, mem, sync::Arc};
 pub enum ArrangementEdit {
     Add {},
     AddBsb {},
+    #[serde(rename = "addBlueX7")]
+    AddBlueX7 {},
+    #[serde(rename = "blueX7")]
+    BlueX7 {
+        target: String,
+        #[serde(deserialize_with = "named")]
+        edit: BlueX7Edit,
+    },
     ConvertGenericToBsb {
         target: String,
     },
@@ -87,9 +96,11 @@ impl ArrangementEdit {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Bsb { edit, .. } => edit.label(),
+            Self::BlueX7 { edit, .. } => edit.label(),
             Self::Opcode { edit, .. } => edit.instrument_label(),
             Self::Add {} => "Add Instrument",
             Self::AddBsb {} => "Add BlueSynthBuilder Instrument",
+            Self::AddBlueX7 {} => "Add BlueX7 Instrument",
             Self::ConvertGenericToBsb { .. } => "Convert Instrument to Blue Synth Builder",
             Self::Paste { .. } => "Paste Instrument",
             Self::ImportInstrument { .. } => "Import Instrument",
@@ -146,6 +157,8 @@ pub enum ArrangementActionKind {
     Add,
     Convert,
     Bsb,
+    #[serde(rename = "blueX7")]
+    BlueX7,
     Opcode,
     Paste,
     Import,
@@ -179,6 +192,10 @@ enum Restore {
     Bsb {
         key: NodeId,
         state: Arc<Builder>,
+    },
+    BlueX7 {
+        key: NodeId,
+        change: VoiceChange,
     },
     Opcode {
         key: NodeId,
@@ -239,6 +256,18 @@ impl ProjectDocument {
             subchannels(project),
             builder.interface.grid(),
         )
+    }
+
+    /// Current controls for one BlueX7 Orchestra assignment.
+    pub fn blue_x7(&self, target: &str) -> Result<BlueX7View, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, slot) = resolve(&self.document, &self.identities, target)?;
+        let voice = project.assignment.0[slot]
+            .instrument
+            .blue_x7
+            .as_ref()
+            .ok_or(EditError::MissingBlueX7Instrument)?;
+        Ok(voice.view())
     }
 
     /// Project UDO fields for one supported, keyed Orchestra assignment.
@@ -315,6 +344,9 @@ impl ProjectDocument {
         let project = self.project().ok_or(EditError::NoProject)?;
         let (_, slot) = resolve(&self.document, &self.identities, target)?;
         let instrument = &project.assignment.0[slot].instrument;
+        if instrument.kind == BLUE_X7 {
+            return InstrumentClipboard::capture(instrument);
+        }
         if instrument.kind != GENERIC {
             return Err(EditError::UnsupportedInstrumentClipboard);
         }
@@ -340,6 +372,7 @@ impl ProjectDocument {
                     edit,
                     ArrangementEdit::Add {}
                         | ArrangementEdit::AddBsb {}
+                        | ArrangementEdit::AddBlueX7 {}
                         | ArrangementEdit::Renumber { .. }
                 );
                 (restore, sort, None)
@@ -507,6 +540,18 @@ fn prepare(
             }
             Restore::Bsb { key, state }
         }
+        ArrangementEdit::BlueX7 { target, edit } => {
+            let (key, slot) = resolve(document, index, target)?;
+            let voice = assignments[slot]
+                .instrument
+                .blue_x7
+                .as_ref()
+                .ok_or(EditError::MissingBlueX7Instrument)?;
+            let Some(change) = voice.prepare_edit(edit)? else {
+                return Ok(None);
+            };
+            Restore::BlueX7 { key, change }
+        }
         ArrangementEdit::Opcode { target, edit } => {
             let (key, slot) = resolve(document, index, target)?;
             check_opcode_owner(&assignments[slot].instrument)?;
@@ -535,6 +580,13 @@ fn prepare(
             index,
             assignments.len(),
             GenericInstrument::blue_synth_builder(),
+            ArrangementActionKind::Add,
+        )?,
+        ArrangementEdit::AddBlueX7 {} => attach_new(
+            project,
+            index,
+            assignments.len(),
+            GenericInstrument::blue_x7(),
             ArrangementActionKind::Add,
         )?,
         ArrangementEdit::ConvertGenericToBsb { target } => {
@@ -673,6 +725,12 @@ fn attach_new(
         ArrangementActionKind::Paste | ArrangementActionKind::Import
     ) {
         guard_inserted_instrument_opcodes(project, slot, &assignment)?;
+    }
+    if matches!(
+        restore_as,
+        ArrangementActionKind::Paste | ArrangementActionKind::Import
+    ) || assignment.instrument.kind == BLUE_X7
+    {
         library::prepare_assignment(project, &mut assignment)?;
     }
     let keys = index.allocate_assignment(assignment.instrument.opcodes.len())?;
@@ -709,6 +767,15 @@ impl Restore {
                     .ok_or(EditError::HistoryStateMismatch)?;
                 let state = mem::replace(active, state);
                 (Self::Bsb { key, state }, key, Kind::Bsb)
+            }
+            Self::BlueX7 { key, mut change } => {
+                let voice = assignments[assignment_slot(index, key)?]
+                    .instrument
+                    .blue_x7
+                    .as_mut()
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                change.swap(voice);
+                (Self::BlueX7 { key, change }, key, Kind::BlueX7)
             }
             Self::Opcode { key, mut action } => {
                 let slot = assignment_slot(index, key)?;

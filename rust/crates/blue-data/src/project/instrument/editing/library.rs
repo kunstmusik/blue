@@ -2,6 +2,7 @@
 use super::{Assignment, InstrumentClipboard, resolve};
 use crate::project::{
     BlueData, EditError, ProjectDocument,
+    blue_x7::BLUE_X7,
     bsb::editing::{project_binding_ids, subchannels, validate_design_depth},
     instrument::{BSB, GENERIC, GenericInstrument},
     mixer::instrument_writer_targets,
@@ -24,7 +25,7 @@ impl InstrumentClipboard {
     }
 
     pub(super) fn capture(instrument: &GenericInstrument) -> Result<Self, EditError> {
-        if !matches!(instrument.kind, GENERIC | BSB) {
+        if !matches!(instrument.kind, GENERIC | BSB | BLUE_X7) {
             return Err(EditError::UnsupportedInstrumentClipboard);
         }
         let mut writer = Writer::for_effect_transfer();
@@ -64,7 +65,7 @@ fn read(xml: &str, normalize: bool) -> Result<GenericInstrument, EditError> {
         return Err(invalid);
     }
     match node.attr("type") {
-        Some(GENERIC | BSB) => {}
+        Some(GENERIC | BSB | BLUE_X7) => {}
         Some(_) if normalize => return Err(EditError::UnsupportedInstrumentClipboard),
         _ => return Err(invalid),
     }
@@ -81,6 +82,10 @@ pub(super) fn prepare_assignment(
     assignment: &mut Assignment,
 ) -> Result<(), EditError> {
     instrument_writer_targets(assignment, &project.mixer)?;
+    let seed = format!("{PREFIX}-{}", assignment.id);
+    if let Some(voice) = &mut assignment.instrument.blue_x7 {
+        voice.rekey(&seed, project_binding_ids(project));
+    }
     if let Some(builder) = &mut assignment.instrument.builder {
         let builder = Arc::make_mut(builder);
         let available = subchannels(project);
@@ -94,7 +99,6 @@ pub(super) fn prepare_assignment(
             return Err(EditError::InvalidBsbChannel);
         }
 
-        let seed = format!("{PREFIX}-{}", assignment.id);
         let mut widget_ids = HashSet::new();
         let arrangement = project.assignment.iter().map(|owner| &owner.instrument);
         let tracks = project

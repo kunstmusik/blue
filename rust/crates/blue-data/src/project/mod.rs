@@ -7,6 +7,10 @@ pub use automation::{
     AutomationSnapshot,
 };
 mod blue_x7;
+pub use blue_x7::{
+    BlueX7Control, BlueX7Edit, BlueX7SysexError, BlueX7SysexPreview, BlueX7View,
+    inspect_blue_x7_sysex,
+};
 mod bsb;
 pub use bsb::{
     BsbAxis, BsbBankSlider, BsbBinding, BsbBindingLock, BsbDropdownItem, BsbEdit, BsbFont, BsbGrid,

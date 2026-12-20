@@ -175,9 +175,12 @@ impl Orchestra {
                 window.prevent_default();
             })
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.project.update(cx, |project, cx| {
-                    project.request_switch(Target::Instrument(selected_id.clone()), window, cx);
-                });
+                if !this.finish_blue_x7_press(cx) {
+                    this.cancel_blue_x7_gesture(cx);
+                    this.project.update(cx, |project, cx| {
+                        project.request_switch(Target::Instrument(selected_id.clone()), window, cx);
+                    });
+                }
             }));
         let row_element =
             self.arrangement_library_drop(row_element, Some(id.clone()), Some(row), cx);
@@ -234,6 +237,7 @@ impl Orchestra {
         let (which, label, value) = match kind {
             FieldKind::Id => ("id", "Instrument ID", row.arrangement_id.as_str()),
             FieldKind::Name => ("name", "Instrument Name", row.name.as_str()),
+            _ => unreachable!("arrangement cells only present ID and name"),
         };
         let id = row.id.clone();
         let active = self.field_input(kind, &id);

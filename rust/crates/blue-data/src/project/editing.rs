@@ -189,14 +189,19 @@ impl ProjectDocument {
             .map(|(assignment, &key)| {
                 let voice = &assignment.instrument;
                 let editable = voice.kind == GENERIC || voice.has_widgets();
+                let blue_x7 = voice.blue_x7.as_deref();
                 InstrumentTarget {
                     id: instrument_id(&self.document, key),
                     arrangement_id: assignment.id.clone(),
                     name: voice.name.clone(),
                     kind: voice.kind,
                     enabled: assignment.enabled,
-                    text: editable.then(|| voice.text.clone()),
-                    comment: editable.then(|| voice.comment.clone()),
+                    text: blue_x7
+                        .map(|voice| voice.post.clone())
+                        .or_else(|| editable.then(|| voice.text.clone())),
+                    comment: blue_x7
+                        .map(|voice| voice.comment.clone())
+                        .or_else(|| editable.then(|| voice.comment.clone())),
                     global_orc: editable.then(|| voice.global_orc.clone()),
                     global_sco: editable.then(|| voice.global_sco.clone()),
                     always_on: voice.has_widgets().then(|| voice.always_on.clone()),
@@ -309,6 +314,10 @@ impl ProjectDocument {
                 .filter(|a| {
                     a.instrument.has_widgets()
                         || (a.instrument.kind == GENERIC && change.always_on.is_none())
+                        || (a.instrument.blue_x7.is_some()
+                            && change.always_on.is_none()
+                            && change.global_orc.is_none()
+                            && change.global_sco.is_none())
                 })
                 .ok_or(EditError::MissingInstrumentTarget)?;
             Some((&mut assignment.instrument, change))
@@ -345,6 +354,14 @@ impl ProjectDocument {
             .is_some_and(|value| swap((&mut project.properties.title, value)));
         let score = score.is_some_and(swap);
         let instrument = instrument.is_some_and(|(voice, edit)| {
+            if let Some(voice) = &mut voice.blue_x7 {
+                let code = swap((&mut voice.post, &mut edit.text));
+                let comment = edit
+                    .comment
+                    .as_mut()
+                    .is_some_and(|value| swap((&mut voice.comment, value)));
+                return code || comment;
+            }
             let mut changed = swap((&mut voice.text, &mut edit.text));
             for (current, value) in [
                 (&mut voice.comment, &mut edit.comment),

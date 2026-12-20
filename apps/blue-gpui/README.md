@@ -581,6 +581,15 @@ In `samples/Untitled.blue`, change `aTone poscil aEnv, p4` to `aTone poscil aEnv
 and apply. **Generated CSD** shows the updated body and the next playback
 sounds an octave lower. Editing does not replace code in a running engine.
 
+Use **+ Add → BlueX7** to create a DX7 voice. Choose **Voice & Global** for the
+algorithm and operator switches, **Operators** or **Pitch Envelope** for envelopes,
+and **Csound** for post-processing. Apply pending text before importing a voice.
+**Import SysEx…** accepts a 163-byte single dump or a 4,104-byte bank. Confirm
+the single voice or select a bank slot to replace the voice and its post code.
+Bank selection keeps the current output switches. A single dump enables all six.
+The assignment, instrument name, comment and parameter bindings stay in place.
+Undo restores the prior voice. Restart playback to hear edits.
+
 For an existing BlueSynthBuilder, **Interface** opens in performance mode.
 Try the [control study](../../rust/fixtures/bsb-controls.blue)
 on a copy. Drag Gain around the dial or use Tab and the arrow keys. Escape
@@ -636,7 +645,7 @@ assignment selected when the order changes. Apply or discard pending project
 text before changing the arrangement.
 
 Right-click a row to **Copy**, **Paste** or **Remove**. Copy takes an
-independent snapshot of a GenericInstrument for this project window.
+independent snapshot of a GenericInstrument, BlueSynthBuilder or BlueX7.
 Paste uses an available numeric ID after the clicked row. It is disabled
 when there is no gap. With the table focused, Cmd/Ctrl+V pastes after the
 selection. Focus a text field for ordinary text paste.

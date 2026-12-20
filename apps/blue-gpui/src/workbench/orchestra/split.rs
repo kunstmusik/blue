@@ -92,6 +92,16 @@ impl Split {
         }
     }
 
+    pub(super) fn editor_width(&self, window: &Window) -> f32 {
+        let frame = self.frame(window);
+        let width = f32::from(frame.bounds.size.width / scale(frame.rem));
+        if frame.stacked() {
+            width
+        } else {
+            width - DIVIDER - self.extent(frame)
+        }
+    }
+
     fn frame(&self, window: &Window) -> Frame {
         self.measured
             .get()

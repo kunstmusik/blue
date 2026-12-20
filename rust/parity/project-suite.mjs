@@ -55,6 +55,7 @@ const {
   GenericScore,
   GenericInstrument,
   BlueSynthBuilder,
+  BlueX7,
   PolyObject,
   PianoRoll,
   PatternObject,
@@ -76,14 +77,18 @@ function instrumentReference(project) {
       name: instr.getName(),
       kind: instr.saveAsXML().getAttribute('type'),
       text:
-        instr instanceof BlueSynthBuilder
-          ? instr.getInstrumentText()
-          : instr instanceof GenericInstrument
-            ? instr.getText()
-            : null,
+        instr instanceof BlueX7
+          ? instr.getCsoundPostCode()
+          : instr instanceof BlueSynthBuilder
+            ? instr.getInstrumentText()
+            : instr instanceof GenericInstrument
+              ? instr.getText()
+              : null,
       ...(instr instanceof BlueSynthBuilder ? { alwaysOn: instr.getAlwaysOnInstrumentText() } : {}),
       comment:
-        instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder
+        instr instanceof BlueX7 ||
+        instr instanceof GenericInstrument ||
+        instr instanceof BlueSynthBuilder
           ? instr.getComment()
           : null,
       globalOrc:

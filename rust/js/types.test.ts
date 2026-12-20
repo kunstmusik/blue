@@ -9,6 +9,7 @@ import {
   type AutomationPointEdit,
   type AutomationRangePatch,
   type AutomationRangePreview,
+  type BlueX7Edit,
   type BsbEdit,
   type BsbInterface,
   type EffectEdit,
@@ -121,6 +122,58 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error Move destinations are numeric slots
         edit: { kind: 'move', id: opcode.id, to: '0' },
       });
+    }
+    {
+      const { document, revision } = project.patch(null, {});
+      const created = project.applyArrangement({ document, revision, op: { type: 'addBlueX7' } });
+      if (created?.action === 'add') {
+        const target = created.target;
+        const edits: readonly BlueX7Edit[] = [
+          { type: 'setControl', key: 'common.algorithm', value: 5 },
+          { type: 'setEnvelopePoint', operator: 0, stage: 0, rate: 82, level: 73 },
+          { type: 'setEnvelopePoint', operator: null, stage: 0, rate: 83, level: 54 },
+          { type: 'resetControl', key: 'common.algorithm' },
+          { type: 'resetVoice' },
+          { type: 'importSysex', bytes: [240, 67] },
+          { type: 'importSysex', bytes: [240, 67], slot: 0 },
+        ];
+        for (const edit of edits) {
+          const change = project.applyArrangement({
+            document,
+            revision: project.revision(),
+            op: { type: 'blueX7', target, edit },
+          });
+          if (change?.action === 'blueX7') {
+            const owner: string = change.target;
+            void owner;
+          }
+        }
+        project.applyArrangement({
+          document,
+          revision,
+          // @ts-expect-error A voice edit needs an assignment target
+          op: { type: 'blueX7', edit: { type: 'resetVoice' } },
+        });
+      }
+      project.applyArrangement({
+        document,
+        revision,
+        // @ts-expect-error Creation allocates a new assignment
+        op: { type: 'addBlueX7', target: 'existing' },
+      });
+      const wrongOperator: BlueX7Edit = {
+        type: 'setEnvelopePoint',
+        // @ts-expect-error Operator indexes are numeric
+        operator: '1',
+        stage: 0,
+        rate: 0,
+        level: 0,
+      };
+      // @ts-expect-error SysEx bytes use JSON numbers
+      const wrongBytes: BlueX7Edit = { type: 'importSysex', bytes: 'voice.syx' };
+      // @ts-expect-error Restore is private to project history
+      const undo: BlueX7Edit = { type: 'restore', key: 'common.algorithm' };
+      void [wrongOperator, wrongBytes, undo];
     }
     {
       const [instrument] = project.instrumentTargets();

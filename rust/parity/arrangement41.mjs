@@ -5,7 +5,15 @@ import { applyReferenceDefinition, opcodeListReference } from './project-opcodes
 import { referenceRequire } from './reference-build.mjs';
 
 const reference = referenceRequire('index.js');
-const { BlueSynthBuilder, GenericInstrument, Preset, readProjectXml } = reference;
+const {
+  BlueX7,
+  decodeBankVoice,
+  decodeSingleVoice,
+  BlueSynthBuilder,
+  GenericInstrument,
+  Preset,
+  readProjectXml,
+} = reference;
 
 // Alias the original assignments by their authored IDs and bind new aliases at
 // creation. Renumbered targets are used through their original aliases.
@@ -231,7 +239,11 @@ export function arrangementReference(name, xml, steps, inspect, load) {
   const snapshots = steps.map((step) => {
     const { op, edit, copy, pasteId, remember, outcome, reject, createdName } = step;
     const prior = project.saveToString();
-    if (edit) {
+    if (edit && aliases.get(edit.target).instr instanceof BlueX7) {
+      const instrument = aliases.get(edit.target).instr;
+      instrument.setCsoundPostCode(edit.text);
+      instrument.setComment(edit.comment);
+    } else if (edit) {
       const instrument = aliases.get(edit.target).instr;
       assert.ok(instrument instanceof GenericInstrument);
       instrument.setText(edit.text);
@@ -241,6 +253,36 @@ export function arrangementReference(name, xml, steps, inspect, load) {
     } else {
       const target = aliases.get(op.target);
       switch (op.type) {
+        case 'blueX7': {
+          const { instr } = target;
+          const change = op.edit;
+          switch (change.type) {
+            case 'setControl':
+              instr.applyFixedValue(change.key, change.value);
+              break;
+            case 'setEnvelopePoint': {
+              const point = { rate: change.rate, level: change.level };
+              if (change.operator === undefined) instr.setPitchEnvelopePoint(change.stage, point);
+              else instr.setOperatorEnvelopePoint(change.operator, change.stage, point);
+              break;
+            }
+            case 'importSysex': {
+              const bytes = new Uint8Array(change.bytes);
+              if (reject) assert.throws(() => decodeBankVoice(bytes, change.slot));
+              else if (change.slot === undefined)
+                instr.replaceVoice(decodeSingleVoice(bytes).voice);
+              else {
+                const { voice } = decodeBankVoice(bytes, change.slot);
+                voice.common.operatorEnabled = [...instr.getVoice().common.operatorEnabled];
+                instr.replaceVoice(voice);
+              }
+              break;
+            }
+            default:
+              assert.fail('Unexpected BlueX7 fixture');
+          }
+          break;
+        }
         case 'opcode':
           // The Rust authoring boundary rejects owner mismatches before mutation.
           if (!reject) {

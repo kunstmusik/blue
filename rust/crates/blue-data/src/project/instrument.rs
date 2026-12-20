@@ -1,6 +1,7 @@
 pub(super) mod editing;
 mod envelope;
 mod library;
+use super::blue_x7::{BLUE_X7, BlueX7};
 use super::bsb::{Interface, Preset};
 use super::mixer::Parameter;
 use std::sync::Arc;
@@ -285,21 +286,9 @@ impl GenericInstrument {
         self.builder.is_some()
     }
     pub(super) fn read(node: &Element, warnings: &mut Vec<Issue>, prefix: &str) -> Result<Self> {
-        if node.attr("type") == Some("blue.orchestra.BlueX7") {
-            let voice = super::blue_x7::BlueX7::read(node, warnings, prefix)?;
-            return Ok(Self {
-                kind: "blue.orchestra.BlueX7",
-                enabled: voice.enabled,
-                name: voice.name.clone(),
-                comment: String::new(),
-                global_orc: String::new(),
-                global_sco: String::new(),
-                text: String::new(),
-                always_on: String::new(),
-                opcodes: OpcodeList::default(),
-                builder: None,
-                blue_x7: Some(Box::new(voice)),
-            });
+        if node.attr("type") == Some(BLUE_X7) {
+            let voice = BlueX7::read(node, warnings, prefix)?;
+            return Ok(Self::with_blue_x7(voice));
         }
         let kind = match node.attr("type") {
             Some(GENERIC) => GENERIC,
@@ -464,6 +453,20 @@ impl GenericInstrument {
             && self.global_orc.is_empty()
             && self.global_sco.is_empty()
             && self.opcodes.len() == 0
+    }
+
+    fn with_blue_x7(voice: BlueX7) -> Self {
+        let name = voice.name.clone();
+        Self {
+            kind: BLUE_X7,
+            enabled: voice.enabled,
+            blue_x7: Some(Box::new(voice)),
+            ..Self::audio(&name, String::new())
+        }
+    }
+
+    fn blue_x7() -> Self {
+        Self::with_blue_x7(BlueX7::default_voice())
     }
 
     fn blue_synth_builder() -> Self {

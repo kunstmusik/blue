@@ -1,5 +1,6 @@
 // Author voices through the MIT TypeScript model, fixing only generated IDs.
 // No ROM patches, serialized CSD, or legacy Java source are embedded.
+import { readFileSync } from 'node:fs';
 import { referenceRequire } from './reference-build.mjs';
 const { BlueX7 } = referenceRequire('instruments/blue-x7.js');
 const { AutomationCurve } = referenceRequire('automation/parameter.js');
@@ -20,6 +21,40 @@ export function blueX7Cases({ add, canonical, rejectSubset }) {
       .replace('</arrangement>', items + '</arrangement>')
       .replace('i1 0 2 440 0.2', 'i2 0 2 440 90');
   const first = voice(2, 1);
+  const sysex = (file) => [
+    ...readFileSync(
+      new URL(
+        '../../packages/blue-data/src/instruments/blue-x7/test-fixtures/' + file + '.syx',
+        import.meta.url,
+      ),
+    ),
+  ];
+  const single = sysex('single-voice');
+  const bank = sysex('voice-bank');
+  const step = (edit, options = {}) => ({
+    op: { type: 'blueX7', target: '2', edit },
+    outcome: 'blueX7',
+    ...options,
+  });
+  const control = { type: 'setControl', key: 'common.algorithm', value: 6 };
+  add('BlueX7 edit, post code and reviewed SysEx voices', voices(first), {
+    arrangementSteps: [
+      step(control),
+      step(control, { outcome: null }),
+      step({ type: 'setEnvelopePoint', operator: 0, stage: 1, rate: 75, level: 66 }),
+      step({ type: 'setEnvelopePoint', stage: 1, rate: 45, level: 55 }),
+      {
+        edit: {
+          target: '2',
+          text: '; after voice\nblueMixerOut aout, aout',
+          comment: 'Voice & metadata',
+        },
+      },
+      step({ type: 'importSysex', bytes: bank, slot: 32 }, { outcome: null, reject: true }),
+      step({ type: 'importSysex', bytes: bank, slot: 1 }),
+      step({ type: 'importSysex', bytes: single }),
+    ],
+  });
   add('BlueX7 direct controls and inline algorithm', voices(first));
   add('BlueX7 shared module and offset controls', voices(first + voice(3, 32)));
   add(

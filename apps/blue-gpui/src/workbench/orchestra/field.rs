@@ -1,7 +1,7 @@
 //! The active table cell holds a revision-bound draft. Workbench consumes it
 //! when editing finishes and owns the durable command, including its errors.
 use super::Orchestra;
-use blue_data::project::{ArrangementEdit, ArrangementPatch, ProjectOperation};
+use blue_data::project::{ArrangementEdit, ArrangementPatch, BlueX7Edit, ProjectOperation};
 use gpui_kit::{
     component::input::{InputEvent, TextareaState},
     *,
@@ -12,6 +12,8 @@ use std::rc::Rc;
 pub(in crate::workbench) enum FieldKind {
     Id,
     Name,
+    BlueX7Name,
+    BlueX7Control(usize, i64),
 }
 
 pub(in crate::workbench) struct FinishField(pub EntityId);
@@ -20,23 +22,27 @@ impl EventEmitter<FinishField> for Orchestra {}
 
 pub(super) struct Field {
     input: Entity<TextareaState>,
+    kind: FieldKind,
     base: ArrangementPatch,
+    initial: String,
+    domain: Option<(i64, i64)>,
     announced_dirty: bool,
     _input: Subscription,
     _keys: Subscription,
 }
 
 impl Field {
-    fn operation(&self) -> (FieldKind, &str, &str) {
+    fn target(&self) -> &str {
         match &self.base.op {
-            ArrangementEdit::Renumber { target, id } => (FieldKind::Id, target, id),
-            ArrangementEdit::Rename { target, name } => (FieldKind::Name, target, name),
-            _ => unreachable!("inline field only holds an instrument ID or name"),
+            ArrangementEdit::Renumber { target, .. }
+            | ArrangementEdit::Rename { target, .. }
+            | ArrangementEdit::BlueX7 { target, .. } => target,
+            _ => unreachable!("inline field must own an assignment"),
         }
     }
 
     fn dirty(&self, cx: &App) -> bool {
-        self.input.read(cx).text() != self.operation().2
+        self.input.read(cx).text() != self.initial.as_str()
     }
 }
 
@@ -47,8 +53,24 @@ impl Orchestra {
         target: &str,
     ) -> Option<&Entity<TextareaState>> {
         let field = self.field.as_ref()?;
-        let (active, owner, _) = field.operation();
-        (active == kind && owner == target).then_some(&field.input)
+        (field.kind == kind && field.target() == target).then_some(&field.input)
+    }
+
+    pub(in crate::workbench) fn has_blue_x7_field(&self) -> bool {
+        self.field.as_ref().is_some_and(|field| {
+            matches!(
+                field.kind,
+                FieldKind::BlueX7Name | FieldKind::BlueX7Control(..)
+            )
+        })
+    }
+
+    pub(super) fn finish_blue_x7_press(&self, cx: &mut Context<Self>) -> bool {
+        let active = self.has_blue_x7_field();
+        if active {
+            self.finish_field(cx);
+        }
+        active
     }
 
     pub(in crate::workbench) fn current_field(&self) -> Option<EntityId> {
@@ -72,28 +94,36 @@ impl Orchestra {
             || self.surface.read(cx).field_dirty(cx)
     }
 
-    pub(in crate::workbench) fn take_field(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Option<ProjectOperation> {
-        if self.field_composing(cx) {
-            return None;
-        }
-        let field = self.field.take()?;
-        cx.notify();
-        if !field.dirty(cx) {
-            return None;
-        }
-        let Field {
-            mut base, input, ..
-        } = field;
-        let value = input.read(cx).text().to_string();
+    pub(in crate::workbench) fn prepare_field(
+        &self,
+        cx: &App,
+    ) -> Result<Option<ProjectOperation>, &'static str> {
+        let Some(field) = self.field.as_ref().filter(|field| field.dirty(cx)) else {
+            return Ok(None);
+        };
+        let mut base = field.base.clone();
+        let value = field.input.read(cx).text().to_string();
         match &mut base.op {
             ArrangementEdit::Renumber { id, .. } => *id = value,
             ArrangementEdit::Rename { name, .. } => *name = value,
-            _ => unreachable!("inline field only holds an instrument ID or name"),
+            ArrangementEdit::BlueX7 {
+                edit: BlueX7Edit::SetControl { value: fixed, .. },
+                ..
+            } => {
+                let FieldKind::BlueX7Control(_, offset) = field.kind else {
+                    unreachable!()
+                };
+                let (min, max) = field.domain.expect("BlueX7 numeric field has a domain");
+                *fixed = value
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| "Enter an integer or press Escape to cancel the edit.")?
+                    .clamp(min + offset, max + offset)
+                    - offset;
+            }
+            _ => unreachable!("inline field only holds an instrument field"),
         }
-        Some(ProjectOperation::Arrangement(base))
+        Ok(Some(ProjectOperation::Arrangement(base)))
     }
 
     pub(in crate::workbench) fn cancel_field(
@@ -128,6 +158,8 @@ impl Orchestra {
         let Some(row) = project.instruments().iter().find(|row| row.id == target) else {
             return false;
         };
+        let document = project.history().unwrap().document();
+        let mut domain = None;
         let (value, op) = match kind {
             FieldKind::Id => (
                 row.arrangement_id.clone(),
@@ -136,15 +168,41 @@ impl Orchestra {
                     id: row.arrangement_id.clone(),
                 },
             ),
-            FieldKind::Name => (
+            FieldKind::Name | FieldKind::BlueX7Name => (
                 row.name.clone(),
                 ArrangementEdit::Rename {
                     target: row.id.clone(),
                     name: row.name.clone(),
                 },
             ),
+            FieldKind::BlueX7Control(index, offset) => {
+                if project.selected_instrument() != Some(target) {
+                    return false;
+                }
+                let Ok(voice) = document.blue_x7(target) else {
+                    return false;
+                };
+                let Some(control) = voice.controls.get(index) else {
+                    return false;
+                };
+                if control.automated {
+                    return false;
+                }
+                domain = Some((control.min, control.max));
+                let value = self.blue_x7.field_value(&voice, control);
+                (
+                    value.map_or_else(String::new, |value| (value + offset).to_string()),
+                    ArrangementEdit::BlueX7 {
+                        target: target.into(),
+                        edit: BlueX7Edit::SetControl {
+                            key: control.key.clone(),
+                            value: control.value,
+                        },
+                    },
+                )
+            }
         };
-        let base = project.history().unwrap().document().arrangement_patch(op);
+        let base = document.arrangement_patch(op);
         let input = cx.new(|cx| {
             // A textarea constrained to one row keeps legacy tabs and line
             // breaks in the draft. InputState would strip them on creation.
@@ -152,9 +210,9 @@ impl Orchestra {
                 .rows(1)
                 .soft_wrap(false)
                 .submit_on_enter(true)
-                .default_value(value);
+                .default_value(value.clone());
             input.set_scrollbar_renderer(Some(Rc::new(|_, _, _| div().into_any_element())));
-            if kind == FieldKind::Name {
+            if matches!(kind, FieldKind::Name | FieldKind::BlueX7Name) {
                 input = input.placeholder("(unnamed)");
             }
             input
@@ -230,7 +288,10 @@ impl Orchestra {
         });
         self.field = Some(Field {
             input: input.clone(),
+            kind,
             base,
+            initial: value,
+            domain,
             announced_dirty: false,
             _input: input_events,
             _keys: keys,

@@ -1,7 +1,12 @@
 //! BlueX7 voice, descriptor reconciliation, and automation. Based on MIT instruments/blue-x7.ts and
 //! parameter-catalog.ts at d88265794. Java's six operators each carry sync
 //! and pitch sensitivity, but the renderer shares operator 1's controls.
+mod editing;
+mod sysex;
 mod target;
+pub(super) use editing::VoiceChange;
+pub use editing::{BlueX7Control, BlueX7Edit, BlueX7View};
+pub use sysex::{BlueX7SysexError, BlueX7SysexPreview, inspect_blue_x7_sysex};
 #[cfg(test)]
 mod tests;
 use super::{
@@ -14,8 +19,8 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct BlueX7 {
     pub name: String,
     pub enabled: bool,
-    comment: String,
-    post: String,
+    pub(super) comment: String,
+    pub(super) post: String,
     params: Vec<Parameter>,
     slots: [Option<usize>; 155],
     sync: [i64; 6],
@@ -32,7 +37,12 @@ struct Control {
     slot: Option<usize>,
 }
 
+pub(super) const BLUE_X7: &str = "blue.orchestra.BlueX7";
 const CONTROL_COUNT: usize = 151;
+const PITCH_START: usize = 11;
+const OPERATOR_START: usize = 19;
+const OPERATOR_CONTROLS: usize = 22;
+const DEFAULT_POST: &str = "blueMixerOut aout, aout";
 const COMMON: &[&str] = &["algorithm", "feedback", "keyTranspose", "operator"];
 const LFO: &[&str] = &["speed", "delay", "PMD", "AMD", "wave", "sync"];
 // Ordered XML tag, index relative to the first parameter for each operator.
@@ -108,33 +118,171 @@ impl Control {
     }
 }
 
-fn envelope(
-    params: &mut Vec<Control>,
-    node: &Element,
-    op: Option<usize>,
+fn default_controls() -> Vec<Control> {
+    let mut controls = Vec::with_capacity(CONTROL_COUNT);
+    for (key, label, low, high, value, slot) in [
+        ("common.algorithm", "Algorithm", 1, 32, 19, 134),
+        ("common.feedback", "Feedback", 0, 7, 6, 135),
+        ("common.transpose", "Key Transpose", 0, 48, 24, 144),
+        (
+            "common.oscillatorKeySync",
+            "Oscillator Key Sync",
+            0,
+            1,
+            1,
+            136,
+        ),
+        ("lfo.speed", "Speed", 0, 99, 35, 137),
+        ("lfo.delay", "Delay", 0, 99, 0, 138),
+        (
+            "lfo.pitchModulationDepth",
+            "Pitch Modulation Depth",
+            0,
+            99,
+            0,
+            139,
+        ),
+        (
+            "lfo.amplitudeModulationDepth",
+            "Amplitude Modulation Depth",
+            0,
+            99,
+            0,
+            140,
+        ),
+        ("lfo.wave", "Wave", 0, 5, 0, 142),
+        ("lfo.sync", "Key Sync", 0, 1, 0, 141),
+        (
+            "lfo.pitchModulationSensitivity",
+            "Pitch Modulation Sensitivity",
+            0,
+            7,
+            0,
+            143,
+        ),
+    ] {
+        controls.push(Control::new(key, label, low, high, value, Some(slot)));
+    }
+    add_envelope(&mut controls, "pitchEnvelope", "", 126, [50; 8]);
+
+    // Default voice from createDefaultBlueX7Voice in the MIT TypeScript model.
+    let operators = [
+        (
+            [81, 99, 25, 82, 20, 0, 48, 0],
+            [0, 85, 0, 0, 3, 4, 0, 2, 99, 0, 0, 1, -3],
+        ),
+        (
+            [99, 99, 0, 75, 25, 0, 0, 0],
+            [0, 0, 13, 0, 0, 5, 0, 0, 87, 0, 1, 0, 1],
+        ),
+        (
+            [81, 99, 25, 99, 25, 99, 14, 0],
+            [47, 28, 74, 0, 3, 5, 0, 0, 57, 0, 3, 0, -1],
+        ),
+        (
+            [81, 99, 23, 78, 22, 0, 45, 0],
+            [0, 0, 0, 0, 0, 5, 0, 2, 99, 0, 1, 0, 1],
+        ),
+        (
+            [81, 99, 58, 14, 36, 0, 39, 0],
+            [48, 0, 65, 0, 0, 5, 0, 0, 93, 0, 1, 58, -1],
+        ),
+        (
+            [99, 99, 67, 50, 95, 50, 60, 50],
+            [0, 0, 10, 0, 0, 5, 0, 0, 82, 0, 1, 0, -1],
+        ),
+    ];
+    for (i, (envelope, fields)) in operators.into_iter().enumerate() {
+        let prefix = format!("operator.{}", i + 1);
+        // DX7 transport slots count operators in reverse order.
+        let base = 21 * (5 - i);
+        add_envelope(
+            &mut controls,
+            &format!("{prefix}.envelope"),
+            "Envelope ",
+            base,
+            envelope,
+        );
+        for (j, ((key, label, min, max), value)) in [
+            ("breakpoint", "Breakpoint", 0, 99),
+            ("depthLeft", "Depth Left", 0, 99),
+            ("depthRight", "Depth Right", 0, 99),
+            ("curveLeft", "Curve Left", 0, 3),
+            ("curveRight", "Curve Right", 0, 3),
+            ("keyboardRateScaling", "Keyboard Rate Scaling", 0, 7),
+            (
+                "amplitudeModulationSensitivity",
+                "Amplitude Modulation Sensitivity",
+                0,
+                3,
+            ),
+            ("velocitySensitivity", "Velocity Sensitivity", 0, 7),
+            ("outputLevel", "Output Level", 0, 99),
+            ("oscillatorMode", "Oscillator Mode", 0, 1),
+            ("frequencyCoarse", "Frequency Coarse", 0, 31),
+            ("frequencyFine", "Frequency Fine", 0, 99),
+            ("detune", "Detune", -7, 7),
+        ]
+        .into_iter()
+        .zip(fields)
+        .enumerate()
+        {
+            controls.push(Control::new(
+                format!("{prefix}.{key}"),
+                label,
+                min,
+                max,
+                value,
+                Some(base + j + 8),
+            ));
+        }
+        controls.push(Control::new(
+            format!("{prefix}.enabled"),
+            "Operator Enabled",
+            0,
+            1,
+            1,
+            None,
+        ));
+    }
+    controls
+}
+
+fn add_envelope(
+    controls: &mut Vec<Control>,
+    prefix: &str,
+    label: &str,
     slot: usize,
-) -> Result<()> {
+    values: [i64; 8],
+) {
+    for (i, [rate, level]) in values.as_chunks::<2>().0.iter().copied().enumerate() {
+        controls.push(Control::new(
+            format!("{prefix}.{}.rate", i + 1),
+            format!("{label}Rate {}", i + 1),
+            0,
+            99,
+            rate,
+            Some(slot + i),
+        ));
+        controls.push(Control::new(
+            format!("{prefix}.{}.level", i + 1),
+            format!("{label}Level {}", i + 1),
+            0,
+            99,
+            level,
+            Some(slot + i + 4),
+        ));
+    }
+}
+
+fn read_envelope(controls: &mut [Control], node: &Element) -> Result<()> {
     if node.many(POINT).count() != 4 {
         return Err(node.unsupported("incomplete BlueX7 envelope"));
     }
-    for (i, e) in node.many(POINT).enumerate() {
-        e.shape(&["x", "y"], &[], &[])?;
-        let (key, label) = op.map_or(("pitchEnvelope".into(), ""), |o| {
-            (format!("operator.{o}.envelope"), "Envelope ")
-        });
-        for (attr, suffix, name, index) in [
-            ("x", "rate", "Rate", slot + i),
-            ("y", "level", "Level", slot + i + 4),
-        ] {
-            params.push(Control::new(
-                format!("{key}.{}.{suffix}", i + 1),
-                format!("{label}{name} {}", i + 1),
-                0,
-                99,
-                e.attr_int(attr, 0, 99)?,
-                Some(index),
-            ));
-        }
+    for (point, values) in node.many(POINT).zip(controls.as_chunks_mut::<2>().0) {
+        point.shape(&["x", "y"], &[], &[])?;
+        values[0].value = point.attr_int("x", 0, 99)?;
+        values[1].value = point.attr_int("y", 0, 99)?;
     }
     Ok(())
 }
@@ -171,100 +319,33 @@ impl BlueX7 {
             sync[i] = o.required("sync")?.integer(0, 1)?;
             pitch[i] = o.required("modulationPitch")?.integer(0, 7)?;
         }
-        let mut params = Vec::with_capacity(CONTROL_COUNT);
-        for (i, (key, label, low, high, slot)) in [
-            ("common.algorithm", "Algorithm", 1, 32, 134),
-            ("common.feedback", "Feedback", 0, 7, 135),
-            ("common.transpose", "Key Transpose", 0, 48, 144),
-            ("common.oscillatorKeySync", "Oscillator Key Sync", 0, 1, 136),
-            ("lfo.speed", "Speed", 0, 99, 137),
-            ("lfo.delay", "Delay", 0, 99, 138),
-            (
-                "lfo.pitchModulationDepth",
-                "Pitch Modulation Depth",
-                0,
-                99,
-                139,
-            ),
-            (
-                "lfo.amplitudeModulationDepth",
-                "Amplitude Modulation Depth",
-                0,
-                99,
-                140,
-            ),
-            ("lfo.wave", "Wave", 0, 5, 142),
-            ("lfo.sync", "Key Sync", 0, 1, 141),
-            (
-                "lfo.pitchModulationSensitivity",
-                "Pitch Modulation Sensitivity",
-                0,
-                7,
-                143,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let value = match i {
-                0..=2 => common.required(COMMON[i])?.integer(low, high)?,
+        let mut params = default_controls();
+        for (i, control) in params[..PITCH_START].iter_mut().enumerate() {
+            control.value = match i {
+                0..=2 => common
+                    .required(COMMON[i])?
+                    .integer(control.min, control.max)?,
                 3 => sync[0],
                 10 => pitch[0],
-                _ => lfo.required(LFO[i - 4])?.integer(low, high)?,
+                _ => lfo
+                    .required(LFO[i - 4])?
+                    .integer(control.min, control.max)?,
             };
-            params.push(Control::new(key, label, low, high, value, Some(slot)));
         }
-        envelope(&mut params, node, None, 126)?;
+        read_envelope(&mut params[PITCH_START..OPERATOR_START], node)?;
         for (i, (o, flag)) in node
             .many("operator")
             .zip(common.many("operator"))
             .enumerate()
         {
-            // DX7 transport slots count operators in reverse order.
-            let base = 21 * (5 - i);
-            envelope(&mut params, o, Some(i + 1), base)?;
-            for (j, (key, label, min, max)) in [
-                ("breakpoint", "Breakpoint", 0, 99),
-                ("depthLeft", "Depth Left", 0, 99),
-                ("depthRight", "Depth Right", 0, 99),
-                ("curveLeft", "Curve Left", 0, 3),
-                ("curveRight", "Curve Right", 0, 3),
-                ("keyboardRateScaling", "Keyboard Rate Scaling", 0, 7),
-                (
-                    "amplitudeModulationSensitivity",
-                    "Amplitude Modulation Sensitivity",
-                    0,
-                    3,
-                ),
-                ("velocitySensitivity", "Velocity Sensitivity", 0, 7),
-                ("outputLevel", "Output Level", 0, 99),
-                ("oscillatorMode", "Oscillator Mode", 0, 1),
-                ("frequencyCoarse", "Frequency Coarse", 0, 31),
-                ("frequencyFine", "Frequency Fine", 0, 99),
-                ("detune", "Detune", -7, 7),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let tag = OPERATOR.iter().find(|t| t.1 == j + 8).unwrap().0;
-                let value = o.required(tag)?.integer(min, max)?;
-                params.push(Control::new(
-                    format!("operator.{}.{key}", i + 1),
-                    label,
-                    min,
-                    max,
-                    value,
-                    Some(base + j + 8),
-                ));
+            let base = OPERATOR_START + OPERATOR_CONTROLS * i;
+            read_envelope(&mut params[base..base + 8], o)?;
+            for index in 8..21 {
+                let tag = OPERATOR.iter().find(|field| field.1 == index).unwrap().0;
+                let control = &mut params[base + index];
+                control.value = o.required(tag)?.integer(control.min, control.max)?;
             }
-            params.push(Control::new(
-                format!("operator.{}.enabled", i + 1),
-                "Operator Enabled",
-                0,
-                1,
-                flag.boolean()?.into(),
-                None,
-            ));
+            params[base + 21].value = flag.boolean()?.into();
         }
         let mut persisted = HashMap::new();
         let mut ids = HashSet::new();
@@ -320,10 +401,7 @@ impl BlueX7 {
     pub(super) fn write(&self, w: &mut Writer) {
         w.open(
             "instrument",
-            &[
-                ("type", "blue.orchestra.BlueX7"),
-                ("enabled", &self.enabled.to_string()),
-            ],
+            &[("type", BLUE_X7), ("enabled", &self.enabled.to_string())],
         );
         w.leaf("name", &self.name);
         w.leaf("comment", &self.comment);
@@ -344,7 +422,10 @@ impl BlueX7 {
             w.leaf(COMMON[i], v(i));
         }
         for i in 0..6 {
-            w.leaf("operator", v(40 + 22 * i) != 0);
+            w.leaf(
+                "operator",
+                v(OPERATOR_START + OPERATOR_CONTROLS * i + 21) != 0,
+            );
         }
         w.close("algorithmCommonData");
         w.open("lfoData", &[]);
@@ -353,7 +434,7 @@ impl BlueX7 {
         }
         w.close("lfoData");
         for i in 0..6 {
-            let base = 19 + 22 * i;
+            let base = OPERATOR_START + OPERATOR_CONTROLS * i;
             w.open("operator", &[]);
             for &(tag, j) in OPERATOR {
                 w.leaf(
@@ -370,7 +451,7 @@ impl BlueX7 {
             points(w, base);
             w.close("operator");
         }
-        points(w, 11);
+        points(w, PITCH_START);
         w.leaf("csoundPostCode", &self.post);
         w.open("parameterList", &[]);
         for p in &self.params {
@@ -389,7 +470,8 @@ impl BlueX7 {
 
     pub(super) fn active_note(index: usize) -> bool {
         matches!(index, 1 | 6 | 7)
-            || ((19..CONTROL_COUNT).contains(&index) && matches!((index - 19) % 22, 16 | 21))
+            || ((OPERATOR_START..CONTROL_COUNT).contains(&index)
+                && matches!((index - OPERATOR_START) % OPERATOR_CONTROLS, 16 | 21))
     }
 
     pub fn epoch(base: usize) -> String {

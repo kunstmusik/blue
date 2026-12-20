@@ -77,7 +77,8 @@ impl Workbench {
                         ProjectOperation::Arrangement(ArrangementPatch {
                             op:
                                 ArrangementEdit::ImportInstrument { .. }
-                                | ArrangementEdit::ReplaceWithGeneric { .. },
+                                | ArrangementEdit::ReplaceWithGeneric { .. }
+                                | ArrangementEdit::BlueX7 { .. },
                             ..
                         }) => owner.arrangement_transaction_ready(window, cx),
                         _ => owner.settle_timeline_edits(window, cx),
@@ -117,7 +118,7 @@ impl Workbench {
         ]
     }
 
-    fn arrangement_transaction_ready(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(super) fn arrangement_transaction_ready(&self, window: &mut Window, cx: &mut App) -> bool {
         // These commands can fail validation. Settling an unrelated draft
         // would revise the captured operation and consume the redo branch.
         if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
@@ -137,10 +138,9 @@ impl Workbench {
         {
             let id = pane.entity_id().into();
             let host = self.active_panel(id, cx).then(|| self.panel_window(id, cx));
-            view.read(cx)
-                .surface
-                .clone()
-                .update(cx, |s, cx| s.dock_changed(host, cx));
+            let surface = view.read(cx).surface.clone();
+            view.update(cx, |view, cx| view.cancel_blue_x7_gesture(cx));
+            surface.update(cx, |s, cx| s.dock_changed(host, cx));
         }
     }
 
@@ -216,16 +216,38 @@ impl Workbench {
             });
             return true;
         }
-        let Some(operation) = self.in_panel_window(id, window, cx, |window, cx| {
-            let focused = view.read(cx).field_focused(window, cx);
-            let op = view.update(cx, |v, cx| v.take_field(cx));
-            if focused && active {
-                window.focus(&pane.focus_handle(cx), cx);
-            }
-            op
-        }) else {
-            return false;
+        let field = view.read(cx).current_field();
+        let retained = view.read(cx).has_blue_x7_field();
+        let operation = view.read(cx).prepare_field(cx);
+        let release = |this: &Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.in_panel_window(id, window, cx, |window, cx| {
+                if view.read(cx).current_field() == field {
+                    let focused = view.read(cx).field_focused(window, cx);
+                    view.update(cx, |v, cx| v.cancel_field(window, cx));
+                    if focused && active {
+                        window.focus(&pane.focus_handle(cx), cx);
+                    }
+                }
+            })
+            .is_some()
         };
-        operation.is_none_or(|op| self.run_prepared_project_command(op.into(), owner, window, cx))
+        // Keep existing table behavior. BlueX7 can retain rejected numeric
+        // input so it remains recoverable without changing document history.
+        if !retained && !release(self, window, cx) {
+            return false;
+        }
+        match operation {
+            Ok(Some(op)) => {
+                if !self.run_prepared_project_command(op.into(), owner, window, cx) {
+                    return false;
+                }
+            }
+            Ok(None) => {}
+            Err(message) => {
+                files::alert(message, window, cx);
+                return false;
+            }
+        }
+        !retained || release(self, window, cx)
     }
 }

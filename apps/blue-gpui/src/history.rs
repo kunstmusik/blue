@@ -83,6 +83,14 @@ fn instrument_label(old: &InstrumentEdit, next: &InstrumentEdit) -> &'static str
         changed(old.global_sco.as_deref(), next.global_sco.as_deref()),
         changed(old.comment.as_deref(), next.comment.as_deref()),
     ];
+    // Only BlueX7 has a post-processing buffer without global code buffers.
+    if old.global_orc.is_none() && old.global_sco.is_none() && old.always_on.is_none() {
+        return match fields {
+            [true, false, false, false, false] => "Edit BlueX7 post code",
+            [false, false, false, false, true] => "Edit BlueX7 comments",
+            _ => "Edit BlueX7 fields",
+        };
+    }
     match (old.always_on.is_some(), fields) {
         (false, [true, false, false, false, false]) => "Edit GenericInstrument body",
         (false, [false, false, true, false, false]) => "Edit GenericInstrument global orchestra",
@@ -320,6 +328,51 @@ mod tests {
             assert_eq!(h.document().project().unwrap().save_xml(), before);
         }
     }
+    #[test]
+    fn blue_x7_history_distinguishes_post_code_and_comments() {
+        let mut h = opened();
+        let patch = h
+            .document()
+            .arrangement_patch(blue_data::project::ArrangementEdit::AddBlueX7 {});
+        h.perform(
+            ProjectOperation::Arrangement(patch),
+            "Add BlueX7",
+            &[],
+            None,
+        )
+        .unwrap();
+        for (post, label) in [
+            (true, "Edit BlueX7 post code"),
+            (false, "Edit BlueX7 comments"),
+        ] {
+            let row = h.document().instrument_targets().pop().unwrap();
+            let mut patch = base(&h);
+            let mut draft = InstrumentEdit {
+                target: row.id,
+                text: row.text.unwrap(),
+                comment: row.comment,
+                ..Default::default()
+            };
+            patch.edit.instrument = Some(draft.clone());
+            if post {
+                draft.text.push_str("\n; new post");
+            } else {
+                draft.comment = Some("Voice notes".into());
+            }
+            h.commit(
+                &patch,
+                patch.edit.title.clone().unwrap(),
+                patch.edit.score_text.clone().unwrap(),
+                Some(draft),
+            )
+            .unwrap();
+            assert_eq!(h.undo_label(), Some(label));
+            h.travel(false).unwrap();
+            assert_eq!(h.redo_label(), Some(label));
+            h.travel(true).unwrap();
+        }
+    }
+
     #[test]
     fn editing_instrument_comments_has_its_own_history_label() {
         let mut h = opened();

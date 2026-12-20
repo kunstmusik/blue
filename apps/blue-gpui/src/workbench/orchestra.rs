@@ -1,6 +1,7 @@
 //! The project owns selection and draft buffers. Orchestra presents those
 //! buffers and owns the local split and the performance surface.
 mod arrangement;
+mod blue_x7;
 mod field;
 mod menu;
 mod split;
@@ -62,6 +63,7 @@ pub(super) struct Orchestra {
     pub(super) surface: Entity<super::bsb::BsbSurface>,
     pub(super) opcodes: Entity<OpcodePanel>,
     split: split::Split,
+    blue_x7: blue_x7::Editor,
     field: Option<field::Field>,
     clipboard: Option<InstrumentClipboard>,
     table_focus: FocusHandle,
@@ -73,8 +75,21 @@ impl Orchestra {
         owner: WeakEntity<super::Workbench>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.subscribe(&project, |_, _, _: &DraftReplaced, cx| cx.notify())
-            .detach();
+        cx.subscribe(&project, |this, project, _: &DraftReplaced, cx| {
+            this.blue_x7.sync(project.read(cx));
+            this.cancel_blue_x7_gesture(cx);
+            cx.notify();
+        })
+        .detach();
+        let mut can_edit = project.read(cx).can_set_range(cx);
+        cx.observe(&project, move |this, project, cx| {
+            let next = project.read(cx).can_set_range(cx);
+            if this.blue_x7.visible() && next != can_edit {
+                cx.notify();
+            }
+            can_edit = next;
+        })
+        .detach();
         let surface = cx.new(|cx| super::bsb::BsbSurface::new(project.clone(), owner.clone(), cx));
         let mut dirty = false;
         cx.observe(&surface, move |_, surface, cx| {
@@ -103,6 +118,8 @@ impl Orchestra {
             }
         })
         .detach();
+        let mut blue_x7 = blue_x7::Editor::new(cx);
+        blue_x7.sync(project.read(cx));
         Self {
             project,
             owner,
@@ -110,6 +127,7 @@ impl Orchestra {
             surface,
             opcodes,
             split: split::Split::new(cx),
+            blue_x7,
             field: None,
             clipboard: None,
             table_focus: cx.focus_handle().tab_stop(true),
@@ -124,7 +142,7 @@ impl Orchestra {
         cx: &mut Context<Self>,
     ) {
         let project = self.project.read(cx);
-        if project.selected_instrument() != Some(owner) {
+        if project.selected_instrument() != Some(owner) || self.finish_blue_x7_press(cx) {
             return;
         }
         if self.surface.read(cx).has_field()
@@ -134,6 +152,7 @@ impl Orchestra {
         {
             return;
         }
+        self.cancel_blue_x7_gesture(cx);
         self.surface.update(cx, |s, cx| {
             s.cancel_field(cx);
         });
@@ -223,6 +242,7 @@ impl Orchestra {
         &self,
         project: &ProjectEditor,
         item: Option<&InstrumentTarget>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let panel = div()
@@ -272,6 +292,9 @@ impl Orchestra {
         let input = project.instrument_editor(active);
         if in_comments {
             return panel.children(input.map(|input| comments_view(input, cx)));
+        }
+        if item.kind == blue_x7::KIND {
+            return panel.child(self.blue_x7_editor(item, window, cx));
         }
         let panel = if builder {
             let builder_tabs = [
@@ -376,7 +399,7 @@ impl Render for Orchestra {
             .find(|item| selected == Some(item.id.as_str()));
         self.split.element(
             self.arrangement(project.instruments(), selected, cx),
-            self.editor(project, current, cx),
+            self.editor(project, current, window, cx),
             window,
             cx,
         )

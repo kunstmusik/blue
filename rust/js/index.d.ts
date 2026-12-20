@@ -905,7 +905,7 @@ export interface InstrumentTarget {
   name: string;
   kind: string;
   enabled: boolean;
-  /** Editable GenericInstrument or BlueSynthBuilder body, otherwise null. */
+  /** Editable GenericInstrument or BlueSynthBuilder body, BlueX7 post code, otherwise null. */
   text: string | null;
   comment: string | null;
   globalOrc: string | null;
@@ -933,9 +933,30 @@ export type BsbEdit =
   | { type: 'setLine'; widget: string; index: number; points: [number, number][] }
   | { type: 'recall'; preset: string };
 
+export type BlueX7Edit =
+  | { type: 'setControl'; key: string; value: number }
+  | {
+      type: 'setEnvelopePoint';
+      /** Zero-based operator index. Omit or pass null for the pitch envelope. */
+      operator?: number | null;
+      /** Zero-based index of the envelope point. */
+      stage: number;
+      rate: number;
+      level: number;
+    }
+  | { type: 'resetControl'; key: string }
+  | { type: 'resetVoice' }
+  | {
+      type: 'importSysex';
+      bytes: readonly number[];
+      /** Zero-based bank slot. Omit or pass null for a single-voice dump. */
+      slot?: number | null;
+    };
+
 export type ArrangementEdit =
   | { type: 'add' }
   | { type: 'addBsb' }
+  | { type: 'addBlueX7' }
   | { type: 'convertGenericToBsb'; target: string }
   | { type: 'replaceWithGeneric'; target: string }
   | { type: 'importInstrument'; insertAfter: string; xml: string }
@@ -945,6 +966,7 @@ export type ArrangementEdit =
   | { type: 'remove'; target: string }
   | { type: 'paste'; insertAfter?: string | null; clipboard: InstrumentClipboard }
   | { type: 'bsb'; target: string; edit: BsbEdit }
+  | { type: 'blueX7'; target: string; edit: BlueX7Edit }
   | { type: 'opcode'; target: string; edit: ProjectOpcodeDefinitionEdit };
 
 export interface ArrangementPatch {
@@ -968,6 +990,7 @@ export interface ArrangementChange {
     | 'replace'
     | 'import'
     | 'bsb'
+    | 'blueX7'
     | 'opcode';
 }
 
