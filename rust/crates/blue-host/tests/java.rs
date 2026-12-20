@@ -9,12 +9,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 const SCORE: &str = "<score>i1 0 2 440 0.2</score>";
 
 fn enabled(dir: PathBuf) -> Options {
-    let jar = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../packages/blue-app/assets/java/blue-java.jar");
+    let jar = env::var_os("BLUE_JAVA_JAR").expect("Set BLUE_JAVA_JAR to the standalone helper JAR");
+    options_with_jar(jar.into(), dir)
+}
+
+fn options_with_jar(jar: PathBuf, dir: PathBuf) -> Options {
     let mut java = JavaConfig::new(jar, dir);
     java.timeout = Duration::from_secs(30);
     Options {
@@ -39,11 +42,12 @@ fn python(code: &str) -> String {
 }
 
 #[test]
-#[ignore = "requires the rebuilt Java helper"]
+#[ignore = "requires BLUE_JAVA_JAR"]
 fn jython_shares_on_load_score_and_instrument_only_within_one_compile() {
     let mut xml = python(
         r#"from java.io import File
 from java.lang import System
+import pmask
 System.out.println('guest console')
 counter = globals().get('counter', 0) + 1
 if counter == 2:
@@ -67,7 +71,7 @@ if counter == 2:
 }
 
 #[test]
-#[ignore = "requires the rebuilt Java helper"]
+#[ignore = "requires BLUE_JAVA_JAR"]
 fn machine_command_and_python_processor_round_trip() {
     let xml = SINE.replace("GenericScore", "Machine").replace(SCORE,
         r#"<outputMode>SCORE</outputMode>
@@ -85,7 +89,7 @@ fn machine_command_and_python_processor_round_trip() {
 }
 
 #[test]
-#[ignore = "requires the rebuilt Java helper"]
+#[ignore = "requires BLUE_JAVA_JAR"]
 fn clojure_on_load_and_score_share_namespace() {
     let xml = SINE
         .replace(
@@ -105,7 +109,7 @@ fn clojure_on_load_and_score_share_namespace() {
 }
 
 #[test]
-#[ignore = "requires the rebuilt Java helper"]
+#[ignore = "requires BLUE_JAVA_JAR"]
 fn syntax_error_and_timeout_fail_compilation() {
     let mut options = enabled(env::temp_dir());
     let error = compile(&load(&python("if :")), false, &options).unwrap_err();
@@ -121,7 +125,7 @@ fn syntax_error_and_timeout_fail_compilation() {
 }
 
 #[test]
-#[ignore = "requires the rebuilt Java helper"]
+#[ignore = "requires BLUE_JAVA_JAR"]
 fn cancel_during_guest_evaluation() {
     let dir = env::temp_dir().join(format!("blue java cancellation {}", std::process::id()));
     fs::create_dir(&dir).unwrap();
@@ -159,8 +163,7 @@ fn loading_does_not_require_java_or_grant_execution() {
             .unwrap_err()
             .contains("Java execution disabled")
     );
-    let mut options = enabled(env::temp_dir());
-    options.java.as_mut().unwrap().jar = PathBuf::new();
+    let options = options_with_jar(PathBuf::new(), env::temp_dir());
     assert!(
         compile(&doc, false, &options)
             .unwrap_err()
@@ -181,8 +184,7 @@ fn unresolved_clojure_dependencies_are_diagnosed_before_java_starts() {
         .replace(SCORE,"<clojureCode>unused</clojureCode>")
         .replace("</blueData>",r#"<pluginData><blueDataObject bdoType="blue.clojure.project.ClojureProjectData"><clojureLibraryEntry><coordinates>example/unresolved</coordinates><version>1.0</version></clojureLibraryEntry></blueDataObject></pluginData></blueData>"#);
     let doc = load(&xml);
-    let mut options = enabled(env::temp_dir());
-    options.java.as_mut().unwrap().jar = PathBuf::new();
+    let options = options_with_jar(PathBuf::new(), env::temp_dir());
     let error = compile(&doc, false, &options).unwrap_err();
     assert!(
         error.contains("Automatic downloads are disabled"),
@@ -194,7 +196,7 @@ fn unresolved_clojure_dependencies_are_diagnosed_before_java_starts() {
 // must notice its parent has gone even while it is busy evaluating code.
 #[cfg(unix)]
 #[test]
-#[ignore = "requires the rebuilt Java helper and ps"]
+#[ignore = "requires BLUE_JAVA_JAR and ps"]
 fn helper_stops_when_its_parent_exits_during_a_script() {
     use std::process::{Command, Stdio};
     let dir = env::temp_dir().join(format!("blue-java-parent-{}", std::process::id()));

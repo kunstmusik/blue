@@ -299,10 +299,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the rebuilt Java helper"]
+    #[ignore = "requires BLUE_JAVA_JAR"]
     fn evaluation_timeout_stops_an_initialized_guest() {
-        let jar = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../packages/blue-app/assets/java/blue-java.jar");
+        let jar = std::env::var_os("BLUE_JAVA_JAR")
+            .expect("Set BLUE_JAVA_JAR to the standalone helper JAR");
         let config = JavaConfig::new(jar, std::env::temp_dir());
         let (mut helper, ready) = Helper::start(&config, Arc::default()).unwrap();
         assert!(ready);

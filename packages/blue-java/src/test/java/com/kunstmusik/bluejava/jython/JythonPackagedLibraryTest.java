@@ -23,16 +23,7 @@ class JythonPackagedLibraryTest {
                     .count();
         }
 
-        long appAssetCount;
-        try (Stream<Path> files = Files.walk(Path.of("../blue-app/assets/java/pythonLib"))) {
-            appAssetCount = files
-                    .filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".py"))
-                    .count();
-        }
-
         assertEquals(52L, helperResourceCount);
-        assertEquals(52L, appAssetCount);
         assertTrue(Files.isRegularFile(Path.of("src/main/resources/jython/pythonLib/blue/orchestra/__init__.py")));
         assertTrue(Files.isRegularFile(Path.of("src/main/resources/jython/pythonLib/blue/pmask/__init__.py")));
         assertTrue(Files.isRegularFile(Path.of("src/main/resources/jython/pythonLib/blue/time/__init__.py")));
@@ -42,7 +33,6 @@ class JythonPackagedLibraryTest {
     @Test
     void bundledPythonLibraryDoesNotImportJavaClasses() throws IOException {
         assertNoJavaClassImports(Path.of("src/main/resources/jython/pythonLib"));
-        assertNoJavaClassImports(Path.of("../blue-app/assets/java/pythonLib"));
     }
 
     private static void assertNoJavaClassImports(Path root) throws IOException {

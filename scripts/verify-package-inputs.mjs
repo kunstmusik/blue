@@ -37,6 +37,8 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { verifyJavaStage } from '../packages/blue-app/scripts/stage-java-runtime.mjs';
+
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -220,15 +222,24 @@ export function checkStagedBlueEngine({
 }
 
 /**
- * @returns {Diagnostic[]}
+ * @returns {Diagnostic}
  */
-function checkJavaHelperOutputs() {
-  const jar = join(appRoot, 'assets', 'java', 'blue-java.jar');
-  const pythonLib = join(appRoot, 'assets', 'java', 'pythonLib');
-  return [
-    checkPath('Java helper JAR', jar, 'file'),
-    checkPath('Java helper Python library', pythonLib, 'dir'),
-  ];
+export function checkJavaHelperOutputs(distribution, stage) {
+  try {
+    verifyJavaStage(distribution, stage);
+    return {
+      ok: true,
+      code: 'OK',
+      message: 'Staged Java helper matches the standalone Maven distribution',
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'JAVA_STAGE_MISMATCH',
+      message: 'Build @blue/java-runtime and run pnpm --filter @blue/app java:stage',
+      detail: [error.message],
+    };
+  }
 }
 
 /**
@@ -601,7 +612,7 @@ function checkViteExternalizationContract() {
 export function collectPackageInputDiagnostics({ target = resolvePackageTarget() } = {}) {
   /** @type {Diagnostic[]} */
   return [
-    ...checkJavaHelperOutputs(),
+    checkJavaHelperOutputs(),
     ...checkExternalizedWorkspacePackages(),
     ...checkBuiltElectronEntries(),
     checkReleaseMetadata(),

@@ -10,14 +10,17 @@ import {
 const RESOURCES = '/Applications/Blue.app/Contents/Resources';
 
 describe('java-runtime-path', () => {
-  it('resolves the development helper location next to the app assets', () => {
+  it('resolves the development helper in the standalone Maven distribution', () => {
     const candidates = getJavaRuntimeArtifactCandidates({
       isPackaged: false,
       mainModuleDir: '/repo/packages/blue-app/dist/main',
     });
 
     expect(candidates).toEqual([
-      path.resolve('/repo/packages/blue-app/dist/main', '../../assets/java/blue-java.jar'),
+      path.resolve(
+        '/repo/packages/blue-app/dist/main',
+        '../../../blue-java/target/distribution/blue-java.jar',
+      ),
     ]);
   });
 
@@ -74,14 +77,17 @@ describe('java-runtime-path', () => {
     );
   });
 
-  it('resolves the development python library location next to the app assets', () => {
+  it('resolves the development Python library beside the standalone helper', () => {
     const candidates = getJavaRuntimePythonLibraryCandidates({
       isPackaged: false,
       mainModuleDir: '/repo/packages/blue-app/dist/main',
     });
 
     expect(candidates).toEqual([
-      path.resolve('/repo/packages/blue-app/dist/main', '../../assets/java/pythonLib'),
+      path.resolve(
+        '/repo/packages/blue-app/dist/main',
+        '../../../blue-java/target/distribution/pythonLib',
+      ),
     ]);
   });
 

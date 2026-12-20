@@ -1,33 +1,42 @@
-# @blue/java-runtime
+# Blue Java helper
 
-Optional Java helper runtime for Blue Electron.
-
-## What It Does
-
-- Builds a shaded `blue-java.jar` with Clojure, Jython 2.7.4, Pomegranate, Jackson, and JeroMQ.
-- Copies the built JAR into `packages/blue-app/assets/java/blue-java.jar` during the Maven `package` phase.
-- Exposes the helper-side transport and project-scoped Clojure and Jython sessions used by Electron main.
-- Works with packaged Python libraries under `packages/blue-app/assets/java/pythonLib/` plus the user `pythonLib` directory so Java Blue modules like `orchestra` and `pmask` import without extra setup.
+Maven builds a standalone distribution under `target/distribution/`. Keep
+`blue-java.jar` beside its `pythonLib` directory. The shaded JAR includes
+Clojure, Jython 2.7.4, Pomegranate, Jackson and JeroMQ. The same distribution
+supplies Electron and the CLI.
 
 ## Licensing
 
-Blue-owned Java source is EPL-2.0. The shaded JAR is a mixed-license distribution and is not solely EPL-2.0: it contains third-party libraries and Python resources with separate terms. `blue/orchestra` and `blue/pmask` retain GPL-2.0-or-later notices; `blue/jythonconsole/introspect.py` retains the wxWindows Library Licence 3.1. Shared license texts are in the repository's root `LICENSES/`; the JAR retains its own notices and Python library licenses, and the app installs the shared texts under `Resources/licenses/`. See `../blue-app/assets/java/THIRD_PARTY_NOTICES.md` for the component list.
+Blue-owned Java source is EPL-2.0. The shaded JAR includes third-party
+libraries and Python resources under separate terms. `blue/orchestra` and
+`blue/pmask` retain GPL-2.0-or-later notices. The PyCrust introspection code
+retains the wxWindows Library Licence 3.1. The distribution includes the
+Java sources, Maven descriptor, Python sources, third-party notices and
+applicable license texts. License files used during packaging come from
+the repository's root `LICENSES/` directory.
 
 ## Commands
 
-From the repository root:
+Use Java 17 or newer. From the repository root:
+
+```bash
+mvn -f packages/blue-java/pom.xml clean verify
+```
+
+`test` runs the helper's unit tests. `package` assembles the distribution,
+and `verify` validates its complete inventory, bytes, notices and JAR.
+The helper can build from an export containing just `packages/blue-java`
+and the Java license inputs in root `LICENSES/`.
+
+To build the helper for Electron development:
 
 ```bash
 pnpm --filter @blue/java-runtime build
-pnpm --filter @blue/java-runtime test
 ```
 
-Direct Maven equivalents:
-
-```bash
-mvn -f packages/blue-java/pom.xml package
-mvn -f packages/blue-java/pom.xml test
-```
+For packaging, Electron stages the distribution with `pnpm --filter @blue/app java:stage` before preflight checks.
+The CLI build copies it directly into `dist/java`. Both consume the same
+JAR, libraries, sources and notices.
 
 ## Runtime Surface
 

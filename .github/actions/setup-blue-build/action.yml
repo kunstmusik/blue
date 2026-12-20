@@ -162,24 +162,17 @@ runs:
       run: |
         pnpm install --frozen-lockfile
 
-    - name: Build @blue/java-runtime
+    - name: Build and verify the standalone Java distribution
       if: ${{ inputs.build-java-runtime == 'true' }}
       shell: bash
       run: |
-        pnpm --filter @blue/java-runtime build
+        mvn -q -f packages/blue-java/pom.xml clean verify
 
-    - name: Verify Java helper artifacts
+    - name: Stage and verify Java helper artifacts
       if: ${{ inputs.build-java-runtime == 'true' }}
       shell: bash
       run: |
-        test -f packages/blue-app/assets/java/blue-java.jar || { \
-          echo '@blue/java-runtime build did not produce packages/blue-app/assets/java/blue-java.jar'; \
-          exit 1; \
-        }
-        test -d packages/blue-app/assets/java/pythonLib || { \
-          echo '@blue/java-runtime build did not produce packages/blue-app/assets/java/pythonLib'; \
-          exit 1; \
-        }
+        pnpm --filter @blue/app java:stage
 
     - name: Install the stock Csound runtime and plugin SDK for distribution
       if: inputs.require-runtime-score-host == 'true'

@@ -21,6 +21,8 @@ const REQUIRED_CLI_ARCHIVE_FILES = [
   'dist/blue-cli.cjs',
   'dist/java/blue-java.jar',
   'dist/java/THIRD_PARTY_NOTICES.md',
+  'dist/java/NOTICE-BLUE-JAVA.txt',
+  'dist/java/source/LICENSE',
   'dist/java/source/pom.xml',
   'dist/java/pythonLib/blue/pmask/COPYING',
   'dist/java/pythonLib/blue/orchestra/COPYING',
