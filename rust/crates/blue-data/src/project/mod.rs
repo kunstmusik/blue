@@ -15,6 +15,10 @@ pub use bsb::{
 mod clips;
 mod coordinate;
 mod csd;
+mod engine_plan;
+pub use engine_plan::{
+    EngineAutomation, EngineControl, EngineControlPolicy, EngineCurve, EnginePlan,
+};
 mod format;
 mod host;
 pub use host::{CompileHost, HostNote, HostReply, HostRequest};

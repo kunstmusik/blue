@@ -107,6 +107,7 @@ void writeDoubleLE(char* dst, double value) {
 
 // Documented protocol maximums for batch channel commands (batch-channels-v1).
 constexpr uint16_t BATCH_MAX_CHANNELS = 256;
+constexpr uint16_t QUALIFIED_MAX_CHANNELS = 4096;
 constexpr uint16_t BATCH_MAX_NAME_BYTES = 63;  // fits the 64-byte shm field
 
 struct BatchChannelEntry {
@@ -120,17 +121,19 @@ struct BatchChannelEntry {
 // are rejected so entry order never becomes meaning-bearing. Returns false
 // with a diagnostic instead of applying any write.
 bool parseBatchChannelPayload(
-    const std::string& payload,
+    std::string_view payload,
     bool withValues,
     std::vector<BatchChannelEntry>& entries,
-    std::string& errorMessage) {
+    std::string& errorMessage,
+    size_t minimum = 1,
+    size_t maximum = BATCH_MAX_CHANNELS) {
     if (payload.size() < 2) {
         errorMessage = "BATCH payload truncated before count";
         return false;
     }
     const size_t count = static_cast<size_t>(static_cast<unsigned char>(payload[0]))
         | (static_cast<size_t>(static_cast<unsigned char>(payload[1])) << 8);
-    if (count == 0 || count > BATCH_MAX_CHANNELS) {
+    if (count < minimum || count > maximum) {
         errorMessage = "BATCH channel count out of bounds";
         return false;
     }
@@ -159,7 +162,7 @@ bool parseBatchChannelPayload(
         }
         const size_t nameOffset = offset;
         BatchChannelEntry entry;
-        entry.name.assign(payload, offset, nameLength);
+        entry.name = payload.substr(offset, nameLength);
         offset += nameLength;
         if (entry.name.find('\0') != std::string::npos) {
             errorMessage = "BATCH channel name contains NUL";
@@ -265,6 +268,16 @@ Response responseForAutomationPrepareError(AutomationPrepareError status) {
         std::string("[") + automationPrepareErrorName(status) + "] automation definition rejected");
 }
 
+std::vector<std::pair<std::string, double>> takeChannelValues(
+    std::vector<BatchChannelEntry>& entries) {
+    std::vector<std::pair<std::string, double>> values;
+    values.reserve(entries.size());
+    for (auto& entry : entries) {
+        values.emplace_back(std::move(entry.name), entry.value);
+    }
+    return values;
+}
+
 CsoundEngine::ChannelWriteResult setBatchChannels(CsoundEngine& engine, const std::string& payload,
                                                  bool requirePerforming = false) {
     std::vector<BatchChannelEntry> entries;
@@ -272,12 +285,7 @@ CsoundEngine::ChannelWriteResult setBatchChannels(CsoundEngine& engine, const st
     if (!parseBatchChannelPayload(payload, true, entries, errorMessage)) {
         return {CsoundEngine::ChannelWriteStatus::Rejected, {}, std::move(errorMessage)};
     }
-    std::vector<std::pair<std::string, double>> channelValues;
-    channelValues.reserve(entries.size());
-    for (auto& entry : entries) {
-        channelValues.emplace_back(std::move(entry.name), entry.value);
-    }
-    return engine.writeChannels(std::move(channelValues), requirePerforming);
+    return engine.writeChannels(takeChannelValues(entries), requirePerforming);
 }
 
 }  // namespace
@@ -435,6 +443,13 @@ bool ZmqHandler::processOne() {
         }
     };
 
+    const auto resetGateWrites = [this](bool live) {
+        gateWriterLive_ = live;
+        gateWriteId_ = 0;
+        gateWrites_ = {};
+        gateWriteCursor_ = 0;
+    };
+
     Response resp;
 
     if (!parsed) {
@@ -459,15 +474,42 @@ bool ZmqHandler::processOne() {
                 }
                 if (req.command != Command::START ? engine_.create() : engine_.start()) {
                     gateWriter_ = req.payload;
-                    gateWriterLive_ = req.command == Command::START;
-                    gateWriteId_ = 0;
-                    gateWrites_ = {};
-                    gateWriteCursor_ = 0;
+                    qualifiedStartupOwner_ = req.command == Command::CREATE_OWNED_ENGINE;
+                    resetGateWrites(req.command == Command::START);
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
                 }
                 break;
+
+            case Command::START_QUALIFIED: {
+                const size_t writerBytes = 16;
+                if (req.payload.size() < writerBytes) {
+                    resp = Response::error("Qualified startup is missing its writer identity");
+                    break;
+                }
+                std::vector<BatchChannelEntry> entries;
+                std::string error;
+                const auto seeds = std::string_view(req.payload).substr(writerBytes);
+                if (!parseBatchChannelPayload(seeds, true, entries, error, 0, QUALIFIED_MAX_CHANNELS)) {
+                    resp = Response::error(error);
+                    break;
+                }
+                if (!qualifiedStartupOwner_ || gateWriter_.size() != writerBytes ||
+                    req.payload.compare(0, writerBytes, gateWriter_) != 0) {
+                    resp = Response::error("Qualified startup writer does not own this engine");
+                    break;
+                }
+                qualifiedStartupOwner_ = false;
+                const auto values = takeChannelValues(entries);
+                if (engine_.start(&values)) {
+                    resetGateWrites(true);
+                    resp = Response::ok();
+                } else {
+                    resp = Response::error(engine_.getLastError());
+                }
+                break;
+            }
 
             case Command::COMPILE_ORC: {
                 CsoundEngine::ChannelWriteReceipt retired;
@@ -498,12 +540,14 @@ bool ZmqHandler::processOne() {
                 break;
 
             case Command::STOP:
+                qualifiedStartupOwner_ = false;
                 gateWriter_.clear();
                 engine_.stop();
                 resp = Response::ok();
                 break;
 
             case Command::DESTROY_ENGINE:
+                qualifiedStartupOwner_ = false;
                 gateWriter_.clear();
                 engine_.destroy();
                 resp = Response::ok();

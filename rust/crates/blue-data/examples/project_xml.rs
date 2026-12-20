@@ -63,6 +63,14 @@ struct Case {
     meters: bool,
     #[serde(default)]
     automation: bool,
+    #[serde(rename = "automationPlayback")]
+    automation_playback: Option<AutomationPlaybackCase>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutomationPlaybackCase {
+    sample_times: Vec<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1016,6 +1024,57 @@ fn exercise_structure(
     })
 }
 
+fn automation_playback_state(doc: &ProjectDocument, times: &[f64]) -> Value {
+    let plan = doc.to_realtime_engine_plan();
+    let snapshot = doc.automation_snapshot();
+    let authored = snapshot
+        .parameters
+        .iter()
+        .find(|p| p.id == "study-gain")
+        .unwrap();
+    let profile = |playback: &blue_data::project::RenderCsdResult| {
+        json!({
+            "csd": playback.csd_text,
+            "profile": playback.parameters.iter().find(|p| p.unique_id == "study-gain").unwrap(),
+            "resolution": authored.resolution,
+        })
+    };
+    match plan {
+        Ok(plan) => {
+            let mut state = profile(&plan.playback);
+            let control = plan
+                .controls
+                .iter()
+                .find(|c| c.parameter_id == "study-gain")
+                .unwrap();
+            // Reopening creates a new owner namespace. Check the binding in each pass.
+            state["ownerMatches"] = json!(control.owner == authored.owner);
+            let mut portable_control = json!(control);
+            portable_control.as_object_mut().unwrap().remove("owner");
+            state["control"] = portable_control;
+            state["beats"] = json!(
+                times
+                    .iter()
+                    .map(|&time| plan.playhead(time))
+                    .collect::<Vec<_>>()
+            );
+            let transport = doc.transport().unwrap();
+            state["transportBeats"] = json!(
+                times
+                    .iter()
+                    .map(|&time| transport.playhead(time))
+                    .collect::<Vec<_>>()
+            );
+            state
+        }
+        Err(error) => {
+            let mut state = profile(&doc.to_realtime_playback_csd().unwrap());
+            state["error"] = json!(error.to_string());
+            state
+        }
+    }
+}
+
 fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     let previous = doc.project().map(|p| p.save_xml());
     let report = doc.load_xml(&case.xml, &case.name, &case.prefix);
@@ -1046,6 +1105,17 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             "report": report,
             "arrangement": exercise_arrangement(doc, edits, &case.name),
         });
+    }
+    if let Some(pass) = case.automation_playback {
+        let first = automation_playback_state(doc, &pass.sample_times);
+        let saved = doc.project().unwrap().save_xml();
+        assert!(doc.load_xml(&saved, &case.name, &case.prefix).ok);
+        assert_eq!(
+            automation_playback_state(doc, &pass.sample_times),
+            first,
+            "automation pass after reload"
+        );
+        return json!({"report": report, "automationPlayback": first});
     }
     if case.automation {
         let state = |doc: &ProjectDocument| {

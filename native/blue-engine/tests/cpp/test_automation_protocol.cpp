@@ -418,6 +418,33 @@ int main() {
         return 1;
     }
 
+    const auto caps = roundTrip(handler, controlEndpoint,
+                                makeRequest(blue::Command::GET_CAPABILITIES, ""));
+    expect(caps.transportOk && caps.payload.find("qualified-ordinary-start-v1") != std::string::npos,
+           "qualified ordinary start is negotiated");
+
+    const std::string writer(16, 'w');
+    const std::string emptySeedList(2, '\0');
+    const std::string validSeed("\x01\0\x01\0x\0\0\0\0\0\0\xf0\x3f", 13);
+    const std::string duplicateSeeds =
+        std::string("\x02\0", 2) + validSeed.substr(2) + validSeed.substr(2);
+    const auto rejectStart = [&](const std::string& payload, const std::string& why) {
+        const auto response = roundTrip(handler, controlEndpoint,
+                                        makeRequest(blue::Command::START_QUALIFIED, payload));
+        expect(response.transportOk &&
+                   response.status == static_cast<uint8_t>(blue::Status::ERROR) &&
+                   response.payload.find(why) != std::string::npos,
+               "qualified start rejects " + why);
+    };
+    rejectStart("short", "missing its writer");
+    rejectStart(writer, "truncated before count");
+    rejectStart(writer + std::string("\x01\x10", 2), "count out of bounds");
+    rejectStart(writer + validSeed.substr(0, validSeed.size() - 1), "truncated in channel value");
+    rejectStart(writer + duplicateSeeds, "duplicate channel name");
+    rejectStart(writer + validSeed + "z", "trailing bytes");
+    rejectStart(writer + emptySeedList, "does not own this engine");
+    rejectStart(writer + validSeed, "does not own this engine");
+
     auto valid = roundTrip(
         handler,
         controlEndpoint,

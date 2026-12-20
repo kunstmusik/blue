@@ -2,6 +2,16 @@
 
 The current scope follows the [host contract](spec.md), [editing contract](../project-editing/spec.md) and [workbench contract](../desktop-workbench/spec.md). The Phase 5 verification records the pre-promotion baseline. Phase 8 added opt-in Java execution.
 
+## Phase 66.5 Realtime automation proof
+
+Using base `f8f51be58` plus the negotiated [engine startup extension](../../../native/blue-engine/README.md#qualified-ordinary-startup), the Apple Silicon debug server ran with external double Csound 7.1.0 (`768571d52`) and libzmq 4.3.5. [Reproduction commands](../../../rust/README.md#verify-ordinary-realtime-automation) cover the direct C++ integration and protocol tests, nine Rust host tests and three opt-in integration tests. No physical device or GUI playback was exercised. Linux and other platforms remain unverified.
+
+The real child accepted a complete 256-curve project in two batches. Its measured stereo sum changed from 0.5/0.25 to 1/0.5. The client refused 257 before launch and the native limit independently rejected 257 before block zero. A missing export failed before the performer ran. A score that executes `exitnow -17` reported performance failure. A fresh pass completed afterward. Scripted peers covered missing state capability, wrong launch, stale sequence, lost compile response, rejected compile, blocked logs, early exit, cancellation and a replaced socket. The replacement received no mutation or cleanup request. The single worker owns non-reconnecting sockets and a child with bounded diagnostics. Requests have deadlines. The handle cancels and joins on drop. Only the document and revision from the compiled plan identify a project pass.
+
+Independent review found stale definitions after failed qualification, dropped manual locks on one-point and ended lines, missing capability checks and ambiguity in pass identity. The native path now clears the instance and definitions on qualification failure. The client rejects missing capabilities before creation, preserves fixed locks and derives identity at admission. A requested capture requires verified null output and double samples. The real engine rejected a manual write to an active curve while running. The captured gain remained unchanged from the reference run.
+
+The native extension stays in the existing MIT engine. Original Rust code stays GPL-3.0-or-later. The host loads a separately supplied library without bundling it. Existing vcpkg and Csound boundaries, Cargo graphs, package contents and licenses are unchanged. The ordinary app path still uses one-shot playback at this checkpoint.
+
 ## Implemented scope
 
 | Consumer                                                                 | Supported operations                                                                                                                                                                                                     | Limits                                                                                                                      |

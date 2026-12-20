@@ -240,7 +240,8 @@ public:
   bool observeMaster(size_t maxFrames);
   SharedPlaybackCapture::Snapshot readMaster(size_t afterBlock, size_t afterReceipt) const;
 
-  bool start();
+  // A non-null list requires every ordinary control to resolve before block zero.
+  bool start(const std::vector<std::pair<std::string, double>> *qualifiedControls = nullptr);
   void stop();
 
   void setThreadPriorityElevationEnabled(bool enabled) {
@@ -284,10 +285,12 @@ private:
   std::atomic<uint64_t> captureHotPathAllocationCount_{0};
   void performThread();
   void destroyCsoundInstance();
+  void destroyLocked(const std::string &startupError = {});
   void saveMasterObservationLocked();
   RuntimeScoreReadiness runtimeScoreReadinessLocked(bool clips = false) const;
   RuntimeScoreSharedReadiness sharedPlaybackReadinessLocked() const;
   bool rebuildControlChannelCache();
+  bool seedQualifiedControls(const std::vector<std::pair<std::string, double>> &controls);
   void clearControlChannelCache();
   void settlePendingChannelBatches(bool ended);
   void applyPendingChannelValues();

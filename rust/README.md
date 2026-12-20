@@ -169,6 +169,22 @@ BLUE_JAVA_JAR="$jar" node rust/toolchain.mjs portable test --locked -p blue-host
 BLUE_JAVA_JAR="$jar" BLUE_ENGINE_PATH="$PWD/native/blue-engine/dist/darwin-arm64/blue-engine" pnpm --dir rust/parity run test:audio
 ```
 
+## Verify ordinary realtime automation
+
+Supply an absolute path to a freshly built [Blue Engine](../native/blue-engine/README.md#qualified-ordinary-startup), double-precision Csound 7 and an external libzmq 4.3.5 shared library. For example, on Apple Silicon with a configured debug build, run from the repository root.
+
+```sh
+cmake --build native/blue-engine/build-darwin-arm64-debug --target blue-engine test_automation_protocol test_csound_integration -j4
+export BLUE_ENGINE_PATH="$PWD/native/blue-engine/build-darwin-arm64-debug/blue-engine"
+export BLUE_ZMQ_LIBRARY=/opt/homebrew/opt/zeromq/lib/libzmq.5.dylib
+native/blue-engine/build-darwin-arm64-debug/tests/cpp/test_automation_protocol
+native/blue-engine/build-darwin-arm64-debug/tests/cpp/test_csound_integration --qualified-start-only
+node rust/toolchain.mjs portable test --locked -p blue-host --lib engine:: -- --include-ignored
+node rust/toolchain.mjs portable test --locked -p blue-host --test realtime_automation -- --ignored --nocapture --test-threads=1
+```
+
+The tests open a private IPC server with null output and a disposable working directory. They measure the fixture's stereo master, compare disk and frozen playback, test fresh and cut starts, and try a manual write during paced playback. Supply `LIBCSOUND_PATH` for a non-default runtime. The client currently targets macOS and Linux. It resolves the public C ABI from a host-supplied [ZeroMQ library](https://github.com/zeromq/libzmq/tree/v4.3.5) (MPL-2.0). No additional library enters the app or WASM bundle. Keep the native engine's [existing license and source obligations](../native/blue-engine/THIRD_PARTY_NOTICES.md).
+
 ## Standalone builds
 
 The portable and desktop workspaces keep separate Cargo locks, targets and

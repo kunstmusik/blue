@@ -1,0 +1,470 @@
+//! Protocol v2, based on the Blue Engine README and the native protocol tests.
+use super::{
+    Control, Curve, CurveKind, EngineError, EngineProgram, EngineState, Lifecycle, StopReason,
+};
+use blue_data::project::EngineControl;
+use serde_json::Value;
+use std::collections::HashSet;
+
+pub(super) const MAX_REQUEST: usize = 4 * 1024 * 1024;
+pub(super) const MAX_REPLY: usize = 64 * 1024;
+pub(super) const MAX_EVENT: usize = 16 * 1024;
+pub(super) const TOPIC: &[u8] = b"engine.state";
+pub(super) const LAUNCH_QUERY: &[u8] = b"launch-name-v1";
+pub(super) const BATCH: usize = 128;
+const MAX_AUTOMATIONS: usize = 256;
+const MAX_POINTS: usize = 65_536;
+const MAX_CHANNELS: usize = 4096;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Request {
+    Compile,
+    Score,
+    Option,
+    Start,
+    Stop,
+    Destroy,
+    State,
+    Capabilities,
+    Create,
+    Set,
+    LaunchName,
+    Automations,
+}
+
+impl Request {
+    fn code(self) -> u8 {
+        match self {
+            Self::Compile => 2,
+            Self::Score => 3,
+            Self::Option => 4,
+            Self::Start => 0x0b,
+            Self::Stop => 6,
+            Self::Destroy => 7,
+            Self::State => 8,
+            Self::Capabilities => 9,
+            Self::Create => 0x0a,
+            Self::Set => 0x10,
+            Self::LaunchName => 0x13,
+            Self::Automations => 0x27,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Compile => "COMPILE_ORC",
+            Self::Score => "READ_SCORE",
+            Self::Option => "SET_OPTION",
+            Self::Start => "START_QUALIFIED",
+            Self::Stop => "STOP",
+            Self::Destroy => "DESTROY_ENGINE",
+            Self::State => "GET_ENGINE_STATE",
+            Self::Capabilities => "GET_CAPABILITIES",
+            Self::Create => "CREATE_OWNED_ENGINE",
+            Self::Set => "SET_CHANNEL",
+            Self::LaunchName => "GET_SHM_NAME",
+            Self::Automations => "BATCH_CREATE_AUTOMATIONS",
+        }
+    }
+}
+
+pub(super) fn request(kind: Request, payload: &[u8]) -> Result<Vec<u8>, EngineError> {
+    if payload.len() > MAX_REQUEST {
+        return Err(EngineError::InvalidInput("request exceeds 4 MiB".into()));
+    }
+    let mut bytes = Vec::with_capacity(5 + payload.len());
+    bytes.push(kind.code());
+    bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(payload);
+    Ok(bytes)
+}
+
+pub(super) fn reply(kind: Request, bytes: &[u8]) -> Result<&[u8], EngineError> {
+    let (header, payload) = bytes
+        .split_at_checked(5)
+        .ok_or(EngineError::Protocol("short reply header"))?;
+    let length = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
+    if payload.len() != length || bytes.len() > MAX_REPLY {
+        return Err(EngineError::Protocol("invalid reply length"));
+    }
+    match header[0] {
+        0 => Ok(payload),
+        1 => Err(EngineError::Rejected {
+            command: kind.name(),
+            message: std::str::from_utf8(payload)
+                .map_err(|_| EngineError::Protocol("invalid diagnostic UTF-8"))?
+                .to_owned(),
+        }),
+        _ => Err(EngineError::Protocol("unknown reply status")),
+    }
+}
+
+pub(super) fn ack(payload: &[u8]) -> Result<(), EngineError> {
+    if payload.is_empty() {
+        Ok(())
+    } else {
+        Err(EngineError::Protocol("unexpected acknowledgement payload"))
+    }
+}
+
+pub(super) fn capabilities(payload: &[u8]) -> Result<(), EngineError> {
+    let invalid = || EngineError::Protocol("invalid capability document");
+    let data: Value = serde_json::from_slice(payload).map_err(|_| invalid())?;
+    if data["schemaVersion"].as_u64() != Some(1) {
+        return Err(EngineError::Protocol("unsupported capability schema"));
+    }
+    if data["protocolVersion"].as_u64() != Some(2) {
+        return Err(EngineError::Protocol("unsupported protocol version"));
+    }
+    for field in ["engineVersion", "sourceRevision"] {
+        if data[field].as_str().is_none_or(|s| s.trim().is_empty()) {
+            return Err(invalid());
+        }
+    }
+    let features = data["features"].as_array().ok_or_else(invalid)?;
+    if features.iter().any(|feature| !feature.is_string()) {
+        return Err(invalid());
+    }
+    for (feature, message) in [
+        (
+            "automation-decimal-v1",
+            "missing exact automation decimal capability",
+        ),
+        ("engine-state-v1", "missing engine state capability"),
+        ("channel-bridge-v1", "missing channel bridge capability"),
+        ("owner-liveness-v1", "missing owner lifetime capability"),
+        (
+            "qualified-ordinary-start-v1",
+            "missing qualified ordinary startup capability",
+        ),
+        (
+            "batch-automations-v1",
+            "missing batch automations capability",
+        ),
+    ] {
+        if !features.iter().any(|f| f == feature) {
+            return Err(EngineError::Protocol(message));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn state(payload: &[u8]) -> Result<EngineState, EngineError> {
+    let invalid = || EngineError::Protocol("invalid state snapshot");
+    if payload.len() > MAX_EVENT {
+        return Err(invalid());
+    }
+    let data: Value = serde_json::from_slice(payload).map_err(|_| invalid())?;
+    let lifecycle = match data["state"].as_str() {
+        Some("empty") => Lifecycle::Empty,
+        Some("ready") => Lifecycle::Ready,
+        Some("running") => Lifecycle::Running,
+        Some("stopped") => Lifecycle::Stopped,
+        _ => return Err(invalid()),
+    };
+    let stop_reason = match data["stopReason"].as_str() {
+        Some("none") => StopReason::None,
+        Some("completed") => StopReason::Completed,
+        Some("stop-requested") => StopReason::Requested,
+        Some("destroyed") => StopReason::Destroyed,
+        Some("error") => StopReason::Error,
+        _ => return Err(invalid()),
+    };
+    let running = data["running"].as_bool().ok_or_else(invalid)?;
+    let engine_created = data["engineCreated"].as_bool().ok_or_else(invalid)?;
+    let sample_rate = data["sampleRate"]
+        .as_f64()
+        .filter(|r| r.is_finite() && *r >= 0.)
+        .ok_or_else(invalid)?;
+    let ksmps = data["ksmps"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(invalid)?;
+    if running && (!engine_created || sample_rate == 0. || ksmps == 0) {
+        return Err(invalid());
+    }
+    Ok(EngineState {
+        lifecycle,
+        stop_reason,
+        engine_created,
+        running,
+        sample_frames: data["sampleFrames"].as_u64().ok_or_else(invalid)?,
+        sample_rate,
+        ksmps,
+        sequence: data["sequence"].as_u64().ok_or_else(invalid)?,
+        last_error: data["lastError"].as_str().ok_or_else(invalid)?.to_owned(),
+    })
+}
+
+pub(super) fn event(topic: &[u8], payload: &[u8]) -> Result<EngineState, EngineError> {
+    if topic != TOPIC {
+        return Err(EngineError::Protocol("unexpected event topic"));
+    }
+    state(payload)
+}
+
+pub(super) fn validate_channel(name: &str, value: f64) -> Result<(), EngineError> {
+    if name.is_empty() || name.len() > 63 || name.contains('\0') || !value.is_finite() {
+        return Err(EngineError::InvalidInput(
+            "invalid control channel name or value".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate(program: &EngineProgram) -> Result<(), EngineError> {
+    for text in [&program.orchestra, &program.score] {
+        if text.trim().is_empty() || text.len() > MAX_REQUEST || text.contains('\0') {
+            return Err(EngineError::InvalidInput(
+                "empty, oversized or NUL-containing orchestra or score".into(),
+            ));
+        }
+    }
+    if program.channels.len() > MAX_CHANNELS {
+        return Err(EngineError::InvalidInput(
+            "more than 4096 control channels".into(),
+        ));
+    }
+    let mut names = HashSet::new();
+    let mut active = 0;
+    let mut points = 0;
+    for channel in &program.channels {
+        validate_channel(&channel.name, channel.initial)?;
+        if !names.insert(&channel.name) {
+            return Err(EngineError::InvalidInput(format!(
+                "duplicate control channel {}",
+                channel.name
+            )));
+        }
+        let Some(curve) = &channel.automation else {
+            continue;
+        };
+        active += 1;
+        if active > MAX_AUTOMATIONS {
+            return Err(EngineError::InvalidInput(
+                "more than 256 active automations".into(),
+            ));
+        }
+        if curve.points.len() > MAX_POINTS - points {
+            return Err(EngineError::InvalidInput(
+                "more than 65536 automation points".into(),
+            ));
+        }
+        points += curve.points.len();
+        if curve.points.len() < 2
+            || curve
+                .points
+                .iter()
+                .any(|(time, value)| !time.is_finite() || *time < 0. || !value.is_finite())
+            || curve.points.windows(2).any(|pair| pair[0].0 > pair[1].0)
+        {
+            return Err(EngineError::InvalidInput(format!(
+                "invalid curve points for {}",
+                channel.name
+            )));
+        }
+        if !EngineControl::is_canonical_resolution(&curve.resolution) {
+            return Err(EngineError::InvalidInput(format!(
+                "invalid decimal for {}",
+                channel.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn channel_set(name: &str, value: f64) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(name.len() + 9);
+    bytes.extend_from_slice(name.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&value.to_le_bytes());
+    bytes
+}
+
+pub(super) fn qualified_start(writer: &[u8; 16], entries: &[Control]) -> Vec<u8> {
+    let mut bytes = writer.to_vec();
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for entry in entries {
+        bytes.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(entry.name.as_bytes());
+        bytes.extend_from_slice(&entry.initial.to_le_bytes());
+    }
+    bytes
+}
+
+pub(super) fn automations(entries: &[(&str, &Curve)]) -> Vec<u8> {
+    let mut bytes = (entries.len() as u16).to_le_bytes().to_vec();
+    for (name, curve) in entries {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+        bytes.push(match curve.kind {
+            CurveKind::Step => 0,
+            CurveKind::Linear => 1,
+            CurveKind::Exponential => 2,
+        });
+        bytes.push(1);
+        bytes.extend_from_slice(&(curve.resolution.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(curve.resolution.as_bytes());
+        bytes.extend_from_slice(&(curve.points.len() as u32).to_le_bytes());
+        for (time, value) in &curve.points {
+            bytes.extend_from_slice(&time.to_le_bytes());
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+pub(super) fn automation_reply(
+    payload: &[u8],
+    count: usize,
+    installed: &mut HashSet<u32>,
+) -> Result<(), EngineError> {
+    validate_count(payload, count, 4)?;
+    for bytes in payload[2..].chunks_exact(4) {
+        let id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if id == 0 || !installed.insert(id) {
+            return Err(EngineError::Protocol("invalid automation receipt ID"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_count(payload: &[u8], count: usize, item_bytes: usize) -> Result<(), EngineError> {
+    if payload.len() != 2 + count * item_bytes || payload[..2] != (count as u16).to_le_bytes() {
+        return Err(EngineError::Protocol("invalid batch receipt count"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) const CAPABILITIES: &str = r#"{"schemaVersion":1,"engineVersion":"0.1.0","protocolVersion":2,"sourceRevision":"test","features":["engine-state-v1","channel-bridge-v1","automation-decimal-v1","owner-liveness-v1","qualified-ordinary-start-v1","batch-automations-v1"]}"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const FINISHED: &[u8] = br#"{"state":"stopped","stopReason":"completed","engineCreated":true,"running":false,"sampleFrames":88200,"sampleRate":44100,"ksmps":64,"sequence":3,"lastError":""}"#;
+
+    fn curve() -> Curve {
+        Curve {
+            kind: CurveKind::Linear,
+            resolution: "0.250".into(),
+            points: vec![(0., 1.), (2., -1.)],
+        }
+    }
+
+    #[test]
+    fn exact_v2_automation_and_channel_frames() {
+        let bytes = automations(&[("x", &curve())]);
+        let expected = [
+            0x27, 51, 0, 0, 0, // request envelope
+            1, 0, // batch count
+            b'x', 0, 1, 1, // channel name, linear, enabled
+            5, 0, 0, 0, b'0', b'.', b'2', b'5', b'0', // exact decimal incl. trailing zero
+            2, 0, 0, 0, // number of points
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f, // (0, 1)
+            0, 0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0, 0xf0, 0xbf, // (2, -1)
+        ];
+        // The envelope length is the batch count plus the entry.
+        assert_eq!(request(Request::Automations, &bytes).unwrap(), expected);
+        assert_eq!(
+            request(Request::Set, &channel_set("Ã", -1.)).unwrap(),
+            [16, 11, 0, 0, 0, 0xc3, 0x83, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0xbf]
+        );
+        let seed = qualified_start(
+            &[1; 16],
+            &[Control {
+                name: "Ã".into(),
+                initial: -1.,
+                manual_locked: false,
+                automation: None,
+            }],
+        );
+        assert_eq!(&seed[..16], &[1; 16]);
+        assert_eq!(
+            &seed[16..],
+            &[1, 0, 2, 0, 0xc3, 0x83, 0, 0, 0, 0, 0, 0, 0xf0, 0xbf]
+        );
+    }
+
+    #[test]
+    fn capabilities_events_and_replies_reject_shape_errors() {
+        capabilities(CAPABILITIES.as_bytes()).unwrap();
+        assert!(matches!(
+            capabilities(
+                CAPABILITIES
+                    .replace("\"protocolVersion\":2", "\"protocolVersion\":1")
+                    .as_bytes()
+            ),
+            Err(EngineError::Protocol("unsupported protocol version"))
+        ));
+        assert!(matches!(
+            capabilities(
+                CAPABILITIES
+                    .replace("automation-decimal-v1", "automation-v1")
+                    .as_bytes()
+            ),
+            Err(EngineError::Protocol(
+                "missing exact automation decimal capability"
+            ))
+        ));
+        let snapshot = event(TOPIC, FINISHED).unwrap();
+        assert_eq!(snapshot.lifecycle, Lifecycle::Stopped);
+        assert_eq!(snapshot.stop_reason, StopReason::Completed);
+        assert_eq!(snapshot.sample_frames, 88200);
+        assert!(event(b"engine.state.extra", FINISHED).is_err());
+        assert!(event(TOPIC, &FINISHED[..FINISHED.len() - 1]).is_err());
+        assert!(event(TOPIC, &vec![b' '; MAX_EVENT + 1]).is_err());
+        for bad in [
+            &[0, 1, 0, 0, 0][..],
+            &[0, 0, 0, 0, 0, 1],
+            &[2, 0, 0, 0, 0],
+            &[0, 0],
+        ] {
+            assert!(matches!(
+                reply(Request::Stop, bad),
+                Err(EngineError::Protocol(_))
+            ));
+        }
+        assert!(matches!(
+            reply(Request::Stop, &[1, 3, 0, 0, 0, b'b', b'a', b'd']),
+            Err(EngineError::Rejected { command: "STOP", message }) if message == "bad"
+        ));
+        assert!(reply(Request::Start, &vec![0; MAX_REPLY + 1]).is_err());
+        assert!(request(Request::Score, &vec![0; MAX_REQUEST + 1]).is_err());
+
+        let mut installed = HashSet::new();
+        automation_reply(&[1, 0, 3, 0, 0, 0], 1, &mut installed).unwrap();
+        assert!(automation_reply(&[1, 0, 3, 0, 0, 0], 1, &mut installed).is_err());
+        assert!(automation_reply(&[1, 0, 4, 0, 0, 0], 2, &mut installed).is_err());
+    }
+
+    #[test]
+    fn validates_total_capacity_and_preserves_equal_times() {
+        let mut controls: Vec<_> = (0..=MAX_AUTOMATIONS)
+            .map(|i| Control {
+                name: format!("x{i}"),
+                initial: 1.,
+                manual_locked: false,
+                automation: Some(curve()),
+            })
+            .collect();
+        let last = controls.pop().unwrap();
+        controls[0].automation.as_mut().unwrap().points[1].0 = 0.;
+        let mut program = EngineProgram {
+            orchestra: "instr 1\nendin".into(),
+            score: "e".into(),
+            channels: controls,
+        };
+        validate(&program).unwrap();
+        program.channels.push(last);
+        assert!(
+            matches!(validate(&program), Err(EngineError::InvalidInput(message)) if message.contains("256 active automations"))
+        );
+        program.channels.pop();
+        program.channels[0].automation.as_mut().unwrap().points[1].1 = f64::NAN;
+        assert!(validate(&program).is_err());
+        program.channels[0].automation.as_mut().unwrap().points[1].1 = 1.;
+        program.channels[0].automation.as_mut().unwrap().resolution = "+0.250".into();
+        assert!(validate(&program).is_err());
+    }
+}

@@ -1,0 +1,692 @@
+//! The worker runs admission, one performance, then cleanup. A failed or
+//! ambiguous request fences the REQ socket for the remainder of the launch.
+use super::{
+    Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, Lifecycle, StopReason,
+    checked_deadline,
+    protocol::{self, Request},
+    zmq::{Api, Context, Socket},
+};
+use std::{
+    collections::HashSet,
+    ffi::{CString, c_int},
+    fs::{self, DirBuilder, File, Metadata},
+    io::{self, Read},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+        net::UnixStream,
+    },
+    path::PathBuf,
+    process::{Child, Command as Process, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const TICK: Duration = Duration::from_millis(5);
+const POLL: Duration = Duration::from_millis(20);
+const CLEANUP: Duration = Duration::from_millis(500);
+const LOG_TAIL: usize = 8192;
+
+unsafe extern "C" {
+    fn kill(pid: c_int, signal: c_int) -> c_int;
+}
+
+struct BoundPath {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl BoundPath {
+    fn matches(&self) -> bool {
+        fs::symlink_metadata(&self.path)
+            .is_ok_and(|m| m.file_type().is_socket() && m.dev() == self.dev && m.ino() == self.ino)
+    }
+}
+
+struct Private {
+    dir: PathBuf,
+    name: String,
+    writer: [u8; 16],
+    binding: Vec<BoundPath>,
+    verified: bool,
+}
+
+impl Private {
+    fn new() -> Result<Self, EngineError> {
+        let mut writer = [0_u8; 16];
+        File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut writer))
+            .map_err(|e| EngineError::Io("Read Blue Engine launch identity", e))?;
+        // Keep the launch name and the IPC paths beneath the POSIX name limits.
+        let name = format!("blue-{:032x}", u128::from_ne_bytes(writer));
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .map_err(|e| EngineError::Io("Resolve Blue Engine IPC directory", e))?
+            .join(&name[..25]);
+        if dir.join("c").as_os_str().as_bytes().len() > 100 {
+            return Err(EngineError::InvalidInput(
+                "temporary directory is too long for Unix IPC".into(),
+            ));
+        }
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| EngineError::Io("Create private Blue Engine IPC directory", e))?;
+        Ok(Self {
+            dir,
+            name,
+            writer,
+            binding: Vec::new(),
+            verified: false,
+        })
+    }
+
+    fn endpoint(&self, entry: &str) -> CString {
+        let mut bytes = b"ipc://".to_vec();
+        bytes.extend_from_slice(self.dir.join(entry).as_os_str().as_bytes());
+        // Native paths cannot contain NUL.
+        CString::new(bytes).expect("native IPC path has no NUL")
+    }
+
+    fn bound(&mut self) -> Result<bool, EngineError> {
+        let mut bindings = Vec::with_capacity(2);
+        for entry in ["c", "p"] {
+            let path = self.dir.join(entry);
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.file_type().is_socket() => bindings.push(bound_path(path, m)),
+                Ok(_) => return Err(EngineError::WrongPeer),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(EngineError::Io("Inspect Blue Engine IPC endpoint", e)),
+            }
+        }
+        self.binding = bindings;
+        Ok(true)
+    }
+
+    fn unchanged(&self) -> Result<(), EngineError> {
+        if self.binding.iter().all(BoundPath::matches) {
+            Ok(())
+        } else {
+            Err(EngineError::WrongPeer)
+        }
+    }
+}
+
+fn bound_path(path: PathBuf, metadata: Metadata) -> BoundPath {
+    BoundPath {
+        path,
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        // libzmq normally removes its own names on orderly exit. For a
+        // forced exit remove only the previously verified socket files.
+        if self.verified {
+            for entry in &self.binding {
+                if entry.matches() {
+                    let _ = fs::remove_file(&entry.path);
+                }
+            }
+        }
+        // In particular, never recursively remove a changed/foreign endpoint.
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+struct OwnedChild {
+    child: Child,
+    log: UnixStream,
+    tail: Vec<u8>,
+    reaped: bool,
+    hard_abort: bool,
+}
+
+impl OwnedChild {
+    fn spawn(config: &EngineConfig, private: &Private) -> Result<Self, EngineError> {
+        let (log, writer) =
+            UnixStream::pair().map_err(|e| EngineError::Io("Create engine diagnostic pipe", e))?;
+        log.set_nonblocking(true)
+            .map_err(|e| EngineError::Io("Set engine diagnostics nonblocking", e))?;
+        let stdout: std::os::fd::OwnedFd = writer
+            .try_clone()
+            .map_err(|e| EngineError::Io("Duplicate engine diagnostic pipe", e))?
+            .into();
+        let stderr: std::os::fd::OwnedFd = writer.into();
+        let control = private.endpoint("c");
+        let publish = private.endpoint("p");
+        let mut command = Process::new(&config.executable);
+        command
+            .arg("--control-endpoint")
+            .arg(std::ffi::OsStr::from_bytes(control.to_bytes()))
+            .arg("--pub-endpoint")
+            .arg(std::ffi::OsStr::from_bytes(publish.to_bytes()))
+            .arg("--shm")
+            .arg(&private.name)
+            .arg("--disable-shared-memory")
+            .arg("--disable-thread-priority-elevation")
+            .arg("--owner-pid")
+            .arg(std::process::id().to_string())
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
+            .env("CSOUND7RC", "")
+            .env_remove("BLUE_EXAMPLE_MASTER_CAPTURE_PATH")
+            .env_remove("BLUE_EXAMPLE_MASTER_CAPTURE_PACED")
+            .env_remove("BLUE_LIVE_MIXER_CAPTURE_PATH")
+            .env_remove("BLUE_SHARED_PLAYBACK_CAPTURE_PATH")
+            .env_remove("BLUE_SHARED_PLAYBACK_TEST_PROFILE")
+            .env_remove("BLUE_RUNTIME_SCORE_TEST_PROFILE");
+        if let Some(directory) = &config.working_directory {
+            command.current_dir(directory);
+        }
+        if let Some(library) = &config.csound_library {
+            command.env("LIBCSOUND_PATH", library);
+        }
+        if let Some(path) = &config.capture_path {
+            if config.paced_capture {
+                command.env("BLUE_EXAMPLE_MASTER_CAPTURE_PACED", "1");
+            }
+            command
+                .env("BLUE_EXAMPLE_MASTER_CAPTURE_PATH", path)
+                .env("BLUE_SHARED_PLAYBACK_TEST_PROFILE", "1");
+        }
+        let child = command
+            .spawn()
+            .map_err(|e| EngineError::Io("Launch Blue Engine executable", e))?;
+        Ok(Self {
+            child,
+            log,
+            tail: Vec::new(),
+            reaped: false,
+            hard_abort: false,
+        })
+    }
+
+    fn drain(&mut self) {
+        let mut buffer = [0_u8; 4096];
+        for _ in 0..8 {
+            match self.log.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let trim = (self.tail.len() + n).saturating_sub(LOG_TAIL);
+                    self.tail.drain(..trim);
+                    self.tail.extend_from_slice(&buffer[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn check(&mut self) -> Result<(), EngineError> {
+        self.drain();
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            Ok(Some(status)) => {
+                self.reaped = true;
+                self.drain();
+                Err(EngineError::Exited {
+                    status,
+                    output: String::from_utf8_lossy(&self.tail).into_owned(),
+                })
+            }
+            Err(e) => Err(EngineError::Io("Observe owned Blue Engine child", e)),
+        }
+    }
+
+    fn reap(&mut self) -> Result<(), EngineError> {
+        self.drain();
+        if self.reaped {
+            return Ok(());
+        }
+        let status = self
+            .child
+            .try_wait()
+            .map_err(|e| EngineError::Io("Poll Blue Engine exit", e))?;
+        if status.is_none() && !self.hard_abort {
+            // SAFETY: only this worker waits on the child. While unreaped the
+            // pid cannot be reused even if the child exits before this call.
+            // The engine handles SIGTERM and closes its own ZeroMQ binders.
+            if let Ok(pid) = c_int::try_from(self.child.id()) {
+                unsafe { kill(pid, 15) };
+            }
+            let deadline = Instant::now() + CLEANUP;
+            while Instant::now() < deadline {
+                self.drain();
+                if self
+                    .child
+                    .try_wait()
+                    .map_err(|e| EngineError::Io("Poll Blue Engine exit", e))?
+                    .is_some()
+                {
+                    self.reaped = true;
+                    return Ok(());
+                }
+                thread::sleep(TICK);
+            }
+        }
+        if status.is_none() {
+            let _ = self.child.kill();
+        }
+        self.child
+            .wait()
+            .map_err(|e| EngineError::Io("Reap Blue Engine child", e))?;
+        self.reaped = true;
+        Ok(())
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let _ = self.reap();
+    }
+}
+
+struct Cancellation {
+    superseded: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+}
+
+impl Cancellation {
+    fn check(&self) -> Result<(), EngineError> {
+        if self.superseded.load(Ordering::Acquire) || self.dropped.load(Ordering::Acquire) {
+            Err(EngineError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct Peer<'a> {
+    child: &'a mut OwnedChild,
+    private: &'a mut Private,
+    control: Socket<'a>,
+    events: Socket<'a>,
+    response: Vec<u8>,
+    deadline: Duration,
+    cancellation: &'a Cancellation,
+    clean: bool,
+    sequence: u64,
+    event_sequence: u64,
+}
+
+impl<'a> Peer<'a> {
+    fn connect(
+        context: &'a Context<'a>,
+        child: &'a mut OwnedChild,
+        private: &'a mut Private,
+        cancellation: &'a Cancellation,
+        deadline: Instant,
+        request_timeout: Duration,
+    ) -> Result<Self, EngineError> {
+        loop {
+            cancellation.check()?;
+            child.check()?;
+            if private.bound()? {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(EngineError::Timeout("private endpoint startup"));
+            }
+            thread::sleep(TICK);
+        }
+        let control = context.socket(false, &private.endpoint("c"))?;
+        let events = context.socket(true, &private.endpoint("p"))?;
+        Ok(Self {
+            child,
+            private,
+            control,
+            events,
+            response: vec![0; protocol::MAX_REPLY],
+            deadline: request_timeout,
+            cancellation,
+            clean: true,
+            sequence: 0,
+            event_sequence: 0,
+        })
+    }
+
+    fn check(
+        &mut self,
+        cleanup: bool,
+        deadline: Instant,
+        operation: &'static str,
+    ) -> Result<(), EngineError> {
+        if !cleanup {
+            self.cancellation.check()?;
+        }
+        self.child.check()?;
+        if let Err(error) = self.private.unchanged() {
+            // A graceful libzmq shutdown may unlink its original bind path.
+            // Preserve a replacement socket by killing just the owned child.
+            self.child.hard_abort = true;
+            return Err(error);
+        }
+        if Instant::now() >= deadline {
+            return Err(EngineError::Timeout(operation));
+        }
+        Ok(())
+    }
+
+    fn request(
+        &mut self,
+        kind: Request,
+        payload: &[u8],
+        deadline: Instant,
+        cleanup: bool,
+    ) -> Result<&[u8], EngineError> {
+        let message = protocol::request(kind, payload)?;
+        // Any unresolved request poisons the old socket. A new request is
+        // never used to recover or retry a mutation.
+        self.clean = false;
+        loop {
+            self.check(cleanup, deadline, kind.name())?;
+            if self.control.send(&message)? {
+                break;
+            }
+            thread::sleep(TICK);
+        }
+        loop {
+            self.check(cleanup, deadline, kind.name())?;
+            if let Some(n) = self.control.recv(&mut self.response)? {
+                if self.control.more()? {
+                    return Err(EngineError::Protocol("multipart REQ reply"));
+                }
+                self.check(cleanup, deadline, kind.name())?;
+                let result = protocol::reply(kind, &self.response[..n]);
+                self.clean = result.is_ok() || matches!(result, Err(EngineError::Rejected { .. }));
+                return result;
+            }
+            thread::sleep(TICK);
+        }
+    }
+
+    fn send(
+        &mut self,
+        kind: Request,
+        payload: &[u8],
+        deadline: Instant,
+    ) -> Result<&[u8], EngineError> {
+        self.request(
+            kind,
+            payload,
+            deadline.min(Instant::now() + self.deadline),
+            false,
+        )
+    }
+
+    fn drain_events(&mut self) -> Result<(), EngineError> {
+        let mut topic = [0; 16];
+        let mut payload = [0; protocol::MAX_EVENT];
+        // PUB is advisory. It cannot authenticate a child or establish a
+        // terminal outcome. Every published state is checked through REQ.
+        for _ in 0..8 {
+            let Some(topic_len) = self.events.recv(&mut topic)? else {
+                break;
+            };
+            if !self.events.more()? {
+                return Err(EngineError::Protocol("missing event payload"));
+            }
+            let len = self
+                .events
+                .recv(&mut payload)?
+                .ok_or(EngineError::Protocol("missing event payload"))?;
+            if self.events.more()? {
+                return Err(EngineError::Protocol("unexpected event frames"));
+            }
+            let event = protocol::event(&topic[..topic_len], &payload[..len])?;
+            self.event_sequence = self.event_sequence.max(event.sequence);
+        }
+        Ok(())
+    }
+
+    fn admit(
+        &mut self,
+        program: EngineProgram,
+        capture: bool,
+        deadline: Instant,
+    ) -> Result<EngineState, EngineError> {
+        let mut expected = protocol::LAUNCH_QUERY.to_vec();
+        expected.push(b':');
+        expected.extend_from_slice(self.private.name.as_bytes());
+        protocol::capabilities(self.send(Request::Capabilities, &[], deadline)?)?;
+        if self.send(Request::LaunchName, protocol::LAUNCH_QUERY, deadline)? != expected {
+            self.child.hard_abort = true;
+            return Err(EngineError::WrongPeer);
+        }
+        self.private.verified = true;
+        let writer = self.private.writer;
+        let mut create = writer.to_vec();
+        create.extend_from_slice(self.private.name.as_bytes());
+        protocol::ack(self.send(Request::Create, &create, deadline)?)?;
+        for option in [
+            b"-+rtaudio=null".as_slice(),
+            b"-+rtmidi=null",
+            b"-d",
+            if capture { b"-n".as_slice() } else { b"-odac" },
+        ] {
+            protocol::ack(self.send(Request::Option, option, deadline)?)?;
+        }
+        protocol::ack(self.send(Request::Compile, program.orchestra.as_bytes(), deadline)?)?;
+        let curves: Vec<_> = program
+            .channels
+            .iter()
+            .filter_map(|control| {
+                control
+                    .automation
+                    .as_ref()
+                    .map(|curve| (control.name.as_str(), curve))
+            })
+            .collect();
+        let mut installed = HashSet::new();
+        for entries in curves.chunks(protocol::BATCH) {
+            protocol::automation_reply(
+                self.send(
+                    Request::Automations,
+                    &protocol::automations(entries),
+                    deadline,
+                )?,
+                entries.len(),
+                &mut installed,
+            )?;
+        }
+        protocol::ack(self.send(Request::Score, program.score.as_bytes(), deadline)?)?;
+        // Csound publishes chnexport bindings during internal start. The
+        // qualified request validates that table, seeds all values and only
+        // then launches the performer. No SET_CHANNEL staging masks exports.
+        let start = protocol::qualified_start(&writer, &program.channels);
+        protocol::ack(self.send(Request::Start, &start, deadline)?)?;
+        let state = self.state(deadline)?;
+        if !matches!(state.lifecycle, Lifecycle::Running | Lifecycle::Stopped) {
+            return Err(EngineError::Protocol(
+                "START did not reach a performance state",
+            ));
+        }
+        Ok(state)
+    }
+
+    fn state(&mut self, deadline: Instant) -> Result<EngineState, EngineError> {
+        let state = protocol::state(self.send(Request::State, &[], deadline)?)?;
+        if state.sequence < self.sequence {
+            return Err(EngineError::Protocol("stale lifecycle sequence"));
+        }
+        self.sequence = state.sequence;
+        if state.stop_reason == StopReason::Error {
+            return Err(EngineError::Performance(state.last_error));
+        }
+        Ok(state)
+    }
+
+    fn wait(&mut self, timeout: Duration) -> Result<EngineState, EngineError> {
+        let deadline = checked_deadline(timeout)?;
+        loop {
+            self.drain_events()?;
+            let state = self.state(deadline)?;
+            if state.lifecycle == Lifecycle::Stopped {
+                return match state.stop_reason {
+                    StopReason::Completed => Ok(state),
+                    _ => Err(EngineError::Performance(format!(
+                        "engine stopped with {:?}",
+                        state.stop_reason
+                    ))),
+                };
+            }
+            // Suppress an extra polling delay when PUB observed a transition
+            // that the current REQ snapshot has not seen yet.
+            if self.event_sequence <= state.sequence {
+                thread::sleep(TICK);
+            }
+        }
+    }
+
+    fn actions(&mut self, input: Receiver<Command>) -> Result<(), EngineError> {
+        loop {
+            self.cancellation.check()?;
+            self.check(
+                false,
+                Instant::now() + self.deadline,
+                "monitor private endpoints",
+            )?;
+            self.drain_events()?;
+            let (action, answer) = match input.recv_timeout(POLL) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            let deadline = Instant::now() + self.deadline;
+            let result = match action {
+                Action::State => self.state(deadline),
+                Action::Set(name, value) => {
+                    if let Err(error) = protocol::validate_channel(&name, value) {
+                        let _ = answer.send(Err(error));
+                        continue;
+                    }
+                    match self.send(Request::Set, &protocol::channel_set(&name, value), deadline) {
+                        Err(error @ EngineError::Rejected { .. }) => {
+                            let _ = answer.send(Err(error));
+                            continue;
+                        }
+                        reply => protocol::ack(reply?).and_then(|()| self.state(deadline)),
+                    }
+                }
+                Action::Wait(timeout) => self.wait(timeout),
+                Action::Stop => {
+                    let state = self.state(deadline)?;
+                    let _ = answer.send(Ok(state));
+                    return Ok(());
+                }
+            };
+            // A fatal failure closes the reply channel. The caller joins and
+            // receives the worker error only once cleanup is complete.
+            let _ = answer.send(Ok(result?));
+        }
+    }
+
+    fn cleanup(&mut self) -> Result<(), EngineError> {
+        if !self.private.verified || !self.clean {
+            return Ok(());
+        }
+        // No new socket or reconnection is permitted. The established pipe
+        // must still address the same verified endpoint for both mutations.
+        let deadline = Instant::now() + CLEANUP;
+        // Reconfirm launch identity just before the unscoped STOP/DESTROY.
+        let expected = format!("launch-name-v1:{}", self.private.name);
+        if self.request(Request::LaunchName, protocol::LAUNCH_QUERY, deadline, true)?
+            != expected.as_bytes()
+        {
+            return Err(EngineError::WrongPeer);
+        }
+        protocol::ack(self.request(Request::Stop, &[], deadline, true)?)?;
+        protocol::ack(self.request(Request::Destroy, &[], deadline, true)?)
+    }
+}
+
+pub(super) fn run(
+    config: EngineConfig,
+    program: EngineProgram,
+    input: Receiver<Command>,
+    report: SyncSender<String>,
+    dropped: Arc<AtomicBool>,
+) -> Result<(), EngineError> {
+    let cancellation = Cancellation {
+        superseded: config.cancelled.clone(),
+        dropped,
+    };
+    cancellation.check()?;
+    protocol::validate(&program)?;
+    for path in [
+        Some(&config.executable),
+        Some(&config.zmq_library),
+        config.csound_library.as_ref(),
+        config.working_directory.as_ref(),
+        config.capture_path.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !path.is_absolute() {
+            return Err(EngineError::InvalidInput(
+                "engine configuration paths must be absolute".into(),
+            ));
+        }
+    }
+    if let Some(library) = &config.csound_library {
+        let metadata = fs::metadata(library)
+            .map_err(|e| EngineError::Io("Inspect supplied Csound library", e))?;
+        if !metadata.is_file() {
+            return Err(EngineError::InvalidInput(
+                "Csound library is not a file".into(),
+            ));
+        }
+    }
+    checked_deadline(config.request_timeout)?;
+    let deadline = checked_deadline(config.startup_timeout)?;
+    let api = Api::load(&config.zmq_library)?;
+    let context = api.context()?;
+    let mut private = Private::new()?;
+    cancellation.check()?;
+    let mut child = OwnedChild::spawn(&config, &private)?;
+    let outcome = {
+        let mut peer = Peer::connect(
+            &context,
+            &mut child,
+            &mut private,
+            &cancellation,
+            deadline,
+            config.request_timeout,
+        )?;
+        let outcome = peer
+            .admit(
+                program,
+                config.capture_path.is_some() && !config.paced_capture,
+                deadline,
+            )
+            .and_then(|_| {
+                if report.send(peer.private.name.clone()).is_ok() {
+                    peer.actions(input)
+                } else {
+                    Ok(())
+                }
+            });
+        // Preserve the main diagnostic over a secondary teardown error.
+        let cleanup = peer.cleanup();
+        if peer.private.unchanged().is_err() {
+            peer.child.hard_abort = true;
+        }
+        outcome.and(cleanup)
+    };
+    let reaped = child.reap();
+    outcome.and(reaped)
+}
+
+#[cfg(test)]
+mod tests;

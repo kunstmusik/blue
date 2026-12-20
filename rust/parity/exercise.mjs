@@ -1170,7 +1170,41 @@ function exerciseMeters(handle, name, diagnostics) {
   return { ordinary, metered };
 }
 
-export function exerciseProjects(Project, cases, { canonical, voice }) {
+function exerciseAutomationPlayback(handle, TimingContext, name, prefix, { sampleTimes, clock }) {
+  function state() {
+    const { csdText: csd, parameters } = JSON.parse(handle.toRealtimePlaybackCSD());
+    const profile = parameters.find((parameter) => parameter.uniqueId === 'study-gain');
+    const { resolution } = JSON.parse(handle.automationSnapshot()).parameters.find(
+      (parameter) => parameter.id === 'study-gain',
+    );
+    const beats = [];
+    if (sampleTimes.length) {
+      const start = JSON.parse(handle.transport()).patch.range.start;
+      const timing = new TimingContext(JSON.stringify(clock));
+      try {
+        for (const time of sampleTimes) {
+          const { beats: relativeBeat } = JSON.parse(
+            timing.resolve(JSON.stringify({ Position: { Seconds: time } })),
+          );
+          beats.push(start + relativeBeat);
+        }
+      } finally {
+        timing.free();
+      }
+    }
+    return { csd, profile, resolution, beats };
+  }
+  const saved = handle.saveXml();
+  const first = state();
+  if (
+    !JSON.parse(handle.loadXml(saved, name, prefix)).ok ||
+    JSON.stringify(state()) !== JSON.stringify(first)
+  )
+    throw new Error(name + ': reloading changed automation playback');
+  return first;
+}
+
+export function exerciseProjects(Project, cases, { canonical, voice }, TimingContext) {
   const handle = new Project();
   const independent = new Project();
   try {
@@ -1219,6 +1253,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         pianoRollSteps,
         arrangementSteps,
         automation,
+        automationPlayback,
         mixerSteps,
         meters,
       }) => {
@@ -1245,6 +1280,17 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
+        if (automationPlayback)
+          return {
+            report,
+            automationPlayback: exerciseAutomationPlayback(
+              handle,
+              TimingContext,
+              name,
+              prefix,
+              automationPlayback,
+            ),
+          };
         if (automation) {
           const state = () => ({
             xml: handle.saveXml(),
@@ -1420,7 +1466,9 @@ export function exerciseResources(readResourceXml, cases) {
 export function exerciseSelected(wasm, { cases, projectCases, setup, resources }) {
   return {
     results: cases.length ? exercise(wasm.TimingContext, cases) : [],
-    projects: projectCases.length ? exerciseProjects(wasm.Project, projectCases, setup) : [],
+    projects: projectCases.length
+      ? exerciseProjects(wasm.Project, projectCases, setup, wasm.TimingContext)
+      : [],
     resources: resources.length ? exerciseResources(wasm.readResourceXml, resources) : [],
   };
 }

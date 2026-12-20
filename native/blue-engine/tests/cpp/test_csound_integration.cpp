@@ -1,3 +1,4 @@
+#include "automation/AutomationStore.h"
 #include "csound/RuntimeScoreHost.h"
 #include "csound/StockOrchestraRevision.h"
 #include "csound/RuntimeScorePreparedReader.h"
@@ -34,6 +35,55 @@ using Loader = blue::CsoundLoader;
 void require(bool condition, const std::string &message) {
   if (!condition) {
     throw std::runtime_error(message);
+  }
+}
+
+void checkQualifiedOrdinaryStartup() {
+  using namespace blue;
+  for (const int count : {256, 257, 0}) {
+    CsoundEngine engine;
+    engine.setThreadPriorityElevationEnabled(false);
+    require(engine.create() && engine.setOption("-+rtaudio=null -n -d -m0"), engine.getLastError());
+    std::string orc = "sr=48000\nksmps=32\nnchnls=2\n0dbfs=1\n"
+                      "gkManual chnexport \"manual\", 3\ngkManual init 0\n";
+    std::string body = "instr 1\nkSum = 0\n";
+    std::vector<std::pair<std::string, double>> controls{{"manual", .125}};
+    for (int i = 0; i < count; ++i) {
+      const auto id = "gkExport" + std::to_string(i);
+      orc += id + " chnexport \"" + id + "\", 3\n" + id + " init 0\n";
+      body += "kSum += " + id + "\n";
+      controls.emplace_back(id, 0.);
+      require(engine.getAutomationStore()->createAutomation(
+                  id, AutomationCurve::LINEAR, {{0., .5}, {1., .5}}, true, "-1") ==
+                  AutomationPrepareError::Ok, "Could not prepare a qualified startup curve");
+    }
+    body += "aLeft = kSum / 256\naRight = gkManual\nout aLeft, aRight\nendin\n";
+    require(engine.compileOrc(orc + body) && engine.readScore("i1 0 .05") &&
+                engine.observeMaster(4096), engine.getLastError());
+    if (!count) controls.emplace_back("absent", .25);
+    if (count != 256) {
+      require(!engine.start(&controls) && !engine.isRunning() &&
+                  engine.readMaster(0, 0).samples.empty() &&
+                  engine.getLastError().find(count ? "Too many active" : "absent") != std::string::npos,
+              "Invalid channel set reached the performer or failed for the wrong reason");
+      require(engine.create() && engine.setOption("-n -d -m0") &&
+                  engine.compileOrc(orc + body) && engine.readScore("i1 0 .05"),
+              "Could not create a new owned session after rejection");
+      // The rejected 257 definitions must not participate in this pass.
+      const std::vector<std::pair<std::string, double>> fixed{{"manual", .25}};
+      require(engine.start(&fixed), "A rejected pass left stale automation on the server");
+      engine.stop();
+    } else {
+      require(engine.start(&controls), engine.getLastError());
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (engine.isRunning() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      const auto master = engine.readMaster(0, 0);
+      require(!engine.isRunning() && master.closed && !master.overflow &&
+                  master.samples.size() >= 2 && master.samples[0] == .5 && master.samples[1] == .125,
+              "Expected all 256 curves and the fixed control on the first block");
+    }
+    engine.destroy();
   }
 }
 
@@ -3338,6 +3388,9 @@ int main(int argc, char **argv) {
       checkLegacyFiniteVoiceRelease();
       return 0;
     }
+
+    checkQualifiedOrdinaryStartup();
+    if (mode == "--qualified-start-only") return 0;
 
     blue::CsoundEngine engine;
     engine.setThreadPriorityElevationEnabled(false);

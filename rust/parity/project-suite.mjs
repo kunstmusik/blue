@@ -25,6 +25,11 @@ import {
   playbackReference,
   runtimeReference,
 } from './playback4.mjs';
+import {
+  automationPlaybackCases,
+  automationPlaybackReference,
+  verifyAutomationPlayback,
+} from './automation-playback.mjs';
 import { meterCases, meterReference, prepareMeterFixture } from './meters63.mjs';
 import { scoreCases } from './score4.mjs';
 import { orchestraCases } from './orchestra4.mjs';
@@ -155,8 +160,7 @@ function verifyTimeline({ groups, targets }, reference, label) {
   assert.deepEqual(groups, reference.groups, label + ' timeline');
 }
 
-function parameters(project) {
-  const master = project.getMixer().getMaster();
+function parameters(project, master = project.getMixer().getMaster()) {
   return [
     master.getLevelParameter(),
     master.getPanParameter(),
@@ -248,6 +252,31 @@ export function projectSuite(matches, prefixes = new Map()) {
         report: { ok: true, diagnostics: [] },
         meters: meterReference(p, options.meters, playback),
       });
+    } else if (options?.automationPlayback) {
+      const project = load(xml);
+      const mixer = project.getMixer();
+      const channels = [
+        ...mixer.getAllSourceChannels(),
+        ...mixer.getSubChannels(),
+        mixer.getMaster(),
+      ];
+      for (const [i, channel] of channels.entries())
+        parameters(project, channel).forEach((parameter, j) => {
+          if (parameter.getUniqueId() !== 'study-gain') parameter.setUniqueId(`pass-${i}-${j}`);
+        });
+      const saved = project.saveToString();
+      const { request, expected: pass } = automationPlaybackReference(
+        load(saved),
+        options.automationPlayback,
+      );
+      cases.push({
+        name,
+        xml: saved,
+        edit: {},
+        prefix: prefixes.get(name) ?? randomUUID(),
+        automationPlayback: request,
+      });
+      expected.push({ report: { ok: true, diagnostics: [] }, automationPlayback: pass });
     } else if (options?.automation) {
       cases.push({
         name,
@@ -823,7 +852,7 @@ for (const [category, suites] of Object.entries({
     machineCases,
   ],
   orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases, trackInstrumentCases],
-  playback: [playbackCases, meterCases],
+  playback: [playbackCases, meterCases, automationPlaybackCases],
   'blue-x7': [blueX7Cases],
 })) {
   family = category;
@@ -930,6 +959,16 @@ function verifyProjects(host, results, cases, expected) {
       verifyPianoRoll(result, reference, label);
       continue;
     }
+    if (reference?.automationPlayback) {
+      assert.deepEqual(result.report, reference.report, label);
+      verifyAutomationPlayback(
+        result.automationPlayback,
+        reference.automationPlayback,
+        host,
+        label,
+      );
+      continue;
+    }
     if (reference?.arrangement || reference?.automation) {
       assert.deepEqual(result, reference, label);
       continue;
@@ -1015,6 +1054,7 @@ function verifyProjects(host, results, cases, expected) {
       test.pianoRollSteps ||
       test.arrangementSteps ||
       test.automation ||
+      test.automationPlayback ||
       test.mixerSteps ||
       test.meters,
   ).length;

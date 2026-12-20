@@ -278,6 +278,7 @@ Binary protocol over two ZeroMQ transports:
 | 0x08 | GET_ENGINE_STATE         | none (response: JSON state snapshot)                                                                                                                                  |
 | 0x09 | GET_CAPABILITIES         | none (response: immutable engine/protocol/features JSON)                                                                                                              |
 | 0x0a | CREATE_OWNED_ENGINE      | 16-byte writer nonce followed by the expected launch name. A mismatch rejects creation.                                                                               |
+| 0x0b | START_QUALIFIED          | Owned writer nonce and the complete ordinary control seed list. Requires `qualified-ordinary-start-v1`.                                                               |
 | 0x10 | SET_CHANNEL              | `name\0` + double value (8B)                                                                                                                                          |
 | 0x11 | GET_CHANNEL              | `name\0` (response: double value)                                                                                                                                     |
 | 0x12 | CREATE_CHANNEL           | `name\0` + initial double value (8B)                                                                                                                                  |
@@ -364,6 +365,14 @@ control block boundary. Removed returns stop processing at that boundary
 and Master smooths the output for 10 ms. Undo uses fresh processor state.
 Run `test_live_mixer_audio --routing` and the [routing tests](../../specs/132-dynamic-mixer-routing/quickstart.md)
 with a matching Csound CLI and library.
+
+### Qualified ordinary startup
+
+A private client checks protocol 2, feature `qualified-ordinary-start-v1` and the launch identity, then uses `CREATE_OWNED_ENGINE`. Configure and compile an ordinary orchestra, submit its decimal automation definitions and read its score. Keep initial channel values out of the pending-write cache. Send the same 16-byte writer nonce followed by a little-endian u16 count (0–4096). Each record is a little-endian u16 length, 1–63 UTF-8 name bytes without NUL and a finite little-endian f64 seed. Names must be unique.
+
+Csound 7 executes global channel declarations during initialization. After `csoundStart`, before any audio block, the engine checks the complete list against native writable control exports and verifies all active curves have destinations and fit the 256 performer slots. It applies the initial values together. A failed qualification retires the initialized instance. A client must discard a failed launch and cannot replay an uncertain start. Use state events and polling to distinguish successful admission from completed performance. Legacy `START` retains its existing behavior.
+
+The optional test pair `BLUE_SHARED_PLAYBACK_TEST_PROFILE=1` and `BLUE_EXAMPLE_MASTER_CAPTURE_PATH` requires double samples and the null backend. `BLUE_EXAMPLE_MASTER_CAPTURE_PACED=1` keeps the null clock for mid-run verification. See the [Rust host tests](../../rust/README.md#verify-ordinary-realtime-automation).
 
 ### Ordered mixer gate writes
 

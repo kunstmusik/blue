@@ -64,6 +64,7 @@ private:
 
     std::string gateWriter_;
     bool gateWriterLive_ = false;
+    bool qualifiedStartupOwner_ = false;
     uint64_t gateWriteId_ = 0;
     // Outstanding writes can occupy the whole mailbox. Keep additional
     // history for terminal receipts without evicting writes still queued.

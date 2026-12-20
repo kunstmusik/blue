@@ -359,6 +359,10 @@ void CsoundEngine::destroyCsoundInstance() {
 
 void CsoundEngine::destroy() {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
+  destroyLocked();
+}
+
+void CsoundEngine::destroyLocked(const std::string &startupError) {
   joinPerformThread(false);
   saveMasterObservationLocked();
   orchestra_.reset();
@@ -395,7 +399,8 @@ void CsoundEngine::destroy() {
     sampleRate_ = 0.0;
     ksmps_ = 0;
   }
-  transitionState(EngineLifecycleState::EMPTY, EngineStopReason::DESTROYED);
+  if (!startupError.empty()) masterCapture_.reset();
+  transitionState(EngineLifecycleState::EMPTY, EngineStopReason::DESTROYED, startupError);
 }
 
 bool CsoundEngine::setOption(const std::string &option) {
@@ -1525,7 +1530,51 @@ SharedPlaybackCapture::Snapshot CsoundEngine::readMaster(size_t afterBlock, size
   return unavailable;
 }
 
-bool CsoundEngine::start() {
+bool CsoundEngine::seedQualifiedControls(
+    const std::vector<std::pair<std::string, double>> &controls) {
+  // Csound 7 runs global chnexport declarations during csoundStart. A
+  // pre-start channel read can see a staged value, or even create a channel.
+  // Resolve the entire set against the fresh native cache under lifecycle
+  // ownership, before publishing the performer or changing a single value.
+  const auto bindings = getChannelBindings();
+  std::unordered_set<std::string_view> names;
+  names.reserve(controls.size());
+  for (const auto &[name, value] : controls) {
+    if (!std::isfinite(value) || name.empty() || !names.insert(name).second ||
+        name.compare(0, 11, "blue_route_") == 0) {
+      setLastError("Invalid ordinary control: " + name);
+      return false;
+    }
+    const auto channel = bindings->controlChannels.find(name);
+    if (channel == bindings->controlChannels.end() || !channel->second.pointer ||
+        !(channel->second.type & csound::CSOUND_INPUT_CHANNEL)) {
+      setLastError("Missing writable control export: " + name);
+      return false;
+    }
+  }
+
+  size_t count = 0;
+  if (const auto list = automationStore_->getList()) {
+    for (const auto &[name, definition] : list->automations) {
+      if (!definition->enabled) continue;
+      if (definition->points.empty() || !names.count(name)) {
+        setLastError("Unqualified automation: " + name);
+        return false;
+      }
+      if (++count > AutomationManager::kMaxActiveAutomations) {
+        setLastError("Too many active automations for ordinary playback");
+        return false;
+      }
+    }
+  }
+  for (const auto &[name, value] : controls) {
+    *bindings->controlChannels.at(name).pointer = value;
+  }
+  return true;
+}
+
+bool CsoundEngine::start(
+    const std::vector<std::pair<std::string, double>> *qualifiedControls) {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
 
   if (!csound_) {
@@ -1550,6 +1599,11 @@ bool CsoundEngine::start() {
     }
   }
 
+  if (qualifiedControls && (!runtimeScoreStartupAvailable_ || runtimeScore_ || liveMixer_ ||
+                            !pendingChannelValues_.empty() || !pendingChannelBatches_.empty())) {
+    setLastError("Qualified startup requires a fresh ordinary orchestra without staged writes");
+    return false;
+  }
   if (runtimeScore_ && !runtimeScoreStartupAvailable_) {
     setLastError("Runtime Score requires a new performance");
     return false;
@@ -1566,7 +1620,13 @@ bool CsoundEngine::start() {
     }
   }
 
+  if (qualifiedControls && (!CsoundLoader::csoundGetSizeOfMYFLT ||
+                            CsoundLoader::csoundGetSizeOfMYFLT() != sizeof(double))) {
+    setLastError("Qualified startup requires double-precision Csound");
+    return false;
+  }
   const auto *examplePath = std::getenv("BLUE_EXAMPLE_MASTER_CAPTURE_PATH");
+  const bool requestedCapture = examplePath && *examplePath;
   const auto *testProfile = std::getenv("BLUE_SHARED_PLAYBACK_TEST_PROFILE");
   if (examplePath && *examplePath && testProfile && std::strcmp(testProfile, "1") == 0 &&
       (!runtimeScore_ || runtimeScore_->isShared()) && CsoundLoader::csoundQueryGlobalVariable &&
@@ -1578,8 +1638,15 @@ bool CsoundEngine::start() {
   } else {
     examplePath = nullptr;
   }
-  // The null verification harness captures spout directly, with no DAC clock.
-  if (examplePath && CsoundLoader::csoundSetOption(csound_, "-n") != csound::CSOUND_SUCCESS) {
+  if (qualifiedControls && requestedCapture && !examplePath) {
+    setLastError("Qualified capture requires the verified null backend and master observation");
+    return false;
+  }
+  // The explicit paced profile keeps the verified null backend's clock so
+  // a client can exercise channel changes between captured blocks.
+  const auto *paced = std::getenv("BLUE_EXAMPLE_MASTER_CAPTURE_PACED");
+  if (examplePath && !(paced && std::strcmp(paced, "1") == 0) &&
+      CsoundLoader::csoundSetOption(csound_, "-n") != csound::CSOUND_SUCCESS) {
     setLastError("Could not disable device output for example master verification");
     return false;
   }
@@ -1668,6 +1735,13 @@ bool CsoundEngine::start() {
 
   if (!rebuildControlChannelCache()) {
     running_.store(false);
+    return false;
+  }
+
+  if (qualifiedControls && !seedQualifiedControls(*qualifiedControls)) {
+    // No block has run. A new owner may create another instance on this
+    // server, so discard the curve store and observations with the instance.
+    destroyLocked(getLastError());
     return false;
   }
 

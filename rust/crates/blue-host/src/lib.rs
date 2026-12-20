@@ -1,5 +1,6 @@
 //! Native opt-in project host. One compilation owns all requested runtimes.
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
+pub mod engine;
 mod java;
 mod media;
 use blue_data::project::{CsdOptions, HostReply, HostRequest, ProjectDocument, RenderCsdResult};

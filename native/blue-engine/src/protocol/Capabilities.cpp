@@ -136,7 +136,7 @@ std::string engineCapabilitiesJson() {
          "\",\"features\":[\"engine-state-v1\",\"channel-bridge-v1\","
          "\"automation-v1\",\"automation-decimal-v1\",\"owner-liveness-v1\",\"csound-probe-v1\","
          "\"csound-io-v1\",\"csound-utility-v1\",\"csound-performance-v1\","
-         "\"csound-confined-render-v5\","
+         "\"csound-confined-render-v5\",\"qualified-ordinary-start-v1\","
          "\"" + std::string(BLUE_ENGINE_BATCH_CHANNELS_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_GATE_WRITE_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_CHANNEL_ORDER_FEATURE) + "\","

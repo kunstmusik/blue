@@ -1,0 +1,438 @@
+//! Bind an ordinary playback pass to its authored controls and audible clock.
+//! The numeric projection remains the Electron-compatible result. For the
+//! elapsed-time protocol see native/blue-engine/README.md and the MIT
+//! @blue/data automation/parameter-runtime.ts reference.
+use super::{
+    AutomationParameter, CompileError, PlaybackParameter, ProjectDocument, RenderCsdResult,
+    csd::authored_tempo, mixer::Resolution,
+};
+use crate::time::TempoMap;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+const CLOCK_PATH: &str = "/blueData/score";
+const CONTROL_PATH: &str = "/blueData";
+
+/// A single compilation and the host controls qualified against that revision.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnginePlan {
+    pub playback: RenderCsdResult,
+    pub document: String,
+    pub revision: u32,
+    pub render_start: f64,
+    pub controls: Vec<EngineControl>,
+    #[serde(skip)]
+    clock: TempoMap,
+}
+
+impl EnginePlan {
+    /// Convert pass-relative audible time to the project playhead beat.
+    pub fn playhead(&self, elapsed: f64) -> f64 {
+        self.render_start + self.clock.seconds_to_beats(elapsed.max(0.0))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineControl {
+    pub owner: String,
+    pub parameter_id: String,
+    pub channel: String,
+    pub min: f64,
+    pub max: f64,
+    pub policy: EngineControlPolicy,
+    /// Authored automation locks manual writes even for a fixed pass value.
+    pub manual_locked: bool,
+    pub resolution: String,
+    pub value: f64,
+    pub automation: Option<EngineAutomation>,
+}
+
+impl EngineControl {
+    pub fn has_canonical_resolution(&self) -> bool {
+        Self::is_canonical_resolution(&self.resolution)
+    }
+
+    /// Whether the exact wire value is valid in the supported project scale.
+    pub fn is_canonical_resolution(text: &str) -> bool {
+        exact_resolution(text).is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EngineControlPolicy {
+    Continuous,
+    ActiveNote,
+    NextNote,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EngineAutomation {
+    pub curve: EngineCurve,
+    /// Stable ordered (pass-relative elapsed seconds, value) pairs.
+    pub points: Vec<(f64, f64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EngineCurve {
+    Linear,
+    Step,
+    Exponential,
+}
+
+impl ProjectDocument {
+    /// Compile one ordinary, host-free playback pass. Reject bindings or
+    /// clock/curve combinations the elapsed-time engine cannot reproduce.
+    pub fn to_realtime_engine_plan(&self) -> Result<EnginePlan, CompileError> {
+        let playback = self.to_realtime_playback_csd()?;
+        let data = self
+            .project()
+            .ok_or_else(|| CompileError::new(CONTROL_PATH, "No project loaded."))?;
+        let authored_clock = authored_tempo(&data.global_sco).is_some();
+        let project_clock = !data.score.timing.active_tempos().is_empty();
+        if authored_clock && project_clock {
+            return Err(clock_error(
+                "Authored score tempo competes with an active project tempo map.",
+            ));
+        }
+        let clock = PassClock::from_csd(&playback.csd_text, authored_clock || project_clock)?;
+        let inventory = self.automation_snapshot();
+        let mut owners = HashMap::new();
+        for parameter in inventory.parameters.into_iter().filter(|p| p.eligible) {
+            let id = parameter.id.clone();
+            if owners.insert(id.clone(), parameter).is_some() {
+                return Err(binding_error(&id, "more than one eligible owner"));
+            }
+        }
+        let mut channels = HashSet::new();
+        let mut controls = Vec::with_capacity(playback.parameters.len());
+        for playback in &playback.parameters {
+            let id = &playback.unique_id;
+            let parameter = owners.remove(id).ok_or_else(|| {
+                binding_error(id, "no unique authored owner for the compiled binding")
+            })?;
+            let channel = &playback.compilation_var_name;
+            if channel.is_empty()
+                || channel.len() > 63
+                || channel.contains('\0')
+                || !channels.insert(channel)
+            {
+                return Err(binding_error(id, "invalid or duplicate engine channel"));
+            }
+            controls.push(EngineControl::bind(
+                parameter,
+                playback,
+                &clock,
+                data.render_start,
+                data.render_end,
+            )?);
+        }
+        if let Some(id) = owners.keys().min() {
+            return Err(binding_error(id, "eligible owner has no compiled binding"));
+        }
+        Ok(EnginePlan {
+            playback,
+            document: inventory.document,
+            revision: inventory.revision,
+            render_start: data.render_start,
+            controls,
+            clock: clock.map,
+        })
+    }
+}
+
+fn exact_resolution(text: &str) -> Option<Resolution> {
+    Resolution::decimal(text).filter(|decimal| decimal.text == text)
+}
+
+impl EngineControl {
+    fn bind(
+        parameter: AutomationParameter,
+        playback: &PlaybackParameter,
+        clock: &PassClock,
+        start: f64,
+        end: f64,
+    ) -> Result<Self, CompileError> {
+        let invalid = |reason| binding_error(&parameter.id, reason);
+        let policy = match parameter.policy.as_str() {
+            "continuous" => EngineControlPolicy::Continuous,
+            "active-note" => EngineControlPolicy::ActiveNote,
+            "next-note" => EngineControlPolicy::NextNote,
+            _ => return Err(invalid("unknown control policy")),
+        };
+        let curve = match parameter.curve.as_str() {
+            "LINEAR" => EngineCurve::Linear,
+            "STEP" => EngineCurve::Step,
+            "EXPONENTIAL" => EngineCurve::Exponential,
+            _ => return Err(invalid("unknown automation curve")),
+        };
+        let resolution = exact_resolution(&parameter.resolution)
+            .ok_or_else(|| invalid("unsupported resolution"))?;
+        if parameter.name != playback.name
+            || parameter.enabled != playback.automation_enabled
+            || parameter.curve != playback.curve
+            || resolution.value != playback.resolution
+            || parameter.points != playback.points
+        {
+            return Err(invalid(
+                "authored control differs from its compiled binding",
+            ));
+        }
+        let bounds = parameter.min..=parameter.max;
+        if !parameter.min.is_finite()
+            || !parameter.max.is_finite()
+            || !playback.value.is_finite()
+            || !bounds.contains(&playback.value)
+            || parameter.points.iter().any(|&(beat, value)| {
+                !beat.is_finite() || !value.is_finite() || !bounds.contains(&value)
+            })
+            || parameter.points.windows(2).any(|p| p[0].0 > p[1].0)
+        {
+            return Err(invalid("invalid bounds, initial value or points"));
+        }
+        let automation = if parameter.enabled && parameter.points.len() >= 2 {
+            project_curve(
+                &parameter.points,
+                playback.value,
+                curve,
+                resolution.value > 0.0,
+                clock,
+                start,
+                end,
+            )
+            .map_err(invalid)?
+        } else {
+            None
+        };
+        if automation
+            .as_ref()
+            .is_some_and(|a| a.points.iter().any(|&(_, y)| !bounds.contains(&y)))
+        {
+            return Err(invalid("projected point outside the control domain"));
+        }
+        Ok(Self {
+            owner: parameter.owner,
+            parameter_id: parameter.id,
+            channel: playback.compilation_var_name.clone(),
+            min: parameter.min,
+            max: parameter.max,
+            policy,
+            manual_locked: parameter.enabled,
+            resolution: parameter.resolution,
+            value: playback.value,
+            automation,
+        })
+    }
+}
+
+fn binding_error(id: &str, reason: &str) -> CompileError {
+    CompileError::new(
+        CONTROL_PATH,
+        format!("Engine binding for {id:?}: {reason}."),
+    )
+}
+
+fn clock_error(message: &str) -> CompileError {
+    CompileError::new(CLOCK_PATH, message)
+}
+
+struct PassClock {
+    map: TempoMap,
+    jumps: Vec<f64>,
+    ramps: Vec<(f64, f64)>,
+}
+
+impl PassClock {
+    fn from_csd(csd: &str, expects_tempo: bool) -> Result<Self, CompileError> {
+        let score = csd
+            .split_once("</CsInstruments>\n\n<CsScore>\n\n")
+            .and_then(|(_, score)| score.strip_suffix("\n\n</CsScore>\n\n</CsoundSynthesizer>"))
+            .ok_or_else(|| clock_error("Missing compiled score clock."))?;
+        let mut tempo = None;
+        for line in score.lines() {
+            let statement = line.split(';').next().unwrap_or("").trim();
+            if statement.contains(['#', '$', '\\'])
+                || statement.contains("/*")
+                || statement.contains("*/")
+            {
+                return Err(clock_error(
+                    "Compiled score contains an unqualified clock directive.",
+                ));
+            }
+            match statement.as_bytes().first() {
+                None | Some(b'i' | b'f') => {}
+                Some(b'e') if statement == "e" => {}
+                Some(b't') if tempo.is_none() => tempo = Some(statement),
+                _ => {
+                    return Err(clock_error(
+                        "Compiled score contains an unqualified clock statement.",
+                    ));
+                }
+            }
+        }
+        // The project playhead recognizes the active map and a standalone
+        // authored table. A clock from another score fragment could otherwise
+        // agree with the engine while disagreeing with the playhead.
+        if tempo.is_some() != expects_tempo {
+            return Err(clock_error(
+                "Compiled score clock disagrees with the project playhead.",
+            ));
+        }
+        let Some(tempo) = tempo else {
+            // Ordinary Csound uses one second per beat without a tempo table.
+            return Ok(Self {
+                map: TempoMap::default(),
+                jumps: vec![],
+                ramps: vec![],
+            });
+        };
+        let map = authored_tempo(tempo).ok_or_else(|| {
+            clock_error("Compiled score tempo is not a standalone numeric table.")
+        })?;
+        let fields = tempo.split_ascii_whitespace().skip(1).collect::<Vec<_>>();
+        let points = fields
+            .chunks_exact(2)
+            .map(|p| Some((p[0].parse::<f64>().ok()?, p[1].parse::<f64>().ok()?)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| clock_error("Invalid compiled tempo point."))?;
+        if points.iter().any(|&(beat, bpm)| {
+            let rate = 60.0 / bpm;
+            !rate.is_finite() || rate <= 0.0 || !map.beats_to_seconds(beat).is_finite()
+        }) {
+            return Err(clock_error(
+                "Compiled score clock exceeds the numeric range.",
+            ));
+        }
+        let jumps = points
+            .chunk_by(|left, right| left.0 == right.0)
+            .filter_map(|same_beat| {
+                let first = same_beat[0];
+                (first.1 != same_beat.last()?.1).then_some(first.0)
+            })
+            .collect();
+        let ramps = points
+            .windows(2)
+            .filter_map(|p| (p[0].0 < p[1].0 && p[0].1 != p[1].1).then_some((p[0].0, p[1].0)))
+            .collect();
+        Ok(Self { map, jumps, ramps })
+    }
+
+    fn crosses_ramp(&self, start: f64, end: f64) -> bool {
+        let next = self.ramps.partition_point(|r| r.1 <= start);
+        self.ramps.get(next).is_some_and(|r| r.0 < end)
+    }
+
+    fn jumps_between(&self, start: f64, end: f64) -> &[f64] {
+        let first = self.jumps.partition_point(|&beat| beat <= start);
+        let last = self.jumps.partition_point(|&beat| beat < end);
+        &self.jumps[first..last.max(first)]
+    }
+}
+
+fn project_curve(
+    authored: &[(f64, f64)],
+    initial: f64,
+    curve: EngineCurve,
+    quantized: bool,
+    clock: &PassClock,
+    start: f64,
+    end: f64,
+) -> Result<Option<EngineAutomation>, &'static str> {
+    let first_future = authored.partition_point(|p| p.0 <= start);
+    if first_future == authored.len() {
+        return Ok(None);
+    }
+    if first_future == 0 && quantized {
+        return Err("quantized automation has no authored start value");
+    }
+    let mut last = authored.len();
+    if end > start {
+        // The first point after the cut still supplies the preceding segment.
+        last = (authored.partition_point(|p| p.0 <= end) + 1).min(last);
+    }
+    let preceding = authored[first_future.saturating_sub(1)];
+    let after = authored[first_future.max(1)];
+    let right_at_start = if first_future == 0 {
+        // A first point in the future has no incoming segment to extrapolate.
+        initial
+    } else if preceding.0 == start || preceding.0 == after.0 {
+        preceding.1
+    } else {
+        interpolate(curve, preceding, after, start)?
+    };
+    let mut projected = vec![(0.0, initial)];
+    if right_at_start != initial {
+        // The engine uses point zero for elapsed == 0 and the last point at a
+        // coincident time for the outgoing segment. Preserve the evaluated
+        // initial value and keep the unquantized slope to the next endpoint.
+        projected.push((0.0, right_at_start));
+    }
+    let mut previous = (start, right_at_start);
+    let mut append = |(beat, value): (f64, f64), distinct_beat: bool| {
+        let elapsed = clock.map.beats_to_seconds(beat - start);
+        if !elapsed.is_finite()
+            || !value.is_finite()
+            || elapsed < 0.0
+            || (distinct_beat && elapsed <= projected.last().map_or(0.0, |p| p.0))
+        {
+            return Err("invalid elapsed automation coordinates");
+        }
+        projected.push((elapsed, value));
+        Ok(())
+    };
+    for &next in &authored[first_future..last] {
+        if next.0 > previous.0 && curve == EngineCurve::Exponential {
+            // The engine's exponential fallback differs for nonpositive endpoints.
+            interpolate(curve, previous, next, previous.0)?;
+        }
+        if next.0 > previous.0 && previous.1 != next.1 && curve != EngineCurve::Step {
+            if clock.crosses_ramp(previous.0 - start, next.0 - start) {
+                return Err("changing continuous automation crosses a tempo ramp");
+            }
+            // Validate the linear slope even when no clock knot is needed.
+            if curve == EngineCurve::Linear {
+                interpolate(curve, previous, next, previous.0)?;
+            }
+            for &jump in clock.jumps_between(previous.0 - start, next.0 - start) {
+                if quantized {
+                    return Err("quantized continuous automation crosses a tempo step");
+                }
+                let beat = start + jump;
+                let value = interpolate(curve, previous, next, beat)?;
+                append((beat, value), true)?;
+            }
+        }
+        append(next, next.0 > previous.0)?;
+        previous = next;
+    }
+    Ok(Some(EngineAutomation {
+        curve,
+        points: projected,
+    }))
+}
+
+fn interpolate(
+    curve: EngineCurve,
+    (begin, left): (f64, f64),
+    (end, right): (f64, f64),
+    beat: f64,
+) -> Result<f64, &'static str> {
+    let value = match curve {
+        EngineCurve::Linear => (right - left) / (end - begin) * (beat - begin) + left,
+        EngineCurve::Step => left,
+        EngineCurve::Exponential => {
+            let ratio = right / left;
+            if left < 0.0001 || right < 0.0001 || !ratio.is_finite() || ratio <= 0.0 {
+                return Err("exponential curve lies outside the common model and engine domain");
+            }
+            left * ratio.powf((beat - begin) / (end - begin))
+        }
+    };
+    value
+        .is_finite()
+        .then_some(value)
+        .ok_or("interpolation exceeds numeric range")
+}
