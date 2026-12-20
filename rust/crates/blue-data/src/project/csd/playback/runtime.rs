@@ -7,6 +7,9 @@ use super::{BlueData, CompileError, Profile, ProjectDocument, RenderCsdResult};
 use serde::Serialize;
 use std::fmt::Write;
 
+mod scheduled;
+pub use scheduled::{ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint};
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeScoreCsd {

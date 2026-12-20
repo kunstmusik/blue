@@ -403,6 +403,10 @@ export class BlueProject {
     return JSON.parse(inverse);
   }
 
+  prepareScheduledScore() {
+    return JSON.parse(this.#current().prepareScheduledScore());
+  }
+
   async compile(options = {}) {
     return (await this.#compile(options)).csdText;
   }

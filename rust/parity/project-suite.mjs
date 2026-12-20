@@ -28,6 +28,7 @@ import {
   playback,
   playbackReference,
   runtimeReference,
+  scheduledScoreReference,
 } from './playback4.mjs';
 import {
   automationPlaybackCases,
@@ -252,6 +253,19 @@ export function projectSuite(matches, prefixes = new Map()) {
     if (subset) {
       cases.push({ name, xml, edit, prefix: prefixes.get(name) ?? randomUUID() });
       expected.push(null);
+    } else if (options?.scheduledScoreMoves || options?.scheduledScoreFallback) {
+      const p = load(xml);
+      const report = { ok: true, diagnostics: [] };
+      cases.push({ name, xml, prefix: prefixes.get(name) ?? randomUUID(), edit: {}, ...options });
+      if (options.scheduledScoreFallback) {
+        assert.ok(p.toRealtimePlaybackCSD().csdText);
+        expected.push({ report, scheduledScore: { ordinary: true } });
+      } else {
+        expected.push({
+          report,
+          scheduledScore: scheduledScoreReference(p, options.scheduledScoreMoves),
+        });
+      }
     } else if (options?.patternGridSteps) {
       cases.push({
         name,
@@ -1011,6 +1025,10 @@ function verifyProjects(host, results, cases, expected) {
   for (const [i, result] of results.entries()) {
     const label = host + ' / ' + cases[i].name;
     const reference = expected[i];
+    if (reference?.scheduledScore) {
+      assert.deepEqual(result, reference, label);
+      continue;
+    }
     if (reference?.patternGrid) {
       verifyPatternGrid(result, reference, label);
       continue;

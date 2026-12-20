@@ -4,6 +4,7 @@
 //! by identity without retransmitting its payload.
 mod automation;
 mod delivery;
+mod scheduled;
 use super::{
     Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, GateCatalog, Lifecycle,
     StopReason, checked_deadline,
@@ -316,6 +317,7 @@ struct Peer<'a> {
     writes: delivery::Writes,
     automations: automation::InstalledAutomations,
     gates: Option<GateCatalog>,
+    scheduled: Option<scheduled::Session>,
     events: Socket<'a>,
     response: Vec<u8>,
     deadline: Duration,
@@ -357,6 +359,7 @@ impl<'a> Peer<'a> {
             writes: Default::default(),
             automations: Default::default(),
             gates: None,
+            scheduled: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
             deadline: request_timeout,
@@ -468,6 +471,7 @@ impl<'a> Peer<'a> {
         program: EngineProgram,
         config: &EngineConfig,
         context: &'a Context<'a>,
+        scheduled: Option<blue_data::project::ScheduledScore>,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut expected = protocol::LAUNCH_QUERY.to_vec();
@@ -481,13 +485,32 @@ impl<'a> Peer<'a> {
         }
         // Local socket cleanup and remote mutation require distinct proofs.
         self.private.verified = true;
-        if let Some(project) = &config.project {
+        if scheduled.is_some()
+            && !capabilities["features"].as_array().is_some_and(|features| {
+                features
+                    .iter()
+                    .any(|capability| capability == "runtime-score-shared-v1")
+            })
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "shared Score playback is unavailable",
+            ));
+        }
+        if let Some(project) = &config.project
+            && scheduled.is_none()
+        {
             self.observations = super::observation::Observations::project(
                 &capabilities,
                 project.meter_manifest.as_deref(),
             )?;
         }
-        self.negotiate_writes(&capabilities, context, &expected, deadline)?;
+        self.negotiate_writes(
+            &capabilities,
+            context,
+            &expected,
+            scheduled.is_some(),
+            deadline,
+        )?;
         let writer = self.private.writer;
         let mut create = writer.to_vec();
         create.extend_from_slice(self.private.name.as_bytes());
@@ -512,6 +535,10 @@ impl<'a> Peer<'a> {
             protocol::ack(self.send(Request::Option, option.as_bytes(), deadline)?)?;
         }
         protocol::ack(self.send(Request::Compile, program.orchestra.as_bytes(), deadline)?)?;
+        if let Some(score) = scheduled {
+            self.admit_scheduled(score, &program, deadline)?;
+            return self.state(deadline);
+        }
         let curves: Vec<_> = program
             .channels
             .iter()
@@ -609,6 +636,26 @@ impl<'a> Peer<'a> {
             let deadline = Instant::now() + self.deadline;
             let (action, answer) = match command {
                 Command::State(action, answer) => (action, answer),
+                Command::ScheduledState(answer) => {
+                    if self.scheduled.is_none() {
+                        let _ = answer.send(Err(EngineError::UnsupportedCapability(
+                            "This pass has no shared Score transport",
+                        )));
+                        continue;
+                    }
+                    let result = self.scheduled_state(deadline)?;
+                    let _ = answer.send(Ok(result));
+                    continue;
+                }
+                Command::PublishScheduled(candidate, answer) => {
+                    let result = self.publish_scheduled(*candidate, deadline);
+                    let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if retire {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Command::Delivery(action, answer) => {
                     let result = self.deliver(action, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
@@ -660,6 +707,7 @@ impl<'a> Peer<'a> {
                 }
                 Action::Wait(timeout) => self.wait(timeout),
                 Action::Stop => {
+                    self.stop_scheduled(deadline)?;
                     let state = self.state(deadline)?;
                     let _ = answer.send(Ok(state));
                     return Ok(());
@@ -694,6 +742,7 @@ pub(super) fn run(
     config: EngineConfig,
     program: EngineProgram,
     gates: Option<GateCatalog>,
+    scheduled: Option<blue_data::project::ScheduledScore>,
     input: Receiver<Command>,
     report: SyncSender<String>,
     dropped: Arc<AtomicBool>,
@@ -747,7 +796,7 @@ pub(super) fn run(
         )?;
         peer.gates = gates;
         let outcome = peer
-            .admit(program, &config, &context, deadline)
+            .admit(program, &config, &context, scheduled, deadline)
             .and_then(|_| {
                 if report.send(peer.private.name.clone()).is_ok() {
                     peer.actions(input)

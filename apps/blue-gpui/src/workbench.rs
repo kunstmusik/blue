@@ -963,11 +963,14 @@ impl Workbench {
             let cancelled = token.clone();
             let jobs = self.player.read(cx).generation.clone();
             let project = preview.clone();
-            let worker = cx
-                .background_executor()
-                .spawn(async move { snapshot.compile(cancelled, jobs) });
+            let worker = cx.background_executor().spawn(async move {
+                let candidate = (!cancelled.load(Ordering::Acquire))
+                    .then(|| snapshot.scheduled())
+                    .flatten();
+                (snapshot.compile(cancelled, jobs), candidate)
+            });
             cx.spawn_in(window, async move |shell, cx| {
-                let completion = worker.await;
+                let (completion, candidate) = worker.await;
                 // A detached panel also reads the shell. Resolving the
                 // entity's current window can therefore pick a child frame.
                 // Complete in the project window captured by spawn_in.
@@ -985,7 +988,7 @@ impl Workbench {
                                     .and_then(|history| plan.live_state(history.document()).ok());
                                 player.start_plan(
                                     plan,
-                                    live,
+                                    (live, candidate),
                                     scope.directory(),
                                     scope.looping(),
                                     meters,

@@ -1,0 +1,209 @@
+//! Opt-in integration of Workbench history and the paced shared Score engine.
+use super::{capture, click_transport, drive, editable, open_input};
+use crate::{engine::Player, project::Command, workbench::Playback};
+use blue_data::project::{PianoRollEdit, ProjectDocument, ProjectOperation};
+use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+const FIXTURE: &str = include_str!("../../../../../../rust/fixtures/scheduled-piano-roll.blue");
+const OLD_ONSET: f64 = 9.;
+const NEW_ONSET: f64 = 11.;
+const APPLIED: &str = "Scheduled Score applied revision ";
+
+fn applied_revisions(log: &str) -> Vec<u32> {
+    log.lines()
+        .filter_map(|line| {
+            let (_, revision) = line.split_once(APPLIED)?;
+            Some(revision.split_whitespace().next().unwrap().parse().unwrap())
+        })
+        .collect()
+}
+
+fn wait_for_revision(
+    player: &Entity<Player>,
+    cx: &mut VisualTestContext,
+    expected: u32,
+    previous: &mut Option<f64>,
+    minimum: f64,
+) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (active, elapsed, status, log) = cx.update(|_, cx| {
+            let player = player.read(cx);
+            (
+                player.active(),
+                player.elapsed(),
+                player.status(),
+                player.messages(),
+            )
+        });
+        assert!(active, "revision {expected} stopped at {status}: {log}");
+        if let Some(elapsed) = elapsed {
+            assert!(
+                (previous.unwrap_or_default()..OLD_ONSET).contains(&elapsed),
+                "elapsed regressed or passed the changed onset: {previous:?} → {elapsed}: {log}"
+            );
+            *previous = Some(elapsed);
+        } else {
+            assert!(previous.is_none(), "an active update lost its clock: {log}");
+        }
+        let revisions = applied_revisions(&log);
+        assert!(
+            revisions.iter().all(|&revision| revision <= expected),
+            "unexpected applied revisions {revisions:?}, wanted {expected}: {log}"
+        );
+        if revisions.contains(&expected) && elapsed.is_some_and(|value| value >= minimum) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for applied revision {expected} at {status}: {log}"
+        );
+        drive(cx);
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7 shared Score support; paced null audio only"]
+fn scheduled_note_move_undo_and_redo_keep_playing_then_replay_the_saved_revision(
+    cx: &mut TestAppContext,
+) {
+    let (dir, path, input) = editable(FIXTURE);
+    let (shell, cx) = open_input(cx, input);
+    let project = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected an editable project");
+        };
+        project.clone()
+    });
+    let player = capture(&shell, cx, &dir.path().join("first.pcm"));
+    let (move_note, target, initial) = cx.update(|_, cx| {
+        let history = project.read(cx).history().unwrap();
+        let doc = history.document();
+        let target = doc.piano_roll_targets()[0].id.clone();
+        let roll = doc.piano_roll(&target).unwrap();
+        let note = &roll.notes[1];
+        assert_eq!(note.start, OLD_ONSET);
+        assert!(!history.dirty());
+        let operation = ProjectOperation::PianoRoll(doc.piano_roll_patch(
+            target.clone(),
+            PianoRollEdit::MoveNote {
+                index: 1,
+                start: NEW_ONSET,
+                octave: note.octave,
+                scale_degree: note.scale_degree,
+            },
+        ));
+        (operation, target, doc.revision())
+    });
+    let command = |cx: &mut VisualTestContext, command: Command<'_>| {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.apply_project_command(command, window, cx)
+            })
+        })
+    };
+    let authored = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let history = project.read(cx).history().unwrap();
+            let doc = history.document();
+            (
+                doc.revision(),
+                doc.piano_roll(&target).unwrap().notes[1].start,
+                history.dirty(),
+            )
+        })
+    };
+
+    click_transport(cx, "blue-play");
+    let mut observed = None;
+    let mut applied_revision = initial;
+    wait_for_revision(&player, cx, applied_revision, &mut observed, 0.25);
+
+    for (command_to_apply, onset, dirty) in [
+        (move_note.clone().into(), NEW_ONSET, true),
+        (Command::Undo, OLD_ONSET, false),
+        (Command::Redo, NEW_ONSET, true),
+    ] {
+        let minimum = observed.unwrap() + 0.1;
+        assert!(command(cx, command_to_apply));
+        let (revision, start, is_dirty) = authored(cx);
+        assert_eq!(revision, applied_revision + 1);
+        assert_eq!((start, is_dirty), (onset, dirty));
+        wait_for_revision(&player, cx, revision, &mut observed, minimum);
+        applied_revision = revision;
+    }
+
+    // This gesture still carries the original revision. Its rejection must
+    // not change history or send another schedule to the sounding worker.
+    assert!(!command(cx, move_note.into()));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    let saved_revision = applied_revision;
+    assert_eq!(authored(cx), (saved_revision, NEW_ONSET, true));
+    assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
+
+    let minimum = observed.unwrap() + 0.1;
+    assert!(command(cx, Command::Save));
+    assert_eq!(authored(cx), (saved_revision, NEW_ONSET, false));
+    wait_for_revision(&player, cx, saved_revision, &mut observed, minimum);
+    let mut reopened = ProjectDocument::default();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(
+        reopened
+            .load_xml(&saved, "reopened.blue", "scheduled-reopened")
+            .ok
+    );
+    let prepared = reopened.prepare_scheduled_score().unwrap();
+    assert_eq!(
+        prepared
+            .events
+            .iter()
+            .map(|event| event.start_beat)
+            .collect::<Vec<_>>(),
+        [0., NEW_ONSET, 16., 16.],
+    );
+
+    click_transport(cx, "blue-stop");
+    let teardown = cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(!player.active());
+        assert_eq!(player.elapsed(), None);
+        assert_eq!(player.status(), "Stopped");
+        player.generation.clone()
+    });
+    drop(teardown.lock().unwrap());
+
+    capture(&shell, cx, &dir.path().join("replay.pcm"));
+    click_transport(cx, "blue-play");
+    let mut replay_elapsed = None;
+    wait_for_revision(&player, cx, saved_revision, &mut replay_elapsed, 0.25);
+    assert_eq!(authored(cx), (saved_revision, NEW_ONSET, false));
+
+    // A resize remains a valid editing command and must invalidate a run.
+    let resize = cx.update(|_, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        ProjectOperation::PianoRoll(doc.piano_roll_patch(
+            target.clone(),
+            PianoRollEdit::ResizeNote {
+                index: 1,
+                start: NEW_ONSET,
+                duration: 0.75,
+            },
+        ))
+    });
+    assert!(command(cx, resize.into()));
+    assert_eq!(authored(cx), (saved_revision + 1, NEW_ONSET, true));
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(!player.active());
+        assert_eq!(player.elapsed(), None);
+        assert_eq!(applied_revisions(&player.messages()), [saved_revision]);
+    });
+    drop(teardown.lock().unwrap());
+}

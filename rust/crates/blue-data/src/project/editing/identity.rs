@@ -53,6 +53,11 @@ document_key!(AssignmentKey, "instrument");
 pub(in crate::project) struct NodeId(pub(super) u64);
 
 impl NodeId {
+    /// Session-local numeric identity for a bounded scheduled event.
+    pub(in crate::project) fn scheduled_event_id(self) -> u64 {
+        self.0
+    }
+
     pub(in crate::project) fn score_target_id(self, document: &str) -> String {
         format!("{document}:{}", self.0)
     }

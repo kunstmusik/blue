@@ -9,6 +9,7 @@ pub(super) use orchestra::{mixer_calls, track_clip_output};
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, MidiInstrumentTarget, MixerGate,
     MixerGateBindings, PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd,
+    ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
 };
 pub(super) use playback::{authored_gates, authored_tempo};
 

@@ -1,5 +1,14 @@
 # Rust project fixtures
 
+[scheduled-piano-roll.blue](scheduled-piano-roll.blue) is an original GPL-3.0-or-later
+shared Score study. The 48 kHz stereo fixture keeps a C4 sounding as E4 moves
+from beat 9 to beat 11. G4 and D4 share a later attack.
+
+The scheduled transport tests also read the native engine’s
+[shared playback wire cases](../../native/blue-engine/tests/fixtures/shared-playback-wire.tsv)
+under the [engine MIT license](../../native/blue-engine/LICENSE.txt).
+The isolated Rust source export includes both files.
+
 `automation-gain.blue` is an original GPL-3.0-or-later test derived here from
 the insert study. The six-beat sine has half amplitude on the right. Its Master
 gain retains a disabled −6 to −18 dB ramp. Assign `study-gain` to enable it.

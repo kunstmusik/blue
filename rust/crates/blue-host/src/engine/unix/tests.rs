@@ -81,6 +81,7 @@ fn scripted_peer() {
     let mut queries = 0;
     let mut batch_writes = 0;
     let mut automation_writes = 0;
+    let mut scheduled = SharedScript::default();
     let mut writer = Vec::new();
     let mut bytes = vec![0; 4096];
     loop {
@@ -104,6 +105,14 @@ fn scripted_peer() {
                 (0, format!(r#"{{"state":"running","stopReason":"none","engineCreated":true,"running":true,"sampleFrames":{frames},"sampleRate":48000,"ksmps":32,"sequence":4,"passId":1,"lastError":""}}"#).into_bytes())
             }
             0x0d if mode == "bad-meter" => (0,vec![1,2]),
+            9 if mode.starts_with("scheduled-") => (
+                0,
+                protocol::CAPABILITIES.replace(
+                    r#""batch-automations-v1""#,
+                    r#""batch-automations-v1","runtime-score-shared-v1""#,
+                ).into_bytes(),
+            ),
+            0x36..=0x38 if mode.starts_with("scheduled-") => (0, scheduled.reply(&mode, code, &bytes[5..n])),
             9 if mode == "automation-no-batch" => (
                 0,
                 protocol::CAPABILITIES
@@ -783,6 +792,350 @@ fn uncertain_equal_count_automation_retires_before_any_conflicting_write() {
         let restored = EngineSession::start(config, pass(2), automation_program()).unwrap();
         assert_ne!(restored.launch_name(), original);
         restored.stop().unwrap();
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[derive(Default)]
+struct SharedScript {
+    owner: u64,
+    revision: u64,
+    command: u64,
+    frame: u64,
+    run: u64,
+    transport: u8,
+    records: Vec<(u64, Vec<u8>)>,
+    publication_attempts: usize,
+    admission_before_rejection: Option<u64>,
+}
+
+impl SharedScript {
+    fn reply(&mut self, mode: &str, code: u8, payload: &[u8]) -> Vec<u8> {
+        const GENERATION: u64 = 23;
+        match code {
+            0x36 => {
+                self.publication_attempts += 1;
+                if self.owner == 0 {
+                    self.owner = Self::integer(payload, 4);
+                }
+                assert_eq!(Self::integer(payload, 4), self.owner);
+                assert_eq!(Self::integer(payload, 12), GENERATION);
+                let id = Self::integer(payload, 20);
+                let base = Self::integer(payload, 28);
+                assert_eq!(base, self.revision);
+                let body_size = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
+                let tracks_and_order = &payload[4 + body_size..];
+                assert_eq!(&tracks_and_order[..2], &[0, 0]);
+                for (row, fields) in tracks_and_order[2..34].chunks_exact(8).enumerate() {
+                    assert_eq!(Self::integer(fields, 0), (row as u64) << 32);
+                }
+                assert_eq!(&tracks_and_order[34..], &[0, 0]);
+                if base != 0 {
+                    match mode {
+                        "scheduled-rejected" => return Self::receipt(id, 0, 5, self.run, id, None),
+                        "scheduled-wrong-rejection" => {
+                            return Self::receipt(id, 0, 5, self.run, base, None);
+                        }
+                        "scheduled-boundary-rejected" => {
+                            // A Ready reply followed by reclamation of the rejected revision.
+                            return Self::receipt(id, 0, 1, self.run, id, None);
+                        }
+                        "scheduled-lost-then-boundary-rejected"
+                        | "scheduled-lost-without-admission" => {
+                            if mode == "scheduled-lost-then-boundary-rejected" {
+                                self.admission_before_rejection = Some(id);
+                            }
+                            thread::sleep(Duration::from_millis(300));
+                            return Self::receipt(id, 0, 1, self.run, id, None);
+                        }
+                        _ => {}
+                    }
+                }
+                self.revision = id;
+                if base == 0 {
+                    return Self::receipt(id, 0, 1, 0, id, None);
+                }
+                self.frame = if mode == "scheduled-late" {
+                    10 * 48_000
+                } else {
+                    96
+                };
+                let record = Self::receipt(id, 0, 2, self.run, id, Some(self.frame));
+                self.records.push((2, record));
+                if mode == "scheduled-lost" {
+                    // The new revision applies, but the original REQ
+                    // times out before the submission reply is available.
+                    thread::sleep(Duration::from_millis(300));
+                }
+                Self::receipt(id, 0, 1, self.run, id, None)
+            }
+            0x37 => {
+                assert_eq!(Self::integer(payload, 0), self.owner);
+                assert_eq!(Self::integer(payload, 8), GENERATION);
+                self.command = Self::integer(payload, 16);
+                assert_eq!(Self::integer(payload, 24), self.revision);
+                assert_eq!(Self::integer(payload, 32), self.run);
+                let kind = payload[40];
+                assert!(matches!(kind, 1 | 6));
+                self.frame += 32;
+                self.run += 1;
+                self.transport = u8::from(kind == 1);
+                let record = Self::receipt(
+                    self.command,
+                    kind,
+                    2,
+                    self.run,
+                    self.revision,
+                    Some(self.frame),
+                );
+                let sequence = self.records.last().map_or(1, |(id, _)| id + 1);
+                self.records.push((sequence, record));
+                let response = Self::receipt(self.command, kind, 1, self.run, self.revision, None);
+                if kind == 1 && mode == "scheduled-completed-before-observation" {
+                    self.run += 1;
+                    self.frame += 32;
+                    self.transport = 0;
+                }
+                response
+            }
+            0x38 => {
+                let query = !payload.is_empty();
+                let after = if query {
+                    assert_eq!(Self::integer(payload, 0), self.owner);
+                    assert_eq!(Self::integer(payload, 8), GENERATION);
+                    Self::integer(payload, 16)
+                } else {
+                    0
+                };
+                let ready = u8::from(mode == "scheduled-layout" && !query) * 5;
+                let mut bytes = vec![ready];
+                let foreign = mode == "scheduled-foreign" && self.publication_attempts > 1;
+                let accepted = self
+                    .admission_before_rejection
+                    .take()
+                    .unwrap_or(self.revision);
+                for value in [
+                    self.owner,
+                    GENERATION + u64::from(foreign),
+                    accepted,
+                    self.revision,
+                    self.command,
+                    self.frame,
+                    self.run,
+                ] {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                bytes.extend_from_slice(&(self.frame as f64 / 48_000.).to_le_bytes());
+                bytes.extend_from_slice(&0_u64.to_le_bytes());
+                bytes.extend_from_slice(&[self.transport, self.transport]);
+                bytes.extend_from_slice(&48_000_f64.to_le_bytes());
+                let quantum = if mode == "scheduled-post-play-layout" && self.command != 0 {
+                    128_u32
+                } else {
+                    64_u32
+                };
+                bytes.extend_from_slice(&quantum.to_le_bytes());
+                let budget = if mode == "scheduled-byte-limit" {
+                    128_u32
+                } else {
+                    4 * 1024 * 1024
+                };
+                let events = if mode == "scheduled-event-limit" {
+                    3_u32
+                } else {
+                    8192
+                };
+                for limit in [
+                    budget,
+                    events,
+                    16,
+                    32,
+                    if mode == "scheduled-due-limit" { 1 } else { 64 },
+                    1,
+                    if mode == "scheduled-voice-limit" {
+                        2
+                    } else {
+                        4096
+                    },
+                    if mode == "scheduled-terminal-limit" {
+                        2
+                    } else {
+                        4096
+                    },
+                    2,
+                    128,
+                    128,
+                    8192,
+                    32,
+                ] {
+                    bytes.extend_from_slice(&limit.to_le_bytes());
+                }
+                bytes.extend_from_slice(&0_u16.to_le_bytes()); // Tracks
+                bytes.extend_from_slice(&0_u16.to_le_bytes()); // Command results
+                bytes.push(u8::from(
+                    mode == "scheduled-overflow" && self.publication_attempts > 1,
+                ));
+                let records: Vec<_> = self.records.iter().filter(|(id, _)| *id > after).collect();
+                bytes.extend_from_slice(&(records.len() as u16).to_le_bytes());
+                for (id, receipt) in records {
+                    bytes.extend_from_slice(&id.to_le_bytes());
+                    bytes.extend_from_slice(receipt);
+                    bytes.extend_from_slice(&0_u32.to_le_bytes()); // Releases
+                    bytes.push(0); // No loop
+                }
+                bytes
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn integer(bytes: &[u8], offset: usize) -> u64 {
+        u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+    }
+
+    fn receipt(
+        id: u64,
+        kind: u8,
+        code: u8,
+        run: u64,
+        revision: u64,
+        frame: Option<u64>,
+    ) -> Vec<u8> {
+        let mut bytes = id.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[kind, code]);
+        for field in [run, revision, 0] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0, 0, u8::from(frame.is_some())]);
+        if let Some(frame) = frame {
+            bytes.extend_from_slice(&frame.to_le_bytes());
+            bytes.extend_from_slice(&0_u32.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn shared_publication_uses_exact_evidence_after_lost_replies_and_retires_uncertain_runs() {
+    use blue_data::project::{PianoRollEdit, ProjectDocument, ProjectOperation};
+    const FIXTURE: &str = include_str!("../../../../../fixtures/scheduled-piano-roll.blue");
+    let private = Private::new().unwrap();
+    let mut score = ProjectDocument::default();
+    // The wire check orders simultaneous equal-duration rows by authored position.
+    let xml = FIXTURE.replace("<duration>0.75</duration>", "<duration>0.5</duration>");
+    assert!(score.load_xml(&xml, "scheduled.blue", "scripted-score").ok);
+    let initial = score.prepare_scheduled_score().unwrap();
+    let roll = score.piano_roll_targets()[0].id.clone();
+    let note = score.piano_roll(&roll).unwrap().notes[1].clone();
+    let edit = score.piano_roll_patch(
+        roll,
+        PianoRollEdit::MoveNote {
+            index: 1,
+            start: 11.,
+            octave: note.octave,
+            scale_degree: note.scale_degree,
+        },
+    );
+    score
+        .submit(ProjectOperation::PianoRoll(edit))
+        .unwrap()
+        .unwrap();
+    let candidate = score.prepare_scheduled_score().unwrap();
+
+    let (config, trace) = scripted(&private, "scheduled-layout");
+    assert!(matches!(
+        EngineSession::start_scheduled(config, &initial, 1),
+        Err(EngineError::UnsupportedCapability(
+            "The device rejected the shared Score layout"
+        ))
+    ));
+    assert!(!fs::read(trace).unwrap().contains(&0x36));
+    for (mode, limit) in [
+        ("scheduled-event-limit", "scheduled event limit"),
+        ("scheduled-byte-limit", "scheduled byte limit"),
+        ("scheduled-due-limit", "scheduled starts per block"),
+        ("scheduled-voice-limit", "scheduled voice limit"),
+        ("scheduled-terminal-limit", "scheduled voice limit"),
+    ] {
+        let (config, trace) = scripted(&private, mode);
+        assert!(matches!(
+            EngineSession::start_scheduled(config, &initial, 1),
+            Err(EngineError::UnsupportedCapability(reason)) if reason.contains(limit)
+        ));
+        assert!(!fs::read(trace).unwrap().contains(&0x36));
+    }
+
+    let (config, trace) = scripted(&private, "scheduled-post-play-layout");
+    assert!(
+        matches!(EngineSession::start_scheduled(config, &initial, 1),
+        Err(EngineError::Performance(message)) if message.contains("layout"))
+    );
+    assert!(fs::read(trace).unwrap().contains(&0x37));
+
+    let (config, _) = scripted(&private, "scheduled-completed-before-observation");
+    let mut completed = EngineSession::start_scheduled(config, &initial, 1).unwrap();
+    let finished = completed.scheduled_state().unwrap();
+    assert_eq!(
+        finished.transport,
+        crate::engine::ScheduledTransport::Completed
+    );
+    assert_eq!(finished.run_token, 2);
+    assert_eq!(finished.applied_revision, initial.revision);
+    completed.stop().unwrap();
+
+    for mode in [
+        "scheduled-lost",
+        "scheduled-rejected",
+        "scheduled-boundary-rejected",
+        "scheduled-lost-then-boundary-rejected",
+        "scheduled-lost-without-admission",
+        "scheduled-wrong-rejection",
+        "scheduled-overflow",
+        "scheduled-foreign",
+        "scheduled-late",
+    ] {
+        let (config, trace) = scripted(&private, mode);
+        let mut run = EngineSession::start_scheduled(config, &initial, 1).unwrap();
+        let outcome = run.publish_scheduled(candidate.clone());
+        match mode {
+            "scheduled-lost" => {
+                assert_eq!(outcome.unwrap().frame, 96);
+                assert_eq!(
+                    run.scheduled_state().unwrap().applied_revision,
+                    candidate.revision
+                );
+                run.stop().unwrap();
+            }
+            "scheduled-rejected"
+            | "scheduled-boundary-rejected"
+            | "scheduled-lost-then-boundary-rejected" => {
+                assert!(matches!(outcome, Err(DeliveryError::Rejected(_))));
+                assert_eq!(
+                    run.scheduled_state().unwrap().applied_revision,
+                    initial.revision
+                );
+                run.stop().unwrap();
+            }
+            _ => {
+                assert!(
+                    matches!(outcome, Err(DeliveryError::Unresolved(_))),
+                    "{mode}: {outcome:?}"
+                );
+                assert!(run.scheduled_state().is_err());
+            }
+        }
+        let commands = fs::read(trace).unwrap();
+        assert_eq!(
+            commands.iter().filter(|&&code| code == 0x36).count(),
+            2,
+            "{mode} replayed a publication"
+        );
+        assert!(
+            !commands.contains(&0x30),
+            "{mode} used the legacy Score query"
+        );
     }
     fs::remove_dir_all(&private.dir).unwrap();
 }

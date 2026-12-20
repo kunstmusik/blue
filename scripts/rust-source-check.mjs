@@ -32,6 +32,7 @@ const exportInputs = [
   'apps/blue-gpui/',
   'examples/',
   'native/blue-engine/LICENSE.txt',
+  'native/blue-engine/tests/fixtures/shared-playback-wire.tsv',
   'native/blue-engine/THIRD_PARTY_NOTICES.md',
   'native/blue-engine/scripts/artifact.mjs',
   'native/blue-engine/scripts/target.mjs',

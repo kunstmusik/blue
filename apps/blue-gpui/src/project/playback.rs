@@ -56,6 +56,15 @@ impl PlaybackSnapshot {
             .is_some_and(|(strips, outputs)| meter_layout_supported(strips, outputs))
     }
 
+    /// The initial shared transport does not own loops, mixer graphs
+    /// or automation. Those continue on the ordinary elapsed clock.
+    pub(crate) fn scheduled(&self) -> Option<blue_data::project::ScheduledScore> {
+        if self.scope.looping() || self.emit_metering {
+            return None;
+        }
+        self.document.prepare_scheduled_score().ok()
+    }
+
     pub(crate) fn has_host(&self) -> bool {
         self.host.is_some()
     }

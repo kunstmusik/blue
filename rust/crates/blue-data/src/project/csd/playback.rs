@@ -11,7 +11,9 @@ mod gates;
 mod runtime;
 pub(in crate::project) use gates::authored as authored_gates;
 pub use gates::{GateLocator, MixerGate, MixerGateBindings};
-pub use runtime::RuntimeScoreCsd;
+pub use runtime::{
+    RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
+};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

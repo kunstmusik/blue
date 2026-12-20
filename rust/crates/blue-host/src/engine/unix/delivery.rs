@@ -22,6 +22,7 @@ impl<'a> Peer<'a> {
         capabilities: &serde_json::Value,
         context: &'a Context<'a>,
         launch: &[u8],
+        shared: bool,
         deadline: Instant,
     ) -> Result<(), EngineError> {
         let has = |name| {
@@ -31,7 +32,7 @@ impl<'a> Peer<'a> {
         };
         self.writes.ordered = has("batch-gate-writes-v1");
         self.writes.batch = has("batch-channels-v1");
-        if self.writes.ordered || (self.writes.batch && self.gates.is_some()) {
+        if shared || self.writes.ordered || (self.writes.batch && self.gates.is_some()) {
             // Qualify a backup pipe before START. If the live REQ times out,
             // REQ cannot receive another reply on that socket. A timed-out
             // socket is retired permanently and no mutation is retransmitted.
@@ -196,7 +197,7 @@ impl<'a> Peer<'a> {
         }
     }
 
-    fn recovery_deadline(&self, deadline: Instant) -> Instant {
+    pub(super) fn recovery_deadline(&self, deadline: Instant) -> Instant {
         if self.standby.is_some() {
             let now = Instant::now();
             now + deadline.saturating_duration_since(now) / 2
@@ -205,7 +206,7 @@ impl<'a> Peer<'a> {
         }
     }
 
-    fn use_standby(&mut self) -> bool {
+    pub(super) fn use_standby(&mut self) -> bool {
         let Some(socket) = self.standby.take() else {
             return false;
         };

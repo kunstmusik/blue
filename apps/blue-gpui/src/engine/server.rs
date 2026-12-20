@@ -1,12 +1,15 @@
 //! A project run owns one cancellation token, one committed plan and one
 //! worker. A loop opens a new private engine pass from that same plan.
 use super::*;
-use blue_data::project::EnginePlan;
+mod scheduled;
+use blue_data::project::{EnginePlan, ScheduledScore};
 use blue_host::engine::{
     EngineConfig, EngineError, EngineSession, Lifecycle, ProjectOutput, StopReason,
 };
+use scheduled::Schedule;
 
 pub(super) struct Run {
+    schedule: Option<Schedule>,
     cancelled: Arc<AtomicBool>,
     current: Arc<Mutex<Observation>>,
     worker: Option<thread::JoinHandle<Result<(), String>>>,
@@ -32,6 +35,7 @@ impl Drop for Run {
 }
 
 struct Request {
+    scheduled: Option<(ScheduledScore, Schedule)>,
     queue: live::Queue,
     plan: Arc<EnginePlan>,
     directory: Option<PathBuf>,
@@ -82,17 +86,44 @@ impl Request {
         let mut delivery = live::Delivery::default();
         let base = self.plan.clone();
         while !cancelled.load(Ordering::Acquire) {
-            let mut config = EngineConfig::new(engine.clone(), zmq.clone());
-            config.cancelled = cancelled.clone();
-            config.working_directory = self.directory.clone();
-            config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
-            config.project = Some(ProjectOutput {
-                meter_manifest: self.meters.as_ref().map(|m| m.manifest().to_owned()),
-            });
-            #[cfg(test)]
-            {
-                config.capture_path = self.capture_path.clone();
-                config.paced_capture = config.capture_path.is_some();
+            let configure = || {
+                let mut config = EngineConfig::new(engine.clone(), zmq.clone());
+                config.cancelled = cancelled.clone();
+                config.working_directory = self.directory.clone();
+                config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
+                config.project = Some(ProjectOutput {
+                    meter_manifest: self.meters.as_ref().map(|m| m.manifest().to_owned()),
+                });
+                #[cfg(test)]
+                {
+                    config.capture_path = self.capture_path.clone();
+                    config.paced_capture = config.capture_path.is_some();
+                }
+                config
+            };
+            let mut config = configure();
+            if let Some((initial, schedule)) = self.scheduled.take() {
+                match EngineSession::start_scheduled(config, &initial, pass) {
+                    Ok(session) => {
+                        return schedule.perform(session, initial, &cancelled, &current, &self.log);
+                    }
+                    Err(EngineError::UnsupportedCapability(reason))
+                        if !cancelled.load(Ordering::Acquire) =>
+                    {
+                        // Admission refused before publication. start_scheduled
+                        // has joined the private worker before returning.
+                        capture(format!("Scheduled Score unavailable ({reason}). Playing the prepared Score.\n").as_bytes(),self.log.clone());
+                        config = configure();
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "Scheduled Score startup failed. {error} Play again."
+                        ));
+                    }
+                }
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(());
             }
             let mut session = match EngineSession::start_plan(config, &self.plan, pass) {
                 Ok(session) => session,
@@ -245,6 +276,7 @@ impl Run {
     pub(super) fn measured(plan: EnginePlan, meters: MeterPass, dir: &Path, log: Log) -> Self {
         Self::start(
             Request {
+                scheduled: None,
                 queue: Default::default(),
                 plan: Arc::new(plan),
                 directory: Some(dir.to_owned()),
@@ -266,6 +298,7 @@ impl Run {
             meters: request.meters.clone(),
         };
         let current = Arc::new(Mutex::new(latest.clone()));
+        let schedule = request.scheduled.as_ref().map(|(_, s)| s.clone());
         let token = cancelled.clone();
         let observation = current.clone();
         let worker = thread::Builder::new()
@@ -277,6 +310,7 @@ impl Run {
                 request.perform(token, observation)
             })?;
         Ok(Self {
+            schedule,
             cancelled,
             current,
             worker: Some(worker),
@@ -289,7 +323,10 @@ impl Player {
     pub(crate) fn start_plan(
         &mut self,
         plan: Arc<EnginePlan>,
-        state: Option<blue_data::project::EngineLiveState>,
+        bindings: (
+            Option<blue_data::project::EngineLiveState>,
+            Option<ScheduledScore>,
+        ),
         cwd: Option<&Path>,
         looping: bool,
         meters: Option<MeterLayout>,
@@ -300,8 +337,20 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
-        let live = state.map(|state| live::Live::new(plan.clone(), state));
+        let (state, candidate) = bindings;
+        let scheduled = candidate
+            .filter(|s| {
+                !looping
+                    && meters.is_none()
+                    && s.document == plan.document
+                    && s.revision == plan.revision
+            })
+            .map(|s| (s, Schedule::default()));
+        let live = state
+            .filter(|_| scheduled.is_none())
+            .map(|state| live::Live::new(plan.clone(), state));
         let request = Request {
+            scheduled,
             queue: live.as_ref().map(live::Live::queue).unwrap_or_default(),
             plan,
             directory: cwd.map(Path::to_path_buf),
@@ -322,6 +371,23 @@ impl Player {
         cx.notify();
     }
 
+    pub(super) fn request_note_move(&mut self, doc: &blue_data::project::ProjectDocument) {
+        if self.position.is_some()
+            && let Some(schedule) = self.server.as_ref().and_then(|r| r.schedule.as_ref())
+            && schedule.active()
+        {
+            match schedule.submit(doc, &self.log) {
+                Ok(()) => self.refresh_messages(),
+                Err(e) => {
+                    self.stop();
+                    self.fail(format!("{e} Play again."));
+                }
+            }
+        } else {
+            self.stop();
+        }
+    }
+
     pub(super) fn poll_server(&mut self) {
         let Some(run) = self.server.as_mut() else {
             return;
@@ -336,6 +402,9 @@ impl Player {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         self.position = run.latest.elapsed;
+        if run.schedule.as_ref().is_some_and(Schedule::take_notice) {
+            self.new_notice = true;
+        }
         if let Some(live) = &mut self.live {
             live.epoch = run.latest.epoch;
             if let Some(message) = live.queue().take_notice() {
@@ -373,6 +442,7 @@ mod tests {
                 .0
                 .unwrap();
         Request {
+            scheduled: None,
             queue: Default::default(),
             plan: Arc::new(plan),
             directory: None,

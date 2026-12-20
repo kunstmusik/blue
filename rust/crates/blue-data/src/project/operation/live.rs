@@ -10,6 +10,7 @@ pub enum LiveEdit {
     Manual,
     Gates,
     Automation,
+    ScheduledNoteMove,
 }
 
 impl UndoRecord {
@@ -75,6 +76,9 @@ impl UndoOperation {
                 interface
                     .numeric_parameter_ids(edit)
                     .map(|_| LiveEdit::Manual)
+            }
+            Self::PianoRoll { action, .. } if action.is_single_note_move() => {
+                Some(LiveEdit::ScheduledNoteMove)
             }
             _ => None,
         };

@@ -19,6 +19,7 @@ import {
   type PianoNoteDetails,
   type PianoNotePaste,
   type ProjectBindings,
+  type ScheduledScore,
   type SendTransfer,
   type StandaloneCsdResult,
 } from '@blue/project-wasm';
@@ -835,4 +836,10 @@ export function checkClipTimeline(project: BlueProject): [string, number, number
   // @ts-expect-error The legacy timeline keeps only the clip count.
   void project.scoreTimeline()[0].layers[0].clips;
   return [key, slot, durationBeats];
+}
+
+export function checkScheduledScore(project: BlueProject): [bigint, number, string] {
+  const prepared: ScheduledScore = project.prepareScheduledScore();
+  const first = prepared.events[0];
+  return [BigInt(first.key), first.startBeat, prepared.startup.csdText];
 }

@@ -83,6 +83,7 @@ fn valid_instrument(instrument: &str) -> bool {
 }
 
 mod events;
+mod scheduled;
 use events::{FieldBudget, InstrumentSyntax};
 
 fn instrument_id(instrument: &str) -> &str {

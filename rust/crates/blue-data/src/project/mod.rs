@@ -99,7 +99,8 @@ use auxiliary::LiveData;
 pub use csd::{
     BlueX7Binding, ChannelPannerBinding, CompileError, CsdOptions, GateLocator, MeterBindingMap,
     MeterChannelBinding, MeterChannelKind, MidiInstrumentTarget, MixerGate, MixerGateBindings,
-    PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd,
+    PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove,
+    ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
 };
 use format::{blue_number, java_double};
 use instrument::Arrangement;
@@ -114,6 +115,7 @@ pub use xml::Issue;
 use xml::{Element, Result, Writer, number, valid_text};
 
 const VERSION: &str = "2.10.1";
+const MAX_SCHEDULED_PFIELDS: usize = 64;
 
 #[derive(Debug, Serialize)]
 pub struct XmlSource {

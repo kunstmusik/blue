@@ -1,0 +1,341 @@
+use blue_data::project::{
+    LiveEdit, PianoRollEdit, ProjectChange, ProjectDocument, ProjectOperation, ScheduledScore,
+};
+
+const SCORE: &str = include_str!("../../../fixtures/scheduled-piano-roll.blue");
+
+fn load(xml: &str, id: &str) -> ProjectDocument {
+    let mut document = ProjectDocument::default();
+    let result = document.load_xml(xml, "scheduled.blue", id);
+    assert!(result.ok, "{result:?}");
+    document
+}
+
+fn onsets(score: &ScheduledScore) -> Vec<f64> {
+    score.events.iter().map(|event| event.start_beat).collect()
+}
+
+fn move_note(document: &mut ProjectDocument, index: usize, start: f64) -> ProjectChange {
+    let roll = document.piano_roll_targets()[0].id.clone();
+    let note = document.piano_roll(&roll).unwrap().notes[index].clone();
+    let patch = document.piano_roll_patch(
+        roll,
+        PianoRollEdit::MoveNote {
+            index,
+            start,
+            octave: note.octave,
+            scale_degree: note.scale_degree,
+        },
+    );
+    document
+        .submit(ProjectOperation::PianoRoll(patch))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn direct_notes_keep_occurrence_keys_and_simultaneous_order_through_history() {
+    let xml = SCORE.replace(
+        "</blueData>",
+        "<renderStartTime>0.5</renderStartTime><renderEndTime>18</renderEndTime></blueData>",
+    );
+    let mut document = load(&xml, "same");
+    let before = document.prepare_scheduled_score().unwrap();
+    assert_eq!(
+        (
+            before.start_beat,
+            before.end_beat,
+            before.bounded,
+            before.tail_seconds
+        ),
+        (0.5, 18., true, 0.)
+    );
+    assert_eq!(onsets(&before), [0., 9., 16., 16.]);
+    assert_eq!(before.instrument_numbers, [1]);
+    assert_eq!(
+        before.events[0].pfields,
+        [1., 0., 30., 261.6255653005986, 0.12]
+    );
+    assert_eq!(
+        before.events[2].pfields,
+        [1., 16., 0.5, 391.9954359817494, 0.12]
+    );
+    assert_eq!(
+        before.events[3].pfields,
+        [1., 16., 0.75, 293.6647679174076, 0.12]
+    );
+    assert_ne!(before.events[2].key, before.events[3].key);
+    assert!(before.startup.csd_text.contains(";@blue-score-shared-v1"));
+    let json = serde_json::to_value(&before).unwrap();
+    assert_eq!(json["events"][1]["key"], before.events[1].key.to_string());
+    let changed = move_note(&mut document, 1, 11.);
+    assert_eq!(
+        changed.inverse.live_edit(),
+        Some(LiveEdit::ScheduledNoteMove)
+    );
+    let moved = document.prepare_scheduled_score().unwrap();
+    let delta = moved.note_move_from(&before).unwrap();
+    assert_eq!(
+        (delta.key, delta.old_start_beat, delta.new_start_beat),
+        (before.events[1].key, 9., 11.)
+    );
+    assert_eq!(onsets(&moved), [0., 11., 16., 16.]);
+    assert_eq!(
+        before.startup_dependency_signature,
+        moved.startup_dependency_signature
+    );
+    assert_eq!(moved.events[0], before.events[0]);
+    assert_eq!(moved.events[1].note, before.events[1].note);
+    assert_eq!(moved.events[2..], before.events[2..]);
+
+    let undo = document.replay(&changed.inverse).unwrap();
+    assert_eq!(undo.inverse.live_edit(), Some(LiveEdit::ScheduledNoteMove));
+    let restored = document.prepare_scheduled_score().unwrap();
+    assert_eq!(restored.events, before.events);
+    assert_eq!(restored.note_move_from(&moved).unwrap().new_start_beat, 9.);
+    let redo = document.replay(&undo.inverse).unwrap();
+    assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::ScheduledNoteMove));
+    let reapplied = document.prepare_scheduled_score().unwrap();
+    assert_eq!(reapplied.events, moved.events);
+    assert_eq!(
+        reapplied.note_move_from(&restored).unwrap().new_start_beat,
+        11.
+    );
+
+    let later = move_note(&mut document, 1, 16.);
+    assert_eq!(later.inverse.live_edit(), Some(LiveEdit::ScheduledNoteMove));
+    let tied_onset = document.prepare_scheduled_score().unwrap();
+    assert_eq!(onsets(&tied_onset), [0., 16., 16., 16.]);
+    assert_eq!(tied_onset.events[1].key, before.events[1].key);
+    assert_eq!(tied_onset.events[2..], before.events[2..]);
+    move_note(&mut document, 1, 17.);
+    let after_chord = document.prepare_scheduled_score().unwrap();
+    let delta = after_chord.note_move_from(&tied_onset).unwrap();
+    assert_eq!(
+        (delta.key, delta.old_start_beat, delta.new_start_beat),
+        (before.events[1].key, 16., 17.)
+    );
+    assert_eq!(onsets(&after_chord), [0., 16., 16., 17.]);
+    for event in &after_chord.events {
+        let previous = before
+            .events
+            .iter()
+            .find(|old| old.key == event.key)
+            .unwrap();
+        assert_eq!(
+            (&event.placement, &event.note),
+            (&previous.placement, &previous.note)
+        );
+    }
+    assert_eq!(
+        after_chord.events[1..3]
+            .iter()
+            .map(|note| note.key)
+            .collect::<Vec<_>>(),
+        [before.events[2].key, before.events[3].key]
+    );
+}
+
+#[test]
+fn explicit_tempo_and_dependency_changes_are_qualified_conservatively() {
+    let global = SCORE.replace(
+        "<arrangement>",
+        "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco><arrangement>",
+    );
+    let mut document = load(&global, "tempo");
+    let original = document.prepare_scheduled_score().unwrap();
+    assert_eq!(original.tempo[0].bpm, 120.);
+    assert!(!original.tempo[0].linear);
+    let patch = document.piano_roll_patch(
+        original.events[0].placement.to_opaque_id(),
+        PianoRollEdit::ResizeNote {
+            index: 1,
+            start: 9.,
+            duration: 0.25,
+        },
+    );
+    let resize = document
+        .submit(ProjectOperation::PianoRoll(patch))
+        .unwrap()
+        .unwrap();
+    assert_eq!(resize.inverse.live_edit(), None);
+    assert!(
+        document
+            .prepare_scheduled_score()
+            .unwrap()
+            .note_move_from(&original)
+            .is_err()
+    );
+
+    let ramp = SCORE.replace(
+        "<score>",
+        "<score><timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"60\" curve=\"LINEAR\"/><tempoPoint beat=\"10\" tempo=\"120\"/></tempoMap></timeContext>",
+    );
+    for (id, range) in [
+        ("clipped-ramp", "<renderStartTime>1</renderStartTime>"),
+        (
+            "legacy-open",
+            "<renderStartTime>0</renderStartTime><renderEndTime>0</renderEndTime>",
+        ),
+    ] {
+        let xml = ramp.replace("</blueData>", &format!("{range}</blueData>"));
+        assert!(
+            load(&xml, id)
+                .prepare_scheduled_score()
+                .unwrap_err()
+                .message
+                .contains("single fixed tempo")
+        );
+    }
+}
+
+#[test]
+fn ineligible_input_retains_ordinary_generation_and_original_project() {
+    for (line, reason) in [
+        ("kNow timek", "warm uptime"),
+        ("schedule 1, 9, 1", "autonomous"),
+        ("#include \"foo.orc\"", "directive"),
+        ("seed 0", "positive random seed"),
+        ("seed ++1", "positive random seed"),
+        ("fout \"unsupported.wav\", 1, aTone", "orchestra statement"),
+    ] {
+        let xml = SCORE.replace("<instrumentText>", &format!("<instrumentText>{line}\n"));
+        let document = load(&xml, "unqualified");
+        let saved = document.project().unwrap().save_xml();
+        let result = document.prepare_scheduled_score().unwrap_err();
+        assert!(result.message.contains(reason), "{result}");
+        assert_eq!(document.project().unwrap().save_xml(), saved);
+        assert!(document.to_csd().is_ok());
+    }
+    let global_event = SCORE.replace(
+        "<arrangement>",
+        "<globalOrcSco><globalSco>i1 0 1 440 0.1</globalSco></globalOrcSco><arrangement>",
+    );
+    assert!(
+        load(&global_event, "global")
+            .prepare_scheduled_score()
+            .unwrap_err()
+            .message
+            .contains("events")
+    );
+    let ambiguous = SCORE.replace(
+        "&lt;FREQ&gt; 0.12</noteTemplate>",
+        "&lt;FREQ&gt; 0.12&#10;i1 0 1 440 0.12</noteTemplate>",
+    );
+    assert!(
+        load(&ambiguous, "double")
+            .prepare_scheduled_score()
+            .unwrap_err()
+            .message
+            .contains("one finite numeric event template")
+    );
+    for fixture in [
+        include_str!("../../../fixtures/mixer-insert-study.blue"),
+        include_str!("../../../fixtures/automation-gain.blue"),
+    ] {
+        let document = load(fixture, "ordinary");
+        assert!(document.prepare_scheduled_score().is_err());
+        assert!(document.to_realtime_engine_plan().is_ok());
+    }
+}
+
+#[test]
+fn the_rendered_p3_controls_the_event_duration_and_release() {
+    let xml = SCORE.replacen(
+        "<duration>0.5</duration>",
+        "<duration>0.3333333333333333</duration>",
+        1,
+    );
+    let document = load(&xml, "one-third");
+    let plan = document.prepare_scheduled_score().unwrap();
+    let event = &plan.events[1];
+    let ordinary = document.to_runtime_score_csd(true).unwrap();
+    let p3 = ordinary.events[1].split_ascii_whitespace().nth(2).unwrap();
+    assert_eq!(p3, "0.3333333333");
+    assert_eq!(event.pfields[2], p3.parse::<f64>().unwrap());
+    assert_eq!(event.end_beat, event.start_beat + event.pfields[2]);
+
+    let tiny = SCORE.replacen(
+        "<duration>0.5</duration>",
+        "<duration>0.00000000001</duration>",
+        1,
+    );
+    let result = load(&tiny, "tiny").prepare_scheduled_score().unwrap_err();
+    assert!(
+        result.message.contains("positive finite rendered duration"),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_single_plus_sign_is_valid_for_a_fixed_seed() {
+    let xml = SCORE.replace("<instrumentText>", "<instrumentText>seed +1\n");
+    assert!(load(&xml, "fixed-seed").prepare_scheduled_score().is_ok());
+}
+
+#[test]
+fn enforces_the_event_and_field_limits_before_returning_a_schedule() {
+    let note = "<pianoNote><start>1</start><duration>1</duration><octave>8</octave><scaleDegree>2</scaleDegree></pianoNote>";
+    let oversized = SCORE.replacen(
+        "</soundObject>",
+        &format!("{}</soundObject>", note.repeat(8193)),
+        1,
+    );
+    assert!(
+        load(&oversized, "event-limit")
+            .prepare_scheduled_score()
+            .unwrap_err()
+            .message
+            .contains("capacity")
+    );
+    let with_fields = |count: usize| {
+        SCORE.replace(
+            "&lt;FREQ&gt; 0.12</noteTemplate>",
+            &format!("&lt;FREQ&gt; 0.12{}</noteTemplate>", " 0".repeat(count - 5)),
+        )
+    };
+    let max = load(&with_fields(64), "64-fields")
+        .prepare_scheduled_score()
+        .unwrap();
+    assert!(max.events.iter().all(|event| event.pfields.len() == 64));
+    let error = load(&with_fields(65), "65-fields")
+        .prepare_scheduled_score()
+        .unwrap_err();
+    assert!(error.message.contains("64 numeric p-fields"), "{error}");
+}
+
+#[test]
+fn limits_starts_in_every_rolling_control_period() {
+    let with_attacks = |groups: &[(f64, usize)]| {
+        let notes = groups.iter().map(|&(beat, count)| {
+            format!(
+                "<pianoNote><start>{beat}</start><duration>1</duration><octave>8</octave><scaleDegree>2</scaleDegree></pianoNote>"
+            ).repeat(count)
+        }).collect::<String>();
+        SCORE.replacen("</soundObject>", &format!("{notes}</soundObject>"), 1)
+    };
+    assert!(
+        load(&with_attacks(&[(5., 64)]), "64-attacks")
+            .prepare_scheduled_score()
+            .is_ok()
+    );
+    assert!(
+        load(&with_attacks(&[(0.49, 32), (0.51, 33)]), "separate-blocks")
+            .prepare_scheduled_score()
+            .is_ok()
+    );
+    for (id, groups) in [
+        ("65-attacks", [(5., 32), (5., 33)]),
+        // These otherwise separate bursts straddle frame 24,000, a nominal
+        // block boundary at 48 kHz / ksmps 64. A shifted window contains both.
+        ("straddled-block", [(0.4999, 32), (0.5001, 33)]),
+    ] {
+        let document = load(&with_attacks(&groups), id);
+        let error = document.prepare_scheduled_score().unwrap_err();
+        assert!(
+            error.message.contains("64 starts per control period"),
+            "{error}"
+        );
+        assert!(document.to_realtime_engine_plan().is_ok());
+    }
+}

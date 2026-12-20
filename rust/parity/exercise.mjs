@@ -1,4 +1,6 @@
 // Runs unchanged against Node CommonJS and the browser ES module.
+import { BlueProject } from '../js/index.mjs';
+
 const expectError = (fn) => {
   try {
     fn();
@@ -108,6 +110,7 @@ function expectBlocked(handle) {
   expectError(() => handle.toBlueLiveCSD());
   expectError(() => handle.toRuntimeScoreCSD(false));
   expectError(() => handle.toRuntimeScoreCSD(true));
+  expectError(() => handle.prepareScheduledScore());
 }
 
 function exerciseMarkers(handle, edits, priorCsd, reload) {
@@ -1204,6 +1207,85 @@ function exerciseAutomationPlayback(handle, TimingContext, name, prefix, { sampl
   return first;
 }
 
+export const scheduledScoreSummary = ({
+  startup,
+  startupDependencySignature,
+  instrumentNumbers,
+  startBeat,
+  endBeat,
+  bounded,
+  tailSeconds,
+  tempo,
+  events,
+}) => ({
+  startup: startup.csdText,
+  startupDependencySignature,
+  instrumentNumbers: [...instrumentNumbers],
+  startBeat,
+  endBeat,
+  bounded,
+  tailSeconds,
+  tempo,
+  events: events.map(({ sourceOrder, startBeat, endBeat, pfields }) => ({
+    sourceOrder,
+    startBeat,
+    endBeat,
+    pfields,
+  })),
+});
+
+function exerciseScheduledScore(Project, xml, name, prefix, moves) {
+  const project = new BlueProject({ Project });
+  try {
+    const report = project.load(xml, name, prefix + '-wrapper');
+    if (!report.ok) throw new Error(JSON.stringify(report.diagnostics));
+    const initial = project.prepareScheduledScore();
+    const byKey = new Map(initial.events.map((event) => [event.key, event]));
+    const movedKey = initial.events[1].key;
+    const states = [scheduledScoreSummary(initial)];
+    const [{ id: target }] = project.pianoRollTargets();
+    const note = project.pianoRoll(target).notes[1];
+    for (const start of moves) {
+      if (
+        !project.applyPianoRoll({
+          document: initial.document,
+          revision: project.revision(),
+          target,
+          op: {
+            type: 'moveNote',
+            index: 1,
+            start,
+            octave: note.octave,
+            scaleDegree: note.scaleDegree,
+          },
+        })
+      )
+        throw new Error('Scheduled Score note move did not publish.');
+      const current = project.prepareScheduledScore();
+      const seen = new Set();
+      if (
+        current.revision !== project.revision() ||
+        current.events.length !== byKey.size ||
+        current.events.some((event) => {
+          const before = byKey.get(event.key);
+          if (!before || seen.has(event.key) || !/^\d+$/.test(event.key)) return true;
+          seen.add(event.key);
+          return (
+            event.note !== before.note ||
+            event.placement !== before.placement ||
+            event.startBeat !== (event.key === movedKey ? start : before.startBeat)
+          );
+        })
+      )
+        throw new Error('Scheduled Score changed occurrence identities in one document.');
+      states.push(scheduledScoreSummary(current));
+    }
+    return states;
+  } finally {
+    project.close();
+  }
+}
+
 export function exerciseProjects(Project, cases, { canonical, voice }, TimingContext) {
   const handle = new Project();
   const independent = new Project();
@@ -1240,6 +1322,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         compile,
         playback,
         runtime,
+        scheduledScoreMoves,
+        scheduledScoreFallback,
         requiresHost,
         nested,
         timeline,
@@ -1276,6 +1360,18 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
           if (handle.saveXml() !== previous)
             throw new Error('Failed load changed project for ' + name);
           return { report };
+        }
+        if (scheduledScoreMoves)
+          return {
+            report,
+            scheduledScore: exerciseScheduledScore(Project, xml, name, prefix, scheduledScoreMoves),
+          };
+        if (scheduledScoreFallback) {
+          expectError(() => handle.prepareScheduledScore());
+          return {
+            report,
+            scheduledScore: { ordinary: !!JSON.parse(handle.toRealtimePlaybackCSD()).csdText },
+          };
         }
         if (patternGridSteps)
           return { report, patternGrid: exercisePatternGrid(handle, patternGridSteps) };

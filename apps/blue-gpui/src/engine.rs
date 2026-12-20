@@ -469,7 +469,10 @@ impl Player {
         self.position = None;
         self.failed = true;
         self.outcome = Some("Failed".into());
-        capture(format!("\n{error}").as_bytes(), self.log.clone());
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .notice(error);
         self.refresh_messages();
     }
 

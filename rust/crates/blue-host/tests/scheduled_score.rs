@@ -1,0 +1,345 @@
+//! Explicit paced null-backend coverage. No realtime device is opened.
+use blue_data::project::{
+    LiveEdit, PianoRollEdit, ProjectChange, ProjectDocument, ProjectOperation,
+};
+use blue_host::engine::{
+    DeliveryError, EngineConfig, EngineSession, ScheduledState, ScheduledTransport,
+};
+use std::{
+    env, fs,
+    ops::Range,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant, SystemTime},
+};
+
+const FIXTURE: &str = include_str!("../../../fixtures/scheduled-piano-roll.blue");
+const RATE: usize = 48_000;
+const SECONDS_PER_BEAT: f64 = 0.25;
+
+struct CaptureDirectory(PathBuf);
+
+impl CaptureDirectory {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = env::temp_dir().join(format!("blue-scheduled-{}-{nonce}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+
+    fn config(&self, capture: &Path) -> EngineConfig {
+        let mut config = EngineConfig::new(
+            PathBuf::from(env::var_os("BLUE_ENGINE_PATH").expect("Supply BLUE_ENGINE_PATH")),
+            PathBuf::from(env::var_os("BLUE_ZMQ_LIBRARY").expect("Supply BLUE_ZMQ_LIBRARY")),
+        );
+        config.working_directory = Some(self.0.clone());
+        config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
+        config.capture_path = Some(capture.into());
+        config.paced_capture = true;
+        config
+    }
+
+    fn disk_reference(&self, document: &ProjectDocument) -> Vec<f64> {
+        let csd = self.0.join("reference.csd");
+        let pcm = self.0.join("reference.pcm");
+        fs::write(&csd, document.to_disk_csd().unwrap()).unwrap();
+        let result = Command::new(self.config(&pcm).executable)
+            .current_dir(&self.0)
+            .args(["--run-csound", "--", "-h", "-s", "-o"])
+            .arg(&pcm)
+            .arg(&csd)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::read(pcm)
+            .unwrap()
+            .chunks_exact(4)
+            .map(|frame| i16::from_le_bytes(frame[..2].try_into().unwrap()) as f64 / 32768.)
+            .collect()
+    }
+}
+
+impl Drop for CaptureDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn gain(pcm: &[f64], first: usize, seconds: f64, frequency: f64) -> f64 {
+    let count = (seconds * RATE as f64) as usize;
+    let (cosine, sine) = pcm[first..first + count].iter().enumerate().fold(
+        (0., 0.),
+        |(cosine, sine), (sample, &value)| {
+            let (sin, cos) =
+                (std::f64::consts::TAU * frequency * sample as f64 / RATE as f64).sin_cos();
+            let weight =
+                0.5 - 0.5 * (std::f64::consts::TAU * sample as f64 / (count - 1) as f64).cos();
+            (cosine + value * weight * cos, sine + value * weight * sin)
+        },
+    );
+    cosine.hypot(sine) * 4. / (count - 1) as f64
+}
+
+fn phase_residual(captured: &[f64], reference: &[f64], frames: Range<usize>) -> f64 {
+    let count = frames.len();
+    (captured[frames.clone()]
+        .iter()
+        .zip(&reference[frames])
+        .map(|(actual, expected)| (actual - expected).powi(2))
+        .sum::<f64>()
+        / count as f64)
+        .sqrt()
+}
+
+fn frame(beat: f64) -> usize {
+    (beat * SECONDS_PER_BEAT * RATE as f64) as usize
+}
+
+fn read_pcm(path: &Path) -> Vec<f64> {
+    let pcm = fs::read(path).unwrap();
+    assert_eq!(&pcm[..8], b"BLUEMAST");
+    assert_eq!(
+        u32::from_le_bytes(pcm[8..12].try_into().unwrap()),
+        RATE as u32
+    );
+    assert_eq!(u32::from_le_bytes(pcm[12..16].try_into().unwrap()), 2);
+    pcm[16..]
+        .chunks_exact(16)
+        .map(|frame| f64::from_le_bytes(frame[..8].try_into().unwrap()))
+        .collect()
+}
+
+fn move_note(doc: &mut ProjectDocument, start: f64) -> ProjectChange {
+    let roll = doc.piano_roll_targets()[0].id.clone();
+    let note = doc.piano_roll(&roll).unwrap().notes[1].clone();
+    let edit = doc.piano_roll_patch(
+        roll,
+        PianoRollEdit::MoveNote {
+            index: 1,
+            start,
+            octave: note.octave,
+            scale_degree: note.scale_degree,
+        },
+    );
+    let change = doc
+        .submit(ProjectOperation::PianoRoll(edit))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        change.inverse.live_edit(),
+        Some(LiveEdit::ScheduledNoteMove)
+    );
+    change
+}
+
+fn wait_beat(session: &mut EngineSession, beat: f64) -> ScheduledState {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = session.scheduled_state().unwrap();
+        assert_eq!(state.transport, ScheduledTransport::Playing, "{state:?}");
+        if state.beat >= beat {
+            return state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Shared Score did not advance: {state:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
+fn scheduled_score_paced_move_history_missed_window_and_disk_pcm() {
+    let xml = FIXTURE.replace(
+        "<arrangement>",
+        "<globalOrcSco><globalSco>t 0 240</globalSco></globalOrcSco><arrangement>",
+    );
+    let mut doc = ProjectDocument::default();
+    let loaded = doc.load_xml(&xml, "scheduled-pcm.blue", "scheduled-pcm");
+    assert!(loaded.ok, "{loaded:?}");
+    let initial = doc.prepare_scheduled_score().unwrap();
+    let root = CaptureDirectory::new();
+    let pcm = root.0.join("scheduled.pcm");
+    let mut session = EngineSession::start_scheduled(root.config(&pcm), &initial, 1).unwrap();
+    let original_launch = session.launch_name().to_owned();
+    let first = wait_beat(&mut session, 1.);
+    let moved = move_note(&mut doc, 11.);
+    let applied = session
+        .publish_scheduled(doc.prepare_scheduled_score().unwrap())
+        .unwrap();
+    let undo = doc.replay(&moved.inverse).unwrap();
+    let restored = session
+        .publish_scheduled(doc.prepare_scheduled_score().unwrap())
+        .unwrap();
+    doc.replay(&undo.inverse).unwrap();
+    let revised = doc.prepare_scheduled_score().unwrap();
+    let final_edit = session.publish_scheduled(revised.clone()).unwrap();
+    assert!(
+        applied.frame >= first.frame
+            && restored.frame >= applied.frame
+            && final_edit.frame >= restored.frame
+    );
+    assert!(final_edit.frame < first.origin_frame + frame(9.) as u64);
+    assert_eq!(
+        [applied.revision, restored.revision, final_edit.revision],
+        [1, 2, 3]
+    );
+
+    let state = wait_beat(&mut session, 12.);
+    assert_eq!(state.run_token, first.run_token);
+    assert_eq!(state.applied_revision, 3);
+    assert_eq!(session.launch_name(), original_launch);
+    let reference = root.disk_reference(&doc);
+    move_note(&mut doc, 13.);
+    assert!(matches!(
+        session.publish_scheduled(doc.prepare_scheduled_score().unwrap()),
+        Err(DeliveryError::Rejected(message)) if message.contains("window")
+    ));
+    let missed = wait_beat(&mut session, 18.);
+    assert_eq!(missed.applied_revision, 3);
+    assert_eq!(missed.requested_revision, 4);
+    session.stop().unwrap();
+
+    let captured = read_pcm(&pcm);
+    let captured = &captured[first.origin_frame as usize..];
+    let held = revised.events[0].pfields[3];
+    let moved = revised.events[1].pfields[3];
+    let simultaneous = &revised.events[2..];
+    let adoption_frames = [applied, restored, final_edit]
+        .map(|receipt| (receipt.frame - first.origin_frame) as usize);
+    // Compare actual aligned waveforms around the publication blocks. Peaks
+    // alone could miss a restart or a brief interruption of the held voice.
+    for center in adoption_frames.into_iter().chain([
+        frame(0.5),
+        frame(9.),
+        frame(11.),
+        frame(11.5),
+        frame(13.),
+    ]) {
+        let residual = phase_residual(captured, &reference, center - 128..center + 128);
+        assert!(
+            residual < 0.002,
+            "PCM phase residual at frame {center}: {residual}"
+        );
+    }
+    let mut one_block_dropout = captured.to_vec();
+    let first_adoption = adoption_frames[0];
+    one_block_dropout[first_adoption..first_adoption + 64].fill(0.);
+    assert!(
+        phase_residual(
+            &one_block_dropout,
+            &reference,
+            first_adoption - 128..first_adoption + 128
+        ) > 0.01
+    );
+
+    for beat in [1.25, 9.1, 10.8, 11.1, 11.55, 16.1, 16.9] {
+        let expected = gain(&reference, frame(beat), 0.07, held);
+        let actual = gain(captured, frame(beat), 0.07, held);
+        assert!(
+            (actual - expected).abs() < 0.002 && actual > 0.117,
+            "held voice at beat {beat}"
+        );
+    }
+    let moved_peak = |pcm: &[f64], beat| gain(pcm, frame(beat), 0.07, moved);
+    let one_attack = |pcm: &[f64]| (moved_peak(pcm, 11.1) - 0.12).abs() < 0.002;
+    for beat in [9.1, 10.6, 11.55, 13.1] {
+        assert!(
+            moved_peak(captured, beat) < 0.002,
+            "extra moved note at beat {beat}"
+        );
+    }
+    assert!(one_attack(captured) && one_attack(&reference));
+    let original_note =
+        "<start>9</start><duration>0.5</duration><octave>8</octave><scaleDegree>4</scaleDegree>";
+    let moved_note = original_note.replace("<start>9</start>", "<start>11</start>");
+    let doubled = xml.replace(
+        original_note,
+        &format!("{moved_note}</pianoNote><pianoNote>{moved_note}"),
+    );
+    let mut duplicate = ProjectDocument::default();
+    assert!(
+        duplicate
+            .load_xml(&doubled, "duplicate-attack.blue", "duplicate")
+            .ok
+    );
+    let duplicated_reference = root.disk_reference(&duplicate);
+    assert!(!one_attack(&duplicated_reference));
+    assert!((moved_peak(&duplicated_reference, 11.1) - 0.24).abs() < 0.004);
+    for event in simultaneous {
+        let expected = gain(&reference, frame(16.1), 0.07, event.pfields[3]);
+        let actual = gain(captured, frame(16.1), 0.07, event.pfields[3]);
+        assert!((actual - expected).abs() < 0.002 && actual > 0.117);
+        let release = event.end_beat + 0.04;
+        let expected = gain(&reference, frame(release), 0.07, event.pfields[3]);
+        let actual = gain(captured, frame(release), 0.07, event.pfields[3]);
+        assert!(
+            (actual - expected).abs() < 0.002 && actual < 0.009,
+            "release at {release}: {actual} vs {expected}"
+        );
+    }
+
+    let next_path = root.0.join("next.pcm");
+    let next = EngineSession::start_scheduled(
+        root.config(&next_path),
+        &doc.prepare_scheduled_score().unwrap(),
+        2,
+    )
+    .unwrap();
+    assert_ne!(next.launch_name(), original_launch);
+    next.stop().unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
+fn shared_score_natural_completion_of_a_bounded_paced_pass() {
+    let xml = FIXTURE
+        .replace(
+            "<arrangement>",
+            "<globalOrcSco><globalSco>t 0 240</globalSco></globalOrcSco><arrangement>",
+        )
+        .replace(
+            "</blueData>",
+            "<renderEndTime>0.5</renderEndTime></blueData>",
+        );
+    let mut doc = ProjectDocument::default();
+    let loaded = doc.load_xml(&xml, "scheduled-short.blue", "scheduled-short");
+    assert!(loaded.ok, "{loaded:?}");
+    let score = doc.prepare_scheduled_score().unwrap();
+    let root = CaptureDirectory::new();
+    let path = root.0.join("natural-completion.pcm");
+    let mut session = EngineSession::start_scheduled(root.config(&path), &score, 1).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let completed = loop {
+        let snapshot = session.scheduled_state().unwrap();
+        if snapshot.transport == ScheduledTransport::Completed {
+            break snapshot;
+        }
+        assert!(matches!(
+            snapshot.transport,
+            ScheduledTransport::Playing | ScheduledTransport::Draining
+        ));
+        assert!(Instant::now() < deadline, "{snapshot:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(completed.beat, score.end_beat);
+    assert_eq!(completed.run_token, 2);
+    assert_eq!(completed.requested_revision, score.revision);
+    assert_eq!(completed.applied_revision, score.revision);
+    assert_eq!(
+        session.scheduled_state().unwrap().transport,
+        ScheduledTransport::Completed
+    );
+    session.stop().unwrap();
+    let captured = read_pcm(&path);
+    let audible = &captured[completed.origin_frame as usize..];
+    assert!(gain(audible, frame(0.08), 0.07, score.events[0].pfields[3]) > 0.11);
+}

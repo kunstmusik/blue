@@ -5,10 +5,12 @@
 mod observation;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod protocol;
+mod shared;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod unix;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod zmq;
+pub use shared::{ScheduledApplied, ScheduledState, ScheduledTransport};
 
 use std::{
     collections::HashSet,
@@ -149,34 +151,38 @@ impl From<&blue_data::project::EngineAutomationValue> for AutomationUpdate {
     }
 }
 
+fn split_csd(csd: &str) -> Result<(&str, &str), EngineError> {
+    // Accept only the compiler's ordinary envelope. Do not split arbitrary
+    // project text, raw CSD, or a second embedded orchestra.
+    let malformed = || EngineError::InvalidInput("ambiguous generated CSD sections".into());
+    let (_, body) = csd
+        .split_once("<CsoundSynthesizer>\n\n<CsInstruments>\n")
+        .ok_or_else(malformed)?;
+    let (orchestra, score) = body
+        .split_once("</CsInstruments>\n\n<CsScore>\n\n")
+        .ok_or_else(malformed)?;
+    let score = score
+        .strip_suffix("\n\n</CsScore>\n\n</CsoundSynthesizer>")
+        .ok_or_else(malformed)?;
+    for marker in [
+        "<CsInstruments>",
+        "</CsInstruments>",
+        "<CsScore>",
+        "</CsScore>",
+        "<CsoundSynthesizer>",
+        "</CsoundSynthesizer>",
+    ] {
+        if csd.matches(marker).count() != 1 {
+            return Err(malformed());
+        }
+    }
+    Ok((orchestra, score))
+}
+
 impl TryFrom<&blue_data::project::EnginePlan> for EngineProgram {
     type Error = EngineError;
     fn try_from(plan: &blue_data::project::EnginePlan) -> Result<Self, Self::Error> {
-        // Accept only the compiler's ordinary envelope. Do not split arbitrary
-        // project text, raw CSD, or a second embedded orchestra.
-        let csd = &plan.playback.csd_text;
-        let malformed = || EngineError::InvalidInput("ambiguous generated CSD sections".into());
-        let (_, body) = csd
-            .split_once("<CsoundSynthesizer>\n\n<CsInstruments>\n")
-            .ok_or_else(malformed)?;
-        let (orchestra, score) = body
-            .split_once("</CsInstruments>\n\n<CsScore>\n\n")
-            .ok_or_else(malformed)?;
-        let score = score
-            .strip_suffix("\n\n</CsScore>\n\n</CsoundSynthesizer>")
-            .ok_or_else(malformed)?;
-        for marker in [
-            "<CsInstruments>",
-            "</CsInstruments>",
-            "<CsScore>",
-            "</CsScore>",
-            "<CsoundSynthesizer>",
-            "</CsoundSynthesizer>",
-        ] {
-            if csd.matches(marker).count() != 1 {
-                return Err(malformed());
-            }
-        }
+        let (orchestra, score) = split_csd(&plan.playback.csd_text)?;
         Ok(EngineProgram {
             orchestra: orchestra.to_owned(),
             score: score.to_owned(),
@@ -397,6 +403,11 @@ type Answer = Result<EngineState, EngineError>;
 enum Command {
     State(Action, SyncSender<Answer>),
     Delivery(Delivery, SyncSender<DeliveryResult>),
+    ScheduledState(SyncSender<Result<ScheduledState, EngineError>>),
+    PublishScheduled(
+        Box<blue_data::project::ScheduledScore>,
+        SyncSender<Result<ScheduledApplied, DeliveryError>>,
+    ),
 }
 
 /// A session is tied to its launch and pass for its whole lifetime. Only a
@@ -433,7 +444,7 @@ impl EngineSession {
                 .mixer_gate_bindings
                 .as_ref()
                 .map(GateCatalog::from);
-            Self::start_with_gates(config, pass, EngineProgram::try_from(plan)?, gates)
+            Self::start_worker(config, pass, EngineProgram::try_from(plan)?, gates, None)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -448,15 +459,59 @@ impl EngineSession {
         pass: Pass,
         program: EngineProgram,
     ) -> Result<Self, EngineError> {
-        Self::start_with_gates(config, pass, program, None)
+        Self::start_worker(config, pass, program, None, None)
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
     fn start_with_gates(
         config: EngineConfig,
         pass: Pass,
         program: EngineProgram,
         gates: Option<GateCatalog>,
+    ) -> Result<Self, EngineError> {
+        Self::start_worker(config, pass, program, gates, None)
+    }
+
+    /// Start a qualified shared scheduled Score with an independent session
+    /// owner and transport. A failed admission fully retires its child.
+    pub fn start_scheduled(
+        config: EngineConfig,
+        score: &blue_data::project::ScheduledScore,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let (orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
+            Self::start_worker(
+                config,
+                Pass {
+                    document: score.document.clone(),
+                    revision: score.revision.into(),
+                    id,
+                },
+                EngineProgram {
+                    orchestra: orchestra.to_owned(),
+                    score: startup_score.to_owned(),
+                    channels: Vec::new(),
+                },
+                None,
+                Some(score.clone()),
+            )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (config, score, id);
+            Err(EngineError::UnsupportedPlatform)
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn start_worker(
+        config: EngineConfig,
+        pass: Pass,
+        program: EngineProgram,
+        gates: Option<GateCatalog>,
+        scheduled: Option<blue_data::project::ScheduledScore>,
     ) -> Result<Self, EngineError> {
         let (commands, input) = std::sync::mpsc::sync_channel(0);
         let (report, started) = std::sync::mpsc::sync_channel(1);
@@ -484,7 +539,7 @@ impl EngineSession {
             .collect();
         let worker = std::thread::Builder::new()
             .name("blue-engine".into())
-            .spawn(move || unix::run(config, program, gates, input, report, stop))
+            .spawn(move || unix::run(config, program, gates, scheduled, input, report, stop))
             .map_err(|e| EngineError::Io("Start Blue Engine worker", e))?;
         let mut session = Self {
             pass,
@@ -577,6 +632,38 @@ impl EngineSession {
     fn deliver(&mut self, action: Delivery) -> DeliveryResult {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self.commands.send(Command::Delivery(action, send)).is_err() {
+            return Err(DeliveryError::Unresolved(
+                self.join().err().unwrap_or(EngineError::Worker),
+            ));
+        }
+        let result = self.receive(receive).map_err(DeliveryError::Unresolved)?;
+        if matches!(result, Err(DeliveryError::Unresolved(_))) {
+            let _ = self.join();
+        }
+        result
+    }
+
+    /// Read the shared transport and its applied Score revision.
+    pub fn scheduled_state(&mut self) -> Result<ScheduledState, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::ScheduledState(send)).is_err() {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Publish one verified future note move and wait for its application
+    /// record. Uncertainty retires the worker before a replacement can start.
+    pub fn publish_scheduled(
+        &mut self,
+        score: blue_data::project::ScheduledScore,
+    ) -> Result<ScheduledApplied, DeliveryError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::PublishScheduled(Box::new(score), send))
+            .is_err()
+        {
             return Err(DeliveryError::Unresolved(
                 self.join().err().unwrap_or(EngineError::Worker),
             ));

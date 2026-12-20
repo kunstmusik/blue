@@ -413,6 +413,12 @@ impl Project {
         )?)
     }
 
+    /// Prepare a detached, bounded scheduled Score. No host code executes.
+    #[wasm_bindgen(js_name=prepareScheduledScore)]
+    pub fn prepare_scheduled_score(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.prepare_scheduled_score()?)?)
+    }
+
     /// Replay only the pure Rust part with responses from this operation.
     /// The JS owner performs each external request once outside this borrow.
     /// An optional JSON object supplies verified channel counts by authored path.

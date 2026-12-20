@@ -226,6 +226,10 @@ impl Player {
     }
 
     pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {
+        if let Some((document, LiveEdit::ScheduledNoteMove)) = edit {
+            self.request_note_move(document);
+            return;
+        }
         if let Some((document, kind)) = edit
             && let Some(live) = self.live.as_mut()
             && self.position.is_some()

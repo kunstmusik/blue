@@ -232,6 +232,13 @@ enum Action {
     RestoreNoteDetails(NoteDetailsHistory),
 }
 
+impl PianoRollAction {
+    pub(in crate::project) fn is_single_note_move(&self) -> bool {
+        matches!(&self.0, Action::Edit(PianoRollEdit::MoveNote { .. }))
+            || matches!(&self.0, Action::Edit(PianoRollEdit::MoveNotes { notes }) if notes.len() == 1)
+    }
+}
+
 impl From<PianoRollEdit> for PianoRollAction {
     fn from(edit: PianoRollEdit) -> Self {
         Self(Action::Edit(edit))

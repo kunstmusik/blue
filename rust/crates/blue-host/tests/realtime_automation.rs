@@ -486,6 +486,9 @@ impl<'a> LivePcm<'a> {
             LiveEdit::Automation => {
                 unreachable!("use the automation projection for definition updates")
             }
+            LiveEdit::ScheduledNoteMove => {
+                unreachable!("scheduled note moves use a separate shared Score pass")
+            }
         }
         self.authored = authored;
     }

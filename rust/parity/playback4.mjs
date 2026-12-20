@@ -1,10 +1,14 @@
 // TypeScript's Channel instance numbers change on every new project. Map
 // these references to the persistent level IDs, including signature edges.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { scheduledScoreSummary } from './exercise.mjs';
 import { portableMap } from './meters63.mjs';
 import { referenceRequire } from './reference-build.mjs';
 const { sortSubChannelsForRendering } = referenceRequire('mixer/mute-solo-policy.js');
 const { getTrackOwnerParameters } = referenceRequire('automation/project-parameter-catalog.js');
 const { buildRuntimeScoreCSD } = referenceRequire('blue-data/csd-policy.js');
+const { prepareSharedScore } = referenceRequire('score/runtime-score.js');
 
 export function playback(result, project) {
   const start = project.getRenderStartTime();
@@ -158,7 +162,77 @@ export function runtimeReference(p) {
   return { scheduled: compile(false), shared: compile(true) };
 }
 
+export function scheduledScoreReference(p, moves) {
+  const prepare = () => {
+    const prepared = prepareSharedScore(p);
+    assert.ok(prepared.eligible, prepared.reason);
+    const summary = scheduledScoreSummary(prepared);
+    assert.equal(summary.tempo.length, 1);
+    // Shared v1's scheduled mode requires a fixed point. With no successor
+    // the TypeScript final segment flag has no tempo effect.
+    summary.tempo = summary.tempo.map((point) => ({ ...point, linear: false }));
+    // The broader TypeScript prepareSharedScore installs an unused clip
+    // conditioner. This Score-only preparation has no readers or Clip targets.
+    const conditioner = /^opcode BlueAudioClipCondition,[^\n]*\n[\s\S]*?^endop\n/m;
+    for (const name of ['startup', 'startupDependencySignature']) {
+      const body = summary[name].replace(conditioner, '');
+      assert.ok(!body.includes('BlueAudioClipCondition'));
+      summary[name] = body;
+    }
+    return { summary, keys: prepared.events.map(({ key }) => key) };
+  };
+  const initial = prepare();
+  const states = [initial.summary];
+  for (const start of moves) {
+    p.getScore()[0][0][0].getNotes()[1].setStart(start);
+    const state = prepare();
+    assert.equal(state.keys.length, initial.keys.length);
+    assert.deepEqual(new Set(state.keys), new Set(initial.keys));
+    assert.equal(state.summary.events[state.keys.indexOf(initial.keys[1])].startBeat, start);
+    states.push(state.summary);
+  }
+  return states;
+}
+
 export function playbackCases({ add, canonical, sparse, replace, rejectSubset }) {
+  const scheduled = readFileSync(
+    new URL('../fixtures/scheduled-piano-roll.blue', import.meta.url),
+    'utf8',
+  );
+  add(
+    'qualified scheduled piano roll',
+    scheduled.replace(
+      '</blueData>',
+      '<renderStartTime>0</renderStartTime><renderEndTime>18</renderEndTime></blueData>',
+    ),
+    { scheduledScoreMoves: [11, 17, 9, 11] },
+  );
+  add(
+    'qualified scheduled piano roll fixed authored tempo',
+    scheduled.replace(
+      '<arrangement>',
+      '<globalOrcSco><globalSco>t 0 240</globalSco></globalOrcSco><arrangement>',
+    ),
+    { scheduledScoreMoves: [11] },
+  );
+  add(
+    'qualified scheduled piano roll fractional duration',
+    scheduled.replace('<duration>0.5</duration>', '<duration>0.3333333333333333</duration>'),
+    { scheduledScoreMoves: [11] },
+  );
+  add(
+    'scheduled score defers enabled mixer',
+    readFileSync(new URL('../fixtures/mixer-insert-study.blue', import.meta.url), 'utf8'),
+    { scheduledScoreFallback: true },
+  );
+  add(
+    'scheduled score defers reusable automation binding',
+    readFileSync(new URL('../fixtures/automation-gain.blue', import.meta.url), 'utf8').replace(
+      'automationEnabled="false"',
+      'automationEnabled="true"',
+    ),
+    { scheduledScoreFallback: true },
+  );
   const tempo = replace(
     canonical,
     '<tempoMap>\n        <enabled>false',

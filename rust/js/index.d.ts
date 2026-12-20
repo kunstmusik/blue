@@ -56,6 +56,7 @@ export interface ProjectBindings {
     /** Standalone realtime CSD and optional meter bindings as JSON. */
     toRealtimeCSD?(options?: string): string;
     toDiskCSD(): string;
+    prepareScheduledScore(): string;
     compileStep(
       disk: boolean,
       replies: string,
@@ -958,6 +959,31 @@ export interface StandaloneCsdResult {
   meterBindingMap?: MeterBindingMap;
 }
 
+export interface ScheduledScoreEvent {
+  /** Lossless session-local wire identity. */
+  key: string;
+  sourceOrder: number;
+  placement: string;
+  note: string;
+  startBeat: number;
+  endBeat: number;
+  pfields: number[];
+}
+
+export interface ScheduledScore {
+  document: string;
+  revision: number;
+  startup: StandaloneCsdResult;
+  startupDependencySignature: string;
+  instrumentNumbers: number[];
+  startBeat: number;
+  endBeat: number;
+  bounded: boolean;
+  tailSeconds: number;
+  tempo: { beat: number; bpm: number; linear: boolean }[];
+  events: ScheduledScoreEvent[];
+}
+
 export class BlueProject {
   constructor(bindings: ProjectBindings);
   load(xml: string, label: string, idPrefix: string): LoadReport;
@@ -1015,6 +1041,8 @@ export class BlueProject {
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;
+  /** Prepare a qualified schedule from committed state without running anything. */
+  prepareScheduledScore(): ScheduledScore;
   compile(options?: CompileOptions): Promise<string>;
   /** Generate the standalone score and optional meter bindings in one session. */
   compileWithBindings(options?: CompileOptions & CsdOptions): Promise<StandaloneCsdResult>;

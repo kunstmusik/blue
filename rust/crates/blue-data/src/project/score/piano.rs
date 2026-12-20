@@ -369,6 +369,40 @@ impl Piano {
         }
     }
 
+    pub(super) fn qualifies_scheduled_template(&self, target: u32) -> bool {
+        let target = target.to_string();
+        let qualified = |template: &str| {
+            let template = template.trim();
+            if template.contains(['\r', '\n']) {
+                return false;
+            }
+            let Some(body) = template.strip_prefix('i') else {
+                return false;
+            };
+            let mut fields = body.split_whitespace();
+            let instrument = fields.next();
+            let matches_target = instrument == Some(target.as_str())
+                || (instrument == Some("<INSTR_ID>") && self.instrument.trim() == target);
+            matches_target
+                && fields.next() == Some("<START>")
+                && fields.next() == Some("<DUR>")
+                && fields.clone().count() >= 2
+                && fields.all(|field| {
+                    field.parse::<f64>().is_ok_and(f64::is_finite)
+                        || field == "<FREQ>"
+                        || field
+                            .strip_prefix('<')
+                            .and_then(|name| name.strip_suffix('>'))
+                            .is_some_and(|name| self.defs.iter().any(|def| def.field_name == name))
+                })
+        };
+        qualified(&self.template)
+            && self
+                .events
+                .iter()
+                .all(|note| note.template.as_deref().is_none_or(qualified))
+    }
+
     pub fn lines(&self) -> impl Iterator<Item = std::result::Result<String, CompileError>> + '_ {
         let count = self.degree_count() as i64;
         // Match Electron's trimmed decimal-prefix test for <INSTR_ID>.

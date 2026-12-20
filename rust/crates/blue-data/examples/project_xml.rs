@@ -9,7 +9,7 @@ use blue_data::project::{
     AutomationScaleEdge, ChangeKind, CsdOptions, EditError, InstrumentEdit, LayerEdit, MarkerEdit,
     MarkerPatch, MarkerState, ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit,
     PianoRollEdit, PianoRollTarget, PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation,
-    SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
+    ScheduledScore, SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,6 +38,10 @@ struct Case {
     playback: bool,
     #[serde(default)]
     runtime: bool,
+    #[serde(rename = "scheduledScoreMoves")]
+    scheduled_score_moves: Option<Vec<f64>>,
+    #[serde(default, rename = "scheduledScoreFallback")]
+    scheduled_score_fallback: bool,
     #[serde(default, rename = "requiresHost")]
     requires_host: bool,
     #[serde(rename = "markerEdits")]
@@ -1080,6 +1084,59 @@ fn automation_playback_state(doc: &ProjectDocument, times: &[f64]) -> Value {
     }
 }
 
+fn scheduled_score_summary(plan: &ScheduledScore) -> Value {
+    json!({
+        "startup": plan.startup.csd_text,
+        "startupDependencySignature": plan.startup_dependency_signature,
+        "instrumentNumbers": plan.instrument_numbers,
+        "startBeat": plan.start_beat,
+        "endBeat": plan.end_beat,
+        "bounded": plan.bounded,
+        "tailSeconds": plan.tail_seconds,
+        "tempo": plan.tempo,
+        "events": plan.events.iter().map(|event| json!({
+            "sourceOrder": event.source_order,
+            "startBeat": event.start_beat,
+            "endBeat": event.end_beat,
+            "pfields": event.pfields,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn exercise_scheduled_score(doc: &mut ProjectDocument, moves: Vec<f64>) -> Vec<Value> {
+    let mut previous = doc.prepare_scheduled_score().unwrap();
+    let mut states = vec![scheduled_score_summary(&previous)];
+    let target = doc.piano_roll_targets().remove(0).id;
+    let note = doc.piano_roll(&target).unwrap().notes[1].clone();
+    for start in moves {
+        let patch = doc.piano_roll_patch(
+            target.clone(),
+            PianoRollEdit::MoveNote {
+                index: 1,
+                start,
+                octave: note.octave,
+                scale_degree: note.scale_degree,
+            },
+        );
+        let change = doc
+            .submit(ProjectOperation::PianoRoll(patch))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            change.inverse.live_edit(),
+            Some(blue_data::project::LiveEdit::ScheduledNoteMove)
+        );
+        let current = doc.prepare_scheduled_score().unwrap();
+        assert_eq!(
+            current.note_move_from(&previous).unwrap().new_start_beat,
+            start
+        );
+        states.push(scheduled_score_summary(&current));
+        previous = current;
+    }
+    states
+}
+
 fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     let previous = doc.project().map(|p| p.save_xml());
     let report = doc.load_xml(&case.xml, &case.name, &case.prefix);
@@ -1092,6 +1149,14 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             case.name
         );
         return json!({"report":report});
+    }
+    if let Some(moves) = case.scheduled_score_moves {
+        return json!({"report": report, "scheduledScore": exercise_scheduled_score(doc, moves)});
+    }
+    if case.scheduled_score_fallback {
+        assert!(doc.prepare_scheduled_score().is_err());
+        let ordinary = doc.to_realtime_engine_plan().is_ok();
+        return json!({"report": report, "scheduledScore": {"ordinary": ordinary}});
     }
     if let Some(edits) = case.pattern_grid_steps {
         return json!({
