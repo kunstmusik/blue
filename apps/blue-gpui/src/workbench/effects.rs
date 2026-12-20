@@ -4,7 +4,9 @@ pub(super) mod definition;
 mod frame;
 pub(super) use frame::EffectFrame;
 
-use super::{Playback, Workbench, bsb::BsbSurface, files, frames, orchestra::FinishField};
+use super::{
+    EditOwner, Playback, Workbench, bsb::BsbSurface, files, frames, orchestra::FinishField,
+};
 use blue_data::project::{MixerEntryKind, ProjectOperation};
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -90,6 +92,13 @@ impl Workbench {
         let Some(id) = surface.read(cx).field_id() else {
             return true;
         };
+        let owner = EditOwner::Effect(target);
+        if surface.read(cx).pending_field(cx)
+            && (!self.project_accepts_editor_edits(window, cx)
+                || !self.allow_publication(owner, window, cx))
+        {
+            return false;
+        }
         let handle = slot.handle;
         let prepare = |win: &mut Window, cx: &mut App| {
             self.owns_effect(target, win, cx)
@@ -105,9 +114,7 @@ impl Workbench {
         };
         match attempt {
             Some(Ok(Some(op))) => {
-                if !self.ready_for_arrangement(window, cx)
-                    || !self.publish_effect_field(target, op, window, cx)
-                {
+                if !self.run_prepared_project_command(op.into(), owner, window, cx) {
                     return false;
                 }
             }
@@ -122,21 +129,6 @@ impl Workbench {
             surface.update(cx, |s, cx| s.cancel_field(cx));
         }
         true
-    }
-
-    fn publish_effect_field(
-        &mut self,
-        target: &str,
-        op: ProjectOperation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.run_prepared_project_command(
-            op.into(),
-            Some(super::PreparedField::Effect(target)),
-            window,
-            cx,
-        )
     }
 
     pub(super) fn settle_effects(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -344,7 +336,7 @@ impl Workbench {
                         .open
                         .values()
                         .any(|slot| slot.surface == *source)
-                        && this.ready_for_arrangement(window, cx)
+                        && this.project_accepts_editor_edits(window, cx)
                         && this.settle_timeline_edits(window, cx)
                     {
                         this.project_command(op.clone().into(), window, cx);
@@ -356,8 +348,12 @@ impl Workbench {
                 surface,
                 window,
                 |this, source, request: &FinishField, window, cx| {
-                    if source.read(cx).field_id() == Some(request.0) {
-                        this.settle_effects(window, cx);
+                    if source.read(cx).field_id() == Some(request.0)
+                        && let Some(target) = this.effects.open.iter().find_map(|(target, slot)| {
+                            (slot.surface == *source).then(|| target.clone())
+                        })
+                    {
+                        this.settle_effect(&target, window, cx);
                     }
                 },
             ),

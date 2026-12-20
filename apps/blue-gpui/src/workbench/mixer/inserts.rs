@@ -49,6 +49,17 @@ impl Scope {
             && panel.stamp(cx).as_ref() == Some(&self.stamp)
     }
 
+    pub(super) fn advance_after_draft(&mut self, stamp: super::Stamp) -> Option<()> {
+        if stamp.document != self.stamp.document
+            || (stamp.revision != self.stamp.revision
+                && self.stamp.revision.checked_add(1) != Some(stamp.revision))
+        {
+            return None;
+        }
+        self.stamp = stamp;
+        Some(())
+    }
+
     pub(super) fn operation(&self, op: MixerEdit) -> ProjectOperation {
         ProjectOperation::Mixer(MixerPatch {
             document: self.stamp.document.clone(),
@@ -124,12 +135,7 @@ impl MixerPanel {
         cx: &mut Context<Self>,
     ) {
         if scope.current(self, window, cx) && !self.project.read(cx).prompt_active() {
-            cx.emit(super::Request {
-                presentation: scope.presentation,
-                window: scope.window,
-                op: scope.operation(op),
-                media_revision: None,
-            });
+            cx.emit(super::Request::new(self, scope, op, None));
         }
     }
 
@@ -154,9 +160,8 @@ impl MixerPanel {
         if scope.current(self, window, cx) && !self.project.read(cx).prompt_active() {
             cx.emit(super::OpenEffect {
                 view,
-                presentation: scope.presentation,
-                window: scope.window,
-                stamp: scope.stamp.clone(),
+                scope: scope.clone(),
+                input: self.draft_id(),
                 target: target.to_owned(),
             });
         }

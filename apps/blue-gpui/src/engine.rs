@@ -215,6 +215,8 @@ impl Drop for Process {
 
 #[derive(Default)]
 pub struct Player {
+    #[cfg(test)]
+    test_meter_frame: Option<MeterFrame>,
     run: Option<Performance>,
     position: Option<f64>,
     pending: Option<Arc<AtomicBool>>,
@@ -313,6 +315,10 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
+        #[cfg(test)]
+        {
+            self.test_meter_frame = None;
+        }
         self.position = None;
         if let Some(pending) = self.pending.take() {
             pending.store(true, Ordering::Release);
@@ -350,7 +356,16 @@ impl Player {
         self.launch_project(source, cwd, looping, Some(layout), cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_meter_frame(&mut self, frame: MeterFrame) {
+        self.test_meter_frame = Some(frame);
+    }
+
     pub(crate) fn consume_meters(&self) -> MeterObservation {
+        #[cfg(test)]
+        if let Some(frame) = &self.test_meter_frame {
+            return MeterObservation::Data(frame.clone());
+        }
         match &self.run {
             None => MeterObservation::Idle,
             Some(run) => run

@@ -10,6 +10,7 @@ use gpui_kit::*;
 #[derive(Clone)]
 pub(in crate::workbench) struct NewEffect {
     scope: Scope,
+    input: Option<EntityId>,
     pub(in crate::workbench) channel: String,
     pub(in crate::workbench) tap: MixerTap,
 }
@@ -65,6 +66,7 @@ impl MixerPanel {
         {
             cx.emit(NewEffect {
                 scope: scope.clone(),
+                input: self.draft_id(),
                 channel: channel.id.clone(),
                 tap: chain.tap,
             });
@@ -152,12 +154,15 @@ impl Workbench {
                 view,
                 window,
                 move |this, view, request: &NewEffect, window, cx| {
-                    if !this.active_panel(panel, cx)
-                        || !request.current(view.read(cx), this.panel_window(panel, cx), cx)
-                        || !this.ready_for_arrangement(window, cx)
+                    let current = |this: &Self, window: &mut Window, cx: &mut App| {
+                        this.mixer_scope_current(panel, view, &request.scope, window, cx)
+                            && request.current(view.read(cx), this.panel_window(panel, cx), cx)
+                    };
+                    if request.input != view.read(cx).draft_id()
+                        || !current(this, window, cx)
+                        || !this.project_accepts_editor_edits(window, cx)
                         || !this.settle_timeline_edits(window, cx)
-                        || !this.active_panel(panel, cx)
-                        || !request.current(view.read(cx), this.panel_window(panel, cx), cx)
+                        || !current(this, window, cx)
                     {
                         return;
                     }
@@ -195,31 +200,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current = |this: &Self, cx: &App| {
-            this.active_panel(panel, cx)
-                && request
-                    .scope
-                    .live(view.read(cx), this.panel_window(panel, cx), cx)
+        let current = |this: &Self, window: &mut Window, cx: &mut App| {
+            this.mixer_scope_current(panel, view, &request.scope, window, cx)
                 && view.read(cx).selected_in(request.chain).map(|e| &e.id)
                     == request.anchor.as_ref()
         };
         // Never take a stale snapshot or turn a rejected cut into the
         // publication of an unrelated field (which would also erase redo).
-        if !current(self, cx)
-            || !self.ready_for_arrangement(window, cx)
-            || !self.allow_publication(None, false, window, cx)
+        if !current(self, window, cx)
+            || !self.project_accepts_editor_edits(window, cx)
+            || !self.allow_publication(super::super::EditOwner::MixerControl, window, cx)
         {
             return;
         }
-        if self.property_draft(cx) || self.score_editor_draft(cx) || self.timeline_renaming(cx) {
-            files::alert(
-                "Finish the pending score edit before transferring a mixer insert.",
-                window,
-                cx,
-            );
-            return;
-        }
-        if !self.settle_timeline_edits(window, cx) || !current(self, cx) {
+        if !self.settle_timeline_edits(window, cx) || !current(self, window, cx) {
             return;
         }
         let project = view.read(cx).project.clone();

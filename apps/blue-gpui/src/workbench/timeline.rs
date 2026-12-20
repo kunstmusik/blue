@@ -276,6 +276,7 @@ struct TimelineWork {
 }
 
 pub(super) struct Timeline {
+    owner: WeakEntity<super::Workbench>,
     #[cfg(test)]
     work: TimelineWork,
     pub(super) roll_draft: bool,
@@ -309,10 +310,25 @@ struct Section<'a> {
 }
 
 impl Timeline {
+    fn inline_draft_blocked(&self, cx: &App) -> bool {
+        self.roll_draft
+            || self.mixer_draft
+            || self
+                .owner
+                .upgrade()
+                .is_some_and(|owner| owner.read(cx).effect_editing(cx))
+    }
+
+    #[cfg(test)]
+    pub(super) fn score_rebuild_count(&self) -> usize {
+        self.work.score_changes
+    }
+
     pub(super) fn new(
         project: Entity<ProjectEditor>,
         groups: Vec<TimelineGroup>,
         player: Entity<Player>,
+        owner: WeakEntity<super::Workbench>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.subscribe(
@@ -353,6 +369,7 @@ impl Timeline {
         Self {
             #[cfg(test)]
             work: TimelineWork::default(),
+            owner,
             player,
             follow_playhead: true,
             roll_draft: false,

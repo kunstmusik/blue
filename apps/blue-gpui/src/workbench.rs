@@ -1,5 +1,6 @@
 mod clipboard;
 mod dock_commands;
+mod drafts;
 mod frame_actions;
 mod frames;
 mod geometry;
@@ -29,7 +30,7 @@ mod orchestra;
 use crate::style::unit;
 use orchestra::Orchestra;
 mod timeline;
-use timeline::{PickScore, SelectScores, Timeline};
+use timeline::Timeline;
 pub(crate) mod transport;
 
 use crate::{
@@ -200,8 +201,10 @@ struct ProjectPanels {
 /// The inline owner has already validated its field and its presentation.
 /// Other fields must stay recoverable until this publication succeeds.
 #[derive(Clone, Copy)]
-enum PreparedField<'a> {
-    Mixer,
+enum EditOwner<'a> {
+    Project,
+    Orchestra,
+    MixerField,
     MixerControl,
     Effect(&'a str),
 }
@@ -231,13 +234,6 @@ pub struct Workbench {
 }
 
 impl Workbench {
-    fn prepare_mixer_control(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Reject competing text before settling any editor.
-        // A pristine editor still needs to release its old revision.
-        self.allow_publication(Some(PreparedField::MixerControl), false, window, cx)
-            && self.settle_timeline_edits(window, cx)
-    }
-
     fn preview_range(&self, cx: &App) -> Option<blue_data::project::RenderRange> {
         self.timeline.as_ref()?.read(cx).preview_range(cx)
     }
@@ -331,93 +327,11 @@ impl Workbench {
                 let mut score_editor = None;
                 if let Some(history) = preview.read(cx).history() {
                     let groups = history.document().keyed_score_timeline();
-                    let score =
-                        cx.new(|cx| Timeline::new(preview.clone(), groups, player.clone(), cx));
-                    subscriptions.push(Self::subscribe_main(
-                        cx,
-                        &score,
-                        window,
-                        |this, _, event: &PickScore, window, cx| {
-                            if !Self::owns_window(window, cx) {
-                                return;
-                            }
-                            let Playback::Project(preview) = &this.playback else {
-                                return;
-                            };
-                            preview.update(cx, |p, cx| {
-                                p.request_switch(
-                                    crate::project::Target::Score(event.0.clone()),
-                                    window,
-                                    cx,
-                                )
-                            });
-                        },
-                    ));
-                    subscriptions.push(Self::subscribe_main(
-                        cx,
-                        &score,
-                        window,
-                        |this, _, event: &SelectScores, window, cx| {
-                            if Self::owns_window(window, cx)
-                                && let Playback::Project(project) = &this.playback
-                            {
-                                project.update(cx, |p, cx| {
-                                    p.request_switch(Target::Scores(event.0.clone()), window, cx)
-                                });
-                            }
-                        },
-                    ));
-                    subscriptions.push(Self::subscribe_main(
-                        cx,
-                        &score,
-                        window,
-                        |this, _, event: &timeline::InspectObject, window, cx| {
-                            if Self::owns_window(window, cx)
-                                && let Playback::Project(project) = &this.playback
-                            {
-                                project.update(cx, |p, cx| {
-                                    p.request_switch(Target::Object(event.0.clone()), window, cx)
-                                });
-                            }
-                        },
-                    ));
-                    subscriptions.push(Self::subscribe_main(
-                        cx,
-                        &score,
-                        window,
-                        |this, score, event: &timeline::Navigate, window, cx| {
-                            if Self::owns_window(window, cx)
-                                && this.settle_timeline_edits(window, cx)
-                                && let Playback::Project(project) = &this.playback
-                                && project.update(cx, |p, cx| p.clear_for_navigation(window, cx))
-                            {
-                                score.update(cx, |s, cx| s.navigate(event.0.clone(), cx));
-                            }
-                        },
-                    ));
-                    subscriptions.push(Self::subscribe_main(
-                        cx,
-                        &score,
-                        window,
-                        Self::score_clipboard_command,
-                    ));
-                    subscriptions.push(Self::subscribe_main(
-                        cx,
-                        &score,
-                        window,
-                        |this, _, operation: &ProjectOperation, window, cx| {
-                            this.project_command(operation.clone().into(), window, cx);
-                        },
-                    ));
-                    subscriptions.push(Self::observe_main(
-                        cx,
-                        &score,
-                        window,
-                        |this, _, window, cx| {
-                            this.sync_native_menu(window, cx);
-                            cx.notify();
-                        },
-                    ));
+                    let owner = cx.weak_entity();
+                    let score = cx.new(|cx| {
+                        Timeline::new(preview.clone(), groups, player.clone(), owner, cx)
+                    });
+                    subscriptions.extend(Self::bind_timeline(&score, window, cx));
                     timeline = Some(score.clone());
                     let tab = pane(PanelKey::Score, score, PaneFocus::TrackContainer, cx);
                     timeline_pane = Some(tab.clone());
@@ -430,18 +344,9 @@ impl Workbench {
                         PaneFocus::TrackContainer,
                         cx,
                     );
-                    subscriptions.push(Self::subscribe_main(
-                        cx,
-                        &orchestra_tab,
-                        window,
-                        |this, _, _: &PaneActivity, window, cx| {
-                            this.orchestra_layout_changed(cx);
-                            this.reflow(window, cx);
-                        },
-                    ));
                     subscriptions.extend(Self::bind_arrangement(
                         &instruments,
-                        orchestra_tab.entity_id().into(),
+                        &orchestra_tab,
                         window,
                         cx,
                     ));
@@ -547,125 +452,7 @@ impl Workbench {
         if let Some(view) = &mixer {
             let tab = pane(PanelKey::Mixer, view.clone(), PaneFocus::TrackContainer, cx);
             let id = tab.entity_id().into();
-            // Layer and marker editors publish on blur and relinquish their text.
-            // Prevent them from starting while Mixer has a competing draft.
-            let mut editing = false;
-            subscriptions.push(Self::observe_main(
-                cx,
-                view,
-                window,
-                move |this, _, window, cx| {
-                    let next = this.mixer_editing(cx);
-                    if editing == next {
-                        return;
-                    }
-                    editing = next;
-                    if let Some(timeline) = &this.timeline {
-                        timeline.update(cx, |t, _| t.mixer_draft = editing);
-                    }
-                    this.update_edited(window, cx);
-                    cx.notify();
-                },
-            ));
-            subscriptions.push(Self::subscribe_main(
-                cx,
-                &tab,
-                window,
-                |this, _, _: &PaneActivity, _, cx| this.mixer_layout_changed(cx),
-            ));
-            subscriptions.push(Self::subscribe_main(
-                cx,
-                view,
-                window,
-                |this, _, event: &mixer::FinishDraft, window, cx| {
-                    this.settle_mixer(Some(event.0), window, cx);
-                },
-            ));
-            subscriptions.push(Self::subscribe_main(
-                cx,
-                view,
-                window,
-                move |this, view, request: &mixer::Request, window, cx| {
-                    if this.active_panel(id, cx)
-                        && let Some(request) = this.prepare_mixer_request(
-                            request,
-                            view,
-                            this.panel_window(id, cx),
-                            window,
-                            cx,
-                        )
-                        && this.prepare_mixer_control(window, cx)
-                        && this.active_panel(id, cx)
-                        && request.current(view.read(cx), this.panel_window(id, cx), cx)
-                        && this.run_prepared_project_command(
-                            request.op.clone().into(),
-                            Some(PreparedField::MixerControl),
-                            window,
-                            cx,
-                        )
-                    {
-                        this.in_panel_window(id, window, cx, |window, cx| {
-                            view.update(cx, |v, cx| {
-                                v.follow_move(&request.op, window, cx);
-                                v.follow_send(&request.op, window, cx);
-                            });
-                        });
-                    } else {
-                        view.update(cx, |v, cx| v.reject_send(&request.op, cx));
-                    }
-                },
-            ));
-            subscriptions.push(Self::subscribe_main(
-                cx,
-                view,
-                window,
-                move |this, view, request: &mixer::RoutingRequest, window, cx| {
-                    this.publish_mixer_routing(id, view, request, window, cx);
-                },
-            ));
-            subscriptions.push(Self::subscribe_main(
-                cx,
-                view,
-                window,
-                move |this, view, request: &mixer::OpenEffect, window, cx| {
-                    if this.active_panel(id, cx)
-                        && request.current(view.read(cx), this.panel_window(id, cx), cx)
-                    {
-                        match request.view {
-                            mixer::EffectView::Interface => {
-                                this.open_effect(&request.target, window, cx)
-                            }
-                            mixer::EffectView::Definition => {
-                                if !this.ready_for_arrangement(window, cx)
-                                    || !this.settle_timeline_edits(window, cx)
-                                    || !this.active_panel(id, cx)
-                                    || !request.current(
-                                        view.read(cx),
-                                        this.panel_window(id, cx),
-                                        cx,
-                                    )
-                                {
-                                    return;
-                                }
-                                let Playback::Project(project) = &this.playback else {
-                                    return;
-                                };
-                                let owner = cx.weak_entity();
-                                this.in_panel_window(id, window, cx, |win, cx| {
-                                    effects::definition::open(
-                                        owner,
-                                        project.clone(),
-                                        request.clone(),
-                                        win,
-                                        cx,
-                                    )
-                                });
-                            }
-                        }
-                    }
-                },
-            ));
-            subscriptions.extend(Self::bind_mixer_transfers(id, view, window, cx));
+            subscriptions.extend(Self::bind_mixer(id, view, &tab, window, cx));
             bottom.push(tab);
         }
         let groups = [
@@ -948,230 +735,20 @@ impl Workbench {
         }
     }
 
-    // Take a snapshot outside Timeline's update so the document command can
-    // complete synchronously before a pending save, history move or close.
-    fn settle_timeline_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.settle_editor_drafts(window, cx) {
-            return false;
-        }
-        let Some(timeline) = self.timeline.clone() else {
-            return true;
-        };
-        let edit = timeline
-            .read(cx)
-            .marker_rename_patch(cx)
-            .map(ProjectOperation::Marker)
-            .or_else(|| {
-                timeline
-                    .read(cx)
-                    .layer_draft_patch(cx)
-                    .map(ProjectOperation::Layer)
-            });
-        if let Some(edit) = edit
-            && !self.run_project_command(edit.into(), window, cx)
-        {
-            return false;
-        }
-        self.in_view_window(PanelKey::Score, window, cx, |window, cx| {
-            timeline.update(cx, |t, cx| {
-                t.finish_marker_rename(window, cx);
-                t.finish_layer_activity(window, cx);
-            });
-        })
-        .is_some()
-    }
-
-    fn timeline_renaming(&self, cx: &App) -> bool {
-        self.timeline.as_ref().is_some_and(|timeline| {
-            let timeline = timeline.read(cx);
-            timeline.marker_renaming() || timeline.layer_renaming()
-        })
-    }
-
-    fn redo_blocked_by_draft(&self, cx: &App) -> bool {
-        self.mixer_editing(cx)
-            || self.score_editor_draft(cx)
-            || self.arrangement_dirty(cx)
-            || self.effect_dirty(cx)
-    }
-
-    fn history_actions(&self, project: Option<&ProjectEditor>, cx: &App) -> (bool, bool) {
-        let Some(history) = project
-            .filter(|p| !p.pending(cx))
-            .and_then(ProjectEditor::history)
-        else {
-            return (false, false);
-        };
-        let blocks_redo = self.redo_blocked_by_draft(cx);
-        let can_undo = blocks_redo
-            || self.property_draft(cx)
-            || self.timeline_renaming(cx)
-            || history.undo_label().is_some();
-        let can_redo = !blocks_redo && history.redo_label().is_some();
-        (can_undo, can_redo)
-    }
-
-    fn project_command(&mut self, cmd: Command<'_>, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_project_command(cmd, window, cx);
-    }
-
-    fn apply_project_command(
-        &mut self,
-        cmd: Command<'_>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.owns_project_window(window, cx) {
-            return false;
-        }
-        let Playback::Project(preview) = &self.playback else {
-            return false;
-        };
-        if !matches!(cmd, Command::Operation(..))
-            && let Some(panel) = self.score_panel()
-        {
-            panel.cancel_preview(cx);
-        }
-        // The separate Details and Orchestra buffer can temporarily disable
-        // inspector and roll inputs. Discard must leave their drafts intact.
-        if matches!(cmd, Command::Discard)
-            && preview.read(cx).pending(cx)
-            && (self.score_editor_draft(cx)
-                || self.property_draft(cx)
-                || self.arrangement_editing(cx)
-                || self.mixer_editing(cx)
-                || self.effect_editing(cx))
-        {
-            return self.run_project_command(cmd, window, cx);
-        }
-        // Publishing an editor draft would drop the redo branch before we
-        // could replay it. Leave both intact for an explicit choice.
-        if matches!(cmd, Command::Redo) && self.redo_blocked_by_draft(cx) {
-            return false;
-        }
-        // Publishing a property changes the revision. A previously prepared
-        // gesture must then wait for a new press on the current geometry.
-        if matches!(
-            &cmd,
-            Command::Operation(op, _) if matches!(op.as_ref(),
-                ProjectOperation::PatternGrid(_) | ProjectOperation::PianoRoll(_)
-            )
-        ) && self.timeline_renaming(cx)
-        {
-            self.settle_timeline_edits(window, cx);
-            return false;
-        }
-        if matches!(cmd, Command::Operation(..))
-            && (self.mixer_editing(cx)
-                || self.property_draft(cx)
-                || self.score_editor_draft(cx)
-                || self.arrangement_dirty(cx)
-                || self.effect_dirty(cx))
-        {
-            self.settle_editor_drafts(window, cx);
-            return false;
-        }
-        if matches!(cmd, Command::Save) {
-            if self.picking {
-                return false;
-            }
-            if preview.read(cx).path().is_none() {
-                self.save_as(window, cx);
-                return false;
-            }
-        }
-        // Project history cancels a transient color or resize preview. A
-        // newly committed preview here would discard the pending redo branch.
-        if matches!(cmd, Command::Undo | Command::Redo)
-            && let Some(timeline) = &self.timeline
-            && !timeline.read(cx).layer_renaming()
-        {
-            self.in_view_window(PanelKey::Score, window, cx, |window, cx| {
-                timeline.update(cx, |t, cx| t.finish_layer_activity(window, cx));
-            });
-        }
-        if matches!(
-            cmd,
-            Command::Save
-                | Command::SaveAs(_)
-                | Command::Undo
-                | Command::Redo
-                | Command::Apply
-                | Command::Discard
-        ) && !self.settle_timeline_edits(window, cx)
-        {
-            return false;
-        }
-        self.run_project_command(cmd, window, cx)
-    }
-
-    fn run_project_command(
-        &mut self,
-        cmd: Command<'_>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.run_prepared_project_command(cmd, None, window, cx)
-    }
-
-    // A conflicting owner must be caught before validation that may close
-    // a field, and again at publication when the prepared command arrives.
-    fn allow_publication(
-        &self,
-        field: Option<PreparedField<'_>>,
-        arrangement: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        let effect = match field {
-            Some(PreparedField::Effect(target)) => Some(target),
-            _ => None,
-        };
-        let conflict = if self.other_effect_dirty(effect, cx) {
-            Some(
-                "Finish the edit in the effect window or press Escape there before applying another change.",
-            )
-        } else if self.mixer_editing(cx) && !matches!(field, Some(PreparedField::Mixer)) {
-            Some("Finish the pending Mixer edit or press Escape in its field first.")
-        } else if !arrangement && self.arrangement_dirty(cx) {
-            Some(
-                "Finish the edit in Orchestra or press Escape in its field before applying another change.",
-            )
-        } else if field.is_some()
-            && (self.property_draft(cx)
-                || self.score_editor_draft(cx)
-                || self.timeline_renaming(cx))
-        {
-            Some("Finish the pending score edit or press Escape in its field first.")
-        } else {
-            None
-        };
-        if let Some(message) = conflict {
-            files::alert(message, window, cx);
-            return false;
-        }
-        true
-    }
-
     // All operations pass here, including fields submitted from another
     // frame. Authority comes from the preparing owner, never the edit type.
     fn run_prepared_project_command(
         &mut self,
         cmd: Command<'_>,
-        field: Option<PreparedField<'_>>,
+        owner: EditOwner<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Playback::Project(preview) = &self.playback else {
             return false;
         };
-        if let Command::Operation(op, _) = &cmd
-            && !self.allow_publication(
-                field,
-                matches!(op.as_ref(), ProjectOperation::Arrangement(_)),
-                window,
-                cx,
-            )
+        if matches!(cmd, Command::Operation(..))
+            && (!preview.read(cx).can_set_range(cx) || !self.allow_publication(owner, window, cx))
         {
             return false;
         }

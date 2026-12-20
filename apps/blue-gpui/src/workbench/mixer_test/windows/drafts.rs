@@ -37,7 +37,19 @@ fn field_study(
     Entity<ProjectEditor>,
     VisualTestContext,
 ) {
-    let (dir, shell, mut main) = open_score(cx, &study_with_text_fields(), true);
+    field_study_with_xml(cx, &study_with_text_fields())
+}
+
+fn field_study_with_xml(
+    cx: &mut TestAppContext,
+    xml: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+) {
+    let (dir, shell, mut main) = open_score(cx, xml, true);
     main.update(|window, _| window.activate_window());
     key(&mut main, "shift-f5");
     click(&mut main, PRE_GAIN);
@@ -308,4 +320,62 @@ fn cut_preserves_two_dirty_effects_and_the_existing_project_clipboard(cx: &mut T
     first.run_until_parked();
     assert_eq!(effect_text(&snapshot(cx, &project, pre)), PRE_TEXT);
     assert_eq!(effect_text(&snapshot(cx, &project, post)), ORIGINAL);
+}
+
+#[gpui::test]
+fn timeline_rename_and_detached_effect_field_cannot_start_over_each_other(cx: &mut TestAppContext) {
+    const LAYER: &str = "timeline-layer-name-0-0";
+    let xml = study_with_text_fields().replacen(
+        "<score>",
+        r#"<markersList><marker name="Opening" time="1"/></markersList><score>"#,
+        1,
+    );
+    let (_dir, shell, project, mut main) = field_study_with_xml(cx, &xml);
+    let initial = mixer(cx, &project);
+    let target = &initial.channels[2].pre[0].id;
+    double_click(&mut main, PRE_GAIN);
+    let mut child = effect_window(cx, handle(cx, &shell, target));
+
+    main.update(|window, _| window.activate_window());
+    click(&mut main, PRE_GAIN);
+    key(&mut main, "shift-escape");
+    main.dispatch_action(crate::ShowScore);
+    main.run_until_parked();
+
+    edit_effect_field(&mut child, PRE_TEXT);
+    main.update(|window, _| window.activate_window());
+    for editor in [LAYER, "timeline-marker-0"] {
+        double_click(&mut main, editor);
+        assert!(!cx.read(|cx| shell.read(cx).timeline_renaming(cx)));
+    }
+    assert!(child.debug_bounds(FIELD).is_some());
+    child.update(|window, _| window.activate_window());
+    key(&mut child, "escape");
+
+    main.update(|window, _| window.activate_window());
+    double_click(&mut main, LAYER);
+    assert!(cx.read(|cx| shell.read(cx).timeline_renaming(cx)));
+    replace_selection(&mut main, "Renamed layer");
+    // Deliver the child press while the main field still owns focus.
+    assert!(cx.read(|cx| shell.read(cx).timeline_renaming(cx)));
+    let area = child.debug_bounds("bsb-performance").unwrap();
+    child.simulate_click(area.origin + point(px(50.), px(155.)), Modifiers::default());
+    child.run_until_parked();
+    assert!(child.debug_bounds(FIELD).is_none());
+    assert!(cx.read(|cx| shell.read(cx).timeline_renaming(cx)));
+
+    main.update(|window, _| window.activate_window());
+    key(&mut main, "enter");
+    cx.read(|cx| {
+        let history = project.read(cx).history().unwrap();
+        assert_eq!(
+            history.document().keyed_score_timeline()[0].layers[0].name,
+            "Renamed layer"
+        );
+        assert_eq!(history.undo_label(), Some("Rename Layer"));
+    });
+    assert_eq!(effect_text(&snapshot(cx, &project, target)), ORIGINAL);
+    edit_effect_field(&mut child, PRE_TEXT);
+    key(&mut child, "enter");
+    assert_eq!(effect_text(&snapshot(cx, &project, target)), PRE_TEXT);
 }

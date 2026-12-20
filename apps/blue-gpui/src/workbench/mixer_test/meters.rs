@@ -242,7 +242,11 @@ fn offline_meter_burst_clear_and_restart_use_the_measured_pass(cx: &mut TestAppC
     let xml = metered().replace("aTone poscil 0.16, 440\nblueMixerOut aTone, aTone",
         "kGate = (timeinstk() &lt;= 23 ? 1 : 0)\naTone = 0dbfs * kGate\nblueMixerOut aTone, aTone * 0.5");
     let (dir, shell, project, mut view) = setup_with_xml(cx, &xml);
-    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let (player, timeline) = cx.read(|cx| {
+        let owner = shell.read(cx);
+        (owner.player.clone(), owner.timeline.clone().unwrap())
+    });
+    let score_rebuilds = cx.read(|cx| timeline.read(cx).score_rebuild_count());
     let render = |cx: &mut TestAppContext, view: &mut VisualTestContext, run, enabled: bool| {
         let playback = cx.read(|cx| project.read(cx).playback_snapshot().unwrap());
         let result = playback.compile(Default::default(), Default::default());
@@ -258,6 +262,11 @@ fn offline_meter_burst_clear_and_restart_use_the_measured_pass(cx: &mut TestAppC
             })
         });
         view.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| timeline.read(cx).score_rebuild_count()),
+            score_rebuilds
+        );
+        assert_history(cx, &project, false, None);
     };
     render(cx, &mut view, 1, false);
     assert_eq!(
@@ -326,4 +335,72 @@ fn offline_meter_burst_clear_and_restart_use_the_measured_pass(cx: &mut TestAppC
         ["1 -inf dBFS", "Bus -inf dBFS", "Master -inf dBFS"]
     );
     assert_history(cx, &project, false, None);
+}
+
+#[gpui::test]
+fn changed_meter_frame_updates_the_peak_without_editing_or_rebuilding_score(
+    cx: &mut TestAppContext,
+) {
+    use crate::engine::{MeterFrame, MeterLane, MeterLayout, MeterPassId, MeterStrip};
+    use std::sync::Arc;
+    let (_dir, shell, project, mut view) = setup_with_xml(cx, &metered());
+    let (player, timeline, layout) = cx.read(|cx| {
+        let owner = shell.read(cx);
+        let history = project.read(cx).history().unwrap();
+        let document = history.document();
+        let patch =
+            document.mixer_patch(blue_data::project::MixerEdit::SetEnabled { enabled: true });
+        let mixer = document.mixer_snapshot();
+        let strips = mixer
+            .channels
+            .iter()
+            .enumerate()
+            .map(|(index, strip)| MeterStrip {
+                csd_key: format!("strip_{index}"),
+                strip_id: strip.id.clone(),
+            })
+            .collect();
+        let layout = MeterLayout::new(patch.document, patch.revision, 2, strips).unwrap();
+        (
+            owner.player.clone(),
+            owner.timeline.clone().unwrap(),
+            Arc::new(layout),
+        )
+    });
+    let before = cx.read(|cx| timeline.read(cx).score_rebuild_count());
+    assert_eq!(
+        peaks(&mut view),
+        ["1 -inf dBFS", "Bus -inf dBFS", "Master -inf dBFS"]
+    );
+    for (sequence, peak, text) in [(1, 0.5, "1 -6.0 dBFS"), (2, 1.25, "1 1.9 dBFS, clipped")] {
+        cx.update(|cx| {
+            player.update(cx, |player, cx| {
+                let mut lanes = vec![MeterLane::default(); 6];
+                lanes[0] = MeterLane {
+                    rms: peak / 2.,
+                    peak,
+                    max_peak: peak,
+                };
+                player.set_test_meter_frame(MeterFrame {
+                    pass: MeterPassId { run: 1, pass: 1 },
+                    layout: layout.clone(),
+                    sequence,
+                    lanes,
+                });
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+        assert_eq!(
+            peaks(&mut view),
+            [text, "Bus -inf dBFS", "Master -inf dBFS"]
+        );
+        cx.read(|cx| {
+            let history = project.read(cx).history().unwrap();
+            assert_eq!(history.document().revision(), layout.revision());
+            assert_eq!(timeline.read(cx).score_rebuild_count(), before);
+            assert!(history.redo_label().is_none());
+        });
+        assert_history(cx, &project, false, None);
+    }
 }

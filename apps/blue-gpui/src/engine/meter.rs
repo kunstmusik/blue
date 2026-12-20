@@ -107,6 +107,7 @@ pub(crate) struct MeterLane {
 }
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct MeterFrame {
     pub pass: MeterPassId,
     pub layout: Arc<MeterLayout>,

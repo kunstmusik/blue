@@ -409,3 +409,50 @@ fn inspect_group_settles_the_previous_name_and_releases_text_focus(cx: &mut Test
     assert!(view.debug_bounds("timeline-back").is_some());
     assert!(cx.read(|cx| editor.read(cx).inspected_object().is_none()));
 }
+
+#[gpui::test]
+fn project_redo_keeps_the_inspector_draft_and_existing_history_branch(cx: &mut TestAppContext) {
+    let (_dir, shell, editor, mut view) = setup(cx, TARGETS);
+    click(&mut view, SECOND);
+    let target = cx.read(|cx| group(&editor, cx).to_opaque_id());
+    let saved = |cx: &App| {
+        editor
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .object_properties(&target)
+            .unwrap()
+            .name
+    };
+    replace_field(&mut view, NAME, "Saved rename");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(saved), "Saved rename");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(saved), "Nested");
+
+    replace_field(&mut view, NAME, "Uncommitted");
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+    assert_eq!(cx.read(saved), "Nested");
+    cx.read(|cx| {
+        let history = editor.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert!(history.undo_label().is_none());
+        assert_eq!(history.redo_label(), Some("Rename Score Object"));
+    });
+
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(saved), "Saved rename");
+    cx.read(|cx| {
+        let history = editor.read(cx).history().unwrap();
+        assert!(history.dirty());
+        assert!(history.redo_label().is_none());
+    });
+}

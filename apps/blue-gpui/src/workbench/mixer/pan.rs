@@ -208,12 +208,12 @@ impl PanScope {
         cx: &mut Context<MixerPanel>,
     ) {
         if self.current(panel, window, cx) && !panel.project.read(cx).prompt_active() {
-            cx.emit(Request {
-                presentation: panel.presentation,
-                window: window.window_handle(),
-                op: self.scope.operation(op),
-                media_revision: Some(self.media_revision),
-            });
+            cx.emit(Request::new(
+                panel,
+                &self.scope,
+                op,
+                Some(self.media_revision),
+            ));
         }
     }
 }

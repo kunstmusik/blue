@@ -5,9 +5,10 @@ mod scale;
 mod timing;
 use super::{
     Command, Pane, PaneActivity, PaneFocus, Playback, ProjectEditor, ProjectOperation, ScoreEditor,
-    Workbench, files,
+    Target, Workbench, files,
     pattern_editor::{PatternEditor, PatternGridRequest, PatternTextRequest},
     piano_roll::{NoteEditRequest, PianoPropertiesRequest, PianoRollEditor},
+    timeline::{self, PickScore, SelectScores, Timeline},
 };
 use blue_data::project::PatternGridPatch;
 use gpui_kit::{
@@ -382,6 +383,86 @@ impl ScorePanel {
 }
 
 impl Workbench {
+    pub(super) fn bind_timeline(
+        score: &Entity<Timeline>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 7] {
+        [
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, _, event: &PickScore, window, cx| {
+                    if !Self::owns_window(window, cx) {
+                        return;
+                    }
+                    let Playback::Project(preview) = &this.playback else {
+                        return;
+                    };
+                    preview.update(cx, |p, cx| {
+                        p.request_switch(crate::project::Target::Score(event.0.clone()), window, cx)
+                    });
+                },
+            ),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, _, event: &SelectScores, window, cx| {
+                    if Self::owns_window(window, cx)
+                        && let Playback::Project(project) = &this.playback
+                    {
+                        project.update(cx, |p, cx| {
+                            p.request_switch(Target::Scores(event.0.clone()), window, cx)
+                        });
+                    }
+                },
+            ),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, _, event: &timeline::InspectObject, window, cx| {
+                    if Self::owns_window(window, cx)
+                        && let Playback::Project(project) = &this.playback
+                    {
+                        project.update(cx, |p, cx| {
+                            p.request_switch(Target::Object(event.0.clone()), window, cx)
+                        });
+                    }
+                },
+            ),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, score, event: &timeline::Navigate, window, cx| {
+                    if Self::owns_window(window, cx)
+                        && this.settle_timeline_edits(window, cx)
+                        && let Playback::Project(project) = &this.playback
+                        && project.update(cx, |p, cx| p.clear_for_navigation(window, cx))
+                    {
+                        score.update(cx, |s, cx| s.navigate(event.0.clone(), cx));
+                    }
+                },
+            ),
+            Self::subscribe_main(cx, score, window, Self::score_clipboard_command),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, _, operation: &ProjectOperation, window, cx| {
+                    this.project_command(operation.clone().into(), window, cx);
+                },
+            ),
+            Self::observe_main(cx, score, window, |this, _, window, cx| {
+                this.sync_native_menu(window, cx);
+                cx.notify();
+            }),
+        ]
+    }
+
     pub(super) fn score_panel(&self) -> Option<&ScorePanel> {
         self.project_panels.as_ref()?.score_editor.as_ref()
     }
@@ -612,17 +693,5 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         self.settle_pattern(window, cx) && self.settle_piano_properties(window, cx)
-    }
-
-    pub(super) fn settle_editor_drafts(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.settle_mixer(None, window, cx)
-            && self.settle_effects(window, cx)
-            && self.settle_arrangement(window, cx)
-            && self.settle_score_editor(window, cx)
-            && self.settle_properties(window, cx)
     }
 }

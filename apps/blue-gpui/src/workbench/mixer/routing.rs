@@ -2,7 +2,7 @@
 //! document revision and presentation that supplied its stable channel keys.
 use super::{MixerPanel, Workbench, drafts::Field, inserts::Scope};
 use crate::style::{palette, unit};
-use crate::workbench::{PanelId, PreparedField};
+use crate::workbench::{EditOwner, PanelId};
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit};
 use gpui_kit::{
     component::{
@@ -372,16 +372,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.active_panel(id, cx)
-            || self.in_panel_window(id, window, cx, |window, cx| {
-                request.scope.matches_host(view.read(cx), window, cx)
-            }) != Some(true)
-            || !self.ready_for_arrangement(window, cx)
+        if !self.mixer_scope_current(id, view, &request.scope, window, cx)
+            || !self.project_accepts_editor_edits(window, cx)
             || !self.prepare_mixer_control(window, cx)
-            || !self.active_panel(id, cx)
-            || !request
-                .scope
-                .live(view.read(cx), self.panel_window(id, cx), cx)
+            || !self.mixer_scope_current(id, view, &request.scope, window, cx)
         {
             return;
         }
@@ -393,7 +387,7 @@ impl Workbench {
         };
         if self.run_prepared_project_command(
             request.scope.operation(request.edit.clone()).into(),
-            Some(PreparedField::MixerControl),
+            EditOwner::MixerControl,
             window,
             cx,
         ) && let Some(neighbor) = removal_focus

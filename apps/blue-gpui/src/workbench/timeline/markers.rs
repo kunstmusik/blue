@@ -193,7 +193,7 @@ impl Timeline {
         };
         let rem = window.rem_size();
         let mode = if let Some(marker) = marker.filter(|_| event.click_count == 2) {
-            if self.roll_draft || self.mixer_draft {
+            if self.inline_draft_blocked(cx) {
                 return;
             }
             let input = cx.new(|cx| InputState::new(window, cx).default_value(marker.name.clone()));

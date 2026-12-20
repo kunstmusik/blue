@@ -1,0 +1,272 @@
+//! Coordinate competing editor drafts before a project command or change of host.
+use super::{
+    Command, EditOwner, PanelKey, Playback, ProjectEditor, ProjectOperation, Workbench, files,
+};
+use gpui_kit::*;
+
+impl Workbench {
+    pub(super) fn prepare_mixer_control(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Reject competing text before settling any editor.
+        // A pristine editor still needs to release its old revision.
+        self.allow_publication(EditOwner::MixerControl, window, cx)
+            && self.settle_timeline_edits(window, cx)
+    }
+
+    // Take a snapshot outside Timeline's update so the document command can
+    // complete synchronously before a pending save, history move or close.
+    pub(super) fn settle_timeline_edits(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.settle_editor_drafts(window, cx) {
+            return false;
+        }
+        let Some(timeline) = self.timeline.clone() else {
+            return true;
+        };
+        let edit = timeline
+            .read(cx)
+            .marker_rename_patch(cx)
+            .map(ProjectOperation::Marker)
+            .or_else(|| {
+                timeline
+                    .read(cx)
+                    .layer_draft_patch(cx)
+                    .map(ProjectOperation::Layer)
+            });
+        if let Some(edit) = edit
+            && !self.run_project_command(edit.into(), window, cx)
+        {
+            return false;
+        }
+        self.in_view_window(PanelKey::Score, window, cx, |window, cx| {
+            timeline.update(cx, |t, cx| {
+                t.finish_marker_rename(window, cx);
+                t.finish_layer_activity(window, cx);
+            });
+        })
+        .is_some()
+    }
+
+    pub(super) fn timeline_renaming(&self, cx: &App) -> bool {
+        self.timeline.as_ref().is_some_and(|timeline| {
+            let timeline = timeline.read(cx);
+            timeline.marker_renaming() || timeline.layer_renaming()
+        })
+    }
+
+    pub(super) fn pending_score_field(&self, cx: &App) -> bool {
+        self.property_draft(cx) || self.score_editor_draft(cx) || self.timeline_renaming(cx)
+    }
+
+    fn redo_blocked_by_draft(&self, cx: &App) -> bool {
+        self.mixer_editing(cx)
+            || self.pending_score_field(cx)
+            || self.arrangement_dirty(cx)
+            || self.effect_dirty(cx)
+    }
+
+    pub(super) fn history_actions(
+        &self,
+        project: Option<&ProjectEditor>,
+        cx: &App,
+    ) -> (bool, bool) {
+        let Some(history) = project
+            .filter(|p| !p.pending(cx))
+            .and_then(ProjectEditor::history)
+        else {
+            return (false, false);
+        };
+        let blocks_redo = self.redo_blocked_by_draft(cx);
+        let can_undo = blocks_redo || history.undo_label().is_some();
+        let can_redo = !blocks_redo && history.redo_label().is_some();
+        (can_undo, can_redo)
+    }
+
+    pub(super) fn project_command(
+        &mut self,
+        cmd: Command<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_project_command(cmd, window, cx);
+    }
+
+    pub(super) fn apply_project_command(
+        &mut self,
+        cmd: Command<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.owns_project_window(window, cx) {
+            return false;
+        }
+        let Playback::Project(preview) = &self.playback else {
+            return false;
+        };
+        if !matches!(cmd, Command::Operation(..))
+            && let Some(panel) = self.score_panel()
+        {
+            panel.cancel_preview(cx);
+        }
+        // The separate Details and Orchestra buffer can temporarily disable
+        // inspector and roll inputs. Discard must leave their drafts intact.
+        if matches!(cmd, Command::Discard)
+            && preview.read(cx).pending(cx)
+            && (self.score_editor_draft(cx)
+                || self.property_draft(cx)
+                || self.arrangement_editing(cx)
+                || self.mixer_editing(cx)
+                || self.effect_editing(cx))
+        {
+            return self.run_project_command(cmd, window, cx);
+        }
+        // Publishing an editor draft would drop the redo branch before we
+        // could replay it. Leave both intact for an explicit choice.
+        if matches!(cmd, Command::Redo) && self.redo_blocked_by_draft(cx) {
+            return false;
+        }
+        // Publishing a property changes the revision. A previously prepared
+        // gesture must then wait for a new press on the current geometry.
+        if matches!(
+            &cmd,
+            Command::Operation(op, _) if matches!(op.as_ref(),
+                ProjectOperation::PatternGrid(_) | ProjectOperation::PianoRoll(_)
+            )
+        ) && self.timeline_renaming(cx)
+        {
+            self.settle_timeline_edits(window, cx);
+            return false;
+        }
+        if matches!(cmd, Command::Operation(..))
+            && (self.mixer_editing(cx)
+                || self.property_draft(cx)
+                || self.score_editor_draft(cx)
+                || self.arrangement_dirty(cx)
+                || self.effect_dirty(cx))
+        {
+            self.settle_editor_drafts(window, cx);
+            return false;
+        }
+        if matches!(cmd, Command::Save) {
+            if self.picking {
+                return false;
+            }
+            if preview.read(cx).path().is_none() {
+                self.save_as(window, cx);
+                return false;
+            }
+        }
+        // Project history cancels a transient color or resize preview. A
+        // newly committed preview here would discard the pending redo branch.
+        if matches!(cmd, Command::Undo | Command::Redo)
+            && let Some(timeline) = &self.timeline
+            && !timeline.read(cx).layer_renaming()
+        {
+            self.in_view_window(PanelKey::Score, window, cx, |window, cx| {
+                timeline.update(cx, |t, cx| t.finish_layer_activity(window, cx));
+            });
+        }
+        if matches!(
+            cmd,
+            Command::Save
+                | Command::SaveAs(_)
+                | Command::Undo
+                | Command::Redo
+                | Command::Apply
+                | Command::Discard
+        ) && !self.settle_timeline_edits(window, cx)
+        {
+            return false;
+        }
+        self.run_project_command(cmd, window, cx)
+    }
+
+    pub(super) fn run_project_command(
+        &mut self,
+        cmd: Command<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.run_prepared_project_command(cmd, EditOwner::Project, window, cx)
+    }
+
+    // A conflicting owner must be caught before validation that may close
+    // a field, and again at publication when the prepared command arrives.
+    pub(super) fn allow_publication(
+        &self,
+        owner: EditOwner<'_>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let effect = match owner {
+            EditOwner::Effect(target) => Some(target),
+            _ => None,
+        };
+        let conflict = if self.other_effect_dirty(effect, cx) {
+            Some(
+                "Finish the edit in the effect window or press Escape there before applying another change.",
+            )
+        } else if self.mixer_editing(cx) && !matches!(owner, EditOwner::MixerField) {
+            Some("Finish the pending Mixer edit or press Escape in its field first.")
+        } else if !matches!(owner, EditOwner::Orchestra) && self.arrangement_dirty(cx) {
+            Some(
+                "Finish the edit in Orchestra or press Escape in its field before applying another change.",
+            )
+        } else if !matches!(owner, EditOwner::Project) && self.pending_score_field(cx) {
+            Some("Finish the pending score edit or press Escape in its field first.")
+        } else {
+            None
+        };
+        if let Some(message) = conflict {
+            files::alert(message, window, cx);
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn project_accepts_editor_edits(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Playback::Project(project) = &self.playback else {
+            return false;
+        };
+        let p = project.read(cx);
+        if !p.prompt_active() && p.pending(cx) {
+            files::alert(
+                if self.arrangement_dirty(cx) {
+                    "Two edits are pending. Click the edited instrument field and press Escape to cancel that edit. To keep the instrument edit and discard pending project text, choose Edit → Discard Draft."
+                } else {
+                    "Apply or discard pending project edits first."
+                },
+                window,
+                cx,
+            );
+            return false;
+        }
+        if !p.prompt_active() && self.arrangement_dirty(cx) && self.pending_score_field(cx) {
+            files::alert(
+                "A score field and an instrument field are both being edited. Press Escape in the field you want to cancel before applying the other.",
+                window,
+                cx,
+            );
+            return false;
+        }
+        p.can_set_range(cx)
+    }
+
+    pub(super) fn settle_editor_drafts(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.settle_mixer(None, window, cx)
+            && self.settle_effects(window, cx)
+            && self.settle_arrangement(window, cx)
+            && self.settle_score_editor(window, cx)
+            && self.settle_properties(window, cx)
+    }
+}

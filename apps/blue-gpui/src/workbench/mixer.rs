@@ -9,18 +9,21 @@ mod meters;
 mod number;
 mod pan;
 mod pointer;
+#[cfg(test)]
+mod publication_test;
 mod routing;
-pub(super) use routing::RoutingRequest;
+use routing::RoutingRequest;
 mod send;
 mod settings;
 mod view;
 
-use super::{PanelKey, Workbench};
+use super::{EditOwner, Pane, PaneActivity, PanelKey, Playback, Workbench, effects};
 use crate::project::ProjectEditor;
 use blue_data::project::{MixerEdit, MixerEntry, MixerSnapshot, MixerTap, ProjectOperation};
-pub(super) use drafts::FinishDraft;
+use drafts::FinishDraft;
 use drafts::MixerDraft;
-use gpui_kit::*;
+use gpui_kit::{component::dock::PanelId, *};
+use inserts::Scope;
 use level::{Fader, LevelDrag};
 use pan::{PanDrag, Panner};
 use settings::SettingsDialog;
@@ -104,6 +107,162 @@ impl Chain {
 }
 
 impl Workbench {
+    pub(super) fn bind_mixer(
+        id: PanelId,
+        view: &Entity<MixerPanel>,
+        tab: &Entity<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let mut subscriptions = Vec::new();
+        // Layer and marker editors publish on blur and relinquish their text.
+        // Prevent them from starting while Mixer has a competing draft.
+        let mut editing = false;
+        subscriptions.push(Self::observe_main(
+            cx,
+            view,
+            window,
+            move |this, _, window, cx| {
+                let next = this.mixer_editing(cx);
+                if editing == next {
+                    return;
+                }
+                editing = next;
+                if let Some(timeline) = &this.timeline {
+                    timeline.update(cx, |t, _| t.mixer_draft = editing);
+                }
+                this.update_edited(window, cx);
+                cx.notify();
+            },
+        ));
+        subscriptions.push(Self::subscribe_main(
+            cx,
+            tab,
+            window,
+            |this, _, _: &PaneActivity, _, cx| this.mixer_layout_changed(cx),
+        ));
+        subscriptions.push(Self::subscribe_main(
+            cx,
+            view,
+            window,
+            |this, _, event: &FinishDraft, window, cx| {
+                this.settle_mixer(Some(event.0), window, cx);
+            },
+        ));
+        subscriptions.push(Self::subscribe_main(
+            cx,
+            view,
+            window,
+            move |this, view, request: &Request, window, cx| {
+                this.publish_mixer_request(id, view, request, window, cx);
+            },
+        ));
+        subscriptions.push(Self::subscribe_main(
+            cx,
+            view,
+            window,
+            move |this, view, request: &RoutingRequest, window, cx| {
+                this.publish_mixer_routing(id, view, request, window, cx);
+            },
+        ));
+        subscriptions.push(Self::subscribe_main(
+            cx,
+            view,
+            window,
+            move |this, view, request: &OpenEffect, window, cx| {
+                let current = |this: &Self, window: &mut Window, cx: &mut App| {
+                    this.mixer_scope_current(id, view, &request.scope, window, cx)
+                };
+                if current(this, window, cx) {
+                    match request.view {
+                        EffectView::Interface => this.open_effect(&request.target, window, cx),
+                        EffectView::Definition => {
+                            // A queued menu action may only settle the input it saw.
+                            if request.input != view.read(cx).draft_id()
+                                || !this.project_accepts_editor_edits(window, cx)
+                                || !this.settle_timeline_edits(window, cx)
+                                || !current(this, window, cx)
+                            {
+                                return;
+                            }
+                            let Playback::Project(project) = &this.playback else {
+                                return;
+                            };
+                            let owner = cx.weak_entity();
+                            this.in_panel_window(id, window, cx, |win, cx| {
+                                effects::definition::open(
+                                    owner,
+                                    project.clone(),
+                                    request.clone(),
+                                    win,
+                                    cx,
+                                )
+                            });
+                        }
+                    }
+                }
+            },
+        ));
+        subscriptions.extend(Self::bind_mixer_transfers(id, view, window, cx));
+        subscriptions
+    }
+
+    fn publish_mixer_request(
+        &mut self,
+        id: PanelId,
+        view: &Entity<MixerPanel>,
+        request: &Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Delayed requests must establish authority before settling unrelated text.
+        if !self.mixer_scope_current(id, view, &request.scope, window, cx)
+            || !request.media_current(view.read(cx), cx)
+            || !view.read(cx).owns_send_request(request)
+        {
+            view.update(cx, |v, cx| v.reject_send(request, cx));
+            return;
+        }
+        let prepared = self.prepare_mixer_request(request, view, window, cx);
+        if let Some(request) = prepared
+            && self.prepare_mixer_control(window, cx)
+            && self.mixer_scope_current(id, view, &request.scope, window, cx)
+            && request.media_current(view.read(cx), cx)
+            && view.read(cx).owns_send_request(&request)
+        {
+            let op = request.operation();
+            if self.run_prepared_project_command(
+                op.clone().into(),
+                EditOwner::MixerControl,
+                window,
+                cx,
+            ) {
+                self.in_panel_window(id, window, cx, |window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.follow_move(&op, window, cx);
+                        v.follow_send(&request, window, cx);
+                    });
+                });
+                return;
+            }
+        }
+        view.update(cx, |v, cx| v.reject_send(request, cx));
+    }
+
+    fn mixer_scope_current(
+        &self,
+        id: PanelId,
+        view: &Entity<MixerPanel>,
+        scope: &Scope,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.active_panel(id, cx)
+            && self.in_panel_window(id, window, cx, |host, cx| {
+                scope.matches_host(view.read(cx), host, cx)
+            }) == Some(true)
+    }
+
     pub(super) fn mixer_layout_changed(&self, cx: &mut App) {
         if let Some(view) = &self.mixer {
             let host = self.pane_for(PanelKey::Mixer, cx).and_then(|pane| {
@@ -128,20 +287,32 @@ struct Stamp {
 }
 
 #[derive(Clone)]
-pub(super) struct Request {
-    presentation: u64,
-    window: AnyWindowHandle,
-    pub(super) op: ProjectOperation,
+struct Request {
+    scope: Scope,
+    edit: MixerEdit,
     media_revision: Option<u64>,
+    input: Option<EntityId>,
+    send: Option<std::rc::Rc<Stamp>>,
 }
 
 impl Request {
-    pub(super) fn current(&self, panel: &MixerPanel, host: AnyWindowHandle, cx: &App) -> bool {
-        self.window == host
-            && panel.presentation == self.presentation
-            && self.media_current(panel, cx)
-            && matches!(&self.op,
-            ProjectOperation::Mixer(patch) if panel.stamp(cx).is_some_and(|s|s.document==patch.document && s.revision==patch.revision))
+    fn new(
+        panel: &MixerPanel,
+        scope: &Scope,
+        edit: MixerEdit,
+        media_revision: Option<u64>,
+    ) -> Self {
+        Self {
+            scope: scope.clone(),
+            edit,
+            media_revision,
+            input: panel.draft_id(),
+            send: None,
+        }
+    }
+
+    fn operation(&self) -> ProjectOperation {
+        self.scope.operation(self.edit.clone())
     }
 
     fn media_current(&self, panel: &MixerPanel, cx: &App) -> bool {
@@ -161,17 +332,15 @@ pub(super) enum EffectView {
 #[derive(Clone)]
 pub(super) struct OpenEffect {
     pub(super) view: EffectView,
-    presentation: u64,
-    window: AnyWindowHandle,
-    stamp: Stamp,
+    scope: Scope,
+    input: Option<EntityId>,
     pub(super) target: String,
 }
 impl EventEmitter<OpenEffect> for MixerPanel {}
+
 impl OpenEffect {
     pub(super) fn current(&self, panel: &MixerPanel, host: AnyWindowHandle, cx: &App) -> bool {
-        self.window == host
-            && self.presentation == panel.presentation
-            && panel.stamp(cx).as_ref() == Some(&self.stamp)
+        self.scope.live(panel, host, cx)
     }
 }
 

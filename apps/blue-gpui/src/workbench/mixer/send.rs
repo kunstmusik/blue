@@ -3,12 +3,11 @@
 mod amount;
 mod view;
 
-use super::{Chain, MixerPanel, Stamp, inserts::Scope};
+use super::{Chain, MixerPanel, Request, Stamp, inserts::Scope};
 use crate::style::{palette, unit};
 use amount::{AmountGesture, Geometry};
 use blue_data::project::{
-    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerOutputChoice, MixerPatch, MixerTap,
-    ProjectOperation,
+    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerOutputChoice, MixerTap,
 };
 use gpui_kit::{
     component::{
@@ -63,7 +62,7 @@ struct Editor {
     target_scroll: ScrollHandle,
     gesture: Option<AmountGesture>,
     geometry: Rc<Cell<Option<Geometry>>>,
-    pending: Option<Stamp>,
+    pending: Option<Rc<Stamp>>,
 }
 
 impl Editor {
@@ -143,26 +142,9 @@ impl SendDialog {
             && self.editor().is_none_or(|editor| editor.pending.is_none())
     }
 
-    fn pending_for(&self, operation: &ProjectOperation) -> Option<&Stamp> {
-        let editor = self.editor()?;
-        let pending = editor.pending.as_ref()?;
-        let ProjectOperation::Mixer(MixerPatch {
-            document,
-            revision,
-            op,
-        }) = operation
-        else {
-            return None;
-        };
-        let (MixerEdit::SetSendAmount { target, .. }
-        | MixerEdit::SetSendDestination { target, .. }) = op
-        else {
-            return None;
-        };
-        (editor.entry.id == *target
-            && pending.document == *document
-            && pending.revision == *revision)
-            .then_some(pending)
+    fn pending_for(&self, request: &Request) -> Option<&Stamp> {
+        let pending = self.editor()?.pending.as_ref()?;
+        Rc::ptr_eq(pending, request.send.as_ref()?).then_some(pending.as_ref())
     }
 }
 
@@ -563,23 +545,23 @@ impl MixerPanel {
         self.dismiss_send(cx);
     }
 
-    pub(in crate::workbench) fn follow_send(
+    pub(super) fn follow_send(
         &mut self,
-        operation: &ProjectOperation,
+        request: &Request,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         if !self
             .send_dialog
             .as_ref()
-            .is_some_and(|dialog| dialog.pending_for(operation).is_some())
+            .is_some_and(|dialog| dialog.pending_for(request).is_some())
         {
             return;
         }
         self.refresh(cx);
         let new_scope = Scope::new(self, window, cx);
         let new_entry = self.send_dialog.as_ref().and_then(|dialog| {
-            let pending = dialog.pending_for(operation)?;
+            let pending = dialog.pending_for(request)?;
             let state = self.state.as_ref()?;
             let editor = dialog.editor()?;
             if pending.document != state.stamp.document
@@ -618,13 +600,43 @@ impl MixerPanel {
         }
     }
 
-    pub(in crate::workbench) fn reject_send(
+    pub(super) fn owns_send_request(&self, request: &Request) -> bool {
+        request.send.is_none()
+            || self
+                .send_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.pending_for(request).is_some())
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_queue_send_amount(
         &mut self,
-        operation: &ProjectOperation,
+        target: String,
+        amount: f64,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let form = self.send_dialog.as_ref().unwrap().form;
+        self.edit_send(
+            form,
+            MixerEdit::SetSendAmount { target, amount },
+            window,
+            cx,
+        );
+        assert!(
+            self.send_dialog
+                .as_ref()
+                .unwrap()
+                .editor()
+                .unwrap()
+                .pending
+                .is_some()
+        );
+    }
+
+    pub(super) fn reject_send(&mut self, request: &Request, cx: &mut Context<Self>) {
         if let Some(dialog) = self.send_dialog.as_mut()
-            && dialog.pending_for(operation).is_some()
+            && dialog.pending_for(request).is_some()
         {
             dialog.editor_mut().unwrap().pending = None;
             self.refresh(cx);
@@ -672,10 +684,12 @@ impl MixerPanel {
             return;
         };
         let scope = dialog.scope.clone();
-        let stamp = self.state.as_ref().unwrap().stamp.clone();
+        let stamp = Rc::new(self.state.as_ref().unwrap().stamp.clone());
+        let mut request = Request::new(self, &scope, edit, None);
+        request.send = Some(stamp.clone());
         if let Some(editor) = self.send_dialog.as_mut().and_then(SendDialog::editor_mut) {
             editor.pending = Some(stamp);
-            self.publish(&scope, edit, window, cx);
+            cx.emit(request);
             cx.notify();
         }
     }

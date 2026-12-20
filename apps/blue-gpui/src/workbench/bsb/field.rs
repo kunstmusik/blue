@@ -506,6 +506,16 @@ impl BsbSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The performance field and a Score rename both commit on blur.
+        // Keep the original owner until it finishes or the user cancels.
+        if matches!(self.source, super::Source::Effect { .. })
+            && self
+                .owner
+                .upgrade()
+                .is_some_and(|owner| owner.read(cx).timeline_renaming(cx))
+        {
+            return;
+        }
         let input = cx.new(|cx| {
             // InputState strips tabs and line breaks. A one-row textarea
             // keeps the complete authored value while matching field height.

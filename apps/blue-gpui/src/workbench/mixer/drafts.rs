@@ -1,7 +1,7 @@
 //! An input belongs to one presentation and document revision. The workbench
 //! settles it synchronously before Save or another command. Enter and blur
 //! carry the input identity so a late event cannot finish its replacement.
-use super::{MixerPanel, PanelKey, Request, Workbench, inserts::Scope};
+use super::{EditOwner, MixerPanel, PanelKey, Request, Workbench, inserts::Scope};
 use blue_data::project::{MixerEdit, ProjectOperation};
 use gpui_kit::{
     component::input::{AnyInputState, InputEvent, InputState, TextareaState},
@@ -63,6 +63,10 @@ impl MixerDraft {
 }
 
 impl MixerPanel {
+    pub(super) fn draft_id(&self) -> Option<EntityId> {
+        self.draft.as_ref().map(|draft| draft.input_id)
+    }
+
     pub(super) fn start_extra_render_time_draft(
         &mut self,
         scope: &Scope,
@@ -405,11 +409,11 @@ impl Workbench {
         let Some(view) = self.mixer.clone() else {
             return true;
         };
-        if view.read(cx).send_dialog.is_some() {
+        if confirm.is_none() && view.read(cx).send_dialog.is_some() {
             view.update(cx, |panel, cx| panel.cancel_send_amount(cx));
         }
         let Some(draft) = &view.read(cx).draft else {
-            return true;
+            return confirm.is_none();
         };
         if let Some(input) = confirm {
             if input != draft.input_id {
@@ -419,22 +423,18 @@ impl Workbench {
             // A dialog requires explicit confirmation, even on Save.
             return false;
         }
-        if draft.is_composing(cx)
-            || !self.ready_for_arrangement(window, cx)
-            || !self.allow_publication(
-                Some(crate::workbench::PreparedField::Mixer),
-                false,
-                window,
-                cx,
-            )
-        {
+        if draft.is_composing(cx) {
             return false;
         }
+        let scope = draft.scope.clone();
         let Some(pane) = self.pane_for(PanelKey::Mixer, cx) else {
             return false;
         };
         let id = pane.entity_id().into();
-        if !self.active_panel(id, cx) {
+        if !self.mixer_scope_current(id, &view, &scope, window, cx)
+            || !self.project_accepts_editor_edits(window, cx)
+            || !self.allow_publication(EditOwner::MixerField, window, cx)
+        {
             return false;
         }
         let Some(Ok(op)) = self.in_panel_window(id, window, cx, |w, cx| {
@@ -443,12 +443,7 @@ impl Workbench {
             return false;
         };
         if let Some(op) = op
-            && !self.run_prepared_project_command(
-                op.into(),
-                Some(crate::workbench::PreparedField::Mixer),
-                window,
-                cx,
-            )
+            && !self.run_prepared_project_command(op.into(), EditOwner::MixerField, window, cx)
         {
             return false;
         }
@@ -460,33 +455,26 @@ impl Workbench {
 
     // A Kit button keeps focus on the input. Validate its original request
     // first. Only our own synchronous numeric edit can advance the stamp here.
-    pub(in crate::workbench) fn prepare_mixer_request(
+    pub(super) fn prepare_mixer_request(
         &mut self,
         request: &Request,
         view: &Entity<MixerPanel>,
-        host: AnyWindowHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Request> {
-        if !request.current(view.read(cx), host, cx) || !self.ready_for_arrangement(window, cx) {
+        if request.input != view.read(cx).draft_id()
+            || !self.project_accepts_editor_edits(window, cx)
+        {
             return None;
         }
         let mut request = request.clone();
-        if self.mixer_editing(cx) {
+        if request.input.is_some() {
             if !self.settle_mixer(None, window, cx) {
                 return None;
             }
-            if !request.media_current(view.read(cx), cx) {
-                return None;
-            }
-            let ProjectOperation::Mixer(patch) = &mut request.op else {
-                return None;
-            };
-            let stamp = view.read(cx).stamp(cx)?;
-            if stamp.document != patch.document {
-                return None;
-            }
-            patch.revision = stamp.revision;
+            request
+                .scope
+                .advance_after_draft(view.read(cx).stamp(cx)?)?;
         }
         Some(request)
     }

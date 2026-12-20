@@ -139,7 +139,7 @@ fn timeline_redraw_baseline(cx: &mut TestAppContext) {
 #[gpui::test]
 fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
     use crate::project::Command;
-    use blue_data::project::{MixerEdit, ProjectOperation};
+    use blue_data::project::{EffectEdit, MixerEdit, MixerPanControl, ProjectOperation};
     let (_dir, shell, project, mut view) =
         setup(cx, &crate::workbench::mixer_test::linked_study_xml());
     let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
@@ -152,6 +152,15 @@ fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
             .mixer_snapshot()
             .channels
     });
+    let effect = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .effect_snapshot(&channels[4].pre[0].id)
+            .unwrap()
+    });
     work(&timeline, &mut view);
     for (edit, expected) in [
         (
@@ -162,6 +171,36 @@ fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
             0,
         ),
         (MixerEdit::SetExtraRenderTime { beats: 0.75 }, 0),
+        (MixerEdit::SetPanningEnabled { enabled: true }, 0),
+        (
+            MixerEdit::SetPanValue {
+                target: channels[0].id.clone(),
+                control: MixerPanControl::Position,
+                value: 0.25,
+            },
+            0,
+        ),
+        (
+            MixerEdit::SetSendAmount {
+                target: channels[0].pre[0].id.clone(),
+                amount: 0.25,
+            },
+            0,
+        ),
+        (
+            MixerEdit::EditEffect {
+                target: channels[4].pre[0].id.clone(),
+                edits: vec![EffectEdit::Definition {
+                    name: "Unrelated Effect".into(),
+                    inputs: effect.inputs,
+                    outputs: effect.outputs,
+                    modern: effect.modern,
+                    code: effect.code,
+                    comments: effect.comments,
+                }],
+            },
+            0,
+        ),
         (MixerEdit::SetMetersEnabled { enabled: true }, 0),
         (
             MixerEdit::SetMeterProfile {
@@ -210,11 +249,15 @@ fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
                 .document()
                 .mixer_patch(edit)
         });
-        for command in [
+        let before = patch.revision;
+        for (index, command) in [
             Command::from(ProjectOperation::Mixer(patch)),
             Command::Undo,
             Command::Redo,
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             view.update(|w, cx| {
                 shell.update(cx, |wb, cx| {
                     assert!(wb.apply_project_command(command, w, cx))
@@ -223,6 +266,11 @@ fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
             let measured = work(&timeline, &mut view);
             eprintln!("{label}: {measured:?}");
             assert_eq!(measured.score_changes, expected, "{label}");
+            assert_eq!(
+                cx.read(|cx| project.read(cx).history().unwrap().document().revision()),
+                before + index as u32 + 1,
+                "{label} must be an effective history transition"
+            );
         }
     }
 }

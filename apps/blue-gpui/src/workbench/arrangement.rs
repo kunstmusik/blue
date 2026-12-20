@@ -1,26 +1,33 @@
 //! The Orchestra view captures row identity. Workbench serializes publication
 //! with other drafts, history, playback and native-window actions.
 use super::orchestra::{BeginField, FinishField};
-use super::{Orchestra, PanelKey, Playback, ProjectOperation, Workbench, files};
+use super::{
+    EditOwner, Orchestra, Pane, PaneActivity, PanelKey, ProjectOperation, Workbench, files,
+};
 use gpui_kit::{component::dock::PanelId, *};
 
 impl Workbench {
     pub(super) fn bind_arrangement(
         view: &Entity<Orchestra>,
-        panel: PanelId,
+        pane: &Entity<Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 5] {
+    ) -> [Subscription; 6] {
+        let panel = PanelId::from(pane.entity_id());
         let mut dirty = false;
         let surface = view.read(cx).surface.clone();
         [
+            Self::subscribe_main(cx, pane, window, |this, _, _: &PaneActivity, window, cx| {
+                this.orchestra_layout_changed(cx);
+                this.reflow(window, cx);
+            }),
             Self::subscribe_main(
                 cx,
                 &surface,
                 window,
                 move |owner, _, cut: &super::bsb::CutSelection, window, cx| {
                     if owner.active_panel(panel, cx)
-                        && owner.ready_for_arrangement(window, cx)
+                        && owner.project_accepts_editor_edits(window, cx)
                         && owner.settle_timeline_edits(window, cx)
                         && owner.apply_project_command(cut.0.clone().into(), window, cx)
                     {
@@ -34,7 +41,7 @@ impl Workbench {
                 cx,
                 move |owner, view, request: &BeginField, window, cx| {
                     if owner.active_panel(panel, cx)
-                        && owner.ready_for_arrangement(window, cx)
+                        && owner.project_accepts_editor_edits(window, cx)
                         && owner.settle_timeline_edits(window, cx)
                         && owner.active_panel(panel, cx)
                     {
@@ -60,7 +67,7 @@ impl Workbench {
                 window,
                 move |owner, _, op: &ProjectOperation, window, cx| {
                     if owner.active_panel(panel, cx)
-                        && owner.ready_for_arrangement(window, cx)
+                        && owner.project_accepts_editor_edits(window, cx)
                         && owner.settle_timeline_edits(window, cx)
                     {
                         // A simultaneous rename may have advanced the revision.
@@ -78,39 +85,6 @@ impl Workbench {
                 }
             }),
         ]
-    }
-
-    pub(super) fn ready_for_arrangement(&self, window: &mut Window, cx: &mut App) -> bool {
-        let Playback::Project(project) = &self.playback else {
-            return false;
-        };
-        let p = project.read(cx);
-        if !p.prompt_active() && p.pending(cx) {
-            files::alert(
-                if self.arrangement_dirty(cx) {
-                    "Two edits are pending. Click the edited instrument field and press Escape to cancel that edit. To keep the instrument edit and discard pending project text, choose Edit → Discard Draft."
-                } else {
-                    "Apply or discard pending project edits first."
-                },
-                window,
-                cx,
-            );
-            return false;
-        }
-        if !p.prompt_active()
-            && self.arrangement_dirty(cx)
-            && (self.property_draft(cx)
-                || self.score_editor_draft(cx)
-                || self.timeline_renaming(cx))
-        {
-            files::alert(
-                "A score field and an instrument field are both being edited. Press Escape in the field you want to cancel before applying the other.",
-                window,
-                cx,
-            );
-            return false;
-        }
-        p.can_set_range(cx)
     }
 
     pub(super) fn orchestra_layout_changed(&self, cx: &mut App) {
@@ -155,23 +129,11 @@ impl Workbench {
         if view.read(cx).field_composing(cx) {
             return false;
         }
-        if view.read(cx).field_dirty(cx) && self.mixer_editing(cx) {
-            files::alert(
-                "Finish the pending Mixer field or press Escape in that field first.",
-                window,
-                cx,
-            );
-            return false;
-        }
-        if view.read(cx).field_dirty(cx) && self.effect_dirty(cx) {
-            files::alert(
-                "Finish the pending effect field or press Escape in that field first.",
-                window,
-                cx,
-            );
-            return false;
-        }
-        if view.read(cx).field_dirty(cx) && !self.ready_for_arrangement(window, cx) {
+        let owner = EditOwner::Orchestra;
+        if view.read(cx).field_dirty(cx)
+            && (!self.project_accepts_editor_edits(window, cx)
+                || !self.allow_publication(owner, window, cx))
+        {
             return false;
         }
         let Some(pane) = self.pane_for(PanelKey::Orchestra, cx) else {
@@ -187,7 +149,7 @@ impl Workbench {
             };
             match result {
                 Ok(Some(op)) => {
-                    if !self.run_project_command(op.into(), window, cx) {
+                    if !self.run_prepared_project_command(op.into(), owner, window, cx) {
                         return false;
                     }
                 }
@@ -220,6 +182,6 @@ impl Workbench {
         }) else {
             return false;
         };
-        operation.is_none_or(|op| self.run_project_command(op.into(), window, cx))
+        operation.is_none_or(|op| self.run_prepared_project_command(op.into(), owner, window, cx))
     }
 }
