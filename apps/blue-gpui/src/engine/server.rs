@@ -4,6 +4,7 @@ use super::*;
 use crate::project::SharedScore;
 mod scheduled;
 mod stock;
+mod track_media;
 use blue_data::project::{EngineLiveState, EnginePlan, ScheduledScore};
 use blue_host::engine::{
     EngineConfig, EngineError, EngineSession, Lifecycle, ProjectOutput, StopReason,
@@ -39,6 +40,7 @@ impl Drop for Run {
 enum SharedRequest {
     Scheduled(ScheduledScore, Schedule),
     Stock(blue_data::project::StockScore),
+    TrackMedia(blue_host::PreparedTrackMedia),
 }
 
 impl SharedRequest {
@@ -46,6 +48,7 @@ impl SharedRequest {
         match self {
             Self::Scheduled(..) => "Scheduled Score",
             Self::Stock(_) => "Shared stock Score",
+            Self::TrackMedia(_) => "Scheduled Track media",
         }
     }
 }
@@ -118,6 +121,7 @@ impl Request {
                 config
             };
             let mut config = configure();
+            let mut verified_media = None;
             if let Some(shared) = self.shared.take() {
                 let admission = match &shared {
                     SharedRequest::Scheduled(score, _) => {
@@ -125,6 +129,9 @@ impl Request {
                     }
                     SharedRequest::Stock(score) => {
                         EngineSession::prepare_stock(config, score, pass)
+                    }
+                    SharedRequest::TrackMedia(media) => {
+                        EngineSession::start_track_media(config, media, pass)
                     }
                 };
                 match admission {
@@ -138,6 +145,13 @@ impl Request {
                             SharedRequest::Stock(score) => stock::perform(
                                 session,
                                 score.plan.revision,
+                                &cancelled,
+                                &current,
+                                &self.log,
+                            ),
+                            SharedRequest::TrackMedia(media) => track_media::perform(
+                                session,
+                                media.scope().1,
                                 &cancelled,
                                 &current,
                                 &self.log,
@@ -157,6 +171,9 @@ impl Request {
                             .as_bytes(),
                             self.log.clone(),
                         );
+                        if let SharedRequest::TrackMedia(media) = shared {
+                            verified_media = Some(media);
+                        }
                         config = configure();
                     }
                     Err(error) => {
@@ -176,6 +193,11 @@ impl Request {
                     if pass == 1 && self.compatible() =>
                 {
                     capture(format!("Engine lacks {capability}. Playing this fixed Score as standalone CSD.\n").as_bytes(),self.log.clone());
+                    if let Some(media) = verified_media {
+                        media
+                            .verify_fallback(&cancelled)
+                            .map_err(|e| e.to_string())?;
+                    }
                     return self.fallback(&engine, &cancelled, current);
                 }
                 Err(error) => {
@@ -398,6 +420,15 @@ fn select_shared(
                 && plan.playback.mixer_gate_bindings.is_none() =>
         {
             Some(SharedRequest::Stock(score))
+        }
+        SharedScore::TrackMedia(media, owner)
+            if std::ptr::eq(owner.as_ref(), plan)
+                && media.matches_plan(plan)
+                && plan.controls.is_empty()
+                && plan.playback.mixer_gate_bindings.is_none()
+                && live.is_none_or(|state| !state.requires_ordinary_writer()) =>
+        {
+            Some(SharedRequest::TrackMedia(media))
         }
         _ => None,
     }
@@ -680,6 +711,104 @@ mod tests {
             bytes
         };
         assert_eq!(run("first.pcm"), run("replay.pcm"));
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7 shared Track support; paced null audio only"]
+    fn track_media_worker_rejects_replaced_source_then_completes_fresh_play() {
+        use crate::test_support::{TRACK_MEDIA, write_track_wave};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.wav");
+        let options = blue_host::Options {
+            audio_root: Some(dir.path().canonicalize().unwrap()),
+            ..Default::default()
+        };
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(TRACK_MEDIA, "track.blue", "track-worker").ok);
+        write_track_wave(&source, 8192, -4096);
+        let plan = Arc::new(
+            blue_host::compile_playback_observed(&doc, &options, Default::default())
+                .0
+                .unwrap(),
+        );
+        let state = plan.live_state(&doc).unwrap();
+        let media = blue_host::prepare_track_media(&doc, &options).unwrap();
+        let select = |media, owner: &Arc<EnginePlan>, plan: &EnginePlan| {
+            select_shared(
+                Some(SharedScore::TrackMedia(media, owner.clone())),
+                plan,
+                Some(&state),
+                false,
+                false,
+            )
+        };
+        let mut stale_plan = plan.as_ref().clone();
+        stale_plan.revision += 1;
+        assert!(select(media.clone(), &plan, &stale_plan).is_none());
+        let second = tempfile::tempdir().unwrap();
+        write_track_wave(&second.path().join("source.wav"), -8192, 4096);
+        let other = blue_host::Options {
+            audio_root: Some(second.path().canonicalize().unwrap()),
+            ..Default::default()
+        };
+        let foreign = blue_host::compile_playback_observed(&doc, &other, Default::default())
+            .0
+            .unwrap();
+        assert_eq!(foreign.document, plan.document);
+        assert_eq!(foreign.revision, plan.revision);
+        assert!(select(media.clone(), &plan, &foreign).is_none());
+        let run =
+            |media, plan: &Arc<EnginePlan>, path: &Path, observation: Arc<Mutex<Observation>>| {
+                let shared = select(media, plan, plan);
+                let log = Log::default();
+                assert!(matches!(&shared, Some(SharedRequest::TrackMedia(_))));
+                let request = Request {
+                    shared,
+                    queue: Default::default(),
+                    plan: plan.clone(),
+                    directory: Some(dir.path().to_owned()),
+                    looping: false,
+                    meters: None,
+                    log: log.clone(),
+                    capture_path: Some(path.to_owned()),
+                };
+                let result = request.perform(Arc::default(), observation);
+                let messages = log.lock().unwrap().snapshot().unwrap_or_default();
+                assert!(!messages.contains("unavailable"), "{messages}");
+                result
+            };
+        write_track_wave(&source, -8192, 4096);
+        let captured = dir.path().join("current.pcm");
+        let stale = run(media, &plan, &captured, Arc::default()).unwrap_err();
+        assert!(stale.contains("changed during preparation"), "{stale}");
+        assert!(!captured.exists(), "a stale recording reached a performer");
+
+        let observed = Arc::new(Mutex::new(Observation::default()));
+        let media = blue_host::prepare_track_media(&doc, &options).unwrap();
+        let fresh = Arc::new(
+            blue_host::compile_playback_observed(&doc, &options, Default::default())
+                .0
+                .unwrap(),
+        );
+        run(media, &fresh, &captured, observed.clone()).unwrap();
+        let elapsed = observed.lock().unwrap().elapsed.unwrap();
+        assert!((0.35..0.45).contains(&elapsed), "terminal clock {elapsed}");
+        let first = std::fs::read(&captured).unwrap();
+        assert_eq!(&first[..8], b"BLUEMAST");
+        assert!(
+            first[16..]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .skip(256)
+                .take(1024)
+                .any(|frame| {
+                    let left = f64::from_le_bytes(frame[..8].try_into().unwrap());
+                    let right = f64::from_le_bytes(frame[8..].try_into().unwrap());
+                    left < -0.2 && right > 0.1
+                })
+        );
     }
 
     #[test]

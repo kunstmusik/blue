@@ -1,8 +1,8 @@
 //! Bounded scheduled Score preparation for a known, unscoped performance.
 //! The portable compiler prepares the graph and full timeline. Only the host
 //! can negotiate readiness, keep a publication identity and prove adoption.
-mod bindings;
-mod orchestra;
+pub(super) mod bindings;
+pub(super) mod orchestra;
 
 use super::RuntimeScoreProfile;
 
@@ -363,7 +363,7 @@ fn ordered_schedule(score: &ScheduledScore) -> bool {
         })
 }
 
-fn qualify_tempo(
+pub(super) fn qualify_tempo(
     global: &[&str],
     project: &[crate::time::TempoPoint],
 ) -> Result<Vec<ScheduledTempoPoint>, CompileError> {
@@ -452,6 +452,6 @@ fn qualify_event_timing(
     Ok(())
 }
 
-fn decimal_key<S: Serializer>(key: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+pub(super) fn decimal_key<S: Serializer>(key: &u64, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(key)
 }

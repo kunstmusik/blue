@@ -385,7 +385,7 @@ impl Peer<'_> {
         Ok(snapshot)
     }
 
-    fn wait_for_control(
+    pub(super) fn wait_for_control(
         &mut self,
         owner: Owner,
         after: u64,
@@ -506,7 +506,7 @@ fn check_capacity(
     Ok(())
 }
 
-fn check_layout(program: &EngineProgram) -> Result<(f64, u32), EngineError> {
+pub(super) fn check_layout(program: &EngineProgram) -> Result<(f64, u32), EngineError> {
     let header = program
         .orchestra
         .split_once(";@blue-score-host-v1")
@@ -555,9 +555,22 @@ pub(super) fn check_snapshot(
     rate: f64,
     quantum: u32,
 ) -> Result<(), EngineError> {
+    check_shared_layout(snapshot, rate, quantum, &[])
+}
+
+pub(super) fn check_shared_layout(
+    snapshot: &Snapshot,
+    rate: f64,
+    quantum: u32,
+    tracks: &[u32],
+) -> Result<(), EngineError> {
     let reason = match snapshot.readiness {
         Readiness::Ready => {
-            if snapshot.rate != rate || snapshot.quantum != quantum || snapshot.track_count != 0 {
+            if snapshot.rate != rate
+                || snapshot.quantum != quantum
+                || snapshot.track_keys != tracks
+                || !snapshot.score_tracks_only
+            {
                 return Err(EngineError::UnsupportedCapability(
                     "Shared Score layout differs from compilation",
                 ));
@@ -603,7 +616,7 @@ fn natural_completion(
 ) -> bool {
     snapshot.readiness == Readiness::Ready
         && snapshot.owner == owner
-        && snapshot.track_count == 0
+        && snapshot.track_keys.is_empty()
         && !snapshot.overflow
         && snapshot.pass == 0
         && snapshot.accepted == revision
@@ -751,6 +764,15 @@ fn confirm_publication(
 mod tests {
     use super::*;
 
+    #[test]
+    fn prepared_tracks_must_remain_on_score_with_no_pending_switch() {
+        let (mut snapshot, _) = publication();
+        snapshot.track_keys.push(7);
+        assert!(check_shared_layout(&snapshot, 48000., 32, &[7]).is_ok());
+        snapshot.score_tracks_only = false;
+        assert!(check_shared_layout(&snapshot, 48000., 32, &[7]).is_err());
+    }
+
     fn publication() -> (Snapshot, Receipt) {
         let receipt = Receipt {
             identity: 9,
@@ -797,7 +819,9 @@ mod tests {
                 commands: vec![Receipt { kind: 1, ..receipt }],
                 overflow: false,
                 records: vec![(2, receipt)],
-                track_count: 0,
+                track_keys: vec![],
+                score_tracks_only: true,
+                score_readers: None,
             },
             receipt,
         )

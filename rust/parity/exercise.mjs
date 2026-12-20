@@ -1553,6 +1553,53 @@ function exerciseScheduledScore(Project, xml, name, prefix, moves) {
   }
 }
 
+function exercisePreparedTrack(Project, xml, name, prefix, source) {
+  const project = new BlueProject({ Project });
+  try {
+    if (!project.load(xml, name, prefix).ok) throw new Error('Could not load prepared Track');
+    const prepared = project.prepareTrackScore((request) => {
+      if (request.kind !== 'audio' || request.path !== 'source.wav')
+        throw new Error('Prepared Track requested a different source.');
+      return source;
+    });
+    const { startup, event, startBeat, endBeat, bounded, tailSeconds, tempo } = prepared;
+    if (
+      BigInt(event.key) <= 0n ||
+      event.trackKey <= 0 ||
+      startup.csdText.includes(event.path) ||
+      startup.csdText.includes('diskin2')
+    )
+      throw new Error('Prepared Track lost its identity or embedded a file reader.');
+    expectError(() =>
+      project.prepareTrackScore(() => {
+        project.load(xml, name, prefix);
+        return source;
+      }),
+    );
+    return {
+      startBeat,
+      endBeat,
+      bounded,
+      tailSeconds,
+      tempo,
+      event: {
+        startBeat: event.startBeat,
+        endBeat: event.endBeat,
+        pfields: event.pfields,
+        sourceOrder: event.sourceOrder,
+        renderedStart: event.renderedStart,
+        renderedEnd: event.renderedEnd,
+        entryFrame: event.entryFrame,
+      },
+      gates:
+        startup.mixerGateBindings?.gates.map((gate) => [gate.locator.association, gate.initial]) ??
+        [],
+    };
+  } finally {
+    project.close();
+  }
+}
+
 export function exerciseProjects(Project, cases, { canonical, voice }, TimingContext, bindings) {
   const handle = new Project();
   const independent = new Project();
@@ -1591,6 +1638,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         runtime,
         scheduledScoreMoves,
         scheduledScoreFallback,
+        preparedTrackMedia,
         requiresHost,
         nested,
         timeline,
@@ -1633,6 +1681,11 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             throw new Error('Failed load changed project for ' + name);
           return { report };
         }
+        if (preparedTrackMedia)
+          return {
+            report,
+            preparedTrack: exercisePreparedTrack(Project, xml, name, prefix, preparedTrackMedia),
+          };
         if (scheduledScoreMoves)
           return {
             report,

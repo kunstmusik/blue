@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 const PATH: &str = "/blueData/arrangement/instrumentAssignment/instrument/instrumentText";
 
-pub(super) fn statements(source: &str) -> impl Iterator<Item = &str> {
+pub(in super::super) fn statements(source: &str) -> impl Iterator<Item = &str> {
     source
         .lines()
         .map(|line| line.split(';').next().unwrap_or("").trim())

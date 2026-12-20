@@ -38,6 +38,7 @@ import {
 } from './automation-playback.mjs';
 import { meterCases, meterReference, prepareMeterFixture } from './meters63.mjs';
 import { scoreCases } from './score4.mjs';
+import { preparedTrackCases, preparedTrackReference } from './prepared-track.mjs';
 import { scoreTimingCases, scoreTimingReference } from './score-timing.mjs';
 import { orchestraCases } from './orchestra4.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
@@ -269,6 +270,12 @@ export function projectSuite(matches, prefixes = new Map()) {
     if (subset) {
       cases.push({ name, xml, edit, prefix: prefixes.get(name) ?? randomUUID() });
       expected.push(null);
+    } else if (options?.preparedTrackMedia) {
+      cases.push({ name, xml, prefix: prefixes.get(name) ?? randomUUID(), edit: {}, ...options });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        preparedTrack: preparedTrackReference(load(xml), options.preparedTrackMedia),
+      });
     } else if (options?.scheduledScoreMoves || options?.scheduledScoreFallback) {
       const p = load(xml);
       const report = { ok: true, diagnostics: [] };
@@ -989,7 +996,13 @@ for (const [category, suites] of Object.entries({
     machineCases,
   ],
   orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases, trackInstrumentCases],
-  playback: [playbackCases, meterCases, automationPlaybackCases, scoreTimingCases],
+  playback: [
+    playbackCases,
+    preparedTrackCases,
+    meterCases,
+    automationPlaybackCases,
+    scoreTimingCases,
+  ],
   'blue-x7': [blueX7Cases],
 })) {
   family = category;
@@ -1088,7 +1101,7 @@ function verifyProjects(host, results, cases, expected) {
   for (const [i, result] of results.entries()) {
     const label = host + ' / ' + cases[i].name;
     const reference = expected[i];
-    if (reference?.scheduledScore) {
+    if (reference?.scheduledScore || reference?.preparedTrack) {
       assert.deepEqual(result, reference, label);
       continue;
     }

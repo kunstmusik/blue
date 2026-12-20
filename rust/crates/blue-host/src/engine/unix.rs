@@ -6,6 +6,7 @@ mod automation;
 mod delivery;
 mod scheduled;
 mod stock;
+mod track_media;
 use super::{
     Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, GateCatalog, Lifecycle,
     SharedPreparation, StopReason, checked_deadline,
@@ -60,10 +61,23 @@ struct Private {
     name: String,
     writer: [u8; 16],
     binding: Vec<BoundPath>,
+    track_copy: Option<BoundPath>,
     verified: bool,
 }
 
 impl Private {
+    fn remember_recording(&mut self, path: PathBuf, file: &File) -> Result<(), EngineError> {
+        let metadata = file
+            .metadata()
+            .map_err(|e| EngineError::Io("Inspect private Track file", e))?;
+        self.track_copy = Some(BoundPath {
+            path,
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        });
+        Ok(())
+    }
+
     fn new() -> Result<Self, EngineError> {
         let mut writer = [0_u8; 16];
         File::open("/dev/urandom")
@@ -89,6 +103,7 @@ impl Private {
             name,
             writer,
             binding: Vec::new(),
+            track_copy: None,
             verified: false,
         })
     }
@@ -142,6 +157,12 @@ impl Drop for Private {
                     let _ = fs::remove_file(&entry.path);
                 }
             }
+        }
+        if let Some(file) = &self.track_copy
+            && fs::symlink_metadata(&file.path)
+                .is_ok_and(|m| m.is_file() && m.dev() == file.dev && m.ino() == file.ino)
+        {
+            let _ = fs::remove_file(&file.path);
         }
         // In particular, never recursively remove a changed/foreign endpoint.
         let _ = fs::remove_dir(&self.dir);
@@ -320,6 +341,7 @@ struct Peer<'a> {
     gates: Option<GateCatalog>,
     scheduled: Option<scheduled::Session>,
     stock: Option<stock::Session>,
+    track_media: Option<track_media::Session>,
     events: Socket<'a>,
     response: Vec<u8>,
     deadline: Duration,
@@ -363,6 +385,7 @@ impl<'a> Peer<'a> {
             gates: None,
             scheduled: None,
             stock: None,
+            track_media: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
             deadline: request_timeout,
@@ -494,6 +517,7 @@ impl<'a> Peer<'a> {
                 .is_some_and(|features| features.iter().any(|capability| capability == name))
         };
         let stock = matches!(shared, Some(SharedPreparation::Stock(_)));
+        let track_media = matches!(shared, Some(SharedPreparation::TrackMedia(_)));
         if shared.is_some() && !has("runtime-score-shared-v1") {
             return Err(EngineError::UnsupportedCapability(
                 "shared Score playback is unavailable",
@@ -504,6 +528,11 @@ impl<'a> Peer<'a> {
                 "The engine lacks shared stock Csound Score playback",
             ));
         }
+        if track_media && !has("runtime-score-wide-pfields-v1") {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks wide p-fields for prepared Track audio",
+            ));
+        }
         if let Some(project) = &config.project
             && shared.is_none()
         {
@@ -512,7 +541,7 @@ impl<'a> Peer<'a> {
                 project.meter_manifest.as_deref(),
             )?;
         }
-        if !stock {
+        if !stock && !track_media {
             self.negotiate_writes(
                 &capabilities,
                 context,
@@ -534,7 +563,7 @@ impl<'a> Peer<'a> {
                 "-+rtaudio=null",
                 "-+rtmidi=null",
                 "-d",
-                if capture && !config.paced_capture && !stock {
+                if capture && !config.paced_capture && !stock && !track_media {
                     "-n"
                 } else {
                     "-odac"
@@ -552,6 +581,10 @@ impl<'a> Peer<'a> {
             }
             Some(SharedPreparation::Stock(score)) => {
                 self.admit_stock(score, &program, deadline)?;
+                return self.state(deadline);
+            }
+            Some(SharedPreparation::TrackMedia(media)) => {
+                self.admit_track_media(*media, &program, deadline)?;
                 return self.state(deadline);
             }
             None => {}
@@ -654,6 +687,11 @@ impl<'a> Peer<'a> {
             let (action, answer) = match command {
                 Command::State(action, answer) => (action, answer),
                 Command::ScheduledState(answer) => {
+                    if self.track_media.is_some() {
+                        let result = self.track_media_state(deadline)?;
+                        let _ = answer.send(Ok(result));
+                        continue;
+                    }
                     if self.scheduled.is_none() {
                         let _ = answer.send(Err(EngineError::UnsupportedCapability(
                             "This pass has no shared Score transport",
@@ -736,6 +774,7 @@ impl<'a> Peer<'a> {
                 Action::Wait(timeout) => self.wait(timeout),
                 Action::Stop => {
                     self.stop_stock(deadline)?;
+                    self.stop_track_media(deadline)?;
                     self.stop_scheduled(deadline)?;
                     let state = self.state(deadline)?;
                     let _ = answer.send(Ok(state));

@@ -661,6 +661,12 @@ export class BlueProject {
     return JSON.parse(this.#current().prepareScheduledScore());
   }
 
+  prepareTrackScore(resolveAudio) {
+    const { document, revision, request } = JSON.parse(this.#current().prepareTrackScoreStep());
+    const resolved = JSON.stringify([document, revision, request.path, resolveAudio(request)]);
+    return JSON.parse(this.#current().prepareTrackScoreStep(resolved)).score;
+  }
+
   async compile(options = {}) {
     return (await this.#compile(options)).csdText;
   }

@@ -151,6 +151,11 @@ pub(super) enum TextOrigin {
 }
 
 impl ProjectDocument {
+    /// Runtime identity of the successfully loaded document.
+    pub fn document_id(&self) -> &str {
+        &self.document
+    }
+
     pub fn revision(&self) -> u32 {
         self.revision
     }

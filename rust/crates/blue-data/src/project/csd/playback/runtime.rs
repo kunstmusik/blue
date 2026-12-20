@@ -8,7 +8,9 @@ use serde::Serialize;
 use std::fmt::Write;
 
 mod scheduled;
+mod track_media;
 pub use scheduled::{ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint};
+pub use track_media::{PreparedTrackEvent, PreparedTrackScore};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

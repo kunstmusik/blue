@@ -386,6 +386,20 @@ fn private_peer_failure_never_advances_or_retries_mutation() {
 }
 
 #[test]
+fn replaced_staged_recording_survives_private_cleanup() {
+    let mut private = Private::new().unwrap();
+    let path = private.dir.join("m.wav");
+    let staged = File::create_new(&path).unwrap();
+    private.remember_recording(path.clone(), &staged).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"replacement").unwrap();
+    drop(private);
+    assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    fs::remove_file(&path).unwrap();
+    fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn replacement_endpoint_receives_no_writes_or_cleanup() {
     let private = Private::new().unwrap();

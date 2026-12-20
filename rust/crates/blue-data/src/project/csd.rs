@@ -8,8 +8,9 @@ pub use meters::{MeterBindingMap, MeterChannelBinding, MeterChannelKind};
 pub(super) use orchestra::{mixer_calls, track_clip_output};
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, MidiInstrumentTarget, MixerGate,
-    MixerGateBindings, PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd,
-    ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
+    MixerGateBindings, PannerBindings, PlaybackParameter, PreparedTrackEvent, PreparedTrackScore,
+    RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent,
+    ScheduledTempoPoint,
 };
 pub(super) use playback::{authored_gates, authored_tempo};
 
@@ -117,6 +118,7 @@ impl ProjectDocument {
             Profile::Realtime
         };
         self.compile_host_profile(profile, python_processor, channels, options, host)
+            .map(|(render, _)| render)
     }
 
     /// Compile one ordinary playback pass with the supplied host services.
@@ -128,14 +130,16 @@ impl ProjectDocument {
         options: CsdOptions,
         host: &'a mut super::CompileHost<'a>,
     ) -> Result<super::EnginePlan, CompileError> {
-        let playback = self.compile_host_profile(
+        let (playback, recording) = self.compile_host_profile(
             Profile::Playback,
             python_processor,
             channels,
             options,
             host,
         )?;
-        self.bind_engine_plan(playback)
+        let mut plan = self.bind_engine_plan(playback)?;
+        plan.track_recording = recording;
+        Ok(plan)
     }
 
     fn compile_host_profile<'a>(
@@ -145,7 +149,7 @@ impl ProjectDocument {
         channels: &HashMap<String, u32>,
         options: CsdOptions,
         host: &'a mut super::CompileHost<'a>,
-    ) -> Result<RenderCsdResult, CompileError> {
+    ) -> Result<(RenderCsdResult, Option<super::HostReply>), CompileError> {
         let project = self.compilable()?;
         let mut session = super::host::Session {
             callback: Some(host),
@@ -154,7 +158,25 @@ impl ProjectDocument {
             resolved_audio: HashMap::new(),
         };
         project.score.on_load(project.live.sounds(), &mut session)?;
-        project.compile_session(profile, options, &mut session, channels)
+        let render = project.compile_session(profile, options, &mut session, channels)?;
+        // Keep the actual playback resolution, never a layout hint. A
+        // symlink may be retargeted between compilation and preparation.
+        let recording = if session.resolved_audio.len() == 1 {
+            session.resolved_audio.into_iter().next().and_then(
+                |(file, (path, sample_rate, frames))| {
+                    let channels = *session.track_channels.get(&file)?;
+                    Some(super::HostReply::Audio {
+                        path,
+                        channels,
+                        sample_rate,
+                        frames,
+                    })
+                },
+            )
+        } else {
+            None
+        };
+        Ok((render, recording))
     }
 
     fn compilable(&self) -> Result<&BlueData, CompileError> {

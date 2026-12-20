@@ -79,6 +79,7 @@ export interface ProjectBindings {
     toRealtimeCSD?(options?: string): string;
     toDiskCSD(): string;
     prepareScheduledScore(): string;
+    prepareTrackScoreStep(resolved?: string): string;
     compileStep(
       disk: boolean,
       replies: string,
@@ -1300,6 +1301,37 @@ export interface ScheduledScore {
   events: ScheduledScoreEvent[];
 }
 
+export interface PreparedTrackEvent {
+  key: string;
+  trackKey: number;
+  sourceOrder: number;
+  startBeat: number;
+  endBeat: number;
+  pfields: number[];
+  path: string;
+  channels: number;
+  sampleRate: number;
+  frames: number;
+  renderedStart: number;
+  renderedEnd: number;
+  entryFrame: number;
+}
+
+export interface PreparedTrackScore extends Pick<
+  ScheduledScore,
+  | 'document'
+  | 'revision'
+  | 'startup'
+  | 'startupDependencySignature'
+  | 'startBeat'
+  | 'endBeat'
+  | 'bounded'
+  | 'tailSeconds'
+  | 'tempo'
+> {
+  event: PreparedTrackEvent;
+}
+
 export class BlueProject {
   constructor(bindings: ProjectBindings);
   load(xml: string, label: string, idPrefix: string): LoadReport;
@@ -1383,6 +1415,11 @@ export class BlueProject {
   edit(change: ProjectEdit): ProjectEdit;
   /** Prepare a qualified schedule from committed state without running anything. */
   prepareScheduledScore(): ScheduledScore;
+  prepareTrackScore(
+    resolveAudio: (
+      request: Extract<HostRequest, { kind: 'audio' }>,
+    ) => Extract<HostReply, { kind: 'audio' }>,
+  ): PreparedTrackScore;
   compile(options?: CompileOptions): Promise<string>;
   /** Generate the standalone score and optional meter bindings in one session. */
   compileWithBindings(options?: CompileOptions & CsdOptions): Promise<StandaloneCsdResult>;

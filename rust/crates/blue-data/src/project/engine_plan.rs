@@ -43,10 +43,25 @@ pub struct EnginePlan {
     #[serde(skip)]
     source_state: super::HistoryState,
     #[serde(skip)]
+    pub(super) track_recording: Option<super::HostReply>,
+    #[serde(skip)]
     live_channels: Arc<HashSet<String>>,
 }
 
 impl EnginePlan {
+    /// Only a single-clip playback pass with the same verified recording
+    /// can serve as the ordinary fallback for a prepared Track.
+    pub fn matches_track_source(&self, score: &super::PreparedTrackScore) -> bool {
+        let event = &score.event;
+        self.document == score.document
+            && self.revision == score.revision
+            && self.render_start == score.start_beat
+            && matches!(&self.track_recording,
+                Some(super::HostReply::Audio { path, channels, sample_rate, frames })
+                    if path == &event.path && *channels == event.channels
+                    && *sample_rate == event.sample_rate && *frames == event.frames)
+    }
+
     /// Convert pass-relative audible time to the project playhead beat.
     pub fn playhead(&self, elapsed: f64) -> f64 {
         self.render_start + self.clock.map.seconds_to_beats(elapsed.max(0.0))
@@ -217,6 +232,7 @@ impl ProjectDocument {
             }),
             binding_generation: Arc::new(()),
             source_state: self.history_state.clone(),
+            track_recording: None,
             live_channels: Arc::new(live_channels),
         })
     }

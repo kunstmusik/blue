@@ -9,7 +9,9 @@ use blue_data::project::{
     RenderCsdResult,
 };
 pub use java::{JavaConfig, test_python_instrument};
-pub use media::observe_audio;
+pub use media::{
+    PreparedTrackMedia, TrackMediaPreparationError, observe_audio, prepare_track_media,
+};
 #[cfg(feature = "javascript")]
 use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};
 #[cfg(feature = "javascript")]
@@ -247,7 +249,7 @@ impl JavaScript {
     }
 }
 
-fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
+fn resolve_audio_path(root: &Path, path: &str) -> io::Result<PathBuf> {
     // The grant is already canonical. Re-resolving it here could grant a
     // different directory after a move followed by a symlink replacement.
     let file = root.join(path).canonicalize()?;
@@ -257,7 +259,14 @@ fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
             "Expected a file inside the audio root",
         ));
     }
-    let (channels, sample_rate, frames) = wav(&mut File::open(&file)?)?;
+    Ok(file)
+}
+
+fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
+    let file = resolve_audio_path(root, path)?;
+    let mut reader = File::open(&file)?;
+    let len = reader.metadata()?.len();
+    let (channels, sample_rate, frames) = wav(&mut reader, len)?;
     let path = file
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Non-Unicode audio path"))?;
@@ -270,12 +279,12 @@ fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
 }
 
 // Only uncompressed PCM and IEEE float RIFF/WAVE. Read headers, never sample payloads.
-fn wav(file: &mut File) -> io::Result<(u32, u32, u64)> {
+fn wav(file: &mut (impl Read + Seek), len: u64) -> io::Result<(u32, u32, u64)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid or unsupported WAV");
     let mut header = [0; 12];
     file.read_exact(&mut header)?;
     let end = 8 + u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
-    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" || end > file.metadata()?.len() {
+    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" || end > len {
         return Err(invalid());
     }
     let mut pos = 12;

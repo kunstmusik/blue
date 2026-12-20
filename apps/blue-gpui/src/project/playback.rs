@@ -4,6 +4,7 @@ use blue_data::project::{
     CsdOptions, EnginePlan, MeterBindingMap, MeterChannelKind, MixerChannelKind, ProjectDocument,
     ScheduledScore, StockScore, TransportPatch,
 };
+use blue_host::{Options, PreparedTrackMedia, TrackMediaPreparationError, engine::EngineError};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -53,6 +54,7 @@ pub(crate) struct PlaybackCompletion {
 pub(crate) enum SharedScore {
     Scheduled(ScheduledScore),
     Stock(StockScore),
+    TrackMedia(PreparedTrackMedia, Arc<EnginePlan>),
 }
 
 impl PlaybackSnapshot {
@@ -100,6 +102,7 @@ impl PlaybackSnapshot {
             *observed = channels;
         }
         completion.result = plan.and_then(|plan| {
+            let plan = Arc::new(plan);
             if emit_metering {
                 completion.meter_layout = Some(
                     plan.playback
@@ -115,23 +118,52 @@ impl PlaybackSnapshot {
                 && !emit_metering
                 && !host.cancelled.load(Ordering::Acquire)
             {
-                completion.shared_score = document
-                    .prepare_scheduled_score()
-                    .ok()
-                    .map(SharedScore::Scheduled)
-                    .or_else(|| {
-                        if host_granted {
-                            return None;
-                        }
-                        document
-                            .prepare_stock_score(&plan)
-                            .ok()
-                            .map(SharedScore::Stock)
-                    });
+                completion.shared_score =
+                    prepare_shared_score(&document, &plan, &host, host_granted)?;
             }
-            Ok(Arc::new(plan))
+            Ok(plan)
         });
         completion
+    }
+}
+
+fn prepare_shared_score(
+    document: &ProjectDocument,
+    plan: &Arc<EnginePlan>,
+    host: &Options,
+    host_granted: bool,
+) -> Result<Option<SharedScore>, String> {
+    if let Ok(score) = document.prepare_scheduled_score() {
+        return Ok(Some(SharedScore::Scheduled(score)));
+    }
+    if !host_granted {
+        return Ok(document
+            .prepare_stock_score(plan)
+            .ok()
+            .map(SharedScore::Stock));
+    }
+    if host.audio_root.is_none()
+        || host.java.is_some()
+        || host.javascript
+        || !plan.controls.is_empty()
+        || plan.playback.mixer_gate_bindings.is_some()
+    {
+        return Ok(None);
+    }
+    // The ordinary plan is already compiled for fallback. This separate
+    // native-only snapshot reads one eligible WAV and evaluates no scripts.
+    match blue_host::prepare_track_media(document, host) {
+        Ok(media) if media.matches_plan(plan) => {
+            Ok(Some(SharedScore::TrackMedia(media, plan.clone())))
+        }
+        Ok(_) => {
+            Err("Track recording changed between compilation and preparation. Play again.".into())
+        }
+        Err(
+            TrackMediaPreparationError::Ineligible(_)
+            | TrackMediaPreparationError::Media(EngineError::UnsupportedCapability(_)),
+        ) => Ok(None),
+        Err(error) => Err(format!("Cannot prepare Track media: {error}")),
     }
 }
 
@@ -190,6 +222,83 @@ mod tests {
             emit_metering: false,
         }
         .compile(Arc::default(), Arc::default())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn retargeted_track_cannot_pair_with_the_original_fallback() {
+        use crate::test_support::{TRACK_MEDIA, write_track_wave};
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("source.wav");
+        write_track_wave(&dir.path().join("a.wav"), 8192, -4096);
+        write_track_wave(&dir.path().join("b.wav"), -8192, 4096);
+        std::os::unix::fs::symlink("a.wav", &link).unwrap();
+        let options = Options {
+            audio_root: Some(dir.path().canonicalize().unwrap()),
+            ..Default::default()
+        };
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(TRACK_MEDIA, "track.blue", "retargeted").ok);
+        let plan = Arc::new(
+            blue_host::compile_playback_observed(&doc, &options, Default::default())
+                .0
+                .unwrap(),
+        );
+        assert!(matches!(
+            prepare_shared_score(&doc, &plan, &options, true),
+            Ok(Some(SharedScore::TrackMedia(..)))
+        ));
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("b.wav", &link).unwrap();
+        assert!(
+            matches!(prepare_shared_score(&doc,&plan,&options,true),Err(message) if message.contains("changed between"))
+        );
+    }
+
+    #[test]
+    fn authorized_track_without_mixer_prepares_media_and_keeps_the_ordinary_plan() {
+        use crate::test_support::{TRACK_MEDIA, write_track_wave};
+
+        let dir = tempfile::tempdir().unwrap();
+        let options = || Options {
+            audio_root: Some(dir.path().canonicalize().unwrap()),
+            ..Default::default()
+        };
+        write_track_wave(&dir.path().join("source.wav"), 8192, -4096);
+        let ungranted = prepare(TRACK_MEDIA, None);
+        assert!(ungranted.result.is_err());
+        assert!(ungranted.shared_score.is_none());
+
+        let prepared = prepare(TRACK_MEDIA, Some(options()));
+        let ordinary = prepared.result.unwrap();
+        assert!(ordinary.controls.is_empty());
+        assert_eq!(prepared.host_channels.unwrap().get("source.wav"), Some(&2));
+        let Some(SharedScore::TrackMedia(media, owner)) = prepared.shared_score else {
+            panic!("Authorized Track audio must reach the shared reader");
+        };
+        assert!(Arc::ptr_eq(&ordinary, &owner));
+        assert_eq!(
+            media.scope(),
+            (
+                ordinary.document.as_str(),
+                ordinary.revision,
+                ordinary.render_start
+            )
+        );
+
+        let mixed = TRACK_MEDIA.replace("<enabled>false</enabled>", "<enabled>true</enabled>");
+        let eligible_only_as_ordinary = prepare(&mixed, Some(options()));
+        let ordinary = eligible_only_as_ordinary.result.unwrap();
+        assert!(ordinary.playback.mixer_gate_bindings.is_some());
+        assert!(eligible_only_as_ordinary.shared_score.is_none());
+
+        let looped = TRACK_MEDIA.replace(
+            "</blueData>",
+            "<loopRendering>true</loopRendering></blueData>",
+        );
+        let looped = prepare(&looped, Some(options()));
+        assert!(looped.result.is_ok());
+        assert!(looped.shared_score.is_none());
     }
 
     #[test]

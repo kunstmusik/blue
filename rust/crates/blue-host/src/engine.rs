@@ -396,6 +396,7 @@ impl From<&blue_data::project::MixerGateBindings> for GateCatalog {
 enum SharedPreparation {
     Scheduled(Box<blue_data::project::ScheduledScore>),
     Stock(shared::StockPreparation),
+    TrackMedia(Box<crate::PreparedTrackMedia>),
 }
 
 enum StockAction {
@@ -559,6 +560,48 @@ impl EngineSession {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = (config, score, id);
+            Err(EngineError::UnsupportedPlatform)
+        }
+    }
+
+    /// Launch one scheduled Track performance from a verified private
+    /// media snapshot. Only capability refusal before publication can
+    /// select the ordinary Score path.
+    pub fn start_track_media(
+        config: EngineConfig,
+        media: &crate::PreparedTrackMedia,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let cancelled = config.cancelled.clone();
+            let score = &media.score;
+            let (orchestra, score_text) = split_csd(&score.startup.csd_text)?;
+            Self::start_worker(
+                config,
+                Pass {
+                    document: score.document.clone(),
+                    revision: score.revision.into(),
+                    id,
+                },
+                EngineProgram {
+                    orchestra: orchestra.to_owned(),
+                    score: score_text.to_owned(),
+                    channels: Vec::new(),
+                },
+                None,
+                Some(SharedPreparation::TrackMedia(Box::new(media.clone()))),
+            )
+            .or_else(|error| {
+                if matches!(error, EngineError::UnsupportedCapability(_)) {
+                    media.verify_fallback(&cancelled)?;
+                }
+                Err(error)
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (config, media, id);
             Err(EngineError::UnsupportedPlatform)
         }
     }

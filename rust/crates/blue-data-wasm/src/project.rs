@@ -562,6 +562,46 @@ impl Project {
         Ok(serde_json::to_string(&self.0.prepare_scheduled_score()?)?)
     }
 
+    /// Ask for the eligible Track's audio metadata, or finish preparation
+    /// with the reply belonging to that document and revision.
+    #[wasm_bindgen(js_name=prepareTrackScoreStep)]
+    pub fn prepare_track_score_step(&self, resolved: Option<String>) -> Result<String, JsError> {
+        use blue_data::project::{HostReply, HostRequest};
+
+        type TrackAudioReply = (String, u32, String, HostReply);
+        let document = self.0.document_id();
+        let revision = self.0.revision();
+        let mut resolved = resolved
+            .as_deref()
+            .map(serde_json::from_str::<TrackAudioReply>)
+            .transpose()?;
+        if resolved
+            .as_ref()
+            .is_some_and(|(owner, requested_revision, _, _)| {
+                owner != document || *requested_revision != revision
+            })
+        {
+            return Err(JsError::new("The Track audio request is stale."));
+        }
+        let mut pending = None;
+        let result = self.0.prepare_track_score(&mut |request| match resolved.take() {
+            Some((_, _, requested_path, reply))
+                if matches!(&request, HostRequest::Audio { path } if path == &requested_path) => Ok(reply),
+            Some(_) => Err("The Track audio reply addresses a different source.".into()),
+            None => {
+                pending = Some(request);
+                Err("Awaiting Track audio metadata.".into())
+            }
+        });
+        if let Some(request) = pending {
+            return Ok(
+                json!({ "document": document, "revision": revision, "request": request })
+                    .to_string(),
+            );
+        }
+        Ok(json!({ "score": result? }).to_string())
+    }
+
     /// Replay only the pure Rust part with responses from this operation.
     /// The JS owner performs each external request once outside this borrow.
     /// An optional JSON object supplies verified channel counts by authored path.

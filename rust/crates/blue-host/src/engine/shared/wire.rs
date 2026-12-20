@@ -3,7 +3,7 @@
 use super::ScheduledTransport;
 use crate::engine::EngineError;
 use blue_data::{
-    project::ScheduledScore,
+    project::{PreparedTrackScore, ScheduledScore},
     time::{Curve, TempoPoint},
 };
 use std::collections::HashSet;
@@ -230,6 +230,115 @@ pub(crate) fn publish_stock(
     Ok(bytes)
 }
 
+pub(crate) fn publish_track(
+    owner: Owner,
+    revision: u64,
+    score: &PreparedTrackScore,
+    path: &str,
+    limits: Limits,
+) -> Result<Vec<u8>, EngineError> {
+    let event = &score.event;
+    let mut fields = event.pfields.clone();
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() || fields.len() != 14 {
+        return Err(EngineError::InvalidInput(
+            "Invalid prepared Track reader binding".into(),
+        ));
+    }
+    let path = path.as_os_str().as_encoded_bytes();
+    if path.len() > usize::from(u8::MAX) - fields.len() || path.contains(&0) {
+        return Err(EngineError::UnsupportedCapability(
+            "Prepared recording path exceeds the wire limit",
+        ));
+    }
+    if limits.tracks == 0
+        || limits.readers == 0
+        || limits.events == 0
+        || limits.due == 0
+        || limits.voices == 0
+        || limits.terminal == 0
+    {
+        return Err(EngineError::UnsupportedCapability(
+            "The engine cannot schedule a Track reader",
+        ));
+    }
+    let invalid =
+        || EngineError::InvalidInput("Invalid scheduled Track media timing or binding".into());
+    let [tempo] = score.tempo.as_slice() else {
+        return Err(invalid());
+    };
+    if tempo.beat != 0.
+        || tempo.linear
+        || !tempo.bpm.is_finite()
+        || tempo.bpm <= 0.
+        || !is_beat(score.start_beat)
+        || !is_beat(score.end_beat)
+        || score.end_beat <= score.start_beat
+        || !(0. ..=60.).contains(&score.tail_seconds)
+        || !is_beat(event.start_beat)
+        || !is_beat(event.end_beat)
+        || event.end_beat <= event.start_beat
+        || event.start_beat >= score.end_beat
+        || event.end_beat <= score.start_beat
+        || event.key == 0
+        || event.track_key == 0
+        || event.rendered_start > event.entry_frame
+        || event.entry_frame >= event.rendered_end
+        || fields.iter().any(|value| !value.is_finite())
+        || fields[0] <= 0.
+        || fields[1] < 0.
+        || fields[2] <= 0.
+    {
+        return Err(invalid());
+    }
+    fields[3] = path.len() as f64;
+    fields.splice(12..12, path.iter().map(|&byte| f64::from(byte)));
+
+    let mut bytes = vec![0; 4];
+    owner_bytes(&mut bytes, owner);
+    bytes.extend_from_slice(&revision.to_le_bytes());
+    bytes.extend_from_slice(&0_u64.to_le_bytes()); // Fresh candidate.
+    bytes.extend_from_slice(&score.end_beat.to_le_bytes());
+    bytes.extend_from_slice(&score.tail_seconds.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes()); // Tempo points.
+    bytes.extend_from_slice(&1_u32.to_le_bytes()); // Score events.
+    bytes.extend_from_slice(&tempo.beat.to_le_bytes());
+    bytes.extend_from_slice(&tempo.bpm.to_le_bytes());
+    bytes.push(0); // Constant tempo.
+    bytes.extend_from_slice(&event.key.to_le_bytes());
+    bytes.extend_from_slice(&event.start_beat.to_le_bytes());
+    bytes.extend_from_slice(&event.end_beat.to_le_bytes());
+    bytes.push(fields.len() as u8);
+    for value in fields {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No automation.
+    let body = (bytes.len() - 4) as u32;
+    bytes[..4].copy_from_slice(&body.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes()); // One Track.
+    bytes.extend_from_slice(&event.track_key.to_le_bytes());
+    bytes.extend_from_slice(&event.track_key.to_le_bytes()); // Event owner.
+    bytes.extend_from_slice(&event.source_order.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes()); // One reader.
+    for value in [
+        0, // Score, not a launcher Clip.
+        event.key,
+        1, // The only private media ID on this private owner.
+        revision,
+        event.rendered_start,
+        event.rendered_end,
+        event.entry_frame,
+    ] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    if bytes.len() > limits.bytes {
+        return Err(EngineError::UnsupportedCapability(
+            "Prepared Track media exceeds the wire byte limit",
+        ));
+    }
+    Ok(bytes)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Readiness {
     Ready,
@@ -302,7 +411,9 @@ pub(crate) struct Snapshot {
     pub commands: Vec<Receipt>,
     pub overflow: bool,
     pub records: Vec<(u64, Receipt)>,
-    pub track_count: usize,
+    pub track_keys: Vec<u32>,
+    pub score_tracks_only: bool,
+    pub score_readers: Option<Vec<(u64, u64)>>,
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -517,11 +628,16 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
 
     let track_count = r.count(limits.tracks)?;
     let mut tracks = HashSet::new();
+    let mut track_keys = Vec::with_capacity(track_count);
+    let mut score_tracks_only = true;
     for _ in 0..track_count {
         let key = r.u32()?;
         expect(key != 0 && tracks.insert(key))?;
+        track_keys.push(key);
         let source = r.source()?;
+        score_tracks_only &= source == 0;
         if r.flag()? {
+            score_tracks_only = false;
             expect(r.u64()? != 0)?;
             r.source()?;
             r.crossing()?;
@@ -576,11 +692,12 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
         }
         records.push((id, result));
     }
+    let mut score_readers = None;
     if !r.0.is_empty() {
         expect(readiness == Ready && r.u64()? <= last_command)?;
         retention(&mut r, limits.voices + limits.tracks * 3, false)?;
         if !r.0.is_empty() {
-            retention(&mut r, 4 * MAX_EVENTS + MAX_VOICES, true)?;
+            score_readers = Some(retention(&mut r, 4 * MAX_EVENTS + MAX_VOICES, true)?);
         }
     }
     r.done()?;
@@ -602,20 +719,24 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
         commands,
         overflow,
         records,
-        track_count,
+        track_keys,
+        score_tracks_only,
+        score_readers,
     })
 }
 
-fn retention(r: &mut Reader<'_>, limit: usize, require_revision: bool) -> Parsed<()> {
+fn retention(r: &mut Reader<'_>, limit: usize, require_revision: bool) -> Parsed<Vec<(u64, u64)>> {
     let count = r.count(limit)?;
     expect(count <= r.0.len() / 16)?;
     let mut previous = (0, 0);
+    let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
         let entry = (r.u64()?, r.u64()?);
         expect(entry.0 != 0 && (!require_revision || entry.1 != 0) && entry > previous)?;
         previous = entry;
+        entries.push(entry);
     }
-    Ok(())
+    Ok(entries)
 }
 
 #[cfg(test)]

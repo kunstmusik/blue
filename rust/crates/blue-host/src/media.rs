@@ -3,6 +3,9 @@
 use super::{HostReply, Options, resolve};
 use std::collections::HashMap;
 
+mod prepared;
+pub use prepared::{PreparedTrackMedia, TrackMediaPreparationError, prepare_track_media};
+
 /// No runtime or project code runs here. Pass the canonical directory
 /// selected on launch, including for subsequent probes.
 pub fn observe_audio(paths: &[String], options: &Options) -> HashMap<String, u32> {

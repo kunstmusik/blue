@@ -1262,3 +1262,19 @@ export function checkOpcodeExchange(
   void invalid;
   return { encoded, formatted, inserted };
 }
+
+export function checkPreparedTrackScore(project: BlueProject) {
+  const prepared = project.prepareTrackScore(({ path }) => ({
+    kind: 'audio',
+    path: '/verified/' + path,
+    channels: 2,
+    sampleRate: 48000,
+    frames: 48000,
+  }));
+  return {
+    key: BigInt(prepared.event.key),
+    trackKey: prepared.event.trackKey,
+    renderedEnd: prepared.event.renderedEnd,
+    mixerSeed: prepared.startup.mixerGateBindings?.gates[0]?.initial,
+  };
+}

@@ -12,6 +12,8 @@ pub(super) mod layers;
 mod machine;
 mod media;
 pub(super) mod nodes;
+mod scheduled_track;
+pub(super) use scheduled_track::ScheduledTrack;
 pub(super) mod object_properties;
 pub(super) mod pattern_grid;
 pub(super) mod selection;

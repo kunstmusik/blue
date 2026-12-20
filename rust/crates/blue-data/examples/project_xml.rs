@@ -47,6 +47,8 @@ struct Case {
     scheduled_score_moves: Option<Vec<f64>>,
     #[serde(default, rename = "scheduledScoreFallback")]
     scheduled_score_fallback: bool,
+    #[serde(rename = "preparedTrackMedia")]
+    prepared_track_media: Option<blue_data::project::HostReply>,
     #[serde(default, rename = "requiresHost")]
     requires_host: bool,
     #[serde(rename = "markerEdits")]
@@ -1177,6 +1179,50 @@ fn exercise_scheduled_score(doc: &mut ProjectDocument, moves: Vec<f64>) -> Vec<V
     states
 }
 
+fn prepared_track_summary(doc: &ProjectDocument, media: blue_data::project::HostReply) -> Value {
+    let mut calls = 0;
+    let plan = doc
+        .prepare_track_score(&mut |request| {
+            assert_eq!(
+                request,
+                blue_data::project::HostRequest::Audio {
+                    path: "source.wav".into()
+                }
+            );
+            calls += 1;
+            Ok(media.clone())
+        })
+        .unwrap();
+    assert_eq!(calls, 1);
+    let event = plan.event;
+    assert!(event.key > 0 && event.track_key > 0);
+    assert!(!plan.startup.csd_text.contains(&event.path));
+    assert!(!plan.startup.csd_text.contains("diskin2"));
+    let mixer = plan.startup.mixer_gate_bindings.as_ref();
+    let gates: Vec<_> = mixer
+        .into_iter()
+        .flat_map(|bindings| &bindings.gates)
+        .map(|gate| (&gate.locator.association, gate.initial))
+        .collect();
+    json!({
+        "startBeat": plan.start_beat,
+        "endBeat": plan.end_beat,
+        "bounded": plan.bounded,
+        "tailSeconds": plan.tail_seconds,
+        "tempo": plan.tempo,
+        "event": {
+            "startBeat": event.start_beat,
+            "endBeat": event.end_beat,
+            "pfields": event.pfields,
+            "sourceOrder": event.source_order,
+            "renderedStart": event.rendered_start,
+            "renderedEnd": event.rendered_end,
+            "entryFrame": event.entry_frame,
+        },
+        "gates": gates,
+    })
+}
+
 fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     let previous = doc.project().map(|p| p.save_xml());
     let report = doc.load_xml(&case.xml, &case.name, &case.prefix);
@@ -1189,6 +1235,9 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             case.name
         );
         return json!({"report":report});
+    }
+    if let Some(media) = case.prepared_track_media {
+        return json!({"report": report, "preparedTrack": prepared_track_summary(doc, media)});
     }
     if let Some(moves) = case.scheduled_score_moves {
         return json!({"report": report, "scheduledScore": exercise_scheduled_score(doc, moves)});

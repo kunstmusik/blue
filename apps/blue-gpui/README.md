@@ -844,6 +844,8 @@ stereo Track clips can loop over the original source. Playback can start
 within a loop. Processing, fades and excerpts remain unsupported. Missing or changed files can prevent playback. Review
 **Output** for details. Mixer panning supports one or two project outputs.
 
+With audio access enabled, a single fixed-tempo Track clip can use a prepared reader for an authorized mono or stereo WAV up to 64 MiB. Blue checks the file again before playback. If it changes during preparation, press Play again to use the new recording. Live Mixer controls and meters continue to use ordinary playback.
+
 ## Play a trusted Java project
 
 With Java 17+ and Maven installed, build Blue's separate helper. Enable it for one trusted project from the repository root.
