@@ -865,7 +865,7 @@ impl Workbench {
             Command::Apply | Command::Save | Command::SaveAs(_) => true,
             Command::Operation(operation, _) => match operation.as_ref() {
                 ProjectOperation::PianoRoll(_) => !self.piano_property_draft(cx),
-                ProjectOperation::Transport(_) => false,
+                ProjectOperation::Transport(_) | ProjectOperation::ScoreTiming(_) => false,
                 _ => true,
             },
             _ => false,
@@ -1223,6 +1223,14 @@ impl Render for Workbench {
                 el.on_action(
                     cx.listener(|this, _: &crate::ToggleFollow, _, cx| this.toggle_follow(cx)),
                 )
+                .on_action(cx.listener(|this, _: &crate::EditTempoMap, window, cx| {
+                    this.open_score_timing(timeline::TimingMap::Tempo, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &crate::EditMeterMap, window, cx| {
+                        this.open_score_timing(timeline::TimingMap::Meter, window, cx)
+                    },
+                ))
             })
             .when(can_cue, |el| {
                 use transport::Cue;

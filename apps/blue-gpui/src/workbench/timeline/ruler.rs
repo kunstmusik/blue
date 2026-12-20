@@ -362,13 +362,13 @@ impl Timeline {
         t: &Transport,
         pointer: Option<f64>,
         secondary: bool,
-        markers_visible: bool,
+        rows_before_ruler: f32,
     ) -> Vec<Div> {
         let range = self.gesture.as_ref().map_or(t.patch.range, |g| g.preview);
         let at = |beat| {
             div()
                 .absolute()
-                .top(rems(if markers_visible { RULER_HEIGHT } else { 0. }))
+                .top(rems(rows_before_ruler))
                 .left(rems(axis.header + axis.x(beat)))
         };
         let split = |primary: Div, score: Div| {

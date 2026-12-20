@@ -38,6 +38,7 @@ import {
 } from './automation-playback.mjs';
 import { meterCases, meterReference, prepareMeterFixture } from './meters63.mjs';
 import { scoreCases } from './score4.mjs';
+import { scoreTimingCases, scoreTimingReference } from './score-timing.mjs';
 import { orchestraCases } from './orchestra4.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
 import { trackInstrumentCases } from './track-instruments.mjs';
@@ -319,6 +320,16 @@ export function projectSuite(matches, prefixes = new Map()) {
         arrangementSteps,
       });
       expected.push(arrangementReference(name, xml, arrangementSteps, instrumentReference, load));
+    } else if (options?.scoreTimingSteps) {
+      const { scoreTimingSteps } = options;
+      const prefix = prefixes.get(name) ?? randomUUID();
+      const project = load(xml);
+      assignIds(project, prefix);
+      cases.push({ name, xml, edit: {}, prefix, scoreTimingSteps });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        scoreTiming: scoreTimingReference(project, scoreTimingSteps, load),
+      });
     } else if (options?.projectCode || options?.projectProperties) {
       const { projectCode = [], projectProperties } = options;
       const prefix = prefixes.get(name) ?? randomUUID();
@@ -978,7 +989,7 @@ for (const [category, suites] of Object.entries({
     machineCases,
   ],
   orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases, trackInstrumentCases],
-  playback: [playbackCases, meterCases, automationPlaybackCases],
+  playback: [playbackCases, meterCases, automationPlaybackCases, scoreTimingCases],
   'blue-x7': [blueX7Cases],
 })) {
   family = category;
@@ -1108,6 +1119,7 @@ function verifyProjects(host, results, cases, expected) {
       reference?.arrangement ||
       reference?.automation ||
       reference?.projectSource ||
+      reference?.scoreTiming ||
       reference?.projectOpcodes
     ) {
       assert.deepEqual(result, reference, label);
@@ -1194,6 +1206,7 @@ function verifyProjects(host, results, cases, expected) {
       test.pianoRollSteps ||
       test.arrangementSteps ||
       test.projectCode ||
+      test.scoreTimingSteps ||
       test.projectOpcodeSteps ||
       test.automation ||
       test.automationPlayback ||

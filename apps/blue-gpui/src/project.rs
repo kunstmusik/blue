@@ -35,6 +35,7 @@ impl From<ProjectOperation> for Command<'_> {
         let label = match &edit {
             ProjectOperation::Transport(p) if p.range.end < 0. => "Set render start",
             ProjectOperation::Transport(_) => "Set render range",
+            ProjectOperation::ScoreTiming(p) => p.edit.label(),
             ProjectOperation::Text(_) => "Edit project",
             ProjectOperation::ProjectProperties(_) => "Edit Project Properties",
             ProjectOperation::ProjectCode(p) => p.field.label(),
@@ -398,6 +399,7 @@ impl ProjectEditor {
                 code: draft.code_changes(cx),
             },
         };
+        let old_sample_rate = self.transport().map(Transport::score_sample_rate);
         let outcome = match self
             .session
             .execute_with_playback(edit, save, |edit| reconcile(cx, edit))
@@ -425,21 +427,26 @@ impl ProjectEditor {
             // The Orchestra initializes the mode before handling DraftReplaced.
             cx.emit(BuilderAuthored(change.target.clone()));
         }
-        if matches!(
-            &outcome.change,
-            Some(
-                ChangeKind::Layer
-                    | ChangeKind::MixerAndScore
-                    | ChangeKind::ObjectProperties
-                    | ChangeKind::Placement
-                    | ChangeKind::AutomationRange {
-                        placements: true,
-                        ..
-                    }
-                    | ChangeKind::Structure(_)
-                    | ChangeKind::Selection(_)
+        let sample_rate_changed = matches!(&outcome.change, Some(ChangeKind::ProjectProperties))
+            && old_sample_rate != self.transport().map(Transport::score_sample_rate);
+        if sample_rate_changed
+            || matches!(
+                &outcome.change,
+                Some(
+                    ChangeKind::Layer
+                        | ChangeKind::ScoreTiming
+                        | ChangeKind::MixerAndScore
+                        | ChangeKind::ObjectProperties
+                        | ChangeKind::Placement
+                        | ChangeKind::AutomationRange {
+                            placements: true,
+                            ..
+                        }
+                        | ChangeKind::Structure(_)
+                        | ChangeKind::Selection(_)
+                )
             )
-        ) {
+        {
             cx.emit(ScoreChanged);
         }
         if matches!(

@@ -17,6 +17,7 @@ pub(super) mod pattern_grid;
 pub(super) mod selection;
 pub(super) mod structure;
 pub(super) mod timeline;
+pub(super) mod timing_geometry;
 mod tracker;
 use super::{bsb::Line, xml::Issue};
 mod patterns;

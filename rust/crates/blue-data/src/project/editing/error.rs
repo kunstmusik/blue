@@ -205,6 +205,9 @@ pub enum EditError {
     MusicalBarOverflow,
     UnknownSnapValue,
     InvalidRenderRange,
+    InvalidTempoMap,
+    InvalidMeterMap,
+    TimingCoordinate,
 }
 
 impl fmt::Display for EditError {
@@ -438,6 +441,9 @@ impl fmt::Display for EditError {
             Self::InvalidProjectPosition => "Invalid project position",
             Self::MusicalBarOverflow => "bar overflow",
             Self::UnknownSnapValue => "Unknown project snap value",
+            Self::InvalidTempoMap => "Tempo points need positive BPM and distinct ascending beats with a fixed initial point",
+            Self::InvalidMeterMap => "Meter changes need positive values and distinct ascending bars starting at bar 1",
+            Self::TimingCoordinate => "The new timing cannot preserve a valid authored score coordinate",
             Self::InvalidRenderRange => "Invalid render range",
         })
     }

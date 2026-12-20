@@ -13,7 +13,8 @@ use blue_data::project::{
     AutomationScaleEdge, ChangeKind, CsdOptions, EditError, InstrumentEdit, LayerEdit, MarkerEdit,
     MarkerPatch, MarkerState, ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit,
     PianoRollEdit, PianoRollTarget, PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation,
-    ScheduledScore, SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
+    ScheduledScore, ScoreTimingEdit, SelectionChange, SelectionEdit, SelectionMove, StructureEdit,
+    StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -72,6 +73,8 @@ struct Case {
     mixer_steps: Option<Vec<MixerStep>>,
     #[serde(rename = "projectProperties")]
     project_properties: Option<blue_data::project::ProjectPropertiesEdit>,
+    #[serde(rename = "scoreTimingSteps")]
+    score_timing_steps: Option<Vec<ScoreTimingEdit>>,
     #[serde(rename = "projectCode")]
     project_code: Option<Vec<(blue_data::project::ProjectCodeField, String)>>,
     #[serde(rename = "projectOpcodeSteps")]
@@ -1193,6 +1196,40 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             "report": report,
             "arrangement": exercise_arrangement(doc, edits, &case.name),
         });
+    }
+    if let Some(edits) = case.score_timing_steps {
+        let state = |doc: &ProjectDocument| {
+            json!({
+                "timing": doc.score_timing().unwrap(),
+                "xml": doc.project().unwrap().save_xml(),
+                "toCSD": doc.to_csd().unwrap(),
+                "toDiskCSD": doc.to_disk_csd().unwrap(),
+            })
+        };
+        let before = state(doc);
+        let mut steps = Vec::with_capacity(edits.len());
+        for edit in edits {
+            let patch = doc.score_timing_patch(edit);
+            let revision = doc.revision();
+            let changed = doc
+                .submit(ProjectOperation::ScoreTiming(patch.clone()))
+                .unwrap()
+                .is_some();
+            assert_eq!(doc.revision(), revision + u32::from(changed));
+            if changed {
+                assert!(doc.submit(ProjectOperation::ScoreTiming(patch)).is_err());
+            }
+            let mut step = state(doc);
+            step["changed"] = changed.into();
+            steps.push(step);
+        }
+        let saved = state(doc);
+        assert!(
+            doc.load_xml(saved["xml"].as_str().unwrap(), &case.name, &case.prefix)
+                .ok
+        );
+        assert_eq!(state(doc), saved);
+        return json!({"report":report,"scoreTiming":{"before":before,"steps":steps}});
     }
     if case.project_code.is_some() || case.project_properties.is_some() {
         if let Some(edit) = case.project_properties {

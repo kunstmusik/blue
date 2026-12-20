@@ -37,6 +37,8 @@ import {
   type ProjectOpcodeSource,
   type ProjectOpcodeState,
   type ScheduledScore,
+  type ScoreTiming,
+  type ScoreTimingPatch,
   type SendTransfer,
   type StandaloneCsdResult,
   type StructureEdit,
@@ -80,6 +82,31 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyProjectProperties({ document, revision, edit: { sampleRate: 44100 } });
       // @ts-expect-error Machine preferences do not belong to the project.
       project.applyProjectProperties({ document, revision, edit: { audioDevice: 'default' } });
+      const timing: ScoreTiming = project.scoreTiming();
+      const tempo: ScoreTimingPatch = {
+        document,
+        revision,
+        edit: { type: 'replaceTempo', points: timing.tempoPoints },
+      };
+      const changedTiming: boolean = project.applyScoreTiming(tempo);
+      void changedTiming;
+      project.applyScoreTiming({
+        ...tempo,
+        edit: { type: 'replaceMeters', entries: timing.meters },
+      });
+      project.applyScoreTiming({ ...tempo, edit: { type: 'setTempoEnabled', enabled: true } });
+      project.applyScoreTiming({ ...tempo, edit: { type: 'setTempoVisible', visible: true } });
+      project.applyScoreTiming({ ...tempo, edit: { type: 'setTempoRowVisible', visible: false } });
+      project.applyScoreTiming({ ...tempo, edit: { type: 'setMeterVisible', visible: false } });
+      // @ts-expect-error Scalar timing flags use booleans, not strings.
+      project.applyScoreTiming({ ...tempo, edit: { type: 'setTempoEnabled', enabled: 'true' } });
+      project.applyScoreTiming({
+        ...tempo,
+        // @ts-expect-error Curves use the public wire enum.
+        edit: { type: 'replaceTempo', points: [{ beat: 0, bpm: 60, curve: 'step' }] },
+      });
+      // @ts-expect-error Meter entries use named fields rather than tuples.
+      project.applyScoreTiming({ ...tempo, edit: { type: 'replaceMeters', entries: [[1, 4, 4]] } });
       const opcode = opcodeState.opcodes[0];
       const destination = { document, revision, id: opcode.id };
       const style: 'CLASSIC' | 'MODERN' = opcode.style;

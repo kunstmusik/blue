@@ -1,13 +1,18 @@
 //! Timing XML follows the MIT TypeScript contract in `packages/blue-data/src/time/`
 //! at `d88265794`. The score reader preserves the authored order of both maps.
 
+mod editing;
 mod historical;
 mod object_time;
+pub(super) use editing::TimingAction;
+pub use editing::{ScoreTimingEdit, ScoreTimingPatch, ScoreTimingView};
 pub(super) use historical::{
     extract_state, migrate_tempo, nearest_snap, prepare_states, ruler_interval,
 };
 pub use object_time::ObjectTimeBase;
-pub(super) use object_time::{authored_time_for_beat, format_object_time, parse_object_time};
+pub(super) use object_time::{
+    authored_time_for_beat, format_object_time, meter_edit_duration, parse_object_time,
+};
 
 use crate::time::{Curve, TempoPoint};
 
@@ -21,7 +26,7 @@ const DEFAULT_TEMPO: TempoPoint = TempoPoint {
     curve: Curve::Constant,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ScoreTiming {
     tempo: TempoSettings,
     meter: Vec<MeterChange>,
@@ -33,11 +38,20 @@ impl ScoreTiming {
         &self,
         sample_rate: u32,
     ) -> std::result::Result<crate::time::TimeContext, &'static str> {
-        use crate::time::{MeterChange, TimeContext, TimeSettings};
+        use crate::time::{TimeContext, TimeSettings};
+        TimeContext::new(TimeSettings {
+            sample_rate,
+            enabled: self.tempo.enabled,
+            points: self.tempo.points.clone(),
+            meters: self.meters()?,
+        })
+    }
+
+    fn meters(&self) -> std::result::Result<Vec<crate::time::MeterChange>, &'static str> {
+        use crate::time::MeterChange;
         let checked =
             |value: i64| u32::try_from(value).map_err(|_| "Meter outside the supported range.");
-        let meters = self
-            .meter
+        self.meter
             .iter()
             .map(|m| {
                 Ok(MeterChange {
@@ -46,13 +60,7 @@ impl ScoreTiming {
                     denominator: checked(m.denominator)?,
                 })
             })
-            .collect::<std::result::Result<Vec<_>, &'static str>>()?;
-        TimeContext::new(TimeSettings {
-            sample_rate,
-            enabled: self.tempo.enabled,
-            points: self.tempo.points.clone(),
-            meters,
-        })
+            .collect()
     }
 
     /// Electron's score panel uses the first authored point for its time
@@ -453,7 +461,7 @@ pub(super) const DISPLAYS: &[&str] = &[
     "BEATS", "BBT", "BBST", "BBF", "TIME", "SMPTE", "SECONDS", "FRAME",
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct TimeState {
     historical_ruler: Option<i32>,
     zoom: i64,

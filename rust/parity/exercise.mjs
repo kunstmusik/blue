@@ -103,6 +103,62 @@ export function compilePair(project, save, reject = false, profiles = null) {
   return outputs;
 }
 
+function exerciseScoreTiming(handle, edits, name, prefix) {
+  const scope = () => {
+    const { document, revision } = JSON.parse(handle.patch(null, '{}'));
+    return { document, revision };
+  };
+  const state = () => ({
+    timing: JSON.parse(handle.scoreTiming()),
+    xml: handle.saveXml(),
+    ...compilePair(handle, () => handle.saveXml()),
+  });
+  const before = state();
+  const initial = scope();
+  const tempoPoint = [0, 90, 'CONSTANT'];
+  const validEdit = { type: 'setTempoEnabled', enabled: true };
+  for (const invalid of [
+    [initial.document, initial.revision, validEdit],
+    { ...initial, edit: ['setTempoEnabled', true] },
+    { ...initial, edit: { ...validEdit, restore: true } },
+    { ...initial, edit: { type: 'replaceTempo', points: [tempoPoint] } },
+    { ...initial, edit: { type: 'replaceTempo', points: [{ beat: 0, bpm: 0, curve: 'LINEAR' }] } },
+    { ...initial, edit: { type: 'replaceMeters', entries: [[1, 3, 4]] } },
+    {
+      ...initial,
+      edit: { type: 'replaceMeters', entries: [{ bar: 2, numerator: 3, denominator: 4 }] },
+    },
+    { ...initial, document: initial.document + '-other', edit: validEdit },
+  ]) {
+    expectError(() => handle.applyScoreTiming(JSON.stringify(invalid)));
+  }
+  if (
+    JSON.stringify(scope()) !== JSON.stringify(initial) ||
+    JSON.stringify(state()) !== JSON.stringify(before)
+  )
+    throw new Error('Rejected timing edit changed the project');
+
+  const steps = edits.map((edit) => {
+    const { document, revision } = scope();
+    const patch = JSON.stringify({ document, revision, edit });
+    const changed = handle.applyScoreTiming(patch);
+    const next = scope();
+    if (next.document !== document || next.revision !== revision + Number(changed))
+      throw new Error('Timing edit changed the wrong revision');
+    if (changed) expectError(() => handle.applyScoreTiming(patch));
+    return { changed, ...state() };
+  });
+  const { changed: _changed, ...saved } = steps.at(-1);
+  const old = { ...scope(), edit: validEdit };
+  if (
+    !JSON.parse(handle.loadXml(saved.xml, name, prefix)).ok ||
+    JSON.stringify(state()) !== JSON.stringify(saved)
+  )
+    throw new Error('Timing state changed after reload');
+  expectError(() => handle.applyScoreTiming(JSON.stringify(old)));
+  return { before, steps };
+}
+
 function opcodeListSnapshot(handle, { opcodes }) {
   return {
     opcodes: opcodes.map(({ id: _id, ...fields }) => fields),
@@ -1529,6 +1585,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         arrangementSteps,
         projectCode,
         projectProperties,
+        scoreTimingSteps,
         projectOpcodeSteps,
         automation,
         automationPointSteps,
@@ -1574,6 +1631,11 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
+        if (scoreTimingSteps)
+          return {
+            report,
+            scoreTiming: exerciseScoreTiming(handle, scoreTimingSteps, name, prefix),
+          };
         if (projectCode) {
           if (projectProperties) {
             const { document, revision } = JSON.parse(handle.patch(null, '{}'));

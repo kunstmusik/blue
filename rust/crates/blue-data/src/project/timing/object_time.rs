@@ -2,7 +2,8 @@
 use super::time_for_beat;
 use crate::project::EditError;
 use crate::time::{
-    TimeContext, TimeDuration, TimeInput, TimePosition, TimeValue, format_smpte, parse_smpte,
+    MeterChange, TimeContext, TimeDuration, TimeInput, TimePosition, TimeValue, format_smpte,
+    parse_smpte,
 };
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +70,31 @@ pub(in crate::project) fn authored_time_for_beat(
 /// placement starts after a meter change. Decompose into authored whole and
 /// fractional units without using a position's bar index.
 fn musical_duration(beats: f64, base: &str, context: &TimeContext) -> Result<TimeValue, EditError> {
-    let (meter, _) = context.meter_starts()[0];
+    encode_musical_duration(beats, base, context.meter_starts()[0].0, false)
+}
+
+/// Construct the meter-at-onset candidate used by Electron's meter edit.
+/// A duration is still decoded in the initial meter, so the caller must
+/// check whether this candidate actually preserves the original span.
+pub(in crate::project) fn meter_edit_duration(
+    beats: f64,
+    base: &str,
+    onset: f64,
+    context: &TimeContext,
+) -> Result<TimeValue, EditError> {
+    let meters = context.meter_starts();
+    let slot = meters
+        .partition_point(|(_, start)| *start <= onset.max(0.))
+        .saturating_sub(1);
+    encode_musical_duration(beats, base, meters[slot].0, true)
+}
+
+fn encode_musical_duration(
+    beats: f64,
+    base: &str,
+    meter: MeterChange,
+    carry_fraction: bool,
+) -> Result<TimeValue, EditError> {
     let per_bar = f64::from(meter.numerator);
     let scaled = beats * f64::from(meter.denominator) / 4.;
     let bars = (scaled / per_bar).floor();
@@ -82,7 +107,7 @@ fn musical_duration(beats: f64, base: &str, context: &TimeContext) -> Result<Tim
     let mut fraction = ((local - unit) * parts).round() as u32;
     let mut bars = bars as u32;
     let mut units = unit as u64;
-    if base == "BBST" && fraction == parts as u32 {
+    if (carry_fraction || base == "BBST") && fraction == parts as u32 {
         units += 1;
         fraction = 0;
     } else {

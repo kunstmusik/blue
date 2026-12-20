@@ -47,6 +47,8 @@ gpui::actions!(
         Rewind,
         ToggleLoop,
         ShowScore,
+        EditTempoMap,
+        EditMeterMap,
         ShowOrchestra,
         ShowOpcodes,
         ShowTables,

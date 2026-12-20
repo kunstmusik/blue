@@ -388,7 +388,7 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 9] {
+    ) -> [Subscription; 10] {
         [
             Self::subscribe_main(
                 cx,
@@ -455,6 +455,16 @@ impl Workbench {
                 window,
                 |this, _, operation: &ProjectOperation, window, cx| {
                     this.project_command(operation.clone().into(), window, cx);
+                },
+            ),
+            Self::subscribe_panel(
+                score,
+                panel,
+                cx,
+                |this, _, request: &timeline::TimingRequest, window, cx| {
+                    if let Err(message) = this.apply_timing_request(request, window, cx) {
+                        super::files::alert(&message, window, cx);
+                    }
                 },
             ),
             Self::subscribe_panel(

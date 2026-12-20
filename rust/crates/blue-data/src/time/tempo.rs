@@ -22,7 +22,14 @@ pub struct TempoPoint {
     /// Tempo in beats per minute.
     pub bpm: f64,
     /// Curve toward the next point.
+    #[serde(deserialize_with = "curve_name")]
     pub curve: Curve,
+}
+
+// Require the canonical string even when a patch passes through a tagged enum.
+fn curve_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Curve, D::Error> {
+    use serde::{Deserialize, de::IntoDeserializer};
+    Curve::deserialize(String::deserialize(d)?.into_deserializer())
 }
 
 /// An immutable beat-to-second mapping. The default disabled map uses 60 BPM.

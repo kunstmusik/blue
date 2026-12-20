@@ -89,6 +89,49 @@ fn blank_project_can_author_its_first_instrument_and_score(cx: &mut TestAppConte
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
     let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
     assert_eq!(reopened.csd().unwrap(), saved);
+
+    // Continue the same New Project through a second authored object, both
+    // map editors, project history and a second save.
+    let lane = view.debug_bounds("timeline-lane-0-0").unwrap();
+    let at = point(lane.left() + px(460.), lane.center().y);
+    view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    view.simulate_keystrokes("down enter down down enter");
+    view.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).inspected_piano_roll().is_some()));
+    let set_first = |view: &mut VisualTestContext, value: &str| {
+        view.run_until_parked();
+        click(view, "timing-value-0");
+        view.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        view.simulate_input(value);
+        view.run_until_parked();
+        click(view, "timing-map-ok");
+    };
+    view.dispatch_action(crate::EditTempoMap);
+    set_first(&mut view, "108");
+    view.dispatch_action(crate::EditMeterMap);
+    set_first(&mut view, "7/8");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let doc = reopened.history().unwrap().document();
+    let timing = doc.score_timing().unwrap();
+    assert_eq!(timing.tempo_points[0].bpm, 108.);
+    assert_eq!(
+        (timing.meters[0].numerator, timing.meters[0].denominator),
+        (7, 8)
+    );
+    assert_eq!(doc.score_timeline()[0].layers[0].objects.len(), 2);
+    assert!(reopened.csd().unwrap().contains("poscil 0.08, 523"));
 }
 
 fn author_instrument(cx: &mut TestAppContext) -> String {

@@ -512,6 +512,8 @@ the initial tempo. Frame snapping follows the project clock. Marker edits,
 row visibility and grid changes are saved in the project and support undo.
 Apply or discard a pending project draft before editing the timeline.
 
+Use **Edit Tempo Map** for beat positions, BPM and ramps, and **Edit Time Signature Map** for changes by bar. The Score tempo line also supports direct edits. Undo and redo apply to the project.
+
 ### Edit a layer
 
 Double-click its name to rename it. Use **M** to mute or **S** to solo.

@@ -1,11 +1,11 @@
 //! Project snap controls and the marker row entry in the ruler menu.
-use super::{markers::MarkerRevision, *};
+use super::{markers::MarkerRevision, timing::TimingMap, *};
 use crate::style::{palette, unit};
 use crate::workbench::snap::snap_label;
-use blue_data::project::MARKER_SNAP_VALUES;
+use blue_data::project::{MARKER_SNAP_VALUES, ScoreTimingEdit};
 use gpui_kit::component::{
     Icon, IconName,
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
 };
 
 impl Timeline {
@@ -22,6 +22,7 @@ impl Timeline {
         let visible = state.markers_visible;
         let timeline = cx.weak_entity();
         let ruler_timeline = timeline.clone();
+        let project = self.project.clone();
         let ruler_revision = revision.clone();
         let color = if enabled {
             rgb(palette::FOREGROUND)
@@ -145,21 +146,29 @@ impl Timeline {
                         button("timeline-ruler-menu")
                             .px(unit(8.))
                             .child(label("Ruler".to_string()).text_color(rgb(palette::FOREGROUND)))
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                let (timeline, revision) =
-                                    (ruler_timeline.clone(), ruler_revision.clone());
-                                menu.item(PopupMenuItem::new("Markers").checked(visible).on_click(
-                                    move |_, _, cx| {
-                                        _ = timeline.update(cx, |s, cx| {
-                                            s.commit_marker(
-                                                &revision,
-                                                MarkerEdit::SetMarkersVisible { visible: !visible },
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ))
-                            }),
+                            .dropdown_menu_with_anchor(
+                                Anchor::TopRight,
+                                move |menu, window, cx| {
+                                    let (timeline, revision) =
+                                        (ruler_timeline.clone(), ruler_revision.clone());
+                                    let menu = menu.item(
+                                        PopupMenuItem::new("Markers").checked(visible).on_click(
+                                            move |_, _, cx| {
+                                                _ = timeline.update(cx, |s, cx| {
+                                                    s.commit_marker(
+                                                        &revision,
+                                                        MarkerEdit::SetMarkersVisible {
+                                                            visible: !visible,
+                                                        },
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ),
+                                    );
+                                    timing_items(menu, &project, &ruler_timeline, window, cx)
+                                },
+                            ),
                     ),
             )
     }
@@ -184,4 +193,101 @@ fn snap_item(
                 );
             });
         })
+}
+
+fn timing_items(
+    mut menu: PopupMenu,
+    project: &Entity<ProjectEditor>,
+    timeline: &WeakEntity<Timeline>,
+    window: &Window,
+    cx: &App,
+) -> PopupMenu {
+    let preview = project.read(cx);
+    let (Some(root), Some(revision)) = (
+        crate::window_content_id(window, cx),
+        preview.transport().map(|view| view.patch.clone()),
+    ) else {
+        return menu;
+    };
+    let host = window.window_handle();
+    let Some(document) = preview.history().map(|history| history.document()) else {
+        return menu;
+    };
+    let Ok(timing) = document.score_timing() else {
+        return menu;
+    };
+    for (label, visible, edit) in [
+        (
+            "Show Tempo Row",
+            timing.tempo_row_visible,
+            ScoreTimingEdit::SetTempoRowVisible {
+                visible: !timing.tempo_row_visible,
+            },
+        ),
+        (
+            "Show Meter Row",
+            timing.meter_visible,
+            ScoreTimingEdit::SetMeterVisible {
+                visible: !timing.meter_visible,
+            },
+        ),
+    ] {
+        let patch = document.score_timing_patch(edit);
+        let timeline = timeline.clone();
+        menu = menu.item(PopupMenuItem::new(label).checked(visible).on_click(
+            move |_, window, cx| {
+                if window.window_handle() != host
+                    || crate::window_content_id(window, cx) != Some(root)
+                {
+                    return;
+                }
+                let _ = timeline.update(cx, |timeline, cx| {
+                    timeline.submit_timing_request(patch.clone(), window, cx);
+                });
+            },
+        ));
+    }
+    for (selector, label, map) in [
+        (
+            "timeline-edit-tempo-map",
+            "Edit Tempo Map…",
+            TimingMap::Tempo,
+        ),
+        (
+            "timeline-edit-meter-map",
+            "Edit Time Signature Map…",
+            TimingMap::Meter,
+        ),
+    ] {
+        let timeline = timeline.clone();
+        let revision = revision.clone();
+        menu = menu.item(
+            PopupMenuItem::element(move |_, _| {
+                div().debug_selector(move || selector.into()).child(label)
+            })
+            .accessibility_label(label)
+            .on_click(move |_, window, cx| {
+                let timeline = timeline.clone();
+                let revision = revision.clone();
+                window.defer(cx, move |window, cx| {
+                    if window.window_handle() != host
+                        || crate::window_content_id(window, cx) != Some(root)
+                    {
+                        return;
+                    }
+                    let _ = timeline.update(cx, |timeline, cx| {
+                        if timeline
+                            .project
+                            .read(cx)
+                            .transport()
+                            .is_some_and(|view| view.patch == revision)
+                        {
+                            timeline.show_timing_map(map, window, cx);
+                        }
+                    });
+                });
+            }),
+        );
+    }
+    menu
 }

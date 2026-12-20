@@ -11,7 +11,7 @@ pub struct MusicalPosition {
 }
 
 /// A time signature starting at a one-based measure.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeterChange {
     pub bar: u32,

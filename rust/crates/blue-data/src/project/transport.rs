@@ -54,10 +54,7 @@ pub struct Transport {
 // sample-rate property (xml-policy.ts). Do not change the render clock or
 // score toolbar when an old property has a decimal or a suffix.
 fn piano_roll_rate(property: &str) -> f64 {
-    let text = property.trim_start();
-    let text = text.strip_prefix('+').unwrap_or(text);
-    let len = text.bytes().take_while(u8::is_ascii_digit).count();
-    text[..len]
+    super::properties::rate_digits(property)
         .parse::<f64>()
         .ok()
         .filter(|rate| rate.is_finite() && *rate > 0.)
@@ -92,6 +89,11 @@ impl Transport {
 
     pub fn sample_rate(&self) -> f64 {
         self.display_sample_rate
+    }
+
+    /// The effective sample rate used to resolve authored FRAME coordinates.
+    pub fn score_sample_rate(&self) -> f64 {
+        self.context.sample_rate
     }
 
     /// Sample count labels follow the Electron score editor's integer rate.

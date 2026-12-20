@@ -93,7 +93,7 @@ pub use score::timeline::{
     KeyedTimelineClip, KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup,
     TimelineLayer, TimelineObject,
 };
-pub use timing::ObjectTimeBase;
+pub use timing::{ObjectTimeBase, ScoreTimingEdit, ScoreTimingPatch, ScoreTimingView};
 mod tables;
 pub use tables::TableNumbers;
 mod editing;
@@ -333,13 +333,7 @@ impl BlueData {
         let score = Score::read(
             &root,
             id_prefix,
-            properties
-                .sample_rate
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|rate| *rate > 0)
-                .unwrap_or(44100),
+            properties::score_sample_rate(&properties.sample_rate),
             warnings,
         )?;
         let mixer = Mixer::read(&root, id_prefix, warnings)?;

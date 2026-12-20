@@ -1,13 +1,14 @@
 //! Revision-bound project settings edits and their compact history payload.
 use super::{
     ClojureDependency, ProjectProperties, ProjectPropertiesEdit, Properties, channel_count, named,
-    valid_block_size, valid_positive_number,
+    score_sample_rate, valid_block_size, valid_positive_number,
 };
 use crate::project::{
-    ChangeKind, EditError, ProjectDocument, operation::named_patch, xml::valid_text,
+    ChangeKind, EditError, ProjectDocument, operation::named_patch,
+    score::timing_geometry::GeometryChange, xml::valid_text,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fmt, mem};
+use std::{collections::HashMap, fmt, mem, sync::Arc};
 
 /// Identifies the property that failed an authoring domain check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +71,7 @@ pub(in crate::project) struct ProjectPropertiesChange {
     fields: Box<ProjectPropertiesEdit>,
     // An inverse may restore an absent plugin after adding the first entry.
     dependencies: Option<Option<Vec<ClojureDependency>>>,
+    geometry: Option<GeometryChange>,
 }
 
 impl ProjectPropertiesChange {
@@ -78,6 +80,7 @@ impl ProjectPropertiesChange {
         Self {
             fields,
             dependencies,
+            geometry: None,
         }
     }
 }
@@ -102,7 +105,29 @@ impl ProjectDocument {
         patch: &ProjectPropertiesPatch,
     ) -> Result<(), EditError> {
         self.checked_revision(&patch.document, Some(patch.revision))?;
-        self.validate_properties(&patch.edit, patch.edit.clojure_dependencies.as_deref())
+        self.validate_properties(&patch.edit, patch.edit.clojure_dependencies.as_deref())?;
+        self.prepare_properties_geometry(&patch.edit)?;
+        Ok(())
+    }
+
+    fn prepare_properties_geometry(
+        &self,
+        fields: &ProjectPropertiesEdit,
+    ) -> Result<Option<GeometryChange>, EditError> {
+        let Some(rate) = &fields.sample_rate else {
+            return Ok(None);
+        };
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let rate = score_sample_rate(rate);
+        if f64::from(rate) == project.score.context.sample_rate {
+            return Ok(None);
+        }
+        let context = project
+            .score
+            .timing
+            .context(rate)
+            .map_err(|_| EditError::TimingCoordinate)?;
+        GeometryChange::prepare(project, Arc::new(context), false).map(Some)
     }
 
     fn validate_properties(
@@ -136,9 +161,13 @@ impl ProjectDocument {
                 &change.fields,
                 change.dependencies.as_ref().and_then(Option::as_deref),
             )?;
+            change.geometry = self.prepare_properties_geometry(&change.fields)?;
         }
         let project = self.current.as_mut().ok_or(EditError::NoProject)?;
         let mut changed = change.fields.swap(&mut project.properties);
+        if let Some(geometry) = &mut change.geometry {
+            geometry.swap(project);
+        }
         if let Some(next) = change
             .dependencies
             .take()

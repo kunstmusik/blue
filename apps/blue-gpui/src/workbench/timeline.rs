@@ -22,6 +22,8 @@ mod placement;
 mod ruler;
 mod selection;
 mod structure;
+mod timing;
+mod timing_rows;
 use crate::{engine::Player, project::ProjectEditor};
 use blue_data::project::{
     AutomationRangeRow, MarkerEdit, MarkerPatch, MarkerState, ProjectOperation, Transport,
@@ -37,6 +39,7 @@ use std::{
     rc::Rc,
 };
 use structure::StructureMenu;
+pub(super) use timing::{TimingMap, TimingRequest};
 
 use blue_data::project::{
     KeyedTimelineClip as TimelineClip, KeyedTimelineGroup as TimelineGroup,
@@ -312,6 +315,7 @@ pub(super) struct Timeline {
     player: Entity<Player>,
     gesture: Option<Gesture>,
     marker_activity: Option<MarkerActivity>,
+    timing_rows: timing_rows::TimingRows,
     marker_focus: FocusHandle,
     placement: Option<PlacementGesture>,
     placement_focus: FocusHandle,
@@ -366,6 +370,8 @@ impl Timeline {
                     return;
                 };
                 this.groups = history.document().keyed_score_timeline();
+                this.timing_rows
+                    .replace(history.document().score_timing().ok());
                 let depth = this.resolve_path().1;
                 this.path.truncate(depth);
                 this.cancel_placement(cx);
@@ -385,6 +391,11 @@ impl Timeline {
             },
         )
         .detach();
+        let timing_view = project
+            .read(cx)
+            .history()
+            .and_then(|history| history.document().score_timing().ok());
+        let timing_rows = timing_rows::TimingRows::new(timing_view, cx);
         let mut automation = AutomationUi::default();
         let mut curves = CurveDisplay::default();
         if let Some(history) = project.read(cx).history() {
@@ -418,6 +429,7 @@ impl Timeline {
             mixer_draft: false,
             gesture: None,
             marker_activity: None,
+            timing_rows,
             marker_focus: cx.focus_handle(),
             placement: None,
             placement_focus: cx.focus_handle(),
@@ -549,7 +561,10 @@ impl Timeline {
     ) -> Axis {
         let mut axis = Axis::new(layers, self.zoom, transport);
         axis.header = Self::header_width(viewport_rem);
-        if transport.is_some() {
+        if let Some(transport) = transport {
+            let extent = self.timing_rows.farthest_beat(transport);
+            axis.extend_to(extent);
+            axis.ruler_horizon = axis.ruler_horizon.max(extent);
             if let Some(beat) = pointer.filter(|beat| beat.is_finite()) {
                 axis.extend_to(beat);
                 axis.ruler_horizon = axis.ruler_horizon.max(beat);
@@ -1015,6 +1030,7 @@ impl Timeline {
                         }
                         this.gesture = None;
                         this.marker_activity = None;
+                        this.cancel_tempo_drag(cx);
                         this.cancel_placement(cx);
                         this.zoom = if increase {
                             (this.zoom + 1).min(MAX_ZOOM)
@@ -1065,6 +1081,7 @@ impl Render for Timeline {
         self.invalidate_automation(window, cx);
         self.invalidate_curve_gesture(window, cx);
         self.invalidate_multi_line(window, cx);
+        self.invalidate_tempo_drag(window, cx);
         let menu_axis = self.open_menu_axis(window, cx);
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
@@ -1095,6 +1112,7 @@ impl Render for Timeline {
         let viewport_ready = viewport_rem > 0.;
         let can_reveal = self.gesture.is_none()
             && self.marker_activity.is_none()
+            && self.timing_rows.drag_axis().is_none()
             && self.placement.is_none()
             && self.layer_activity.is_none()
             && !self.curves.editor.active()
@@ -1118,6 +1136,7 @@ impl Render for Timeline {
             .gesture
             .as_ref()
             .map(|g| g.space.axis)
+            .or_else(|| self.timing_rows.drag_axis())
             .or(self
                 .marker_activity
                 .as_ref()
@@ -1183,6 +1202,9 @@ impl Render for Timeline {
             .flex()
             .flex_col()
             .flex_none()
+            .when_some(transport, |body, transport| {
+                body.child(self.score_timing_rows(axis, transport, editable, cx))
+            })
             .when_some(marker_state.filter(|_| markers_visible), |body, state| {
                 body.child(self.marker_row(axis, state, editable, cx))
             })
@@ -1250,7 +1272,7 @@ impl Render for Timeline {
                 t,
                 pointer,
                 secondary,
-                markers_visible,
+                self.timing_rows.height() + if markers_visible { RULER_HEIGHT } else { 0. },
             ));
         }
         body = body

@@ -73,6 +73,36 @@ impl Clips {
             })
     }
 
+    pub(super) fn sounds_mut(&mut self) -> impl Iterator<Item = &mut Object> {
+        self.scenes
+            .iter_mut()
+            .flat_map(|scene| &mut scene.cells)
+            .filter_map(|cell| match &mut cell.clip.as_mut()?.item {
+                Item::Sound(sound) => Some(sound.as_mut()),
+                Item::Audio(_) => None,
+            })
+    }
+
+    pub(super) fn audio(&self) -> impl Iterator<Item = &AudioClip> {
+        self.scenes
+            .iter()
+            .flat_map(|scene| &scene.cells)
+            .filter_map(|cell| match &cell.clip.as_ref()?.item {
+                Item::Audio(audio) => Some(audio.as_ref()),
+                Item::Sound(_) => None,
+            })
+    }
+
+    pub(super) fn audio_mut(&mut self) -> impl Iterator<Item = &mut AudioClip> {
+        self.scenes
+            .iter_mut()
+            .flat_map(|scene| &mut scene.cells)
+            .filter_map(|cell| match &mut cell.clip.as_mut()?.item {
+                Item::Audio(audio) => Some(audio.as_mut()),
+                Item::Sound(_) => None,
+            })
+    }
+
     pub(super) fn read(node: &Element, score: &Score, warnings: &mut Vec<Issue>) -> Result<Self> {
         node.shape(
             &["version", "launchQuantization", "launchMode"],

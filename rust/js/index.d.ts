@@ -17,6 +17,8 @@ export interface ProjectBindings {
     applyArrangement(input: string): string;
     projectProperties(): string;
     applyProjectProperties(patch: string): boolean;
+    scoreTiming(): string;
+    applyScoreTiming(patch: string): boolean;
     projectCode(field: ProjectCodeField): string;
     applyProjectCode(patch: string): boolean;
     projectOpcodeState(): string;
@@ -191,6 +193,38 @@ export type ProjectPropertiesPatch = {
   revision: number;
   edit: ProjectPropertiesEdit;
 };
+export type ScoreTempoPoint = {
+  beat: number;
+  bpm: number;
+  curve: 'CONSTANT' | 'LINEAR';
+};
+export type ScoreMeterChange = {
+  bar: number;
+  numerator: number;
+  denominator: number;
+};
+export type ScoreTiming = {
+  tempoEnabled: boolean;
+  /** Whether the tempo envelope is expanded. */
+  tempoVisible: boolean;
+  tempoRowVisible: boolean;
+  meterVisible: boolean;
+  tempoPoints: ScoreTempoPoint[];
+  meters: ScoreMeterChange[];
+};
+export type ScoreTimingEdit =
+  | { type: 'setTempoEnabled'; enabled: boolean }
+  | { type: 'setTempoVisible'; visible: boolean }
+  | { type: 'setTempoRowVisible'; visible: boolean }
+  | { type: 'setMeterVisible'; visible: boolean }
+  | { type: 'replaceTempo'; points: readonly ScoreTempoPoint[] }
+  | { type: 'replaceMeters'; entries: readonly ScoreMeterChange[] };
+export type ScoreTimingPatch = {
+  document: string;
+  revision: number;
+  edit: ScoreTimingEdit;
+};
+
 export type ProjectCodeField = 'tables' | 'globalOrchestra' | 'globalScore';
 export type ProjectCodePatch = {
   document: string;
@@ -1243,6 +1277,10 @@ export class BlueProject {
   applyProjectCode(patch: ProjectCodePatch): boolean;
   projectProperties(): ProjectProperties;
   applyProjectProperties(patch: ProjectPropertiesPatch): boolean;
+  /** Inspect authored score timing without rendering or changing the document. */
+  scoreTiming(): ScoreTiming;
+  /** Submit one revision-bound tempo or meter change. */
+  applyScoreTiming(patch: ScoreTimingPatch): boolean;
   /** Read project opcodes in authored order with distinct document-local IDs. */
   projectOpcodeState(): ProjectOpcodeState;
   /** Replace one definition's code, comments or both. Return whether it changed. */

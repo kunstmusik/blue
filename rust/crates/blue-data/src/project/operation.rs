@@ -16,6 +16,7 @@ use super::{
         piano::PianoRollAction, placement::PlacementAction, selection::SelectionAction,
         structure::StructureAction,
     },
+    timing::TimingAction,
 };
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
@@ -91,6 +92,7 @@ pub enum ProjectOperation {
     ProjectOpcodeDefinition(super::ProjectOpcodeDefinitionPatch),
     Arrangement(super::ArrangementPatch),
     Transport(TransportPatch),
+    ScoreTiming(super::ScoreTimingPatch),
     Structure(super::StructurePatch),
     Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
@@ -116,6 +118,7 @@ pub enum ChangeKind {
     ProjectProperties,
     ProjectOpcode,
     Transport,
+    ScoreTiming,
     Marker,
     Automation,
     AutomationRange {
@@ -186,6 +189,7 @@ enum UndoOperation {
     },
     ProjectOpcodeDefinition(ProjectOpcodeAction),
     Transport(RenderRange),
+    ScoreTiming(TimingAction),
     Structure(StructureAction),
     Selection(SelectionAction),
     Placement {
@@ -263,6 +267,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::Transport(patch.range),
+            ),
+            Self::ScoreTiming(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ScoreTiming(TimingAction::Edit(patch.edit)),
             ),
             Self::Automation(patch) => (
                 patch.document,
@@ -407,6 +416,7 @@ impl ProjectDocument {
             }
             UndoOperation::Arrangement(action) => self.swap_arrangement(action)?,
             UndoOperation::Transport(range) => self.swap_transport(range, false)?,
+            UndoOperation::ScoreTiming(action) => self.swap_score_timing(action)?,
             UndoOperation::Marker(action) => self.swap_marker(action)?,
             UndoOperation::Automation(action) => self.swap_automation(action)?,
             UndoOperation::AutomationRange(action) => self.swap_automation_range(action)?,

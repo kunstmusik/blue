@@ -101,6 +101,19 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Return the detached project tempo and meter maps and their visibility flags.
+    #[wasm_bindgen(js_name=scoreTiming)]
+    pub fn score_timing(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.score_timing()?)?)
+    }
+
+    /// Apply one revision-bound score timing edit. Return whether it changed the project.
+    #[wasm_bindgen(js_name=applyScoreTiming)]
+    pub fn apply_score_timing(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ScoreTiming(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Read a single project source editor without compiling its contents.
     #[wasm_bindgen(js_name=projectCode)]
     pub fn project_code(&self, field: &str) -> Result<String, JsError> {

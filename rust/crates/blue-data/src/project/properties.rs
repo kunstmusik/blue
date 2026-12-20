@@ -16,6 +16,22 @@ pub(super) fn channel_count(value: &str) -> Option<u32> {
     value.trim().parse().ok().filter(|n| (1..=256).contains(n))
 }
 
+// Electron's XML reader takes the decimal prefix (e.g. "48000.0").
+pub(super) fn rate_digits(property: &str) -> &str {
+    let text = property.trim_start();
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let len = text.bytes().take_while(u8::is_ascii_digit).count();
+    &text[..len]
+}
+
+pub(super) fn score_sample_rate(value: &str) -> u32 {
+    rate_digits(value)
+        .parse::<u32>()
+        .ok()
+        .filter(|rate| *rate > 0)
+        .unwrap_or(44100)
+}
+
 pub(super) fn valid_positive_number(value: &str) -> bool {
     !value.contains(['\n', '\r'])
         && value

@@ -332,6 +332,16 @@ export class BlueProject {
     return changed;
   }
 
+  scoreTiming() {
+    return JSON.parse(this.#current().scoreTiming());
+  }
+
+  applyScoreTiming(patch) {
+    const changed = this.#current().applyScoreTiming(JSON.stringify(projectEditData(patch)));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   projectCode(field) {
     if (typeof field !== 'string') throw new TypeError('Expected a project code field');
     return this.#current().projectCode(field);

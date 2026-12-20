@@ -276,6 +276,73 @@ fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn project_sample_rate_rebuilds_frame_placement_on_edit_and_history(cx: &mut TestAppContext) {
+    use crate::{project::Command, test_support::SINE};
+    use blue_data::project::{ProjectOperation, ProjectPropertiesEdit};
+
+    let xml = SINE.replace(
+        "          <startTime type=\"BEATS\">\n            <csoundBeats>0</csoundBeats>\n          </startTime>",
+        r#"<startTime type="FRAME"><frameNumber>44100</frameNumber></startTime>"#,
+    );
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let placement = |cx: &App| timeline.read(cx).groups[0].layers[0].objects[0].clone();
+    let original = cx.read(placement);
+    assert_eq!(original.start_beat, 1.);
+    work(&timeline, &mut view);
+
+    for (edit, projection_changed) in [
+        (
+            ProjectPropertiesEdit {
+                sample_rate: Some("88200".into()),
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            ProjectPropertiesEdit {
+                author: Some("Test author".into()),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            ProjectPropertiesEdit {
+                sample_rate: Some("88200.0".into()),
+                ..Default::default()
+            },
+            false,
+        ),
+    ] {
+        let patch = cx.read(|cx| {
+            project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .project_properties_patch(edit)
+        });
+        let operation = ProjectOperation::ProjectProperties(patch);
+        for (command, expected_beat) in [
+            (Command::from(operation), 0.5),
+            (Command::Undo, if projection_changed { 1. } else { 0.5 }),
+            (Command::Redo, 0.5),
+        ] {
+            view.update(|window, cx| {
+                shell.update(cx, |shell, cx| {
+                    assert!(shell.apply_project_command(command, window, cx));
+                });
+            });
+            let measured = work(&timeline, &mut view);
+            assert_eq!(measured.score_changes, usize::from(projection_changed));
+            let cached = cx.read(placement);
+            assert_eq!(cached.key, original.key);
+            assert_eq!(cached.start_beat, expected_beat);
+        }
+    }
+}
+
+#[gpui::test]
 fn automation_curves_rebuild_only_for_changed_visible_geometry(cx: &mut TestAppContext) {
     use crate::workbench::timeline::curves::tests::automation_xml;
     use blue_data::project::{LayerEdit, MixerEdit, ProjectOperation};

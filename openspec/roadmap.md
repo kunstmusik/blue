@@ -130,11 +130,13 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 
 ### Score, media and live playback
 
-- Phase 91.5 completes the composition timing loop before 92. Start with the tempo line and Edit Tempo Map point editing, ramps and numeric validation. Then add meter changes, bar and beat projection, snap and undo. Measure performed event times after reload. Recheck the [new project workflow](electron-parity.md#cumulative-desktop-acceptance) using an authored instrument, a layer and a PianoRoll or pattern.
-- Before 92, schedule Open Example, Revert, CSD and ORC/SCO import, MIDI file import and Score Object Test preview separately from audition. Track remaining editors, processors, utilities and deferrals in the inventory.
+- [Phase 91.5](specs/desktop-workbench/evidence.md#phase-915-tempo-and-meter-editing) completes the composition timing loop before 92. Start with the tempo line and Edit Tempo Map point editing, ramps and numeric validation. Then add meter changes, bar and beat projection, snap and undo. Measure performed event times after reload. Recheck the [new project workflow](electron-parity.md#cumulative-desktop-acceptance) using an authored instrument, a layer and a PianoRoll or pattern.
+- Scheduled follow-ups in order are Open Example and Revert, CSD and ORC/SCO import, MIDI file import, then Score Object Test independently of audition. Track Render to Disk and CSD export before Freeze. Require missing media relinking, waveform editing and stretching before expanding scheduled media beyond verified clips.
 - Qualify Render to Disk and CSD export before Freeze/Unfreeze and advanced live playback. Resolve missing media and cover waveform, AudioClip editing and stretching before scheduled media.
 - Phase 92 targets linked Track clip looping and boundaries. Repeat the Phase 72 comparison with the original short looping source, including a nonzero start, release and mute/solo, without expanding it to a longer file.
-- Phases 93–95 extend scheduled dependencies and parameter bindings, shared stock Score, then prepared Track media. Verify parked and paused transport, device ownership, timing changes, missed deadlines and fallback before publication.
+- Phase 93 qualifies scheduled instrument and mixer dependencies and preserves compatible control delivery.
+- Phase 94 prepares shared stock Score playback and verifies parked and paused positions, completion and device ownership.
+- Phase 95 admits prepared Track media with timing, deadline and fallback checks before publication.
 - Phase 96 builds the [Clips grid and scene editor](../specs/125-clips-scene-authoring/spec.md). Author and reopen bins, slots, clips and scenes. Cover selection, reordering, naming, duplication, deletion and undo before launching audio.
 - Phase 97 connects [library and grid transfers](../specs/128-library-grid-transfers/spec.md). Drag a library SoundObject or Score placement into a bin and place a clip or finite scene pass back at a Score beat. Check stale drops, copying and history.
 - Phases 98–99 add Clip launching, quantization, release and handoff between Score and Clips. Compare real engine captures through stop, cancellation and replay.

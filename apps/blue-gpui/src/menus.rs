@@ -83,6 +83,9 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 6] {
             MenuItem::action("Rewind to Start", crate::Rewind),
             MenuItem::action(FOLLOW_PLAYBACK, crate::ToggleFollow).checked(checks.follow),
             MenuItem::action(LOOP_RENDERING, crate::ToggleLoop).checked(checks.looping),
+            MenuItem::separator(),
+            MenuItem::action("Edit Tempo Map…", crate::EditTempoMap),
+            MenuItem::action("Edit Time Signature Map…", crate::EditMeterMap),
         ]),
         window_menu(),
     ]

@@ -236,6 +236,8 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         (history.is_some(), Box::new(SaveProject)),
         (history.is_some(), Box::new(SaveAsProject)),
         (history.is_some(), Box::new(ToggleFollow)),
+        (history.is_some(), Box::new(crate::EditTempoMap)),
+        (history.is_some(), Box::new(crate::EditMeterMap)),
         (pending, Box::new(ApplyProject)),
         (pending, Box::new(DiscardProject)),
         (owner.can_toggle_playback(cx), Box::new(ToggleCsd)),
