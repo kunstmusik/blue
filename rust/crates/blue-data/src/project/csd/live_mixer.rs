@@ -27,7 +27,7 @@ const COMPLETE: &str = "if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendi
 
 /// Positions within generated stock text. Port boundaries are recorded by the
 /// generator so that a similar comment or authored orchestra cannot match.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Layout {
     site_count: usize,
     insertions: [usize; 4],
@@ -62,20 +62,23 @@ impl Layout {
     }
 }
 
-/// Byte positions before each strip and before/after each static route write.
-#[derive(Clone, Copy, Debug, Default)]
+/// PCM DSP regions captured in ordinary render order, tagged with the stable
+/// slot in the stored strip order. Excludes the stock output routing writes.
+#[derive(Clone, Debug)]
 pub(super) struct RoutingPositions {
-    pub(super) strips: [usize; 3],
-    pub(super) routes: [[usize; 2]; 2],
+    pub(super) gate_start: usize,
+    pub(super) strips: Vec<(usize, [usize; 2])>,
 }
 
 impl RoutingPositions {
     pub(super) fn offset(self, bytes: usize) -> Self {
         Self {
-            strips: self.strips.map(|position| position + bytes),
-            routes: self
-                .routes
-                .map(|range| range.map(|position| position + bytes)),
+            gate_start: self.gate_start + bytes,
+            strips: self
+                .strips
+                .into_iter()
+                .map(|(slot, range)| (slot, range.map(|position| position + bytes)))
+                .collect(),
         }
     }
 }
@@ -184,7 +187,7 @@ impl ProjectDocument {
         }
         validate_sample_rate(project)?;
         let playback = &plan.playback;
-        let layout = playback.live_mixer.ok_or_else(|| {
+        let layout = playback.live_mixer.as_ref().ok_or_else(|| {
             error("Live inserts need an enabled stereo Mixer with panning off and empty chains outside Master Post.")
         })?;
         if uses_reserved_names(&playback.csd_text) {
@@ -352,7 +355,7 @@ fn uses_reserved_names(csd: &str) -> bool {
 
 fn build_startup(
     stock: &str,
-    layout: Layout,
+    layout: &Layout,
     post_site: usize,
     initial: &LiveMixerCandidate,
 ) -> Option<String> {

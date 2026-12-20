@@ -52,7 +52,12 @@ fn routing_preserves_stock_score_meters_and_levels() {
     assert_eq!(startup.graph.chains.len(), 512);
     assert!(startup.graph.chains.iter().all(Vec::is_empty));
     assert_eq!(
-        startup.graph.strips.map(|strip| strip.output),
+        startup
+            .graph
+            .strips
+            .iter()
+            .map(|strip| strip.output)
+            .collect::<Vec<_>>(),
         [2, 2, u16::MAX]
     );
     assert_eq!(startup.graph.strips[1].level_db, -12.0);
@@ -139,7 +144,11 @@ fn source_output_and_undo_preserve_the_slot_graph_and_allow_manual_levels() {
         )))
         .unwrap()
         .unwrap();
-    assert!(document.live_mixer_routing_candidate(&startup).is_err());
+    expected.strips[0].gate = 0.0;
+    assert_eq!(
+        document.live_mixer_routing_candidate(&startup).unwrap(),
+        expected
+    );
     let reloaded = load(&fixture(), "different");
     assert!(reloaded.live_mixer_routing_candidate(&startup).is_err());
 }
@@ -351,7 +360,7 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     startup.live_state(&plan, &doc).unwrap();
     let removed = doc.live_mixer_routing_update(&startup).unwrap();
     assert_eq!(removed.effect(), &LiveMixerCandidate::default());
-    assert_eq!(removed.graph(), &startup.graph);
+    assert_eq!(removed.graph().strips.last().unwrap().gate, 0.0);
     doc.replay(&removal.inverse).unwrap();
     doc.replay(&mute.inverse).unwrap();
     let route = submit(
@@ -439,4 +448,6 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     submit(&mut doc, gain("aout1 = ain1 * gkUnqualified\naout2 = ain2"));
     assert!(doc.live_mixer_routing_update(&startup).is_err());
     assert!(startup.live_state(&plan, &doc).is_err());
+    assert!(startup.installed_controls(&plan, &doc).is_ok());
+    assert!(startup.installed_controls(&other_plan, &doc).is_err());
 }

@@ -14,6 +14,7 @@ pub(crate) use mixer::MixerStartup;
 
 enum Pending {
     Controls(EngineLiveUpdate),
+    Routing(mixer::RoutingUpdate),
     Automation(
         u32,
         automation::Group,
@@ -38,6 +39,7 @@ struct Desired {
     mixer: mixer::Mailbox,
     routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
+    routing_fence: Option<Arc<std::sync::atomic::AtomicU32>>,
     epoch: u64,
     pending: std::collections::VecDeque<Pending>,
     notice: Option<String>,
@@ -97,7 +99,9 @@ impl Live {
     }
 
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
-        if matches!(kind, LiveEdit::MixerEffects | LiveEdit::MixerRouting) {
+        if matches!(kind, LiveEdit::MixerEffects | LiveEdit::MixerRouting)
+            || kind == LiveEdit::Gates && self.queue.routing().is_some()
+        {
             return self.commit_mixer(doc, kind);
         }
         let next = self
@@ -105,11 +109,11 @@ impl Live {
             .live_state(doc)
             .or_else(|error| {
                 // Switching the destination changes the authored gate signature.
-                // Only independent manual levels can use the route projection.
-                if kind == LiveEdit::Manual
+                // Manual and automation edits retain their compiled owners.
+                if matches!(kind, LiveEdit::Manual | LiveEdit::Automation)
                     && let Some(layout) = self.queue.routing()
                 {
-                    return layout.live_state(&self.plan, doc);
+                    return layout.installed_controls(&self.plan, doc);
                 }
                 if matches!(kind, LiveEdit::Manual | LiveEdit::Gates)
                     && self.queue.fixed_mixer_active()
@@ -157,6 +161,9 @@ impl Live {
         if desired.pending.len() >= 128 {
             return Err("Too many pending live controls.".into());
         }
+        // Controls and route/gate changes share their audible order. Future
+        // route edits must not supersede a route on the other side of this write.
+        desired.routing_fence = None;
         desired.pending.push_back(edit);
         desired.changed = true;
         Ok(())
@@ -361,6 +368,7 @@ enum Write {
     Automation(Vec<AutomationUpdate>),
     Controls(Vec<(String, f64)>),
     Gates(Vec<u8>),
+    Routing(mixer::RoutingUpdate),
 }
 
 impl Delivery {
@@ -369,10 +377,12 @@ impl Delivery {
         plan: &EnginePlan,
         queue: &Queue,
         session: &mut EngineSession,
+        log: &super::Log,
     ) -> Result<(), String> {
         self.drain(plan, queue, |request| match request {
             Write::Automation(entries) => session.update_automations(entries),
             Write::Controls(values) => session.write_controls(values),
+            Write::Routing(update) => queue.deliver_routing(update, session, log),
             Write::Gates(vector) => {
                 let bindings = plan
                     .playback
@@ -394,7 +404,7 @@ impl Delivery {
         self.drain(plan, queue, |request| match request {
             Write::Controls(values) => write(values).map_err(DeliveryError::Rejected),
             Write::Automation(_) => panic!("unexpected automation"),
-            Write::Gates(_) => panic!("unexpected gate change"),
+            Write::Gates(_) | Write::Routing(_) => panic!("unexpected gate change"),
         })
     }
 
@@ -414,6 +424,15 @@ impl Delivery {
             };
             let edit = match edit {
                 Pending::Controls(edit) => edit,
+                Pending::Routing(update) => {
+                    // Restore cancelled fader previews before the new graph
+                    // makes any of their strips audible.
+                    self.apply(plan, self.committed.clone(), |v| {
+                        send(Write::Controls(v)).map_err(|e| e.to_string())
+                    })?;
+                    send(Write::Routing(update)).map_err(|e| e.to_string())?;
+                    continue;
+                }
                 Pending::Automation(revision, owners, proposal) => {
                     // A preview from the preceding revision no longer has an owner.
                     self.apply(plan, self.committed.clone(), |v| {
@@ -669,7 +688,7 @@ mod tests {
         delivery
             .drain(&plan, &queue, |request| {
                 match request {
-                    Write::Automation(_) => panic!("unexpected automation"),
+                    Write::Automation(_) | Write::Routing(_) => panic!("unexpected write"),
                     Write::Gates(_) => order.push("mute"),
                     Write::Controls(values) => {
                         assert_eq!(values[0].1, -40.);

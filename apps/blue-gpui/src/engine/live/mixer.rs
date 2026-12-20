@@ -1,11 +1,14 @@
-//! One latest complete mixer snapshot per pass. Superseded snapshots
-//! can be discarded until publication starts. Never hold the UI lock
+//! Coalesce adjacent route candidates, keeping gates and control writes
+//! as ordering barriers. Never hold the UI lock
 //! across compilation or native delivery.
-use super::{DeliveryError, EngineSession, Live, ProjectDocument, Queue};
+use super::{DeliveryError, EngineSession, Live, Pending, ProjectDocument, Queue};
 use crate::engine::Log;
 use blue_data::project::{LiveEdit, LiveMixerRoutingStartup, LiveMixerStartup};
 use blue_host::engine::EngineError;
-use std::sync::{Arc, PoisonError};
+use std::sync::{
+    Arc, PoisonError,
+    atomic::{AtomicU32, Ordering},
+};
 
 pub(crate) enum MixerStartup {
     Effects(LiveMixerStartup),
@@ -54,6 +57,13 @@ impl Mailbox {
     }
 }
 
+pub(super) struct RoutingUpdate {
+    layout: Arc<LiveMixerRoutingStartup>,
+    document: Box<ProjectDocument>,
+    desired: Arc<AtomicU32>,
+    gate: bool,
+}
+
 impl Live {
     pub(super) fn commit_mixer(
         &mut self,
@@ -65,9 +75,10 @@ impl Live {
         {
             return Err("Stale live mixer edit.".into());
         }
-        let next = match (kind, self.queue.routing()) {
-            (LiveEdit::MixerRouting | LiveEdit::MixerEffects, Some(startup)) => {
-                startup.live_state(&self.plan, doc)
+        let routing = self.queue.routing();
+        let next = match (kind, &routing) {
+            (LiveEdit::MixerRouting | LiveEdit::MixerEffects | LiveEdit::Gates, Some(startup)) => {
+                startup.installed_controls(&self.plan, doc)
             }
             (LiveEdit::MixerEffects, None) => self.plan.live_master_controls(doc),
             _ => return Err("This change requires a different mixer layout.".into()),
@@ -77,10 +88,51 @@ impl Live {
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
         }
-        desired
-            .mixer_revision
-            .store(doc.revision(), std::sync::atomic::Ordering::Release);
-        desired.mixer = Mailbox::Active(Some(snapshot));
+        if let Some(layout) = routing {
+            // An unconfirmed mute must never be superseded by a later insert
+            // or overtaken by a gain increase. Bound the retained snapshots.
+            let gate = kind == LiveEdit::Gates;
+            let replace = !gate
+                && matches!(desired.pending.back(), Some(Pending::Routing(previous)) if !previous.gate);
+            if !replace
+                && (desired.pending.len() >= 128
+                    || desired
+                        .pending
+                        .iter()
+                        .filter(|p| matches!(p, Pending::Routing(_)))
+                        .count()
+                        >= 4)
+            {
+                return Err("Too many pending live controls.".into());
+            }
+            if gate {
+                desired.routing_fence = None;
+            }
+            let fence = desired
+                .routing_fence
+                .get_or_insert_with(Default::default)
+                .clone();
+            fence.store(doc.revision(), Ordering::Release);
+            let update = Pending::Routing(RoutingUpdate {
+                layout,
+                document: snapshot,
+                gate,
+                desired: fence,
+            });
+            if gate {
+                desired.routing_fence = None;
+            }
+            if replace {
+                *desired.pending.back_mut().unwrap() = update;
+            } else {
+                desired.pending.push_back(update);
+            }
+        } else {
+            desired
+                .mixer_revision
+                .store(doc.revision(), Ordering::Release);
+            desired.mixer = Mailbox::Active(Some(snapshot));
+        }
         desired.changed |= desired.preview.take().is_some();
         self.revision = doc.revision();
         // Unsupported inserts can introduce new bindings. Undo may return
@@ -124,12 +176,45 @@ impl Queue {
                 log,
                 |revision, candidate| session.publish_current_mixer(revision, candidate, desired),
             ),
-            MixerStartup::Routing(layout, _) => self.deliver_mixer(
-                |doc| doc.live_mixer_routing_update(layout),
-                log,
-                |_, candidate| session.publish_current_routing_and_effect(candidate, desired),
-            ),
+            MixerStartup::Routing(..) => Ok(()),
         }
+    }
+
+    pub(super) fn deliver_routing(
+        &self,
+        update: RoutingUpdate,
+        session: &mut EngineSession,
+        log: &Log,
+    ) -> Result<(), DeliveryError> {
+        let RoutingUpdate {
+            layout,
+            document,
+            desired,
+            gate,
+        } = update;
+        let revision = document.revision();
+        if desired.load(Ordering::Acquire) != revision {
+            return Ok(());
+        }
+        let outcome = document
+            .live_mixer_routing_update(&layout)
+            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
+            .and_then(|candidate| {
+                session.publish_current_routing_and_effect(candidate, desired.clone())
+            });
+        if desired.load(Ordering::Acquire) != revision
+            && !matches!(outcome, Err(DeliveryError::Unresolved(_)))
+        {
+            return Ok(());
+        }
+        if gate && let Err(error) = outcome {
+            return Err(DeliveryError::Unresolved(EngineError::Performance(
+                format!(
+                    "Could not confirm the mixer gates at revision {revision}. Playback stopped. {error}"
+                ),
+            )));
+        }
+        self.report_mixer(revision, outcome, log)
     }
 
     fn deliver_mixer<T, E: std::fmt::Display>(
@@ -156,6 +241,17 @@ impl Queue {
         {
             return Ok(());
         }
+        self.report_mixer(revision, outcome, log).map_err(|error| {
+            format!("Unconfirmed live mixer revision {revision}. {error} Play again.")
+        })
+    }
+
+    fn report_mixer(
+        &self,
+        revision: u32,
+        outcome: Result<Option<blue_host::engine::MixerApplied>, DeliveryError>,
+        log: &Log,
+    ) -> Result<(), DeliveryError> {
         match outcome {
             Ok(receipt) => {
                 let detail = receipt.map_or_else(
@@ -171,11 +267,7 @@ impl Queue {
                     .unwrap_or_else(PoisonError::into_inner)
                     .notice(format!("Live mixer revision {revision} · {detail}"));
             }
-            Err(DeliveryError::Unresolved(error)) => {
-                return Err(format!(
-                    "Unconfirmed live mixer revision {revision}. {error} Play again."
-                ));
-            }
+            Err(error @ DeliveryError::Unresolved(_)) => return Err(error),
             Err(error) => {
                 self.lock().notice = Some(format!(
                     "Live mixer revision {revision} was not applied. {error} The previous mix continues. Play again to hear committed edits."
@@ -220,6 +312,99 @@ mod tests {
             .unwrap();
         assert_eq!(attempts, 3);
         assert!(matches!(startup, MixerStartup::Effects(_)));
+    }
+
+    #[test]
+    fn routed_gates_and_manual_levels_keep_edit_order() {
+        use crate::engine::live::{Delivery, Write};
+
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../rust/fixtures/automation-gain.blue").replace(
+            "<channel>\n      <name>Master</name>",
+            r#"<channelList list="subChannels"><channel><name>Return</name><outChannel>Master</outChannel><level>-12</level></channel></channelList><channel><name>Master</name>"#,
+        );
+        assert!(doc.load_xml(&xml, "mix.blue", "ordered-routing").ok);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
+        let queue = live.queue();
+        queue.activate_mixer(&MixerStartup::prepare(&doc, &plan).unwrap());
+        let source = doc.mixer_snapshot().channels[0].id.clone();
+        let gate = |muted| MixerEdit::SetChannelGates {
+            target: source.clone(),
+            muted: Some(muted),
+            solo: None,
+        };
+        let level = |level| MixerEdit::SetChannelLevel {
+            target: source.clone(),
+            level,
+        };
+        for edit in [level(-12.0), gate(true), level(-3.0), gate(false)] {
+            let patch = doc.mixer_patch(edit);
+            let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            live.commit(&doc, change.inverse.live_edit().unwrap())
+                .unwrap();
+        }
+        let mut writes = Vec::new();
+        Delivery::default()
+            .drain(&plan, &queue, |write| {
+                match write {
+                    Write::Controls(values) => writes.push(values[0].1),
+                    Write::Routing(update) => {
+                        assert_eq!(
+                            update.desired.load(Ordering::Acquire),
+                            update.document.revision()
+                        );
+                        let graph = update
+                            .document
+                            .live_mixer_routing_candidate(&update.layout)
+                            .unwrap();
+                        writes.push(graph.strips[0].gate);
+                    }
+                    _ => panic!("unexpected write"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes, [-12.0, 0.0, -3.0, 1.0]);
+
+        let unsupported = MixerEdit::AddEffect {
+            channel: doc.mixer_snapshot().channels.last().unwrap().id.clone(),
+            tap: MixerTap::Post,
+            edits: vec![EffectEdit::Definition {
+                name: "Unsupported".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: false,
+                code: "aout1 = ain1 + ain2\naout2 = ain2".into(),
+                comments: String::new(),
+            }],
+        };
+        for edit in [gate(true), unsupported, gate(false), level(0.0)] {
+            let patch = doc.mixer_patch(edit);
+            let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            live.commit(&doc, change.inverse.live_edit().unwrap())
+                .unwrap();
+        }
+        let mut gates = Vec::new();
+        let result = Delivery::default().drain(&plan, &queue, |write| {
+            let Write::Routing(update) = write else {
+                panic!("gain overtook unconfirmed gate")
+            };
+            assert_eq!(
+                update.desired.load(Ordering::Acquire),
+                update.document.revision()
+            );
+            if update.gate {
+                let candidate = update.document.live_mixer_routing_candidate(&update.layout);
+                if candidate.is_err() {
+                    return Err(DeliveryError::Rejected("gate refused".into()));
+                }
+                gates.push(candidate.unwrap().strips[0].gate);
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(gates, [0.0]);
     }
 
     #[test]

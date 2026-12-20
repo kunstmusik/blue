@@ -5,7 +5,7 @@ use crate::engine::{
     DeliveryError, EngineError, EngineState, MixerApplied, RoutedMixerEdit,
     unix::{Peer, Request, TICK},
 };
-use blue_data::project::{LiveMixerRouteStrip, LiveMixerRoutingGraph};
+use blue_data::project::{LiveMixerCandidate, LiveMixerRouteStrip, LiveMixerRoutingGraph};
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     thread,
@@ -13,10 +13,6 @@ use std::{
 };
 
 const VERSION: u8 = 1;
-const MASTER: u16 = 2;
-const RETURN: u16 = 1;
-const NO_OUTPUT: u16 = u16::MAX;
-const MASTER_POST: usize = MASTER as usize * 2 + 1;
 const ROUTING: RevisionRequests = RevisionRequests {
     prepare: Request::RoutePrepare,
     publish: Request::RoutePublish,
@@ -33,6 +29,7 @@ pub(in crate::engine) struct Startup {
     revision: u32,
     graph: LiveMixerRoutingGraph,
     post_site: usize,
+    initial: LiveMixerCandidate,
 }
 
 impl Startup {
@@ -41,8 +38,12 @@ impl Startup {
         revision: u32,
         graph: LiveMixerRoutingGraph,
         post_site: usize,
+        initial: LiveMixerCandidate,
     ) -> Result<Self, EngineError> {
-        if !wire::document_id(document) || !qualified(&graph) || post_site != MASTER_POST {
+        if !wire::document_id(document)
+            || !graph.valid_fixed_layout()
+            || post_site != graph.strips.len() * 2 - 1
+        {
             return Err(EngineError::InvalidInput(
                 "Invalid compiled mixer routing layout".into(),
             ));
@@ -52,6 +53,7 @@ impl Startup {
             revision,
             graph,
             post_site,
+            initial,
         })
     }
 }
@@ -64,7 +66,7 @@ pub(in crate::engine::unix) struct Session {
     quantum: u32,
     rate: u32,
     last_frame: Option<u64>,
-    strips: [LiveMixerRouteStrip; 3],
+    strips: Vec<LiveMixerRouteStrip>,
     effect: EffectChain,
 }
 
@@ -75,6 +77,7 @@ impl Peer<'_> {
         mut state: EngineState,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
+        let effect = EffectChain::startup(&startup.initial);
         loop {
             let observed = status(self.send(Request::RouteStatus, &[], deadline)?)?;
             if observed.epoch != startup.graph.ingress_epoch
@@ -87,14 +90,15 @@ impl Peer<'_> {
             if let (true, Some(snapshot)) = (observed.mixer.ready, observed.mixer.snapshot) {
                 if !observed.mixer.cold
                     || !snapshot.document.is_empty()
-                    || snapshot.chains != startup.graph.chains
+                    || snapshot.chains.len() != startup.graph.chains.len()
+                    || !effect.matches_snapshot(&snapshot.chains, startup.post_site)
                     || f64::from(snapshot.rate) != state.sample_rate
                     || state.ksmps == 0
                 {
                     return Err(malformed());
                 }
                 self.routing = Some(Session {
-                    strips: startup.graph.strips,
+                    strips: startup.graph.strips.clone(),
                     startup,
                     generation: observed.mixer.generation,
                     base: 0,
@@ -102,7 +106,7 @@ impl Peer<'_> {
                     quantum: state.ksmps,
                     rate: snapshot.rate,
                     last_frame: None,
-                    effect: EffectChain::default(),
+                    effect,
                 });
                 return Ok(state);
             }
@@ -145,14 +149,20 @@ impl Session {
             ));
         }
         let graph = edit.graph;
-        if !qualified(&graph) || !self.accepts(&graph) {
+        if !graph.valid_fixed_layout() || !self.accepts(&graph) {
             return Err(DeliveryError::Unsupported);
         }
         if desired.load(Ordering::Acquire) != revision {
             return Err(DeliveryError::Fenced);
         }
         let effect = self.effect.propose(edit.effect)?;
-        if graph.strips[0].output == self.strips[0].output && self.effect.unchanged(&effect) {
+        if graph
+            .strips
+            .iter()
+            .zip(&self.strips)
+            .all(|(next, current)| next.output == current.output && next.gate == current.gate)
+            && self.effect.unchanged(&effect)
+        {
             self.startup.revision = revision;
             return Ok(None);
         }
@@ -205,6 +215,7 @@ impl Session {
         if self
             .last_frame
             .is_some_and(|previous| applied.frame <= previous)
+            || applied.frame == 0
             || applied.frame % u64::from(self.quantum) != 0
             || applied.order != 0
         {
@@ -227,34 +238,18 @@ impl Session {
 
     fn accepts(&self, graph: &LiveMixerRoutingGraph) -> bool {
         let reference = &self.startup.graph;
-        let mut strips = graph.strips;
-        strips[0].output = reference.strips[0].output;
-        for (strip, initial) in strips.iter_mut().zip(reference.strips) {
-            // These gains are owned by the surviving ordinary DSP channels.
-            // Their authored metadata can change independently of routing.
-            strip.level_db = initial.level_db;
-        }
-        reference.ingress_epoch == graph.ingress_epoch && reference.strips == strips
+        reference.ingress_epoch == graph.ingress_epoch
+            && reference.strips.len() == graph.strips.len()
+            && reference
+                .strips
+                .iter()
+                .zip(&graph.strips)
+                .all(|(initial, next)| {
+                    initial.slot == next.slot
+                        && initial.role == next.role
+                        && initial.incarnation == next.incarnation
+                })
     }
-}
-
-fn qualified(graph: &LiveMixerRoutingGraph) -> bool {
-    let [source, return_bus, master] = graph.strips;
-    graph.ingress_epoch != 0
-        && graph.chains.len() == wire::MAX_SITES
-        && graph.chains.iter().all(Vec::is_empty)
-        && matches!(source.output, RETURN | MASTER)
-        && return_bus.output == MASTER
-        && master.output == NO_OUTPUT
-        && graph.strips.iter().enumerate().all(|(index, strip)| {
-            usize::from(strip.slot) == index
-                && usize::from(strip.role) == index
-                && strip.incarnation != 0
-                && strip.pan == 0.0
-                && strip.gate == 1.0
-                && (strip.level_db == f64::NEG_INFINITY
-                    || (strip.level_db.is_finite() && strip.level_db < 20.0 * f64::MAX.log10()))
-        })
 }
 
 fn encode(
@@ -275,7 +270,7 @@ fn encode(
     bytes.extend_from_slice(&(mixer.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&mixer);
     bytes.extend_from_slice(&(graph.strips.len() as u16).to_le_bytes());
-    for strip in graph.strips {
+    for strip in &graph.strips {
         bytes.extend_from_slice(&strip.slot.to_le_bytes());
         bytes.push(strip.role);
         bytes.extend_from_slice(&strip.output.to_le_bytes());
@@ -291,7 +286,7 @@ fn encode(
 struct Status<'a> {
     epoch: u64,
     mixer: wire::Status<'a>,
-    strips: [LiveMixerRouteStrip; 3],
+    strips: Vec<LiveMixerRouteStrip>,
 }
 
 fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
@@ -300,15 +295,16 @@ fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         return Err(malformed());
     }
     let epoch = reader.u64()?;
-    let strips = reader.u16()?;
-    let sends = reader.u16()?;
+    let capacity = reader.u16()?;
+    let send_capacity = reader.u16()?;
     let mixer_len = reader.u32()? as usize;
     let mixer = wire::status(reader.take(mixer_len)?)?;
-    if epoch == 0 || !(3..=256).contains(&strips) || sends > 1024 || reader.u16()? != 3 {
+    let count = reader.u16()?;
+    if epoch == 0 || capacity > 256 || send_capacity > 1024 || !(2..=capacity).contains(&count) {
         return Err(malformed());
     }
-    let mut strips = Vec::with_capacity(3);
-    for _ in 0..3 {
+    let mut strips = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
         strips.push(LiveMixerRouteStrip {
             slot: reader.u16()?,
             role: reader.byte()?,
@@ -326,7 +322,7 @@ fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
     Ok(Status {
         epoch,
         mixer,
-        strips: strips.try_into().map_err(|_| malformed())?,
+        strips,
     })
 }
 

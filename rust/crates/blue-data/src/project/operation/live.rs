@@ -60,13 +60,7 @@ impl UndoOperation {
                 | MixerEdit::SetPanValue { .. }
                 | MixerEdit::SetSendAmount { .. } => Some(LiveEdit::Manual),
                 MixerEdit::SetChannelGates { .. } => Some(LiveEdit::Gates),
-                MixerEdit::SetOutput { target, .. }
-                    if document
-                        .resolve_mixer_channel(target)
-                        .is_ok_and(|(_, slot)| matches!(slot, MixerChannelSlot::Source(_))) =>
-                {
-                    Some(LiveEdit::MixerRouting)
-                }
+                MixerEdit::SetOutput { .. } => Some(LiveEdit::MixerRouting),
                 MixerEdit::AddEffect { channel, tap, .. }
                 | MixerEdit::PasteEffect { channel, tap, .. }
                     if *tap == MixerTap::Post

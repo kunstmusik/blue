@@ -5,10 +5,7 @@ use super::super::live_mixer::RoutingPositions;
 use super::super::meters::{MeterBindingMap, WINDOW, emit_taps};
 use super::processing::Processing;
 use super::{CompileError, Mixer, Orchestra, OutputLayout, instrument};
-use crate::project::{
-    MixerTap,
-    mixer::gates::{resolve_routes, target_name},
-};
+use crate::project::mixer::gates::{resolve_routes, target_name};
 use std::fmt::Write;
 
 pub(super) fn error(message: &str) -> CompileError {
@@ -205,11 +202,6 @@ pub(super) fn generate(
     let live_site_count =
         super::super::live_mixer::startup_site_count(m, count).filter(|_| !disk && !o.shared);
     let mut master_post = [0; 2];
-    let mut routing_layout = (live_site_count.is_some()
-        && m.sources.len() == 1
-        && m.subs.len() == 1
-        && m.master.chains[MixerTap::Post.slot()].is_empty())
-    .then(RoutingPositions::default);
     let mut routes = Vec::new();
     let mut buses = Vec::new();
     let mut names = std::collections::BTreeMap::new();
@@ -273,6 +265,10 @@ pub(super) fn generate(
         body.push_str(WINDOW);
     }
 
+    let mut routing_layout = live_site_count.map(|_| RoutingPositions {
+        gate_start: body.len(),
+        strips: Vec::with_capacity(strips),
+    });
     if !disk {
         body.push_str("kMixGateStep init ksmps / (0.005 * sr)\nkMixGateCommit = gk_blue_mixgate_commit\nkMixGateBank = (kMixGateCommit % 2)\n");
         for (i, g) in o.gates.iter().enumerate() {
@@ -293,9 +289,12 @@ pub(super) fn generate(
         gates.push('\n');
     }
     for (i, c) in channels.iter().enumerate() {
-        if let Some(positions) = &mut routing_layout {
-            positions.strips[i] = body.len();
-        }
+        let start = body.len();
+        let stored_slot = if i < m.sources.len() || i == last {
+            i
+        } else {
+            m.sources.len() + sub_slots[i - m.sources.len()]
+        };
         let post_start = processing.apply_channel(o, c, &buses[i], &mut body)?;
         if i == last {
             master_post = [post_start, body.len()];
@@ -330,26 +329,19 @@ pub(super) fn generate(
             }
         }
         if let Some(meters) = &meters {
-            // Meter bindings, like the declarations, are indexed in stored order.
-            let binding_index = if i < m.sources.len() || i == last {
-                i
-            } else {
-                m.sources.len() + sub_slots[i - m.sources.len()]
-            };
             emit_taps(
                 &mut body,
-                &meters.entries[binding_index].csd_key,
+                &meters.entries[stored_slot].csd_key,
                 &buses[i],
                 &mut next_meter_id,
             );
         }
+        if let Some(positions) = &mut routing_layout {
+            positions.strips.push((stored_slot, [start, body.len()]));
+        }
         if i != last {
-            let route_start = body.len();
             for (dst, src) in buses[routes[i]].iter().zip(&buses[i]) {
                 writeln!(body, "{dst}\t+=\t{src}").unwrap();
-            }
-            if let Some(positions) = &mut routing_layout {
-                positions.routes[i] = [route_start, body.len()];
             }
         }
     }

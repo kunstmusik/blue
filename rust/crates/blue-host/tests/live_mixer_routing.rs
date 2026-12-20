@@ -213,3 +213,192 @@ fn output_route_adopts_in_one_null_pass_with_faders_and_smoothing() {
         previous = receipt.sample_frame;
     }
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn mixed_routes_and_gate_edits_keep_one_native_pass() {
+    let dir = Scratch(env::temp_dir().join(format!(
+        "blue-mixed-routing-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    fs::create_dir(&dir.0).unwrap();
+    let capture = dir.0.join("master.bin");
+    let path = |key| PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("Supply {key}")));
+    let mut config = EngineConfig::new(path("BLUE_ENGINE_PATH"), path("BLUE_ZMQ_LIBRARY"));
+    config.capture_path = Some(capture.clone());
+    config.paced_capture = true;
+    config.working_directory = Some(dir.0.clone());
+    config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
+
+    let fixture = STUDY
+        .replace("blueMixerOut aTone, aTone * 0.5", "blueMixerOut aTone, aTone * 0")
+        .replace(
+            "  </arrangement>",
+            r#"<instrumentAssignment arrangementId="2" isEnabled="true">
+              <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                <name>Right tone</name><instrumentText>aTone poscil 0.16, 880
+blueMixerOut aTone * 0, aTone</instrumentText>
+              </instrument>
+            </instrumentAssignment></arrangement>"#,
+        )
+        .replace(
+            "    </channelList>",
+            "<channel><name>2</name><outChannel>Warm</outChannel><level>0</level></channel></channelList>             <channelList list=\"subChannels\">              <channel><name>Far</name><outChannel>Master</outChannel><level>-6</level></channel>              <channel><name>Warm</name><outChannel>Far</outChannel><level>-12</level></channel>             </channelList>",
+        )
+        .replace("<score>i1 0 6</score>", "<score>i1 0 6\ni2 0 6</score>");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&fixture, "mixed.blue", "mixed-routing").ok);
+    let channel = |kind, slot| doc.mixer_channel_id_at(kind, slot).unwrap();
+    let right = channel(MixerChannelKind::Source, Some(1));
+    let far = channel(MixerChannelKind::Submix, Some(0));
+    let warm = channel(MixerChannelKind::Submix, Some(1));
+    let master = channel(MixerChannelKind::Master, None);
+    edit(
+        &mut doc,
+        MixerEdit::AddEffect {
+            channel: master.clone(),
+            tap: MixerTap::Post,
+            edits: vec![EffectEdit::Definition {
+                name: "Startup gain".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: true,
+                code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.75".into(),
+                comments: String::new(),
+            }],
+        },
+    );
+    let plan = blue_host::compile_playback_observed(
+        &doc,
+        &Default::default(),
+        CsdOptions {
+            emit_metering: true,
+        },
+    )
+    .0
+    .unwrap();
+    let meters = plan.playback.meter_binding_map.as_ref().unwrap();
+    let keys: Vec<_> = meters
+        .entries
+        .iter()
+        .map(|entry| entry.csd_key.as_str())
+        .collect();
+    config.project = Some(ProjectOutput {
+        meter_manifest: Some(format!("1:2:{}", keys.join(","))),
+    });
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    assert_eq!(startup.post_site, 9);
+    let mut run = EngineSession::start_live_routing(config, &plan, &startup, 1).unwrap();
+    let pass = run.state().unwrap().pass_id.unwrap();
+    let launch = run.launch_name().to_owned();
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let start = master_windows(&mut run, 0);
+    let route = |target: &str, destination: &str| MixerEdit::SetOutput {
+        target: target.into(),
+        destination: destination.into(),
+    };
+    edit(&mut doc, route(&warm, &master));
+    let direct = publish(&mut run, &doc);
+    let direct_right = master_windows(&mut run, direct.sample_frame);
+
+    // Reverse the return dependency and move the right-hand source. The new
+    // image adopts both authored operations with one block boundary receipt.
+    edit(&mut doc, route(&far, &warm));
+    edit(&mut doc, route(&right, &far));
+    let nested = publish(&mut run, &doc);
+    let nested_right = master_windows(&mut run, nested.sample_frame);
+    assert!(matches!(
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        ),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    let revision = doc.revision();
+    let xml = doc.project().unwrap().save_xml();
+    let feedback = doc.mixer_patch(route(&warm, &far));
+    assert!(matches!(
+        doc.submit(blue_data::project::ProjectOperation::Mixer(feedback)),
+        Err(blue_data::project::EditError::MixerRouting(
+            blue_data::project::MixerRoutingIssue::Feedback
+        ))
+    ));
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+
+    let solo = edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: far,
+            muted: None,
+            solo: Some(true),
+        },
+    );
+    let soloed = publish(&mut run, &doc);
+    let solo_window = master_windows(&mut run, soloed.sample_frame);
+    let mute = edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: warm,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let muted = publish(&mut run, &doc);
+    let mute_window = master_windows(&mut run, muted.sample_frame);
+    doc.replay(&mute.inverse).unwrap();
+    let unmuted = publish(&mut run, &doc);
+    let unmute_window = master_windows(&mut run, unmuted.sample_frame);
+    doc.replay(&solo.inverse).unwrap();
+    let all = publish(&mut run, &doc);
+    let all_window = master_windows(&mut run, all.sample_frame);
+    assert_eq!(run.state().unwrap().pass_id, Some(pass));
+    assert_eq!(run.launch_name(), launch);
+    run.stop().unwrap();
+
+    let pcm = fs::read(capture).unwrap();
+    assert_eq!(&pcm[..8], b"BLUEMAST");
+    assert_eq!(
+        u32::from_le_bytes(pcm[8..12].try_into().unwrap()),
+        RATE as u32
+    );
+    assert_eq!(u32::from_le_bytes(pcm[12..16].try_into().unwrap()), 2);
+    let base = 0.16 / 2_f64.sqrt() * 10_f64.powf(-6.0 / 20.0);
+    let far_gain = 10_f64.powf(-6.0 / 20.0);
+    let warm_gain = 10_f64.powf(-12.0 / 20.0);
+    let left = base * 0.5;
+    let right = base * 0.75 * warm_gain;
+    for (window, expected) in [
+        (start, [left, right * far_gain]),
+        (direct_right, [left, right]),
+        (nested_right, [left, right * far_gain]),
+        (solo_window, [0.0, right * far_gain]),
+        (mute_window, [0.0, 0.0]),
+        (unmute_window, [0.0, right * far_gain]),
+        (all_window, [left, right * far_gain]),
+    ] {
+        let rms = stereo_rms(&pcm, window);
+        eprintln!("Mixed routing frame {window}: RMS {rms:?}, expected {expected:?}");
+        for lane in 0..2 {
+            assert!((rms[lane] - expected[lane]).abs() < 0.0005);
+        }
+    }
+    let mut prior_frame = 0;
+    for (i, receipt) in [direct, nested, soloed, muted, unmuted, all]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(receipt.audible_revision, i as u64 + 1);
+        assert_eq!(receipt.sample_frame % QUANTUM, 0);
+        assert!(receipt.sample_frame > prior_frame);
+        prior_frame = receipt.sample_frame;
+    }
+}

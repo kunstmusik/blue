@@ -20,15 +20,17 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
 }
 
 fn graph(output: u16) -> LiveMixerRoutingGraph {
-    let strips = std::array::from_fn(|index| LiveMixerRouteStrip {
-        slot: index as u16,
-        role: index as u8,
-        output: [output, 2, u16::MAX][index],
-        incarnation: 1,
-        level_db: [0.0, -12.0, -6.0][index],
-        pan: 0.0,
-        gate: 1.0,
-    });
+    let strips = (0..3)
+        .map(|index| LiveMixerRouteStrip {
+            slot: index as u16,
+            role: index as u8,
+            output: [output, 2, u16::MAX][index],
+            incarnation: 1,
+            level_db: [0.0, -12.0, -6.0][index],
+            pan: 0.0,
+            gate: 1.0,
+        })
+        .collect();
     LiveMixerRoutingGraph {
         ingress_epoch: 1,
         strips,
@@ -130,6 +132,9 @@ impl Script {
             _ => panic!("unexpected routing request {kind:#x} in {mode}"),
         };
         let mut body = receipt(outcome, self.audible, request, revision);
+        if mode == "routing-zero-frame" && kind == 0x49 {
+            body[33..41].fill(0);
+        }
         if mode == "routing-same-frame" && kind == 0x49 {
             body[33..41].copy_from_slice(&64_u64.to_le_bytes());
         }
@@ -231,7 +236,7 @@ fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
         program(),
         None,
         Some(Preparation::LiveRouting(
-            LiveRoutingPreparation::new("host-test", 1, graph(2), 5).unwrap(),
+            LiveRoutingPreparation::new("host-test", 1, graph(2), 5, Default::default()).unwrap(),
         )),
     )
 }
@@ -351,6 +356,14 @@ fn routing_recovery_authenticates_adoption_and_retires_uncertain_performance() {
         1
     );
     run.stop().unwrap();
+
+    let (config, trace) = scripted(&private, "routing-zero-frame");
+    let mut run = start(config).unwrap();
+    assert!(matches!(
+        apply(&mut run, 2, 1, false),
+        Err(DeliveryError::Unresolved(_))
+    ));
+    assert_reaped(&trace);
 
     let (config, trace) = scripted(&private, "routing-same-frame");
     let mut run = start(config).unwrap();

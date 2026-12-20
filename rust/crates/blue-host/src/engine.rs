@@ -607,12 +607,8 @@ impl EngineSession {
                 plan.revision,
                 startup.graph.clone(),
                 startup.post_site,
+                startup.initial().clone(),
             )?;
-            let gates = plan
-                .playback
-                .mixer_gate_bindings
-                .as_ref()
-                .map(GateCatalog::from);
             let mut session = Self::start_worker(
                 config,
                 Pass {
@@ -621,7 +617,7 @@ impl EngineSession {
                     id,
                 },
                 program,
-                gates,
+                None,
                 Some(Preparation::LiveRouting(startup)),
             )?;
             session.routing_binding = Some(binding);

@@ -92,7 +92,7 @@ impl EnginePlan {
         self.live_state_with_gate_mixer(document, None)
     }
 
-    // The qualified routing profile can restore its single startup edge for
+    // The qualified routing profile can restore its startup outputs for
     // gate binding comparison while keeping authored controls and revision.
     pub(in crate::project) fn live_state_with_gate_mixer(
         &self,
@@ -112,7 +112,7 @@ impl EnginePlan {
         self.project_controls(document, None, true)
     }
 
-    fn project_controls(
+    pub(in crate::project) fn project_controls(
         &self,
         document: &ProjectDocument,
         gate_mixer: Option<&Mixer>,

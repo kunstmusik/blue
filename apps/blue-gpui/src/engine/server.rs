@@ -364,7 +364,7 @@ impl Request {
                 if let Some(startup) = &mixer {
                     self.queue.flush_mixer(startup, &mut session, &self.log)?;
                 }
-                delivery.flush(&base,&self.queue,&mut session).map_err(|e|{
+                delivery.flush(&base,&self.queue,&mut session,&self.log).map_err(|e|{
                     format!("Live edit could not be confirmed. Play again to hear committed values. {e}")
                 })?;
                 thread::park_timeout(Duration::from_millis(16));
