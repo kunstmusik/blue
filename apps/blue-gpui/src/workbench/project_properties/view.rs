@@ -154,7 +154,9 @@ impl ProjectProperties {
                     } else {
                         palette::MUTED
                     }))
-                    .when(selected, |button| button.bg(rgba(0x6b9ee81a)))
+                    .when(selected, |button| {
+                        button.bg(rgba(crate::style::palette::PROPERTY_SELECTED))
+                    })
                     .accessibility_label(label)
                     .child(div().w_full().child(label))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -475,7 +477,7 @@ fn control() -> Div {
         .rounded(unit(8.))
         .border_1()
         .border_color(rgb(palette::SURFACE_EDGE))
-        .bg(rgb(0x0a0f1a))
+        .bg(rgb(crate::style::palette::FIELD_BACKGROUND))
 }
 
 fn label(text: &'static str) -> Div {

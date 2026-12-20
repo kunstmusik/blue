@@ -29,7 +29,7 @@ impl Orchestra {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(0x000000))
+            .bg(rgb(crate::style::palette::LIST_BACKGROUND))
             .text_size(unit(13.))
             .line_height(unit(16.))
             .text_color(rgb(palette::FOREGROUND))

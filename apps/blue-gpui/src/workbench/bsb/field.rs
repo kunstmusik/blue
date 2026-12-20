@@ -741,9 +741,27 @@ impl BsbSurface {
         let numeric = matches!(field.entry.kind, EntryKind::Number { .. });
         let (label, background, padding, font_size, line_height) = match field.entry.kind {
             EntryKind::Property(_) => return None,
-            EntryKind::Text => ("BlueSynthBuilder text", 0x0a0f1a, 7., 13., 17.),
-            EntryKind::Path => ("BlueSynthBuilder file path", 0x0a0f1a, 5., 13., 17.),
-            EntryKind::Number { .. } => ("BlueSynthBuilder value", 0x141d2d, 3., 12., 14.),
+            EntryKind::Text => (
+                "BlueSynthBuilder text",
+                crate::style::palette::FIELD_BACKGROUND,
+                7.,
+                13.,
+                17.,
+            ),
+            EntryKind::Path => (
+                "BlueSynthBuilder file path",
+                crate::style::palette::FIELD_BACKGROUND,
+                5.,
+                13.,
+                17.,
+            ),
+            EntryKind::Number { .. } => (
+                "BlueSynthBuilder value",
+                crate::style::palette::BSB_NUMBER,
+                3.,
+                12.,
+                14.,
+            ),
         };
         let label = if field.invalid { INVALID_NUMBER } else { label };
         Some(

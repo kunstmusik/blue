@@ -122,7 +122,7 @@ impl BsbSurface {
                             window.paint_quad(quad(
                                 a,
                                 px(0.),
-                                rgba(0x60a5fa26),
+                                rgba(crate::style::palette::BSB_MARQUEE),
                                 px(zoom),
                                 rgb(palette::FOCUS),
                                 BorderStyle::Solid,
@@ -336,7 +336,7 @@ fn draw_grid(grid: BsbGrid, b: Bounds<Pixels>, z: f32, w: &mut Window) {
     let height = f32::from(clip.size.height) / z;
     let dx = grid.width.max(1) as f32;
     let dy = grid.height.max(1) as f32;
-    let color = rgba(0x506ea04d);
+    let color = rgba(crate::style::palette::BSB_GRID);
     let mut draw = |x: f32, y: f32, width: f32, height: f32| {
         w.paint_quad(fill(
             Bounds::new(

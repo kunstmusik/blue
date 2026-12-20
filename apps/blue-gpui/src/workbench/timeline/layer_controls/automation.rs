@@ -619,8 +619,10 @@ fn target_item(target: Target, view: WeakEntity<Timeline>, epoch: u64) -> PopupM
             .gap(unit(10.))
             .when(has_marker, |el| {
                 let color = match kind {
-                    Membership::Here => rgb(0x4ade80).into(),
-                    Membership::Elsewhere(_) => rgb(0xfb923c).into(),
+                    Membership::Here => rgb(crate::style::palette::AUTOMATION_LOCAL).into(),
+                    Membership::Elsewhere(_) => {
+                        rgb(crate::style::palette::AUTOMATION_ELSEWHERE).into()
+                    }
                     Membership::Available => transparent_black(),
                 };
                 el.child(div().size(unit(8.)).flex_none().rounded_full().bg(color))

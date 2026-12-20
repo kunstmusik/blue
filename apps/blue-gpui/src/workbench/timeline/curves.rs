@@ -542,7 +542,7 @@ impl RowDrawing {
             let color = line_color(line.parameter.color, active);
             for handle in &drawing.geometry.handles {
                 let rim = if active && hovered == Some(handle.index) {
-                    rgb(0xef4444)
+                    rgb(crate::style::palette::CURVE_ALERT)
                 } else {
                     color
                 };
@@ -553,7 +553,12 @@ impl RowDrawing {
                         span.contains(self.preview.points(&line.parameter)[handle.index].0)
                     })
                 {
-                    circle(center, px(2.5 * scale), rgb(0x05070d), window);
+                    circle(
+                        center,
+                        px(2.5 * scale),
+                        rgb(crate::style::palette::CURVE_POINT),
+                        window,
+                    );
                 }
             }
         }

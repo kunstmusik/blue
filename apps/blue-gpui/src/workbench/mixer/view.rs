@@ -689,7 +689,7 @@ impl MixerPanel {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00000080))
+                .bg(rgba(crate::style::palette::MIXER_SCRIM))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|panel, _, window, cx| {

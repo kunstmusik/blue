@@ -59,14 +59,14 @@ impl Render for ProjectCodePane {
             .rounded(unit(8.))
             .border_1()
             .border_color(rgb(palette::SURFACE_EDGE))
-            .bg(rgb(0x0d1524));
+            .bg(rgb(crate::style::palette::CODE_BACKGROUND));
         if let Some(input) = &self.input {
             layout
                 .py(unit(12.))
                 .child(self.viewport.element_with(input, label, |editor| {
                     editor
                         .appearance(false)
-                        .bg(rgb(0x0d1524))
+                        .bg(rgb(crate::style::palette::CODE_BACKGROUND))
                         .line_height(unit(18.2))
                 }))
         } else {

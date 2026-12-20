@@ -6,7 +6,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
     thread::{self, JoinHandle},
 };
 
@@ -220,29 +220,33 @@ impl Pending {
 }
 
 impl Queue {
-    fn lock(&self) -> MutexGuard<'_, Pending> {
-        self.state.lock().expect("workbench layout queue poisoned")
+    fn wait_while(
+        &self,
+        predicate: impl FnMut(&mut Pending) -> bool,
+    ) -> LockResult<MutexGuard<'_, Pending>> {
+        self.ready.wait_while(self.state.lock()?, predicate)
     }
 
     fn save(&self, profile: Profile, bytes: Arc<[u8]>) {
-        self.lock().layouts[profile as usize] = Some(bytes);
-        self.ready.notify_one();
+        if let Ok(mut pending) = self.state.lock()
+            && !pending.closed
+        {
+            pending.layouts[profile as usize] = Some(bytes);
+        }
+        self.ready.notify_all();
     }
 
     fn close(&self) {
-        self.lock().closed = true;
+        if let Ok(mut pending) = self.state.lock() {
+            pending.closed = true;
+        }
+        // A worker asleep when the mutex was poisoned still needs to wake.
         self.ready.notify_all();
     }
 
     #[cfg(test)]
     fn flush(&self) {
-        drop(
-            self.ready
-                .wait_while(self.lock(), |pending| {
-                    pending.writing || !pending.is_empty()
-                })
-                .expect("workbench layout queue poisoned"),
-        );
+        drop(self.wait_while(|pending| pending.writing || !pending.is_empty()));
     }
 }
 
@@ -291,12 +295,12 @@ impl Drop for Writer {
 
 fn run(queue: &Queue, mut write: impl FnMut(Profile, &[u8])) {
     loop {
-        let mut pending = queue
-            .ready
-            .wait_while(queue.lock(), |pending| {
-                !pending.closed && pending.is_empty()
-            })
-            .expect("workbench layout queue poisoned");
+        let Ok(mut pending) = queue.wait_while(|pending| !pending.closed && pending.is_empty())
+        else {
+            // Stop disk publication rather than trust partially updated layouts.
+            eprintln!("Workbench layout writer stopped: layout queue poisoned");
+            return;
+        };
         if pending.is_empty() {
             return;
         }
@@ -315,7 +319,9 @@ fn run(queue: &Queue, mut write: impl FnMut(Profile, &[u8])) {
         }
         #[cfg(test)]
         {
-            queue.lock().writing = false;
+            if let Ok(mut pending) = queue.state.lock() {
+                pending.writing = false;
+            }
             queue.ready.notify_all();
         }
     }
@@ -385,6 +391,64 @@ mod tests {
                 ("workbench-source.json", b"source".to_vec()),
             ]
         );
+    }
+
+    fn poison(queue: &Queue) {
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _pending = queue.state.lock().unwrap();
+                panic!("simulate a panic while holding the layout queue");
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn poisoned_queue_never_publishes_pending_layouts() {
+        let queue = Queue::default();
+        queue.save(Profile::Project, Arc::from(&b"pending"[..]));
+        poison(&queue);
+
+        queue.save(Profile::Project, Arc::from(&b"new"[..]));
+        queue.flush();
+        queue.close();
+        run(&queue, |_, _| {
+            panic!("published a layout from a poisoned queue")
+        });
+    }
+
+    #[test]
+    fn shutdown_wakes_a_waiter_whose_lock_became_poisoned() {
+        use std::{sync::mpsc, time::Duration};
+
+        let queue = Arc::new(Queue::default());
+        let (waiting, started) = mpsc::sync_channel(1);
+        let (finished, stopped) = mpsc::sync_channel(1);
+        let thread = thread::spawn({
+            let queue = queue.clone();
+            move || {
+                let mut waiting = Some(waiting);
+                let result = queue.wait_while(|pending| {
+                    if let Some(waiting) = waiting.take() {
+                        waiting.send(()).unwrap();
+                    }
+                    !pending.closed && pending.is_empty()
+                });
+                finished.send(result.is_err()).unwrap();
+            }
+        });
+
+        // The mutex cannot be poisoned by this thread until the waiter has
+        // released it inside the condition wait.
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        poison(&queue);
+        let mut writer = Writer {
+            queue,
+            thread: Some(thread),
+        };
+        let worker = writer.stop().unwrap();
+        assert!(stopped.recv_timeout(Duration::from_secs(5)).unwrap());
+        worker.join().unwrap();
     }
 
     #[test]

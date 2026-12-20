@@ -6,9 +6,9 @@ pub(super) const CELL: f32 = 20.;
 
 pub(super) fn inactive_row(row: usize) -> u32 {
     if row.is_multiple_of(2) {
-        0x101010
+        crate::style::palette::PATTERN_ROW_EVEN
     } else {
-        0x202020
+        crate::style::palette::PATTERN_ROW_ODD
     }
 }
 
@@ -125,19 +125,28 @@ impl GridSpace {
                         point(origin.x + self.column(step) + inset, y + inset),
                         size(side, side),
                     );
-                    let color = if enabled { 0xc6e2ff } else { inactive_row(row) };
+                    let color = if enabled {
+                        crate::style::palette::PATTERN_ENABLED
+                    } else {
+                        inactive_row(row)
+                    };
                     window.paint_quad(fill(bounds, rgb(color)).corner_radii(px(5. * cell_scale)));
                 }
-                line(window, point(origin.x, y), size(width, px(1.)), 0x444444);
+                line(
+                    window,
+                    point(origin.x, y),
+                    size(width, px(1.)),
+                    crate::style::palette::PATTERN_GRID,
+                );
             }
 
             for step in columns.start..=columns.end {
                 let x = self.column(step);
                 if x >= px(0.) && x <= width {
                     let (thickness, color) = if step.is_multiple_of(cells_per_beat) {
-                        (1., 0x888888)
+                        (1., crate::style::palette::PATTERN_EDGE)
                     } else {
-                        (0.5, 0x444444)
+                        (0.5, crate::style::palette::PATTERN_GRID)
                     };
                     line(
                         window,

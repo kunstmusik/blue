@@ -74,7 +74,7 @@ impl Render for Manager {
                     }))
                     .flex_1()
                     .min_h_0()
-                    .bg(rgb(0x000000))
+                    .bg(rgb(crate::style::palette::LIST_BACKGROUND))
                     .px(unit(8.))
                     .py(unit(4.))
                     .overflow_y_scroll()

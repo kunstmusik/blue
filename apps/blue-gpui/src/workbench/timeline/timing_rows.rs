@@ -606,7 +606,14 @@ fn region(
                     path.line_to(bounds.bottom_right());
                     path.close();
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgba(if up { 0x506450b3 } else { 0x645050b3 }));
+                        window.paint_path(
+                            path,
+                            rgba(if up {
+                                crate::style::palette::TEMPO_RISE
+                            } else {
+                                crate::style::palette::TEMPO_FALL
+                            }),
+                        );
                     }
                 },
             )

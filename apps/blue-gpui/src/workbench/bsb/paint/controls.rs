@@ -134,7 +134,7 @@ impl Canvas<'_> {
             self.polyline(
                 [(x + 2., y + 6.), (x + 5., y + 9.), (x + 10., y + 4.)],
                 2.,
-                rgb(0xf0f0ff),
+                rgb(crate::style::palette::BSB_VALUE),
             );
         }
     }
@@ -196,7 +196,7 @@ impl Canvas<'_> {
                     },
                     0.,
                     rgba(0),
-                    rgb(0xd3d3d3),
+                    rgb(crate::style::palette::BSB_CONTROL),
                 );
                 for (index, curve) in lines.iter().enumerate() {
                     if index != selected {
@@ -234,7 +234,7 @@ impl Canvas<'_> {
                 label,
                 font(self.cx.theme().mono_font_family.clone()),
                 12.,
-                rgb(0xe5e7eb),
+                rgb(crate::style::palette::BSB_LABEL),
                 TextAlign::Center,
             );
         }

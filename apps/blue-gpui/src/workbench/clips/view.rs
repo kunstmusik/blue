@@ -151,7 +151,7 @@ pub(super) fn authored_color(text: &str) -> Rgba {
     rgb(text
         .strip_prefix('#')
         .and_then(|s| u32::from_str_radix(s, 16).ok())
-        .unwrap_or(0x404040))
+        .unwrap_or(crate::style::palette::CLIP_FALLBACK))
 }
 
 fn tile(selected: bool) -> Div {

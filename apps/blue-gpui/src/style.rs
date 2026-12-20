@@ -17,6 +17,51 @@ pub(crate) fn scale(rem: Pixels) -> f32 {
 }
 
 pub(crate) mod palette {
+    pub(crate) const KEYBOARD_EDGE: u32 = 0x000000;
+    pub(crate) const KEYBOARD_WHITE_PRESSED: u32 = 0x3b82f6;
+    pub(crate) const KEYBOARD_BLACK_PRESSED: u32 = 0x2563eb;
+    pub(crate) const LIVE_ENABLED_TEXT: u32 = 0x261600;
+    pub(crate) const CLIP_FALLBACK: u32 = 0x404040;
+    pub(crate) const CODE_BACKGROUND: u32 = 0x0d1524;
+    pub(crate) const PROPERTY_SELECTED: u32 = 0x6b9ee81a;
+    pub(crate) const FIELD_BACKGROUND: u32 = 0x0a0f1a;
+    pub(crate) const MIXER_SCRIM: u32 = 0x00000080;
+    pub(crate) const PATTERN_EDGE: u32 = 0x888888;
+    pub(crate) const PATTERN_LABEL: u32 = 0xe5e7eb;
+    pub(crate) const PATTERN_MUTE_EDGE: u32 = 0xdc2626;
+    pub(crate) const PATTERN_MUTED: u32 = 0x991b1bb3;
+    pub(crate) const PATTERN_MUTED_LABEL: u32 = 0xfecaca;
+    pub(crate) const PATTERN_ROW_EVEN: u32 = 0x101010;
+    pub(crate) const PATTERN_ROW_ODD: u32 = 0x202020;
+    pub(crate) const PATTERN_GRID: u32 = 0x444444;
+    pub(crate) const PATTERN_ENABLED: u32 = 0xc6e2ff;
+    pub(crate) const TEMPO_RISE: u32 = 0x506450b3;
+    pub(crate) const TEMPO_FALL: u32 = 0x645050b3;
+    pub(crate) const CURVE_ALERT: u32 = 0xef4444;
+    pub(crate) const CURVE_POINT: u32 = 0x05070d;
+    pub(crate) const AUTOMATION_LOCAL: u32 = 0x4ade80;
+    pub(crate) const AUTOMATION_ELSEWHERE: u32 = 0xfb923c;
+    pub(crate) const LIST_BACKGROUND: u32 = 0x000000;
+    pub(crate) const BSB_NUMBER: u32 = 0x141d2d;
+    pub(crate) const BSB_GROUP_FILL: u32 = 0x00000033;
+    pub(crate) const BSB_PLACEHOLDER: u32 = 0x16213e4d;
+    pub(crate) const BSB_PLACEHOLDER_EDGE: u32 = 0x273c5e66;
+    pub(crate) const BSB_VALUE: u32 = 0xf0f0ff;
+    pub(crate) const BSB_CONTROL: u32 = 0xd3d3d3;
+    pub(crate) const BSB_LABEL: u32 = 0xe5e7eb;
+    pub(crate) const BSB_MARQUEE: u32 = 0x60a5fa26;
+    pub(crate) const BSB_GRID: u32 = 0x506ea04d;
+    pub(crate) const X7_ENVELOPE_ACTIVE: u32 = 0x6fa6e6;
+    pub(crate) const X7_DISABLED_EDGE: u32 = 0x475569;
+    pub(crate) const X7_WIRE: u32 = 0x8da4c4;
+    pub(crate) const X7_DISABLED: u32 = 0x0f172a;
+    pub(crate) const X7_CARRIER: u32 = 0x1b4d3e;
+    pub(crate) const X7_MODULATOR: u32 = 0x203a63;
+    pub(crate) const X7_CARRIER_EDGE: u32 = 0x38a169;
+    pub(crate) const X7_MODULATOR_EDGE: u32 = 0x5a85c3;
+    pub(crate) const X7_TEXT: u32 = 0xf1f5f9;
+    pub(crate) const X7_DISABLED_TEXT: u32 = 0x94a3b8;
+
     pub(crate) const BACKGROUND: u32 = 0x1a1a2e;
     pub(crate) const CANVAS: u32 = 0x0d0d1a;
     pub(crate) const ACTIVE_LINE: u32 = 0x141d33;

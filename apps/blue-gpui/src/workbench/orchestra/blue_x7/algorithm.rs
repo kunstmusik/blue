@@ -73,7 +73,7 @@ pub(super) fn diagram(number: i64, height: f32, view: Option<&View<'_, '_>>) -> 
             path.move_to(to_px(point(bus_left, BUS)));
             path.line_to(to_px(point(bus_right, BUS)));
             if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(0x8da4c4));
+                window.paint_path(path, rgb(crate::style::palette::X7_WIRE));
             }
         },
     )
@@ -102,20 +102,24 @@ pub(super) fn diagram(number: i64, height: f32, view: Option<&View<'_, '_>>) -> 
                 .rounded(unit(3. * fit))
                 .border_1()
                 .bg(rgb(if !on {
-                    0x0f172a
+                    crate::style::palette::X7_DISABLED
                 } else if carrier {
-                    0x1b4d3e
+                    crate::style::palette::X7_CARRIER
                 } else {
-                    0x203a63
+                    crate::style::palette::X7_MODULATOR
                 }))
                 .border_color(rgb(if !on {
-                    0x475569
+                    crate::style::palette::X7_DISABLED_EDGE
                 } else if carrier {
-                    0x38a169
+                    crate::style::palette::X7_CARRIER_EDGE
                 } else {
-                    0x5a85c3
+                    crate::style::palette::X7_MODULATOR_EDGE
                 }))
-                .text_color(rgb(if on { 0xf1f5f9 } else { 0x94a3b8 }))
+                .text_color(rgb(if on {
+                    crate::style::palette::X7_TEXT
+                } else {
+                    crate::style::palette::X7_DISABLED_TEXT
+                }))
                 .font_weight(FontWeight::BOLD)
                 .text_size(unit(11. * fit))
                 .child((i + 1).to_string());

@@ -268,17 +268,16 @@ impl Socket<'_> {
     }
 
     pub(super) fn more(&self) -> Result<bool, EngineError> {
-        let mut more = 0_i32;
-        let mut len = std::mem::size_of_val(&more);
+        let mut more: c_int = 0;
+        let mut len = size_of::<c_int>();
         // SAFETY: RCVMORE outputs one C int into this correctly sized buffer.
         let result = unsafe {
             (self.ctx.api.get)(self.raw.as_ptr(), RCVMORE, (&raw mut more).cast(), &mut len)
         };
-        if result == 0 {
-            Ok(more != 0)
-        } else {
-            Err(self.ctx.api.error("inspect message parts"))
+        if result != 0 {
+            return Err(self.ctx.api.error("inspect message parts"));
         }
+        decode_rcvmore(more, len)
     }
 
     pub(super) fn send(&self, bytes: &[u8]) -> Result<bool, EngineError> {
@@ -327,6 +326,16 @@ impl Socket<'_> {
     }
 }
 
+fn decode_rcvmore(more: c_int, len: usize) -> Result<bool, EngineError> {
+    let expected = size_of::<c_int>();
+    if len != expected {
+        return Err(EngineError::Transport(format!(
+            "inspect message parts: expected {expected} bytes for ZMQ_RCVMORE, got {len}"
+        )));
+    }
+    Ok(more != 0)
+}
+
 impl Drop for Socket<'_> {
     fn drop(&mut self) {
         // SAFETY: this worker owns the socket, which still borrows its context.
@@ -361,5 +370,23 @@ fn binding_for_test(api: &Api) -> unsafe extern "C" fn(*mut c_void, *const c_cha
         std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int>(
             address,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rcvmore_requires_an_exact_c_int_length() {
+        let len = size_of::<c_int>();
+        assert!(!decode_rcvmore(0, len).unwrap());
+        assert!(decode_rcvmore(1, len).unwrap());
+        for invalid in [0, len - 1, len + 1] {
+            assert!(matches!(
+                decode_rcvmore(1, invalid),
+                Err(EngineError::Transport(message)) if message.contains("ZMQ_RCVMORE")
+            ));
+        }
     }
 }

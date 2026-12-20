@@ -417,7 +417,11 @@ impl BlueLive {
             } else {
                 palette::CANVAS
             }))
-            .text_color(rgb(if enabled { 0x261600 } else { palette::MUTED }))
+            .text_color(rgb(if enabled {
+                crate::style::palette::LIVE_ENABLED_TEXT
+            } else {
+                palette::MUTED
+            }))
             .flex()
             .items_center()
             .justify_center()

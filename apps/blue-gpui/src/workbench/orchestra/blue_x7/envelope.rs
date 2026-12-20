@@ -276,7 +276,11 @@ impl View<'_, '_> {
             .rounded_full()
             .border_2()
             .border_color(rgb(palette::BRIGHT))
-            .bg(rgb(if active { 0x6fa6e6 } else { BLUE }))
+            .bg(rgb(if active {
+                crate::style::palette::X7_ENVELOPE_ACTIVE
+            } else {
+                BLUE
+            }))
             .role(Role::Slider)
             .aria_label(format!(
                 "Stage {} Handle (Rate: {}, Level: {})",
@@ -291,7 +295,7 @@ impl View<'_, '_> {
                         .tab_index(0)
                         .cursor_pointer()
                         .focus_visible(|el| el.border_color(rgb(palette::FOCUS)))
-                        .hover(|el| el.bg(rgb(0x6fa6e6)))
+                        .hover(|el| el.bg(rgb(crate::style::palette::X7_ENVELOPE_ACTIVE)))
                         .on_mouse_down(
                             MouseButton::Left,
                             self.cx

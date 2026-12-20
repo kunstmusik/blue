@@ -60,11 +60,11 @@ impl Layout {
     }
 
     fn paint(self, pressed: [bool; 128], window: &mut Window) {
-        let edge = rgb(0x000000);
+        let edge = rgb(crate::style::palette::KEYBOARD_EDGE);
         window.paint_quad(fill(self.bounds, edge));
         for (note, bounds) in self.keys(false) {
             let color = if pressed[usize::from(note)] {
-                0x3b82f6
+                crate::style::palette::KEYBOARD_WHITE_PRESSED
             } else {
                 palette::BRIGHT
             };
@@ -81,7 +81,7 @@ impl Layout {
         }
         for (note, bounds) in self.keys(true) {
             let color = if pressed[usize::from(note)] {
-                0x2563eb
+                crate::style::palette::KEYBOARD_BLACK_PRESSED
             } else {
                 palette::BACKGROUND
             };

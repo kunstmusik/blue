@@ -217,6 +217,91 @@ fn library_pages_and_selection_ignore_previous_filter_and_preview_replies(cx: &m
 }
 
 #[gpui::test]
+fn rapid_search_and_reopen_discard_a_delayed_result(cx: &mut TestAppContext) {
+    use blue_host::libraries::{SearchItem, SearchPage};
+
+    let (panel, mut view) = setup(cx);
+    let temporary = tempfile::tempdir().unwrap();
+    view.update(|window, cx| {
+        panel.update(cx, |this, cx| {
+            this.use_disposable(
+                Runtime {
+                    node: temporary.path().join("missing-node"),
+                    helper: temporary.path().join("helper.cjs"),
+                },
+                Profile::at(temporary.path(), &temporary.path().join("legacy")).unwrap(),
+            );
+            this.worker = Some(super::Worker::new(
+                cx.background_executor().clone(),
+                this.source().unwrap(),
+            ));
+            this.roots = vec![node("UDO root", NodeKind::Root, None)];
+            this.running = true;
+            let original = this.generation;
+            let old_search = Job::Search {
+                query: "old".into(),
+                filter: None,
+                offset: 0,
+            };
+            for input in ["f", "fi", "fin", "final"] {
+                this.set_query(input.into(), cx);
+                assert!(this.running);
+            }
+            this.set_filter(Some(LibraryType::Udo), cx);
+            assert!(matches!(
+                this.next_job(),
+                Some(Job::Search { query, filter: Some(LibraryType::Udo), offset: 0 })
+                    if query == "final"
+            ));
+
+            this.retire(cx);
+            assert!(this.worker.is_none() && this.running);
+            this.activate(window, cx);
+            assert!(this.worker.is_some() && this.running);
+
+            let stale = node("stale", NodeKind::Item, Some("UDO root"));
+            this.completed(
+                original,
+                old_search,
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: Data::Search(SearchPage {
+                        items: vec![SearchItem {
+                            node: stale,
+                            object_type: "UserDefinedOpcode".into(),
+                            support_status: SupportStatus::Supported,
+                            breadcrumb: Vec::new(),
+                        }],
+                        has_more: false,
+                        total: 1,
+                    }),
+                },
+                cx,
+            );
+            assert!(this.results.is_none());
+            assert!(this.revision.is_none());
+            assert!(this.failure.is_none());
+            assert!(
+                this.running,
+                "the reopened worker should be loading the roots"
+            );
+            assert_eq!(this.query, "final");
+        });
+    });
+    view.run_until_parked();
+    view.update(|_, cx| {
+        let panel = panel.read(cx);
+        assert!(
+            panel
+                .failure
+                .as_ref()
+                .is_some_and(|reason| reason.contains("Could not launch"))
+        );
+        assert!(!panel.running);
+    });
+}
+
+#[gpui::test]
 fn library_discards_a_successful_pending_preview_after_invalidation_or_filter_change(
     cx: &mut TestAppContext,
 ) {

@@ -312,6 +312,7 @@ fn real_helper_exchanges_and_recovers_disposable_profiles() {
 #[cfg(unix)]
 mod process {
     use super::*;
+    use blue_host::libraries::{ShareKey, ShareKind, ShareRequest};
     use std::{
         process::{Command, Stdio},
         thread,
@@ -539,6 +540,182 @@ printf '%s\n' '{"version":1,"id":2,"ok":true,"value":null}'"#,
         );
         assert_eq!(snapshot.item_counts.instrument, 0);
         drop(client);
+    }
+
+    #[test]
+    fn startup_crash_reports_a_known_reason_and_withholds_other_stderr() {
+        let temp = TempProfile::new();
+        let runtime = fake(
+            &temp,
+            r#"
+            printf '%s\n' "$$" > "$6"
+            printf '%s\n' 'Library profile paths must not overlap their companion files.' >&2
+            printf '\033[31magent-private@example.invalid <privateXml/>\n' >&2
+            exit 23
+        "#,
+        );
+        let profile = temp.paths();
+        let error = Client::open(&runtime, &profile, Duration::from_secs(5), Arc::default())
+            .err()
+            .unwrap();
+        assert!(matches!(error, Error::Protocol(_)));
+        let message = error.to_string();
+        assert!(message.contains("exit status: 23"), "{message}");
+        assert!(
+            message.contains("Library profile paths overlap"),
+            "{message}"
+        );
+        assert!(
+            message.contains("Other stderr output withheld"),
+            "{message}"
+        );
+        assert!(!message.contains("agent-private") && !message.contains("privateXml"));
+        assert!(!message.contains('\u{1b}'));
+        assert_reaped(&profile);
+    }
+
+    #[test]
+    fn stderr_flood_is_drained_before_a_reply_and_failed_share_write_is_unconfirmed() {
+        let temp = TempProfile::new();
+        let next = SNAPSHOT.replace(r#""id":1"#, r#""id":2"#);
+        let runtime = start(
+            &temp,
+            &format!(
+                r#"
+                IFS= read -r request
+                /bin/dd if=/dev/zero bs=65536 count=32 3>&2 2>/dev/null >&3 3>&-
+                printf '%s\n' '{next}'
+                IFS= read -r request
+                printf 'attempt\n' >> "$6.attempts"
+                printf '\n%s\n' "$request" >&2
+                printf '%s\n' 'A library write completed but its reply exceeds the 16 MiB limit.' >&2
+                exit 27
+            "#,
+            ),
+        );
+        let profile = temp.paths();
+        let (mut client, _) =
+            Client::open(&runtime, &profile, Duration::from_secs(5), Arc::default()).unwrap();
+        client.get_snapshot().unwrap();
+        let remove = || ShareRequest::Remove {
+            key: ShareKey {
+                kind: ShareKind::Effect,
+                id: 9677,
+            },
+        };
+        let error = client.share(remove()).unwrap_err();
+        assert!(matches!(
+            &error,
+            Error::UnconfirmedMutation { operation: "share", source }
+                if matches!(**source, Error::Protocol(_))
+        ));
+        let message = error.to_string();
+        assert!(message.contains("exit status: 27"), "{message}");
+        assert!(message.contains("oversized reply"), "{message}");
+        assert!(
+            message.contains("Other stderr output withheld"),
+            "{message}"
+        );
+        assert!(!message.contains("9677") && !message.contains(r#""args""#));
+        assert!(message.len() < 256);
+        assert!(matches!(client.share(remove()), Err(Error::Closed)));
+        assert_eq!(
+            fs::read_to_string(profile.state.with_extension("json.attempts")).unwrap(),
+            "attempt\n"
+        );
+        assert_reaped(&profile);
+    }
+
+    #[test]
+    fn a_hung_share_sign_in_does_not_prevent_peer_work_and_reopens_explicitly() {
+        let temp = TempProfile::new();
+        let profile = temp.paths();
+        let marker = profile.state.with_extension("json.started");
+        let runtime = start(
+            &temp,
+            r#"
+            IFS= read -r request
+            printf '%s\n' "$request" >&2
+            printf 'started' > "$6.started"
+            exec /bin/sleep 30
+        "#,
+        );
+        let cancelled = Arc::default();
+        let mut client = Client::open(
+            &runtime,
+            &profile,
+            Duration::from_secs(8),
+            Arc::clone(&cancelled),
+        )
+        .unwrap()
+        .0;
+        thread::scope(|scope| {
+            let held = scope.spawn(move || {
+                let result = client.share(ShareRequest::SignIn {
+                    email: "agent-private@example.invalid".into(),
+                    password: "secret-credential".into(),
+                });
+                assert!(matches!(client.get_snapshot(), Err(Error::Closed)));
+                result
+            });
+            let waiting_since = Instant::now();
+            while !marker.exists() && waiting_since.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(marker.exists());
+            assert!(!held.is_finished());
+            let peer = TempProfile::new();
+            let healthy = start(
+                &peer,
+                &format!(
+                    "IFS= read -r request\nprintf '%s\\n' '{}'",
+                    SNAPSHOT.replace(r#""id":1"#, r#""id":2"#)
+                ),
+            );
+            let (mut second, expected) = Client::open(
+                &healthy,
+                &peer.paths(),
+                Duration::from_secs(5),
+                Arc::default(),
+            )
+            .unwrap();
+            assert_eq!(second.get_snapshot().unwrap(), expected);
+            assert!(!held.is_finished());
+            cancelled.store(true, Ordering::Release);
+            assert!(matches!(held.join().unwrap(), Err(Error::Cancelled)));
+            assert_reaped(&profile);
+            // A different lifetime can explicitly reuse the same profile.
+            let (replacement, snapshot) =
+                Client::open(&healthy, &profile, Duration::from_secs(5), Arc::default()).unwrap();
+            assert_eq!(snapshot, expected);
+            drop(replacement);
+            assert_reaped(&profile);
+        });
+    }
+
+    #[test]
+    fn failed_close_reports_abnormal_exit_after_receiving_its_reply() {
+        let temp = TempProfile::new();
+        let runtime = start(
+            &temp,
+            r#"
+            IFS= read -r request
+            printf '%s\n' '{"version":1,"id":2,"ok":true,"value":null}'
+            printf 'private log output\n' >&2
+            exit 31
+        "#,
+        );
+        let profile = temp.paths();
+        let (client, _) =
+            Client::open(&runtime, &profile, Duration::from_secs(5), Arc::default()).unwrap();
+        let message = client.close().unwrap_err().to_string();
+        assert!(message.contains("exit status: 31"), "{message}");
+        assert!(
+            message.contains("Other stderr output withheld"),
+            "{message}"
+        );
+        assert!(!message.contains("private log output"));
+        assert_reaped(&profile);
     }
 
     #[test]

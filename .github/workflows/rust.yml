@@ -69,6 +69,10 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Check the desktop Node dependency boundary
+        run: |
+          node ../../scripts/check-desktop-dependencies.mjs
+          node --test ../../scripts/check-desktop-dependencies.test.mjs
       - name: Prepare the desktop toolchain
         run: |
           rustup toolchain install "$(node ../../rust/toolchain.mjs gpui --version)" --profile minimal --component rustfmt,clippy

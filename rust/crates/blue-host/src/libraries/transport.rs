@@ -1,7 +1,10 @@
+mod diagnostics;
+
 use super::{Error, wire::MAX_FRAME};
+use diagnostics::Diagnostics;
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,6 +13,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::{net::Shutdown, os::fd::OwnedFd, os::unix::net::UnixStream};
 
 const POLL: Duration = Duration::from_millis(20);
 
@@ -49,14 +55,25 @@ pub(super) struct Transport {
     child: Child,
     requests: Option<Sender<(Vec<u8>, Budget)>>,
     replies: Receiver<Result<Vec<u8>, Error>>,
+    diagnostics: Option<Diagnostics>,
+    #[cfg(unix)]
+    stderr_control: UnixStream,
 }
 
 impl Transport {
     pub(super) fn spawn(mut command: Command) -> Result<Self, Error> {
+        #[cfg(unix)]
+        let (stderr, stderr_control) = {
+            let (reader, writer) = UnixStream::pair().map_err(Error::Io)?;
+            let control = reader.try_clone().map_err(Error::Io)?;
+            command.stderr(Stdio::from(OwnedFd::from(writer)));
+            (reader, control)
+        };
+        #[cfg(not(unix))]
+        command.stderr(Stdio::piped());
         let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .spawn()
             .map_err(Error::Launch)?;
         let (requests, batch) = mpsc::channel::<(Vec<u8>, Budget)>();
@@ -66,7 +83,13 @@ impl Transport {
             child,
             requests: Some(requests),
             replies: responses,
+            diagnostics: None,
+            #[cfg(unix)]
+            stderr_control,
         };
+        #[cfg(not(unix))]
+        let stderr = transport.child.stderr.take().ok_or(Error::Closed)?;
+        transport.diagnostics = Some(Diagnostics::spawn(stderr).map_err(Error::Io)?);
         let mut writer = transport.child.stdin.take().ok_or(Error::Closed)?;
         let mut reader = BufReader::new(transport.child.stdout.take().ok_or(Error::Closed)?);
         thread::Builder::new()
@@ -95,16 +118,53 @@ impl Transport {
             .map_err(|_| Error::Closed)
     }
 
-    pub(super) fn receive(&self, budget: &Budget) -> Result<Vec<u8>, Error> {
+    pub(super) fn receive(&mut self, budget: &Budget) -> Result<Vec<u8>, Error> {
         loop {
             let received = self.replies.recv_timeout(POLL.min(budget.remaining()?));
             budget.check()?;
             match received {
-                Ok(reply) => return reply,
-                Err(RecvTimeoutError::Disconnected) => return Err(Error::Closed),
+                Ok(Ok(reply)) => return Ok(reply),
+                Ok(Err(error)) => return Err(self.pipe_failure(error, budget)),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(self.pipe_failure(Error::Closed, budget));
+                }
                 Err(RecvTimeoutError::Timeout) => {}
             }
         }
+    }
+
+    fn pipe_failure(&mut self, error: Error, budget: &Budget) -> Error {
+        if matches!(error, Error::Cancelled | Error::Timeout) {
+            return error;
+        }
+        // EOF can precede a waitable exit status. Give a terminating child
+        // one short polling window while keeping the original request budget.
+        let deadline = Instant::now() + POLL;
+        while let Ok(remaining) = budget.remaining() {
+            match self.child.try_wait() {
+                Ok(Some(status)) if !status.success() => {
+                    return self.abnormal_exit(status, budget);
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    let poll = Duration::from_millis(2);
+                    thread::sleep(
+                        poll.min(remaining)
+                            .min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                }
+                _ => break,
+            }
+        }
+        error
+    }
+
+    fn abnormal_exit(&self, status: ExitStatus, budget: &Budget) -> Error {
+        let mut message = format!("helper exited with {status}");
+        if let Some(diagnostics) = &self.diagnostics {
+            let wait = budget.remaining().unwrap_or_default().min(POLL);
+            diagnostics.append_summary(&mut message, wait);
+        }
+        Error::Protocol(message)
     }
 
     pub(super) fn wait(&mut self, budget: &Budget) -> Result<(), Error> {
@@ -115,7 +175,7 @@ impl Transport {
                 if status.success() {
                     return Ok(());
                 }
-                return Err(Error::Protocol(format!("helper exited with {status}")));
+                return Err(self.abnormal_exit(status, budget));
             }
             thread::sleep(POLL.min(remaining));
         }
@@ -132,6 +192,9 @@ impl Drop for Transport {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+        // Wake the diagnostics reader even if a descendant kept stderr open.
+        #[cfg(unix)]
+        let _ = self.stderr_control.shutdown(Shutdown::Read);
     }
 }
 

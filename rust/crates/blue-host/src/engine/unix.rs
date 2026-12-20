@@ -45,6 +45,7 @@ const TICK: Duration = Duration::from_millis(5);
 const POLL: Duration = Duration::from_millis(20);
 const CLEANUP: Duration = Duration::from_millis(500);
 const LOG_TAIL: usize = 8192;
+const SIGTERM: c_int = 15; // macOS and Linux signal.h
 
 unsafe extern "C" {
     fn kill(pid: c_int, signal: c_int) -> c_int;
@@ -289,7 +290,7 @@ impl OwnedChild {
             // pid cannot be reused even if the child exits before this call.
             // The engine handles SIGTERM and closes its own ZeroMQ binders.
             if let Ok(pid) = c_int::try_from(self.child.id()) {
-                unsafe { kill(pid, 15) };
+                unsafe { kill(pid, SIGTERM) };
             }
             let deadline = Instant::now() + CLEANUP;
             while Instant::now() < deadline {

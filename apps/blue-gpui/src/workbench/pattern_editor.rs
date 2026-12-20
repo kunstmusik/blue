@@ -473,7 +473,7 @@ impl PatternEditor {
                             .min_w_0()
                             .w_full()
                             .text_size(unit(13.))
-                            .text_color(rgb(0xe5e7eb))
+                            .text_color(rgb(crate::style::palette::PATTERN_LABEL))
                             .truncate()
                             .font_weight(FontWeight::NORMAL)
                             .child(row_name.clone()),
@@ -523,11 +523,13 @@ impl PatternEditor {
                             .rounded(unit(3.))
                             .border_1()
                             .border_color(if muted {
-                                rgb(0xdc2626)
+                                rgb(crate::style::palette::PATTERN_MUTE_EDGE)
                             } else {
                                 rgba(palette::DIVIDER)
                             })
-                            .when(muted, |el| el.bg(rgba(0x991b1bb3)))
+                            .when(muted, |el| {
+                                el.bg(rgba(crate::style::palette::PATTERN_MUTED))
+                            })
                             .child(
                                 Button::new(("pattern-row-mute", row))
                                     .ghost()
@@ -546,7 +548,7 @@ impl PatternEditor {
                                         div()
                                             .text_size(unit(11.))
                                             .text_color(if muted {
-                                                rgb(0xfecaca)
+                                                rgb(crate::style::palette::PATTERN_MUTED_LABEL)
                                             } else {
                                                 rgb(palette::MUTED).opacity(0.4)
                                             })
@@ -590,7 +592,7 @@ impl PatternEditor {
                     .flex()
                     .items_center()
                     .border_l_1()
-                    .border_color(rgb(0x888888))
+                    .border_color(rgb(crate::style::palette::PATTERN_EDGE))
                     .pl(unit(2.))
                     .child((beat + 1).to_string())
             }))

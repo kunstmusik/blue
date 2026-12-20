@@ -59,7 +59,10 @@ impl Canvas<'_> {
                 ..
             } => {
                 let edge = authored_color(border_color, rgb(TRACK));
-                let background = authored_color(background_color, rgba(0x00000033));
+                let background = authored_color(
+                    background_color,
+                    rgba(crate::style::palette::BSB_GROUP_FILL),
+                );
                 self.boxed(item.body, 0., background, edge);
                 if let Some(label) = item.label {
                     self.rect(label, 0., edge);
@@ -161,7 +164,12 @@ impl Canvas<'_> {
                 }
             }
             BsbKind::Value { .. } if line.is_none() => {
-                self.boxed(item.body, 4., rgba(0x16213e4d), rgba(0x273c5e66));
+                self.boxed(
+                    item.body,
+                    4.,
+                    rgba(crate::style::palette::BSB_PLACEHOLDER),
+                    rgba(crate::style::palette::BSB_PLACEHOLDER_EDGE),
+                );
                 let name = if item.widget.name.is_empty() {
                     "BSBValue"
                 } else {
@@ -290,7 +298,11 @@ impl Canvas<'_> {
             &short_value(value),
             font("Roboto"),
             12.,
-            rgb(if knob { palette::EMPHASIS } else { 0xf0f0ff }),
+            rgb(if knob {
+                palette::EMPHASIS
+            } else {
+                crate::style::palette::BSB_VALUE
+            }),
             TextAlign::Center,
         );
     }

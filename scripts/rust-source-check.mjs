@@ -20,6 +20,8 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { checkBundleContents } from './check-desktop-dependencies.mjs';
+
 const checkout = realpathSync(fileURLToPath(new URL('../', import.meta.url)));
 const fixture = 'rust/fixtures/sine.blue';
 const marker = 'blue-rust-source-export-v1';
@@ -306,6 +308,8 @@ function verifyDesktop(work, source, engine, isolated) {
   isolated.command('/bin/sh', [script], { BLUE_ENGINE_PATH: engine });
 
   const app = join(source, 'apps/blue-gpui/target/Blue GPUI.app/Contents');
+  const boundaryProblems = checkBundleContents(app);
+  if (boundaryProblems.length) throw new Error(boundaryProblems.join('\n'));
   const target = join(source, 'apps/blue-gpui/target/debug');
   const plist = join(app, 'Info.plist');
   const plistValues = {
