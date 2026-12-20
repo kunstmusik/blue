@@ -56,6 +56,25 @@ function insertVersionOneItem(
   return { node, payload };
 }
 
+function writeAfterFirstRows(sqlFragment: string, write: () => void): void {
+  const prepare = DatabaseSync.prototype.prepare;
+  vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (
+    this: DatabaseSync,
+    sql,
+  ) {
+    const statement = prepare.call(this, sql);
+    if (sql.includes(sqlFragment)) {
+      const all = statement.all.bind(statement);
+      vi.spyOn(statement, 'all').mockImplementationOnce((...args) => {
+        const rows = all(...args);
+        write();
+        return rows;
+      });
+    }
+    return statement;
+  });
+}
+
 describe('Unified Library version 1 upgrade', () => {
   it('refreshes Machine metadata and nested hashes once, preserving the XML and node identities', () => {
     const directory = createUnifiedLibraryTestDirectory();
@@ -220,6 +239,83 @@ describe('Unified Library version 1 upgrade', () => {
 });
 
 describe('UnifiedLibraryRepository foundation', () => {
+  it('reads item counts and content revision at the same commit', () => {
+    const directory = createUnifiedLibraryTestDirectory();
+    const reader = UnifiedLibraryRepository.open(directory.databasePath);
+    const writer = UnifiedLibraryRepository.open(directory.databasePath);
+    try {
+      const root = reader.getRoot('instrument');
+      const revision = reader.getContentRevision();
+      writeAfterFirstRows('GROUP BY library_type', () => {
+        writer.createItem({
+          libraryType: 'instrument',
+          parentId: root.id,
+          displayName: 'Pad',
+          payload: ITEM_PAYLOAD,
+        });
+      });
+
+      expect(reader.getSnapshot()).toMatchObject({
+        contentRevision: revision,
+        itemCounts: { instrument: 0 },
+      });
+      expect(reader.getSnapshot()).toMatchObject({
+        contentRevision: revision + 1,
+        itemCounts: { instrument: 1 },
+      });
+    } finally {
+      vi.restoreAllMocks();
+      reader.close();
+      writer.close();
+      directory.cleanup();
+    }
+  });
+
+  it('reads search results, total and breadcrumbs at the same commit', () => {
+    const directory = createUnifiedLibraryTestDirectory();
+    const reader = UnifiedLibraryRepository.open(directory.databasePath);
+    const writer = UnifiedLibraryRepository.open(directory.databasePath);
+    try {
+      const root = writer.getRoot('instrument');
+      const folder = writer.createFolder({
+        libraryType: 'instrument',
+        parentId: root.id,
+        displayName: 'Before',
+      });
+      writer.createItem({
+        libraryType: 'instrument',
+        parentId: folder.id,
+        displayName: 'Pad One',
+        payload: ITEM_PAYLOAD,
+      });
+      writeAfterFirstRows('ORDER BY nodes.library_type, nodes.search_name, nodes.id', () => {
+        writer.renameNode(folder.id, folder.revision, 'After');
+        writer.createItem({
+          libraryType: 'instrument',
+          parentId: folder.id,
+          displayName: 'Pad Two',
+          payload: ITEM_PAYLOAD,
+        });
+      });
+
+      expect(reader.searchItems('Pad', 'instrument', 0, 1)).toMatchObject({
+        items: [{ breadcrumb: [root.displayName, 'Before', 'Pad One'] }],
+        total: 1,
+        hasMore: false,
+      });
+      expect(reader.searchItems('Pad', 'instrument', 0, 1)).toMatchObject({
+        items: [{ breadcrumb: [root.displayName, 'After', 'Pad One'] }],
+        total: 2,
+        hasMore: true,
+      });
+    } finally {
+      vi.restoreAllMocks();
+      reader.close();
+      writer.close();
+      directory.cleanup();
+    }
+  });
+
   it('uses three cached queries per search page and preserves nested breadcrumbs', () => {
     const repository = UnifiedLibraryRepository.open(':memory:');
     const root = repository.getRoot('instrument');
@@ -391,7 +487,7 @@ describe('UnifiedLibraryRepository foundation', () => {
     }
   });
 
-  it('promotes unchanged Java-qualified built-ins when support becomes available', () => {
+  it('atomically promotes unchanged Java-qualified built-ins when support becomes available', () => {
     const directory = createUnifiedLibraryTestDirectory('blue-library-reclassify-');
     const payloadXml =
       '<soundObject type="blue.soundObject.Sound"><name>Playable Sound</name><instrument type="blue.orchestra.BlueSynthBuilder"><name>Embedded</name><graphicInterface/><parameterList/><opcodeList/></instrument></soundObject>';
@@ -424,12 +520,37 @@ describe('UnifiedLibraryRepository foundation', () => {
       });
       initial.close();
 
+      const other = new DatabaseSync(directory.databasePath);
+      try {
+        other.exec(`
+          CREATE TRIGGER reject_reclassification BEFORE UPDATE ON library_nodes
+          BEGIN
+            SELECT RAISE(ABORT, 'Injected node write failure');
+          END;
+        `);
+        expect(() => UnifiedLibraryRepository.open(directory.databasePath)).toThrow(
+          'Injected node write failure',
+        );
+        expect(
+          other
+            .prepare(
+              'SELECT support_status, metadata_revision FROM library_item_payloads WHERE node_id = ?',
+            )
+            .get(item.id),
+        ).toEqual({ support_status: 'unsupported', metadata_revision: 1 });
+        other.exec('DROP TRIGGER reject_reclassification');
+      } finally {
+        other.close();
+      }
+
+      expect(classified.canonicalContentHash).not.toBe(classified.rawHash);
       const upgraded = UnifiedLibraryRepository.open(directory.databasePath);
       expect(upgraded.getItemPayload(item.id)).toMatchObject({
         supportStatus: 'supported',
         supportReasonCode: null,
         supportMessage: null,
         payloadXml,
+        canonicalContentHash: classified.canonicalContentHash,
         metadataRevision: 2,
       });
       expect(upgraded.getNode(item.id).revision).toBe(item.revision + 1);

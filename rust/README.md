@@ -9,7 +9,7 @@ For a new development session read the [Rust instructions](AGENTS.md), [ownershi
 Use the [pinned Rust toolchain](#standalone-builds), Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
 
 ```sh
-pnpm --filter blue-workspace --filter @blue/data install --frozen-lockfile --ignore-scripts
+pnpm --filter blue-workspace --filter @blue/data --filter @blue/app --filter blue-cli install --frozen-lockfile --ignore-scripts
 pnpm exec playwright install chromium --only-shell
 pnpm rust:setup
 ```
@@ -106,6 +106,16 @@ Use the [typed document operations](crates/blue-data/src/project/operation.rs) w
 | Create, duplicate or remove a phrase | `ProjectOperation::Structure` | `editableScoreLayers()`, `applyStructure()`                        |
 
 Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Drop any legacy `edit()` inverse after an intervening edit or load. If the first GenericScore is deleted, applying its legacy inverse can overwrite the next one. Marker, placement and structure calls return a change flag. See [JS types](js/index.d.ts) for exact return values and [desktop ownership](../docs/modularization.md#rust-and-gpui-ownership) for draft, publication and playback lifetimes.
+
+### Unified Library storage
+
+Run `pnpm rust:libraries:test` to build the headless helper and compare the
+Rust client with Electron's SQLite repository on disposable profiles. The
+filtered install above includes the dependencies of blue-cli (esbuild) and
+@blue/app (XML import). Only the live reference checkout builds this helper.
+The [desktop guide](../apps/blue-gpui/README.md#library-storage) describes runtime
+discovery and packaging. No helper or Node runtime is needed for the Cargo tests
+that run by default. The real-client test uses explicit artifact paths.
 
 ### Standalone resources
 

@@ -1,6 +1,6 @@
 // Run from any working directory. Keep UI and engine builds independent.
 import { spawn, spawnSync } from 'node:child_process';
-import { watch, readdirSync, statSync } from 'node:fs';
+import { existsSync, watch, readdirSync, statSync } from 'node:fs';
 import { toolchain } from './toolchain.mjs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +64,32 @@ switch (task) {
   case 'wasm':
     parity('--target', 'node', '--dev', ...args);
     break;
+  case 'libraries':
+    if (args.length) throw new Error('Library verification does not accept filters');
+    run(node, 'rust/libraries/build.mjs');
+    tests('rust/libraries');
+    env.BLUE_LIBRARY_NODE = node;
+    env.BLUE_LIBRARY_HELPER = join(cwd, 'rust/target/libraries/blue-libraries.cjs');
+    cargo(
+      'test',
+      '-p',
+      'blue-host',
+      '--no-default-features',
+      '--test',
+      'libraries',
+      '--',
+      '--include-ignored',
+    );
+    break;
   case 'ui':
+    if (
+      !env.BLUE_LIBRARY_HELPER &&
+      existsSync(join(cwd, 'packages/blue-cli/node_modules/esbuild'))
+    ) {
+      run(node, 'rust/libraries/build.mjs');
+      env.BLUE_LIBRARY_HELPER = join(cwd, 'rust/target/libraries/blue-libraries.cjs');
+    }
+    env.BLUE_LIBRARY_NODE ??= node;
     run('cargo', 'run', '--locked', '--manifest-path', 'apps/blue-gpui/Cargo.toml', '--', ...args);
     break;
   case 'ui-test':

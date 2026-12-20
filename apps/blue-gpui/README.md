@@ -25,6 +25,35 @@ cargo run --locked -- ../../rust/fixtures/sine.blue
 cargo run --locked -- --edit-project /path/to/study.blue
 ```
 
+## Library storage
+
+Libraries share Electron’s `Blue` userData directory. The Rust host opens
+`blue_libraries.sqlite` through a dedicated storage process built from
+Electron’s repository and migration sources. The same directory holds
+`blue-libraries-state.json` and the startup and lifetime coordination files
+(`.startup.sqlite` and `.lease.sqlite`). Preserve these files while either
+app is open. Quit older Electron builds before migrating or recovering a
+profile. Those builds do not take the new locks. Java import reads the four
+legacy sources in `~/.blue` and preserves the originals.
+
+Use the [filtered workspace install](../../rust/README.md#run-from-the-repository-root)
+and `pnpm rust:ui` to build and locate the helper. For Cargo launches, run
+`pnpm rust:libraries:build` from the repository root and set
+`BLUE_LIBRARY_HELPER` to the absolute path of
+`rust/target/libraries/blue-libraries.cjs`. Libraries require a Node executable
+with `node:sqlite` support. Use Node 24.11+ and set `BLUE_LIBRARY_NODE` to
+its absolute path if Finder cannot find it. The helper has no project script
+interpreter. A missing helper leaves the rest of the desktop available.
+
+For a disposable profile set **both** `BLUE_VERIFY_USER_DATA_PATH` and
+`BLUE_LIBRARY_LEGACY` to separate absolute temporary directories. The
+first redirects the database and sidecar. The second redirects legacy XML
+discovery. Never use the normal profile for manual migration tests.
+
+The storage protocol limits each UTF-8 message to 16 MiB. Larger existing
+payloads remain on disk and cannot be inspected through this client.
+After a lost write reply, reopen and verify the item before retrying.
+
 ## App zoom
 
 Choose **View** in the menu bar. On macOS use
@@ -812,6 +841,10 @@ cargo test --locked offline_arrangement_plays_the_authored_instrument_after_reop
 ## Local macOS bundle
 
 From this directory, run `sh macos.sh` after building Blue Engine.
+A full install builds the library helper. A standalone export can instead set
+`BLUE_LIBRARY_BUNDLE` to the absolute path of a previously built
+`rust/target/libraries` directory containing the helper and its license tree.
+The bundle uses a separately installed Node runtime.
 The script stages the engine beside the debug binary and inside
 `target/Blue GPUI.app`. The bundle uses [Blue’s local icon](assets/blue.icns) and stages [licenses and notices](notices.sh). Check the finished bundle with `sh notices.sh check "target/Blue GPUI.app/Contents/Resources/licenses"`. Follow the [distribution checklist](../../LICENSING.md#rust-dependency-and-bundle-review) before distributing binaries. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
 

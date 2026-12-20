@@ -628,7 +628,11 @@ export class UnifiedLibraryImportExportService {
       const itemCount = Object.values(snapshot.itemCounts).reduce((sum, count) => sum + count, 0);
       const hasUserContent = itemCount > 0 || snapshot.contentRevision > 0;
       const state = stateStore.load();
-      if (hasUserContent && state.legacyMigrationState === 'never') {
+      if (
+        hasUserContent &&
+        state.legacyMigrationState === 'never' &&
+        state.attemptStatus === 'idle'
+      ) {
         stateStore.finishAttempt({ state: 'skipped', resultKind: 'noSources', batchId: null });
         return this.emptyReport(
           startedAt,

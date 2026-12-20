@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vite-plus/test';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
 import { UnifiedLibraryRepository } from './repository';
 import { UnifiedLibraryService } from './service';
+import { openUnifiedLibraryRepository } from './startup';
+import { createUnifiedLibraryTestDirectory } from './test-helpers';
 
 describe('library service recovery', () => {
   it('creates a fresh database only after preserving an unusable original', async () => {
@@ -126,6 +128,57 @@ describe('library service recovery', () => {
     }
   });
 
+  it('keeps the started repository usable when recovery is requested during startup', async () => {
+    const { databasePath, cleanup } = createUnifiedLibraryTestDirectory();
+    const service = new UnifiedLibraryService(
+      databasePath,
+      UnifiedLibraryRepositoryClient.openForTesting,
+    );
+    const phases: string[] = [];
+    const unsubscribe = service.onSnapshot(({ phase }) => phases.push(phase));
+    try {
+      const starting = service.start();
+      const recovery = service.retryRecovery();
+
+      expect(await starting).toMatchObject({ phase: 'ready', writable: true });
+      expect(await recovery).toMatchObject({ ok: false, error: { code: 'cancelled' } });
+      expect(phases).toEqual(['initializing', 'ready']);
+      expect(
+        await service.browseLibraries({
+          parent: { scope: 'user', libraryType: 'instrument' },
+        }),
+      ).toMatchObject({
+        ok: true,
+        value: { parent: { displayName: 'Instrument Library' }, children: [] },
+      });
+    } finally {
+      unsubscribe();
+      await service.stop();
+      cleanup();
+    }
+  });
+
+  it('processes recovery requested during a failed startup', async () => {
+    const { databasePath, cleanup } = createUnifiedLibraryTestDirectory();
+    let attempts = 0;
+    const service = new UnifiedLibraryService(databasePath, (filePath) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('Injected startup failure');
+      return UnifiedLibraryRepositoryClient.openForTesting(filePath);
+    });
+    try {
+      const starting = service.start();
+      const recovery = service.retryRecovery();
+
+      expect(await starting).toMatchObject({ phase: 'readOnlyFailure' });
+      expect(await recovery).toMatchObject({ ok: true, value: { phase: 'ready' } });
+      expect(attempts).toBe(2);
+    } finally {
+      await service.stop();
+      cleanup();
+    }
+  });
+
   it('coalesces duplicate recovery and waits for it before stopping', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-recovery-stop-'));
     const target = path.join(directory, 'library.sqlite');
@@ -146,6 +199,81 @@ describe('library service recovery', () => {
     } finally {
       await service.stop();
       fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['restore', 'fresh'])(
+    'refuses %s while another host is open and keeps the recovered repository protected',
+    async (mode) => {
+      const { databasePath, directory, cleanup } = createUnifiedLibraryTestDirectory();
+      const backup = path.join(directory, 'backup.sqlite');
+      const app = new UnifiedLibraryService(
+        databasePath,
+        UnifiedLibraryRepositoryClient.openForTesting,
+      );
+      const competingApp = new UnifiedLibraryService(
+        databasePath,
+        UnifiedLibraryRepositoryClient.openForTesting,
+      );
+      const { client: owner } = await openUnifiedLibraryRepository(
+        databasePath,
+        {},
+        UnifiedLibraryRepositoryClient.openInline,
+      );
+      try {
+        UnifiedLibraryRepository.open(backup).close();
+        const root = await owner.getRoot('instrument');
+        const folder = await owner.createFolder({
+          libraryType: 'instrument',
+          parentId: root.id,
+          displayName: 'Original folder',
+        });
+        const recover = () =>
+          mode === 'fresh' ? app.createFreshRecoveryDatabase() : app.restoreRecoveryBackup(backup);
+        expect(await recover()).toMatchObject({ ok: false });
+        expect(app.getSnapshot()).toMatchObject({ failure: { kind: 'lock', retryable: true } });
+        expect(fs.readdirSync(directory).some((name) => name.includes('.failed-'))).toBe(false);
+        expect((await owner.getNode(folder.id)).displayName).toBe('Original folder');
+        await owner.close();
+
+        expect(await recover()).toMatchObject({ ok: true, value: { phase: 'ready' } });
+        expect(await competingApp.createFreshRecoveryDatabase()).toMatchObject({ ok: false });
+        expect(competingApp.getSnapshot()).toMatchObject({ failure: { kind: 'lock' } });
+      } finally {
+        await owner.close();
+        await app.stop();
+        await competingApp.stop();
+        cleanup();
+      }
+    },
+  );
+
+  it('refuses replacement while another host is paused during startup', async () => {
+    const { databasePath, directory, cleanup } = createUnifiedLibraryTestDirectory();
+    const app = new UnifiedLibraryService(
+      databasePath,
+      UnifiedLibraryRepositoryClient.openForTesting,
+    );
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const opening = openUnifiedLibraryRepository(databasePath, {}, (filePath) => {
+      const client = UnifiedLibraryRepositoryClient.openInline(filePath);
+      void client.runForTesting(async () => {
+        entered.resolve();
+        await resume.promise;
+      });
+      return client;
+    });
+    try {
+      await entered.promise;
+      expect(await app.createFreshRecoveryDatabase()).toMatchObject({ ok: false });
+      expect(app.getSnapshot()).toMatchObject({ failure: { kind: 'lock' } });
+      expect(fs.readdirSync(directory).some((name) => name.includes('.failed-'))).toBe(false);
+    } finally {
+      resume.resolve();
+      await opening.then(({ client }) => client.close());
+      await app.stop();
+      cleanup();
     }
   });
 

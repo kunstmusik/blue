@@ -51,6 +51,8 @@ export function initializeUnifiedLibrarySchema(
   database.exec('PRAGMA busy_timeout = 5000');
   database.exec('PRAGMA synchronous = FULL');
   database.exec('PRAGMA trusted_schema = OFF');
+  // WAL persists on disk. Refuse foreign or newer stores before changing it.
+  readDatabaseVersion(database);
   if (options.fileBacked) database.exec('PRAGMA journal_mode = WAL');
 
   if (!readUnifiedLibraryPragmas(database).foreignKeys)
@@ -79,6 +81,24 @@ function readDatabaseVersion(database: DatabaseSync): number {
   }
   if (!Number.isInteger(version) || version < 0) {
     throw new Error(`Invalid Unified Library user_version: ${version}`);
+  }
+  if (version === 0 && database.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) {
+    throw new Error('Cannot initialize a non-empty unversioned Unified Library database.');
+  }
+  if (version !== 0) {
+    const tables = database
+      .prepare(`
+      SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'table'
+      AND name IN ('library_nodes', 'library_store_state', 'library_item_payloads',
+                   'import_batches', 'import_sources', 'import_changes')
+    `)
+      .get();
+    if (
+      tables?.n !== 6 ||
+      !database.prepare('SELECT 1 FROM library_store_state WHERE singleton_id = 1').get()
+    ) {
+      throw new Error('Unrecognized or incomplete Unified Library schema.');
+    }
   }
   return version;
 }

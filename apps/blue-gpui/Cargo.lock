@@ -846,6 +846,7 @@ name = "blue-host"
 version = "0.1.0"
 dependencies = [
  "blue-data",
+ "serde",
  "serde_json",
 ]
 

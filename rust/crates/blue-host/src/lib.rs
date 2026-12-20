@@ -2,6 +2,7 @@
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
 pub mod engine;
 mod java;
+pub mod libraries;
 mod media;
 use blue_data::project::{
     CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest, ProjectDocument,

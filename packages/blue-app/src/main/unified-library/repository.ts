@@ -220,73 +220,71 @@ export class UnifiedLibraryRepository {
   }
 
   getSnapshot(): RepositorySnapshot {
-    this.assertOpen();
-    const itemCounts: Record<LibraryType, number> = {
-      instrument: 0,
-      udo: 0,
-      soundObject: 0,
-      effect: 0,
-    };
-    for (const row of this.readStatement(
-      "SELECT library_type, COUNT(*) AS count FROM library_nodes WHERE node_kind = 'item' GROUP BY library_type",
-    ).all()) {
-      itemCounts[asLibraryType(row.library_type)] = Number(row.count);
-    }
-    return { contentRevision: this.getContentRevision(), itemCounts };
+    return this.withTransaction(() => {
+      const itemCounts: Record<LibraryType, number> = {
+        instrument: 0,
+        udo: 0,
+        soundObject: 0,
+        effect: 0,
+      };
+      for (const row of this.readStatement(
+        "SELECT library_type, COUNT(*) AS count FROM library_nodes WHERE node_kind = 'item' GROUP BY library_type",
+      ).all()) {
+        itemCounts[asLibraryType(row.library_type)] = Number(row.count);
+      }
+      return { contentRevision: this.getContentRevision(), itemCounts };
+    }, 'read');
   }
 
   private refreshUnsupportedClassifications(): void {
-    const rows = this.readStatement(
-      `
-      SELECT nodes.id, nodes.library_type, payload.*
-      FROM library_nodes nodes
-      JOIN library_item_payloads payload ON payload.node_id = nodes.id
-      WHERE payload.support_status = 'unsupported'
-    `,
-    ).all();
-    if (rows.length === 0) return;
-
     this.withTransaction(() => {
+      const rows = this.readStatement(
+        `
+          SELECT nodes.id, nodes.library_type, payload.raw_hash, payload.payload_xml
+          FROM library_nodes nodes
+          JOIN library_item_payloads payload ON payload.node_id = nodes.id
+          WHERE payload.support_status = 'unsupported'
+        `,
+      ).all();
       let updated = 0;
       const now = new Date().toISOString();
       for (const row of rows) {
+        let classified: ReturnType<typeof classifyLibraryPayload>;
         try {
-          const payloadXml = String(row.payload_xml);
-          const classified = classifyLibraryPayload(
+          classified = classifyLibraryPayload(
             asLibraryType(row.library_type),
-            parseRawXmlDocument(payloadXml).root,
+            parseRawXmlDocument(String(row.payload_xml)).root,
           );
-          if (
-            classified.supportStatus !== 'supported' ||
-            classified.rawHash !== String(row.raw_hash)
-          )
-            continue;
-          this.readStatement(
-            `
+        } catch {
+          // Preserved unsupported payloads remain untouched when they cannot be classified safely.
+          continue;
+        }
+        if (classified.supportStatus !== 'supported' || classified.rawHash !== String(row.raw_hash))
+          continue;
+        this.readStatement(
+          `
             UPDATE library_item_payloads
             SET object_type = ?, support_status = 'supported',
                 support_reason_code = NULL, support_message = NULL,
-                preview_json = ?, dependency_json = ?,
+                canonical_content_hash = ?, preview_json = ?, dependency_json = ?,
                 metadata_revision = metadata_revision + 1
             WHERE node_id = ?
           `,
-          ).run(
-            classified.objectType,
-            JSON.stringify(classified.preview),
-            JSON.stringify(classified.dependencies),
-            String(row.id),
-          );
-          this.readStatement(
-            `
+        ).run(
+          classified.objectType,
+          classified.canonicalContentHash,
+          JSON.stringify(classified.preview),
+          JSON.stringify(classified.dependencies),
+          String(row.id),
+        );
+        this.readStatement(
+          `
             UPDATE library_nodes
             SET revision = revision + 1, updated_at = ?
             WHERE id = ?
           `,
-          ).run(now, String(row.id));
-          updated += 1;
-        } catch {
-          // Preserved unsupported payloads remain untouched when they cannot be classified safely.
-        }
+        ).run(now, String(row.id));
+        updated += 1;
       }
       if (updated > 0) this.incrementContentRevision();
     });
@@ -415,7 +413,6 @@ export class UnifiedLibraryRepository {
       libraryType === 'all'
         ? [`%${escaped}%`, boundedLimit + 1, boundedOffset]
         : [`%${escaped}%`, libraryType, boundedLimit + 1, boundedOffset];
-    const rows = this.readStatement(sql).all(...args);
     const countSql = `
       SELECT COUNT(*) AS count
       FROM library_nodes nodes
@@ -424,19 +421,22 @@ export class UnifiedLibraryRepository {
         ${libraryType === 'all' ? '' : 'AND nodes.library_type = ?'}
     `;
     const countArgs = libraryType === 'all' ? [`%${escaped}%`] : [`%${escaped}%`, libraryType];
-    const count = this.readStatement(countSql).get(...countArgs);
-    const page = rows.slice(0, boundedLimit);
-    const breadcrumbs = this.readBreadcrumbs(page.map((row) => String(row.id)));
-    return {
-      items: page.map((row) => ({
-        node: mapNode(row),
-        objectType: String(row.object_type),
-        supportStatus: row.support_status === 'supported' ? 'supported' : 'unsupported',
-        breadcrumb: breadcrumbs.get(String(row.id)) ?? [],
-      })),
-      hasMore: rows.length > boundedLimit,
-      total: Number(count?.count ?? 0),
-    };
+    return this.withTransaction(() => {
+      const rows = this.readStatement(sql).all(...args);
+      const count = this.readStatement(countSql).get(...countArgs);
+      const page = rows.slice(0, boundedLimit);
+      const breadcrumbs = this.readBreadcrumbs(page.map((row) => String(row.id)));
+      return {
+        items: page.map((row) => ({
+          node: mapNode(row),
+          objectType: String(row.object_type),
+          supportStatus: row.support_status === 'supported' ? 'supported' : 'unsupported',
+          breadcrumb: breadcrumbs.get(String(row.id)) ?? [],
+        })),
+        hasMore: rows.length > boundedLimit,
+        total: Number(count?.count ?? 0),
+      };
+    }, 'read');
   }
 
   getItemPayload(nodeId: string): RepositoryItemPayload {
@@ -1291,9 +1291,10 @@ export class UnifiedLibraryRepository {
     ).run(now);
   }
 
-  private withTransaction<T>(operation: () => T): T {
+  private withTransaction<T>(operation: () => T, mode: 'read' | 'write' = 'write'): T {
     this.assertOpen();
-    this.database.exec('BEGIN IMMEDIATE');
+    if (mode === 'read' && this.database.isTransaction) return operation();
+    this.database.exec(mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const result = operation();
       this.database.exec('COMMIT');

@@ -34,6 +34,8 @@ export interface RepositoryWorkerPort {
 export class UnifiedLibraryRepositoryClient {
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
+  private closePromise: Promise<void> | undefined;
+  private releaseLifetimeLease: (() => void) | undefined;
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRequest>();
 
@@ -71,8 +73,12 @@ export class UnifiedLibraryRepositoryClient {
     return new UnifiedLibraryRepositoryClient(null, worker);
   }
 
-  static openForTesting(databasePath: string): UnifiedLibraryRepositoryClient {
+  static openInline(databasePath: string): UnifiedLibraryRepositoryClient {
     return new UnifiedLibraryRepositoryClient(UnifiedLibraryRepository.open(databasePath), null);
+  }
+
+  static openForTesting(databasePath: string): UnifiedLibraryRepositoryClient {
+    return UnifiedLibraryRepositoryClient.openInline(databasePath);
   }
 
   static openWorkerForTesting(worker: RepositoryWorkerPort): UnifiedLibraryRepositoryClient {
@@ -299,15 +305,31 @@ export class UnifiedLibraryRepositoryClient {
     return this.enqueue(() => operation(this.repository as UnifiedLibraryRepository));
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
+  holdLifetimeLease(release: () => void): void {
+    if (this.closed || this.closePromise || this.releaseLifetimeLease)
+      throw new Error('Unified Library repository cannot acquire a lifetime lease');
+    this.releaseLifetimeLease = release;
+  }
+
+  close(): Promise<void> {
+    return (this.closePromise ??= this.closeTransport());
+  }
+
+  private async closeTransport(): Promise<void> {
     if (this.worker) {
-      await this.request<void>('close');
-      this.closed = true;
-      await this.worker.terminate();
-    } else {
+      try {
+        if (!this.closed) await this.request<void>('close');
+      } finally {
+        this.closed = true;
+        await this.worker.terminate();
+        this.releaseLifetimeLease?.();
+        this.releaseLifetimeLease = undefined;
+      }
+    } else if (!this.closed) {
       await this.enqueue(() => this.repository?.close());
       this.closed = true;
+      this.releaseLifetimeLease?.();
+      this.releaseLifetimeLease = undefined;
     }
   }
 
