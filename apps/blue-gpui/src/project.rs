@@ -6,7 +6,7 @@ pub(crate) use inspection::{PatternBinding, PianoRollBinding};
 mod media;
 mod playback;
 mod session;
-pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot};
+pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore};
 
 use crate::history::ProjectHistory;
 use blue_data::project::{

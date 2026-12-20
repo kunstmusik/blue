@@ -1,4 +1,4 @@
-//! Private ordinary Blue Engine session. The worker is the only
+//! Private Blue Engine session. The worker is the only
 //! owner of the child and its non-reconnecting IPC sockets. One handle has
 //! one launch and one pass. Drop cancels and joins the worker.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -392,6 +392,19 @@ impl From<&blue_data::project::MixerGateBindings> for GateCatalog {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+enum SharedPreparation {
+    Scheduled(Box<blue_data::project::ScheduledScore>),
+    Stock(shared::StockPreparation),
+}
+
+enum StockAction {
+    State,
+    Play,
+    Pause,
+    Resume,
+}
+
 enum Action {
     State,
     Set(String, f64),
@@ -404,6 +417,7 @@ enum Command {
     State(Action, SyncSender<Answer>),
     Delivery(Delivery, SyncSender<DeliveryResult>),
     ScheduledState(SyncSender<Result<ScheduledState, EngineError>>),
+    Stock(StockAction, SyncSender<Result<ScheduledState, EngineError>>),
     PublishScheduled(
         Box<blue_data::project::ScheduledScore>,
         SyncSender<Result<ScheduledApplied, DeliveryError>>,
@@ -495,7 +509,51 @@ impl EngineSession {
                     channels: Vec::new(),
                 },
                 None,
-                Some(score.clone()),
+                Some(SharedPreparation::Scheduled(Box::new(score.clone()))),
+            )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (config, score, id);
+            Err(EngineError::UnsupportedPlatform)
+        }
+    }
+
+    /// Prepare a complete track-free Csound Score with its original Score
+    /// text and a parked shared clock. Play consumes this performer once.
+    /// Only pre-publication capability refusal permits ordinary fallback.
+    pub fn prepare_stock(
+        config: EngineConfig,
+        score: &blue_data::project::StockScore,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let plan = &score.plan;
+            if !plan.controls.is_empty()
+                || plan.playback.mixer_gate_bindings.is_some()
+                || config
+                    .project
+                    .as_ref()
+                    .is_some_and(|output| output.meter_manifest.is_some())
+            {
+                return Err(EngineError::UnsupportedCapability(
+                    "Shared stock Score requires ordinary playback for this project's controls or meters",
+                ));
+            }
+            let program = EngineProgram::try_from(plan)?;
+            let preparation = shared::StockPreparation::new(score, &program)?;
+            let pass = Pass {
+                document: plan.document.clone(),
+                revision: plan.revision.into(),
+                id,
+            };
+            Self::start_worker(
+                config,
+                pass,
+                program,
+                None,
+                Some(SharedPreparation::Stock(preparation)),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -511,7 +569,7 @@ impl EngineSession {
         pass: Pass,
         program: EngineProgram,
         gates: Option<GateCatalog>,
-        scheduled: Option<blue_data::project::ScheduledScore>,
+        shared: Option<SharedPreparation>,
     ) -> Result<Self, EngineError> {
         let (commands, input) = std::sync::mpsc::sync_channel(0);
         let (report, started) = std::sync::mpsc::sync_channel(1);
@@ -539,7 +597,7 @@ impl EngineSession {
             .collect();
         let worker = std::thread::Builder::new()
             .name("blue-engine".into())
-            .spawn(move || unix::run(config, program, gates, scheduled, input, report, stop))
+            .spawn(move || unix::run(config, program, gates, shared, input, report, stop))
             .map_err(|e| EngineError::Io("Start Blue Engine worker", e))?;
         let mut session = Self {
             pass,
@@ -673,6 +731,34 @@ impl EngineSession {
             let _ = self.join();
         }
         result
+    }
+
+    /// Observe the owned native stock Score clock and applied revision.
+    pub fn stock_state(&mut self) -> Result<ScheduledState, EngineError> {
+        self.stock(StockAction::State)
+    }
+
+    /// Start the parked Score once. Replay requires a fresh performer.
+    pub fn play_stock(&mut self) -> Result<ScheduledState, EngineError> {
+        self.stock(StockAction::Play)
+    }
+
+    /// Freeze Score time and preserve current Csound instrument state.
+    pub fn pause_stock(&mut self) -> Result<ScheduledState, EngineError> {
+        self.stock(StockAction::Pause)
+    }
+
+    /// Continue the paused Score without restarting its instruments.
+    pub fn resume_stock(&mut self) -> Result<ScheduledState, EngineError> {
+        self.stock(StockAction::Resume)
+    }
+
+    fn stock(&mut self, action: StockAction) -> Result<ScheduledState, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::Stock(action, send)).is_err() {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
     }
 
     pub fn wait_for_completion(&mut self, timeout: Duration) -> Answer {

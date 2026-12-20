@@ -14,9 +14,11 @@ use std::{
 };
 
 mod live;
+mod stock;
 pub use live::{
     EngineAutomationValue, EngineLiveState, EngineLiveUpdate, EngineManualValue, LiveControlError,
 };
+pub use stock::StockScore;
 
 const CLOCK_PATH: &str = "/blueData/score";
 const CONTROL_PATH: &str = "/blueData";
@@ -38,6 +40,8 @@ pub struct EnginePlan {
     clock_source: Arc<ClockSource>,
     #[serde(skip)]
     binding_generation: Arc<()>,
+    #[serde(skip)]
+    source_state: super::HistoryState,
     #[serde(skip)]
     live_channels: Arc<HashSet<String>>,
 }
@@ -212,6 +216,7 @@ impl ProjectDocument {
                 project_tempos: data.score.timing.active_tempos().to_vec(),
             }),
             binding_generation: Arc::new(()),
+            source_state: self.history_state.clone(),
             live_channels: Arc::new(live_channels),
         })
     }

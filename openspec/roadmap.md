@@ -135,7 +135,7 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 - Qualify Render to Disk and CSD export before Freeze/Unfreeze and advanced live playback. Resolve missing media and cover waveform, AudioClip editing and stretching before scheduled media.
 - [Phase 92](specs/csd-generation/evidence.md#phase-92-linked-track-loops) targets linked Track clip looping and boundaries. Repeat the Phase 72 comparison with the original short looping source, including a nonzero start, release and mute/solo, without expanding it to a longer file.
 - [Phase 93](specs/csd-generation/evidence.md#phase-93-scheduled-startup-dependencies) qualifies scheduled instrument and mixer dependencies and preserves compatible control delivery.
-- Phase 94 prepares shared stock Score playback and verifies parked and paused positions, completion and device ownership.
+- [Phase 94](specs/csd-generation/evidence.md#phase-94-shared-stock-score) prepares shared stock Score playback and verifies parked and paused positions, completion and device ownership.
 - Phase 95 admits prepared Track media with timing, deadline and fallback checks before publication.
 - Phase 96 builds the [Clips grid and scene editor](../specs/125-clips-scene-authoring/spec.md). Author and reopen bins, slots, clips and scenes. Cover selection, reordering, naming, duplication, deletion and undo before launching audio.
 - Phase 97 connects [library and grid transfers](../specs/128-library-grid-transfers/spec.md). Drag a library SoundObject or Score placement into a bin and place a clip or finite scene pass back at a Score beat. Check stale drops, copying and history.

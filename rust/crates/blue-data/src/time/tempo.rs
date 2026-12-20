@@ -129,6 +129,10 @@ impl TempoMap {
         Ok(Self { enabled, segments })
     }
 
+    pub(crate) fn points(&self) -> impl Iterator<Item = TempoPoint> + '_ {
+        self.segments.iter().map(|s| s.point)
+    }
+
     /// Converts Csound beats to seconds. The first tempo point anchors zero seconds.
     ///
     /// An enabled map uses the first curve before the first point and the last tempo

@@ -1,7 +1,9 @@
 //! A project run owns one cancellation token, one committed plan and one
 //! worker. A loop opens a new private engine pass from that same plan.
 use super::*;
+use crate::project::SharedScore;
 mod scheduled;
+mod stock;
 use blue_data::project::{EngineLiveState, EnginePlan, ScheduledScore};
 use blue_host::engine::{
     EngineConfig, EngineError, EngineSession, Lifecycle, ProjectOutput, StopReason,
@@ -34,8 +36,22 @@ impl Drop for Run {
     }
 }
 
+enum SharedRequest {
+    Scheduled(ScheduledScore, Schedule),
+    Stock(blue_data::project::StockScore),
+}
+
+impl SharedRequest {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Scheduled(..) => "Scheduled Score",
+            Self::Stock(_) => "Shared stock Score",
+        }
+    }
+}
+
 struct Request {
-    scheduled: Option<(ScheduledScore, Schedule)>,
+    shared: Option<SharedRequest>,
     queue: live::Queue,
     plan: Arc<EnginePlan>,
     directory: Option<PathBuf>,
@@ -102,22 +118,51 @@ impl Request {
                 config
             };
             let mut config = configure();
-            if let Some((initial, schedule)) = self.scheduled.take() {
-                match EngineSession::start_scheduled(config, &initial, pass) {
+            if let Some(shared) = self.shared.take() {
+                let admission = match &shared {
+                    SharedRequest::Scheduled(score, _) => {
+                        EngineSession::start_scheduled(config, score, pass)
+                    }
+                    SharedRequest::Stock(score) => {
+                        EngineSession::prepare_stock(config, score, pass)
+                    }
+                };
+                match admission {
                     Ok(session) => {
-                        return schedule.perform(session, initial, &cancelled, &current, &self.log);
+                        // This worker now owns a published revision. Play,
+                        // performance, or completion errors must retire it.
+                        return match shared {
+                            SharedRequest::Scheduled(initial, schedule) => {
+                                schedule.perform(session, initial, &cancelled, &current, &self.log)
+                            }
+                            SharedRequest::Stock(score) => stock::perform(
+                                session,
+                                score.plan.revision,
+                                &cancelled,
+                                &current,
+                                &self.log,
+                            ),
+                        };
                     }
                     Err(EngineError::UnsupportedCapability(reason))
                         if !cancelled.load(Ordering::Acquire) =>
                     {
-                        // Admission refused before publication. start_scheduled
-                        // has joined the private worker before returning.
-                        capture(format!("Scheduled Score unavailable ({reason}). Playing the prepared Score.\n").as_bytes(),self.log.clone());
+                        // The host has reaped the rejected candidate before
+                        // returning and has published no shared revision.
+                        capture(
+                            format!(
+                                "{} unavailable ({reason}). Playing the prepared Score.\n",
+                                shared.label()
+                            )
+                            .as_bytes(),
+                            self.log.clone(),
+                        );
                         config = configure();
                     }
                     Err(error) => {
                         return Err(format!(
-                            "Scheduled Score startup failed. {error} Play again."
+                            "{} startup failed. {error} Play again.",
+                            shared.label()
                         ));
                     }
                 }
@@ -276,7 +321,7 @@ impl Run {
     pub(super) fn measured(plan: EnginePlan, meters: MeterPass, dir: &Path, log: Log) -> Self {
         Self::start(
             Request {
-                scheduled: None,
+                shared: None,
                 queue: Default::default(),
                 plan: Arc::new(plan),
                 directory: Some(dir.to_owned()),
@@ -298,7 +343,10 @@ impl Run {
             meters: request.meters.clone(),
         };
         let current = Arc::new(Mutex::new(latest.clone()));
-        let schedule = request.scheduled.as_ref().map(|(_, s)| s.clone());
+        let schedule = match &request.shared {
+            Some(SharedRequest::Scheduled(_, schedule)) => Some(schedule.clone()),
+            _ => None,
+        };
         let token = cancelled.clone();
         let observation = current.clone();
         let worker = thread::Builder::new()
@@ -329,11 +377,37 @@ fn schedule_matches(
         && live.is_none_or(|state| !state.requires_ordinary_writer())
 }
 
+fn select_shared(
+    candidate: Option<SharedScore>,
+    plan: &EnginePlan,
+    live: Option<&EngineLiveState>,
+    looping: bool,
+    metering: bool,
+) -> Option<SharedRequest> {
+    if looping || metering {
+        return None;
+    }
+    match candidate? {
+        // The ordinary writer still owns editable controls and gates.
+        SharedScore::Scheduled(score) if schedule_matches(&score, plan, live) => {
+            Some(SharedRequest::Scheduled(score, Schedule::default()))
+        }
+        SharedScore::Stock(score)
+            if score.matches_plan(plan)
+                && plan.controls.is_empty()
+                && plan.playback.mixer_gate_bindings.is_none() =>
+        {
+            Some(SharedRequest::Stock(score))
+        }
+        _ => None,
+    }
+}
+
 impl Player {
     pub(crate) fn start_plan(
         &mut self,
         plan: Arc<EnginePlan>,
-        bindings: (Option<EngineLiveState>, Option<ScheduledScore>),
+        bindings: (Option<EngineLiveState>, Option<SharedScore>),
         cwd: Option<&Path>,
         looping: bool,
         meters: Option<MeterLayout>,
@@ -345,16 +419,12 @@ impl Player {
         self.failed = false;
         self.reset_messages();
         let (state, candidate) = bindings;
-        // Scheduled revisions can replace future notes. The ordinary writer
-        // still owns interactive controls and gates in editable projects.
-        let scheduled = candidate
-            .filter(|s| !looping && meters.is_none() && schedule_matches(s, &plan, state.as_ref()))
-            .map(|s| (s, Schedule::default()));
+        let shared = select_shared(candidate, &plan, state.as_ref(), looping, meters.is_some());
         let live = state
-            .filter(|_| scheduled.is_none())
+            .filter(|_| shared.is_none())
             .map(|state| live::Live::new(plan.clone(), state));
         let request = Request {
-            scheduled,
+            shared,
             queue: live.as_ref().map(live::Live::queue).unwrap_or_default(),
             plan,
             directory: cwd.map(Path::to_path_buf),
@@ -446,7 +516,7 @@ mod tests {
                 .0
                 .unwrap();
         Request {
-            scheduled: None,
+            shared: None,
             queue: Default::default(),
             plan: Arc::new(plan),
             directory: None,
@@ -519,6 +589,97 @@ mod tests {
         );
         assert!(state.requires_ordinary_writer());
         assert!(!schedule_matches(&score, &plan, Some(&state)));
+    }
+
+    #[test]
+    fn stock_admission_requires_current_fixed_playback() {
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(FIXED, "stock.blue", "stock").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let score = doc.prepare_stock_score(&plan).unwrap();
+        let select = |score, looping, meters| {
+            select_shared(
+                Some(SharedScore::Stock(score)),
+                &plan,
+                None,
+                looping,
+                meters,
+            )
+        };
+        assert!(matches!(
+            select(score.clone(), false, false),
+            Some(SharedRequest::Stock(_))
+        ));
+        let other = doc.to_realtime_engine_plan().unwrap();
+        assert!(select(doc.prepare_stock_score(&other).unwrap(), false, false).is_none());
+        assert!(select(score.clone(), true, false).is_none());
+        assert!(select(score.clone(), false, true).is_none());
+        let mut stale = score.clone();
+        stale.plan.revision += 1;
+        assert!(select(stale, false, false).is_none());
+        let mut wrong_start = score.clone();
+        wrong_start.plan.render_start += 0.5;
+        assert!(select(wrong_start, false, false).is_none());
+
+        // Match the owner and revision of an ordinary pass with controls.
+        // The player must reject even an accidentally attached candidate.
+        let bound = playback(AUTOMATED);
+        let controlled_score = blue_data::project::StockScore {
+            plan: bound.plan.as_ref().clone(),
+            ..score
+        };
+        assert!(
+            select_shared(
+                Some(SharedScore::Stock(controlled_score)),
+                &bound.plan,
+                None,
+                false,
+                false,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7 shared stock Score support; paced null audio only"]
+    fn stock_worker_finishes_and_replays_the_intact_score() {
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(FIXED, "stock.blue", "stock-worker").ok);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let stock = doc.prepare_stock_score(&plan).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let run = |name| {
+            let path = dir.path().join(name);
+            let log = Log::default();
+            let observation = Arc::new(Mutex::new(Observation::default()));
+            let request = Request {
+                shared: Some(SharedRequest::Stock(stock.clone())),
+                queue: Default::default(),
+                plan: plan.clone(),
+                directory: Some(dir.path().to_owned()),
+                looping: false,
+                meters: None,
+                log: log.clone(),
+                capture_path: Some(path.clone()),
+            };
+            request
+                .perform(Arc::default(), observation.clone())
+                .unwrap();
+            let messages = log.lock().unwrap().snapshot().unwrap_or_default();
+            assert!(!messages.contains("unavailable"), "{messages}");
+            assert!(observation.lock().unwrap().elapsed.unwrap() > 1.9);
+            let bytes = std::fs::read(path).unwrap();
+            assert_eq!(&bytes[..8], b"BLUEMAST");
+            assert!(
+                bytes[16..]
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .any(|sample| f64::from_le_bytes(*sample).abs() > 0.1)
+            );
+            bytes
+        };
+        assert_eq!(run("first.pcm"), run("replay.pcm"));
     }
 
     #[test]

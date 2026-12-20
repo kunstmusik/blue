@@ -2,7 +2,7 @@
 use crate::engine::{MeterLayout, MeterStrip, meter_layout_supported};
 use blue_data::project::{
     CsdOptions, EnginePlan, MeterBindingMap, MeterChannelKind, MixerChannelKind, ProjectDocument,
-    TransportPatch,
+    ScheduledScore, StockScore, TransportPatch,
 };
 use std::{
     collections::HashMap,
@@ -47,6 +47,12 @@ pub(crate) struct PlaybackCompletion {
     pub(crate) result: Result<Arc<EnginePlan>, String>,
     pub(crate) meter_layout: Option<MeterLayout>,
     pub(crate) host_channels: Option<HashMap<String, u32>>,
+    pub(crate) shared_score: Option<SharedScore>,
+}
+
+pub(crate) enum SharedScore {
+    Scheduled(ScheduledScore),
+    Stock(StockScore),
 }
 
 impl PlaybackSnapshot {
@@ -54,15 +60,6 @@ impl PlaybackSnapshot {
         document
             .realtime_meter_dimensions()
             .is_some_and(|(strips, outputs)| meter_layout_supported(strips, outputs))
-    }
-
-    /// Compile a candidate for the shared transport. Loops and meter reads
-    /// use the ordinary pass. Player also checks ownership of live writes.
-    pub(crate) fn scheduled(&self) -> Option<blue_data::project::ScheduledScore> {
-        if self.scope.looping() || self.emit_metering {
-            return None;
-        }
-        self.document.prepare_scheduled_score().ok()
     }
 
     pub(crate) fn has_host(&self) -> bool {
@@ -85,6 +82,7 @@ impl PlaybackSnapshot {
             result: Err("Playback worker interrupted".into()),
             meter_layout: None,
             host_channels: host.as_ref().map(|_| HashMap::new()),
+            shared_score: None,
         };
         let Ok(_guard) = jobs.lock() else {
             return completion;
@@ -94,6 +92,7 @@ impl PlaybackSnapshot {
             return completion;
         }
         let options = CsdOptions { emit_metering };
+        let host_granted = host.is_some();
         let mut host = host.unwrap_or_default();
         host.cancelled = cancelled;
         let (plan, channels) = blue_host::compile_playback_observed(&document, &host, options);
@@ -111,6 +110,24 @@ impl PlaybackSnapshot {
                         })
                         .ok_or("Cannot bind the requested Mixer meters to this playback.")?,
                 );
+            }
+            if !completion.scope.looping()
+                && !emit_metering
+                && !host.cancelled.load(Ordering::Acquire)
+            {
+                completion.shared_score = document
+                    .prepare_scheduled_score()
+                    .ok()
+                    .map(SharedScore::Scheduled)
+                    .or_else(|| {
+                        if host_granted {
+                            return None;
+                        }
+                        document
+                            .prepare_stock_score(&plan)
+                            .ok()
+                            .map(SharedScore::Stock)
+                    });
             }
             Ok(Arc::new(plan))
         });
@@ -151,4 +168,66 @@ fn bind_meter_layout(
         outputs,
         strips,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCHEDULED: &str = include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue");
+
+    fn prepare(xml: &str, host: Option<blue_host::Options>) -> PlaybackCompletion {
+        let mut document = ProjectDocument::default();
+        assert!(document.load_xml(xml, "score.blue", "shared-score").ok);
+        let transport = document.transport().unwrap().patch;
+        PlaybackSnapshot {
+            scope: PlaybackScope {
+                transport,
+                path: None,
+            },
+            document,
+            host,
+            emit_metering: false,
+        }
+        .compile(Arc::default(), Arc::default())
+    }
+
+    #[test]
+    fn shared_score_keeps_scheduled_priority_and_ordinary_fallback_available() {
+        use crate::test_support::SINE;
+
+        let scheduled = prepare(SCHEDULED, None);
+        assert!(scheduled.result.is_ok());
+        assert!(matches!(
+            scheduled.shared_score,
+            Some(SharedScore::Scheduled(_))
+        ));
+
+        let stock = prepare(SINE, None);
+        let ordinary = stock.result.unwrap();
+        let Some(SharedScore::Stock(stock)) = stock.shared_score else {
+            panic!("Expected the stock candidate");
+        };
+        fn score(plan: &EnginePlan) -> &str {
+            plan.playback.csd_text.split_once("<CsScore>").unwrap().1
+        }
+        assert_eq!(score(&ordinary), score(&stock.plan));
+        assert!(
+            !ordinary
+                .playback
+                .csd_text
+                .contains(";@blue-score-shared-stock-v1")
+        );
+
+        let granted = prepare(SINE, Some(blue_host::Options::default()));
+        assert!(granted.result.is_ok());
+        assert!(granted.shared_score.is_none());
+        let looped = SINE.replace(
+            "</blueData>",
+            "<loopRendering>true</loopRendering></blueData>",
+        );
+        let looped = prepare(&looped, None);
+        assert!(looped.result.is_ok());
+        assert!(looped.shared_score.is_none());
+    }
 }

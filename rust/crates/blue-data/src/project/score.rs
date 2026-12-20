@@ -392,6 +392,12 @@ impl Score {
         })
     }
 
+    pub(super) fn has_tracks(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|g| matches!(g,Group::Tracks{layers,..} if !layers.is_empty()))
+    }
+
     pub(super) fn track_addresses(&self) -> impl Iterator<Item = (&str, &str)> {
         self.groups
             .iter()

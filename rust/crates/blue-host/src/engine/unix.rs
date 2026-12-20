@@ -5,9 +5,10 @@
 mod automation;
 mod delivery;
 mod scheduled;
+mod stock;
 use super::{
     Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, GateCatalog, Lifecycle,
-    StopReason, checked_deadline,
+    SharedPreparation, StopReason, checked_deadline,
     protocol::{self, Request},
     zmq::{Api, Context, Socket},
 };
@@ -318,6 +319,7 @@ struct Peer<'a> {
     automations: automation::InstalledAutomations,
     gates: Option<GateCatalog>,
     scheduled: Option<scheduled::Session>,
+    stock: Option<stock::Session>,
     events: Socket<'a>,
     response: Vec<u8>,
     deadline: Duration,
@@ -360,6 +362,7 @@ impl<'a> Peer<'a> {
             automations: Default::default(),
             gates: None,
             scheduled: None,
+            stock: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
             deadline: request_timeout,
@@ -471,7 +474,7 @@ impl<'a> Peer<'a> {
         program: EngineProgram,
         config: &EngineConfig,
         context: &'a Context<'a>,
-        scheduled: Option<blue_data::project::ScheduledScore>,
+        shared: Option<SharedPreparation>,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut expected = protocol::LAUNCH_QUERY.to_vec();
@@ -485,32 +488,39 @@ impl<'a> Peer<'a> {
         }
         // Local socket cleanup and remote mutation require distinct proofs.
         self.private.verified = true;
-        if scheduled.is_some()
-            && !capabilities["features"].as_array().is_some_and(|features| {
-                features
-                    .iter()
-                    .any(|capability| capability == "runtime-score-shared-v1")
-            })
-        {
+        let has = |name: &str| {
+            capabilities["features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|capability| capability == name))
+        };
+        let stock = matches!(shared, Some(SharedPreparation::Stock(_)));
+        if shared.is_some() && !has("runtime-score-shared-v1") {
             return Err(EngineError::UnsupportedCapability(
                 "shared Score playback is unavailable",
             ));
         }
+        if stock && !has("runtime-score-shared-stock-v1") {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks shared stock Csound Score playback",
+            ));
+        }
         if let Some(project) = &config.project
-            && scheduled.is_none()
+            && shared.is_none()
         {
             self.observations = super::observation::Observations::project(
                 &capabilities,
                 project.meter_manifest.as_deref(),
             )?;
         }
-        self.negotiate_writes(
-            &capabilities,
-            context,
-            &expected,
-            scheduled.is_some(),
-            deadline,
-        )?;
+        if !stock {
+            self.negotiate_writes(
+                &capabilities,
+                context,
+                &expected,
+                shared.is_some(),
+                deadline,
+            )?;
+        }
         let writer = self.private.writer;
         let mut create = writer.to_vec();
         create.extend_from_slice(self.private.name.as_bytes());
@@ -524,7 +534,7 @@ impl<'a> Peer<'a> {
                 "-+rtaudio=null",
                 "-+rtmidi=null",
                 "-d",
-                if capture && !config.paced_capture {
+                if capture && !config.paced_capture && !stock {
                     "-n"
                 } else {
                     "-odac"
@@ -535,9 +545,16 @@ impl<'a> Peer<'a> {
             protocol::ack(self.send(Request::Option, option.as_bytes(), deadline)?)?;
         }
         protocol::ack(self.send(Request::Compile, program.orchestra.as_bytes(), deadline)?)?;
-        if let Some(score) = scheduled {
-            self.admit_scheduled(score, &program, deadline)?;
-            return self.state(deadline);
+        match shared {
+            Some(SharedPreparation::Scheduled(score)) => {
+                self.admit_scheduled(*score, &program, deadline)?;
+                return self.state(deadline);
+            }
+            Some(SharedPreparation::Stock(score)) => {
+                self.admit_stock(score, &program, deadline)?;
+                return self.state(deadline);
+            }
+            None => {}
         }
         let curves: Vec<_> = program
             .channels
@@ -647,6 +664,17 @@ impl<'a> Peer<'a> {
                     let _ = answer.send(Ok(result));
                     continue;
                 }
+                Command::Stock(action, answer) => {
+                    match self.stock_action(action, deadline) {
+                        result @ (Ok(_)
+                        | Err(EngineError::InvalidInput(_))
+                        | Err(EngineError::UnsupportedCapability(_))) => {
+                            let _ = answer.send(result);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
                 Command::PublishScheduled(candidate, answer) => {
                     let result = self.publish_scheduled(*candidate, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
@@ -707,6 +735,7 @@ impl<'a> Peer<'a> {
                 }
                 Action::Wait(timeout) => self.wait(timeout),
                 Action::Stop => {
+                    self.stop_stock(deadline)?;
                     self.stop_scheduled(deadline)?;
                     let state = self.state(deadline)?;
                     let _ = answer.send(Ok(state));
@@ -742,7 +771,7 @@ pub(super) fn run(
     config: EngineConfig,
     program: EngineProgram,
     gates: Option<GateCatalog>,
-    scheduled: Option<blue_data::project::ScheduledScore>,
+    shared: Option<SharedPreparation>,
     input: Receiver<Command>,
     report: SyncSender<String>,
     dropped: Arc<AtomicBool>,
@@ -796,7 +825,7 @@ pub(super) fn run(
         )?;
         peer.gates = gates;
         let outcome = peer
-            .admit(program, &config, &context, scheduled, deadline)
+            .admit(program, &config, &context, shared, deadline)
             .and_then(|_| {
                 if report.send(peer.private.name.clone()).is_ok() {
                     peer.actions(input)

@@ -31,3 +31,88 @@ pub struct ScheduledApplied {
     pub revision: u32,
     pub frame: u64,
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) struct StockPreparation {
+    pub(super) revision: u32,
+    pub(super) start: f64,
+    pub(super) end: f64,
+    pub(super) tempo: Vec<blue_data::time::TempoPoint>,
+    pub(super) rate: f64,
+    pub(super) quantum: u32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl StockPreparation {
+    pub(super) fn new(
+        score: &blue_data::project::StockScore,
+        program: &super::EngineProgram,
+    ) -> Result<Self, super::EngineError> {
+        use super::EngineError;
+        let markers = [
+            ";@blue-score-host-v1",
+            ";@blue-score-clips-v2",
+            ";@blue-clip-targets",
+            ";@blue-score-shared-v1",
+            ";@blue-score-shared-stock-v1",
+        ];
+        if markers.iter().any(|marker| {
+            program
+                .orchestra
+                .lines()
+                .filter(|line| line == marker)
+                .count()
+                != 1
+        }) {
+            return Err(EngineError::UnsupportedCapability(
+                "Missing or ambiguous shared stock Score startup declarations",
+            ));
+        }
+        let value = |label| {
+            program.orchestra.lines().find_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                (name.trim() == label).then_some(value.trim())
+            })
+        };
+        let rate: f64 = value("sr").and_then(|v| v.parse().ok()).unwrap_or(0.);
+        let quantum: u32 = value("ksmps").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let channels: u32 = value("nchnls").and_then(|v| v.parse().ok()).unwrap_or(0);
+        if !rate.is_finite()
+            || rate <= 0.
+            || quantum == 0
+            || !(1..=256).contains(&channels)
+            || u64::from(quantum) * u64::from(channels) > i32::MAX as u64
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "Incompatible shared stock Score startup layout",
+            ));
+        }
+
+        let start = score.plan.render_start;
+        let end = score.end_beat;
+        if !start.is_finite() || start < 0. || !end.is_finite() || end < start {
+            return Err(EngineError::InvalidInput(
+                "Invalid shared stock Score range".into(),
+            ));
+        }
+        wire::validate_stock_tempo(&score.tempo)?;
+        // Match RuntimeScoreSession::validFrame on the absolute shared clock
+        // before the first publication. The unbounded sentinel is the start.
+        let clock = blue_data::time::TempoMap::new(true, score.tempo.clone())
+            .map_err(|reason| EngineError::InvalidInput(reason.into()))?;
+        let frames = clock.beats_to_seconds(end) * rate;
+        if !(0.0..=(1_u64 << 52) as f64).contains(&frames) {
+            return Err(EngineError::UnsupportedCapability(
+                "Shared stock Score exceeds the native frame budget",
+            ));
+        }
+        Ok(Self {
+            revision: score.plan.revision,
+            start,
+            end,
+            tempo: score.tempo.clone(),
+            rate,
+            quantum,
+        })
+    }
+}

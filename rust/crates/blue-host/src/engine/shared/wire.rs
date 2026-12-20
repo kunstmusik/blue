@@ -2,11 +2,15 @@
 //! RuntimeScoreProtocol.cpp, runtime-score-shared-protocol.ts and shared-playback-wire.tsv.
 use super::ScheduledTransport;
 use crate::engine::EngineError;
-use blue_data::project::ScheduledScore;
+use blue_data::{
+    project::ScheduledScore,
+    time::{Curve, TempoPoint},
+};
 use std::collections::HashSet;
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EVENTS: usize = 8192;
+const MAX_TEMPO: usize = 1024;
 const MAX_RECORDS: usize = 32;
 const MAX_VOICES: usize = 4096;
 const MAX_TRACKS: usize = 128;
@@ -32,9 +36,23 @@ pub(crate) fn read(owner: Owner, after: u64) -> Vec<u8> {
     bytes
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Control {
     Play { start: f64, end: Option<f64> },
+    Pause,
+    Resume,
     Stop,
+}
+
+impl Control {
+    pub(crate) fn kind(self) -> u8 {
+        match self {
+            Self::Play { .. } => 1,
+            Self::Pause => 2,
+            Self::Resume => 3,
+            Self::Stop => 6,
+        }
+    }
 }
 
 pub(crate) fn control(
@@ -49,16 +67,13 @@ pub(crate) fn control(
     for field in [command, revision, run] {
         bytes.extend_from_slice(&field.to_le_bytes());
     }
-    match action {
-        Control::Play { start, end } => {
-            bytes.push(1);
-            bytes.extend_from_slice(&start.to_le_bytes());
-            bytes.push(u8::from(end.is_some()));
-            if let Some(end) = end {
-                bytes.extend_from_slice(&end.to_le_bytes());
-            }
+    bytes.push(action.kind());
+    if let Control::Play { start, end } = action {
+        bytes.extend_from_slice(&start.to_le_bytes());
+        bytes.push(u8::from(end.is_some()));
+        if let Some(end) = end {
+            bytes.extend_from_slice(&end.to_le_bytes());
         }
-        Control::Stop => bytes.push(6),
     }
     bytes
 }
@@ -161,6 +176,57 @@ pub(crate) fn publish(
             "Shared Score candidate exceeds the negotiated byte budget",
         ));
     }
+    Ok(bytes)
+}
+
+pub(crate) fn validate_stock_tempo(tempo: &[TempoPoint]) -> Result<(), EngineError> {
+    if !matches!(tempo.first(), Some(point) if point.beat == 0.)
+        || tempo.len() > MAX_TEMPO
+        || tempo.windows(2).any(|pair| pair[0].beat >= pair[1].beat)
+        || tempo
+            .iter()
+            .any(|point| !is_beat(point.beat) || !point.bpm.is_finite() || point.bpm <= 0.)
+    {
+        return Err(EngineError::InvalidInput(
+            "Invalid shared stock Score tempo map".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The stock Csound Score owns events and completion. This candidate owns
+/// only the native transport and installs no runtime events or bindings.
+pub(crate) fn publish_stock(
+    owner: Owner,
+    revision: u64,
+    end_beat: f64,
+    tempo: &[TempoPoint],
+    limits: Limits,
+) -> Result<Vec<u8>, EngineError> {
+    const OVERHEAD: usize = 58 + 8;
+    let length = OVERHEAD + tempo.len() * 17;
+    if length > limits.bytes || length > MAX_BYTES {
+        return Err(EngineError::UnsupportedCapability(
+            "Shared stock Score clock exceeds the negotiated byte limit",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(length);
+    bytes.extend_from_slice(&((length - 8) as u32).to_le_bytes());
+    owner_bytes(&mut bytes, owner);
+    bytes.extend_from_slice(&revision.to_le_bytes());
+    bytes.extend_from_slice(&0_u64.to_le_bytes()); // No previous revision.
+    bytes.extend_from_slice(&end_beat.to_le_bytes());
+    bytes.extend_from_slice(&0_f64.to_le_bytes()); // Csound owns its full Score tail.
+    bytes.extend_from_slice(&(tempo.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&0_u32.to_le_bytes()); // No scheduled events.
+    for point in tempo {
+        bytes.extend_from_slice(&point.beat.to_le_bytes());
+        bytes.extend_from_slice(&point.bpm.to_le_bytes());
+        bytes.push(u8::from(point.curve == Curve::Linear));
+    }
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No candidate automation.
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No Track keys.
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No readers.
     Ok(bytes)
 }
 

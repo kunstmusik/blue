@@ -365,7 +365,7 @@ impl Peer<'_> {
         expect_revision(stopped.transport == ScheduledTransport::Parked)
     }
 
-    fn shared_read(
+    pub(super) fn shared_read(
         &mut self,
         owner: Owner,
         after: u64,
@@ -550,7 +550,11 @@ fn check_layout(program: &EngineProgram) -> Result<(f64, u32), EngineError> {
     Ok((rate, quantum))
 }
 
-fn check_snapshot(snapshot: &Snapshot, rate: f64, quantum: u32) -> Result<(), EngineError> {
+pub(super) fn check_snapshot(
+    snapshot: &Snapshot,
+    rate: f64,
+    quantum: u32,
+) -> Result<(), EngineError> {
     let reason = match snapshot.readiness {
         Readiness::Ready => {
             if snapshot.rate != rate || snapshot.quantum != quantum || snapshot.track_count != 0 {
@@ -578,7 +582,11 @@ fn check_snapshot(snapshot: &Snapshot, rate: f64, quantum: u32) -> Result<(), En
     Err(EngineError::UnsupportedCapability(reason))
 }
 
-fn check_owned_snapshot(snapshot: &Snapshot, rate: f64, quantum: u32) -> Result<(), EngineError> {
+pub(super) fn check_owned_snapshot(
+    snapshot: &Snapshot,
+    rate: f64,
+    quantum: u32,
+) -> Result<(), EngineError> {
     check_snapshot(snapshot, rate, quantum).map_err(|error| match error {
         // Startup fallback is available only before the first publication.
         EngineError::UnsupportedCapability(reason) => EngineError::Performance(reason.into()),
@@ -609,11 +617,11 @@ fn natural_completion(
         )
 }
 
-fn check_identity(receipt: Receipt, kind: u8, id: u64) -> Result<(), EngineError> {
+pub(super) fn check_identity(receipt: Receipt, kind: u8, id: u64) -> Result<(), EngineError> {
     expect_revision(receipt.identity == id && receipt.kind == kind)
 }
 
-fn expect_revision(valid: bool) -> Result<(), EngineError> {
+pub(super) fn expect_revision(valid: bool) -> Result<(), EngineError> {
     if valid {
         Ok(())
     } else {
@@ -623,7 +631,7 @@ fn expect_revision(valid: bool) -> Result<(), EngineError> {
     }
 }
 
-fn rejected(command: &'static str, receipt: Receipt) -> EngineError {
+pub(super) fn rejected(command: &'static str, receipt: Receipt) -> EngineError {
     EngineError::Rejected {
         command,
         message: format!(
@@ -650,7 +658,7 @@ fn rejected(command: &'static str, receipt: Receipt) -> EngineError {
     }
 }
 
-fn next_id(snapshot: &Snapshot) -> Result<u64, EngineError> {
+pub(super) fn next_id(snapshot: &Snapshot) -> Result<u64, EngineError> {
     snapshot
         .last_command
         .checked_add(1)
@@ -659,7 +667,7 @@ fn next_id(snapshot: &Snapshot) -> Result<u64, EngineError> {
         ))
 }
 
-fn wire_revision(revision: u32) -> u64 {
+pub(super) fn wire_revision(revision: u32) -> u64 {
     u64::from(revision) + 1
 }
 

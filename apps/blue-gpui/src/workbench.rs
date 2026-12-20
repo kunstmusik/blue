@@ -986,6 +986,7 @@ impl Workbench {
             result,
             meter_layout,
             host_channels,
+            ..
         } = completion;
         let current = self.player.update(cx, |player, cx| {
             if !player.finish_preparation(token, &result) {
@@ -1053,14 +1054,12 @@ impl Workbench {
             let cancelled = token.clone();
             let jobs = self.player.read(cx).generation.clone();
             let project = preview.clone();
-            let worker = cx.background_executor().spawn(async move {
-                let candidate = (!cancelled.load(Ordering::Acquire))
-                    .then(|| snapshot.scheduled())
-                    .flatten();
-                (snapshot.compile(cancelled, jobs), candidate)
-            });
+            let worker = cx
+                .background_executor()
+                .spawn(async move { snapshot.compile(cancelled, jobs) });
             cx.spawn_in(window, async move |shell, cx| {
-                let (completion, candidate) = worker.await;
+                let mut completion = worker.await;
+                let candidate = completion.shared_score.take();
                 // A detached panel also reads the shell. Resolving the
                 // entity's current window can therefore pick a child frame.
                 // Complete in the project window captured by spawn_in.

@@ -903,6 +903,8 @@ That fallback requires Loop off and no control, gate, panner or meter bindings.
 
 A supported single-instrument PianoRoll can reschedule a future note during playback. Fixed BlueSynthBuilder controls are part of that startup. Changing a frozen value requires a new Play. Editable live controls and meters keep their ordinary playback path.
 
+Eligible track-free projects can use shared transport while Csound performs the original Score. If the device refuses this mode before publication, Blue can use the ordinary plan. A lost playback acknowledgement ends that attempt. Check **Output** before pressing Play again.
+
 **Standalone CSD** uses the separate `--run-csound` service and needs Csound
 and Blue Engine. Edits to the CSD buffer take effect on the next run. The
 working directory is the imported file's directory, but includes relative to

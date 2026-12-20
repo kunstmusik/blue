@@ -105,14 +105,23 @@ fn scripted_peer() {
                 (0, format!(r#"{{"state":"running","stopReason":"none","engineCreated":true,"running":true,"sampleFrames":{frames},"sampleRate":48000,"ksmps":32,"sequence":4,"passId":1,"lastError":""}}"#).into_bytes())
             }
             0x0d if mode == "bad-meter" => (0,vec![1,2]),
-            9 if mode.starts_with("scheduled-") => (
+            9 if mode.starts_with("scheduled-") || mode == "stock-old" => (
                 0,
                 protocol::CAPABILITIES.replace(
                     r#""batch-automations-v1""#,
                     r#""batch-automations-v1","runtime-score-shared-v1""#,
                 ).into_bytes(),
             ),
-            0x36..=0x38 if mode.starts_with("scheduled-") => (0, scheduled.reply(&mode, code, &bytes[5..n])),
+            9 if mode.starts_with("stock-") => (
+                0,
+                protocol::CAPABILITIES.replace(
+                    r#""batch-automations-v1""#,
+                    r#""batch-automations-v1","runtime-score-shared-v1","runtime-score-shared-stock-v1""#,
+                ).into_bytes(),
+            ),
+            0x36..=0x38 if mode.starts_with("scheduled-") || mode.starts_with("stock-") => {
+                (0, scheduled.reply(&mode, code, &bytes[5..n]))
+            }
             9 if mode == "automation-no-batch" => (
                 0,
                 protocol::CAPABILITIES
@@ -826,6 +835,14 @@ impl SharedScript {
                 let body_size = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
                 let tracks_and_order = &payload[4 + body_size..];
                 assert_eq!(&tracks_and_order[..2], &[0, 0]);
+                if mode.starts_with("stock-") {
+                    assert_eq!(tracks_and_order, [0; 4]);
+                    assert_eq!(base, 0);
+                    self.revision = id;
+                    self.records
+                        .push((1, Self::receipt(id, 0, 2, 0, id, Some(0))));
+                    return Self::receipt(id, 0, 1, 0, id, None);
+                }
                 for (row, fields) in tracks_and_order[2..34].chunks_exact(8).enumerate() {
                     assert_eq!(Self::integer(fields, 0), (row as u64) << 32);
                 }
@@ -876,6 +893,17 @@ impl SharedScript {
                 assert_eq!(Self::integer(payload, 24), self.revision);
                 assert_eq!(Self::integer(payload, 32), self.run);
                 let kind = payload[40];
+                if mode == "stock-lost-control" {
+                    assert_eq!(kind, 1);
+                    self.run = 1;
+                    self.transport = 1;
+                    self.records.push((
+                        2,
+                        Self::receipt(self.command, kind, 2, self.run, self.revision, Some(0)),
+                    ));
+                    thread::sleep(Duration::from_secs(2));
+                    return Self::receipt(self.command, kind, 1, 0, self.revision, None);
+                }
                 assert!(matches!(kind, 1 | 6));
                 self.frame += 32;
                 self.run += 1;
@@ -907,7 +935,10 @@ impl SharedScript {
                 } else {
                     0
                 };
-                let ready = u8::from(mode == "scheduled-layout" && !query) * 5;
+                let ready = u8::from(
+                    matches!(mode, "scheduled-layout" | "stock-foreign-layout") && !query
+                        || mode == "stock-failed-after-publication" && query,
+                ) * 5;
                 let mut bytes = vec![ready];
                 let foreign = mode == "scheduled-foreign" && self.publication_attempts > 1;
                 let accepted = self
@@ -915,7 +946,11 @@ impl SharedScript {
                     .take()
                     .unwrap_or(self.revision);
                 for value in [
-                    self.owner,
+                    if mode == "stock-foreign-layout" {
+                        123
+                    } else {
+                        self.owner
+                    },
                     GENERATION + u64::from(foreign),
                     accepted,
                     self.revision,
@@ -927,7 +962,12 @@ impl SharedScript {
                 }
                 bytes.extend_from_slice(&(self.frame as f64 / 48_000.).to_le_bytes());
                 bytes.extend_from_slice(&0_u64.to_le_bytes());
-                bytes.extend_from_slice(&[self.transport, self.transport]);
+                let transport = if mode == "stock-already-running" {
+                    1
+                } else {
+                    self.transport
+                };
+                bytes.extend_from_slice(&[transport, transport]);
                 bytes.extend_from_slice(&48_000_f64.to_le_bytes());
                 let quantum = if mode == "scheduled-post-play-layout" && self.command != 0 {
                     128_u32
@@ -1137,5 +1177,75 @@ fn shared_publication_uses_exact_evidence_after_lost_replies_and_retires_uncerta
             "{mode} used the legacy Score query"
         );
     }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn stock_score_fallback_ends_at_publication_and_lost_play_retires_the_child() {
+    use crate::engine::shared::StockPreparation;
+    use blue_data::time::{Curve as TempoCurve, TempoPoint};
+
+    let private = Private::new().unwrap();
+    let start = |config| {
+        EngineSession::start_worker(
+            config,
+            pass(1),
+            program(),
+            None,
+            Some(SharedPreparation::Stock(StockPreparation {
+                revision: 1,
+                start: 0.,
+                end: 0.,
+                tempo: vec![TempoPoint {
+                    beat: 0.,
+                    bpm: 60.,
+                    curve: TempoCurve::Constant,
+                }],
+                rate: 48_000.,
+                quantum: 64,
+            })),
+        )
+    };
+
+    let (config, trace) = scripted(&private, "stock-old");
+    assert!(matches!(
+        start(config),
+        Err(EngineError::UnsupportedCapability(
+            "The engine lacks shared stock Csound Score playback"
+        ))
+    ));
+    assert_eq!(fs::read(trace).unwrap(), [9, 0x13]);
+
+    for mode in ["stock-foreign-layout", "stock-already-running"] {
+        let (config, trace) = scripted(&private, mode);
+        assert!(
+            matches!(start(config), Err(error) if !matches!(error, EngineError::UnsupportedCapability(_)))
+        );
+        let wire = fs::read(trace).unwrap();
+        assert!(!wire.contains(&0x36) && !wire.contains(&0x37) && !wire.contains(&0x0b));
+    }
+
+    let (config, trace) = scripted(&private, "stock-failed-after-publication");
+    assert!(
+        matches!(start(config), Err(EngineError::Performance(reason)) if reason.contains("layout"))
+    );
+    let wire = fs::read(trace).unwrap();
+    assert!(wire.contains(&0x36));
+    assert!(!wire.contains(&0x37) && !wire.contains(&0x0b));
+
+    let (config, trace) = scripted(&private, "stock-lost-control");
+    let mut session = start(config).unwrap();
+    assert!(matches!(
+        session.play_stock(),
+        Err(EngineError::Timeout("RUNTIME_SCORE_SHARED_CONTROL"))
+    ));
+    assert!(session.resume_stock().is_err());
+    let wire = fs::read(&trace).unwrap();
+    assert_eq!(wire.iter().filter(|&&code| code == 0x37).count(), 1);
+    assert!(!wire.contains(&0x0b));
+    let address = fs::read(trace.with_extension("control")).unwrap();
+    let socket = std::path::Path::new(std::ffi::OsStr::from_bytes(&address[b"ipc://".len()..]));
+    assert!(!socket.parent().unwrap().exists());
     fs::remove_dir_all(&private.dir).unwrap();
 }
