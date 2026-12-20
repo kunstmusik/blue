@@ -646,7 +646,7 @@ and compare the Gain controls on either side of Master.
 Right-click an effect and choose **Edit Effect Definition** to change its name,
 input and output counts, style, interface, Csound code or comments. In
 **Interface**, switch on **Edit Mode** to design the controls. The **UDO** tab
-shows the embedded opcodes read-only. **OK** applies the whole draft as one
+lets you add, edit, reorder and preview this effect’s local opcodes. Update callers in **Code** before accepting a renamed definition. **Cancel** discards both edits. **OK** applies the whole draft as one
 undo step. **Cancel** discards it. If the project changes in another window
 or Save As changes the path, cancel and reopen the definition.
 

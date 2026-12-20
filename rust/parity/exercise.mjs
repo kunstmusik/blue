@@ -814,6 +814,8 @@ function exerciseMixer(handle, edits) {
     ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
   );
   const levelAware = edits.some(({ op }) => op.type === 'setChannelLevel');
+  const effectOpcodeAware = edits.some(({ op }) => op.edits?.some(({ type }) => type === 'opcode'));
+  const readEffectOpcodes = (target) => JSON.parse(handle.effectOpcodeState(target));
   const sendAware = edits.some(({ op }) =>
     [
       'addSend',
@@ -964,6 +966,12 @@ function exerciseMixer(handle, edits) {
       },
       xml: save(),
       csd: compilePair(handle, save),
+      ...(effectOpcodeAware && {
+        effectUdos: channels
+          .flatMap(({ pre, post }) => [...pre, ...post])
+          .filter(({ kind }) => kind === 'effect')
+          .map(({ id }) => opcodeListSnapshot(handle, readEffectOpcodes(id))),
+      }),
       ...(routingAware && {
         routingPlayback: {
           parameters: playback.parameters,
@@ -1135,6 +1143,18 @@ function exerciseMixer(handle, edits) {
       if (!copiedSends.has(op.send))
         copiedSends.set(op.send, JSON.parse(handle.copySend(targets[op.send])));
       wire.send = copiedSends.get(op.send);
+    }
+    if (op.type === 'editEffect' && effectOpcodeAware) {
+      wire.edits = op.edits.map((command) => {
+        if (command.type !== 'opcode') return command;
+        const { opcodeOwner, createdName: _createdName, ...fields } = command;
+        const { opcodes } = readEffectOpcodes(targets[opcodeOwner ?? op.target]);
+        const edit = { ...command.edit };
+        for (const key of ['id', 'after']) {
+          if (typeof edit[key] === 'number') edit[key] = opcodes[edit[key]].id;
+        }
+        return { ...fields, edit };
+      });
     }
     const patch = { document, revision: rev, op: wire };
     if (rejected) {

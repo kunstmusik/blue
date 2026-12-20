@@ -483,9 +483,9 @@ fn prepare(
             check_opcode_owner(&assignments[slot].instrument)?;
             let Some(action) = (OpcodeOwner::Instrument { project, slot }).prepare(
                 document,
-                index,
                 index.assignment_opcodes(key),
                 edit,
+                || index.allocate_opcode(),
             )?
             else {
                 return Ok(None);

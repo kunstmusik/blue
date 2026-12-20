@@ -2,13 +2,14 @@
 //! cannot assign an overload safely, so protect every same-name definition.
 use super::{
     Opcode, OpcodeList,
-    names::{active_code, authored_bindings},
+    names::{AuthoredBindings, BindingOwner, active_code, authored_bindings},
     signatures::modern_inputs,
 };
 use crate::project::{
     BlueData, EditError,
+    editing::identity::MixerEntryLocation,
     instrument::{Assignment, GenericInstrument},
-    mixer::{Effect, Entry},
+    mixer::{Effect, Entry, MixerTap},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -76,6 +77,30 @@ pub(super) fn reserved_instrument_names(
     owner_slot: usize,
     base: &str,
 ) -> HashSet<String> {
+    let owner = &project.assignment.iter().as_slice()[owner_slot];
+    reserved_names(project, &owner.instrument.opcodes, None, base, |scan| {
+        visit_instrument_code(&owner.instrument, Some(owner), scan);
+    })
+}
+
+pub(super) fn reserved_effect_names(
+    project: &BlueData,
+    effect: &Effect,
+    location: MixerEntryLocation,
+    base: &str,
+) -> HashSet<String> {
+    reserved_names(project, &effect.opcodes, Some(location), base, |scan| {
+        visit_effect_code(effect, scan)
+    })
+}
+
+fn reserved_names(
+    project: &BlueData,
+    local: &OpcodeList,
+    skip_effect: Option<MixerEntryLocation>,
+    base: &str,
+    owner_code: impl FnOnce(&mut dyn FnMut(&str)),
+) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut reserve = |name: &str| {
         if name
@@ -104,29 +129,38 @@ pub(super) fn reserved_instrument_names(
                 .into_iter()
                 .map(|instrument| &instrument.opcodes),
         )
-        .chain(
-            project
-                .mixer
-                .channels()
-                .flat_map(|(_, channel)| channel.chains.iter().flatten())
-                .filter_map(|entry| match entry {
-                    Entry::Effect(effect) => Some(&effect.opcodes),
-                    Entry::Send(_) => None,
-                }),
-        )
     {
         for opcode in &list.0 {
             reserve(opcode.name.trim());
         }
+    }
+    for (slot, channel) in project.mixer.channels() {
+        for tap in MixerTap::ALL {
+            for (index, entry) in channel.chains[tap.slot()].iter().enumerate() {
+                if let Entry::Effect(effect) = entry
+                    && Some(MixerEntryLocation {
+                        channel: slot,
+                        tap,
+                        index,
+                    }) != skip_effect
+                {
+                    for opcode in &effect.opcodes.0 {
+                        reserve(opcode.name.trim());
+                    }
+                }
+            }
+        }
+    }
+    for opcode in &local.0 {
+        reserve(opcode.name.trim());
     }
     let mut scan = |source: &str| {
         for token in active_code(source).split(token_separator) {
             reserve(token);
         }
     };
-    let owner = &project.assignment.iter().as_slice()[owner_slot];
-    visit_instrument_code(&owner.instrument, Some(owner), &mut scan);
-    for opcode in &owner.instrument.opcodes.0 {
+    owner_code(&mut scan);
+    for opcode in &local.0 {
         scan(&opcode.code);
         if opcode.modern {
             scan(&opcode.inputs);
@@ -143,9 +177,30 @@ pub(super) fn guard_instrument_aliases(
     owner_slot: usize,
     candidate: &OpcodeList,
 ) -> Result<(), EditError> {
-    let owner = &project.assignment.iter().as_slice()[owner_slot];
-    let before = authored_bindings(project, owner_slot, &owner.instrument.opcodes);
-    let after = authored_bindings(project, owner_slot, candidate);
+    compare_bindings(
+        project,
+        authored_bindings(project, None, None),
+        authored_bindings(project, Some((owner_slot, candidate)), None),
+    )
+}
+
+pub(in crate::project) fn guard_effect_aliases(
+    project: &BlueData,
+    location: MixerEntryLocation,
+    candidate: &Effect,
+) -> Result<(), EditError> {
+    compare_bindings(
+        project,
+        authored_bindings(project, None, None),
+        authored_bindings(project, None, Some((location, candidate))),
+    )
+}
+
+fn compare_bindings(
+    project: &BlueData,
+    before: AuthoredBindings,
+    after: AuthoredBindings,
+) -> Result<(), EditError> {
     // Equivalent bodies can induce A → B and an unrelated name collision
     // B → C. Sequential compiler replacement would call C instead of A.
     if !after.chains.is_subset(&before.chains) {
@@ -153,11 +208,31 @@ pub(super) fn guard_instrument_aliases(
     }
     // An earlier overload deduplicating to a different name can leave a
     // later overload exporting the original name from the same assignment.
-    for ((slot, name), destinations) in &before.overload_aliases {
-        if after.overload_aliases.get(&(*slot, name.clone())) != Some(destinations) {
-            let assignment = &project.assignment.iter().as_slice()[*slot];
+    for ((owner, name), destinations) in &before.overload_aliases {
+        if after.overload_aliases.get(&(*owner, name.clone())) != Some(destinations) {
             let mut callers = References::new(name, None);
-            callers.instrument(&assignment.instrument, Some(assignment));
+            match *owner {
+                BindingOwner::Assignment(slot) => {
+                    let assignment = &project.assignment.iter().as_slice()[slot];
+                    callers.instrument(&assignment.instrument, Some(assignment));
+                }
+                BindingOwner::Track(slot) => {
+                    if let Some((_, instrument)) = project.score.track_instruments().nth(slot) {
+                        callers.instrument(instrument, None);
+                    }
+                }
+                BindingOwner::Effect(location) => {
+                    if let Some((_, channel)) = project
+                        .mixer
+                        .channels()
+                        .find(|(slot, _)| *slot == location.channel)
+                        && let Some(Entry::Effect(effect)) =
+                            channel.chains[location.tap.slot()].get(location.index)
+                    {
+                        callers.effect(effect);
+                    }
+                }
+            }
             callers.check()?;
             guard_export(project, None, name)?;
         }
@@ -174,6 +249,54 @@ pub(super) fn guard_instrument_aliases(
         }
     }
     Ok(())
+}
+
+pub(super) fn guard_effect(
+    effect: &Effect,
+    initial: &Effect,
+    slot: usize,
+    replacement: Option<&Opcode>,
+    renamed_to: Option<&str>,
+) -> Result<(), EditError> {
+    let old = effect.opcodes.0[slot].name.trim();
+    let mut scan = References::new(old, None);
+    visit_effect_code(effect, |code| scan.code(code));
+    scan.other_definitions(&effect.opcodes, slot, replacement);
+    scan.check()?;
+    if let Some(name) = renamed_to {
+        // The batch may have just rewritten the old call to a new name.
+        // Protect existing uses of that destination in the initial effect.
+        let mut original = References::new(name, None);
+        original.effect(initial);
+        original.check()?;
+    }
+    Ok(())
+}
+
+/// A later body/widget step can reintroduce a use of an earlier removal.
+/// A later caller may address the final signature of an existing name.
+pub(in crate::project) fn guard_retired_effect_opcodes(
+    effect: &Effect,
+    retired: &[String],
+) -> Result<(), EditError> {
+    for name in retired {
+        if !has_name(&effect.opcodes, name) {
+            let mut scan = References::new(name, None);
+            scan.effect(effect);
+            scan.check()?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_effect_code(effect: &Effect, mut visit: impl FnMut(&str)) {
+    visit(&effect.code);
+    let expanded = effect
+        .interface
+        .expand_controls(&effect.code, &effect.parameters, 0);
+    if expanded != effect.code {
+        visit(&expanded);
+    }
 }
 
 fn token_separator(ch: char) -> bool {
@@ -304,11 +427,7 @@ impl References<'_> {
     }
 
     fn effect(&mut self, effect: &Effect) {
-        self.code(&effect.code);
-        let expanded = effect
-            .interface
-            .expand_controls(&effect.code, &effect.parameters, 0);
-        self.code(&expanded);
+        visit_effect_code(effect, |code| self.code(code));
         self.list(&effect.opcodes);
     }
 

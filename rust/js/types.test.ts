@@ -7,6 +7,7 @@ import {
   type AutomationRangePreview,
   type BsbEdit,
   type BsbInterface,
+  type EffectEdit,
   type EffectTransfer,
   type HostSession,
   type MeterBindingMap,
@@ -144,6 +145,36 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error The assignment target and local UDO target serve different roles
         op: { type: 'opcode', edit: { kind: 'remove', id: opcode.id } },
       });
+    }
+    {
+      const master = project.mixerSnapshot().channels.find(({ kind }) => kind === 'master')!;
+      const target = master.pre[0].id;
+      const state: ProjectOpcodeState = project.effectOpcodeState(target);
+      const {
+        document,
+        revision,
+        opcodes: [opcode],
+      } = state;
+      const {
+        interface: _interface,
+        udoCode: _udoCode,
+        ...definition
+      } = project.effectSnapshot(target);
+      const edits: readonly EffectEdit[] = [
+        { type: 'definition', ...definition },
+        { type: 'opcode', edit: { kind: 'convert', id: opcode.id, style: 'MODERN' } },
+      ];
+      const changed: boolean = project.applyMixer({
+        document,
+        revision,
+        op: { type: 'editEffect', target, edits },
+      });
+      void changed;
+      // @ts-expect-error An effect target is an opaque entry key
+      project.effectOpcodeState(0);
+      // @ts-expect-error Each opcode edit is a named command
+      const malformed: EffectEdit = { type: 'opcode', edit: ['remove', opcode.id] };
+      void malformed;
     }
     const undo = project.edit({ title });
     project.edit(undo);

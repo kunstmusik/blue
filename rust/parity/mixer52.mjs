@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { playbackReference } from './playback4.mjs';
+import { applyReferenceDefinition, opcodeListReference } from './project-opcodes.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
 const {
@@ -91,6 +92,7 @@ export function mixerCases({ add }) {
   const bypass = (target, enabled) => ({ type: 'setEntryEnabled', target, enabled });
   const remove = (target) => ({ type: 'removeEntry', target });
   const canonical = input.value.saveToString();
+  addEffectOpcodeCase(add, canonical);
   addEffectCopyCase(add, canonical);
   addRoutingCase(add, canonical);
   addSendCase(add, canonical);
@@ -817,9 +819,81 @@ function linkedTrackState(project) {
   ];
 }
 
+function addEffectOpcodeCase(add, canonical) {
+  const edit = (target, edits, changed = true) => ({
+    op: { type: 'editEffect', target, edits },
+    changed,
+  });
+  const opcode = (edit, fields = {}) => ({ type: 'opcode', edit, ...fields });
+  const definition = {
+    type: 'definition',
+    name: 'Gain',
+    inputs: 2,
+    outputs: 2,
+    modern: false,
+    code: 'kScaled PreScale <gain>, 1\naout1 = ain1 * kScaled\naout2 = ain2 * kScaled',
+    comments: 'Use the local UDO for this instance.',
+  };
+  const code = 'kValue, kGain xin\nxout kValue * kGain * 0.5';
+  add('mixer effect UDO batches and stable instance ownership', canonical, {
+    mixerSteps: [
+      {
+        ...edit(
+          'first',
+          [definition, opcode({ kind: 'edit', id: 0, code }, { opcodeOwner: 'second' })],
+          false,
+        ),
+        rejected: true,
+      },
+      edit('first', [
+        definition,
+        opcode({ kind: 'edit', id: 0, code }),
+        opcode({ kind: 'duplicate', id: 0 }, { createdName: 'PreScaleCopy' }),
+        opcode({ kind: 'edit', id: 'effect-opcode@2', comments: 'Only this copy' }),
+        opcode({ kind: 'move', id: 'effect-opcode@2', to: 0 }),
+      ]),
+      {
+        ...edit('first', [opcode({ kind: 'remove', id: 'effect-opcode@2' })], false),
+        rejected: true,
+      },
+      edit('first', [opcode({ kind: 'edit', id: 1, code })], false),
+      edit('second', [
+        opcode({ kind: 'edit', id: 0, code: 'kValue, kGain xin\nxout kValue * kGain * 0.75' }),
+      ]),
+      { op: { type: 'moveEntry', target: 'first', tap: 'post', index: 1 }, changed: true },
+      edit('first', [
+        opcode({ kind: 'edit', id: 1, code: 'kValue, kGain xin\nxout kValue * kGain * 0.25' }),
+      ]),
+    ],
+  });
+}
+
+function editEffectOpcode(list, command, index, aliases) {
+  const edit = { ...command.edit };
+  const before = list.getOpcodes();
+  for (const key of ['id', 'after']) {
+    if (typeof edit[key] === 'string') {
+      const slot = before.indexOf(aliases.get(edit[key]));
+      assert.ok(slot >= 0, 'Unknown effect batch alias ' + edit[key]);
+      edit[key] = slot;
+    }
+  }
+  applyReferenceDefinition(list, { ...command, edit }, referenceRequire('index.js'));
+  if (edit.kind === 'add' || edit.kind === 'duplicate') {
+    const created = list.getOpcodes().find((opcode) => !before.includes(opcode));
+    assert.ok(created);
+    aliases.set('effect-opcode@' + index, created);
+  } else if (edit.kind === 'edit' || edit.kind === 'convert') {
+    for (const [alias, target] of aliases) {
+      if (target === before[edit.id]) aliases.set(alias, list.getOpcode(edit.id));
+    }
+  }
+}
+
 function editEffect(entry, edits) {
   assert.ok(entry instanceof Effect);
-  for (const edit of edits) {
+  const aliases = new Map();
+  for (const [index, edit] of edits.entries()) {
     switch (edit.type) {
       case 'definition':
         entry.setName(edit.name);
@@ -828,6 +902,9 @@ function editEffect(entry, edits) {
         entry.setStyle(edit.modern ? UDOStyle.MODERN : UDOStyle.CLASSIC);
         entry.setCode(edit.code);
         entry.setComments(edit.comments);
+        break;
+      case 'opcode':
+        editEffectOpcode(entry.getOpcodeList(), edit, index, aliases);
         break;
       case 'widget': {
         const { type, widget, value } = edit.edit;
@@ -891,6 +968,7 @@ export function mixerReference(name, xml, edits, load) {
     ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
   );
   const levelAware = edits.some(({ op }) => op.type === 'setChannelLevel');
+  const effectOpcodeAware = edits.some(({ op }) => op.edits?.some(({ type }) => type === 'opcode'));
   const sendAware = edits.some(({ op }) => sendEditTypes.has(op.type));
   const routingAware = sendAware || edits.some(({ op }) => isRoutingEdit(op));
   assert.equal(aliases.first.entry.getName(), aliases.second.entry.getName());
@@ -960,6 +1038,12 @@ export function mixerReference(name, xml, edits, load) {
       },
       xml: project.saveToString(),
       csd: compilePair(project, () => project.saveToString()),
+      ...(effectOpcodeAware && {
+        effectUdos: channelEntries
+          .flatMap(({ channel }) => [...channel.getPreEffects(), ...channel.getPostEffects()])
+          .filter((entry) => entry instanceof Effect)
+          .map((entry) => opcodeListReference(entry.getOpcodeList())),
+      }),
       ...(levelAware && { levelParameters }),
       ...(routingPlayback && {
         routingPlayback: {

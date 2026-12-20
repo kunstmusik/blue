@@ -1,4 +1,5 @@
 //! Exercise staged effect definitions through the Mixer and shared BSB surface.
+mod opcodes;
 use super::*;
 use blue_data::project::{BsbKind, EffectSnapshot};
 use gpui_kit::{ClipboardItem, component::input::Paste, point, px};

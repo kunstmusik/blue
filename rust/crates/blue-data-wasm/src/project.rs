@@ -182,6 +182,17 @@ impl Project {
         Ok(serde_json::to_string(&self.0.effect_snapshot(target)?)?)
     }
 
+    /// Return a detached JSON projection of one effect instance's authored UDO list.
+    #[wasm_bindgen(js_name=effectOpcodeState)]
+    pub fn effect_opcode_state(&self, target: JsValue) -> Result<String, JsError> {
+        let target = target
+            .as_string()
+            .ok_or_else(|| JsError::new("Effect target must be a string"))?;
+        Ok(serde_json::to_string(
+            &self.0.effect_opcode_state(&target)?,
+        )?)
+    }
+
     #[wasm_bindgen(js_name=copyEffectWidgets)]
     pub fn copy_effect_widgets(&self, target: &str, widgets: &str) -> Result<String, JsError> {
         self.current()?;

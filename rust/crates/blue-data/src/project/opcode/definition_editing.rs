@@ -7,9 +7,10 @@ use super::{
 use crate::project::{
     BlueData, ChangeKind, EditError, ProjectDocument,
     editing::{
-        identity::{IdentityIndex, NodeId},
+        identity::{MixerEntryLocation, NodeId},
         target_key,
     },
+    mixer::Effect,
     operation::{named, named_patch},
     valid_text,
 };
@@ -109,6 +110,24 @@ impl ProjectOpcodeEdit {
         self.labels().0
     }
 
+    /// Remap an authored row ID or insertion anchor. Add without an
+    /// anchor does not carry a target.
+    pub fn map_target<E>(&mut self, map: impl FnOnce(&str) -> Result<String, E>) -> Result<(), E> {
+        let target = match self {
+            Self::Add {
+                after: Some(after), ..
+            } => after,
+            Self::Add { after: None, .. } => return Ok(()),
+            Self::Edit { id, .. }
+            | Self::Convert { id, .. }
+            | Self::Duplicate { id }
+            | Self::Move { id, .. }
+            | Self::Remove { id } => id,
+        };
+        *target = map(target)?;
+        Ok(())
+    }
+
     pub(in crate::project) fn instrument_label(&self) -> &'static str {
         self.labels().1
     }
@@ -152,6 +171,7 @@ impl ProjectOpcodeDefinitionPatch {
 }
 
 pub(in crate::project) const INSTRUMENT_OPCODE_PREFIX: &str = "instrument-opcode:";
+pub(in crate::project) const EFFECT_OPCODE_PREFIX: &str = "effect-opcode:";
 
 #[derive(Clone, Debug)]
 pub(in crate::project) enum ProjectOpcodeAction {
@@ -181,7 +201,16 @@ pub(in crate::project) enum OpcodeListAction {
 /// transferring its IDs or borrowing mutable authored state.
 pub(in crate::project) enum OpcodeOwner<'a> {
     Project(&'a BlueData),
-    Instrument { project: &'a BlueData, slot: usize },
+    Instrument {
+        project: &'a BlueData,
+        slot: usize,
+    },
+    Effect {
+        project: &'a BlueData,
+        effect: &'a Effect,
+        initial: &'a Effect,
+        location: MixerEntryLocation,
+    },
 }
 
 impl OpcodeOwner<'_> {
@@ -193,6 +222,7 @@ impl OpcodeOwner<'_> {
                     .instrument
                     .opcodes
             }
+            Self::Effect { effect, .. } => &effect.opcodes,
         }
     }
 
@@ -212,6 +242,11 @@ impl OpcodeOwner<'_> {
                 INSTRUMENT_OPCODE_PREFIX,
                 EditError::InvalidInstrumentOpcodeTarget,
                 EditError::MissingInstrumentOpcodeTarget,
+            ),
+            Self::Effect { .. } => (
+                EFFECT_OPCODE_PREFIX,
+                EditError::InvalidEffectOpcodeTarget,
+                EditError::MissingEffectOpcodeTarget,
             ),
         };
         let key = id
@@ -234,6 +269,9 @@ impl OpcodeOwner<'_> {
                 project,
                 slot: owner,
             } => references::guard_instrument(project, *owner, slot, replacement, renamed_to),
+            Self::Effect {
+                effect, initial, ..
+            } => references::guard_effect(effect, initial, slot, replacement, renamed_to),
         }
     }
 
@@ -250,6 +288,15 @@ impl OpcodeOwner<'_> {
             }
             Self::Instrument { project, slot } => {
                 let reserved = references::reserved_instrument_names(project, *slot, base);
+                first_available(base, |name| !reserved.contains(name))
+            }
+            Self::Effect {
+                project,
+                effect,
+                location,
+                ..
+            } => {
+                let reserved = references::reserved_effect_names(project, effect, *location, base);
                 first_available(base, |name| !reserved.contains(name))
             }
         }
@@ -269,9 +316,9 @@ impl OpcodeOwner<'_> {
     pub(in crate::project) fn prepare(
         &self,
         document: &str,
-        index: &IdentityIndex,
         keys: &[NodeId],
         edit: &ProjectOpcodeEdit,
+        allocate: impl FnOnce() -> Result<NodeId, EditError>,
     ) -> Result<Option<OpcodeListAction>, EditError> {
         let rows = &self.opcodes().0;
         let action = match edit {
@@ -293,7 +340,7 @@ impl OpcodeOwner<'_> {
                 self.guard_aliases(|rows| rows.insert(slot, definition.clone()))?;
                 OpcodeListAction::Insert {
                     slot,
-                    key: index.allocate_opcode()?,
+                    key: allocate()?,
                     definition,
                 }
             }
@@ -309,7 +356,7 @@ impl OpcodeOwner<'_> {
                 definition.name = self.fresh_name(&base);
                 self.guard_aliases(|rows| rows.insert(slot + 1, definition.clone()))?;
                 OpcodeListAction::Insert {
-                    key: index.allocate_opcode()?,
+                    key: allocate()?,
                     slot: slot + 1,
                     definition,
                 }
@@ -413,6 +460,14 @@ impl OpcodeOwner<'_> {
                 }
                 let renamed = definition.name != current.name;
                 let signature_changed = signatures::callable_changed(current, &definition);
+                if renamed
+                    && matches!(self, Self::Effect { .. })
+                    && rows.iter().enumerate().any(|(other, opcode)| {
+                        other != slot && opcode.name.trim() == definition.name.trim()
+                    })
+                {
+                    return Err(EditError::DuplicateEffectOpcodeName);
+                }
                 if (renamed || signature_changed)
                     && rows.iter().enumerate().any(|(other, opcode)| {
                         other != slot
@@ -454,9 +509,9 @@ impl ProjectDocument {
             let index = &self.identities;
             let Some(prepared) = OpcodeOwner::Project(project).prepare(
                 &self.document,
-                index,
                 index.project_opcodes(),
                 edit,
+                || index.allocate_opcode(),
             )?
             else {
                 return Ok(None);
@@ -473,6 +528,33 @@ impl ProjectDocument {
 }
 
 impl OpcodeListAction {
+    pub(in crate::project) fn inserted_key(&self) -> Option<NodeId> {
+        match self {
+            Self::Insert { key, .. } => Some(*key),
+            _ => None,
+        }
+    }
+
+    /// Keep a removed spelling to detect uses introduced by later batch steps.
+    pub(in crate::project) fn retired_name<'a>(
+        &self,
+        list: &'a OpcodeList,
+        keys: &[NodeId],
+    ) -> Option<&'a str> {
+        let get = |key| {
+            keys.iter()
+                .position(|&id| id == key)
+                .and_then(|slot| list.0.get(slot))
+        };
+        match self {
+            Self::Remove(key) => get(*key).map(|before| before.name.trim()),
+            Self::Replace { key, definition } => get(*key)
+                .filter(|before| before.name != definition.name)
+                .map(|before| before.name.trim()),
+            _ => None,
+        }
+    }
+
     pub(in crate::project) fn swap(
         &mut self,
         list: &mut OpcodeList,

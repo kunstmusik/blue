@@ -1,4 +1,4 @@
-//! Project and instrument UDO selection and drafts. Workbench owns publication and history.
+//! Shared UDO selection and text drafts for project, instrument and effect editors.
 mod commands;
 mod preview;
 mod split;
@@ -16,6 +16,7 @@ use gpui_kit::{
     component::input::{EditorState, Rope, TabSize, TextareaState},
     *,
 };
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OpcodeTab {
@@ -61,11 +62,25 @@ pub(super) struct OpcodeSelection {
 enum OpcodeOwner {
     Project,
     Instrument(Option<String>),
+    Effect {
+        draft: EntityId,
+        host: AnyWindowHandle,
+        root: EntityId,
+        open: Rc<Cell<bool>>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectTab {
+    Hidden,
+    Visible,
+    Stale,
 }
 
 pub(super) struct OpcodePanel {
     project: Entity<ProjectEditor>,
     owner: OpcodeOwner,
+    effect_tab: EffectTab,
     state: Option<ProjectOpcodeState>,
     buffers: Option<Buffers>,
     tab: OpcodeTab,
@@ -95,21 +110,41 @@ impl OpcodePanel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_owner(project, OpcodeOwner::Project, cx)
+        let state = Self::load(project.read(cx), &OpcodeOwner::Project);
+        Self::with_owner(project, OpcodeOwner::Project, state, cx)
     }
 
     pub(super) fn new_instrument(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
         let owner =
             OpcodeOwner::Instrument(Self::selected_instrument(project.read(cx)).map(str::to_owned));
-        Self::with_owner(project, owner, cx)
+        let state = Self::load(project.read(cx), &owner);
+        Self::with_owner(project, owner, state, cx)
+    }
+
+    pub(super) fn new_effect(
+        project: Entity<ProjectEditor>,
+        state: ProjectOpcodeState,
+        draft: EntityId,
+        host: AnyWindowHandle,
+        root: EntityId,
+        open: Rc<Cell<bool>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let owner = OpcodeOwner::Effect {
+            draft,
+            host,
+            root,
+            open,
+        };
+        Self::with_owner(project, owner, Some(state), cx)
     }
 
     fn with_owner(
         project: Entity<ProjectEditor>,
         owner: OpcodeOwner,
+        state: Option<ProjectOpcodeState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let state = Self::load(project.read(cx), &owner);
         let view = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let key = event.keystroke.key.as_str();
@@ -120,7 +155,10 @@ impl OpcodePanel {
             }
             let Some(view) = view.upgrade() else { return };
             let panel = view.read(cx);
-            if panel.composing(cx) {
+            if panel.composing(cx)
+                || !panel.owns_window(window, cx)
+                || (panel.is_effect() && (!panel.owner_is_current(cx) || panel.preview_visible()))
+            {
                 return;
             }
             let signature_focused = panel.signature_focused(window, cx);
@@ -145,6 +183,7 @@ impl OpcodePanel {
         Self {
             project,
             owner,
+            effect_tab: EffectTab::Hidden,
             state,
             buffers: None,
             tab: OpcodeTab::Code,
@@ -163,7 +202,7 @@ impl OpcodePanel {
         match owner {
             OpcodeOwner::Project => document.project_opcode_state(),
             OpcodeOwner::Instrument(Some(target)) => document.instrument_opcode_state(target).ok(),
-            OpcodeOwner::Instrument(None) => None,
+            OpcodeOwner::Instrument(None) | OpcodeOwner::Effect { .. } => None,
         }
     }
 
@@ -176,7 +215,7 @@ impl OpcodePanel {
     pub(super) fn instrument_target(&self) -> Option<&str> {
         match &self.owner {
             OpcodeOwner::Instrument(target) => target.as_deref(),
-            OpcodeOwner::Project => None,
+            OpcodeOwner::Project | OpcodeOwner::Effect { .. } => None,
         }
     }
 
@@ -186,20 +225,83 @@ impl OpcodePanel {
             OpcodeOwner::Instrument(target) => {
                 target.as_deref() == Self::selected_instrument(self.project.read(cx))
             }
+            OpcodeOwner::Effect { open, .. } => open.get(),
         }
     }
 
     pub(super) fn retaining_draft(&self, cx: &App) -> bool {
-        !self.owner_is_current(cx) && self.dirty(cx)
+        !self.is_effect() && !self.owner_is_current(cx) && self.dirty(cx)
     }
 
     fn accepts_editor_commands(&self, cx: &App) -> bool {
         self.owner_is_current(cx)
-            && (self.owner == OpcodeOwner::Project
-                || self.project.read(cx).instrument_tab() == InstrumentTab::Udo)
+            && match self.owner {
+                OpcodeOwner::Project => true,
+                OpcodeOwner::Instrument(_) => {
+                    self.project.read(cx).instrument_tab() == InstrumentTab::Udo
+                }
+                OpcodeOwner::Effect { .. } => {
+                    self.effect_tab == EffectTab::Visible && !self.preview_visible()
+                }
+            }
+    }
+
+    fn is_effect(&self) -> bool {
+        matches!(self.owner, OpcodeOwner::Effect { .. })
+    }
+
+    fn owns_window(&self, window: &Window, cx: &App) -> bool {
+        match &self.owner {
+            OpcodeOwner::Effect { host, root, .. } => {
+                *host == window.window_handle()
+                    && Some(*root) == crate::window_content_id(window, cx)
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn set_effect_tab(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if active {
+            EffectTab::Visible
+        } else {
+            EffectTab::Hidden
+        };
+        if self.effect_tab == next || self.effect_tab == EffectTab::Stale {
+            return;
+        }
+        self.effect_tab = next;
+        self.deactivate(cx);
+        if !active {
+            self.dismiss_preview(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn invalidate_effect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.effect_tab != EffectTab::Stale {
+            self.effect_tab = EffectTab::Stale;
+            self.deactivate(cx);
+            self.dismiss_preview(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn keeps_escape(&self, window: &Window, cx: &App) -> bool {
+        self.preview_visible()
+            || self.editor().is_some_and(|editor| {
+                editor.focus_handle(cx).is_focused(window) && editor.read(cx).selections().len() > 1
+            })
     }
 
     fn revision(&self, cx: &App) -> Option<u32> {
+        if self.is_effect() {
+            return self.state.as_ref().map(|state| state.revision);
+        }
         Some(self.project.read(cx).history()?.document().revision())
     }
 
@@ -266,6 +368,7 @@ impl OpcodePanel {
     pub(super) fn command_scope(&self, window: &Window, cx: &App) -> Option<OpcodeSelection> {
         let state = self.state.as_ref()?;
         if !self.accepts_editor_commands(cx)
+            || !self.owns_window(window, cx)
             || self.composing(cx)
             || Some(state.revision) != self.revision(cx)
         {
@@ -288,6 +391,7 @@ impl OpcodePanel {
         // owner, tab activation, window root, revision and exact draft.
         window.window_handle() == from.host
             && crate::window_content_id(window, cx) == Some(from.root)
+            && self.owns_window(window, cx)
             && self.epoch == from.epoch
             && self.owner == from.owner
             && self.accepts_editor_commands(cx)
@@ -454,14 +558,34 @@ impl OpcodePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let state = Self::load(self.project.read(cx), &self.owner);
+        self.finish_patch(patch, state, window, cx);
+    }
+
+    pub(super) fn finish_effect(
+        &mut self,
+        patch: &ProjectOpcodeDefinitionPatch,
+        state: ProjectOpcodeState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_patch(patch, Some(state), window, cx);
+    }
+
+    fn finish_patch(
+        &mut self,
+        patch: &ProjectOpcodeDefinitionPatch,
+        state: Option<ProjectOpcodeState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.owner_is_current(cx)
             || self.composing(cx)
             || self.text_patch(cx).as_ref() != Some(patch)
         {
             return;
         }
-        let state = Self::load(self.project.read(cx), &self.owner);
-        // Workbench calls finish after successful synchronous publication.
+        // The owner calls finish after successful synchronous publication.
         // An accepted edit may normalize its text or be a canonical no-op.
         let applied = state.as_ref().is_some_and(|state| {
             state.document == patch.document
@@ -481,7 +605,10 @@ impl OpcodePanel {
         if !self.dirty(cx) || self.composing(cx) {
             return false;
         }
-        if self.owner_is_current(cx) {
+        if self.is_effect() {
+            let state = self.state.take();
+            self.rebase(state, true, window, cx);
+        } else if self.owner_is_current(cx) {
             let state = Self::load(self.project.read(cx), &self.owner);
             self.rebase(state, true, window, cx);
         } else {
@@ -515,6 +642,10 @@ impl OpcodePanel {
     }
 
     pub(super) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_effect() {
+            // Only the dialog owns the detached candidate.
+            return;
+        }
         // Selection can change at the same document revision. Rebinding is
         // allowed only after the original buffers are settled or cancelled.
         if !self.owner_is_current(cx) {
@@ -543,6 +674,32 @@ impl OpcodePanel {
         }
         let state = Self::load(self.project.read(cx), &self.owner);
         self.rebase(state, false, window, cx);
+    }
+
+    pub(super) fn refresh_effect(
+        &mut self,
+        state: ProjectOpcodeState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.as_ref() == Some(&state) {
+            return;
+        }
+        if self.dirty(cx) {
+            // A widget edit or a body edit can advance the candidate while
+            // this tab is hidden. Keep its buffers if the UDO list is untouched.
+            if self
+                .state
+                .as_ref()
+                .is_some_and(|old| old.document == state.document && old.opcodes == state.opcodes)
+            {
+                self.deactivate(cx);
+                self.dismiss_preview(window, cx);
+                self.state = Some(state);
+            }
+        } else {
+            self.rebase(Some(state), false, window, cx);
+        }
     }
 
     fn rebind_instrument(&mut self, window: &mut Window, cx: &mut Context<Self>) {

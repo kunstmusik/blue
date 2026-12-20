@@ -54,6 +54,10 @@ Use `formatProjectOpcodeSource({ name, style, outTypes, inputs, code })` to form
 
 Use `instrumentOpcodeState(target)` for a GenericInstrument or BlueSynthBuilder assignment. Get the stable assignment `target` from `instrumentTargets()`. Submit its document, revision and local UDO key through `applyArrangement({ document, revision, op: { type: 'opcode', target, edit } })`. The `edit` variants match project definition edits. Read the current list after each commit. A commit returns `{ target, action: 'opcode' }` and cancels pending compilation. Identical edits return `null`. The definition key stays with the assignment across renumbering. A pasted instrument receives independent definition keys.
 
+### Effect UDOs
+
+Use `effectOpcodeState(target)` to read the local UDO list of a mixer effect. Get the effect entry key from `mixerSnapshot()` and the document, revision and local definition IDs from the effect's UDO snapshot. Submit `{ type: 'opcode', edit }` inside the `edits` array of an `editEffect` Mixer operation. The same batch can include definition and widget changes. It commits once or rejects as a whole. To address a definition created earlier in the same batch by add or duplicate, use `effect-opcode@<index>` in `id` or `after`. The zero-based index counts every effect edit, including definition and widget changes. Read the committed snapshot for the new stable ID. Batch handles expire with that batch. A no-op returns `false`. Rejected and unchanged batches preserve pending compilation.
+
 ### Other project edits
 
 Use `bsbInterface(target)` to inspect a BlueSynthBuilder by its stable assignment ID. The snapshot includes nested widgets, bound parameter IDs and fixed values, available subchannels and authored presets. Use widget or preset IDs from that snapshot when editing. For example, submit a changed knob value with the current document and revision.

@@ -53,18 +53,25 @@ function bindingOptions(input) {
   return options;
 }
 
-function opcodeDefinitionFields(record, numberField, nestedField) {
+// A command must stay a data record when crossing the JSON boundary. Never
+// re-evaluate a property getter while copying a target or an edit.
+function opcodeDataField(record, key) {
+  const field = Object.getOwnPropertyDescriptor(record, key);
+  if (!field || !('value' in field)) {
+    throw new TypeError('Opcode command changed during serialization');
+  }
+  return field.value;
+}
+
+function opcodeDefinitionFields(record, numberField, nestedField, copyNested) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     throw new TypeError('Expected a project opcode definition record');
   }
   const fields = Object.create(null);
   for (const key of Reflect.ownKeys(record)) {
-    const value = record[key];
+    const value = opcodeDataField(record, key);
     if (key === nestedField) {
-      fields[key] =
-        key === 'op'
-          ? opcodeDefinitionFields(value, undefined, 'edit')
-          : opcodeDefinitionFields(value, 'to');
+      fields[key] = copyNested(value);
     } else if (
       typeof key !== 'string' ||
       (key === numberField ? !Number.isInteger(value) : typeof value !== 'string')
@@ -75,6 +82,38 @@ function opcodeDefinitionFields(record, numberField, nestedField) {
     }
   }
   return fields;
+}
+
+function copyOpcodeEdit(edit) {
+  return opcodeDefinitionFields(edit, 'to');
+}
+
+function copyScopedOpcodeEdit(command) {
+  return opcodeDefinitionFields(command, undefined, 'edit', copyOpcodeEdit);
+}
+
+function effectOpcodePositions(op) {
+  const edits = op?.edits;
+  const positions = [];
+  if (Array.isArray(edits)) {
+    for (let index = 0; index < edits.length; index++) {
+      if (edits[index]?.type === 'opcode') positions.push(index);
+    }
+  }
+  return positions;
+}
+
+function copyEffectOpcodePatch(patch, positions) {
+  return opcodeDefinitionFields(patch, 'revision', 'op', (op) =>
+    opcodeDefinitionFields(op, undefined, 'edits', (edits) => {
+      if (!Array.isArray(edits)) throw new TypeError('Expected an effect edit list');
+      const opcodeIndexes = new Set(positions);
+      return Array.from({ length: edits.length }, (_, index) => {
+        const edit = opcodeDataField(edits, index);
+        return opcodeIndexes.has(index) ? copyScopedOpcodeEdit(edit) : edit;
+      });
+    }),
+  );
 }
 
 function encodeAudioLayout(layout) {
@@ -213,7 +252,7 @@ export class BlueProject {
   applyArrangement(patch) {
     const opcode = patch?.op?.type === 'opcode';
     const input = opcode
-      ? JSON.stringify(opcodeDefinitionFields(patch, 'revision', 'op'))
+      ? JSON.stringify(opcodeDefinitionFields(patch, 'revision', 'op', copyScopedOpcodeEdit))
       : JSON.stringify(patch, (key, value) => {
           validateOptionalEditString(key, value);
           if (typeof value === 'number' && !Number.isFinite(value)) {
@@ -254,7 +293,7 @@ export class BlueProject {
 
   applyProjectOpcodeDefinition(patch) {
     // Copy primitive fields before JSON can discard values or invoke toJSON.
-    const fields = opcodeDefinitionFields(patch, 'revision', 'edit');
+    const fields = opcodeDefinitionFields(patch, 'revision', 'edit', copyOpcodeEdit);
     const changed = this.#current().applyProjectOpcodeDefinition(JSON.stringify(fields));
     if (changed) this.#active?.abort();
     return changed;
@@ -306,6 +345,11 @@ export class BlueProject {
     return JSON.parse(this.#current().effectSnapshot(target));
   }
 
+  effectOpcodeState(target) {
+    if (typeof target !== 'string') throw new TypeError('Effect target must be a string');
+    return JSON.parse(this.#current().effectOpcodeState(target));
+  }
+
   copyEffectWidgets(target, widgets) {
     return this.#current().copyEffectWidgets(target, JSON.stringify(widgets));
   }
@@ -347,13 +391,30 @@ export class BlueProject {
   }
 
   applyMixer(patch) {
-    const input = JSON.stringify(patch, (key, value) => {
+    const originalOp = patch?.op;
+    const opcodePositions = effectOpcodePositions(originalOp);
+    const opcodeOwnerType = opcodePositions.length ? originalOp.type : null;
+    const candidate = opcodePositions.length
+      ? copyEffectOpcodePatch(patch, opcodePositions)
+      : patch;
+    const input = JSON.stringify(candidate, (key, value) => {
       validateOptionalEditString(key, value);
       if (typeof value === 'number' && !Number.isFinite(value)) {
         throw new TypeError('Mixer edits require finite numbers');
       }
       return value;
     });
+    // A getter, boxed string or toJSON must not introduce or shift a command
+    // into a position that was serialized without opcode field validation.
+    const encodedOp = JSON.parse(input)?.op;
+    const encodedPositions = effectOpcodePositions(encodedOp);
+    if (
+      opcodePositions.length !== encodedPositions.length ||
+      (opcodePositions.length && opcodeOwnerType !== encodedOp.type) ||
+      opcodePositions.some((position, index) => position !== encodedPositions[index])
+    ) {
+      throw new TypeError('Effect opcode commands changed during serialization');
+    }
     const changed = this.#current().applyMixer(input);
     if (changed) this.#active?.abort();
     return changed;

@@ -1,6 +1,7 @@
 //! The dialog owns an isolated candidate. Only OK publishes its validated
 //! sequence against the original document and revision.
 mod fields;
+mod opcodes;
 #[cfg(test)]
 use super::super::mixer_test::paint_measurement;
 use super::super::{
@@ -8,26 +9,39 @@ use super::super::{
     bsb::{BsbSurface, CutSelection},
     files,
     mixer::{NewEffect, OpenEffect},
+    opcodes::OpcodePanel,
     orchestra::FinishField,
     registry::PanelKey,
 };
-use blue_data::project::{EffectEdit, MixerEdit, ProjectDocument, ProjectOperation};
+use blue_data::project::{EffectEdit, MixerEdit, MixerPatch, ProjectDocument, ProjectOperation};
 use fields::{Action, Fields};
 use gpui_kit::{
     component::{
-        ActiveTheme, WindowExt,
+        WindowExt,
         dialog::{DialogEntrance, DialogId},
     },
     *,
 };
 use std::{
     cell::Cell,
+    collections::HashMap,
+    convert::Infallible,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 const STALE: &str = "The project or Mixer changed. Cancel this draft and reopen the effect.";
 const PENDING: &str = "Finish or cancel the other pending edit before applying this effect.";
+
+// The dialog builder owns this marker. Forced removal also retires its
+// callbacks if the toolkit skips the interactive on_close handler.
+struct DialogLifetime(Rc<Cell<bool>>);
+
+impl Drop for DialogLifetime {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
 
 pub(in crate::workbench) struct Draft {
     owner: WeakEntity<Workbench>,
@@ -41,6 +55,8 @@ pub(in crate::workbench) struct Draft {
     dialog: Option<DialogId>,
     candidate: ProjectDocument,
     edits: Vec<EffectEdit>,
+    opcode_handles: HashMap<String, usize>,
+    removing_opcode: bool,
     content: Option<Content>,
 }
 
@@ -52,6 +68,7 @@ enum Origin {
 struct Content {
     fields: Entity<Fields>,
     surface: Entity<BsbSurface>,
+    opcodes: Entity<OpcodePanel>,
     in_interface: bool,
 }
 
@@ -111,8 +128,14 @@ fn open_draft(
             return;
         }
     };
+    let initial_opcodes = match candidate.effect_opcode_state(&target) {
+        Ok(state) => state,
+        Err(error) => {
+            files::alert(&error.to_string(), window, cx);
+            return;
+        }
+    };
     let host = window.window_handle();
-    let main = owner.entity_id() == root;
     let project_path = project.read(cx).path().map(Path::to_path_buf);
     let creating = matches!(&origin, Origin::New(_));
     let title = if creating {
@@ -133,31 +156,40 @@ fn open_draft(
         dialog: None,
         candidate,
         edits: Vec::new(),
+        opcode_handles: HashMap::new(),
+        removing_opcode: false,
         content: None,
+    });
+    let opcodes = cx.new(|cx| {
+        OpcodePanel::new_effect(
+            project.clone(),
+            initial_opcodes,
+            draft.entity_id(),
+            host,
+            root,
+            active.clone(),
+            cx,
+        )
     });
     let surface = cx.new(|cx| {
         BsbSurface::definition(project, owner, target, host, draft.clone(), creating, cx)
     });
-    let fields = cx.new(|cx| Fields::new(initial, surface.clone(), title, window, cx));
+    let fields =
+        cx.new(|cx| Fields::new(initial, surface.clone(), opcodes.clone(), title, window, cx));
     draft.update(cx, |this, cx| {
-        this.bind(surface, fields.clone(), window, cx)
+        this.bind(surface, fields.clone(), opcodes, window, cx)
     });
     let dialog_draft = draft.clone();
-    let id = window.open_dialog(cx, move |dialog, window, cx| {
+    let lifetime = DialogLifetime(active.clone());
+    let id = window.open_dialog(cx, move |dialog, window, _cx| {
+        let _lifetime = &lifetime;
         let cancel = dialog_draft.clone();
         let closed = active.clone();
         let viewport = window.viewport_size();
-        let header = if main {
-            window.rem_size() * super::super::transport::Layout::new(window).height_rem()
-        } else {
-            px(0.)
-        };
-        let margin = cx.theme().spacing_tokens().lg;
-        let height = (viewport.height * 0.82)
-            .min((viewport.height - header - margin).max(viewport.height * 0.7));
-        let top = ((viewport.height - height + header) * 0.5)
-            .min(viewport.height - height - margin)
-            .max(px(0.));
+        // This is a window-wide modal, including in a detached Mixer. Center
+        // it in the viewport even when the transport wraps to a second row.
+        let height = viewport.height * 0.82;
+        let top = (viewport.height - height) * 0.5;
         dialog
             .margin_top(top)
             .entrance(DialogEntrance::None)
@@ -229,6 +261,7 @@ impl Draft {
         &mut self,
         surface: Entity<BsbSurface>,
         fields: Entity<Fields>,
+        opcodes: Entity<OpcodePanel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -259,12 +292,33 @@ impl Draft {
         cx.subscribe_in(
             &fields,
             window,
-            |this, _, action: &Action, win, cx| match action {
-                Action::Cancel => this.close(win, cx),
+            |this, fields, action: &Action, win, cx| match action {
+                Action::Cancel
+                    if !fields.read(cx).is_composing(cx) && !this.previewing_opcode(cx) =>
+                {
+                    this.close(win, cx)
+                }
                 Action::Accept => this.accept(win, cx),
+                // Stage a new signature before the author writes its first
+                // caller. Rejection retains the text and still leaves Code
+                // accessible to release an old reference.
+                Action::LeftOpcode
+                    if this.current(win, cx)
+                        && !this.removing_opcode
+                        && !this.previewing_opcode(cx)
+                        && !fields.read(cx).in_udo() =>
+                {
+                    this.settle_opcode(win, cx);
+                }
+                Action::StageOpcode if this.can_edit_opcodes(win, cx) => {
+                    this.settle_opcode(win, cx);
+                }
+                _ => {}
             },
         )
         .detach();
+        cx.subscribe_in(&opcodes, window, Self::on_opcode_event)
+            .detach();
         cx.observe_in(&fields, window, |this, fields, win, cx| {
             let Some(content) = this.content.as_mut() else {
                 return;
@@ -280,6 +334,11 @@ impl Draft {
         .detach();
         cx.observe_in(&self.project, window, |this, _, win, cx| {
             if this.active.get() && !this.current(win, cx) {
+                if let Some(content) = &this.content {
+                    content.opcodes.update(cx, |panel, cx| {
+                        panel.invalidate_effect(win, cx);
+                    });
+                }
                 this.error(STALE, cx);
             }
         })
@@ -287,6 +346,7 @@ impl Draft {
         self.content = Some(Content {
             fields,
             surface,
+            opcodes,
             in_interface: true,
         });
     }
@@ -304,6 +364,11 @@ impl Draft {
             && self.active.replace(false)
             && let Some(id) = self.dialog.take()
         {
+            if let Some(content) = &self.content {
+                content.opcodes.update(cx, |view, cx| {
+                    view.set_effect_tab(false, window, cx);
+                });
+            }
             window.close_dialog_by_id(id, cx);
         }
     }
@@ -341,7 +406,7 @@ impl Draft {
         true
     }
 
-    fn edit(&mut self, op: &ProjectOperation, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn edit(&mut self, op: &ProjectOperation, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ProjectOperation::Mixer(patch) = op else {
             return false;
         };
@@ -352,6 +417,25 @@ impl Draft {
             self.error(STALE, cx);
             return false;
         }
+        if !self.stage_effect_edits(patch, edits, cx) {
+            return false;
+        }
+        if let Some(content) = &self.content
+            && let Ok(state) = self.candidate.effect_opcode_state(&self.target)
+        {
+            content
+                .opcodes
+                .update(cx, |view, cx| view.refresh_effect(state, window, cx));
+        }
+        true
+    }
+
+    fn stage_effect_edits(
+        &mut self,
+        patch: &MixerPatch,
+        edits: &[EffectEdit],
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(content) = &self.content else {
             return false;
         };
@@ -359,7 +443,7 @@ impl Draft {
         // A code edit can release a replacement before removing its widget.
         // Stage only that code. Port counts and other metadata are validated
         // against the original definition once, when the user clicks OK.
-        if let Ok(snapshot) = self.candidate.effect_snapshot(target)
+        if let Ok(snapshot) = self.candidate.effect_snapshot(&self.target)
             && let Some(code) = content.fields.read(cx).changed_code(&snapshot.code, cx)
         {
             steps.push(EffectEdit::Definition {
@@ -374,12 +458,22 @@ impl Draft {
         steps.extend_from_slice(edits);
         let mut request = patch.clone();
         request.op = MixerEdit::EditEffect {
-            target: target.clone(),
+            target: self.target.clone(),
             edits: steps.clone(),
         };
         match self.candidate.submit(ProjectOperation::Mixer(request)) {
             Ok(Some(_)) => {
-                self.edits.extend(steps);
+                self.edits.extend(steps.into_iter().map(|mut step| {
+                    if let EffectEdit::Opcode { edit } = &mut step {
+                        let Ok(()) = edit.map_target(|id| {
+                            Ok::<_, Infallible>(self.opcode_handles.get(id).map_or_else(
+                                || id.to_owned(),
+                                |index| format!("effect-opcode@{index}"),
+                            ))
+                        });
+                    }
+                    step
+                }));
                 cx.notify();
                 true
             }
@@ -392,6 +486,9 @@ impl Draft {
     }
 
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.removing_opcode || self.previewing_opcode(cx) {
+            return;
+        }
         if !self.settle(window, cx) {
             return;
         }
@@ -403,6 +500,11 @@ impl Draft {
                 return;
             }
         };
+        let fields = content.fields.clone();
+        if !self.settle_opcode(window, cx) {
+            fields.update(cx, |fields, cx| fields.reveal_udo(window, cx));
+            return;
+        }
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -453,5 +555,11 @@ impl Draft {
             ),
             Err(message) => self.error(message, cx),
         }
+    }
+
+    fn previewing_opcode(&self, cx: &App) -> bool {
+        self.content
+            .as_ref()
+            .is_some_and(|content| content.opcodes.read(cx).preview_visible())
     }
 }

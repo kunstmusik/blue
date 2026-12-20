@@ -1,0 +1,255 @@
+//! Work through the actual dialog. The host project changes only on OK.
+use super::*;
+
+const UDO: &str = "effect-definition-tab-udo";
+const ROW: &str = "opcode-row-0";
+const SOURCE: &str = "opcode-code-editor";
+const HALF: &str = "kValue, kGain xin\nxout kValue * kGain * 0.5";
+const CALLER: &str = "kLevel PreScale 1, <gain>\naout1 = ain1 * kLevel\naout2 = ain2 * kLevel";
+
+fn edit_gain(cx: &mut TestAppContext) -> [String; 2] {
+    let (dir, _shell, p, mut v) = setup(cx);
+    let before = mixer(cx, &p);
+    let pre = &before.channels[2].pre[0].id;
+    let post = &before.channels[2].post[0].id;
+    let first = effect(cx, &p, pre);
+    let second = effect(cx, &p, post);
+    let original = cx.read(|cx| {
+        p.read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .to_disk_csd()
+            .unwrap()
+    });
+    open_definition(&mut v, PRE_GAIN);
+    click(&mut v, "effect-definition-tab-code");
+    replace(&mut v, "effect-definition-code", CALLER);
+    click(&mut v, UDO);
+    click(&mut v, ROW);
+    replace(&mut v, SOURCE, HALF);
+    click(&mut v, "opcode-comments-tab");
+    replace(&mut v, "opcode-comments-editor", "Gain × one half");
+    click(&mut v, "effect-definition-tab-comments");
+    replace(&mut v, "effect-definition-comments", "Only the pre effect");
+    assert_history(cx, &p, false, None);
+    assert_eq!(effect(cx, &p, pre), first);
+    click(&mut v, OK);
+    assert!(v.debug_bounds(FIELDS).is_none());
+    assert_history(cx, &p, true, Some(EDIT));
+    let changed = effect(cx, &p, pre);
+    assert!(changed.udo_code.contains("* 0.5"));
+    assert_eq!(changed.code, CALLER);
+    assert_eq!(changed.comments, "Only the pre effect");
+    assert_eq!(changed.interface, first.interface);
+    assert_eq!(effect(cx, &p, post), second);
+    project_key(&mut v, "s");
+    assert_history(cx, &p, false, Some(EDIT));
+    let saved = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let doc = saved.history().unwrap().document();
+    let master = &doc.mixer_snapshot().channels[2];
+    let row = &doc.effect_opcode_state(&master.pre[0].id).unwrap().opcodes[0];
+    assert_eq!(row.code, HALF);
+    assert_eq!(row.comments, "Gain × one half");
+    assert_eq!(doc.effect_snapshot(&master.post[0].id).unwrap(), second);
+    let csd = doc.to_disk_csd().unwrap();
+    assert_eq!(
+        cx.read(|cx| p
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .to_disk_csd()
+            .unwrap()),
+        csd
+    );
+    project_key(&mut v, "alt-z");
+    assert_history(cx, &p, true, None);
+    assert_eq!(effect(cx, &p, pre), first);
+    assert_eq!(effect(cx, &p, post), second);
+    project_key(&mut v, "alt-shift-z");
+    assert_history(cx, &p, false, Some(EDIT));
+    assert_eq!(effect(cx, &p, pre), changed);
+    [original, csd]
+}
+
+#[gpui::test]
+fn effect_opcodes_stage_with_the_caller_and_reopen(cx: &mut TestAppContext) {
+    edit_gain(cx);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine with Csound 7, temporary WAV files only"]
+fn offline_effect_opcodes_render_the_staged_gain(cx: &mut TestAppContext) {
+    let peaks = edit_gain(cx).map(|csd| {
+        crate::workbench::mixer_test::audio::render_pcm::<2>(&csd, 1.0)
+            .into_iter()
+            .flatten()
+            .map(i16::unsigned_abs)
+            .max()
+            .unwrap()
+    });
+    eprintln!("Before and after PreScale edit {peaks:?}");
+    assert!(peaks[0].abs_diff(983) < 5 && peaks[1].abs_diff(492) < 5);
+}
+
+#[gpui::test]
+fn effect_opcodes_invalid_draft_and_cancel_leave_project_intact(cx: &mut TestAppContext) {
+    let (_dir, _shell, p, mut v) = setup(cx);
+    let target = &mixer(cx, &p).channels[2].post[0].id;
+    let original = effect(cx, &p, target);
+    open_definition(&mut v, POST_GAIN);
+    click(&mut v, UDO);
+    click(&mut v, ROW);
+    replace(&mut v, SOURCE, HALF);
+    replace(&mut v, "opcode-name", "bad name");
+    click(&mut v, OK);
+    assert!(v.debug_bounds(ERROR).is_some());
+    assert!(v.debug_bounds(SOURCE).is_some());
+    assert_eq!(effect(cx, &p, target), original);
+    replace(&mut v, "opcode-name", "PostScale");
+    v.dispatch_action(crate::ApplyProject);
+    v.run_until_parked();
+    click(&mut v, "opcode-add");
+    assert!(v.debug_bounds("opcode-row-1").is_some());
+    click(&mut v, CANCEL);
+    assert!(v.debug_bounds(FIELDS).is_none());
+    assert_eq!(effect(cx, &p, target), original);
+    assert_history(cx, &p, false, None);
+}
+
+#[gpui::test]
+fn effect_opcodes_nested_preview_dismissal_keeps_the_editor_and_original(cx: &mut TestAppContext) {
+    let (_dir, _shell, p, mut v) = setup(cx);
+    let target = &mixer(cx, &p).channels[2].pre[0].id;
+    let original = effect(cx, &p, target);
+    open_definition(&mut v, PRE_GAIN);
+    click(&mut v, UDO);
+    click(&mut v, ROW);
+    replace(&mut v, SOURCE, HALF);
+    click(&mut v, "opcode-test");
+    assert!(v.debug_bounds("opcode-preview").is_some());
+    key(&mut v, "escape");
+    assert!(v.debug_bounds("opcode-preview").is_none());
+    assert!(v.debug_bounds(FIELDS).is_some());
+    assert_history(cx, &p, false, None);
+    assert_eq!(effect(cx, &p, target), original);
+    click(&mut v, OK);
+    assert!(v.debug_bounds(FIELDS).is_none());
+    assert!(effect(cx, &p, target).udo_code.contains("* 0.5"));
+    assert_history(cx, &p, true, Some(EDIT));
+}
+
+#[gpui::test]
+fn effect_opcodes_can_define_a_signature_in_steps_before_writing_the_caller(
+    cx: &mut TestAppContext,
+) {
+    create_and_call(cx, true);
+}
+
+#[gpui::test]
+fn effect_opcodes_switch_to_code_stages_signature_before_the_first_caller(cx: &mut TestAppContext) {
+    create_and_call(cx, false);
+}
+
+fn create_and_call(cx: &mut TestAppContext, commit_fields: bool) {
+    let (_dir, _shell, p, mut v) = setup(cx);
+    let target = &mixer(cx, &p).channels[2].pre[0].id;
+    open_definition(&mut v, PRE_GAIN);
+    click(&mut v, UDO);
+    click(&mut v, "opcode-add");
+    replace(&mut v, "opcode-name", "GainX");
+    if commit_fields {
+        key(&mut v, "enter");
+    }
+    replace(&mut v, SOURCE, "xout kValue * 0.5");
+    replace(&mut v, "opcode-inputs", "kValue");
+    replace(&mut v, "opcode-out-types", "k");
+    if commit_fields {
+        key(&mut v, "enter");
+    }
+    assert!(v.debug_bounds(ERROR).is_none());
+    click(&mut v, "effect-definition-tab-code");
+    let caller = "kLevel GainX <gain>\naout1 = ain1 * kLevel\naout2 = ain2 * kLevel";
+    replace(&mut v, "effect-definition-code", caller);
+    assert_history(cx, &p, false, None);
+    click(&mut v, OK);
+    assert!(v.debug_bounds(FIELDS).is_none());
+    assert_eq!(effect(cx, &p, target).code, caller);
+    assert!(effect(cx, &p, target).udo_code.contains("GainX"));
+    assert_history(cx, &p, true, Some(EDIT));
+}
+
+#[gpui::test]
+fn effect_opcodes_rename_and_update_the_existing_caller_together(cx: &mut TestAppContext) {
+    let xml = STUDY.replacen("; Master Pre gain", "kLevel PreScale 1, &lt;gain&gt;", 1);
+    let (_dir, _shell, p, mut v) = setup_with_xml(cx, &xml);
+    let target = &mixer(cx, &p).channels[2].pre[0].id;
+    let original = effect(cx, &p, target);
+    assert!(original.code.contains("PreScale"));
+    open_definition(&mut v, PRE_GAIN);
+    click(&mut v, "effect-definition-tab-code");
+    replace(
+        &mut v,
+        "effect-definition-code",
+        &CALLER.replace("PreScale", "StageGain"),
+    );
+    click(&mut v, UDO);
+    click(&mut v, ROW);
+    replace(&mut v, "opcode-name", "StageGain");
+    click(&mut v, OK);
+    assert!(v.debug_bounds(FIELDS).is_none());
+    assert!(effect(cx, &p, target).udo_code.contains("StageGain"));
+    assert!(effect(cx, &p, target).code.contains("StageGain"));
+    assert_history(cx, &p, true, Some(EDIT));
+    project_key(&mut v, "alt-z");
+    assert_eq!(effect(cx, &p, target), original);
+}
+
+#[gpui::test]
+fn effect_opcodes_apply_stages_locally_before_escape_cancels_the_dialog(cx: &mut TestAppContext) {
+    let (_dir, _shell, p, mut v) = setup(cx);
+    let target = &mixer(cx, &p).channels[2].pre[0].id;
+    let original = effect(cx, &p, target);
+    open_definition(&mut v, PRE_GAIN);
+    click(&mut v, UDO);
+    click(&mut v, ROW);
+    replace(&mut v, "opcode-name", "StageGain");
+    v.dispatch_action(crate::ApplyProject);
+    v.run_until_parked();
+    assert!(v.debug_bounds(ERROR).is_none());
+    assert_eq!(effect(cx, &p, target), original);
+    key(&mut v, "escape");
+    assert!(v.debug_bounds(FIELDS).is_none());
+    assert_history(cx, &p, false, None);
+    assert_eq!(effect(cx, &p, target), original);
+}
+
+#[gpui::test]
+fn effect_opcodes_new_dialog_replays_fresh_row_handles(cx: &mut TestAppContext) {
+    let (_dir, _shell, p, mut v) = setup(cx);
+    open_new_effect(&mut v, "mixer-chain-1-pre");
+    click(&mut v, UDO);
+    click(&mut v, "opcode-add");
+    replace(&mut v, "opcode-name", "StageOnly");
+    replace(&mut v, SOURCE, "; staged in another namespace");
+    click(&mut v, OK);
+    assert!(v.debug_bounds(FIELDS).is_none());
+    let target = mixer(cx, &p).channels[1].pre[0].id.clone();
+    let state = |cx: &gpui::App| {
+        p.read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .effect_opcode_state(&target)
+            .unwrap()
+            .opcodes
+    };
+    let rows = cx.read(state);
+    assert_eq!(rows[0].name, "StageOnly");
+    assert_eq!(rows[0].code, "; staged in another namespace");
+    project_key(&mut v, "alt-z");
+    assert!(mixer(cx, &p).channels[1].pre.is_empty());
+    project_key(&mut v, "alt-shift-z");
+    assert_eq!(cx.read(state), rows);
+}

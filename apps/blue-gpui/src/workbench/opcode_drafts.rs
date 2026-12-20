@@ -347,7 +347,7 @@ impl Workbench {
     }
 }
 
-fn list_edit(
+pub(super) fn list_edit(
     state: &ProjectOpcodeState,
     action: &OpcodeCommand,
     selected: Option<&str>,

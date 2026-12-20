@@ -1,3 +1,4 @@
+use super::project_opcode_exercise::opcode_list_snapshot;
 use blue_data::project::{
     ChangeKind, EditError, MixerEdit, MixerRoutingIssue, ProjectDocument, ProjectOperation,
 };
@@ -193,6 +194,14 @@ fn comparable_snapshot(
             }
         }
     }
+    if let Some(lists) = snapshot.get_mut("effectUdos") {
+        for list in lists.as_array_mut().unwrap() {
+            list.as_object_mut().unwrap().remove("target");
+            for opcode in list["opcodes"].as_array_mut().unwrap() {
+                opcode.as_object_mut().unwrap().remove("id");
+            }
+        }
+    }
     snapshot
 }
 
@@ -230,8 +239,32 @@ pub(super) fn exercise_mixer(
                 Some("setOutput" | "addSubchannel" | "renameSubchannel" | "removeSubchannel")
             )
         });
+    let effect_opcode_aware = edits.iter().any(|step| {
+        step.op["edits"]
+            .as_array()
+            .is_some_and(|edits| edits.iter().any(|edit| edit["type"] == "opcode"))
+    });
     let snap = |doc: &ProjectDocument| {
         let mut value = snapshot(doc);
+        if effect_opcode_aware {
+            let definitions: Vec<_> = channels(&value)
+                .iter()
+                .flat_map(|channel| {
+                    ["pre", "post"]
+                        .into_iter()
+                        .flat_map(|tap| channel[tap].as_array().unwrap())
+                })
+                .filter(|entry| entry["kind"] == "effect")
+                .map(|entry| {
+                    let target = entry["id"].as_str().unwrap();
+                    let state = doc.effect_opcode_state(target).unwrap();
+                    let mut list = opcode_list_snapshot(&state.opcodes, true);
+                    list["target"] = json!(target);
+                    list
+                })
+                .collect();
+            value["effectUdos"] = json!(definitions);
+        }
         let playback = (gate_aware || level_aware || routing_aware)
             .then(|| doc.to_realtime_playback_csd().unwrap());
         if routing_aware {
@@ -354,6 +387,28 @@ pub(super) fn exercise_mixer(
             });
             op["send"] = send.clone();
         }
+        if op["type"] == "editEffect" && effect_opcode_aware {
+            let target = op["target"].as_str().unwrap().to_owned();
+            for command in op["edits"].as_array_mut().unwrap() {
+                if command["type"] != "opcode" {
+                    continue;
+                }
+                let fields = command.as_object_mut().unwrap();
+                fields.remove("createdName");
+                let owner = fields.remove("opcodeOwner");
+                let target = owner
+                    .as_ref()
+                    .map(|alias| targets[alias.as_str().unwrap()].as_str().unwrap())
+                    .unwrap_or(&target);
+                let state = doc.effect_opcode_state(target).unwrap();
+                for key in ["id", "after"] {
+                    if let Some(index) = command["edit"][key].as_u64() {
+                        command["edit"][key] =
+                            json!(state.opcodes[usize::try_from(index).unwrap()].id);
+                    }
+                }
+            }
+        }
         let history = doc.history_state();
         let revision = doc.revision();
         let edit: MixerEdit = serde_json::from_value(op.clone()).unwrap();
@@ -415,6 +470,16 @@ pub(super) fn exercise_mixer(
         assert_eq!(current["xml"] != previous["xml"], changed, "{op}");
         if rejected {
             let error = match op["type"].as_str().unwrap() {
+                "editEffect"
+                    if op["edits"].as_array().unwrap().iter().any(|edit| {
+                        edit["edit"]["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("effect-opcode@"))
+                    }) =>
+                {
+                    EditError::InvalidEffectOpcodeBatchTarget
+                }
+                "editEffect" => EditError::MissingEffectOpcodeTarget,
                 "setOutput" => EditError::MixerRouting(MixerRoutingIssue::Feedback),
                 "moveEntry" => EditError::MixerEntryIndex,
                 "removeEntry" => EditError::MissingMixerEntryTarget,

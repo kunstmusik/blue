@@ -10,12 +10,13 @@ use super::{
     send_editing::SendAction,
 };
 use crate::project::{
-    ChangeKind, EditError, ProjectDocument, ProjectOperation,
+    ChangeKind, EditError, ProjectDocument, ProjectOpcodeState, ProjectOperation,
     editing::{
         document_id,
-        identity::{MixerEntryLocation, NodeId},
+        identity::{MixerEntryLocation, NodeId, allocate_id},
         target_key,
     },
+    opcode::EFFECT_OPCODE_PREFIX,
     operation::{named, named_patch},
     properties::channel_count,
 };
@@ -41,7 +42,7 @@ pub enum MixerEntryKind {
     Send,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String")]
 pub enum MixerTap {
     Pre,
@@ -469,6 +470,7 @@ pub(in crate::project) enum MixerAction {
     SwapEffect {
         key: NodeId,
         effect: Box<Effect>,
+        opcode_keys: Option<Vec<NodeId>>,
     },
     RestoreEntryEnabled {
         target: String,
@@ -483,6 +485,7 @@ pub(in crate::project) enum MixerAction {
         key: NodeId,
         location: MixerEntryLocation,
         entry: Box<Entry>,
+        opcode_keys: Vec<NodeId>,
     },
     Detach {
         key: NodeId,
@@ -714,6 +717,18 @@ impl ProjectDocument {
         let project = self.project().ok_or(EditError::NoProject)?;
         let (_, location) = self.resolve_mixer_entry(target)?;
         effect_at(&project.mixer, location)?.snapshot(project)
+    }
+
+    /// Project UDO fields keyed to one mixer effect instance.
+    pub fn effect_opcode_state(&self, target: &str) -> Result<ProjectOpcodeState, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (key, location) = self.resolve_mixer_entry(target)?;
+        let effect = effect_at(&project.mixer, location)?;
+        Ok(self.opcode_state(
+            &effect.opcodes,
+            self.identities.effect_opcodes(key),
+            EFFECT_OPCODE_PREFIX,
+        ))
     }
 
     /// Copy one effect without changing the current revision or history.
@@ -1176,19 +1191,42 @@ impl ProjectDocument {
             MixerAction::Edit(MixerEdit::EditEffect { target, edits }) => {
                 let (key, location) = self.resolve_mixer_entry(target)?;
                 let current = effect_at(&project.mixer, location)?;
-                let Some(effect) = current.prepare_edit(project, location.channel, edits)? else {
+                let prepared = self.identities.allocate(|next| {
+                    let start = *next;
+                    let edit = current.prepare_edit(
+                        project,
+                        location,
+                        edits,
+                        &self.document,
+                        self.identities.effect_opcodes(key),
+                        || allocate_id(next),
+                    )?;
+                    if edit.is_none() {
+                        *next = start;
+                    }
+                    Ok(edit)
+                })?;
+                let Some(prepared) = prepared else {
                     return Ok(None);
                 };
                 let Entry::Effect(current) = &mut self.mixer_chain_mut(location)[location.index]
                 else {
                     unreachable!("the resolved entry was verified to be an effect");
                 };
+                let previous = mem::replace(current, Box::new(prepared.effect));
                 MixerAction::SwapEffect {
                     key,
-                    effect: mem::replace(current, Box::new(effect)),
+                    effect: previous,
+                    opcode_keys: prepared
+                        .opcode_keys
+                        .map(|keys| self.identities.replace_effect_opcodes(key, keys)),
                 }
             }
-            MixerAction::SwapEffect { key, effect } => {
+            MixerAction::SwapEffect {
+                key,
+                effect,
+                opcode_keys,
+            } => {
                 let location = self
                     .identities
                     .mixer_entry_location(*key)
@@ -1198,6 +1236,11 @@ impl ProjectDocument {
                     return Err(EditError::HistoryStateMismatch);
                 };
                 mem::swap(current, effect);
+                if let Some(keys) = opcode_keys {
+                    *keys = self
+                        .identities
+                        .replace_effect_opcodes(*key, mem::take(keys));
+                }
                 return Ok(Some(ChangeKind::Mixer));
             }
             MixerAction::Edit(MixerEdit::AddEffect {
@@ -1206,18 +1249,32 @@ impl ProjectDocument {
                 edits,
             }) => {
                 let (_, channel) = self.resolve_mixer_channel(channel)?;
-                let effect = Effect::new_project_effect();
-                let effect = effect
-                    .prepare_edit(project, channel, edits)?
-                    .unwrap_or(effect);
-                effect.validate_destination(project, channel)?;
-                effect.verify_channel_targets(self, project)?;
                 let location = MixerEntryLocation {
                     channel,
                     tap: *tap,
                     index: project.mixer.channel(channel).chains[tap.slot()].len(),
                 };
-                self.insert_mixer_entry(location, Entry::Effect(Box::new(effect)))?
+                let (key, effect, opcode_keys) = self.identities.allocate(|next| {
+                    let key = allocate_id(next)?;
+                    let effect = Effect::new_project_effect();
+                    let (effect, opcode_keys) = match effect.prepare_edit(
+                        project,
+                        location,
+                        edits,
+                        &self.document,
+                        &[],
+                        || allocate_id(next),
+                    )? {
+                        Some(prepared) => {
+                            (prepared.effect, prepared.opcode_keys.unwrap_or_default())
+                        }
+                        None => (effect, Vec::new()),
+                    };
+                    effect.validate_destination(project, channel)?;
+                    effect.verify_channel_targets(self, project)?;
+                    Ok((key, effect, opcode_keys))
+                })?;
+                self.attach_mixer_entry(location, key, Entry::Effect(Box::new(effect)), opcode_keys)
             }
             MixerAction::Edit(MixerEdit::DuplicateEffect { target }) => {
                 let (_, location) = self.resolve_mixer_entry(target)?;
@@ -1333,6 +1390,7 @@ impl ProjectDocument {
                 key,
                 location,
                 entry,
+                opcode_keys,
             } => {
                 if self.identities.mixer_entry_location(*key).is_some()
                     || location.index
@@ -1340,10 +1398,7 @@ impl ProjectDocument {
                 {
                     return Err(EditError::HistoryStateMismatch);
                 }
-                self.mixer_chain_mut(*location)
-                    .insert(location.index, (**entry).clone());
-                self.identities.insert_mixer_entry(*location, *key);
-                MixerAction::Detach { key: *key }
+                self.attach_mixer_entry(*location, *key, (**entry).clone(), opcode_keys.clone())
             }
         };
         self.identities.debug_validate(self.project().unwrap());
@@ -1392,20 +1447,37 @@ impl ProjectDocument {
         at: MixerEntryLocation,
         entry: Entry,
     ) -> Result<MixerAction, EditError> {
-        let key = self.identities.allocate_mixer_entry()?;
+        let count = match &entry {
+            Entry::Effect(effect) => effect.opcodes.len(),
+            Entry::Send(_) => 0,
+        };
+        let (key, opcode_keys) = self.identities.allocate_mixer_entry(count)?;
+        Ok(self.attach_mixer_entry(at, key, entry, opcode_keys))
+    }
+
+    fn attach_mixer_entry(
+        &mut self,
+        at: MixerEntryLocation,
+        key: NodeId,
+        entry: Entry,
+        opcode_keys: Vec<NodeId>,
+    ) -> MixerAction {
         self.mixer_chain_mut(at).insert(at.index, entry);
         self.identities.insert_mixer_entry(at, key);
-        Ok(MixerAction::Detach { key })
+        self.identities.replace_effect_opcodes(key, opcode_keys);
+        MixerAction::Detach { key }
     }
 
     fn detach_mixer_entry(&mut self, key: NodeId, at: MixerEntryLocation) -> MixerAction {
         let entry = self.mixer_chain_mut(at).remove(at.index);
         let removed = self.identities.remove_mixer_entry(at);
         debug_assert_eq!(removed, key);
+        let opcode_keys = self.identities.replace_effect_opcodes(key, Vec::new());
         MixerAction::Restore {
             key,
             location: at,
             entry: Box::new(entry),
+            opcode_keys,
         }
     }
 

@@ -8,7 +8,7 @@ use std::sync::{
 
 use crate::project::{
     BlueData,
-    mixer::{MixerChannelSlot, MixerTap},
+    mixer::{Entry, MixerChannelSlot, MixerTap},
     score::nodes::ScoreNode,
 };
 
@@ -121,7 +121,7 @@ impl DetachedKeys {
     }
 }
 
-fn allocate_id(next: &mut u64) -> Result<NodeId, EditError> {
+pub(in crate::project) fn allocate_id(next: &mut u64) -> Result<NodeId, EditError> {
     let id = NodeId(*next);
     *next = next
         .checked_add(1)
@@ -129,7 +129,11 @@ fn allocate_id(next: &mut u64) -> Result<NodeId, EditError> {
     Ok(id)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+fn allocate_opcode_keys(next: &mut u64, count: usize) -> Result<Vec<NodeId>, EditError> {
+    (0..count).map(|_| allocate_id(next)).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::project) struct MixerEntryLocation {
     pub channel: MixerChannelSlot,
     pub tap: MixerTap,
@@ -140,6 +144,7 @@ pub(in crate::project) struct MixerEntryLocation {
 pub(in crate::project) struct MixerChannelKeys {
     pub key: NodeId,
     chains: [Vec<NodeId>; 2],
+    effect_opcodes: HashMap<NodeId, Vec<NodeId>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +162,8 @@ struct MixerEntries {
     channel_slots: HashMap<NodeId, MixerChannelSlot>,
     order: HashMap<NodeId, [Vec<NodeId>; 2]>,
     locations: HashMap<NodeId, EntryPlace>,
+    // Nonempty lists only. A move keeps this ownership keyed by the entry.
+    effect_opcodes: HashMap<NodeId, Vec<NodeId>>,
 }
 
 impl MixerEntries {
@@ -227,8 +234,16 @@ impl IdentityIndex {
         self.next = Arc::new(AtomicU64::new(self.next.load(Ordering::Relaxed)));
     }
 
-    pub(in crate::project) fn allocate_mixer_entry(&self) -> Result<NodeId, EditError> {
-        self.allocate(allocate_id)
+    pub(in crate::project) fn allocate_mixer_entry(
+        &self,
+        opcode_count: usize,
+    ) -> Result<(NodeId, Vec<NodeId>), EditError> {
+        self.allocate(|next| {
+            Ok((
+                allocate_id(next)?,
+                allocate_opcode_keys(next, opcode_count)?,
+            ))
+        })
     }
 
     pub(in crate::project) fn allocate_mixer_channel(&self) -> Result<MixerChannelKeys, EditError> {
@@ -236,6 +251,7 @@ impl IdentityIndex {
         Ok(MixerChannelKeys {
             key,
             chains: Default::default(),
+            effect_opcodes: Default::default(),
         })
     }
 
@@ -260,6 +276,7 @@ impl IdentityIndex {
                 debug_assert!(old.is_none());
             }
         }
+        entries.effect_opcodes.extend(keys.effect_opcodes);
         let old = entries.order.insert(keys.key, keys.chains);
         debug_assert!(old.is_none());
     }
@@ -274,10 +291,18 @@ impl IdentityIndex {
                 .insert(key, MixerChannelSlot::Submix(i));
         }
         let chains = entries.order.remove(&key).expect("subchannel chain keys");
+        let mut effect_opcodes = HashMap::new();
         for &entry in chains.iter().flatten() {
             entries.locations.remove(&entry);
+            if let Some(keys) = entries.effect_opcodes.remove(&entry) {
+                effect_opcodes.insert(entry, keys);
+            }
         }
-        MixerChannelKeys { key, chains }
+        MixerChannelKeys {
+            key,
+            chains,
+            effect_opcodes,
+        }
     }
 
     pub(in crate::project) fn build(project: &BlueData) -> Result<Self, EditError> {
@@ -291,16 +316,25 @@ impl IdentityIndex {
             index.insert(None, slot, branch);
         }
         for (channel, model) in project.mixer.channels() {
-            let (channel_key, chains) = index.allocate(|next| {
+            let (channel_key, chains, effect_opcodes) = index.allocate(|next| {
                 let channel_key = allocate_id(next)?;
                 let mut keys = [vec![], vec![]];
+                let mut effect_opcodes = HashMap::new();
                 for (chain, entries) in keys.iter_mut().zip(&model.chains) {
-                    *chain = (0..entries.len())
-                        .map(|_| allocate_id(next))
-                        .collect::<Result<_, _>>()?;
+                    for entry in entries {
+                        let key = allocate_id(next)?;
+                        chain.push(key);
+                        if let Entry::Effect(effect) = entry
+                            && effect.opcodes.len() != 0
+                        {
+                            effect_opcodes
+                                .insert(key, allocate_opcode_keys(next, effect.opcodes.len())?);
+                        }
+                    }
                 }
-                Ok((channel_key, keys))
+                Ok((channel_key, keys, effect_opcodes))
             })?;
+            index.mixer_entries.effect_opcodes.extend(effect_opcodes);
             match channel {
                 MixerChannelSlot::Source(_) => index.mixer_entries.sources.push(channel_key),
                 MixerChannelSlot::Submix(_) => index.mixer_entries.subs.push(channel_key),
@@ -375,7 +409,7 @@ impl IdentityIndex {
         self.allocate(|next| (0..count).map(|_| allocate_id(next)).collect())
     }
 
-    fn allocate<T>(
+    pub(in crate::project) fn allocate<T>(
         &self,
         build: impl Fn(&mut u64) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
@@ -523,6 +557,27 @@ impl IdentityIndex {
 
     pub(in crate::project) fn remove_mixer_entry(&mut self, at: MixerEntryLocation) -> NodeId {
         self.mixer_entries.remove(at)
+    }
+
+    pub(in crate::project) fn effect_opcodes(&self, owner: NodeId) -> &[NodeId] {
+        self.mixer_entries
+            .effect_opcodes
+            .get(&owner)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub(in crate::project) fn replace_effect_opcodes(
+        &mut self,
+        owner: NodeId,
+        keys: Vec<NodeId>,
+    ) -> Vec<NodeId> {
+        let lists = &mut self.mixer_entries.effect_opcodes;
+        if keys.is_empty() {
+            lists.remove(&owner).unwrap_or_default()
+        } else {
+            lists.insert(owner, keys).unwrap_or_default()
+        }
     }
 
     pub(in crate::project) fn groups(&self) -> &[NodeId] {
@@ -716,6 +771,8 @@ impl IdentityIndex {
         }
         let mut live_channels = 0;
         let mut live_entries = 0;
+        let mut live_effect_opcodes = 0;
+        let mut effect_opcode_lists = 0;
         assert_eq!(
             self.mixer_entries.sources.len(),
             project.mixer.sources.len()
@@ -745,11 +802,23 @@ impl IdentityIndex {
                         })
                     );
                     live_entries += 1;
+                    let opcode_keys = self.effect_opcodes(key);
+                    let opcode_count = match &model.chains[tap.slot()][index] {
+                        Entry::Effect(effect) => effect.opcodes.len(),
+                        Entry::Send(_) => 0,
+                    };
+                    assert_eq!(opcode_keys.len(), opcode_count);
+                    effect_opcode_lists += usize::from(!opcode_keys.is_empty());
+                    for &opcode in opcode_keys {
+                        assert!(seen.insert(opcode));
+                        live_effect_opcodes += 1;
+                    }
                 }
             }
         }
         assert_eq!(self.mixer_entries.channel_slots.len(), live_channels);
         assert_eq!(self.mixer_entries.locations.len(), live_entries);
+        assert_eq!(self.mixer_entries.effect_opcodes.len(), effect_opcode_lists);
         assert_eq!(self.project_opcodes.len(), project.opcodes.len());
         for &key in &self.project_opcodes {
             assert!(seen.insert(key));
@@ -759,6 +828,7 @@ impl IdentityIndex {
                 + live_notes
                 + live_channels
                 + live_entries
+                + live_effect_opcodes
                 + live_instrument_opcodes
                 + self.project_opcodes.len(),
             seen.len()

@@ -3,7 +3,7 @@
 use crate::{
     csound,
     style::{palette, unit},
-    workbench::bsb::BsbSurface,
+    workbench::{bsb::BsbSurface, opcodes::OpcodePanel},
 };
 use blue_data::project::{EffectEdit, EffectSnapshot};
 use gpui_kit::{
@@ -32,6 +32,8 @@ enum Tab {
 pub(super) enum Action {
     Accept,
     Cancel,
+    StageOpcode,
+    LeftOpcode,
 }
 
 pub(super) struct Fields {
@@ -46,7 +48,7 @@ pub(super) struct Fields {
     xin: SharedString,
     xout: SharedString,
     code: Entity<EditorState>,
-    udo: Option<Entity<EditorState>>,
+    opcodes: Entity<OpcodePanel>,
     comments: Entity<EditorState>,
     error: Option<String>,
     field_error: Option<EntityId>,
@@ -62,6 +64,7 @@ impl Fields {
     pub(super) fn new(
         initial: EffectSnapshot,
         surface: Entity<BsbSurface>,
+        opcodes: Entity<OpcodePanel>,
         title: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -70,8 +73,6 @@ impl Fields {
         let inputs = header_buffer(initial.inputs.to_string(), window, cx);
         let outputs = header_buffer(initial.outputs.to_string(), window, cx);
         let code = editor_buffer(initial.code, true, window, cx);
-        let udo = (!initial.udo_code.is_empty())
-            .then(|| editor_buffer(initial.udo_code, true, window, cx));
         let comments = editor_buffer(initial.comments, false, window, cx);
         let input_events = [
             cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
@@ -117,6 +118,9 @@ impl Fields {
             let Some(fields) = view.upgrade() else {
                 return;
             };
+            if fields.read(cx).opcodes.read(cx).preview_visible() {
+                return;
+            }
             if key == "enter" && !modifiers.shift {
                 let state = fields.read(cx);
                 let action = if state.cancel_focus.is_focused(window) {
@@ -167,7 +171,7 @@ impl Fields {
             xin: input_label(initial.inputs, initial.modern).into(),
             xout: output_label(initial.outputs).into(),
             code,
-            udo,
+            opcodes,
             comments,
             error: None,
             field_error: None,
@@ -206,6 +210,28 @@ impl Fields {
         self.tab == Tab::Interface
     }
 
+    pub(super) fn in_udo(&self) -> bool {
+        self.tab == Tab::Udo
+    }
+
+    pub(super) fn reveal_udo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Udo, window, cx);
+    }
+
+    fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == tab || self.is_composing(cx) {
+            return;
+        }
+        if self.in_udo() && self.opcodes.read(cx).dirty(cx) {
+            cx.emit(Action::LeftOpcode);
+        }
+        self.tab = tab;
+        self.opcodes.update(cx, |panel, cx| {
+            panel.set_effect_tab(tab == Tab::Udo, window, cx);
+        });
+        cx.notify();
+    }
+
     pub(super) fn is_composing(&self, cx: &App) -> bool {
         [&self.name, &self.inputs, &self.outputs]
             .iter()
@@ -213,6 +239,7 @@ impl Fields {
             || [&self.code, &self.comments]
                 .iter()
                 .any(|input| input.read(cx).is_composing())
+            || self.opcodes.read(cx).composing(cx)
     }
 
     pub(super) fn changed_code(&self, original: &str, cx: &App) -> Option<String> {
@@ -234,6 +261,19 @@ impl Fields {
         self.field_error = self.surface.read(cx).field_id();
         self.error = Some(message);
         cx.notify();
+    }
+
+    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
+        self.field_error = None;
+        if self.error.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn protect_preedit(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing(cx) {
+            window.prevent_default();
+        }
     }
 
     fn text_changed(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
@@ -414,11 +454,12 @@ impl Fields {
                                         .font_weight(FontWeight::NORMAL)
                                         .child(label),
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.tab != tab && !this.is_composing(cx) {
-                                        this.tab = tab;
-                                        cx.notify();
-                                    }
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(Self::protect_preedit),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_tab(tab, window, cx);
                                 })),
                         )
                 }),
@@ -439,38 +480,19 @@ impl Fields {
                     &self.code,
                     "effect-definition-code",
                     "Effect code editor",
-                    false,
                 ))
                 .child(
                     code_label("effect-definition-xout", self.xout.clone(), cx)
                         .font_weight(FontWeight::BOLD)
                         .border_t_1(),
                 ),
-            Tab::Udo => {
-                let label = if self.udo.is_some() {
-                    "Embedded UDOs · Read only"
-                } else {
-                    "No embedded UDOs."
-                };
-                let body = body.child(
-                    div()
-                        .flex_none()
-                        .px(unit(12.))
-                        .py(unit(8.))
-                        .text_color(rgb(palette::MUTED))
-                        .child(label),
-                );
-                body.children(
-                    self.udo.as_ref().map(|udo| {
-                        editor(udo, "effect-definition-udo", "Embedded effect UDOs", true)
-                    }),
-                )
-            }
+            Tab::Udo => body
+                .debug_selector(|| "effect-definition-udo".into())
+                .child(self.opcodes.clone()),
             Tab::Comments => body.child(editor(
                 &self.comments,
                 "effect-definition-comments",
                 "Effect comments editor",
-                false,
             )),
         }
     }
@@ -499,11 +521,13 @@ impl Fields {
             .child(
                 footer_button("effect-definition-cancel", "Cancel", radius)
                     .track_focus(&self.cancel_focus)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::protect_preedit))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Cancel))),
             )
             .child(
                 footer_button("effect-definition-ok", "OK", radius)
                     .track_focus(&self.ok_focus)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::protect_preedit))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Accept))),
             )
     }
@@ -513,10 +537,24 @@ impl Render for Fields {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .debug_selector(|| "effect-definition-fields".into())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            // A local Apply shortcut stages the UDO in this dialog. The
+            // active input handles its own undo/redo before these boundaries.
+            .on_action(cx.listener(|this, _: &crate::ApplyProject, _, cx| {
+                if this.in_udo() {
+                    cx.emit(Action::StageOpcode);
+                }
+                cx.stop_propagation();
+            }))
+            .on_action(|_: &crate::UndoProject, _, cx| cx.stop_propagation())
+            .on_action(|_: &crate::RedoProject, _, cx| cx.stop_propagation())
+            .on_action(|_: &crate::DiscardProject, _, cx| cx.stop_propagation())
+            .on_action(|_: &crate::SaveProject, _, cx| cx.stop_propagation())
+            .on_action(|_: &crate::SaveAsProject, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     && event.keystroke.modifiers == Modifiers::default()
                     && !this.is_composing(cx)
+                    && !this.opcodes.read(cx).keeps_escape(window, cx)
                 {
                     cx.stop_propagation();
                     cx.emit(Action::Cancel);
@@ -680,12 +718,7 @@ fn code_label(id: &'static str, text: SharedString, cx: &App) -> Stateful<Div> {
         .child(text)
 }
 
-fn editor(
-    input: &Entity<EditorState>,
-    id: &'static str,
-    label: &'static str,
-    readonly: bool,
-) -> Div {
+fn editor(input: &Entity<EditorState>, id: &'static str, label: &'static str) -> Div {
     div()
         .debug_selector(move || id.into())
         .flex_1()
@@ -698,7 +731,6 @@ fn editor(
         .child(
             Editor::new(input)
                 .aria_label(label)
-                .readonly(readonly)
                 .appearance(false)
                 .bordered(false)
                 .h(relative(1.))

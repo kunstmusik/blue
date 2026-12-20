@@ -27,10 +27,10 @@ impl Focusable for OpcodePanel {
 
 impl Render for OpcodePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let id = if self.owner == OpcodeOwner::Project {
-            "project-opcodes"
-        } else {
-            "instrument-opcodes"
+        let id = match self.owner {
+            OpcodeOwner::Project => "project-opcodes",
+            OpcodeOwner::Instrument(_) => "instrument-opcodes",
+            OpcodeOwner::Effect { .. } => "effect-opcodes",
         };
         self.split
             .layout(
@@ -50,10 +50,10 @@ impl Render for OpcodePanel {
 
 impl OpcodePanel {
     fn table(&self, cx: &Context<Self>) -> Div {
-        let (label, empty) = if self.owner == OpcodeOwner::Project {
-            ("Project UDOs", "This project has no UDOs.")
-        } else {
-            ("Instrument UDOs", "This instrument has no UDOs.")
+        let (label, empty) = match self.owner {
+            OpcodeOwner::Project => ("Project UDOs", "This project has no UDOs."),
+            OpcodeOwner::Instrument(_) => ("Instrument UDOs", "This instrument has no UDOs."),
+            OpcodeOwner::Effect { .. } => ("Effect UDOs", "This effect has no UDOs."),
         };
         let rows = self
             .state
@@ -270,7 +270,7 @@ impl OpcodePanel {
             "UDO comments editor"
         };
         content
-            .when(!self.owner_is_current(cx), |content| {
+            .when(self.retaining_draft(cx), |content| {
                 content.child(
                     div()
                         .flex_none()

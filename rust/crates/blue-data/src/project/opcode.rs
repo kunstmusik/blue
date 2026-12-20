@@ -15,11 +15,13 @@ use super::{
 use std::borrow::Cow;
 
 pub(super) use definition_editing::{
-    INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner, ProjectOpcodeAction,
+    EFFECT_OPCODE_PREFIX, INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner,
+    ProjectOpcodeAction,
 };
 pub use definition_editing::{ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeStyle};
 pub(super) use editing::ProjectOpcodeText;
 pub use editing::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
+pub(super) use references::{guard_effect_aliases, guard_retired_effect_opcodes};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct OpcodeList(Vec<Opcode>);

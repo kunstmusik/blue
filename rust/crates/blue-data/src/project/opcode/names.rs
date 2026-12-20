@@ -1,7 +1,13 @@
 //! Merge local UDOs in order. An equivalent definition reuses the original's
 //! name. A collision with a different body needs a fresh compilation-local name.
 use super::{Opcode, OpcodeList};
-use crate::project::{BlueData, instrument::GenericInstrument};
+use crate::project::{
+    BlueData,
+    editing::identity::MixerEntryLocation,
+    instrument::GenericInstrument,
+    mixer::{Effect, Entry, MixerChannelSlot, MixerTap},
+};
+use std::collections::{HashMap, HashSet};
 
 const GENERATED_ALIAS: &str = "uniqueUDO";
 
@@ -10,66 +16,141 @@ pub(super) fn is_generated_alias(name: &str) -> bool {
         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_digit()))
 }
 
-use std::collections::{HashMap, HashSet};
-
-pub(super) struct AuthoredBindings {
-    pub overload_aliases: HashMap<(usize, String), Vec<String>>,
-    pub exports: Vec<(String, Option<usize>)>,
-    // Source, intermediate and final spelling in one assignment. Historical
-    // projects retain the compiler's sequential aliases on load and render.
-    pub chains: HashSet<(usize, String, String, String)>,
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum BindingOwner {
+    Assignment(usize),
+    Track(usize),
+    Effect(MixerEntryLocation),
 }
 
-/// Reuse compilation's definition ordering and deduplication, with one
-/// candidate list, without constructing a project or executing instruments.
+#[derive(Default)]
+pub(super) struct AuthoredBindings {
+    pub overload_aliases: HashMap<(BindingOwner, String), Vec<String>>,
+    pub exports: Vec<(String, Option<BindingOwner>)>,
+    // Source, intermediate and final spelling within one owner. The
+    // compiler retains historical sequential aliases on load and render.
+    pub chains: HashSet<(BindingOwner, String, String, String)>,
+}
+
+/// Replay the compiler's binding pass with one detached candidate. Mixer
+/// returns use their render order and effects follow each stored pre/post tap.
 pub(super) fn authored_bindings(
     project: &BlueData,
-    owner: usize,
-    list: &OpcodeList,
+    assignment_candidate: Option<(usize, &OpcodeList)>,
+    effect_candidate: Option<(MixerEntryLocation, &Effect)>,
 ) -> AuthoredBindings {
-    let mut chains = HashSet::new();
-    let mut overload_aliases = HashMap::new();
     let mut master = project.opcodes.clone();
-    let mut exports: Vec<_> = master
-        .0
-        .iter()
-        .map(|opcode| (opcode.name.clone(), None))
-        .collect();
+    let mut bindings = AuthoredBindings {
+        exports: master
+            .0
+            .iter()
+            .map(|opcode| (opcode.name.clone(), None))
+            .collect(),
+        ..AuthoredBindings::default()
+    };
     let mut counter = 0;
     for (slot, assignment) in project.assignment.iter().enumerate() {
         if assignment.enabled {
-            let mut local = if slot == owner {
-                list.clone()
-            } else {
-                assignment.instrument.opcodes.clone()
-            };
-            let mut names = HashSet::new();
-            for row in &local.0 {
-                if !names.insert(row.name.as_str()) {
-                    overload_aliases.insert((slot, row.name.clone()), Vec::new());
-                }
-            }
-            let before = master.0.len();
-            let aliases = merge(&mut master, &mut local, &mut counter, Aliases::Authored);
-            for (index, (from, via)) in aliases.iter().enumerate() {
-                if let Some(destinations) = overload_aliases.get_mut(&(slot, from.clone())) {
-                    destinations.push(via.clone());
-                }
-                if let Some((_, to)) = aliases[index + 1..].iter().find(|(name, _)| name == via) {
-                    chains.insert((slot, from.clone(), via.clone(), to.clone()));
-                }
-            }
-            exports.extend(
-                master.0[before..]
-                    .iter()
-                    .map(|opcode| (opcode.name.clone(), Some(slot))),
+            let local = assignment_candidate
+                .filter(|(owner, _)| *owner == slot)
+                .map_or(&assignment.instrument.opcodes, |(_, list)| list);
+            bindings.merge(
+                BindingOwner::Assignment(slot),
+                &mut master,
+                local,
+                &mut counter,
             );
         }
     }
-    AuthoredBindings {
-        exports,
-        chains,
-        overload_aliases,
+    // Enabled Track instruments are appended before the mixer even when
+    // their tracks contain no notes. Timeline-dependent Machine voices are
+    // deliberately absent from this authored projection.
+    for (slot, (_, instrument)) in project.score.track_instruments().enumerate() {
+        if instrument.enabled() {
+            bindings.merge(
+                BindingOwner::Track(slot),
+                &mut master,
+                &instrument.opcodes,
+                &mut counter,
+            );
+        }
+    }
+    let mixer = &project.mixer;
+    if mixer.enabled {
+        let channels = mixer
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(slot, channel)| (MixerChannelSlot::Source(slot), channel))
+            .chain(
+                mixer
+                    .render_sub_slots()
+                    .into_iter()
+                    .map(|slot| (MixerChannelSlot::Submix(slot), &mixer.subs[slot])),
+            )
+            .chain([(MixerChannelSlot::Master, &mixer.master)]);
+        for (slot, channel) in channels {
+            for tap in MixerTap::ALL {
+                let chain = &channel.chains[tap.slot()];
+                for index in 0..=chain.len() {
+                    let location = MixerEntryLocation {
+                        channel: slot,
+                        tap,
+                        index,
+                    };
+                    let effect = match effect_candidate {
+                        Some((candidate, effect)) if candidate == location => effect,
+                        _ => match chain.get(index) {
+                            Some(Entry::Effect(effect)) => effect,
+                            _ => continue,
+                        },
+                    };
+                    if effect.enabled && !effect.code.is_empty() {
+                        bindings.merge(
+                            BindingOwner::Effect(location),
+                            &mut master,
+                            &effect.opcodes,
+                            &mut counter,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    bindings
+}
+
+impl AuthoredBindings {
+    fn merge(
+        &mut self,
+        owner: BindingOwner,
+        master: &mut OpcodeList,
+        list: &OpcodeList,
+        counter: &mut usize,
+    ) {
+        let mut names = HashSet::new();
+        for row in &list.0 {
+            if !names.insert(row.name.as_str()) {
+                self.overload_aliases
+                    .insert((owner, row.name.clone()), Vec::new());
+            }
+        }
+        let before = master.0.len();
+        let aliases = merge(master, &mut list.clone(), counter, Aliases::Authored);
+        for (index, (from, via)) in aliases.iter().enumerate() {
+            if let Some(destinations) = self.overload_aliases.get_mut(&(owner, from.clone())) {
+                destinations.push(via.clone());
+            }
+            if let Some((_, to)) = aliases[index + 1..].iter().find(|(name, _)| name == via) {
+                self.chains
+                    .insert((owner, from.clone(), via.clone(), to.clone()));
+            }
+        }
+        self.exports.extend(
+            master.0[before..]
+                .iter()
+                .map(|opcode| (opcode.name.clone(), Some(owner))),
+        );
     }
 }
 

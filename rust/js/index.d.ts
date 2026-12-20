@@ -29,6 +29,7 @@ export interface ProjectBindings {
     transport(): string;
     applyTransport(input: string): string;
     effectSnapshot(target: string): string;
+    effectOpcodeState(target: string): string;
     copyEffectWidgets(target: string, widgets: string): string;
     copyEffect(target: string): string;
     copySend(target: string): string;
@@ -425,7 +426,8 @@ export interface SendTransfer {
 
 export type EffectEdit =
   | ({ type: 'definition' } & EffectDefinition)
-  | { type: 'widget'; edit: Exclude<BsbEdit, { type: 'presets' | 'recall' }> };
+  | { type: 'widget'; edit: Exclude<BsbEdit, { type: 'presets' | 'recall' }> }
+  | { type: 'opcode'; edit: ProjectOpcodeDefinitionEdit };
 
 export type MixerEdit =
   | { type: 'editEffect'; target: string; edits: readonly EffectEdit[] }
@@ -1097,6 +1099,8 @@ export class BlueProject {
   transport(): { patch: TransportPatch; markers: [string, number][]; scoreEnd: number };
   applyTransport(patch: TransportPatch): TransportPatch;
   effectSnapshot(target: string): EffectSnapshot;
+  /** Read the ordered UDOs of one effect instance by its stable mixer entry target. */
+  effectOpcodeState(target: string): ProjectOpcodeState;
   copyEffectWidgets(target: string, widgets: readonly string[]): string;
   /** Copy one project effect for repeated pastes within the same open document. */
   copyEffect(target: string): EffectTransfer;

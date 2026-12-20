@@ -36,6 +36,12 @@ impl Preview {
 }
 
 impl OpcodePanel {
+    pub(in crate::workbench) fn preview_visible(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| preview.visible.get())
+    }
+
     pub(super) fn preview_button(&self, cx: &Context<Self>) -> Button {
         Button::new("opcode-test")
             .debug_selector(|| "opcode-test".into())
@@ -97,7 +103,9 @@ impl OpcodePanel {
         let Some(selected) = self.selected() else {
             return false;
         };
-        if window.has_active_dialog(cx) {
+        // An effect editor already occupies a modal. Kit stacks the preview
+        // above it and restores focus to the invoking dialog on dismissal.
+        if !self.is_effect() && window.has_active_dialog(cx) {
             return false;
         }
         let Some([name, out_types, inputs, code, _]) = from.values else {
@@ -130,6 +138,7 @@ impl OpcodePanel {
         let root = from.root;
         let visible = Rc::new(Cell::new(true));
         let closed = visible.clone();
+        self.deactivate(cx);
         let dialog = window.open_dialog(cx, move |dialog, window, _| {
             let viewport = window.viewport_size();
             let editor = editor.clone();

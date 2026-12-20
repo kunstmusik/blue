@@ -1,15 +1,20 @@
 //! Detached validation and read projections for project effect instances.
 use super::{Effect, MixerChannelSlot};
 use crate::project::{
-    BlueData, BsbEdit, BsbInterface, EditError,
+    BlueData, BsbEdit, BsbInterface, EditError, ProjectOpcodeEdit,
     bsb::editing::{
         removes_assigned_binding, replacement_keys, reserve_new_bindings, subchannels,
         validate_design_depth, verify_design_links, verify_removed_replacements,
+    },
+    editing::identity::{MixerEntryLocation, NodeId},
+    opcode::{
+        EFFECT_OPCODE_PREFIX, OpcodeOwner, guard_effect_aliases, guard_retired_effect_opcodes,
     },
     operation::named,
     xml::{Writer, valid_text},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 // CSD generation supports at most 256 mixer channels. The reader keeps
 // legacy port counts so editing a comment can preserve authored projects.
@@ -34,6 +39,10 @@ pub enum EffectEdit {
     Widget {
         #[serde(deserialize_with = "named")]
         edit: BsbEdit,
+    },
+    Opcode {
+        #[serde(deserialize_with = "named")]
+        edit: ProjectOpcodeEdit,
     },
 }
 
@@ -68,6 +77,43 @@ pub struct EffectSnapshot {
     pub udo_code: String,
 }
 
+pub(super) struct PreparedEffect {
+    pub effect: Effect,
+    /// Only a local list operation needs to publish keys alongside the effect.
+    pub opcode_keys: Option<Vec<NodeId>>,
+}
+
+const BATCH_ALIAS_PREFIX: &str = "effect-opcode@";
+
+#[derive(Default)]
+struct OpcodeBatch {
+    keys: Vec<NodeId>,
+    aliases: HashMap<usize, NodeId>,
+    retired: Vec<String>,
+}
+
+impl OpcodeBatch {
+    fn target(&self, document: &str, id: &str) -> Result<String, EditError> {
+        let Some(alias) = id.strip_prefix(BATCH_ALIAS_PREFIX) else {
+            return Ok(id.into());
+        };
+        let invalid = EditError::InvalidEffectOpcodeBatchTarget;
+        let step = alias.parse::<usize>().map_err(|_| invalid)?;
+        if step.to_string() != alias {
+            return Err(invalid);
+        }
+        let key = self
+            .aliases
+            .get(&step)
+            .filter(|key| self.keys.contains(key))
+            .ok_or(invalid)?;
+        Ok(format!(
+            "{EFFECT_OPCODE_PREFIX}{}",
+            key.score_target_id(document)
+        ))
+    }
+}
+
 impl Effect {
     pub(super) fn snapshot(&self, project: &BlueData) -> Result<EffectSnapshot, EditError> {
         Ok(EffectSnapshot {
@@ -90,14 +136,18 @@ impl Effect {
     pub(super) fn prepare_edit(
         &self,
         project: &BlueData,
-        channel: MixerChannelSlot,
+        location: MixerEntryLocation,
         edits: &[EffectEdit],
-    ) -> Result<Option<Self>, EditError> {
+        document: &str,
+        opcode_keys: &[NodeId],
+        mut allocate: impl FnMut() -> Result<NodeId, EditError>,
+    ) -> Result<Option<PreparedEffect>, EditError> {
         let mut prepared = None::<Self>;
         let mut changed_any = false;
         let mut previous_replacements = std::collections::HashSet::new();
         let channels = subchannels(project);
-        for edit in edits {
+        let mut opcode_batch = None;
+        for (step, edit) in edits.iter().enumerate() {
             let before = prepared.as_ref().unwrap_or(self);
             match edit {
                 EffectEdit::Definition {
@@ -136,6 +186,32 @@ impl Effect {
                     next.inputs = *inputs;
                     next.outputs = *outputs;
                     next.modern = *modern;
+                }
+                EffectEdit::Opcode { edit } => {
+                    let batch = opcode_batch.get_or_insert_with(|| OpcodeBatch {
+                        keys: opcode_keys.to_vec(),
+                        ..OpcodeBatch::default()
+                    });
+                    let mut edit = edit.clone();
+                    edit.map_target(|id| batch.target(document, id))?;
+                    let Some(mut operation) = (OpcodeOwner::Effect {
+                        project,
+                        effect: before,
+                        initial: self,
+                        location,
+                    })
+                    .prepare(document, &batch.keys, &edit, &mut allocate)?
+                    else {
+                        continue;
+                    };
+                    if let Some(key) = operation.inserted_key() {
+                        batch.aliases.insert(step, key);
+                    }
+                    if let Some(retired) = operation.retired_name(&before.opcodes, &batch.keys) {
+                        batch.retired.push(retired.into());
+                    }
+                    let next = prepared.get_or_insert_with(|| self.clone());
+                    operation.swap(&mut next.opcodes, &mut batch.keys)?;
                 }
                 EffectEdit::Widget { edit } => {
                     if matches!(edit, BsbEdit::Presets { .. } | BsbEdit::Recall { .. }) {
@@ -183,7 +259,7 @@ impl Effect {
                         validate_design_depth(
                             &next.interface,
                             None,
-                            &effect_xml_path(project, channel),
+                            &effect_xml_path(project, location.channel),
                         )?;
                     }
                     verify_design_links(
@@ -231,16 +307,32 @@ impl Effect {
                 [next.code.as_str()],
             )?;
         }
+        if let (Some(next), Some(batch)) = (&prepared, &opcode_batch) {
+            guard_retired_effect_opcodes(next, &batch.retired)?;
+        }
+        if let Some(next) = &prepared
+            && (opcode_batch.is_some() || self.code.is_empty() != next.code.is_empty())
+            && (self.opcodes.len() != 0 || next.opcodes.len() != 0)
+        {
+            guard_effect_aliases(project, location, next)?;
+        }
         // Individually meaningful steps can cancel out. Compare the projection
         // as well as XML, which can round authored values such as font sizes.
         if edits.len() > 1
             && let Some(next) = &prepared
+            && opcode_batch
+                .as_ref()
+                .is_none_or(|batch| batch.keys == opcode_keys)
             && next.canonical_xml() == self.canonical_xml()
             && next.snapshot(project)? == self.snapshot(project)?
         {
             return Ok(None);
         }
-        Ok(prepared)
+        Ok(prepared.map(|effect| PreparedEffect {
+            effect,
+            opcode_keys: opcode_batch
+                .and_then(|batch| (batch.keys != opcode_keys).then_some(batch.keys)),
+        }))
     }
 
     pub(super) fn canonical_xml(&self) -> String {
