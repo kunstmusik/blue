@@ -541,14 +541,34 @@ impl ProjectEditor {
         cx: &mut Context<Self>,
     ) {
         match change {
+            StructureChange::Added { target } if target.starts_with("placement:") => {
+                self.reset_draft(window, cx);
+                if let Some(key) = self
+                    .history()
+                    .and_then(|h| h.document().structure_placement_key(target))
+                {
+                    let object = Target::Object(key);
+                    cx.emit(self.selection(object, cx));
+                }
+            }
             StructureChange::Added { target } => {
                 let target = Target::Score(target.clone());
                 self.build_draft(Some(&target), window, cx);
                 cx.emit(self.selection(target, cx));
             }
-            StructureChange::Removed { target } => {
-                self.session.selected.retain(|id| id != target);
-                let removed_selection = self.selected_score() == Some(target.as_str());
+            StructureChange::Removed { .. }
+            | StructureChange::GroupAdded { .. }
+            | StructureChange::GroupMoved { .. }
+            | StructureChange::GroupRenamed { .. }
+            | StructureChange::GroupRemoved { .. }
+            | StructureChange::LayerAdded { .. }
+            | StructureChange::LayerMoved { .. }
+            | StructureChange::LayerRemoved { .. } => {
+                // Removing a parent also detaches all selected descendants.
+                let available = |id: &str| self.session.targets.iter().any(|item| item.id == id);
+                let removed_selection = self.inspection.is_none()
+                    && self.selected_score().is_some_and(|id| !available(id));
+                self.session.selected.retain(|id| available(id));
                 self.reset_draft(window, cx);
                 if removed_selection && let Some(selected) = self.selected_score() {
                     self.session.selected = vec![selected.to_owned()];

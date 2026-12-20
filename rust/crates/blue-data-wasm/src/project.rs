@@ -306,7 +306,7 @@ impl Project {
         Ok(serde_json::to_string(&self.0.editable_score_layers())?)
     }
 
-    /// Create, duplicate or delete a GenericScore with a revision-bound patch.
+    /// Author score groups, layers and placements with a revision-bound patch.
     #[wasm_bindgen(js_name=applyStructure)]
     pub fn apply_structure(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Structure(serde_json::from_str(patch)?);

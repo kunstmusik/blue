@@ -3,6 +3,7 @@ use super::super::{BlueData, ProjectDocument};
 use super::Group;
 use super::layers::LayerMuteSoloAuthority;
 use super::nodes::{KeyedNode, ScoreNodeKind};
+use super::structure::NewPlacement;
 use crate::project::{ClipKey, GroupKey, LayerKey, PlacementKey};
 use serde::Serialize;
 use std::sync::Arc;
@@ -52,6 +53,12 @@ pub struct KeyedTimelineGroup {
 pub struct KeyedTimelineLayer {
     pub key: LayerKey,
     pub accepts_new_phrase: bool,
+    #[serde(skip)]
+    pub accepts_new_piano_roll: bool,
+    #[serde(skip)]
+    pub accepts_new_pattern_object: bool,
+    #[serde(skip)]
+    pub accepts_new_poly_object: bool,
     pub name: String,
     pub muted: bool,
     pub solo: bool,
@@ -76,6 +83,9 @@ pub struct KeyedTimelineObject {
     pub duration_beats: f64,
     pub color: i32,
     pub target: Option<String>,
+    /// A non-GenericScore placement eligible for the structural Remove command.
+    #[serde(skip)]
+    pub can_remove_object: bool,
     pub layers: Vec<KeyedTimelineLayer>,
 }
 
@@ -151,6 +161,7 @@ impl ProjectDocument {
             .score
             .layer_controls(node.node.0, &path, &project.mixer)
             .expect("a container's child is a layer or pattern row");
+        let direct_placements = !project.score.in_pattern_group(&path);
         let mut objects = vec![];
         let mut clips = vec![];
         for child in node.children() {
@@ -167,15 +178,19 @@ impl ProjectDocument {
                     });
                 }
                 ScoreNodeKind::Placement(_) => {
-                    objects.push(self.timeline_object(project, document, child));
+                    objects.push(self.timeline_object(project, document, child, direct_placements));
                 }
                 _ => unreachable!("a row contains only placements and clips"),
             }
         }
         let (muted, solo) = controls.effective_flags;
+        let accepts = |kind| project.score.check_new_placement(&path, kind).is_ok();
         KeyedTimelineLayer {
             key: LayerKey::new(document, node.key),
-            accepts_new_phrase: project.score.accepts_new_phrase(&path),
+            accepts_new_phrase: accepts(NewPlacement::Generic),
+            accepts_new_piano_roll: accepts(NewPlacement::PianoRoll),
+            accepts_new_pattern_object: accepts(NewPlacement::PatternObject),
+            accepts_new_poly_object: accepts(NewPlacement::PolyObject),
             name: controls.name.to_owned(),
             muted,
             solo,
@@ -195,6 +210,7 @@ impl ProjectDocument {
         project: &BlueData,
         document: &Arc<str>,
         node: KeyedNode<'_>,
+        direct_placement: bool,
     ) -> KeyedTimelineObject {
         let ScoreNodeKind::Placement(object) = node.node.0 else {
             unreachable!("a row's child is a placement");
@@ -207,6 +223,7 @@ impl ProjectDocument {
             duration_beats: object.basic.duration.beats,
             color: object.basic.background_color,
             target: node.node.phrase().map(|_| self.target_id(node.key)),
+            can_remove_object: direct_placement && object.can_remove_structure(),
             layers: node
                 .children()
                 .map(|child| self.timeline_layer(project, document, child))

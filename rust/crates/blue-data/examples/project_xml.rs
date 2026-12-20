@@ -2,9 +2,11 @@
 mod arrangement_exercise;
 mod mixer_exercise;
 mod project_opcode_exercise;
+mod structure_authoring;
 use arrangement_exercise::{ArrangementStep, exercise_arrangement};
 use mixer_exercise::{MixerStep, exercise_mixer};
 use project_opcode_exercise::{ProjectOpcodeStep, exercise_project_opcodes};
+use structure_authoring::{AuthoringStep, exercise_authoring};
 
 use blue_data::project::{
     AutomationEdit, AutomationRangeLine, AutomationRangeRow, AutomationRangeTransform,
@@ -52,6 +54,8 @@ struct Case {
     placement_edits: Option<Vec<PlacementEdit>>,
     #[serde(rename = "structureStart")]
     structure_start: Option<f64>,
+    #[serde(rename = "authoringSteps")]
+    authoring_steps: Option<Vec<AuthoringStep>>,
     #[serde(rename = "layerSteps")]
     layer_steps: Option<Vec<LayerStep>>,
     #[serde(rename = "selectionCase")]
@@ -1161,6 +1165,12 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         assert!(doc.prepare_scheduled_score().is_err());
         let ordinary = doc.to_realtime_engine_plan().is_ok();
         return json!({"report": report, "scheduledScore": {"ordinary": ordinary}});
+    }
+    if let Some(steps) = case.authoring_steps {
+        return json!({
+            "report": report,
+            "authoring": exercise_authoring(doc, steps, &case.name),
+        });
     }
     if let Some(edits) = case.pattern_grid_steps {
         return json!({

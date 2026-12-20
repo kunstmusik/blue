@@ -15,7 +15,7 @@ import { projectCases4 } from './project4.mjs';
 import { markerCases, markerReference } from './markers18.mjs';
 import { projectOpcodeCases, projectOpcodeReference } from './project-opcodes.mjs';
 import { placementCases, placementReference } from './placement19.mjs';
-import { structureCases, structureReference } from './structure20.mjs';
+import { authoringReference, structureCases, structureReference } from './structure20.mjs';
 import { layerCases, layerReference } from './layers21.mjs';
 import { selectionEditCases, selectionReference } from './selections22.mjs';
 import { objectPropertyCases, objectPropertiesReference } from './object-properties23.mjs';
@@ -56,6 +56,8 @@ const {
   GenericInstrument,
   BlueSynthBuilder,
   PolyObject,
+  PianoRoll,
+  PatternObject,
   TrackLayerGroup,
   PatternsLayerGroup,
   beatsToDuration,
@@ -105,15 +107,24 @@ function timelineReference(score) {
   function object(item) {
     const name = item.getName();
     const generic = item instanceof GenericScore;
-    assert.ok(generic || item instanceof PolyObject);
+    const container = item instanceof PolyObject;
+    assert.ok(generic || container || item instanceof PianoRoll || item instanceof PatternObject);
     return {
       name,
-      kind: generic ? 'blue.soundObject.GenericScore' : 'blue.soundObject.PolyObject',
+      kind:
+        'blue.soundObject.' +
+        (generic
+          ? 'GenericScore'
+          : container
+            ? 'PolyObject'
+            : item instanceof PianoRoll
+              ? 'PianoRoll'
+              : 'PatternObject'),
       startBeat: item.getStartTime().toBeats(context),
       durationBeats: item.getSubjectiveDuration().toBeats(context),
       color: item.getBackgroundColor() | 0,
       target: generic ? targets.push({ name, text: item.getScoreText() }) - 1 : null,
-      layers: generic ? [] : layers(item),
+      layers: container ? layers(item) : [],
     };
   }
   function layers(group) {
@@ -267,6 +278,16 @@ export function projectSuite(matches, prefixes = new Map()) {
           scheduledScore: scheduledScoreReference(p, options.scheduledScoreMoves),
         });
       }
+    } else if (options?.authoringSteps) {
+      const { authoringSteps } = options;
+      const prefix = prefixes.get(name) ?? randomUUID();
+      const project = load(xml);
+      if (!xml.includes('<mixer')) assignIds(project, prefix);
+      cases.push({ name, xml, edit: {}, prefix, authoringSteps });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        authoring: authoringReference(project, authoringSteps, load, timelineReference),
+      });
     } else if (options?.patternGridSteps) {
       cases.push({
         name,
@@ -1038,6 +1059,11 @@ function verifyProjects(host, results, cases, expected) {
     const reference = expected[i];
     if (reference?.scheduledScore) {
       assert.deepEqual(result, reference, label);
+      continue;
+    }
+    if (reference?.authoring) {
+      assert.deepEqual(result.report, reference.report, label);
+      verifyStructure(result.authoring, reference.authoring, label);
       continue;
     }
     if (reference?.patternGrid) {

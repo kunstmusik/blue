@@ -15,7 +15,7 @@ pub(super) const GENERIC: &str = "blue.orchestra.GenericInstrument";
 const PYTHON: &str = "blue.orchestra.PythonInstrument";
 const JS: &str = "blue.orchestra.JavaScriptInstrument";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Arrangement(Vec<Assignment>);
 impl Arrangement {
     pub fn read(node: &Element, warnings: &mut Vec<Issue>, id_prefix: &str) -> Result<Self> {

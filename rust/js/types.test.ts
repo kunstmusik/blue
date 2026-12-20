@@ -35,6 +35,7 @@ import {
   type ScheduledScore,
   type SendTransfer,
   type StandaloneCsdResult,
+  type StructureEdit,
 } from '@blue/project-wasm';
 
 export async function check(bindings: ProjectBindings, host: HostSession, xml: string) {
@@ -523,6 +524,46 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyStructure({ document, revision, op: { type: 'create', target: layer.id } });
       // @ts-expect-error structural edits do not accept history-only operations
       project.applyStructure({ document, revision, op: { type: 'restore', target: layer.id } });
+    }
+    {
+      const [group] = project.keyedScoreTimeline();
+      const [layer] = group.layers;
+      const [object] = layer.objects;
+      const { document, revision } = project.patch(null, {});
+      const ops: StructureEdit[] = [
+        { type: 'createPianoRoll', layer: layer.key, start: 0 },
+        { type: 'createPatternObject', layer: layer.key, start: 1.25 },
+        { type: 'createPolyObject', layer: layer.key, start: 0 },
+        { type: 'addGroup', groupType: 'polyObject', index: 0 },
+        { type: 'addGroup', groupType: 'track', index: 1 },
+        { type: 'addGroup', groupType: 'patterns', index: 2 },
+        { type: 'moveGroup', group: group.key, index: 0 },
+        { type: 'renameGroup', group: group.key, name: 'Study' },
+        { type: 'removeGroup', group: group.key },
+        { type: 'addLayer', group: group.key, index: 0 },
+        { type: 'moveLayer', layer: layer.key, index: 1 },
+        { type: 'removeLayer', layer: layer.key },
+        { type: 'delete', target: object.key },
+      ];
+      for (const op of ops) project.applyStructure({ document, revision, op });
+      project.applyStructure({
+        document,
+        revision,
+        // @ts-expect-error Adding a group requires a supported group type
+        op: { type: 'addGroup', groupType: 'audio', index: 0 },
+      });
+      project.applyStructure({
+        document,
+        revision,
+        // @ts-expect-error Layer insertion uses a named group key
+        op: { type: 'addLayer', layer: layer.key, index: 1 },
+      });
+      project.applyStructure({
+        document,
+        revision,
+        // @ts-expect-error A created PianoRoll needs an authored start
+        op: { type: 'createPianoRoll', layer: layer.key },
+      });
     }
     for (const { id, height, defaultHeight, muteSoloAuthority } of project.scoreLayerTargets()) {
       const { document, revision } = project.patch(null, {});

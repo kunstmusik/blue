@@ -103,6 +103,8 @@ Update the [Electron parity inventory](electron-parity.md) with each phase, incl
 
 ### Phase 81.5 — Score authoring from New Project
 
+[Checks and remaining differences](specs/desktop-workbench/evidence.md#phase-815-score-authoring)
+
 1. Compare absent and empty Score and arrangement sections with both loaders. Enable the [Score Manager](../packages/blue-app/src/renderer/components/workbench/panels/score/ScoreManagerDialog.tsx) and layer/group insertion, removal and reordering. Verify stable identities, nested references, cancellation, history and save/reopen.
 2. Expand [Add SoundObject](../packages/blue-app/src/renderer/components/workbench/panels/score/layer-groups/ScoreTimeCanvasContextMenus.tsx) from GenericScore to PianoRoll, PatternObject and nested PolyObject. Track all fourteen choices individually in the [matrix](electron-parity.md#score-creation-matrix).
 3. Begin the [cumulative desktop acceptance](electron-parity.md#cumulative-desktop-acceptance) from a new project. Keep later steps open until tempo and meter, Play and verified WAV export work from within the app.

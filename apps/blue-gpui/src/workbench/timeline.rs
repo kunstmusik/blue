@@ -4,6 +4,7 @@ mod curves;
 use curves::{CurveDisplay, CurveFrame};
 mod drag;
 mod layer_controls;
+mod manager;
 use crate::style::{palette, unit};
 use drag::{DragGuard, DragSpace};
 pub(super) use layer_controls::automation::AutomationRequest;
@@ -270,6 +271,8 @@ impl EventEmitter<ProjectOperation> for Timeline {}
 struct Location(usize, usize, usize);
 
 struct ScorePaint<'a> {
+    host: AnyWindowHandle,
+    root: Option<EntityId>,
     axis: Axis,
     rem: Pixels,
     layout: &'a ScoreLayout,
@@ -314,6 +317,7 @@ pub(super) struct Timeline {
     placement_focus: FocusHandle,
     structure_generation: u64,
     structure_popup: Option<structure::OpenMenu>,
+    manager: Option<manager::OpenManager>,
     layer_activity: Option<LayerActivity>,
     automation: AutomationUi,
     curves: CurveDisplay,
@@ -417,6 +421,7 @@ impl Timeline {
             placement_focus: cx.focus_handle(),
             structure_generation: 0,
             structure_popup: None,
+            manager: None,
             layer_activity: None,
             automation,
             curves,
@@ -557,6 +562,29 @@ impl Timeline {
         axis
     }
 
+    fn highlight_block(
+        &self,
+        item: &TimelineObject,
+        highlighted: &HashSet<&str>,
+        cx: &App,
+    ) -> bool {
+        if self
+            .structure_popup
+            .as_ref()
+            .is_some_and(|popup| !popup.targets.is_empty())
+        {
+            return match &item.target {
+                Some(id) => highlighted.contains(id.as_str()),
+                None => highlighted.contains(item.key.to_opaque_id().as_str()),
+            };
+        }
+        self.project.read(cx).inspected_object() == Some(&item.key)
+            || item
+                .target
+                .as_deref()
+                .is_some_and(|id| highlighted.contains(id))
+    }
+
     fn block(
         &self,
         placement: BarPlacement,
@@ -591,11 +619,7 @@ impl Timeline {
         let selected = if self.curves.mode == curves::ScoreMode::MultiLine {
             self.multi.selected(&key.to_opaque_id())
         } else {
-            self.project.read(cx).inspected_object() == Some(&key)
-                || item
-                    .target
-                    .as_deref()
-                    .is_some_and(|id| paint.highlighted.contains(id))
+            self.highlight_block(item, paint.highlighted, cx)
         };
         let target = item.target.clone();
         let name = if item.name.is_empty() {
@@ -689,11 +713,7 @@ impl Timeline {
     ) -> impl IntoElement + use<> {
         let LayerPosition(g, l) = position;
         let ScorePaint {
-            axis,
-            rem,
-            layout,
-            selection,
-            ..
+            axis, rem, layout, ..
         } = *paint;
         let placement_enabled = section.placement_enabled;
         let clips: Vec<_> = layer
@@ -746,7 +766,7 @@ impl Timeline {
             .layer_height(layer)
             .max(crate::style::rem_value(minimum as f32));
         let lane_height = row_height / count as f32;
-        let scope = self.structure_scope(placement_enabled, axis, selection, cx);
+        let scope = self.structure_scope(placement_enabled, paint, cx);
         let layer_id = layer.key.to_opaque_id();
         let bounds = |(start, duration), lane| {
             let (left, width) = axis.bounds_at(start, duration);
@@ -773,7 +793,17 @@ impl Timeline {
         let blank = if layer.accepts_new_phrase
             && let Some(scope) = &scope
         {
-            self.structure_menu(blank, scope, StructureMenu::Layer { layer: layer_id }, cx)
+            self.structure_menu(
+                blank,
+                scope,
+                StructureMenu::Layer {
+                    layer: layer_id,
+                    pattern: layer.accepts_new_pattern_object,
+                    piano: layer.accepts_new_piano_roll,
+                    poly: layer.accepts_new_poly_object,
+                },
+                cx,
+            )
         } else {
             blank.into_any_element()
         };
@@ -855,6 +885,12 @@ impl Timeline {
                                     target: target.clone(),
                                     eligible: layer.accepts_new_phrase,
                                 },
+                                cx,
+                            ),
+                            (Some(scope), None) if item.can_remove_object => self.structure_menu(
+                                block,
+                                scope,
+                                StructureMenu::Placement(item.key.to_opaque_id()),
                                 cx,
                             ),
                             _ => block.into_any_element(),
@@ -1095,6 +1131,8 @@ impl Render for Timeline {
             .map(String::as_str)
             .collect();
         let paint = ScorePaint {
+            host: window.window_handle(),
+            root: crate::window_content_id(window, cx),
             axis,
             rem: window.rem_size(),
             layout: &layout,

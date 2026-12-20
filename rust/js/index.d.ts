@@ -532,10 +532,22 @@ export interface EditableScoreLayer {
   path: number[];
 }
 
+export type ScoreGroupType = 'polyObject' | 'track' | 'patterns';
+
 export type StructureEdit =
   | { type: 'create'; layer: string; start: number }
+  | { type: 'createPianoRoll'; layer: string; start: number }
+  | { type: 'createPatternObject'; layer: string; start: number }
+  | { type: 'createPolyObject'; layer: string; start: number }
   | { type: 'duplicate'; target: string }
-  | { type: 'delete'; target: string };
+  | { type: 'delete'; target: string }
+  | { type: 'addGroup'; groupType: ScoreGroupType; index: number }
+  | { type: 'moveGroup'; group: string; index: number }
+  | { type: 'renameGroup'; group: string; name: string }
+  | { type: 'removeGroup'; group: string }
+  | { type: 'addLayer'; group: string; index: number }
+  | { type: 'moveLayer'; layer: string; index: number }
+  | { type: 'removeLayer'; layer: string };
 
 export interface StructurePatch {
   document: string;

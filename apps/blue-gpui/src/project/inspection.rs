@@ -106,7 +106,8 @@ impl ProjectEditor {
 
     pub(super) fn refresh_inspection(&mut self, change: Option<&ChangeKind>) {
         if let Some(inspection) = &self.inspection
-            && !matches!(inspection.editor, ObjectEditor::Group)
+            && (!matches!(inspection.editor, ObjectEditor::Group)
+                || matches!(change, Some(ChangeKind::Structure(_))))
         {
             self.inspection = self.inspect(&inspection.key, change);
         }

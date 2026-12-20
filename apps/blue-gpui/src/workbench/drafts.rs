@@ -4,7 +4,15 @@ use super::{
 };
 use gpui_kit::*;
 
+const MANAGER_PENDING: &str = "Finish the Score Manager rename or press Escape in its field first.";
+
 impl Workbench {
+    fn manager_rename_pending(&self, cx: &App) -> bool {
+        self.timeline
+            .as_ref()
+            .is_some_and(|t| t.read(cx).manager_rename_pending(cx))
+    }
+
     pub(super) fn prepare_mixer_control(
         &mut self,
         window: &mut Window,
@@ -23,6 +31,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.manager_rename_pending(cx) {
+            files::alert(MANAGER_PENDING, window, cx);
+            return false;
+        }
         if !self.settle_editor_drafts(window, cx) {
             return false;
         }
@@ -56,7 +68,9 @@ impl Workbench {
     pub(super) fn timeline_renaming(&self, cx: &App) -> bool {
         self.timeline.as_ref().is_some_and(|timeline| {
             let timeline = timeline.read(cx);
-            timeline.marker_renaming() || timeline.layer_renaming()
+            timeline.marker_renaming()
+                || timeline.layer_renaming()
+                || timeline.manager_rename_pending(cx)
         })
     }
 
@@ -115,6 +129,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.owns_project_window(window, cx) {
+            return false;
+        }
+        if self.manager_rename_pending(cx) {
+            files::alert(MANAGER_PENDING, window, cx);
             return false;
         }
         let Playback::Project(preview) = &self.playback else {
@@ -242,7 +260,9 @@ impl Workbench {
             EditOwner::Effect(target) => Some(target),
             _ => None,
         };
-        let conflict = if self.other_effect_dirty(effect, cx) {
+        let conflict = if self.manager_rename_pending(cx) {
+            Some(MANAGER_PENDING)
+        } else if self.other_effect_dirty(effect, cx) {
             Some(
                 "Finish the edit in the effect window or press Escape there before applying another change.",
             )

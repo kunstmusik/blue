@@ -1,6 +1,7 @@
 use blue_data::project::{
-    ChangeKind, ProjectChange, ProjectDocument, ProjectEdit, ProjectOperation, StructureChange,
-    StructureEdit, StructurePatch,
+    ChangeKind, EditError, PatternCell, PatternGridEdit, PianoFieldType, PianoRollEdit,
+    ProjectChange, ProjectDocument, ProjectEdit, ProjectOperation, StructureChange, StructureEdit,
+    StructurePatch,
 };
 
 const XML: &str = include_str!("../../../fixtures/targets.blue");
@@ -452,6 +453,37 @@ fn structure_wire_rejects_ambiguous_and_forged_operations() {
     assert!(
         matches!(parsed.op, StructureEdit::Create { layer: id, start } if id == layer && start == 0.5)
     );
+    for (op, name) in [
+        (
+            StructureEdit::CreatePianoRoll {
+                layer: layer.clone(),
+                start: 0.5,
+            },
+            "createPianoRoll",
+        ),
+        (
+            StructureEdit::CreatePatternObject {
+                layer: layer.clone(),
+                start: 0.5,
+            },
+            "createPatternObject",
+        ),
+        (
+            StructureEdit::CreatePolyObject {
+                layer: layer.clone(),
+                start: 0.5,
+            },
+            "createPolyObject",
+        ),
+    ] {
+        let wire = serde_json::to_value(doc.structure_patch(op)).unwrap();
+        assert_eq!(
+            wire["op"],
+            serde_json::json!({"type":name,"layer":layer,"start":0.5})
+        );
+        let parsed = serde_json::from_value::<StructurePatch>(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+    }
     for wire in [
         r#"["d",0,{"type":"delete","target":"x"}]"#,
         r#"{"document":"d","revision":0,"op":["delete","x"]}"#,
@@ -501,6 +533,21 @@ fn a_layer_without_room_for_another_xml_level_cannot_accept_a_phrase() {
     assert_eq!(save(&doc), before);
     let deepest = doc.editable_score_layers().pop().unwrap();
     assert_eq!(deepest.path.len(), 60);
+    for edit in [
+        StructureEdit::CreatePianoRoll {
+            layer: deepest.id.clone(),
+            start: 0.,
+        },
+        StructureEdit::CreatePatternObject {
+            layer: deepest.id.clone(),
+            start: 0.,
+        },
+    ] {
+        let patch = operation(&doc, edit);
+        assert_eq!(doc.submit(patch).unwrap_err(), EditError::LayerXmlLimit);
+        assert_eq!(doc.history_state(), state);
+        assert_eq!(save(&doc), before);
+    }
     submit(
         &mut doc,
         StructureEdit::Create {
@@ -510,4 +557,221 @@ fn a_layer_without_room_for_another_xml_level_cannot_accept_a_phrase() {
     );
     let after = doc.project().unwrap().checked_save_xml().unwrap();
     assert_eq!(save(&load(&after)), after);
+}
+
+#[test]
+fn new_sound_objects_are_editable_and_nested_removal_restores_every_key() {
+    let mut document = load(&layer_contents(
+        "<backgroundColor>1193046</backgroundColor>",
+    ));
+    let before = document.history_state();
+    let root_layer = document.editable_score_layers().remove(0).id;
+    let poly_edit = StructureEdit::CreatePolyObject {
+        layer: root_layer,
+        start: 1.25,
+    };
+    assert_eq!(poly_edit.label(), "Add PolyObject");
+    let poly = submit(&mut document, poly_edit);
+    assert_ne!(document.history_state(), before);
+    let poly_id = added(&poly);
+    let groups = document.keyed_score_timeline();
+    let container = &groups[0].layers[0].objects[0];
+    assert_eq!(container.key.to_opaque_id(), poly_id);
+    assert_eq!(
+        document.structure_placement_key(poly_id),
+        Some(container.key.clone())
+    );
+    assert_eq!(container.name, "PolyObject");
+    assert_eq!(container.start_beat, 1.25);
+    assert_eq!(container.duration_beats, 4.);
+    assert_eq!(container.color, 0x0012_3456);
+    assert_eq!(container.layers.len(), 1);
+    assert_eq!(container.layers[0].name, "");
+    let nested_layer = container.layers[0].key.to_opaque_id();
+
+    let piano = submit(
+        &mut document,
+        StructureEdit::CreatePianoRoll {
+            layer: nested_layer.clone(),
+            start: 0.5,
+        },
+    );
+    let piano_id = added(&piano);
+    let roll = document.piano_roll(piano_id).unwrap();
+    assert!(roll.notes.is_empty());
+    assert_eq!(roll.template, "i <INSTR_ID> <START> <DUR> <FREQ> <AMP>");
+    assert_eq!(roll.instrument_id, "1");
+    assert_eq!(roll.scale_name, "12TET");
+    assert_eq!(roll.duration_beats, 4.);
+    assert_eq!(roll.field_definitions.len(), 1);
+    let amp = &roll.field_definitions[0];
+    assert_eq!(amp.field_name, "AMP");
+    assert_eq!(amp.field_type, PianoFieldType::Continuous);
+    assert_eq!(
+        (amp.min_value, amp.max_value, amp.default_value),
+        (0., 1., 1.)
+    );
+    let add_note = document.piano_roll_patch(
+        piano_id.into(),
+        PianoRollEdit::AddNote {
+            start: 0.,
+            duration: 0.5,
+            octave: 8,
+            scale_degree: 0,
+        },
+    );
+    document
+        .submit(ProjectOperation::PianoRoll(add_note))
+        .unwrap()
+        .unwrap();
+    let note_keys = document.piano_note_keys(piano_id).unwrap();
+    assert_eq!(note_keys.len(), 1);
+
+    let pattern = submit(
+        &mut document,
+        StructureEdit::CreatePatternObject {
+            layer: nested_layer,
+            start: 2.,
+        },
+    );
+    let pattern_id = added(&pattern);
+    let grid = document.pattern_grid(pattern_id).unwrap();
+    assert_eq!((grid.beats, grid.subdivisions), (4, 4));
+    assert!(grid.rows.is_empty());
+    for edit in [
+        PatternGridEdit::AddRow {},
+        PatternGridEdit::SetRowScore {
+            row: 0,
+            score: "i1 0 0.5 551 0.25".into(),
+        },
+        PatternGridEdit::SetSteps {
+            cells: vec![PatternCell { row: 0, step: 0 }],
+            enabled: true,
+        },
+    ] {
+        let patch = document.pattern_grid_patch(pattern_id.into(), edit);
+        document
+            .submit(ProjectOperation::PatternGrid(patch))
+            .unwrap()
+            .unwrap();
+    }
+
+    let saved = document.project().unwrap().checked_save_xml().unwrap();
+    let saved_state = document.history_state();
+    let saved_views = document.keyed_score_timeline();
+    let saved_csd = [document.to_csd().unwrap(), document.to_disk_csd().unwrap()];
+    assert!(saved_csd.iter().all(|csd| csd.contains("551")));
+    let reloaded = load(&saved);
+    assert_eq!(save(&reloaded), saved);
+    assert_eq!(reloaded.to_csd().unwrap(), saved_csd[0]);
+    assert_eq!(reloaded.to_disk_csd().unwrap(), saved_csd[1]);
+    assert!(reloaded.structure_placement_key(poly_id).is_none());
+    assert_eq!(reloaded.piano_roll_targets().len(), 1);
+    assert_eq!(reloaded.pattern_grid_targets().len(), 1);
+
+    let delete = StructureEdit::Delete {
+        target: poly_id.into(),
+    };
+    assert_eq!(delete.label(), "Remove SoundObject");
+    let revision = document.revision();
+    let deleted = submit(&mut document, delete.clone());
+    assert_eq!(removed(&deleted), poly_id);
+    assert!(document.structure_placement_key(poly_id).is_none());
+    assert!(document.piano_roll(piano_id).is_err());
+    assert!(document.pattern_grid(pattern_id).is_err());
+    assert!(
+        document.keyed_score_timeline()[0].layers[0]
+            .objects
+            .is_empty()
+    );
+    assert_ne!(document.history_state(), saved_state);
+
+    let restore = document.replay(&deleted.inverse).unwrap();
+    assert_eq!(added(&restore), poly_id);
+    assert_eq!(document.history_state(), saved_state);
+    assert!(document.revision() > revision);
+    assert_eq!(document.keyed_score_timeline(), saved_views);
+    assert_eq!(document.piano_note_keys(piano_id).unwrap(), note_keys);
+    assert_eq!(save(&document), saved);
+    assert_eq!(document.to_csd().unwrap(), saved_csd[0]);
+    let redo = document.replay(&restore.inverse).unwrap();
+    assert_eq!(removed(&redo), poly_id);
+    let rejected = operation(&document, delete);
+    assert_eq!(
+        document.submit(rejected).unwrap_err(),
+        EditError::InvalidStructurePlacement
+    );
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(document.keyed_score_timeline(), saved_views);
+}
+
+#[test]
+fn tracks_accept_piano_rolls_and_patterns_but_not_poly_objects() {
+    let mut document = load(&append_group(&format!("{TRACK}{END_TRACK}")));
+    let groups = document.keyed_score_timeline();
+    let track = &groups[1].layers[0];
+    assert!(track.accepts_new_piano_roll);
+    assert!(track.accepts_new_pattern_object);
+    assert!(!track.accepts_new_poly_object);
+    let layer = track.key.to_opaque_id();
+    let initial = document.history_state();
+    let revision = document.revision();
+    let rejected = operation(
+        &document,
+        StructureEdit::CreatePolyObject {
+            layer: layer.clone(),
+            start: 0.,
+        },
+    );
+    assert_eq!(
+        document.submit(rejected).unwrap_err(),
+        EditError::TrackPolyObject
+    );
+    assert_eq!(document.history_state(), initial);
+    assert_eq!(document.revision(), revision);
+
+    for edit in [
+        StructureEdit::CreatePianoRoll {
+            layer: layer.clone(),
+            start: 0.,
+        },
+        StructureEdit::CreatePatternObject { layer, start: 0.75 },
+    ] {
+        let created = submit(&mut document, edit);
+        let redo = document.replay(&created.inverse).unwrap();
+        assert_eq!(removed(&redo), added(&created));
+        let restored = document.replay(&redo.inverse).unwrap();
+        assert_eq!(added(&restored), added(&created));
+    }
+    let saved = document.project().unwrap().checked_save_xml().unwrap();
+    assert_eq!(save(&load(&saved)), saved);
+}
+
+#[test]
+fn a_nested_automation_link_blocks_placement_deletion() {
+    let gain = include_str!("../../../fixtures/automation-gain.blue");
+    let xml = gain.replacen(LAYER_START, &format!(
+        r#"{LAYER_START}<soundObject type="PolyObject"><soundLayer>
+        <soundObject type="PolyObject"><soundLayer><parameterId>study-gain</parameterId></soundLayer></soundObject>
+        </soundLayer></soundObject>"#
+    ), 1);
+    let mut document = load(&xml);
+    let groups = document.keyed_score_timeline();
+    let poly = &groups[0].layers[0].objects[0];
+    assert_eq!(poly.kind, "blue.soundObject.PolyObject");
+    assert!(!poly.can_remove_object);
+    let initial = document.history_state();
+    let before = save(&document);
+    let delete = operation(
+        &document,
+        StructureEdit::Delete {
+            target: poly.key.to_opaque_id(),
+        },
+    );
+    assert_eq!(
+        document.submit(delete).unwrap_err(),
+        EditError::LinkedScoreStructure
+    );
+    assert_eq!(document.history_state(), initial);
+    assert_eq!(save(&document), before);
 }

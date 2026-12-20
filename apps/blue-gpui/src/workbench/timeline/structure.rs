@@ -8,6 +8,9 @@ use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone)]
 pub(super) struct StructureScope {
+    host: AnyWindowHandle,
+    root: EntityId,
+    inspected: Option<PlacementKey>,
     document: String,
     revision: u32,
     path: Vec<PlacementKey>,
@@ -16,12 +19,25 @@ pub(super) struct StructureScope {
 }
 
 pub(super) enum StructureMenu {
-    Layer { layer: String },
-    Object { target: String, eligible: bool },
+    Layer {
+        layer: String,
+        pattern: bool,
+        piano: bool,
+        poly: bool,
+    },
+    Placement(String),
+    Object {
+        target: String,
+        eligible: bool,
+    },
 }
 
 enum Choices {
-    Create(StructureEdit, Option<ScoreClipboardRequest>),
+    Create(
+        Vec<(&'static str, StructureEdit)>,
+        Option<ScoreClipboardRequest>,
+    ),
+    Remove(String),
     Object {
         targets: Vec<String>,
         eligible: bool,
@@ -40,6 +56,26 @@ pub(super) struct OpenMenu {
 }
 
 impl Timeline {
+    pub(super) fn structure_host_changed(
+        &mut self,
+        host: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .structure_popup
+            .as_ref()
+            .is_some_and(|p| Some(p.scope.host) != host)
+        {
+            self.structure_generation += 1;
+            if let Some(open) = self.structure_popup.take() {
+                cx.defer(move |cx| {
+                    let _ = open.popup.update(cx, |_, cx| cx.emit(DismissEvent));
+                });
+                cx.notify();
+            }
+        }
+    }
+
     // Keep the trigger in place during playback. An external scroll, zoom,
     // layout or project change must also revoke a hidden Kit popup.
     pub(super) fn open_menu_axis(
@@ -49,7 +85,7 @@ impl Timeline {
     ) -> Option<Axis> {
         let open = self.structure_popup.as_ref()?;
         if open.popup.upgrade().is_some()
-            && self.structure_current(&open.scope, cx)
+            && self.structure_current(&open.scope, window, cx)
             && open.rem == window.rem_size()
             && open.bounds == self.scroll.bounds()
             && open.offset == self.scroll.offset()
@@ -74,8 +110,7 @@ impl Timeline {
     pub(super) fn structure_scope(
         &self,
         allowed: bool,
-        axis: Axis,
-        selection: &Rc<[String]>,
+        paint: &ScorePaint<'_>,
         cx: &Context<Self>,
     ) -> Option<StructureScope> {
         if !self.placement_mode() || !allowed {
@@ -87,14 +122,21 @@ impl Timeline {
             document: transport.patch.document.clone(),
             revision: transport.patch.revision,
             path: self.path.clone(),
-            axis,
-            selection: selection.clone(),
+            axis: paint.axis,
+            selection: paint.selection.clone(),
+            host: paint.host,
+            root: paint.root?,
+            inspected: project.inspected_object().cloned(),
         })
     }
 
-    fn structure_current(&self, scope: &StructureScope, cx: &App) -> bool {
+    fn structure_current(&self, scope: &StructureScope, window: &Window, cx: &App) -> bool {
         let project = self.project.read(cx);
         self.placement_mode()
+            && scope.host == window.window_handle()
+            && Some(scope.root) == crate::window_content_id(window, cx)
+            && self.curve_host(window, cx)
+            && project.inspected_object() == scope.inspected.as_ref()
             && self.path == scope.path
             && self.gesture.is_none()
             && self.marker_activity.is_none()
@@ -112,9 +154,10 @@ impl Timeline {
         scope: &StructureScope,
         generation: u64,
         op: StructureEdit,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.structure_generation != generation || !self.structure_current(scope, cx) {
+        if self.structure_generation != generation || !self.structure_current(scope, window, cx) {
             return;
         }
         self.structure_generation += 1;
@@ -158,11 +201,17 @@ impl Timeline {
                 if s.marker_activity.take().is_some() {
                     cx.notify();
                 }
-                if had_placement || preview || !s.structure_current(&scope, cx) {
+                if had_placement || preview || !s.structure_current(&scope, window, cx) {
                     return;
                 }
                 let choices = match &target {
-                    StructureMenu::Layer { layer } => {
+                    StructureMenu::Placement(target) => Choices::Remove(target.clone()),
+                    StructureMenu::Layer {
+                        layer,
+                        pattern,
+                        piano,
+                        poly,
+                    } => {
                         let axis = scope.axis;
                         let Some(t) = s.project.read(cx).transport() else {
                             return;
@@ -172,13 +221,41 @@ impl Timeline {
                         let paste =
                             s.paste_point(axis, layer.clone(), event.position.x, window, cx);
                         let request = paste.as_ref().and_then(|point| s.paste_command(point, cx));
-                        Choices::Create(
+                        let mut options = vec![(
+                            "GenericScore",
                             StructureEdit::Create {
                                 layer: layer.clone(),
                                 start,
                             },
-                            request,
-                        )
+                        )];
+                        if *pattern {
+                            options.push((
+                                "PatternObject",
+                                StructureEdit::CreatePatternObject {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ));
+                        }
+                        if *piano {
+                            options.push((
+                                "PianoRoll",
+                                StructureEdit::CreatePianoRoll {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ));
+                        }
+                        if *poly {
+                            options.push((
+                                "PolyObject",
+                                StructureEdit::CreatePolyObject {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ));
+                        }
+                        Choices::Create(options, request)
                     }
                     StructureMenu::Object { target, eligible } => {
                         let selected = s.visible_selection(cx);
@@ -203,7 +280,7 @@ impl Timeline {
             if !timeline.upgrade().is_some_and(|timeline| {
                 let timeline = timeline.read(cx);
                 timeline.structure_generation == generation
-                    && timeline.structure_current(&menu_scope, cx)
+                    && timeline.structure_current(&menu_scope, window, cx)
             }) {
                 return menu;
             }
@@ -223,6 +300,7 @@ impl Timeline {
                     popup: popup.downgrade(),
                     targets: match &choices {
                         Choices::Create(..) => vec![],
+                        Choices::Remove(target) => vec![target.clone()],
                         Choices::Object { targets, .. } => targets.clone(),
                     },
                     scope: menu_scope.clone(),
@@ -249,18 +327,23 @@ impl Timeline {
             };
             let menu = menu.min_w(window.rem_size() * 11.);
             match choices {
-                Choices::Create(op, paste) => {
+                Choices::Remove(target) => {
+                    menu.item(item("Remove", StructureEdit::Delete { target }))
+                }
+                Choices::Create(options, paste) => {
                     let menu = menu.submenu("Add SoundObject", window, cx, {
                         let timeline = timeline.clone();
                         let scope = menu_scope.clone();
                         move |menu, _, _| {
-                            menu.item(structure_item(
-                                "GenericScore",
-                                op.clone(),
-                                timeline.clone(),
-                                scope.clone(),
-                                generation,
-                            ))
+                            options.iter().fold(menu, |menu, (label, op)| {
+                                menu.item(structure_item(
+                                    label,
+                                    op.clone(),
+                                    timeline.clone(),
+                                    scope.clone(),
+                                    generation,
+                                ))
+                            })
                         }
                     });
                     match paste {
@@ -304,9 +387,9 @@ fn structure_item(
     scope: StructureScope,
     generation: u64,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
         let _ = timeline.update(cx, |s, cx| {
-            s.choose_structure(&scope, generation, op.clone(), cx);
+            s.choose_structure(&scope, generation, op.clone(), window, cx);
         });
     })
 }
@@ -319,12 +402,66 @@ fn clipboard_item(
     scope: StructureScope,
     generation: u64,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
         let _ = timeline.update(cx, |s, cx| {
-            if s.structure_generation == generation && s.structure_current(&scope, cx) {
+            if s.structure_generation == generation && s.structure_current(&scope, window, cx) {
                 s.structure_generation += 1;
                 s.clipboard_command(request.clone(), targets.clone(), cx);
             }
         });
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StructureEdit;
+    use crate::{
+        test_support::TARGETS,
+        workbench::{PanelKey, timeline::tests::setup},
+    };
+    use gpui_kit::{self as gpui, Modifiers, MouseButton, TestAppContext};
+
+    #[gpui::test]
+    fn queued_menu_choice_cannot_follow_score_to_a_new_window(cx: &mut TestAppContext) {
+        let (_dir, shell, project, mut main) = setup(cx, TARGETS);
+        let (panel, timeline) = cx.read(|cx| {
+            let owner = shell.read(cx);
+            (
+                owner
+                    .pane_for(PanelKey::Score, cx)
+                    .unwrap()
+                    .entity_id()
+                    .into(),
+                owner.timeline.clone().unwrap(),
+            )
+        });
+        let point = main.debug_bounds("timeline-block-0-0-0").unwrap().center();
+        main.simulate_mouse_move(point, None, Modifiers::default());
+        main.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
+        main.simulate_mouse_up(point, MouseButton::Right, Modifiers::default());
+        main.run_until_parked();
+        let (generation, scope, target) = cx.read(|cx| {
+            let t = timeline.read(cx);
+            let menu = t.structure_popup.as_ref().unwrap();
+            (
+                t.structure_generation,
+                menu.scope.clone(),
+                menu.targets[0].clone(),
+            )
+        });
+        main.update(|w, cx| shell.update(cx, |s, cx| s.float_panels(panel, false, w, cx)));
+        main.run_until_parked();
+        main.update(|w, cx| {
+            timeline.update(cx, |t, cx| {
+                assert!(t.structure_popup.is_none());
+                assert!(!t.structure_current(&scope, w, cx));
+                t.choose_structure(&scope, generation, StructureEdit::Delete { target }, w, cx);
+            })
+        });
+        main.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| project.read(cx).history().unwrap().document().revision()),
+            scope.revision
+        );
+    }
 }

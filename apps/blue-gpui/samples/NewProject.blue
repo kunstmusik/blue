@@ -1,0 +1,29 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Untitled</title>
+    <sampleRate>44100</sampleRate>
+    <ksmps>64</ksmps>
+    <channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS>
+    <zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate>
+    <diskKsmps>64</diskKsmps>
+    <diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS>
+    <diskZeroDbFS>1</diskZeroDbFS>
+    <useAudioOut>true</useAudioOut>
+  </projectProperties>
+  <arrangement/>
+  <mixer>
+    <enabled>false</enabled>
+    <enableMeters>true</enableMeters>
+    <meterProfile>peak-rms-mixing-plus-6</meterProfile>
+  </mixer>
+  <score trackLayerMuteSoloMode="event">
+    <trackLayerGroup name="Track Layer Group" uniqueId="blue-track-group-0">
+      <tracks>
+        <track name="" uniqueId="blue-track-0"/>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+</blueData>

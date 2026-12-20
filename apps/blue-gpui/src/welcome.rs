@@ -59,7 +59,7 @@ impl Welcome {
 
     fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.picking && Self::owns_window(window, cx) {
-            Self::enter_workbench(ProjectEditor::untitled(), window, cx);
+            Self::enter_workbench(ProjectEditor::new_project(), window, cx);
         }
     }
 

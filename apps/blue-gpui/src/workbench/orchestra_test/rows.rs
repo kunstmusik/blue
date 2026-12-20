@@ -27,6 +27,70 @@ fn add(view: &mut VisualTestContext) {
     click(view, "orchestra-add-generic");
 }
 
+#[gpui::test]
+fn blank_project_can_author_its_first_instrument_and_score(cx: &mut TestAppContext) {
+    let blank = include_str!("../../../samples/NewProject.blue");
+    let (dir, shell, mut view) = open_score(cx, blank, true);
+    let project = cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        p.clone()
+    });
+    show(&mut view, &shell);
+    add(&mut view);
+    let id = cx.read(|cx| project.read(cx).instruments()[0].arrangement_id.clone());
+    click(&mut view, "instrument-0");
+    edit(
+        &mut view,
+        &project,
+        "aTone poscil 0.08, 523\nout aTone, aTone",
+    );
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    view.update(|w, cx| {
+        let score = shell.read(cx).groups[0].1[0].entity_id().into();
+        shell.update(cx, |s, cx| s.show_panel(score, w, cx));
+    });
+    view.run_until_parked();
+    menu(&mut view, "timeline-lane-0-0");
+    view.simulate_keystrokes("down enter enter");
+    view.run_until_parked();
+    view.update(|w, cx| {
+        let p = project.read(cx);
+        assert_eq!(p.history().unwrap().document().score_targets().len(), 1);
+        let input = p.draft.as_ref().unwrap().score.clone();
+        input.update(cx, |e, cx| e.set_value(format!("i{id} 0 1"), w, cx));
+    });
+    view.run_until_parked();
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = cx.read(|cx| {
+        let p = project.read(cx);
+        assert!(!p.history().unwrap().dirty());
+        p.csd().unwrap()
+    });
+    assert!(saved.contains("poscil 0.08, 523"));
+    let score = saved.split_once("<CsScore>").unwrap().1;
+    let instrument = format!("i{id}");
+    let event = score
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(instrument.as_str()))
+        .unwrap_or_else(|| panic!("Missing authored score event in {score}"));
+    assert_eq!(
+        event.split_whitespace().nth(2).unwrap().parse::<f64>(),
+        Ok(4.0)
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(reopened.csd().unwrap(), saved);
+}
+
 fn author_instrument(cx: &mut TestAppContext) -> String {
     let (dir, shell, mut view) = open_score(cx, XML, true);
     show(&mut view, &shell);

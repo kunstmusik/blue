@@ -726,6 +726,50 @@ function exerciseStructure(handle, start, reload) {
   return { created, duplicated, edited, deleted, reopened: snapshot() };
 }
 
+function exerciseAuthoring(handle, steps, name) {
+  const save = () => handle.saveXml();
+  const snapshot = () => ({
+    layers: JSON.parse(handle.editableScoreLayers()),
+    xml: save(),
+    csd: compilePair(handle, save),
+    timeline: readTimeline(handle),
+  });
+  const apply = (patch) => handle.applyStructure(JSON.stringify(patch));
+  const snapshots = { before: snapshot() };
+  for (const { name: stage, op, reject } of steps) {
+    const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
+    const keyedTimeline = handle.keyedScoreTimeline();
+    const groups = JSON.parse(keyedTimeline);
+    const row = (path) => {
+      let layer = groups[path[0]].layers[path[1]];
+      for (let i = 2; i < path.length; i += 2) layer = layer.objects[path[i]].layers[path[i + 1]];
+      return layer;
+    };
+    const live = { ...op };
+    if (op.group !== undefined) live.group = groups[op.group].key;
+    if (op.layer) live.layer = row(op.layer).key;
+    if (op.target) {
+      const object = row(op.target.slice(0, -1)).objects[op.target.at(-1)];
+      live.target = object.target ?? object.key;
+    }
+    const patch = { document, revision, op: live };
+    if (!reject && !apply(patch)) throw new Error(name + ': no edit for ' + stage);
+    const xml = save();
+    expectError(() => apply(patch));
+    if (save() !== xml || handle.revision() !== revision + Number(!reject))
+      throw new Error(name + ': rejected or stale edit published for ' + stage);
+    if (reject && keyedTimeline !== handle.keyedScoreTimeline())
+      throw new Error(name + ': rejected edit changed keyed timeline for ' + stage);
+    snapshots[stage] = snapshot();
+  }
+  const final = snapshots[steps.at(-1).name];
+  const report = JSON.parse(handle.loadXml(final.xml, 'saved.blue', 'reload'));
+  if (!report.ok || report.diagnostics.length || save() !== final.xml)
+    throw new Error('Unstable authoring save for ' + name + ': ' + JSON.stringify(report));
+  snapshots.reopened = snapshot();
+  return snapshots;
+}
+
 function exerciseArrangement(handle, edits) {
   const save = () => handle.saveXml();
   const targets = () => JSON.parse(handle.instrumentTargets());
@@ -1463,6 +1507,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         markerEdits,
         placementEdits,
         structureStart,
+        authoringSteps,
         layerSteps,
         selectionCase,
         objectPropertySteps,
@@ -1507,6 +1552,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             scheduledScore: { ordinary: !!JSON.parse(handle.toRealtimePlaybackCSD()).csdText },
           };
         }
+        if (authoringSteps)
+          return { report, authoring: exerciseAuthoring(handle, authoringSteps, name) };
         if (patternGridSteps)
           return { report, patternGrid: exercisePatternGrid(handle, patternGridSteps) };
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };

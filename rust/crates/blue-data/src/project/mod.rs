@@ -75,7 +75,9 @@ pub use score::selection::{
     ScoreClipboard, ScoreClipboardEntry, SelectionChange, SelectionEdit, SelectionMove,
     SelectionPatch,
 };
-pub use score::structure::{EditableScoreLayer, StructureChange, StructureEdit, StructurePatch};
+pub use score::structure::{
+    EditableScoreLayer, ScoreGroupType, StructureChange, StructureEdit, StructurePatch,
+};
 pub use score::timeline::{
     KeyedTimelineClip, KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup,
     TimelineLayer, TimelineObject,
@@ -335,9 +337,14 @@ impl BlueData {
             .one("clips")
             .map(|n| clips::Clips::read(n, &score, warnings))
             .transpose()?;
+        let assignment = root
+            .one("arrangement")
+            .map(|node| Arrangement::read(node, warnings, id_prefix))
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             properties,
-            assignment: Arrangement::read(root.required("arrangement")?, warnings, id_prefix)?,
+            assignment,
             mixer,
             opcodes,
             markers: Markers::read(root.one("markersList"))?,

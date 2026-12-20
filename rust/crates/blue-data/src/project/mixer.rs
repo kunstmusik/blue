@@ -23,6 +23,7 @@ pub(super) use resolution::Resolution;
 pub use routing::{MixerOutputChoice, MixerRoutingIssue};
 pub use send_editing::{MixerSend, MixerSendMoveChoice, SendTransfer};
 mod effects;
+use super::EditError;
 use super::xml::Issue;
 use super::xml::{Element, Result, Writer, double, valid_text};
 pub(super) use effects::{Effect, Entry, Send};
@@ -244,6 +245,36 @@ impl Mixer {
             MixerChannelSlot::Submix(i) => &mut self.subs[i],
             MixerChannelSlot::Master => &mut self.master,
         }
+    }
+
+    pub(super) fn score_associations(&self) -> impl Iterator<Item = &str> {
+        self.groups
+            .iter()
+            .filter_map(|group| group.association.as_deref())
+            .chain(self.list_associations.iter().filter_map(Option::as_deref))
+            .chain(
+                self.channels()
+                    .map(|(_, channel)| channel.association.as_str()),
+            )
+    }
+
+    pub(super) fn references_score_association(&self, id: &str) -> bool {
+        self.score_associations().any(|candidate| candidate == id)
+    }
+
+    pub(super) fn score_group_name(
+        &mut self,
+        id: &str,
+    ) -> std::result::Result<Option<&mut String>, EditError> {
+        let mut groups = self
+            .groups
+            .iter_mut()
+            .filter(|group| group.association.as_deref() == Some(id));
+        let name = groups.next().map(|group| &mut group.name);
+        if groups.next().is_some() {
+            return Err(EditError::InvalidMixerGroupAssociation);
+        }
+        Ok(name)
     }
 
     pub(super) fn unique_group_slot(&self, association: &str) -> Option<usize> {

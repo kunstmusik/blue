@@ -659,6 +659,30 @@ impl IdentityIndex {
             .then_some((parent, node.slot))
     }
 
+    /// Move a score group or layer within its current parent without detaching its subtree.
+    pub(in crate::project) fn move_score_node(&mut self, key: NodeId, to: usize) {
+        let Node {
+            parent,
+            slot: from,
+            kind,
+            ..
+        } = self.nodes[&key];
+        debug_assert!(matches!(kind, Kind::Group | Kind::Layer));
+        let siblings = match parent {
+            Some(parent) => {
+                &mut self
+                    .nodes
+                    .get_mut(&parent)
+                    .expect("resolved parent")
+                    .children
+            }
+            None => &mut self.groups,
+        };
+        siblings.remove(from);
+        siblings.insert(to, key);
+        self.update_slots(parent, kind, from.min(to));
+    }
+
     /// Apply a prepared permutation and report the corresponding model swaps.
     pub(in crate::project) fn reorder_assignments(
         &mut self,

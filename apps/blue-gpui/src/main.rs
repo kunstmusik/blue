@@ -133,7 +133,7 @@ fn bind_actions(cx: &mut App) {
     ]);
     menus::bind_panel_shortcuts(cx);
     cx.on_action(|_: &NewProject, cx| {
-        open_workbench(Input::from(project::ProjectEditor::untitled()), cx)
+        open_workbench(Input::from(project::ProjectEditor::new_project()), cx)
     })
     .on_action(|_: &OpenDemo, cx| open_workbench(csd_demo(), cx))
     .on_action(|_: &Quit, cx| Workbench::quit(cx));

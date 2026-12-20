@@ -215,6 +215,26 @@ impl Clips {
             scenes,
         })
     }
+    pub(super) fn references_track(&self, group: &str, track: Option<&str>) -> bool {
+        self.scenes
+            .iter()
+            .flat_map(|scene| &scene.cells)
+            .any(|cell| cell.group == group && track.is_none_or(|track| cell.track == track))
+    }
+
+    pub(super) fn order_by_score(&mut self, score: &Score) {
+        let addresses: HashMap<_, _> = score
+            .track_addresses()
+            .enumerate()
+            .map(|(slot, address)| (address, slot))
+            .collect();
+        for scene in &mut self.scenes {
+            scene
+                .cells
+                .sort_by_key(|cell| addresses[&(cell.group.as_str(), cell.track.as_str())]);
+        }
+    }
+
     pub(super) fn write(&self, w: &mut Writer) {
         let mut attrs = vec![("version", "1")];
         if self.grid != "1 bar" {

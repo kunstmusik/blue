@@ -78,14 +78,8 @@ impl ProjectSession {
         Self::from_xml(file, xml, editable, jar, audio_root)
     }
 
-    pub(super) fn untitled() -> Self {
-        Self::from_xml(
-            ProjectFile::default(),
-            Ok(include_str!("../../samples/Untitled.blue").into()),
-            true,
-            None,
-            None,
-        )
+    pub(super) fn untitled(xml: &str) -> Self {
+        Self::from_xml(ProjectFile::default(), Ok(xml.into()), true, None, None)
     }
 
     fn from_xml(
@@ -810,7 +804,7 @@ mod tests {
     fn first_save_writes_a_clean_document_and_tracks_the_new_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("new.blue");
-        let mut session = ProjectSession::untitled();
+        let mut session = ProjectSession::untitled(crate::test_support::UNTITLED);
         let original = base(&session);
         let mut stops = 0;
         let result = session

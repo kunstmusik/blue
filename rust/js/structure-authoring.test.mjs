@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { BlueProject } from '@blue/project-wasm';
+
+const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
+
+test(
+  'authors a nested score through the JS project wrapper',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const project = new BlueProject(bindings);
+    t.after(() => project.close());
+    const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
+    assert.ok(project.load(xml, 'authoring.blue', 'authoring').ok);
+
+    const patch = (op) => {
+      const { document, revision } = project.patch(null, {});
+      return { document, revision, op };
+    };
+    const apply = (op) => assert.equal(project.applyStructure(patch(op)), true);
+    apply({ type: 'addGroup', groupType: 'polyObject', index: 1 });
+    const [, group] = project.keyedScoreTimeline();
+    apply({ type: 'renameGroup', group: group.key, name: 'Study' });
+    apply({ type: 'addLayer', group: group.key, index: 1 });
+    const [, extraLayer] = project.keyedScoreTimeline()[1].layers;
+    apply({ type: 'createPolyObject', layer: extraLayer.key, start: 1.25 });
+    const [poly] = project.keyedScoreTimeline()[1].layers[1].objects;
+    const [child] = poly.layers;
+
+    const stale = patch({ type: 'createPatternObject', layer: child.key, start: 0 });
+    apply({ type: 'createPianoRoll', layer: child.key, start: 1 });
+    const [{ id: piano }] = project.pianoRollTargets();
+    assert.equal(project.pianoRoll(piano).fieldDefinitions[0].fieldName, 'AMP');
+    const beforeStale = project.saveXml();
+    assert.throws(() => project.applyStructure(stale), /stale project revision/i);
+    assert.equal(project.saveXml(), beforeStale);
+    apply(stale.op);
+    const [{ id: pattern }] = project.patternGridTargets();
+    assert.deepEqual(project.patternGrid(pattern).rows, []);
+    assert.equal(
+      project.applyStructure(patch({ type: 'moveLayer', layer: extraLayer.key, index: 1 })),
+      false,
+    );
+    apply({ type: 'moveLayer', layer: extraLayer.key, index: 0 });
+    apply({ type: 'moveGroup', group: group.key, index: 0 });
+    assert.equal(project.keyedScoreTimeline()[0].layers[0].objects[0].key, poly.key);
+    const saved = project.saveXml();
+
+    apply({ type: 'delete', target: poly.key });
+    assert.deepEqual(project.pianoRollTargets(), []);
+    assert.deepEqual(project.patternGridTargets(), []);
+    apply({ type: 'removeLayer', layer: extraLayer.key });
+    apply({ type: 'removeGroup', group: group.key });
+    assert.ok(project.load(saved, 'saved.blue', 'reload').ok);
+    assert.equal(project.saveXml(), saved);
+    assert.notEqual(project.keyedScoreTimeline()[0].layers[0].objects[0].key, poly.key);
+  },
+);

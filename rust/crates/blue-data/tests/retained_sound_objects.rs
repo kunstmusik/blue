@@ -176,6 +176,22 @@ fn frozen_original_still_protects_mixer_automation_links() {
         .replace("</soundLayer>", &format!("{poly}</soundLayer>"));
     let mut doc = load(&xml);
     let before = save(&doc);
+    use blue_data::project::StructureEdit;
+    let group = &doc.keyed_score_timeline()[0];
+    for edit in [
+        StructureEdit::RemoveLayer {
+            layer: group.layers[0].key.to_opaque_id(),
+        },
+        StructureEdit::RemoveGroup {
+            group: group.key.to_opaque_id(),
+        },
+    ] {
+        let patch = doc.structure_patch(edit);
+        assert_eq!(
+            doc.submit(ProjectOperation::Structure(patch)).unwrap_err(),
+            EditError::LinkedScoreStructure
+        );
+    }
     let target = doc.mixer_snapshot().channels[2].pre[0].id.clone();
     let patch = doc.mixer_patch(MixerEdit::RemoveEntry { target });
     assert_eq!(

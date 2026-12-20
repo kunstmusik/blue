@@ -39,6 +39,8 @@ pub(super) const FIELDS: &[&str] = &[
     "fieldDef",
     "pianoNote",
 ];
+const DEFAULT_NOTE_TEMPLATE: &str = "i <INSTR_ID> <START> <DUR> <FREQ> <AMP>";
+
 #[derive(Clone, Debug)]
 pub(super) struct Piano {
     template: String,
@@ -109,12 +111,39 @@ fn integer(node: &Element, name: &str, default: i64, min: i64, max: i64) -> Resu
 }
 
 impl Piano {
+    pub(super) fn authored() -> Self {
+        Self {
+            template: DEFAULT_NOTE_TEMPLATE.into(),
+            instrument: "1".into(),
+            scale: Scale::default(),
+            method: 0,
+            transpose: 0,
+            pixel: 64,
+            height: 15,
+            snap: true,
+            snap_value: "SIXTEENTH".into(),
+            historical_ruler: None,
+            global: false,
+            primary: "BBF".into(),
+            secondary: "TIME".into(),
+            secondary_enabled: false,
+            defs: vec![PianoFieldDefinition {
+                field_name: "AMP".into(),
+                field_type: PianoFieldType::Continuous,
+                min_value: 0.,
+                max_value: 1.,
+                default_value: 1.,
+            }],
+            events: vec![],
+        }
+    }
+
     pub(super) fn note_count(&self) -> usize {
         self.events.len()
     }
 
     pub fn read(n: &Element) -> Result<Self> {
-        let template = n.string_or("noteTemplate", "i <INSTR_ID> <START> <DUR> <FREQ> <AMP>")?;
+        let template = n.string_or("noteTemplate", DEFAULT_NOTE_TEMPLATE)?;
         let mut defs: Vec<PianoFieldDefinition> = vec![];
         for f in n.many("fieldDef") {
             f.shape(&["name", "fieldType", "min", "max", "default"], &[], &[])?;

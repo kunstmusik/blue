@@ -73,8 +73,103 @@ fn key(view: &mut VisualTestContext, suffix: &str) {
     view.run_until_parked();
 }
 
+fn assert_blank_project(project: &ProjectEditor) {
+    assert!(
+        project.diagnostics().is_empty(),
+        "{:?}",
+        project.diagnostics()
+    );
+    let history = project.history().unwrap();
+    assert!(!history.dirty());
+    assert!(history.undo_label().is_none());
+    let document = history.document();
+    assert!(document.instrument_targets().is_empty());
+    assert!(document.score_targets().is_empty());
+    let score = document.keyed_score_timeline();
+    let [group] = score.as_slice() else {
+        panic!("Expected a single Track layer group");
+    };
+    assert_eq!(group.name, "Track Layer Group");
+    assert_eq!(group.kind, "tracks");
+    let [track] = group.layers.as_slice() else {
+        panic!("Expected a single Track");
+    };
+    assert!(track.name.is_empty());
+    assert!(track.objects.is_empty());
+    assert!(track.clips.is_empty());
+    let mixer = document.mixer_snapshot();
+    assert!(!mixer.enabled);
+    assert!(mixer.meters_enabled);
+    assert_eq!(mixer.meter_profile, "peak-rms-mixing-plus-6");
+    let csd = project.csd().unwrap();
+    let score_text = csd
+        .split_once("<CsScore>")
+        .unwrap()
+        .1
+        .split_once("</CsScore>")
+        .unwrap()
+        .0;
+    assert!(
+        !score_text
+            .lines()
+            .any(|line| line.trim_start().starts_with('i'))
+    );
+}
+
 #[gpui::test]
-fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContext) {
+fn welcome_new_project_saves_and_reopens_blank(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    install_recents(cx, &dir.path().join("recents"));
+    let mut view = open_welcome(cx);
+    let new_button = view.debug_bounds("welcome-new").unwrap();
+    view.simulate_click(new_button.center(), Modifiers::default());
+    view.run_until_parked();
+    let shell = workbench(&mut view);
+    let new_project = project(cx, &shell);
+    cx.read(|cx| assert_blank_project(new_project.read(cx)));
+    assert!(view.window_title().unwrap().contains("Untitled"));
+    assert!(view.document_path().is_none());
+
+    key(&mut view, "s");
+    assert!(cx.did_prompt_for_new_path());
+    let file = dir.path().join("Blank study.blue");
+    cx.simulate_new_path_selection(|_| Some(file.clone()));
+    view.run_until_parked();
+    assert_eq!(view.document_path().as_ref(), Some(&file));
+    assert!(view.window_title().unwrap().contains("Blank study.blue"));
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("<arrangement/>"));
+    assert!(!saved.contains("Sine Melody"));
+
+    key(&mut view, "w");
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+    let mut welcome = open_welcome(cx);
+    let recent = welcome.debug_bounds("welcome-recent-0").unwrap();
+    welcome.simulate_click(recent.center(), Modifiers::default());
+    welcome.run_until_parked();
+    let shell = workbench(&mut welcome);
+    let reopened = project(cx, &shell);
+    assert_ne!(reopened, new_project);
+    assert_eq!(welcome.document_path().as_ref(), Some(&file));
+    cx.read(|cx| {
+        let editor = reopened.read(cx);
+        assert_blank_project(editor);
+        assert_eq!(
+            editor
+                .history()
+                .unwrap()
+                .document()
+                .project()
+                .unwrap()
+                .save_xml(),
+            saved,
+        );
+    });
+}
+
+#[gpui::test]
+fn playable_sample_saves_from_the_focused_editor(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (project, mut view) = launch(cx);
     install_recents(cx, &dir.path().join("recents"));
@@ -277,6 +372,9 @@ fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAp
             assert!(!project.java_enabled());
             assert!(project.history().is_some());
             assert_eq!(project.pending(cx), current == p);
+            if current != p && project.path().is_none() {
+                assert_blank_project(project);
+            }
         });
         if window.document_path().as_ref() == Some(&file) {
             opened = Some(window);

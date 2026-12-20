@@ -119,7 +119,7 @@ With no file, Blue SHALL show New Project, Open a .blue Project and any recent f
 
 - **WHEN** the composer starts Blue without a file
 - **THEN** the welcome screen shows the Blue title, description and two actions beneath an inactive transport and hides the recent section if the list is empty
-- **AND** New Project starts one editable, playable untitled starter with no path
+- **AND** New Project starts an editable untitled project with an empty arrangement, one blank Track and no path or authored music
 - **AND** launching with an explicit file bypasses the welcome screen and preserves the requested mode
 
 #### Scenario: Choose a project
@@ -1263,3 +1263,17 @@ The workbench SHALL offer guarded UDO file and clipboard commands and scope comp
 
 - **WHEN** a picker or a conflict is cancelled
 - **THEN** the destination, project and pending drafts remain intact
+
+### Requirement: Score Manager and score creation
+
+The desktop SHALL expose Score Manager and direct creation of PianoRoll, PatternObject and PolyObject in eligible score locations.
+
+#### Scenario: Author from scratch
+
+- **WHEN** a composer opens New Project and creates an eligible layer and an object
+- **THEN** the score can select the new object and open its existing editor or nested layers
+
+#### Scenario: Cancel a removal
+
+- **WHEN** the composer dismisses a confirmation
+- **THEN** the current document and selection remain intact

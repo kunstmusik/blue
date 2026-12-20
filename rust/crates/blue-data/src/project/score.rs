@@ -275,7 +275,8 @@ impl Score {
         sample_rate: u32,
         warnings: &mut Vec<Issue>,
     ) -> Result<Self> {
-        let node = root.required("score")?;
+        let fallback = Element::container("score", format!("{}/score", root.path));
+        let node = root.one("score").unwrap_or(&fallback);
         node.shape(
             &["trackLayerMuteSoloMode"],
             &[
@@ -340,8 +341,10 @@ impl Score {
                 _ => {}
             }
         }
-        if groups.is_empty() {
-            return Err(node.unsupported("score without layer groups"));
+        // An explicit empty score remains empty. Historical projects without
+        // a score inherit the constructor's initial SoundObject layer group.
+        if root.one("score").is_none() {
+            groups.push(Self::authored_poly_group());
         }
         let mut historical_ids = HashMap::new();
         let mut library = read_library(

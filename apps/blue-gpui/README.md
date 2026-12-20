@@ -61,11 +61,11 @@ previews, Csound files and unnamed projects stay out of this list.
 The desktop stores paths in `blue-gpui/recent-projects` in the same
 configuration directory as [app zoom](#app-zoom). Electron has its own list.
 
-**New Project** starts **Untitled** with an editable five-note score and
-a quiet sine instrument. Nothing plays until you choose **Play**.
-Edit notes in **Score Object Editor** and the instrument in **Orchestra**.
-Apply changes and play again.
-The starter scales its score to four beats. Changing a single note's duration
+**New Project** starts **Untitled** with one blank Track and an empty arrangement.
+Use **Orchestra** to add an instrument and **Manage** on the score ruler to
+organize groups and layers. Right-click a layer for **Add SoundObject**.
+The sample in `samples/Untitled.blue` has a five-note score and a quiet
+sine instrument for trying playback. The sample scales its score to four beats. Changing a single note's duration
 can change its share of the phrase while the overall length stays fixed.
 
 | File command     | macOS       | Windows and Linux |
@@ -510,7 +510,7 @@ of a small pane when zoomed in.
 
 For a GenericInstrument, choose **Instrument**, **Global Orc**, **Global Sco**
 or **Comments**. The **UDO** tab edits this instrument’s embedded opcodes.
-On the starter, change `aTone poscil aEnv, p4` to `aTone poscil aEnv, p4 * 0.5`
+In `samples/Untitled.blue`, change `aTone poscil aEnv, p4` to `aTone poscil aEnv, p4 * 0.5`
 and apply. **Generated CSD** shows the updated body and the next playback
 sounds an octave lower. Editing does not replace code in a running engine.
 

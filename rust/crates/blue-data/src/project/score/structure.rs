@@ -1,14 +1,16 @@
-//! Reversible structural edits of individual GenericScore placements.
+//! Reversible score structure edits.
 use super::{
-    Content, DEFAULT_GENERIC_SCORE, Object, Score, SoundLayer,
+    Content, DEFAULT_GENERIC_SCORE, Group, Object, PatternGrid, PolyObject, Score, SoundLayer,
     nodes::{ScoreNode, ScoreNodeKind},
+    piano::Piano,
     placement::{
         Coordinate, SoundObjectFields, TimeBehavior,
         edit::{checked_end, coordinate_at},
     },
+    selection::{layer_path, parse_layer},
 };
 use crate::project::{
-    ChangeKind, EditError, LayerKey, ProjectDocument,
+    ChangeKind, EditError, LayerKey, PlacementKey, ProjectDocument,
     editing::{
         identity::{DetachedKeys, IdentityIndex, Kind, NodeId},
         target_key,
@@ -19,20 +21,81 @@ use crate::project::{
 use serde::{Deserialize, Serialize};
 use std::{ops::ControlFlow, sync::Arc};
 
+mod layout;
+pub use layout::ScoreGroupType;
+use layout::{DetachedLayout, contains_automation};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum StructureEdit {
-    Create { layer: String, start: f64 },
-    Duplicate { target: String },
-    Delete { target: String },
+    Create {
+        layer: String,
+        start: f64,
+    },
+    CreatePianoRoll {
+        layer: String,
+        start: f64,
+    },
+    CreatePatternObject {
+        layer: String,
+        start: f64,
+    },
+    CreatePolyObject {
+        layer: String,
+        start: f64,
+    },
+    Duplicate {
+        target: String,
+    },
+    Delete {
+        target: String,
+    },
+    AddGroup {
+        #[serde(rename = "groupType")]
+        group_type: ScoreGroupType,
+        index: usize,
+    },
+    MoveGroup {
+        group: String,
+        index: usize,
+    },
+    RemoveGroup {
+        group: String,
+    },
+    RenameGroup {
+        group: String,
+        name: String,
+    },
+    AddLayer {
+        group: String,
+        index: usize,
+    },
+    MoveLayer {
+        layer: String,
+        index: usize,
+    },
+    RemoveLayer {
+        layer: String,
+    },
 }
 
 impl StructureEdit {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Create { .. } => "Add GenericScore",
+            Self::CreatePianoRoll { .. } => "Add PianoRoll",
+            Self::CreatePatternObject { .. } => "Add PatternObject",
+            Self::CreatePolyObject { .. } => "Add PolyObject",
             Self::Duplicate { .. } => "Duplicate GenericScore",
+            Self::Delete { target } if target.starts_with("placement:") => "Remove SoundObject",
             Self::Delete { .. } => "Delete GenericScore",
+            Self::AddGroup { .. } => "Add Layer Group",
+            Self::MoveGroup { .. } => "Move Layer Group",
+            Self::RemoveGroup { .. } => "Remove Layer Group",
+            Self::RenameGroup { .. } => "Rename Layer Group",
+            Self::AddLayer { .. } => "Add Layer",
+            Self::MoveLayer { .. } => "Move Layer",
+            Self::RemoveLayer { .. } => "Remove Layer",
         }
     }
 }
@@ -42,7 +105,9 @@ impl StructureEdit {
 #[derive(Clone, Debug)]
 pub(in crate::project) enum StructureAction {
     Edit(StructureEdit),
+    Remove(NodeId),
     Restore(Arc<DetachedPlacement>),
+    RestoreLayout(Arc<DetachedLayout>),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -57,12 +122,19 @@ named_patch! { StructurePatch {
     op: StructureEdit,
 } }
 
-/// The exact text target to reveal or retire after publication or history travel.
+/// The affected score target after publication or history travel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum StructureChange {
     Added { target: String },
     Removed { target: String },
+    GroupAdded { target: String },
+    GroupMoved { target: String },
+    GroupRemoved { target: String },
+    GroupRenamed { target: String, mixer: bool },
+    LayerAdded { target: String },
+    LayerMoved { target: String },
+    LayerRemoved { target: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -74,9 +146,115 @@ pub struct EditableScoreLayer {
     pub path: Vec<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NewPlacement {
+    Generic,
+    PianoRoll,
+    PatternObject,
+    PolyObject,
+}
+
+impl NewPlacement {
+    fn xml_depth(self) -> usize {
+        match self {
+            Self::Generic | Self::PolyObject => 2,
+            Self::PianoRoll | Self::PatternObject => 3,
+        }
+    }
+
+    fn object(self, start: f64, color: i32) -> Object {
+        let (name, behavior, repeat, content) = match self {
+            Self::Generic => (
+                "GenericScore",
+                TimeBehavior::Scale,
+                None,
+                Content::Generic(DEFAULT_GENERIC_SCORE.into()),
+            ),
+            Self::PianoRoll => (
+                "PianoRoll",
+                TimeBehavior::Repeat,
+                Some(Coordinate::beats(4.)),
+                Content::Piano(Box::new(Piano::authored())),
+            ),
+            Self::PatternObject => (
+                "PatternObject",
+                TimeBehavior::Repeat,
+                None,
+                Content::Pattern(PatternGrid {
+                    beats: 4,
+                    subdivisions: 4,
+                    rows: vec![],
+                }),
+            ),
+            Self::PolyObject => (
+                "PolyObject",
+                TimeBehavior::Scale,
+                None,
+                Content::Poly(PolyObject {
+                    default_height_index: 0,
+                    time_state: Default::default(),
+                    layers: vec![SoundLayer::authored(None, 0)],
+                }),
+            ),
+        };
+        Object {
+            basic: SoundObjectFields {
+                name: name.into(),
+                start: Coordinate::beats(start),
+                duration: Coordinate::beats(4.),
+                background_color: color,
+                behavior,
+                repeat,
+                chain: Default::default(),
+            },
+            content,
+        }
+    }
+}
+
+impl Object {
+    fn is_structure_object(&self) -> bool {
+        matches!(
+            self.content,
+            Content::Piano(_) | Content::Pattern(_) | Content::Poly(_)
+        )
+    }
+
+    pub(super) fn can_remove_structure(&self) -> bool {
+        self.is_structure_object()
+            && !contains_automation(ScoreNode(ScoreNodeKind::Placement(self)))
+    }
+
+    fn structure_id(&self, document: &str, key: NodeId) -> String {
+        if matches!(self.content, Content::Generic(_)) {
+            key.score_target_id(document)
+        } else {
+            PlacementKey::new(&Arc::from(document), key).to_opaque_id()
+        }
+    }
+}
+
 impl Score {
     pub(super) fn accepts_new_phrase(&self, path: &[usize]) -> bool {
-        self.accepts_phrase_depth(path, 2)
+        self.check_new_placement(path, NewPlacement::Generic)
+            .is_ok()
+    }
+
+    pub(super) fn check_new_placement(
+        &self,
+        path: &[usize],
+        kind: NewPlacement,
+    ) -> Result<(), EditError> {
+        if kind == NewPlacement::PolyObject
+            && let &[group, _] = path
+            && matches!(self.groups.get(group), Some(Group::Tracks { .. }))
+        {
+            return Err(EditError::TrackPolyObject);
+        }
+        if !self.accepts_phrase_depth(path, kind.xml_depth()) {
+            return Err(EditError::LayerXmlLimit);
+        }
+        Ok(())
     }
 
     // The path counts groups, layers and placements. The score adds one
@@ -123,6 +301,17 @@ impl ProjectDocument {
         layers
     }
 
+    /// Resolve the opaque placement ID from an added sound-object change.
+    pub fn structure_placement_key(&self, target: &str) -> Option<PlacementKey> {
+        let object_id = target.strip_prefix("placement:")?;
+        let key = target_key(&self.document, object_id)?;
+        let path = self.identities.score_path(key, Kind::Placement)?;
+        let score = &self.project()?.score;
+        let object = score.placed_object(&path)?;
+        (!score.in_pattern_group(&path) && object.is_structure_object())
+            .then(|| PlacementKey::new(&Arc::from(self.document.as_str()), key))
+    }
+
     pub(in crate::project) fn swap_structure(
         &mut self,
         action: &mut StructureAction,
@@ -131,38 +320,38 @@ impl ProjectDocument {
         let project = self.current.as_mut().ok_or(EditError::NoProject)?;
         let score = &mut project.score;
         let index = &mut self.identities;
-        let context = score.context.clone();
         let (inverse, change) = match action {
             StructureAction::Edit(edit) => match edit {
                 StructureEdit::Create { layer, start } => {
-                    let layer_key = layer
-                        .strip_prefix("layer:")
-                        .and_then(|id| target_key(document, id))
-                        .ok_or(EditError::InvalidLayerTarget)?;
-                    let path = index
-                        .score_path(layer_key, Kind::Layer)
-                        .ok_or(EditError::MissingLayerTarget)?;
-                    if !score.accepts_new_phrase(&path) {
-                        return Err(EditError::LayerXmlLimit);
-                    }
-                    let layer = score.sound_layer_mut(&path)?;
-                    checked_end(*start, 4., &context)?;
-                    let object = Object {
-                        basic: SoundObjectFields {
-                            name: "GenericScore".into(),
-                            start: Coordinate::beats(*start),
-                            duration: Coordinate::beats(4.),
-                            background_color: layer.background_color as i32,
-                            behavior: TimeBehavior::Scale,
-                            repeat: None,
-                            chain: Default::default(),
-                        },
-                        content: Content::Generic(DEFAULT_GENERIC_SCORE.into()),
-                    };
-                    added(document, append(layer, index, layer_key, object)?)
+                    create(score, index, document, layer, *start, NewPlacement::Generic)?
                 }
+                StructureEdit::CreatePianoRoll { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::PianoRoll,
+                )?,
+                StructureEdit::CreatePatternObject { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::PatternObject,
+                )?,
+                StructureEdit::CreatePolyObject { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::PolyObject,
+                )?,
                 StructureEdit::Duplicate { target } => {
                     let (_, layer_key, slot) = locate(index, document, target)?;
+                    let context = score.context.clone();
                     let layer = edit_layer(score, index, layer_key)?;
                     let source = generic_at(layer, slot)?;
                     let end = checked_end(source.start(), source.duration(), &context)?;
@@ -170,28 +359,51 @@ impl ProjectDocument {
                     checked_end(start.beats, source.duration(), &context)?;
                     let mut copy = source.clone();
                     copy.basic.start = start;
-                    added(document, append(layer, index, layer_key, copy)?)
+                    append(layer, index, layer_key, copy, document)?
                 }
                 StructureEdit::Delete { target } => {
-                    let (key, layer_key, slot) = locate(index, document, target)?;
+                    let placement_id = target.strip_prefix("placement:");
+                    let (key, layer_key, slot) = if let Some(id) = placement_id {
+                        let key =
+                            target_key(document, id).ok_or(EditError::InvalidStructurePlacement)?;
+                        let (layer, slot) = index
+                            .placement_slot(key)
+                            .ok_or(EditError::InvalidStructurePlacement)?;
+                        (key, layer, slot)
+                    } else {
+                        locate(index, document, target)?
+                    };
                     let layer = edit_layer(score, index, layer_key)?;
-                    generic_at(layer, slot)?;
-                    let (position, object) = layer.remove_placement(slot);
-                    let keys = index.remove(key).expect("validated placement key");
-                    let restore = Arc::new(DetachedPlacement {
-                        layer: layer_key,
-                        position,
-                        object,
-                        keys,
-                    });
-                    (
-                        StructureAction::Restore(restore),
-                        StructureChange::Removed {
-                            target: target.clone(),
-                        },
-                    )
+                    if placement_id.is_some() {
+                        let object = layer
+                            .objects
+                            .get(slot)
+                            .filter(|object| object.is_structure_object())
+                            .ok_or(EditError::InvalidStructurePlacement)?;
+                        if !object.can_remove_structure() {
+                            return Err(EditError::LinkedScoreStructure);
+                        }
+                    } else {
+                        generic_at(layer, slot)?;
+                    }
+                    remove(layer, index, layer_key, key, slot, document)
                 }
+                StructureEdit::AddGroup { .. }
+                | StructureEdit::MoveGroup { .. }
+                | StructureEdit::RemoveGroup { .. }
+                | StructureEdit::RenameGroup { .. }
+                | StructureEdit::AddLayer { .. }
+                | StructureEdit::MoveLayer { .. }
+                | StructureEdit::RemoveLayer { .. } => return self.swap_layout_structure(action),
             },
+            StructureAction::RestoreLayout(_) => return self.swap_layout_structure(action),
+            StructureAction::Remove(key) => {
+                let (layer, slot) = index
+                    .placement_slot(*key)
+                    .ok_or(EditError::InvalidStructurePlacement)?;
+                let active = edit_layer(score, index, layer)?;
+                remove(active, index, layer, *key, slot, document)
+            }
             StructureAction::Restore(detached) => {
                 let layer = edit_layer(score, index, detached.layer)?;
                 detached.position.validate(layer)?;
@@ -205,7 +417,7 @@ impl ProjectDocument {
                     detached.position.slot,
                     detached.keys.clone(),
                 );
-                added(document, key)
+                added(detached.object.structure_id(document, key), key)
             }
         };
         index.debug_validate(project);
@@ -214,13 +426,50 @@ impl ProjectDocument {
     }
 }
 
-fn added(document: &str, key: NodeId) -> (StructureAction, StructureChange) {
-    let target = key.score_target_id(document);
+fn added(target: String, key: NodeId) -> (StructureAction, StructureChange) {
     (
-        StructureAction::Edit(StructureEdit::Delete {
-            target: target.clone(),
-        }),
+        StructureAction::Remove(key),
         StructureChange::Added { target },
+    )
+}
+
+fn create(
+    score: &mut Score,
+    index: &mut IdentityIndex,
+    document: &str,
+    layer: &str,
+    start: f64,
+    kind: NewPlacement,
+) -> Result<(StructureAction, StructureChange), EditError> {
+    let layer_key = parse_layer(document, layer)?;
+    let path = layer_path(index, layer_key)?;
+    score.check_new_placement(&path, kind)?;
+    checked_end(start, 4., &score.context)?;
+    let layer = score.sound_layer_mut(&path)?;
+    let object = kind.object(start, layer.background_color as i32);
+    append(layer, index, layer_key, object, document)
+}
+
+fn remove(
+    layer: &mut SoundLayer,
+    index: &mut IdentityIndex,
+    layer_key: NodeId,
+    key: NodeId,
+    slot: usize,
+    document: &str,
+) -> (StructureAction, StructureChange) {
+    let (position, object) = layer.remove_placement(slot);
+    let target = object.structure_id(document, key);
+    let keys = index.remove(key).expect("validated placement key");
+    let restore = Arc::new(DetachedPlacement {
+        layer: layer_key,
+        position,
+        object,
+        keys,
+    });
+    (
+        StructureAction::Restore(restore),
+        StructureChange::Removed { target },
     )
 }
 
@@ -260,13 +509,15 @@ fn append(
     index: &mut IdentityIndex,
     key: NodeId,
     object: Object,
-) -> Result<NodeId, EditError> {
+    document: &str,
+) -> Result<(StructureAction, StructureChange), EditError> {
     let keys = index.allocate_score_branch(ScoreNode(ScoreNodeKind::Placement(&object)))?;
     let id = keys.id();
+    let target = object.structure_id(document, id);
     let position = layer.append_position();
     layer.insert_placement(position, object);
     index.insert(Some(key), position.slot, keys);
-    Ok(id)
+    Ok(added(target, id))
 }
 
 #[derive(Debug)]

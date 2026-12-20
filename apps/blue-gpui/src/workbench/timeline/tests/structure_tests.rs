@@ -67,6 +67,146 @@ fn create_first_phrase_at_a_snapped_pointer_and_restore_its_key(cx: &mut TestApp
     assert_eq!(groups[0].layers[0].objects[0].name, "GenericScore");
 }
 
+const EMPTY: &str = include_str!("../../../../../../rust/fixtures/project-udos.blue");
+
+fn insert(view: &mut VisualTestContext, keys: &str) {
+    let lane = view.debug_bounds("timeline-lane-0-0").unwrap();
+    right_click(view, point(lane.left() + px(104.), lane.center().y));
+    choose(view, keys);
+}
+
+#[gpui::test]
+fn score_menu_opens_new_piano_and_pattern_editors_by_key(cx: &mut TestAppContext) {
+    for (keys, name) in [
+        ("down enter down enter", "PatternObject"),
+        ("down enter down down enter", "PianoRoll"),
+    ] {
+        let (dir, _, project, mut view) = setup(cx, EMPTY);
+        insert(&mut view, keys);
+        let object = |cx: &App| {
+            project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .keyed_score_timeline()[0]
+                .layers[0]
+                .objects
+                .first()
+                .cloned()
+        };
+        let created = cx.read(object).unwrap();
+        assert_eq!(created.name, name);
+        assert_eq!(created.duration_beats, 4.);
+        cx.read(|cx| {
+            let editor = project.read(cx);
+            assert_eq!(editor.inspected_object(), Some(&created.key));
+            assert_eq!(editor.inspected_piano_roll().is_some(), name == "PianoRoll");
+            assert_eq!(
+                editor.inspected_pattern().is_some(),
+                name == "PatternObject"
+            );
+        });
+        let center = view.debug_bounds(FIRST).unwrap().center();
+        right_click(&mut view, center);
+        choose(&mut view, "down enter");
+        assert!(cx.read(object).is_none());
+        assert!(cx.read(|cx| project.read(cx).inspected_object().is_none()));
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        assert_eq!(cx.read(object).unwrap(), created);
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+        assert!(cx.read(object).is_none());
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        view.dispatch_action(crate::SaveProject);
+        view.run_until_parked();
+        let saved = ProjectEditor::open(dir.path().join("score.blue"), true);
+        assert_eq!(
+            saved.history().unwrap().document().score_timeline()[0].layers[0].objects[0].name,
+            name
+        );
+    }
+}
+
+#[gpui::test]
+fn remove_menu_highlights_only_the_clicked_placement_and_restores_inspection(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, project, mut view) = setup(cx, EMPTY);
+    let piano = "down enter down down enter";
+    insert(&mut view, piano);
+    let lane = view.debug_bounds("timeline-lane-0-0").unwrap();
+    let end = view.debug_bounds(FIRST).unwrap().right();
+    right_click(&mut view, point(end + px(40.), lane.center().y));
+    choose(&mut view, piano);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let colors = |cx: &App| {
+        let t = timeline.read(cx);
+        let objects = &t.groups[0].layers[0].objects;
+        assert_eq!(objects.len(), 2);
+        assert_eq!(project.read(cx).inspected_object(), Some(&objects[1].key));
+        let highlighted = t
+            .structure_popup
+            .as_ref()
+            .into_iter()
+            .flat_map(|m| m.targets.iter().map(String::as_str))
+            .collect();
+        [0, 1].map(|i| t.highlight_block(&objects[i], &highlighted, cx))
+    };
+    assert_eq!(cx.read(colors), [false, true]);
+    let first = view.debug_bounds(FIRST).unwrap().center();
+    right_click(&mut view, first);
+    assert_eq!(cx.read(colors), [true, false]);
+    choose(&mut view, "escape");
+    assert_eq!(cx.read(colors), [false, true]);
+}
+
+#[gpui::test]
+fn score_menu_creates_a_child_inside_a_new_polyobject(cx: &mut TestAppContext) {
+    let (dir, _, project, mut view) = setup(cx, EMPTY);
+    insert(&mut view, "down enter down down down enter");
+    let root = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()[0]
+            .layers[0]
+            .objects[0]
+            .clone()
+    };
+    let before = cx.read(root);
+    assert_eq!(before.name, "PolyObject");
+    open_group(&mut view, FIRST);
+    assert!(view.debug_bounds("timeline-back").is_some());
+    insert(&mut view, "down enter down down enter");
+    let nested = cx.read(root);
+    let child = &nested.layers[0].objects[0];
+    assert_eq!(child.name, "PianoRoll");
+    assert_eq!(
+        cx.read(|cx| project.read(cx).inspected_object().cloned()),
+        Some(child.key.clone())
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(root), before);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(root), nested);
+    click(&mut view, "timeline-back");
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let groups = saved.history().unwrap().document().keyed_score_timeline();
+    assert_eq!(
+        groups[0].layers[0].objects[0].layers[0].objects[0].name,
+        "PianoRoll"
+    );
+}
+
 #[gpui::test]
 fn object_menu_duplicates_and_deletes_the_clicked_phrase_by_key(cx: &mut TestAppContext) {
     let (_dir, _, p, mut view) = setup(cx, TARGETS);

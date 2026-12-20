@@ -64,6 +64,7 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         self.curve_host_changed(host, cx);
+        self.structure_host_changed(host, cx);
         if self
             .automation
             .open

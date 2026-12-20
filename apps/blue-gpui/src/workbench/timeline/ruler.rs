@@ -193,9 +193,33 @@ impl Timeline {
         let label = div()
             .w(rems(axis.header))
             .flex_none()
-            .px_2()
-            .truncate()
-            .children((transport.is_none() && !self.path.is_empty()).then_some("Local beats"));
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(unit(5.))
+            .px(unit(2.))
+            .overflow_hidden()
+            .children((transport.is_none() && !self.path.is_empty()).then_some("Local beats"))
+            .when(
+                !secondary && self.project.read(cx).history().is_some(),
+                |label| {
+                    label.child(
+                        div().debug_selector(|| "score-manager-open".into()).child(
+                            Button::new("score-manager-open")
+                                .compact()
+                                .outline()
+                                .h(unit(17.))
+                                .px(unit(7.))
+                                .py_0()
+                                .label("Manage")
+                                .accessibility_label("Score Manager")
+                                .on_click(cx.listener(|timeline, _, window, cx| {
+                                    timeline.open_manager(window, cx);
+                                })),
+                        ),
+                    )
+                },
+            );
         div()
             .relative()
             .flex()

@@ -130,9 +130,12 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
         root.children
             .push(Element::container("score", source.path.clone()));
     }
-    let mut score = root
-        .take("score")
-        .ok_or_else(|| root.unsupported("project without a score"))?;
+    let Some(mut score) = root.take("score") else {
+        // Leave an omitted score distinct from an explicitly empty score.
+        root.children.push(props);
+        timing::prepare_states(root, warnings)?;
+        return root.shape(&["version"], SECTIONS, &[]);
+    };
     if let Some(duplicate) = score.many("timeContext").nth(1) {
         return Err(duplicate.issue(
             "cardinality",

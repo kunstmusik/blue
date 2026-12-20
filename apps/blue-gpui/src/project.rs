@@ -130,8 +130,17 @@ impl ProjectEditor {
         Self::new(ProjectSession::open(path, edit, jar, audio_root))
     }
 
+    pub fn new_project() -> Self {
+        Self::new(ProjectSession::untitled(include_str!(
+            "../samples/NewProject.blue"
+        )))
+    }
+
+    /// The playable seed used by development launch and editor tests.
     pub fn untitled() -> Self {
-        Self::new(ProjectSession::untitled())
+        Self::new(ProjectSession::untitled(include_str!(
+            "../samples/Untitled.blue"
+        )))
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -423,7 +432,11 @@ impl ProjectEditor {
             self.media_edited(cx);
             if matches!(
                 outcome.change,
-                Some(ChangeKind::Structure(_) | ChangeKind::Selection(_) | ChangeKind::Placement)
+                Some(
+                    ChangeKind::Structure(blue_data::project::StructureChange::Added { .. })
+                        | ChangeKind::Selection(_)
+                        | ChangeKind::Placement
+                )
             ) {
                 self.inspection = None;
             } else if changed {
