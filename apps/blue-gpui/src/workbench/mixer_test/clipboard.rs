@@ -217,3 +217,102 @@ fn blank_chain_menu_keeps_only_a_local_anchor(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn library_effect_paste_rejects_ineligible_and_stale_clipboards(cx: &mut TestAppContext) {
+    use crate::workbench::library_transfer::{self, Transfer};
+    use blue_host::libraries::LibraryType;
+
+    let (_dir, _shell, project, mut view) = setup(cx);
+    let before = mixer(cx, &project);
+    let effect = Transfer::detached(
+        LibraryType::Effect,
+        "Library Gain".into(),
+        "<effect><name>Library Gain</name><code>aout1 = ain1</code></effect>".into(),
+    );
+    let incompatible = Transfer::detached(
+        LibraryType::Udo,
+        "Wrong resource type".into(),
+        "<udo/>".into(),
+    );
+    view.update(|_, cx| library_transfer::copy(effect.clone(), cx));
+    menu(&mut view, BUS_PRE);
+    view.update(|_, cx| library_transfer::copy(incompatible, cx));
+    click(&mut view, "mixer-paste");
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+
+    view.update(|_, cx| library_transfer::copy(effect, cx));
+    menu(&mut view, BUS_PRE);
+    click(&mut view, "mixer-paste");
+    let after = mixer(cx, &project);
+    assert_eq!(after.channels[2].pre, before.channels[2].pre);
+    assert_eq!(after.channels[1].pre.len(), 1);
+    assert_eq!(after.channels[1].pre[0].name, "Library Gain");
+    assert_history(cx, &project, true, Some("Paste Project Effect"));
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project), before);
+    project_key(&mut view, "alt-shift-z");
+    assert_eq!(mixer(cx, &project), after);
+}
+
+#[gpui::test]
+fn dragging_a_project_effect_copies_to_the_hovered_chain(cx: &mut TestAppContext) {
+    let (_dir, _shell, project, mut view) = setup(cx);
+    let before = mixer(cx, &project);
+    let from = view.debug_bounds(PRE_GAIN).unwrap().center();
+    let to = view.debug_bounds(BUS_PRE).unwrap().center();
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, MouseButton::Left, mods);
+    view.simulate_mouse_move(from + gpui::point(px(10.), px(0.)), MouseButton::Left, mods);
+    view.simulate_mouse_move(to, MouseButton::Left, mods);
+    view.update(|_, cx| assert!(cx.has_active_drag()));
+    view.simulate_mouse_up(to, MouseButton::Left, mods);
+    view.run_until_parked();
+
+    let after = mixer(cx, &project);
+    assert_eq!(after.channels[2].pre, before.channels[2].pre);
+    assert_eq!(after.channels[1].pre.len(), 1);
+    assert_eq!(
+        after.channels[1].pre[0].name,
+        before.channels[2].pre[0].name
+    );
+    assert_ne!(after.channels[1].pre[0].id, before.channels[2].pre[0].id);
+    assert_history(cx, &project, true, Some("Paste Project Effect"));
+}
+
+#[gpui::test]
+fn changing_the_project_during_an_effect_drag_rejects_the_drop(cx: &mut TestAppContext) {
+    use blue_data::project::{MixerEdit, ProjectOperation};
+
+    let (_dir, shell, project, mut view) = setup(cx);
+    let before = mixer(cx, &project);
+    let from = view.debug_bounds(PRE_GAIN).unwrap().center();
+    let to = view.debug_bounds(BUS_PRE).unwrap().center();
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, MouseButton::Left, mods);
+    view.simulate_mouse_move(from + gpui::point(px(10.), px(0.)), MouseButton::Left, mods);
+    view.update(|_, cx| assert!(cx.has_active_drag()));
+    view.update(|window, cx| {
+        let operation = project.read(cx).history().unwrap().document().mixer_patch(
+            MixerEdit::SetEntryEnabled {
+                target: before.channels[2].pre[0].id.clone(),
+                enabled: false,
+            },
+        );
+        assert!(shell.update(cx, |shell, cx| {
+            shell.apply_project_command(ProjectOperation::Mixer(operation).into(), window, cx)
+        }));
+    });
+    view.run_until_parked();
+    view.simulate_mouse_move(to, MouseButton::Left, mods);
+    view.simulate_mouse_up(to, MouseButton::Left, mods);
+    view.run_until_parked();
+
+    let after = mixer(cx, &project);
+    assert!(!after.channels[2].pre[0].enabled);
+    assert_eq!(after.channels[1].pre, before.channels[1].pre);
+    assert_history(cx, &project, true, Some("Bypass Mixer Entry"));
+}

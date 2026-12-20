@@ -31,7 +31,7 @@ use markers::MarkerActivity;
 use placement::{PlacementGesture, PlacementHit};
 use ruler::Gesture;
 use selection::{BarHit, PastePoint, ScoreLayout};
-pub(super) use selection::{ClipboardCommand, ScoreClipboardRequest, SelectScores};
+pub(super) use selection::{ClipboardCommand, LibraryPaste, ScoreClipboardRequest, SelectScores};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -315,6 +315,8 @@ pub(super) struct Timeline {
     marker_focus: FocusHandle,
     placement: Option<PlacementGesture>,
     placement_focus: FocusHandle,
+    pub(super) paste_dialog:
+        std::rc::Weak<std::cell::Cell<Option<gpui_kit::component::dialog::DialogId>>>,
     structure_generation: u64,
     structure_popup: Option<structure::OpenMenu>,
     manager: Option<manager::OpenManager>,
@@ -419,6 +421,7 @@ impl Timeline {
             marker_focus: cx.focus_handle(),
             placement: None,
             placement_focus: cx.focus_handle(),
+            paste_dialog: Default::default(),
             structure_generation: 0,
             structure_popup: None,
             manager: None,
@@ -655,9 +658,14 @@ impl Timeline {
                 selected,
                 format!("{}{name}", if nested { "›  " } else { "" }),
             ))
-            .when(self.placement_mode(), |el| {
-                el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
+            .when(
+                self.placement_mode()
+                    && self
+                        .paste_dialog
+                        .upgrade()
+                        .is_none_or(|id| id.get().is_none()),
+                |el| el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+            )
             .when_some(placement_target, |el, target| {
                 self.placement_input(
                     el,
@@ -794,7 +802,7 @@ impl Timeline {
             && let Some(scope) = &scope
         {
             self.structure_menu(
-                blank,
+                self.library_drop_target(blank, scope, layer_id.clone(), cx),
                 scope,
                 StructureMenu::Layer {
                     layer: layer_id,
@@ -877,6 +885,13 @@ impl Timeline {
                             placement_enabled,
                             cx,
                         );
+                        let block = if let Some(scope) = &scope
+                            && layer.accepts_new_phrase
+                        {
+                            self.library_drop_target(block, scope, layer.key.to_opaque_id(), cx)
+                        } else {
+                            block
+                        };
                         match (&scope, &item.target) {
                             (Some(scope), Some(target)) => self.structure_menu(
                                 block,
@@ -887,12 +902,20 @@ impl Timeline {
                                 },
                                 cx,
                             ),
-                            (Some(scope), None) if item.can_remove_object => self.structure_menu(
-                                block,
-                                scope,
-                                StructureMenu::Placement(item.key.to_opaque_id()),
-                                cx,
-                            ),
+                            (Some(scope), None)
+                                if layer.accepts_new_phrase || item.can_remove_object =>
+                            {
+                                self.structure_menu(
+                                    block,
+                                    scope,
+                                    StructureMenu::Placement {
+                                        target: item.key.to_opaque_id(),
+                                        eligible: layer.accepts_new_phrase,
+                                        removable: item.can_remove_object,
+                                    },
+                                    cx,
+                                )
+                            }
                             _ => block.into_any_element(),
                         }
                     }))

@@ -520,6 +520,24 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Non-text placements have their own inspector and no GenericScore
+        // buffer. Always rebase the text draft before publishing a selection.
+        if let Some(target) = self
+            .session
+            .selected
+            .first()
+            .filter(|id| id.starts_with("placement:"))
+        {
+            let key = self
+                .history()
+                .and_then(|h| h.document().structure_placement_key(target));
+            self.session.selected.clear();
+            self.reset_draft(window, cx);
+            if let Some(key) = key {
+                cx.emit(self.selection(Target::Object(key), cx));
+            }
+            return;
+        }
         let primary = self
             .session
             .selected

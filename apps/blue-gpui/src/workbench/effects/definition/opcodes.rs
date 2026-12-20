@@ -147,7 +147,7 @@ impl Draft {
         }
         self.clear_opcode_error(cx);
         if let Some(payload) = cut {
-            cx.set_global(payload);
+            payload.publish(cx);
         }
         if let Some(index) = select {
             let id = view

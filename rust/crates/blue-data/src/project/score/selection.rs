@@ -1,8 +1,10 @@
-//! Atomic edits of placed phrases on one visible score timeline.
+//! Atomic edits of placed phrases and shared SoundObject definitions.
 mod clipboard;
 
 use super::{
-    Object, Score,
+    Content, Object, Score,
+    library::edit as library,
+    nodes::{ScoreNode, ScoreNodeKind},
     placement::{
         Coordinate,
         edit::{checked_end, coordinate_at},
@@ -10,7 +12,7 @@ use super::{
     structure::{LayerPosition, edit_layer},
 };
 use crate::project::{
-    ChangeKind, EditError, ProjectDocument,
+    ChangeKind, EditError, PlacementKey, ProjectDocument,
     editing::{
         identity::{DetachedKeys, IdentityIndex, Kind, NodeId},
         target_key,
@@ -67,6 +69,27 @@ pub enum SelectionEdit {
         layer: String,
         start: f64,
     },
+    AddShared {
+        xml: String,
+    },
+    ReplaceShared {
+        id: String,
+        xml: String,
+    },
+    RemoveShared {
+        id: String,
+    },
+    InsertShared {
+        id: String,
+        layer: String,
+        start: f64,
+        linked: bool,
+    },
+    InsertSoundObject {
+        xml: String,
+        layer: String,
+        start: f64,
+    },
 }
 
 impl SelectionEdit {
@@ -75,6 +98,13 @@ impl SelectionEdit {
             Self::Move { .. } => "Move Score Objects",
             Self::Remove { .. } => "Remove Score Objects",
             Self::Paste { .. } => "Paste Score Objects",
+            Self::AddShared { .. } => "Add Project SoundObject",
+            Self::ReplaceShared { .. } => "Edit Project SoundObject",
+            Self::RemoveShared { .. } => "Remove Project SoundObject",
+            Self::InsertShared { linked: true, .. } => "Insert Shared SoundObject",
+            Self::InsertShared { linked: false, .. } | Self::InsertSoundObject { .. } => {
+                "Insert Library SoundObject"
+            }
         }
     }
 }
@@ -97,6 +127,7 @@ pub enum SelectionChange {
     Moved { targets: Vec<String> },
     Added { targets: Vec<String> },
     Removed { targets: Vec<String> },
+    SharedDefinition { id: String },
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +145,7 @@ enum Inverse {
     Move(Arc<[Relocation]>),
     Remove(Arc<[NodeId]>),
     Restore(Arc<[Detached]>),
+    Definition(library::DefinitionHistory),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -250,6 +282,46 @@ impl ProjectDocument {
                     SelectionChange::Added { targets },
                 )
             }
+            SelectionAction::Edit(SelectionEdit::AddShared { xml }) => {
+                let (inverse, id) = library::add_definition(score, index, xml)?;
+                (
+                    Inverse::Definition(inverse),
+                    SelectionChange::SharedDefinition { id },
+                )
+            }
+            SelectionAction::Edit(SelectionEdit::ReplaceShared { id, xml }) => {
+                let Some((inverse, id)) = library::replace_definition(project, id, xml)? else {
+                    return Ok(None);
+                };
+                (
+                    Inverse::Definition(inverse),
+                    SelectionChange::SharedDefinition { id },
+                )
+            }
+            SelectionAction::Edit(SelectionEdit::RemoveShared { id }) => {
+                let (inverse, id) = library::remove_definition(project, id)?;
+                (
+                    Inverse::Definition(inverse),
+                    SelectionChange::SharedDefinition { id },
+                )
+            }
+            SelectionAction::Edit(SelectionEdit::InsertShared {
+                id,
+                layer,
+                start,
+                linked,
+            }) => {
+                let layer = parse_layer(document, layer)?;
+                let path = layer_path(index, layer)?;
+                let object = library::prepare_shared_placement(score, id, &path, *start, *linked)?;
+                append_object(score, index, document, layer, object)?
+            }
+            SelectionAction::Edit(SelectionEdit::InsertSoundObject { xml, layer, start }) => {
+                let layer = parse_layer(document, layer)?;
+                let path = layer_path(index, layer)?;
+                let object = library::prepare_standalone_placement(score, xml, &path, *start)?;
+                append_object(score, index, document, layer, object)?
+            }
             SelectionAction::History(SelectionHistory(inverse)) => match inverse {
                 Inverse::Move(plan) => {
                     let inverse = relocate(score, index, plan);
@@ -268,10 +340,20 @@ impl ProjectDocument {
                     for item in detached.iter() {
                         attach(score, index, item.clone());
                     }
-                    let targets = target_ids(document, keys.iter().copied());
+                    let targets = detached
+                        .iter()
+                        .map(|item| placement_target_id(document, item.keys.id(), &item.object))
+                        .collect();
                     (
                         Inverse::Remove(keys.into()),
                         SelectionChange::Added { targets },
+                    )
+                }
+                Inverse::Definition(history) => {
+                    let (inverse, id) = history.replay(score);
+                    (
+                        Inverse::Definition(inverse),
+                        SelectionChange::SharedDefinition { id },
                     )
                 }
             },
@@ -279,6 +361,43 @@ impl ProjectDocument {
         index.debug_validate(project);
         *action = SelectionAction::History(SelectionHistory(inverse));
         Ok(Some(ChangeKind::Selection(change)))
+    }
+}
+
+fn append_object(
+    score: &mut Score,
+    index: &mut IdentityIndex,
+    document: &str,
+    layer: NodeId,
+    object: Object,
+) -> Result<(Inverse, SelectionChange), EditError> {
+    let keys = index.allocate_score_branch(ScoreNode(ScoreNodeKind::Placement(&object)))?;
+    let id = keys.id();
+    let target = placement_target_id(document, id, &object);
+    let position = current_layer(score, index, layer).append_position();
+    attach(
+        score,
+        index,
+        Detached {
+            keys,
+            object,
+            layer,
+            position,
+        },
+    );
+    Ok((
+        Inverse::Remove(Arc::from([id])),
+        SelectionChange::Added {
+            targets: vec![target],
+        },
+    ))
+}
+
+fn placement_target_id(document: &str, key: NodeId, object: &Object) -> String {
+    if matches!(object.content, Content::Generic(_)) {
+        key.score_target_id(document)
+    } else {
+        PlacementKey::new(&Arc::from(document), key).to_opaque_id()
     }
 }
 
@@ -423,7 +542,10 @@ fn remove(
         .map(|&key| detach(score, index, key))
         .collect::<Vec<_>>();
     detached.reverse();
-    let targets = target_ids(document, keys.iter().copied());
+    let targets = detached
+        .iter()
+        .map(|item| placement_target_id(document, item.keys.id(), &item.object))
+        .collect();
     (
         Inverse::Restore(detached.into()),
         SelectionChange::Removed { targets },

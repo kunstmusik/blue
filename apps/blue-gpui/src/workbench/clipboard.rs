@@ -1,11 +1,23 @@
-//! Score clipboard payloads stay with their project window. Text editors
-//! continue to own the platform clipboard and text selection.
+//! Score selections retain their local geometry. Single placements can also
+//! travel as detached library resources. Text editors own platform paste.
 use super::{
     Command, Playback, ProjectOperation, Timeline, Workbench, files,
-    timeline::{ClipboardCommand, ScoreClipboardRequest},
+    library_transfer::{self, Transfer},
+    timeline::{ClipboardCommand, LibraryPaste, ScoreClipboardRequest},
 };
-use blue_data::project::SelectionEdit;
-use gpui_kit::{Context, Entity, Window};
+use crate::style::{palette, unit};
+use blue_data::project::{ProjectDocument, SelectionEdit, StructureEdit};
+use blue_host::libraries::LibraryType;
+use gpui_kit::{
+    component::{
+        WindowExt,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        dialog::DialogEntrance,
+    },
+    prelude::FluentBuilder,
+    *,
+};
+use std::{cell::Cell, rc::Rc};
 
 impl Workbench {
     pub(super) fn score_clipboard_command(
@@ -18,6 +30,7 @@ impl Workbench {
         if !Self::owns_window(window, cx) || self.timeline.as_ref() != Some(source) {
             return;
         }
+        let request = &command.request;
         if self.score_editor_draft(cx) || self.property_draft(cx) {
             self.settle_editor_drafts(window, cx);
             return;
@@ -40,39 +53,97 @@ impl Workbench {
         let doc = history.document();
         use ScoreClipboardRequest::*;
         let mut copied = None;
-        let edit = match &command.request {
+        let mut detached = None;
+        let operation = match request {
             Copy | Cut | Delete => {
-                if !matches!(command.request, Delete) {
-                    match doc.copy_score_selection(&command.targets) {
-                        Ok(contents) => copied = Some(contents),
-                        Err(error) => {
-                            files::alert(&error.to_string(), window, cx);
-                            return;
+                let single = match command.targets.as_slice() {
+                    [target] => Some(target.as_str()),
+                    _ => None,
+                };
+                let structural = single.filter(|target| target.starts_with("placement:"));
+                if !matches!(request, Delete) {
+                    if structural.is_none() {
+                        match doc.copy_score_selection(&command.targets) {
+                            Ok(contents) => copied = Some(contents),
+                            Err(error) => {
+                                files::alert(&error.to_string(), window, cx);
+                                return;
+                            }
+                        }
+                    }
+                    if let Some(target) = single {
+                        match doc.placed_sound_object_xml(target) {
+                            Ok(xml) => {
+                                let name = source
+                                    .read(cx)
+                                    .copied_name(target)
+                                    .unwrap_or_else(|| "SoundObject".into());
+                                let mut value =
+                                    Transfer::detached(LibraryType::SoundObject, name, xml)
+                                        .restrict_project_paste(command.document.clone());
+                                value.score_document =
+                                    copied.as_ref().map(|_| command.document.clone());
+                                detached = Some(value);
+                            }
+                            Err(error) if structural.is_some() => {
+                                files::alert(&error.to_string(), window, cx);
+                                return;
+                            }
+                            Err(_) => {}
                         }
                     }
                 }
-                if matches!(command.request, Copy) {
+                if matches!(request, Copy) {
                     None
+                } else if let Some(target) = structural {
+                    Some(ProjectOperation::Structure(doc.structure_patch(
+                        StructureEdit::Delete {
+                            target: target.to_owned(),
+                        },
+                    )))
                 } else {
-                    Some(SelectionEdit::Remove {
-                        targets: command.targets.clone(),
-                    })
+                    Some(ProjectOperation::Selection(doc.selection_patch(
+                        SelectionEdit::Remove {
+                            targets: command.targets.clone(),
+                        },
+                    )))
                 }
             }
             Paste { layer, start } => {
-                let Some(clipboard) = editor.score_clipboard() else {
+                let Some(clipboard) = editor
+                    .score_clipboard()
+                    .filter(|_| library_transfer::allows_score_clipboard(&command.document, cx))
+                else {
                     return;
                 };
-                Some(SelectionEdit::Paste {
-                    clipboard: clipboard.clone(),
-                    layer: layer.clone(),
-                    start: *start,
-                })
+                Some(ProjectOperation::Selection(doc.selection_patch(
+                    SelectionEdit::Paste {
+                        clipboard: clipboard.clone(),
+                        layer: layer.clone(),
+                        start: *start,
+                    },
+                )))
+            }
+            PasteLibrary(paste) => {
+                if paste.host == window.window_handle() {
+                    self.paste_library_sound_object(command, paste, window, cx);
+                } else {
+                    let owner = cx.weak_entity();
+                    let command = command.clone();
+                    let paste = paste.clone();
+                    cx.defer(move |cx| {
+                        let _ = paste.host.update(cx, |_, window, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.paste_library_sound_object(&command, &paste, window, cx);
+                            });
+                        });
+                    });
+                }
+                return;
             }
         };
-        if let Some(edit) = edit {
-            let operation = ProjectOperation::Selection(doc.selection_patch(edit));
-            let action = if matches!(command.request, Cut) {
+        if let Some(operation) = operation {
+            let action = if matches!(request, Cut) {
                 Command::Operation(Box::new(operation), "Cut Score Objects")
             } else {
                 operation.into()
@@ -87,7 +158,216 @@ impl Workbench {
             }
         }
         if let Some(contents) = copied {
+            // The latest local multi-object copy supersedes a previous transfer.
+            if detached.is_none() {
+                library_transfer::clear(cx);
+            }
             project.update(cx, |editor, cx| editor.set_score_clipboard(contents, cx));
         }
+        if let Some(value) = detached {
+            library_transfer::copy(value, cx);
+        }
     }
+
+    fn library_paste_current(
+        &self,
+        paste: &LibraryPaste,
+        document: &str,
+        revision: u32,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let Playback::Project(project) = &self.playback else {
+            return false;
+        };
+        let project = project.read(cx);
+        paste.source_current(cx)
+            && self.timeline_host(cx) == Some(paste.host)
+            && self.timeline.as_ref().is_some_and(|timeline| {
+                timeline
+                    .read(cx)
+                    .library_destination_current(paste, window, cx)
+            })
+            && project.can_set_range(cx)
+            && project.transport().is_some_and(|transport| {
+                transport.patch.document == document && transport.patch.revision == revision
+            })
+            && !self.score_editor_draft(cx)
+            && !self.property_draft(cx)
+    }
+
+    fn paste_library_sound_object(
+        &mut self,
+        command: &ClipboardCommand,
+        paste: &LibraryPaste,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx)
+            || !self.library_paste_current(paste, &command.document, command.revision, window, cx)
+        {
+            return;
+        }
+        let same_project = paste
+            .value
+            .project
+            .as_ref()
+            .is_some_and(|(document, _)| document == &command.document);
+        if !same_project {
+            self.commit_library_paste(
+                paste,
+                &command.document,
+                command.revision,
+                false,
+                window,
+                cx,
+            );
+            return;
+        }
+        let linked = match &self.playback {
+            Playback::Project(project) => project.read(cx).history().is_some_and(|history| {
+                current_link(&paste.value, &command.document, history.document()).is_some()
+            }),
+            _ => false,
+        };
+        let independent = !paste.value.xml.is_empty();
+        if !linked && !independent {
+            return;
+        }
+        let owner = cx.weak_entity();
+        let document = command.document.clone();
+        let revision = command.revision;
+        let paste = Rc::new(paste.clone());
+        let dialog_id = Rc::new(Cell::new(None));
+        let open = dialog_id.clone();
+        let id = window.open_dialog(cx, move |dialog, window, cx| {
+            let choose = {
+                let owner = owner.clone();
+                let document = document.clone();
+                let paste = paste.clone();
+                let open = open.clone();
+                move |linked, window: &mut Window, cx: &mut App| {
+                    let Some(id) = open.take() else {
+                        return;
+                    };
+                    window.close_dialog_by_id(id, cx);
+                    let _ = owner.update(cx, |this, cx| {
+                        this.commit_library_paste(&paste, &document, revision, linked, window, cx);
+                    });
+                }
+            };
+            let cancel = open.clone();
+            let closed = open.clone();
+            let choose_linked = choose.clone();
+            let width = unit(384.).to_pixels(window.rem_size());
+            dialog
+                .centered()
+                .entrance(DialogEntrance::None)
+                .w(width)
+                .rounded(unit(4.))
+                .bg(rgb(palette::PANEL_HEADER))
+                .border_color(rgba(palette::MENU_BORDER))
+                .close_button(false)
+                .title(format!("Add {}", paste.value.name))
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, _| closed.set(None))
+                .child(div().text_size(unit(12.)).text_color(rgb(palette::MUTED)).child(
+                    "Choose whether this SoundObject follows future edits to its project-library definition or becomes an independent project copy.",
+                ))
+                .footer(
+                    div().flex().flex_wrap().justify_end().gap(unit(8.))
+                        .child(div().debug_selector(|| "score-library-paste-cancel".into()).child(
+                            Button::new("cancel").label("Cancel").on_click(move |_, window, cx| {
+                                if let Some(id) = cancel.take() {
+                                    window.close_dialog_by_id(id, cx);
+                                }
+                            }),
+                        ))
+                        .when(independent, |el| el.child(
+                            div().debug_selector(|| "score-library-paste-independent".into()).child(
+                                Button::new("independent").label("Copy Independent")
+                                    .on_click(move |_, window, cx| choose(false, window, cx)),
+                            ),
+                        ))
+                        .when(linked, |el| el.child(
+                            div().debug_selector(|| "score-library-paste-instance".into()).child(
+                                Button::new("instance").label("Copy Instance")
+                                    .custom(ButtonCustomVariant::new(cx).foreground(rgb(palette::BACKGROUND).into()).hover(rgb(palette::BRIGHT).into()).active(rgb(palette::FOCUS).into()))
+                                    .bg(rgb(palette::FOCUS)).text_color(rgb(palette::BACKGROUND))
+                                    .on_click(move |_, window, cx| choose_linked(true, window, cx)),
+                            ),
+                        )),
+                )
+        });
+        dialog_id.set(Some(id));
+        if let Some(timeline) = &self.timeline {
+            timeline.update(cx, |view, cx| {
+                view.paste_dialog = Rc::downgrade(&dialog_id);
+                cx.notify();
+            });
+        }
+    }
+
+    fn commit_library_paste(
+        &mut self,
+        paste: &LibraryPaste,
+        document: &str,
+        revision: u32,
+        linked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.library_paste_current(paste, document, revision, window, cx) {
+            return;
+        }
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let Some(history) = project.read(cx).history() else {
+            return;
+        };
+        let edit = if linked {
+            let Some(id) = current_link(&paste.value, document, history.document()) else {
+                return;
+            };
+            SelectionEdit::InsertShared {
+                id: id.to_owned(),
+                layer: paste.layer.clone(),
+                start: paste.start,
+                linked: true,
+            }
+        } else {
+            if paste.value.xml.is_empty() {
+                return;
+            }
+            SelectionEdit::InsertSoundObject {
+                xml: paste.value.xml.clone(),
+                layer: paste.layer.clone(),
+                start: paste.start,
+            }
+        };
+        let operation = ProjectOperation::Selection(history.document().selection_patch(edit));
+        self.run_project_command(
+            Command::Operation(Box::new(operation), "Paste Library SoundObject"),
+            window,
+            cx,
+        );
+    }
+}
+
+fn current_link<'a>(
+    value: &'a Transfer,
+    document: &str,
+    project: &ProjectDocument,
+) -> Option<&'a str> {
+    let (source, id) = value.project.as_ref()?;
+    if source != document {
+        return None;
+    }
+    let captured = value
+        .project_definition_xml
+        .as_deref()
+        .unwrap_or(&value.xml);
+    let current = project.project_sound_object_xml(id)?;
+    (current == captured).then_some(id)
 }

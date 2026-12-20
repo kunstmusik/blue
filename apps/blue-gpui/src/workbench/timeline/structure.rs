@@ -2,6 +2,7 @@
 //! Only its current choice can publish; navigation and competing presses
 //! revoke it. GPUI Kit owns the popup, dismissal, and focus restoration.
 use super::*;
+use crate::workbench::library_transfer::{self, ProjectDrag, Transfer};
 use blue_data::project::StructureEdit;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use std::{cell::Cell, rc::Rc};
@@ -25,7 +26,11 @@ pub(super) enum StructureMenu {
         piano: bool,
         poly: bool,
     },
-    Placement(String),
+    Placement {
+        target: String,
+        eligible: bool,
+        removable: bool,
+    },
     Object {
         target: String,
         eligible: bool,
@@ -37,7 +42,11 @@ enum Choices {
         Vec<(&'static str, StructureEdit)>,
         Option<ScoreClipboardRequest>,
     ),
-    Remove(String),
+    Placement {
+        target: String,
+        copyable: bool,
+        removable: bool,
+    },
     Object {
         targets: Vec<String>,
         eligible: bool,
@@ -168,6 +177,60 @@ impl Timeline {
         }
     }
 
+    pub(super) fn library_drop_target(
+        &self,
+        el: Stateful<Div>,
+        scope: &StructureScope,
+        layer: String,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let timeline = cx.weak_entity();
+        let validate = scope.clone();
+        let accepts = move |data: &dyn std::any::Any, window: &mut Window, cx: &mut App| {
+            let Some(timeline) = timeline.upgrade() else {
+                return false;
+            };
+            let timeline = timeline.read(cx);
+            timeline.structure_current(&validate, window, cx)
+                && library_transfer::drag_value(data, cx)
+                    .is_some_and(|value| timeline.accepts_library_paste(value, cx))
+        };
+        let hover_direct = accepts.clone();
+        let hover_project = accepts.clone();
+        let scope = scope.clone();
+        let drop = move |this: &mut Self,
+                         value: &Transfer,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            if this.structure_current(&scope, window, cx)
+                && let Some(point) = this.paste_point(
+                    scope.axis,
+                    layer.clone(),
+                    window.mouse_position().x,
+                    window,
+                    cx,
+                )
+                && let Some(request) = this.library_paste(&point, value.clone(), false, window, cx)
+            {
+                this.clipboard_command(request, vec![], cx);
+            }
+        };
+        let drop_project = drop.clone();
+        el.can_drop(accepts)
+            .drag_over::<Transfer>(move |style, value, window, cx| {
+                library_drop_style(style, hover_direct(value, window, cx))
+            })
+            .drag_over::<ProjectDrag>(move |style, value, window, cx| {
+                library_drop_style(style, hover_project(value, window, cx))
+            })
+            .on_drop(cx.listener(drop))
+            .on_drop(cx.listener(move |this, value: &ProjectDrag, window, cx| {
+                if let Some(value) = value.transfer() {
+                    drop_project(this, &value, window, cx);
+                }
+            }))
+    }
+
     pub(super) fn structure_menu(
         &self,
         el: Stateful<Div>,
@@ -205,7 +268,24 @@ impl Timeline {
                     return;
                 }
                 let choices = match &target {
-                    StructureMenu::Placement(target) => Choices::Remove(target.clone()),
+                    StructureMenu::Placement {
+                        target,
+                        eligible,
+                        removable,
+                    } => {
+                        let copyable = *eligible
+                            && s.project.read(cx).history().is_some_and(|history| {
+                                history.document().placed_sound_object_xml(target).is_ok()
+                            });
+                        if !copyable && !*removable {
+                            return;
+                        }
+                        Choices::Placement {
+                            target: target.clone(),
+                            copyable,
+                            removable: *removable,
+                        }
+                    }
                     StructureMenu::Layer {
                         layer,
                         pattern,
@@ -220,7 +300,9 @@ impl Timeline {
                         let start = t.snap_creation_beat_at_scale(raw, axis.pixels_per_beat());
                         let paste =
                             s.paste_point(axis, layer.clone(), event.position.x, window, cx);
-                        let request = paste.as_ref().and_then(|point| s.paste_command(point, cx));
+                        let request = paste
+                            .as_ref()
+                            .and_then(|point| s.paste_command(point, window, cx));
                         let mut options = vec![(
                             "GenericScore",
                             StructureEdit::Create {
@@ -300,7 +382,7 @@ impl Timeline {
                     popup: popup.downgrade(),
                     targets: match &choices {
                         Choices::Create(..) => vec![],
-                        Choices::Remove(target) => vec![target.clone()],
+                        Choices::Placement { target, .. } => vec![target.clone()],
                         Choices::Object { targets, .. } => targets.clone(),
                     },
                     scope: menu_scope.clone(),
@@ -327,8 +409,32 @@ impl Timeline {
             };
             let menu = menu.min_w(window.rem_size() * 11.);
             match choices {
-                Choices::Remove(target) => {
-                    menu.item(item("Remove", StructureEdit::Delete { target }))
+                Choices::Placement {
+                    target,
+                    copyable,
+                    removable,
+                } => {
+                    let menu = if removable {
+                        menu.item(item(
+                            "Remove",
+                            StructureEdit::Delete {
+                                target: target.clone(),
+                            },
+                        ))
+                    } else {
+                        menu
+                    };
+                    if !copyable {
+                        return menu;
+                    }
+                    let targets = [target];
+                    if removable {
+                        menu.separator()
+                            .item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
+                            .item(clipboard("Cut", ScoreClipboardRequest::Cut, &targets))
+                    } else {
+                        menu.item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
+                    }
                 }
                 Choices::Create(options, paste) => {
                     let menu = menu.submenu("Add SoundObject", window, cx, {
@@ -377,6 +483,14 @@ impl Timeline {
         })
         .occlude(true)
         .into_any_element()
+    }
+}
+
+fn library_drop_style(style: StyleRefinement, accepted: bool) -> StyleRefinement {
+    if accepted {
+        style.border_b_2().border_color(rgb(palette::PRIMARY))
+    } else {
+        style
     }
 }
 

@@ -57,6 +57,7 @@ pub(super) enum OpcodeEvent {
 
 #[derive(Clone)]
 pub(super) struct OpcodeSelection {
+    clipboard_generation: u64,
     host: AnyWindowHandle,
     root: EntityId,
     document: String,
@@ -461,6 +462,7 @@ impl OpcodePanel {
             return None;
         }
         Some(OpcodeSelection {
+            clipboard_generation: super::library_transfer::generation(cx),
             host: window.window_handle(),
             root: crate::window_content_id(window, cx)?,
             document: state.document.clone(),

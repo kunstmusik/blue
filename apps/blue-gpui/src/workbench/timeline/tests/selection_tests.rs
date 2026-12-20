@@ -443,3 +443,215 @@ fn line_modes_suspend_a_populated_paste_anchor_until_score_returns(cx: &mut Test
         assert_eq!((pasted.name.as_str(), pasted.start_beat), ("A", 1.));
     });
 }
+
+#[gpui::test]
+fn user_library_paste_supersedes_the_local_score_copy(cx: &mut TestAppContext) {
+    use crate::workbench::library_transfer::{self, Transfer};
+    use blue_host::libraries::LibraryType;
+
+    let (_dir, _, project, mut view) = setup(cx, &score());
+    shift_click(&mut view, FIRST);
+    marker_project_key(&mut view, "c");
+    assert!(cx.read(|cx| project.read(cx).has_score_clipboard()));
+
+    let xml = r#"<soundObject type="GenericScore"><name>Library phrase</name>
+        <subjectiveDuration>1</subjectiveDuration><score>i1 0 1 777 0.2</score></soundObject>"#;
+    view.update(|_, cx| {
+        let original = library_transfer::current(cx).unwrap();
+        assert_eq!(original.name, "A");
+        assert!(original.xml.contains("440"));
+        library_transfer::copy(
+            Transfer::detached(
+                LibraryType::SoundObject,
+                "Library phrase".into(),
+                xml.into(),
+            ),
+            cx,
+        );
+    });
+    let blank = bounds(&mut view, "timeline-lane-0-1");
+    view.simulate_click(
+        point(blank.left() + px(36.), blank.center().y),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    marker_project_key(&mut view, "v");
+    let layer = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()[0]
+            .layers[1]
+            .clone()
+    };
+    let pasted = cx.read(layer);
+    assert_eq!(pasted.objects.len(), 2);
+    assert!(
+        pasted
+            .objects
+            .iter()
+            .any(|object| object.name == "Library phrase")
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(layer).objects.len(), 1);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(layer), pasted);
+}
+
+#[gpui::test]
+fn shared_sound_object_drop_and_paste_confirm_the_current_choice(cx: &mut TestAppContext) {
+    use crate::workbench::library_transfer;
+    use blue_data::project::{ProjectOperation, SelectionEdit};
+
+    let xml = score().replacen(
+        "<score>",
+        r#"<soundObjectLibrary>
+            <soundObject type="GenericScore" objRefId="study"><name>Study</name>
+              <subjectiveDuration>1</subjectiveDuration><score>i1 0 1 613 0.2</score>
+            </soundObject>
+           </soundObjectLibrary><score>"#,
+        1,
+    );
+    let (dir, shell, project, mut view) = setup(cx, &xml);
+    view.dispatch_action(crate::ShowProjectSounds);
+    view.run_until_parked();
+    let group = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()
+    };
+    let before = cx.read(group);
+
+    let from = bounds(&mut view, "project-sound-object-0").center();
+    // The existing object occludes the empty-lane hitbox.
+    let drop_at = bounds(&mut view, FIRST).center();
+    let modifiers = Modifiers::default();
+    start_drag(&mut view, from, drop_at, modifiers);
+    view.simulate_mouse_up(drop_at, Left, modifiers);
+    view.run_until_parked();
+    click(&mut view, "score-library-paste-cancel");
+    assert_eq!(cx.read(group), before);
+
+    let from = bounds(&mut view, "project-sound-object-0").center();
+    view.simulate_click(from, modifiers);
+    view.run_until_parked();
+    marker_project_key(&mut view, "c");
+    let value = cx.read(|cx| library_transfer::current(cx).unwrap());
+    assert_eq!(value.project.as_ref().unwrap().1, "study");
+    view.dispatch_action(crate::ShowScore);
+    view.run_until_parked();
+    let blank = bounds(&mut view, "timeline-lane-0-2");
+    let occupied = bounds(&mut view, "timeline-block-0-2-0");
+    let paste_at = point(occupied.right() + px(24.), blank.center().y);
+    view.simulate_click(paste_at, modifiers);
+    view.run_until_parked();
+    marker_project_key(&mut view, "v");
+    assert!(
+        view.debug_bounds("score-library-paste-instance").is_some(),
+        "pasting the current project definition must offer a linked Instance"
+    );
+    view.update(|_, cx| library_transfer::clear(cx));
+    click(&mut view, "score-library-paste-instance");
+    assert_eq!(cx.read(group), before);
+
+    view.update(|_, cx| library_transfer::copy(value, cx));
+    view.simulate_click(paste_at, modifiers);
+    view.run_until_parked();
+    marker_project_key(&mut view, "v");
+    assert!(
+        view.debug_bounds("score-library-paste-instance").is_some(),
+        "a fresh paste must be available after a cancelled choice"
+    );
+    click(&mut view, "score-library-paste-instance");
+    let linked = cx.read(group);
+    assert!(
+        linked[0].layers[2]
+            .objects
+            .iter()
+            .any(|o| o.kind.ends_with(".Instance"))
+    );
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().undo_label()),
+        Some("Paste Library SoundObject"),
+    );
+    let save_and_reopen = |view: &mut VisualTestContext| {
+        view.dispatch_action(crate::SaveProject);
+        view.run_until_parked();
+        let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+        reopened
+            .history()
+            .unwrap()
+            .document()
+            .project_sound_objects()[0]
+            .linked_instance_count
+    };
+    assert_eq!(save_and_reopen(&mut view), 1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(group), before);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(group), linked);
+
+    assert_eq!(save_and_reopen(&mut view), 1);
+
+    view.update(|window, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let xml = doc
+            .project_sound_object_xml("study")
+            .unwrap()
+            .replace("613", "811");
+        let patch = doc.selection_patch(SelectionEdit::ReplaceShared {
+            id: "study".into(),
+            xml,
+        });
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(
+                ProjectOperation::Selection(patch).into(),
+                window,
+                cx
+            ));
+        });
+    });
+    view.run_until_parked();
+    let blank = bounds(&mut view, "timeline-lane-0-2");
+    let instance = bounds(&mut view, "timeline-block-0-2-1");
+    view.simulate_click(
+        point(instance.right() + px(24.), blank.center().y),
+        modifiers,
+    );
+    view.run_until_parked();
+    marker_project_key(&mut view, "v");
+    assert!(view.debug_bounds("score-library-paste-instance").is_none());
+    click(&mut view, "score-library-paste-independent");
+    let after = cx.read(group);
+    assert_eq!(after[0].layers[2].objects.len(), 3);
+    assert!(
+        after[0].layers[2]
+            .objects
+            .iter()
+            .any(|o| o.name == "Study" && o.kind.ends_with(".GenericScore"))
+    );
+    let copy = after[0].layers[2]
+        .objects
+        .iter()
+        .find(|o| o.name == "Study" && o.kind.ends_with(".GenericScore"))
+        .unwrap();
+    assert!(cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .placed_sound_object_xml(&copy.key.to_opaque_id())
+            .unwrap()
+            .contains("613")
+    }));
+}

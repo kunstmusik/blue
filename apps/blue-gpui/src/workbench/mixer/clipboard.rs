@@ -1,10 +1,13 @@
-//! Mixer transfers stay within one ProjectEditor. The list captures its
-//! destination and selection, and Workbench publishes a cut only after the
-//! guarded history operation has removed the exact entry.
+//! The list captures its exact destination. Local effects keep routing
+//! provenance and project Cut remains local to its existing guarded history operation.
 use super::{Chain, MixerPanel, Workbench, inserts::Scope};
 use crate::project::MixerClipboard;
-use crate::workbench::{PanelId, Playback, effects, files};
+use crate::workbench::{
+    PanelId, Playback, effects, files,
+    library_transfer::{self, ProjectDrag, Transfer as LibraryTransfer},
+};
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, MixerEntryKind, MixerTap};
+use blue_host::libraries::LibraryType;
 use gpui_kit::*;
 
 #[derive(Clone)]
@@ -45,6 +48,28 @@ struct Transfer {
     action: Action,
     chain: Chain,
     anchor: Option<String>,
+    library: Option<LibraryPaste>,
+}
+
+enum LibraryPaste {
+    Clipboard(LibraryTransfer),
+    LibraryDrop(LibraryTransfer),
+    ProjectDrop(LibraryTransfer),
+}
+
+impl LibraryPaste {
+    fn value(&self) -> &LibraryTransfer {
+        match self {
+            Self::Clipboard(value) | Self::LibraryDrop(value) | Self::ProjectDrop(value) => value,
+        }
+    }
+
+    fn valid(&self, cx: &App) -> bool {
+        match self {
+            Self::Clipboard(value) => library_transfer::is_current(value, cx),
+            Self::LibraryDrop(value) | Self::ProjectDrop(value) => value.valid(cx),
+        }
+    }
 }
 
 impl EventEmitter<Transfer> for MixerPanel {}
@@ -81,7 +106,47 @@ impl MixerPanel {
             .find(|e| e.id == *id)
     }
 
+    fn uses_local_clipboard(&self, cx: &App) -> bool {
+        // A local effect copy still needs to prove that every original
+        // routing target exists with the same project identity.
+        !library_transfer::has_clipboard_value(cx)
+            || (self
+                .local_library_copy
+                .as_ref()
+                .is_some_and(|value| library_transfer::is_current(value, cx))
+                && matches!(
+                    self.project.read(cx).mixer_clipboard(),
+                    Some(MixerClipboard::Effect(_))
+                ))
+    }
+
+    pub(super) fn library_clipboard(&self, cx: &App) -> Option<LibraryTransfer> {
+        if self.uses_local_clipboard(cx) {
+            None
+        } else {
+            library_transfer::current(cx)
+        }
+    }
+
+    fn accepts_library_effect(&self, value: &LibraryTransfer, cx: &App) -> bool {
+        value.kind == LibraryType::Effect
+            && self
+                .stamp(cx)
+                .is_some_and(|stamp| value.can_paste_into(&stamp.document))
+    }
+
     pub(super) fn can_paste(&self, channel: &MixerChannel, cx: &App) -> bool {
+        if !self.uses_local_clipboard(cx) {
+            return self.library_clipboard(cx).is_some_and(|value| {
+                self.accepts_library_effect(&value, cx)
+                    && self.project.read(cx).history().is_some_and(|history| {
+                        history
+                            .document()
+                            .library_effect_transfer(&value.xml)
+                            .is_ok()
+                    })
+            });
+        }
         match self.project.read(cx).mixer_clipboard() {
             Some(MixerClipboard::Effect(_)) => true,
             Some(MixerClipboard::Send(send)) => {
@@ -100,7 +165,24 @@ impl MixerPanel {
         chain: Chain,
         scope: &Scope,
         action: Action,
-        window: &Window,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if action == Action::Paste && !self.uses_local_clipboard(cx) {
+            if let Some(value) = self.library_clipboard(cx) {
+                self.paste_library_clipboard(chain, scope, value, window, cx);
+            }
+            return;
+        }
+        self.transfer_local(chain, scope, action, window, cx);
+    }
+
+    pub(super) fn transfer_local(
+        &self,
+        chain: Chain,
+        scope: &Scope,
+        action: Action,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !scope.current(self, window, cx) || self.project.read(cx).prompt_active() {
@@ -108,7 +190,7 @@ impl MixerPanel {
         }
         let selected = self.selected_in(chain);
         if action == Action::Paste {
-            if self.project.read(cx).mixer_clipboard().is_none() {
+            if !self.uses_local_clipboard(cx) || self.project.read(cx).mixer_clipboard().is_none() {
                 return;
             }
         } else if selected.is_none_or(|e| e.kind == MixerEntryKind::Send && action == Action::Cut) {
@@ -119,7 +201,162 @@ impl MixerPanel {
             action,
             chain,
             anchor: selected.map(|e| e.id.clone()),
+            library: None,
         });
+    }
+
+    pub(super) fn paste_library_clipboard(
+        &self,
+        chain: Chain,
+        scope: &Scope,
+        value: LibraryTransfer,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paste_library(
+            chain,
+            scope,
+            self.selected_in(chain).map(|entry| entry.id.clone()),
+            LibraryPaste::Clipboard(value),
+            window,
+            cx,
+        );
+    }
+
+    fn paste_library(
+        &self,
+        chain: Chain,
+        scope: &Scope,
+        anchor: Option<String>,
+        library: LibraryPaste,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if scope.current(self, window, cx)
+            && !self.project.read(cx).prompt_active()
+            && self.accepts_library_effect(library.value(), cx)
+            && library.valid(cx)
+        {
+            cx.emit(Transfer {
+                scope: scope.clone(),
+                action: Action::Paste,
+                chain,
+                anchor,
+                library: Some(library),
+            });
+        }
+    }
+
+    pub(super) fn effect_library_drag(
+        &self,
+        element: Stateful<Div>,
+        target: String,
+        name: String,
+        scope: Scope,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let view = cx.weak_entity();
+        let drag =
+            ProjectDrag::new(LibraryType::Effect, name.clone(), move |window, cx| {
+                let panel = view.upgrade()?;
+                let panel = panel.read(cx);
+                let owner = panel.owner.upgrade()?;
+                if !scope.current(panel, window, cx) || owner.read(cx).effect_dirty(cx) {
+                    return None;
+                }
+                let project = panel.project.read(cx);
+                if !project.can_set_range(cx) {
+                    return None;
+                }
+                let effect = project.history()?.document().copy_effect(&target).ok()?;
+                let stamp = panel.stamp(cx)?;
+                let editor = panel.project.downgrade();
+                Some(
+                    LibraryTransfer::detached(LibraryType::Effect, name.clone(), effect.xml())
+                        .guarded(move |cx| {
+                            editor.upgrade().is_some_and(|editor| {
+                                let editor = editor.read(cx);
+                                editor.transport().is_some_and(|transport| {
+                                    transport.patch.document == stamp.document
+                                }) && editor.history().is_some_and(|history| {
+                                    history.document().revision() == stamp.revision
+                                })
+                            })
+                        }),
+                )
+            });
+        element.on_drag(drag, ProjectDrag::start)
+    }
+
+    pub(super) fn effect_library_drop(
+        &self,
+        element: Stateful<Div>,
+        chain: Chain,
+        anchor: Option<String>,
+        scope: &Scope,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let view = cx.weak_entity();
+        let validate = {
+            let scope = scope.clone();
+            move |value: &LibraryTransfer, window: &Window, cx: &App| {
+                value.kind == LibraryType::Effect
+                    && value.valid(cx)
+                    && view.upgrade().is_some_and(|panel| {
+                        let panel = panel.read(cx);
+                        scope.current(panel, window, cx)
+                            && panel.accepts_library_effect(value, cx)
+                            && panel.project.read(cx).can_set_range(cx)
+                    })
+            }
+        };
+        let dispatch = {
+            let scope = scope.clone();
+            move |panel: &mut Self,
+                  source: LibraryPaste,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
+                panel.paste_library(chain, &scope, anchor.clone(), source, window, cx);
+            }
+        };
+        let direct_hover = validate.clone();
+        let project_hover = validate.clone();
+        let project_dispatch = dispatch.clone();
+        element
+            .can_drop(move |data, window, cx| {
+                library_transfer::drag_value(data, cx)
+                    .is_some_and(|value| validate(value, window, cx))
+            })
+            .drag_over::<LibraryTransfer>(move |style, value, window, cx| {
+                if direct_hover(value, window, cx) {
+                    style
+                        .border_b_2()
+                        .border_color(rgb(crate::style::palette::PRIMARY))
+                } else {
+                    style
+                }
+            })
+            .drag_over::<ProjectDrag>(move |style, drag, window, cx| {
+                if library_transfer::drag_value(drag, cx)
+                    .is_some_and(|value| project_hover(value, window, cx))
+                {
+                    style
+                        .border_b_2()
+                        .border_color(rgb(crate::style::palette::PRIMARY))
+                } else {
+                    style
+                }
+            })
+            .on_drop(
+                cx.listener(move |panel, value: &LibraryTransfer, window, cx| {
+                    dispatch(panel, LibraryPaste::LibraryDrop(value.clone()), window, cx);
+                }),
+            )
+            .on_drop(cx.listener(move |panel, drag: &ProjectDrag, window, cx| {
+                if let Some(value) = drag.transfer() {
+                    project_dispatch(panel, LibraryPaste::ProjectDrop(value), window, cx);
+                }
+            }))
     }
 
     pub(in crate::workbench) fn follow_insert_creation(
@@ -202,8 +439,15 @@ impl Workbench {
     ) {
         let current = |this: &Self, window: &mut Window, cx: &mut App| {
             this.mixer_scope_current(panel, view, &request.scope, window, cx)
-                && view.read(cx).selected_in(request.chain).map(|e| &e.id)
-                    == request.anchor.as_ref()
+                && (matches!(
+                    request.library,
+                    Some(LibraryPaste::LibraryDrop(_) | LibraryPaste::ProjectDrop(_))
+                ) || view.read(cx).selected_in(request.chain).map(|e| &e.id)
+                    == request.anchor.as_ref())
+                && request
+                    .library
+                    .as_ref()
+                    .is_none_or(|source| source.valid(cx))
         };
         // Never take a stale snapshot or turn a rejected cut into the
         // publication of an unrelated field (which would also erase redo).
@@ -213,10 +457,26 @@ impl Workbench {
         {
             return;
         }
+        let project = view.read(cx).project.clone();
+        let library_effect = if let Some(source) = &request.library {
+            let Some(history) = project.read(cx).history() else {
+                return;
+            };
+            let document = history.document();
+            let transfer = match source {
+                LibraryPaste::ProjectDrop(value) => document.detached_effect_transfer(&value.xml),
+                _ => document.library_effect_transfer(&source.value().xml),
+            };
+            match transfer {
+                Ok(effect) => Some(effect),
+                Err(error) => return files::alert(&error.to_string(), window, cx),
+            }
+        } else {
+            None
+        };
         if !self.settle_timeline_edits(window, cx) || !current(self, window, cx) {
             return;
         }
-        let project = view.read(cx).project.clone();
         let chain = request.chain;
         let Some(state) = &view.read(cx).state else {
             return;
@@ -230,11 +490,12 @@ impl Workbench {
             .as_ref()
             .and_then(|target| entries.iter().position(|e| e.id == *target))
             .map_or(entries.len(), |i| i + 1);
-        let is_send = request.anchor.as_ref().is_some_and(|id| {
-            entries
-                .iter()
-                .any(|entry| entry.id == *id && entry.kind == MixerEntryKind::Send)
-        });
+        let selected = request
+            .anchor
+            .as_ref()
+            .and_then(|id| entries.iter().find(|entry| entry.id == *id));
+        let is_send = selected.is_some_and(|entry| entry.kind == MixerEntryKind::Send);
+        let name = selected.map(|entry| entry.name.clone());
         let op = match request.action {
             Action::Cut | Action::Copy => {
                 let Some(target) = &request.anchor else {
@@ -252,6 +513,7 @@ impl Workbench {
                         Err(error) => return files::alert(&error.to_string(), window, cx),
                     };
                     project.update(cx, |p, _| p.set_mixer_clipboard(MixerClipboard::Send(send)));
+                    library_transfer::clear(cx);
                     return;
                 }
                 let effect = match history.document().copy_effect(target) {
@@ -267,6 +529,24 @@ impl Workbench {
                     if !self.apply_project_command(cmd, window, cx) {
                         return;
                     }
+                }
+                if request.action == Action::Copy {
+                    let Some(name) = name else {
+                        return;
+                    };
+                    let Some(stamp) = view.read(cx).stamp(cx) else {
+                        return;
+                    };
+                    let resource =
+                        LibraryTransfer::detached(LibraryType::Effect, name, effect.xml())
+                            .restrict_project_paste(stamp.document);
+                    view.update(cx, |view, _| {
+                        view.local_library_copy = Some(resource.clone())
+                    });
+                    library_transfer::copy(resource, cx);
+                } else {
+                    // A project cut remains in its existing local clipboard.
+                    library_transfer::clear(cx);
                 }
                 project.update(cx, |p, _| {
                     p.set_mixer_clipboard(MixerClipboard::Effect(effect))
@@ -287,21 +567,32 @@ impl Workbench {
                     }
                 }
             }
-            Action::Paste => match project.read(cx).mixer_clipboard() {
-                Some(MixerClipboard::Effect(effect)) => MixerEdit::PasteEffect {
-                    channel: channel.id.clone(),
-                    tap: chain.tap,
-                    after: request.anchor.clone(),
-                    effect: effect.clone(),
-                },
-                Some(MixerClipboard::Send(send)) => MixerEdit::PasteSend {
-                    channel: channel.id.clone(),
-                    tap: chain.tap,
-                    after: request.anchor.clone(),
-                    send: send.clone(),
-                },
-                None => return,
-            },
+            Action::Paste => {
+                if let Some(effect) = library_effect {
+                    MixerEdit::PasteEffect {
+                        channel: channel.id.clone(),
+                        tap: chain.tap,
+                        after: request.anchor.clone(),
+                        effect,
+                    }
+                } else {
+                    match project.read(cx).mixer_clipboard() {
+                        Some(MixerClipboard::Effect(effect)) => MixerEdit::PasteEffect {
+                            channel: channel.id.clone(),
+                            tap: chain.tap,
+                            after: request.anchor.clone(),
+                            effect: effect.clone(),
+                        },
+                        Some(MixerClipboard::Send(send)) => MixerEdit::PasteSend {
+                            channel: channel.id.clone(),
+                            tap: chain.tap,
+                            after: request.anchor.clone(),
+                            send: send.clone(),
+                        },
+                        None => return,
+                    }
+                }
+            }
         };
         if self.apply_project_command(request.scope.operation(op).into(), window, cx) {
             self.in_panel_window(panel, window, cx, |window, cx| {

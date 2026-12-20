@@ -1,6 +1,7 @@
 //! A single center tab follows the active user or project library selection.
 //! Project definitions resolve against their document. User XML is loaded
 //! on a worker and may only replace the tab while its pick is current.
+mod definitions;
 mod draft;
 #[cfg(test)]
 mod editing_tests;
@@ -55,7 +56,7 @@ struct Content {
     warning: Option<String>,
 }
 
-struct Item {
+pub(super) struct Item {
     user: Entity<Libraries>,
     owner: WeakEntity<Workbench>,
     draft: Option<draft::Draft>,
@@ -155,12 +156,17 @@ impl Item {
             return;
         };
         let project = source.read(cx);
+        let pending = self.dirty(cx) || self.draft.as_ref().is_some_and(|d| d.composing(cx));
         let Some(history) = project.history().filter(|_| {
             project
                 .transport()
                 .is_some_and(|t| t.patch.document == *document)
         }) else {
-            self.clear(cx);
+            if pending {
+                self.definition_conflict(cx)
+            } else {
+                self.clear(cx);
+            }
             return;
         };
         let doc = history.document();
@@ -181,7 +187,8 @@ impl Item {
             {
                 self.content = Some(next);
             }
-            Some(next) => self.display(next, window, cx),
+            _ if pending => self.definition_conflict(cx),
+            Some(next) => self.mount(next, Vec::new(), 0, window, cx),
             None => self.clear(cx),
         }
     }
@@ -195,7 +202,7 @@ fn project_content(project: &ProjectEditor, pick: &Pick) -> Option<Content> {
     let preview = doc.project_sound_object_preview(&pick.id)?;
     let xml = doc.project_sound_object_xml(&pick.id)?;
     Some(Content {
-        model: None,
+        model: definitions::model(&xml, &preview.name),
         origin: Origin::Project {
             document: pick.document.clone(),
             id: pick.id.clone(),
@@ -266,7 +273,7 @@ fn user_content(event: &Preview) -> impl std::future::Future<Output = Content> +
             .as_ref()
             .filter(|r| !r.editor_fields().is_empty())
             .map(|r| draft::Model {
-                node,
+                node: Some(node),
                 resource: std::sync::Arc::new(r.clone()),
             });
         let preview = resource.map(|r| r.preview()).unwrap_or(ResourcePreview {
@@ -300,6 +307,8 @@ impl LibraryPanels {
         let sounds = cx.new(|cx| ProjectSounds::new(project.clone(), cx));
         let owner = cx.weak_entity();
         let item = cx.new(|cx| Item::new(user.clone(), owner, cx));
+        user.update(cx, |panel, _| panel.item = Some(item.downgrade()));
+        sounds.update(cx, |panel, _| panel.item = Some(item.downgrade()));
         let user_tab = pane(
             PanelKey::Libraries,
             user.clone(),
@@ -374,6 +383,22 @@ impl LibraryPanels {
             user_id,
             cx,
             Workbench::organize_library,
+        ));
+        subscriptions.push(Workbench::subscribe_main(
+            cx,
+            &item,
+            window,
+            Workbench::save_definition,
+        ));
+        subscriptions.push(Workbench::subscribe_main(
+            cx,
+            &sounds,
+            window,
+            move |owner, _, change: &super::project_sounds::Change, window, cx| {
+                if owner.active_panel(project_id, cx) {
+                    owner.change_definition(change, window, cx);
+                }
+            },
         ));
         let source = project.clone();
         subscriptions.push(Workbench::subscribe_main(

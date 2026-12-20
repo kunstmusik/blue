@@ -1,11 +1,13 @@
 //! Detached views of the definitions shared by one project.
+pub(super) mod edit;
 use super::{
-    Content, Object,
+    Content, Object, Score,
     nodes::{ScoreNode, ScoreNodeKind},
 };
 use crate::{
     project::{
-        ProjectDocument, ResourcePreview,
+        EditError, ProjectDocument, ResourcePreview,
+        editing::{identity::Kind, target_key},
         xml::{Writer, number},
     },
     time::TimeValue,
@@ -24,6 +26,12 @@ pub struct ProjectSoundObject {
     pub linked_instance_count: usize,
     /// The authored duration resolved in this project's timing context.
     pub duration_beats: Option<f64>,
+}
+
+impl Score {
+    pub(in crate::project) fn shared_sound_object_ids(&self) -> impl Iterator<Item = &str> {
+        self.library.iter().map(|(id, _)| id.as_str())
+    }
 }
 
 impl ProjectDocument {
@@ -69,6 +77,35 @@ impl ProjectDocument {
         let mut writer = Writer::default();
         self.library_object(id)?.write(&mut writer, None);
         Some(writer.finish())
+    }
+
+    /// Export an independent item for another library. Project-local
+    /// Instance wrappers and automation bindings cannot travel as XML alone.
+    pub fn detached_project_sound_object_xml(&self, id: &str) -> Result<String, EditError> {
+        let object = self
+            .library_object(id)
+            .ok_or(EditError::MissingSharedSoundObject)?;
+        let project = self.project().ok_or(EditError::NoProject)?;
+        edit::standalone_xml(object, &project.score.context)
+    }
+
+    /// Export one independently movable placement using its runtime key.
+    pub fn placed_sound_object_xml(&self, target: &str) -> Result<String, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let id = target.strip_prefix("placement:").unwrap_or(target);
+        let key = target_key(&self.document, id).ok_or(EditError::InvalidScoreTarget)?;
+        let path = self
+            .identities
+            .score_path(key, Kind::Placement)
+            .ok_or(EditError::MissingScoreTarget)?;
+        if project.score.in_pattern_group(&path) {
+            return Err(EditError::PatternPlacement);
+        }
+        let object = project
+            .score
+            .placed_object(&path)
+            .ok_or(EditError::MissingScoreTarget)?;
+        edit::standalone_xml(object, &project.score.context)
     }
 
     fn library_object(&self, id: &str) -> Option<&Object> {

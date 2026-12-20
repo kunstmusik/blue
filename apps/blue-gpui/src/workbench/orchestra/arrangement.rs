@@ -84,25 +84,37 @@ impl Orchestra {
                     .child(name_column().child(div().truncate().child("Instr Name"))),
             )
             .child(
-                div()
-                    .id("assignments")
-                    .debug_selector(|| "orchestra-table".into())
-                    .track_focus(&self.table_focus)
-                    .tab_index(0)
-                    .on_key_down(cx.listener(Self::paste_from_table))
-                    .on_action(cx.listener(
-                        |this, _: &gpui_kit::component::input::Paste, window, cx| {
-                            if !this.paste_selected(window, cx) {
-                                cx.propagate();
-                            }
-                        },
-                    ))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows.iter().enumerate().map(|(i, row)| {
-                        self.arrangement_row(i, row, selected == Some(row.id.as_str()), cx)
-                    })),
+                self.arrangement_library_drop(
+                    div()
+                        .id("assignments")
+                        .debug_selector(|| "orchestra-table".into())
+                        .track_focus(&self.table_focus)
+                        .tab_index(0)
+                        .on_key_down(cx.listener(Self::transfer_from_table))
+                        .on_action(cx.listener(
+                            |this, _: &gpui_kit::component::input::Copy, window, cx| {
+                                if !this.copy_selected(window, cx) {
+                                    cx.propagate();
+                                }
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &gpui_kit::component::input::Paste, window, cx| {
+                                if !this.paste_selected(window, cx) {
+                                    cx.propagate();
+                                }
+                            },
+                        ))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(rows.iter().enumerate().map(|(i, row)| {
+                            self.arrangement_row(i, row, selected == Some(row.id.as_str()), cx)
+                        })),
+                    None,
+                    None,
+                    cx,
+                ),
             )
     }
 
@@ -160,6 +172,8 @@ impl Orchestra {
                     project.request_switch(Target::Instrument(selected_id.clone()), window, cx);
                 });
             }));
+        let row_element =
+            self.arrangement_library_drop(row_element, Some(id.clone()), Some(row), cx);
         self.arrangement_menu(row_element, id, cx)
     }
 

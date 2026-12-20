@@ -1,4 +1,5 @@
 //! Authored arrangement changes and their private history inverses.
+mod library;
 mod references;
 
 pub(in crate::project) use references::check_always_on;
@@ -19,7 +20,7 @@ use crate::project::{
     },
     opcode::{INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner},
     operation::{named, named_patch},
-    xml::{Element, Writer, valid_text},
+    xml::{Writer, valid_text},
 };
 use crate::project::{BsbEdit, BsbInterface, ProjectOpcodeEdit, ProjectOpcodeState};
 use references::{
@@ -100,22 +101,6 @@ impl<'de> Deserialize<'de> for InstrumentClipboard {
         }
         let Fields { instrument_xml } = named(d)?;
         Ok(Self { instrument_xml })
-    }
-}
-
-impl InstrumentClipboard {
-    fn read(&self) -> Result<GenericInstrument, EditError> {
-        let invalid = EditError::InvalidInstrumentClipboard;
-        let item = Element::parse(&self.instrument_xml).map_err(|_| invalid)?;
-        if item.name != "instrument" || item.attr("type") != Some(GENERIC) {
-            return Err(invalid);
-        }
-        let mut warnings = vec![];
-        let instrument = GenericInstrument::read(&item, &mut warnings, "").map_err(|_| invalid)?;
-        if !warnings.is_empty() {
-            return Err(invalid);
-        }
-        Ok(instrument)
     }
 }
 
@@ -589,13 +574,16 @@ fn attach_new(
     restore_as: ArrangementActionKind,
 ) -> Result<Restore, EditError> {
     let id = next_assignment(project, slot)?;
-    let assignment = Assignment {
+    let mut assignment = Assignment {
         id,
         enabled: true,
         private: false,
         track: None,
         instrument,
     };
+    if restore_as == ArrangementActionKind::Paste {
+        library::prepare_assignment(project, &mut assignment)?;
+    }
     let keys = index.allocate_assignment(assignment.instrument.opcodes.len())?;
     Ok(Restore::Attach(Arc::new(DetachedAssignment {
         assignment,

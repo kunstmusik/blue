@@ -27,7 +27,7 @@ fn content(node: Node) -> Content {
         preview: resource.preview(),
         breadcrumb: format!("User Library / {}", node.display_name),
         model: Some(Model {
-            node,
+            node: Some(node),
             resource: Arc::new(resource),
         }),
         xml: XML.into(),
@@ -184,6 +184,8 @@ fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContex
                         .as_ref()
                         .unwrap()
                         .node
+                        .as_ref()
+                        .unwrap()
                         .revision,
                     after.revision
                 );
@@ -221,4 +223,83 @@ fn library_composition_blocks_float_and_revert(cx: &mut TestAppContext) {
             assert!(!owner.library_composing(cx));
         })
     });
+}
+
+#[gpui::test]
+fn library_definition_save_uses_project_history_and_scope(cx: &mut TestAppContext) {
+    use crate::workbench::Playback;
+    let xml=test_support::SINE.replacen("<score>",r#"<soundObjectLibrary>
+    <soundObject type="GenericScore" objRefId="shared"><name>Row</name><score>i1 0 1 440 0.1</score></soundObject>
+    </soundObjectLibrary><score>"#,1);
+    let (_dir, shell, mut view) = test_support::open_score(cx, &xml, true);
+    view.simulate_keystrokes("f4");
+    view.run_until_parked();
+    let row = view.debug_bounds("project-sound-object-0").unwrap();
+    view.simulate_click(row.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    let (project, item) = cx.read(|cx| {
+        let owner = shell.read(cx);
+        let Playback::Project(project) = &owner.playback else {
+            panic!()
+        };
+        (
+            project.clone(),
+            owner.library_panels().unwrap().item.clone(),
+        )
+    });
+    let edit = |view: &mut VisualTestContext, value: &'static str| {
+        view.update(|window, cx| {
+            let input = item.read(cx).draft.as_ref().unwrap().long[0].1.clone();
+            input.update(cx, |e, cx| e.set_value(value, window, cx));
+        });
+        view.run_until_parked();
+    };
+    edit(&mut view, "i1 0 1 660 0.1");
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.present_item(content(super::tests::user_node()), window, cx)
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| item.read(cx).parked.len()), 1);
+    view.update(|w, cx| item.update(cx, |i, cx| i.next_draft(w, cx)));
+    view.run_until_parked();
+    view.update(|w, cx| item.update(cx, |i, cx| i.save(w, cx)));
+    view.run_until_parked();
+    let check = |cx: &TestAppContext, frequency: &str, dirty: bool| {
+        cx.read(|cx| {
+            let h = project.read(cx).history().unwrap();
+            assert_eq!(h.dirty(), dirty);
+            assert!(
+                h.document()
+                    .project_sound_object_xml("shared")
+                    .unwrap()
+                    .contains(frequency)
+            );
+            assert!(
+                item.read(cx)
+                    .content
+                    .as_ref()
+                    .unwrap()
+                    .xml
+                    .contains(frequency)
+            );
+        })
+    };
+    check(cx, "660", true);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    check(cx, "440", false);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    check(cx, "660", true);
+    edit(&mut view, "i1 0 1 880 0.1");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    view.update(|w, cx| item.update(cx, |i, cx| i.save(w, cx)));
+    view.run_until_parked();
+    assert!(cx.read(|cx| item.read(cx).dirty(cx) && item.read(cx).notice.is_some()));
+    view.update(|w, cx| item.update(cx, |i, cx| i.revert(w, cx)));
+    view.run_until_parked();
+    check(cx, "440", false);
 }

@@ -57,27 +57,39 @@ pub(super) fn effect_writer_targets(
 ) -> Result<Vec<String>, EditError> {
     let mut writers = Writers::default();
     writers.effect(effect);
-    if writers.unresolved {
-        return Err(EditError::MixerUnresolvedWriter);
-    }
-    // Raw Csound buses use compiled aliases. The terminal Master survives
-    // every edit, but a same-named return does not.
-    writers
-        .buses
-        .extend(writers.names.iter().map(|name| bus_alias(name)));
-    writers.buses.remove(super::MASTER);
-    for bus in writers.buses {
-        let mut matches = mixer.subs.iter().filter(|c| bus_alias(&c.name) == bus);
-        let channel = matches.next().ok_or(EditError::InvalidBsbChannel)?;
-        if matches.next().is_some() {
-            return Err(EditError::InvalidBsbChannel);
-        }
-        writers.names.insert(channel.name.clone());
-    }
-    Ok(writers.names.into_iter().collect())
+    writers.targets(mixer)
+}
+
+pub(in crate::project) fn instrument_writer_targets(
+    assignment: &Assignment,
+    mixer: &Mixer,
+) -> Result<(), EditError> {
+    let mut writers = Writers::default();
+    writers.instrument(&assignment.instrument, Some(assignment), 0);
+    writers.targets(mixer).map(|_| ())
 }
 
 impl Writers {
+    fn targets(mut self, mixer: &Mixer) -> Result<Vec<String>, EditError> {
+        if self.unresolved {
+            return Err(EditError::MixerUnresolvedWriter);
+        }
+        // Raw Csound buses use compiled aliases. The terminal Master survives
+        // every edit, but a same-named return does not.
+        self.buses
+            .extend(self.names.iter().map(|name| bus_alias(name)));
+        self.buses.remove(super::MASTER);
+        for bus in self.buses {
+            let mut matches = mixer.subs.iter().filter(|c| bus_alias(&c.name) == bus);
+            let channel = matches.next().ok_or(EditError::InvalidBsbChannel)?;
+            if matches.next().is_some() {
+                return Err(EditError::InvalidBsbChannel);
+            }
+            self.names.insert(channel.name.clone());
+        }
+        Ok(self.names.into_iter().collect())
+    }
+
     pub(super) fn contains(&self, name: &str) -> bool {
         self.names.contains(name) || self.buses.contains(&bus_alias(name))
     }

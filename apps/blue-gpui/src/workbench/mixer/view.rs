@@ -628,6 +628,24 @@ impl MixerPanel {
                                     row
                                 }
                             };
+                            let row = if send {
+                                row
+                            } else {
+                                self.effect_library_drag(
+                                    row,
+                                    target.clone(),
+                                    entry.name.clone(),
+                                    scope.clone(),
+                                    cx,
+                                )
+                            };
+                            let row = self.effect_library_drop(
+                                row,
+                                chain,
+                                Some(target.clone()),
+                                scope,
+                                cx,
+                            );
                             Self::entry_menu(
                                 row,
                                 chain,

@@ -49,6 +49,10 @@ export interface ProjectBindings {
     scoreLayerTargets(): string;
     applyLayer(input: string): boolean;
     copyScoreSelection(targets: string): string;
+    projectSoundObjects(): string;
+    projectSoundObjectXml(id: string): string;
+    detachedProjectSoundObjectXml(id: string): string;
+    placedSoundObjectXml(target: string): string;
     applySelection(input: string): string;
     scoreObjectProperties(target: string): string;
     scoreObjectPropertiesTargets(): string;
@@ -607,7 +611,12 @@ export interface SelectionMove {
 export type SelectionEdit =
   | { type: 'move'; moves: SelectionMove[]; delta: number }
   | { type: 'remove'; targets: string[] }
-  | { type: 'paste'; clipboard: ScoreClipboard; layer: string; start: number };
+  | { type: 'paste'; clipboard: ScoreClipboard; layer: string; start: number }
+  | { type: 'addShared'; xml: string }
+  | { type: 'replaceShared'; id: string; xml: string }
+  | { type: 'removeShared'; id: string }
+  | { type: 'insertShared'; id: string; layer: string; start: number; linked: boolean }
+  | { type: 'insertSoundObject'; xml: string; layer: string; start: number };
 
 export interface SelectionPatch {
   document: string;
@@ -615,9 +624,16 @@ export interface SelectionPatch {
   op: SelectionEdit;
 }
 
-export interface SelectionChange {
-  type: 'moved' | 'removed' | 'added';
-  targets: string[];
+export type SelectionChange =
+  | { type: 'moved' | 'removed' | 'added'; targets: string[] }
+  | { type: 'sharedDefinition'; id: string };
+
+export interface ProjectSoundObject {
+  id: string;
+  name: string;
+  kind: string;
+  linkedInstanceCount: number;
+  durationBeats: number | null;
 }
 
 export type ScoreObjectTimeBase = 'BEATS' | 'BBT' | 'BBST' | 'BBF' | 'TIME' | 'SECONDS' | 'FRAME';
@@ -1171,6 +1187,10 @@ export class BlueProject {
   scoreLayerTargets(): ScoreLayerTarget[];
   applyLayer(patch: LayerPatch): boolean;
   copyScoreSelection(targets: readonly string[]): ScoreClipboard;
+  projectSoundObjects(): ProjectSoundObject[];
+  projectSoundObjectXml(id: string): string;
+  detachedProjectSoundObjectXml(id: string): string;
+  placedSoundObjectXml(target: string): string;
   applySelection(patch: SelectionPatch): SelectionChange | null;
   scoreObjectProperties(target: string): ScoreObjectProperties;
   scoreObjectPropertiesTargets(): ScoreObjectProperties[];

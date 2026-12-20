@@ -1,0 +1,525 @@
+use blue_data::project::{
+    ChangeKind, EditError, ProjectChange, ProjectDocument, ProjectOperation, SelectionChange,
+    SelectionEdit, StructureEdit,
+};
+
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
+
+fn load(xml: &str) -> ProjectDocument {
+    let mut document = ProjectDocument::default();
+    let report = document.load_xml(xml, "library-transfer.blue", "library-transfer");
+    assert!(report.ok, "{report:?}");
+    document
+}
+
+fn save(document: &ProjectDocument) -> String {
+    document.project().unwrap().checked_save_xml().unwrap()
+}
+
+fn apply(
+    document: &mut ProjectDocument,
+    edit: SelectionEdit,
+) -> Result<Option<ProjectChange>, EditError> {
+    let patch = document.selection_patch(edit);
+    document.submit(ProjectOperation::Selection(patch))
+}
+
+fn phrase(pitch: u16) -> String {
+    format!(
+        r#"<soundObject type="GenericScore"><name>Study</name>
+            <subjectiveDuration>2</subjectiveDuration><score>i1 0 2 {pitch} 0.2</score>
+        </soundObject>"#
+    )
+}
+
+fn instance(id: &str) -> String {
+    format!(
+        r#"<soundObject type="Instance">
+           <soundObjectReference soundObjectLibraryID="{id}"/>
+        </soundObject>"#
+    )
+}
+
+fn definition_id(change: &ProjectChange) -> String {
+    let ChangeKind::Selection(SelectionChange::SharedDefinition { id }) = &change.kind else {
+        panic!("expected a shared definition change");
+    };
+    id.clone()
+}
+
+fn target(change: &ProjectChange) -> String {
+    let ChangeKind::Selection(SelectionChange::Added { targets }) = &change.kind else {
+        panic!("expected a placement addition");
+    };
+    assert_eq!(targets.len(), 1);
+    targets[0].clone()
+}
+
+#[test]
+fn shared_edits_propagate_only_to_links_and_history_preserves_identity() {
+    let mut document = load(SINE);
+    let initial_state = document.history_state();
+    let initial = save(&document);
+    let layer = document.editable_score_layers()[0].id.clone();
+    let created = apply(&mut document, SelectionEdit::AddShared { xml: phrase(613) })
+        .unwrap()
+        .unwrap();
+    let id = definition_id(&created);
+    let definition = document.detached_project_sound_object_xml(&id).unwrap();
+    assert_eq!(definition, document.project_sound_object_xml(&id).unwrap());
+    assert_ne!(document.history_state(), initial_state);
+    let after_add = save(&document);
+    let undone = document.replay(&created.inverse).unwrap();
+    assert_eq!(document.history_state(), initial_state);
+    assert_eq!(save(&document), initial);
+    assert!(document.project_sound_objects().is_empty());
+    let recreated = document.replay(&undone.inverse).unwrap();
+    assert_eq!(definition_id(&recreated), id);
+    assert_eq!(save(&document), after_add);
+
+    let linked = apply(
+        &mut document,
+        SelectionEdit::InsertShared {
+            id: id.clone(),
+            layer: layer.clone(),
+            start: 5.,
+            linked: true,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let linked_key = target(&linked);
+    assert!(linked_key.starts_with("placement:"));
+    assert_eq!(
+        document.placed_sound_object_xml(&linked_key),
+        Err(EditError::ProjectBoundSoundObject)
+    );
+    let before_remove = document.keyed_score_timeline();
+    let remove = document.structure_patch(StructureEdit::Delete { target: linked_key });
+    let removed = document
+        .submit(ProjectOperation::Structure(remove))
+        .unwrap()
+        .unwrap();
+    assert_eq!(document.project_sound_objects()[0].linked_instance_count, 0);
+    document.replay(&removed.inverse).unwrap();
+    assert_eq!(document.project_sound_objects()[0].linked_instance_count, 1);
+    assert_eq!(document.keyed_score_timeline(), before_remove);
+
+    let independent = apply(
+        &mut document,
+        SelectionEdit::InsertShared {
+            id: id.clone(),
+            layer,
+            start: 8.,
+            linked: false,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let independent_xml = document
+        .placed_sound_object_xml(&target(&independent))
+        .unwrap();
+    assert!(independent_xml.contains("613"));
+    assert_eq!(document.project_sound_objects()[0].linked_instance_count, 1);
+    let before = save(&document);
+    let before_csd = document.to_disk_csd().unwrap();
+    assert!(before_csd.contains("613"));
+    assert!(!before_csd.contains("787"));
+
+    let edited = apply(
+        &mut document,
+        SelectionEdit::ReplaceShared {
+            id: id.clone(),
+            xml: phrase(787),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let updated = save(&document);
+    let updated_csd = document.to_disk_csd().unwrap();
+    assert_ne!(updated_csd, before_csd);
+    assert!(updated_csd.contains("787") && updated_csd.contains("613"));
+    assert_eq!(
+        document
+            .placed_sound_object_xml(&target(&independent))
+            .unwrap(),
+        independent_xml
+    );
+    assert_eq!(
+        document.project_sound_objects(),
+        load(&updated).project_sound_objects()
+    );
+    assert_eq!(load(&updated).to_disk_csd().unwrap(), updated_csd);
+    assert_eq!(
+        apply(
+            &mut document,
+            SelectionEdit::RemoveShared { id: id.clone() }
+        )
+        .unwrap_err(),
+        EditError::SharedSoundObjectInUse
+    );
+    assert_eq!(save(&document), updated);
+
+    let edit_redo = document.replay(&edited.inverse).unwrap();
+    let after_undo_revision = document.revision();
+    assert_eq!(save(&document), before);
+    assert_eq!(document.to_disk_csd().unwrap(), before_csd);
+    let no_op = apply(
+        &mut document,
+        SelectionEdit::ReplaceShared {
+            id,
+            xml: definition,
+        },
+    )
+    .unwrap();
+    assert!(no_op.is_none());
+    assert_eq!(document.revision(), after_undo_revision);
+    document.replay(&edit_redo.inverse).unwrap();
+    assert_eq!(save(&document), updated);
+}
+
+#[test]
+fn undoing_a_nested_copy_restores_the_exact_placement_and_child_keys() {
+    let mut document = load(SINE);
+    let group = document.editable_score_layers()[0].id.clone();
+    let before = save(&document);
+    let object = format!(
+        r#"<soundObject type="PolyObject"><soundLayer>{}</soundLayer></soundObject>"#,
+        phrase(613)
+    );
+    let copied = apply(
+        &mut document,
+        SelectionEdit::InsertSoundObject {
+            xml: object,
+            layer: group,
+            start: 4.,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let placement = target(&copied);
+    assert!(
+        document
+            .placed_sound_object_xml(&placement)
+            .unwrap()
+            .contains("613")
+    );
+    let timeline = document.keyed_score_timeline();
+    let root = timeline[0].layers[0].objects.last().unwrap();
+    assert_eq!(root.layers[0].objects.len(), 1);
+    let with_copy = save(&document);
+    let undone = document.replay(&copied.inverse).unwrap();
+    assert_eq!(save(&document), before);
+    assert_eq!(
+        document.placed_sound_object_xml(&placement),
+        Err(EditError::MissingScoreTarget)
+    );
+    let redone = document.replay(&undone.inverse).unwrap();
+    assert_eq!(target(&redone), placement);
+    assert_eq!(document.keyed_score_timeline(), timeline);
+    assert_eq!(save(&document), with_copy);
+    assert_eq!(save(&load(&with_copy)), with_copy);
+}
+
+#[test]
+fn definition_removal_refuses_live_clips_frozen_and_library_uses() {
+    let link = instance("definition");
+    let definition = r#"<soundObject type="GenericScore" objRefId="definition"><name>Study</name><score>i1 0 2 600 0.2</score></soundObject>"#;
+    let library = format!("<soundObjectLibrary>{definition}</soundObjectLibrary>");
+    let base = SINE.replacen("\n  <score>", &format!("\n  {library}\n  <score>"), 1);
+    let live = base.replacen(
+        "\n  <score>",
+        &format!(r#"<liveData><liveObjectBins columns="1" rows="1"><bin><liveObject uniqueId="cell">{link}</liveObject></bin></liveObjectBins></liveData><score>"#),
+        1,
+    );
+    let clips = base.replace(
+        "</score>\n</blueData>",
+        &format!(r##"<trackLayerGroup uniqueId="group"><tracks><track uniqueId="track"/></tracks></trackLayerGroup></score>
+            <clips version="1"><scene id="scene" name="Scene" color="#abcdef">
+                <clip id="clip" groupId="group" trackId="track" mode="loop">{link}</clip>
+            </scene></clips></blueData>"##),
+    );
+    let frozen = base.replacen(
+        "</soundLayer>",
+        &format!(r#"<soundObject type="FrozenSoundObject"><frozenWaveFileName>frozen.wav</frozenWaveFileName>{link}</soundObject></soundLayer>"#),
+        1,
+    );
+    let another = base.replacen(
+        "</soundObjectLibrary>",
+        &format!(r#"<soundObject type="PolyObject" objRefId="container"><soundLayer>{link}</soundLayer></soundObject></soundObjectLibrary>"#),
+        1,
+    );
+
+    for fixture in [&live, &clips, &frozen, &another] {
+        let mut document = load(fixture);
+        let original = save(&document);
+        let revision = document.revision();
+        assert_eq!(document.project_sound_objects()[0].linked_instance_count, 1);
+        assert_eq!(
+            apply(
+                &mut document,
+                SelectionEdit::RemoveShared {
+                    id: "definition".into()
+                }
+            )
+            .unwrap_err(),
+            EditError::SharedSoundObjectInUse
+        );
+        assert_eq!(save(&document), original);
+        assert_eq!(document.revision(), revision);
+    }
+
+    let mut document = load(&clips);
+    let original = save(&document);
+    let incompatible = r#"<soundObject type="PolyObject"><soundLayer/></soundObject>"#;
+    assert_eq!(
+        apply(
+            &mut document,
+            SelectionEdit::ReplaceShared {
+                id: "definition".into(),
+                xml: incompatible.into(),
+            }
+        )
+        .unwrap_err(),
+        EditError::TrackPolyObject
+    );
+    assert_eq!(save(&document), original);
+
+    let mut unused = load(&base);
+    let original = save(&unused);
+    let removed = apply(
+        &mut unused,
+        SelectionEdit::RemoveShared {
+            id: "definition".into(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(unused.project_sound_objects().is_empty());
+    let restored = unused.replay(&removed.inverse).unwrap();
+    assert_eq!(save(&unused), original);
+    assert_eq!(definition_id(&restored), "definition");
+}
+
+#[test]
+fn contextual_links_cannot_escape_and_cyclic_replacements_are_atomic() {
+    let mut document = load(SINE);
+    let initial = save(&document);
+    let layer = document.editable_score_layers()[0].id.clone();
+    assert_eq!(
+        apply(
+            &mut document,
+            SelectionEdit::InsertSoundObject {
+                xml: instance("unresolved"),
+                layer: layer.clone(),
+                start: 0.
+            }
+        )
+        .unwrap_err(),
+        EditError::ProjectBoundSoundObject,
+    );
+    assert_eq!(save(&document), initial);
+    let first = apply(&mut document, SelectionEdit::AddShared { xml: phrase(613) })
+        .unwrap()
+        .unwrap();
+    let second = apply(&mut document, SelectionEdit::AddShared { xml: phrase(787) })
+        .unwrap()
+        .unwrap();
+    let first = definition_id(&first);
+    let second = definition_id(&second);
+    let alias_xml = instance(&second);
+    apply(
+        &mut document,
+        SelectionEdit::ReplaceShared {
+            id: first.clone(),
+            xml: alias_xml,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let before = save(&document);
+    let revision = document.revision();
+    assert!(
+        document
+            .project_sound_object_xml(&first)
+            .unwrap()
+            .contains(&second)
+    );
+    assert_eq!(
+        document.detached_project_sound_object_xml(&first),
+        Err(EditError::ProjectBoundSoundObject)
+    );
+    assert_eq!(
+        apply(
+            &mut document,
+            SelectionEdit::InsertShared {
+                id: first.clone(),
+                layer,
+                start: 0.,
+                linked: false
+            }
+        )
+        .unwrap_err(),
+        EditError::ProjectBoundSoundObject
+    );
+    assert_eq!(
+        apply(
+            &mut document,
+            SelectionEdit::ReplaceShared {
+                id: second,
+                xml: instance(&first)
+            }
+        )
+        .unwrap_err(),
+        EditError::InvalidSharedSoundObjectReference
+    );
+    assert_eq!(save(&document), before);
+    assert_eq!(document.revision(), revision);
+}
+
+#[test]
+fn imported_definition_id_stays_reserved_after_removal() {
+    let add = || SelectionEdit::AddShared { xml: phrase(613) };
+    let proposed = definition_id(&apply(&mut load(SINE), add()).unwrap().unwrap());
+    let imported = phrase(440).replacen(
+        "<soundObject ",
+        &format!(r#"<soundObject objRefId="{proposed}" "#),
+        1,
+    );
+    let fixture = SINE.replacen(
+        "\n  <score>",
+        &format!("\n  <soundObjectLibrary>{imported}</soundObjectLibrary>\n  <score>"),
+        1,
+    );
+    let mut document = load(&fixture);
+    let removed = apply(
+        &mut document,
+        SelectionEdit::RemoveShared {
+            id: proposed.clone(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let created = apply(&mut document, add()).unwrap().unwrap();
+    let another = definition_id(&created);
+    assert_ne!(another, proposed);
+    assert!(document.project_sound_object_xml(&proposed).is_none());
+
+    document.replay(&created.inverse).unwrap();
+    document.replay(&removed.inverse).unwrap();
+    assert!(
+        document
+            .project_sound_object_xml(&proposed)
+            .unwrap()
+            .contains("440")
+    );
+    assert!(document.project_sound_object_xml(&another).is_none());
+}
+
+#[test]
+fn linked_placements_count_their_containing_poly_objects_in_reference_depth() {
+    let mut definitions = (0..62)
+        .map(|index| {
+            instance(&format!("ref{}", index + 1)).replacen(
+                "<soundObject ",
+                &format!(r#"<soundObject objRefId="ref{index}" "#),
+                1,
+            )
+        })
+        .collect::<String>();
+    definitions.push_str(&phrase(613).replacen(
+        "<soundObject ",
+        r#"<soundObject objRefId="ref62" "#,
+        1,
+    ));
+    let fixture = SINE
+        .replacen(
+            "\n  <score>",
+            &format!("\n  <soundObjectLibrary>{definitions}</soundObjectLibrary>\n  <score>"),
+            1,
+        )
+        .replacen(
+            "</soundLayer>",
+            r#"<soundObject type="PolyObject"><name>Nested</name>
+                <soundLayer name="Inner"/>
+            </soundObject></soundLayer>"#,
+            1,
+        );
+    let mut document = load(&fixture);
+    let layers = document.editable_score_layers();
+    let original = save(&document);
+    let revision = document.revision();
+    let insert = |layer: &str, id: &str| SelectionEdit::InsertShared {
+        id: id.into(),
+        layer: layer.into(),
+        start: 5.,
+        linked: true,
+    };
+
+    for (layer, id) in [(&layers[0].id, "ref0"), (&layers[1].id, "ref1")] {
+        assert!(matches!(
+            apply(&mut document, insert(layer, id)),
+            Err(EditError::InvalidSharedSoundObjectReference)
+        ));
+    }
+    assert_eq!(document.revision(), revision);
+    assert_eq!(save(&document), original);
+
+    for (layer, id) in [(&layers[0].id, "ref1"), (&layers[1].id, "ref2")] {
+        assert!(apply(&mut document, insert(layer, id)).unwrap().is_some());
+        let serialized = save(&document);
+        assert_eq!(save(&load(&serialized)), serialized);
+    }
+}
+
+#[test]
+fn detached_machine_preserves_fractional_font_and_rejects_unreadable_project_encoding() {
+    let interface = r#"<graphicInterface>
+        <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" version="2">
+          <font><size>0.25</size></font>
+        </bsbObject>
+        </graphicInterface>"#;
+    let tiny_font = format!(r#"<soundObject type="Sound">{interface}</soundObject>"#);
+    let mut document = load(SINE);
+    let layer = document.editable_score_layers()[0].id.clone();
+    let initial = save(&document);
+    let revision = document.revision();
+    for edit in [
+        SelectionEdit::AddShared {
+            xml: tiny_font.clone(),
+        },
+        SelectionEdit::InsertSoundObject {
+            xml: tiny_font,
+            layer,
+            start: 5.,
+        },
+    ] {
+        assert_eq!(
+            apply(&mut document, edit).unwrap_err(),
+            EditError::InvalidSoundObjectXml
+        );
+    }
+    assert_eq!(document.revision(), revision);
+    assert_eq!(save(&document), initial);
+
+    let loaded = format!(
+        r#"<soundObject type="blue.soundObject.Machine" objRefId="historical">
+            <outputMode>AUDIO</outputMode>
+            <instrument type="blue.orchestra.BlueSynthBuilder">{interface}</instrument>
+            <scoreGeneration mode="SCRIPT" languageType="PYTHON">
+                <code></code><noteText></noteText><commandLine></commandLine>
+            </scoreGeneration>
+            <comment></comment>
+          </soundObject>"#
+    );
+    let fixture = SINE.replacen(
+        "\n  <score>",
+        &format!("\n  <soundObjectLibrary>{loaded}</soundObjectLibrary>\n  <score>"),
+        1,
+    );
+    let document = load(&fixture);
+    let detached = document
+        .detached_project_sound_object_xml("historical")
+        .unwrap();
+    assert!(detached.contains("<size>0.25</size>"));
+}

@@ -490,6 +490,22 @@ export class BlueProject {
     return JSON.parse(this.#current().copyScoreSelection(JSON.stringify(targets)));
   }
 
+  projectSoundObjects() {
+    return JSON.parse(this.#current().projectSoundObjects());
+  }
+
+  projectSoundObjectXml(id) {
+    return this.#current().projectSoundObjectXml(id);
+  }
+
+  detachedProjectSoundObjectXml(id) {
+    return this.#current().detachedProjectSoundObjectXml(id);
+  }
+
+  placedSoundObjectXml(target) {
+    return this.#current().placedSoundObjectXml(target);
+  }
+
   applySelection(patch) {
     const changed = JSON.parse(this.#current().applySelection(JSON.stringify(patch)));
     if (changed !== null) this.#active?.abort();

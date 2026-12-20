@@ -536,3 +536,60 @@ fn pending_code_blocks_structural_edits_without_discarding_text(cx: &mut TestApp
         assert_eq!(p.instruments()[0].text.as_deref(), Some("; unfinished"));
     });
 }
+
+#[gpui::test]
+fn library_orchestra_paste_keeps_its_row_and_rechecks_the_clipboard(cx: &mut TestAppContext) {
+    use crate::workbench::library_transfer::{self, Transfer};
+    use blue_host::libraries::LibraryType;
+
+    let (_dir, _shell, project, mut view) = setup(cx);
+    let resource = |name: &str| {
+        Transfer::detached(
+            LibraryType::Instrument,
+            name.into(),
+            format!(
+                r#"<instrument type="blue.orchestra.GenericInstrument">
+                      <name>{name}</name><instrumentText>aSignal = 0</instrumentText>
+                    </instrument>"#,
+            ),
+        )
+    };
+
+    view.update(|_, cx| library_transfer::copy(resource("First clipboard item"), cx));
+    menu(&mut view, "instrument-2");
+    let before = cx.read(|cx| project.read(cx).instruments().to_vec());
+    view.update(|_, cx| library_transfer::copy(resource("Replacement resource"), cx));
+    click(&mut view, "orchestra-paste");
+    assert_eq!(
+        cx.read(|cx| project.read(cx).instruments().to_vec()),
+        before
+    );
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+
+    menu(&mut view, "instrument-2");
+    click(&mut view, "orchestra-paste");
+    let result = cx.read(|cx| {
+        let project = project.read(cx);
+        assert_eq!(&project.instruments()[..3], before.as_slice());
+        let inserted = &project.instruments()[3];
+        assert_eq!(inserted.name, "Replacement resource");
+        assert_eq!(inserted.arrangement_id, "4");
+        assert_eq!(
+            project.history().unwrap().undo_label(),
+            Some("Paste Instrument")
+        );
+        inserted.clone()
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| project.read(cx).instruments().to_vec()),
+        before
+    );
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| project.read(cx).instruments()[3].clone()),
+        result
+    );
+}

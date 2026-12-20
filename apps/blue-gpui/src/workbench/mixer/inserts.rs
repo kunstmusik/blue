@@ -2,6 +2,7 @@
 //! target. A native prompt can outlive its frame, so release the project's
 //! prompt lock before looking up the originating window again.
 use super::{Chain, MixerPanel, clipboard::Action};
+use crate::workbench::library_transfer::Transfer as LibraryTransfer;
 use blue_data::project::{
     MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPatch, ProjectOperation,
 };
@@ -77,6 +78,7 @@ enum MenuCommand {
     Open(super::EffectView),
     Edit(MixerEdit),
     Transfer(Action),
+    PasteLibrary(LibraryTransfer),
 }
 
 #[derive(Clone, Copy)]
@@ -253,8 +255,15 @@ impl MixerPanel {
                                     p.choose(&scope, chain, op.clone(), window, cx)
                                 }
                                 MenuCommand::Transfer(action) => {
-                                    p.transfer(chain, &scope, *action, window, cx)
+                                    p.transfer_local(chain, &scope, *action, window, cx)
                                 }
+                                MenuCommand::PasteLibrary(value) => p.paste_library_clipboard(
+                                    chain,
+                                    &scope,
+                                    value.clone(),
+                                    window,
+                                    cx,
+                                ),
                             }
                         });
                     })
@@ -330,6 +339,12 @@ impl MixerPanel {
                         || (send && action != Action::Cut && (can_send || action == Action::Copy)))
                         .then_some(MenuCommand::Transfer(action))
                 };
+                let paste = panel.can_paste(channel, cx).then(|| {
+                    panel.library_clipboard(cx).map_or(
+                        MenuCommand::Transfer(Action::Paste),
+                        MenuCommand::PasteLibrary,
+                    )
+                });
                 menu.separator()
                     .item(item(
                         "mixer-duplicate",
@@ -339,13 +354,7 @@ impl MixerPanel {
                     .separator()
                     .item(item("mixer-cut", "Cut", transfer(Action::Cut)))
                     .item(item("mixer-copy", "Copy", transfer(Action::Copy)))
-                    .item(item(
-                        "mixer-paste",
-                        "Paste",
-                        panel
-                            .can_paste(channel, cx)
-                            .then_some(MenuCommand::Transfer(Action::Paste)),
-                    ))
+                    .item(item("mixer-paste", "Paste", paste))
                     .separator()
                     .item(item("mixer-remove", "Remove", edit(Choice::Remove)))
             })
@@ -375,9 +384,11 @@ impl MixerPanel {
         let copy = action(Action::Copy);
         let cut = action(Action::Cut);
         let paste = action(Action::Paste);
-        list.on_action(cx.listener(move |p, _: &input::Copy, w, cx| copy(p, w, cx)))
+        let list = list
+            .on_action(cx.listener(move |p, _: &input::Copy, w, cx| copy(p, w, cx)))
             .on_action(cx.listener(move |p, _: &input::Cut, w, cx| cut(p, w, cx)))
-            .on_action(cx.listener(move |p, _: &input::Paste, w, cx| paste(p, w, cx)))
+            .on_action(cx.listener(move |p, _: &input::Paste, w, cx| paste(p, w, cx)));
+        self.effect_library_drop(list, chain, None, scope, cx)
     }
 
     pub(super) fn chain_key(

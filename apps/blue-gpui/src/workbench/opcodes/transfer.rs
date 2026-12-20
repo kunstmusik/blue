@@ -14,6 +14,84 @@ use gpui_kit::{
 
 pub(in crate::workbench) struct Clipboard(pub OpcodeDefinition);
 impl Global for Clipboard {}
+use crate::workbench::library_transfer::{self as library, ProjectDrag};
+use blue_host::libraries::LibraryType;
+
+impl Clipboard {
+    pub(in crate::workbench) fn publish(self, cx: &mut App) {
+        library::copy(
+            library::Transfer::detached(LibraryType::Udo, self.0.name.clone(), self.0.to_xml()),
+            cx,
+        );
+        cx.set_global(self);
+    }
+    pub(super) fn read(cx: &App) -> Option<OpcodeDefinition> {
+        let value = library::current(cx)?;
+        if value.kind != LibraryType::Udo {
+            return None;
+        }
+        OpcodeDefinition::from_xml(&value.xml).ok()
+    }
+}
+impl OpcodePanel {
+    pub(super) fn row_drag(&self, id: String, name: String, cx: &Context<Self>) -> ProjectDrag {
+        let owner = cx.weak_entity();
+        let revision = self.revision(cx);
+        ProjectDrag::new(LibraryType::Udo, name, move |window, cx| {
+            let entity = owner.upgrade()?;
+            let panel = entity.read(cx);
+            let scope = panel.command_scope(window, cx)?;
+            if !panel.accepts_transfer(&scope, window, cx) || Some(scope.revision) != revision {
+                return None;
+            }
+            let row = panel.state()?.opcodes.iter().find(|row| row.id == id)?;
+            let definition = OpcodeDefinition::from(row);
+            definition.validate().ok()?;
+            let source = panel.project.clone();
+            Some(
+                library::Transfer::detached(
+                    LibraryType::Udo,
+                    definition.name.clone(),
+                    definition.to_xml(),
+                )
+                .guarded(move |cx| {
+                    source.read(cx).transport().is_some_and(|t| {
+                        t.patch.document == scope.document && t.patch.revision == scope.revision
+                    })
+                }),
+            )
+        })
+    }
+    pub(super) fn drop_udo(
+        &mut self,
+        value: &library::Transfer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if value.kind != LibraryType::Udo || !value.valid(cx) {
+            return;
+        }
+        let Some(scope) = self.command_scope(window, cx) else {
+            return;
+        };
+        if !self.accepts_transfer(&scope, window, cx) {
+            return;
+        }
+        match OpcodeDefinition::from_xml(&value.xml) {
+            Ok(definition) => {
+                self.request_command(
+                    OpcodeCommand::Paste {
+                        after: self.selected_key().map(str::to_owned),
+                        definition: Box::new(definition),
+                    },
+                    window,
+                    cx,
+                );
+            }
+            Err(error) => crate::workbench::files::alert(&error.to_string(), window, cx),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Transfer {
@@ -64,10 +142,12 @@ impl OpcodePanel {
         match command {
             Transfer::Import(csound) => self.import_file(csound, from.clone(), window, cx),
             Transfer::Paste => {
-                if let Some(clipboard) = cx.try_global::<Clipboard>() {
+                if from.clipboard_generation == library::generation(cx)
+                    && let Some(clipboard) = Clipboard::read(cx)
+                {
                     let action = OpcodeCommand::Paste {
                         after: target.map(str::to_owned),
-                        definition: Box::new(clipboard.0.clone()),
+                        definition: Box::new(clipboard),
                     };
                     self.request_command(action, window, cx);
                 }
@@ -95,7 +175,7 @@ impl OpcodePanel {
                 } else if matches!(command, Transfer::Cut) {
                     self.request_command(OpcodeCommand::Cut(row.id.clone()), window, cx);
                 } else {
-                    cx.set_global(Clipboard(definition));
+                    Clipboard(definition).publish(cx);
                 }
             }
         }

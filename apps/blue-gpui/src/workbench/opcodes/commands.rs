@@ -292,7 +292,7 @@ impl OpcodePanel {
                 OpcodeCommand::Remove(target.clone()),
             );
             let export = (view.clone(), from.clone(), target.clone());
-            let available = cx.try_global::<Clipboard>().is_some();
+            let available = Clipboard::read(cx).is_some();
             menu.min_w(window.rem_size() * rem_value(176.))
                 .item(item(
                     "opcode-move-up",

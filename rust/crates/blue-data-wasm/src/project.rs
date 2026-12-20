@@ -336,6 +336,34 @@ impl Project {
         )?)
     }
 
+    /// Return detached definitions and their authored link counts.
+    #[wasm_bindgen(js_name=projectSoundObjects)]
+    pub fn project_sound_objects(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.project_sound_objects())?)
+    }
+
+    /// Return XML for editing a definition in this project, including links.
+    #[wasm_bindgen(js_name=projectSoundObjectXml)]
+    pub fn project_sound_object_xml(&self, id: &str) -> Result<String, JsError> {
+        self.current()?;
+        self.0
+            .project_sound_object_xml(id)
+            .ok_or_else(|| JsError::new("Project SoundObject definition no longer exists"))
+    }
+
+    /// Export a definition suitable for an independent library.
+    #[wasm_bindgen(js_name=detachedProjectSoundObjectXml)]
+    pub fn detached_project_sound_object_xml(&self, id: &str) -> Result<String, JsError> {
+        Ok(self.0.detached_project_sound_object_xml(id)?)
+    }
+
+    /// Export an eligible placement without its runtime identity.
+    #[wasm_bindgen(js_name=placedSoundObjectXml)]
+    pub fn placed_sound_object_xml(&self, target: &str) -> Result<String, JsError> {
+        Ok(self.0.placed_sound_object_xml(target)?)
+    }
+
     /// Submit a batch operation and return its JSON result, or null for a no-op.
     #[wasm_bindgen(js_name=applySelection)]
     pub fn apply_selection(&mut self, patch: &str) -> Result<String, JsError> {

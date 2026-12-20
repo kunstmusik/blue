@@ -1,0 +1,138 @@
+//! Detached instrument copies share the arrangement insertion boundary.
+use super::{Assignment, InstrumentClipboard, resolve};
+use crate::project::{
+    BlueData, EditError, ProjectDocument,
+    bsb::editing::{project_binding_ids, subchannels, validate_design_depth},
+    instrument::{BSB, GENERIC, GenericInstrument},
+    mixer::instrument_writer_targets,
+    xml::{Element, Writer},
+};
+use std::{collections::HashSet, sync::Arc};
+
+const PREFIX: &str = "library-instrument";
+
+impl InstrumentClipboard {
+    /// Validate independently stored XML and normalize accepted historical
+    /// representations before giving it to the normal arrangement paste.
+    pub fn from_library_xml(xml: &str) -> Result<Self, EditError> {
+        let instrument = read(xml, true)?;
+        Self::capture(&instrument)
+    }
+
+    pub fn xml(&self) -> &str {
+        &self.instrument_xml
+    }
+
+    pub(super) fn capture(instrument: &GenericInstrument) -> Result<Self, EditError> {
+        if !matches!(instrument.kind, GENERIC | BSB) {
+            return Err(EditError::UnsupportedInstrumentClipboard);
+        }
+        let mut writer = Writer::for_effect_transfer();
+        instrument.write(&mut writer);
+        let instrument_xml = writer.finish();
+        read(&instrument_xml, false)?;
+        Ok(Self { instrument_xml })
+    }
+
+    pub(super) fn read(&self) -> Result<GenericInstrument, EditError> {
+        read(&self.instrument_xml, false)
+    }
+}
+
+impl ProjectDocument {
+    /// Detached export preserves the code, controls, presets, and local
+    /// UDOs. It does not export an assignment or project automation lanes.
+    pub fn copy_library_instrument(&self, target: &str) -> Result<InstrumentClipboard, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, slot) = resolve(&self.document, &self.identities, target)?;
+        InstrumentClipboard::capture(&project.assignment.0[slot].instrument)
+    }
+}
+
+fn read(xml: &str, normalize: bool) -> Result<GenericInstrument, EditError> {
+    let invalid = EditError::InvalidInstrumentClipboard;
+    let node = Element::parse(xml).map_err(|_| invalid)?;
+    if node.name != "instrument" {
+        return Err(invalid);
+    }
+    match node.attr("type") {
+        Some(GENERIC | BSB) => {}
+        Some(_) if normalize => return Err(EditError::UnsupportedInstrumentClipboard),
+        _ => return Err(invalid),
+    }
+    let mut warnings = Vec::new();
+    let instrument = GenericInstrument::read(&node, &mut warnings, PREFIX).map_err(|_| invalid)?;
+    if !normalize && !warnings.is_empty() {
+        return Err(invalid);
+    }
+    Ok(instrument)
+}
+
+pub(super) fn prepare_assignment(
+    project: &BlueData,
+    assignment: &mut Assignment,
+) -> Result<(), EditError> {
+    instrument_writer_targets(assignment, &project.mixer)?;
+    if let Some(builder) = &mut assignment.instrument.builder {
+        let builder = Arc::make_mut(builder);
+        let available = subchannels(project);
+        if builder
+            .interface
+            .root
+            .subchannel_targets()
+            .into_iter()
+            .any(|name| !available.iter().any(|channel| channel == name))
+        {
+            return Err(EditError::InvalidBsbChannel);
+        }
+
+        let seed = format!("{PREFIX}-{}", assignment.id);
+        let mut widget_ids = HashSet::new();
+        let arrangement = project.assignment.iter().map(|owner| &owner.instrument);
+        let tracks = project
+            .score
+            .track_instruments()
+            .map(|(_, instrument)| instrument);
+        for instrument in arrangement
+            .chain(tracks)
+            .chain(project.machine_instruments())
+        {
+            if let Some(existing) = &instrument.builder {
+                existing.interface.root.reserve_widget_ids(&mut widget_ids);
+            }
+        }
+        builder
+            .interface
+            .root
+            .rekey_instrument_copy(&seed, &mut widget_ids)?;
+        let mut parameter_ids = project_binding_ids(project);
+        parameter_ids.extend(builder.parameters.iter().map(|p| p.id.clone()));
+        let mut fresh = (0..).map(|index| format!("{seed}-parameter-{index}"));
+        for parameter in &mut builder.parameters {
+            parameter.id = fresh
+                .find(|id| parameter_ids.insert(id.clone()))
+                .expect("finite set of identities");
+        }
+        builder
+            .interface
+            .root
+            .validate_transfer_bindings(&builder.parameters)?;
+        validate_design_depth(
+            &builder.interface,
+            builder.presets.as_ref(),
+            &[
+                "blueData",
+                "arrangement",
+                "instrumentAssignment",
+                "instrument",
+            ],
+        )?;
+
+        // Qualify the normal project encoding as well as detached XML.
+        // Project XML may round a legacy fractional font down to zero.
+        let mut writer = Writer::default();
+        assignment.instrument.write(&mut writer);
+        read(&writer.finish(), false)?;
+    }
+    Ok(())
+}

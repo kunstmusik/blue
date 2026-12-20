@@ -539,3 +539,56 @@ fn keyboard_inline_rename_cancels_without_writing_and_uses_node_revision(cx: &mu
         if id == "Studies" && name == "Renamed"
     ));
 }
+
+#[gpui::test]
+fn library_paste_publishes_once_at_the_recorded_revision(cx: &mut TestAppContext) {
+    use super::organization::Mutation;
+    use crate::workbench::library_transfer::{self, Transfer};
+    let (_panel, mut view, requests) = organization_fixture(cx);
+    view.update(|_, cx| {
+        library_transfer::copy(
+            Transfer::detached(LibraryType::Udo, "Study".into(), "<udo/>".into()),
+            cx,
+        )
+    });
+    context_organization(&mut view, "library-row-Studies", "library-paste");
+    let requests = requests.borrow();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].store_revision, 3);
+    assert!(
+        matches!(&requests[0].mutation,Mutation::Insert{kind:LibraryType::Udo,parent,name,xml} if parent=="Studies"&&name=="Study"&&xml=="<udo/>")
+    );
+}
+
+#[gpui::test]
+fn library_pending_copy_and_unresolved_dependencies_never_expose_old_xml(cx: &mut TestAppContext) {
+    use crate::workbench::library_transfer::{self, Transfer};
+    let (panel, mut view, requests) = organization_fixture(cx);
+    view.update(|_, cx| {
+        library_transfer::copy(
+            Transfer::detached(LibraryType::Udo, "Earlier".into(), "<udo/>".into()),
+            cx,
+        );
+        library_transfer::reserve(cx);
+        assert!(library_transfer::current(cx).is_none());
+        assert!(!library_transfer::allows_score_clipboard("score", cx));
+        let Data::Preview(mut incoming) = preview(node("New", NodeKind::Item, Some("root"))) else {
+            panic!()
+        };
+        incoming.payload.support_status = SupportStatus::Supported;
+        panel.update(cx, |p, _| {
+            p.organization.preview(&incoming);
+            assert!(p.organization.cached(&incoming.node).is_some());
+            for key in ["unresolved", "unresolvedExternal"] {
+                incoming
+                    .payload
+                    .dependencies
+                    .insert(key.into(), serde_json::json!(["track"]));
+                p.organization.preview(&incoming);
+                assert!(p.organization.cached(&incoming.node).is_none());
+                incoming.payload.dependencies.clear();
+            }
+        });
+    });
+    assert!(requests.borrow().is_empty());
+}

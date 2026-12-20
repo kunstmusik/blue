@@ -379,8 +379,9 @@ impl Timeline {
                     .as_ref()
                     .and_then(|id| s.paste_point(axis, id.clone(), e.position.x, window, cx));
                 if e.modifiers.secondary(cx)
-                    && let Some(request) =
-                        paste.as_ref().and_then(|point| s.paste_command(point, cx))
+                    && let Some(request) = paste
+                        .as_ref()
+                        .and_then(|point| s.paste_command(point, window, cx))
                 {
                     window.focus(&s.placement_focus, cx);
                     s.clipboard_command(request, vec![], cx);

@@ -110,7 +110,37 @@ impl<'de> Deserialize<'de> for EffectTransfer {
     }
 }
 
+impl ProjectDocument {
+    /// Load an independent library effect and bind its explicit route names
+    /// to this document before applying a normal mixer paste.
+    pub fn library_effect_transfer(&self, xml: &str) -> Result<EffectTransfer, EditError> {
+        self.prepare_xml_effect_transfer(xml, true)
+    }
+
+    /// Project drags carry detached XML and retain the original bypass state.
+    pub fn detached_effect_transfer(&self, xml: &str) -> Result<EffectTransfer, EditError> {
+        self.prepare_xml_effect_transfer(xml, false)
+    }
+
+    fn prepare_xml_effect_transfer(
+        &self,
+        xml: &str,
+        enable_library_copy: bool,
+    ) -> Result<EffectTransfer, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let mut effect = Effect::read_effect_xml(xml, "library-effect", &mut Vec::new())?;
+        effect.enabled |= enable_library_copy;
+        EffectTransfer::capture(self, project, &effect)
+    }
+}
+
 impl EffectTransfer {
+    /// Independent library export without the runtime entry key or routing
+    /// provenance belonging to the originating project.
+    pub fn xml(&self) -> String {
+        self.effect.transfer_xml()
+    }
+
     pub(super) fn capture(
         document: &ProjectDocument,
         project: &BlueData,
@@ -164,7 +194,7 @@ impl EffectTransfer {
         effect
             .interface
             .root
-            .rekey_effect_copy(&seed, &mut widget_ids)?;
+            .rekey_detached_copy(&seed, &mut widget_ids)?;
         effect.rekey_parameters(project, &seed);
         effect.validate_destination(project, channel)?;
         Ok(effect)
@@ -189,17 +219,25 @@ impl Effect {
     }
 
     fn read_checked_effect(xml: &str) -> Result<Self, EditError> {
+        let mut warnings = Vec::new();
+        let effect = Self::read_effect_xml(xml, "", &mut warnings)?;
+        if !warnings.is_empty() {
+            return Err(EditError::InvalidEffectTransfer);
+        }
+        Ok(effect)
+    }
+
+    fn read_effect_xml(
+        xml: &str,
+        prefix: &str,
+        warnings: &mut Vec<crate::project::xml::Issue>,
+    ) -> Result<Self, EditError> {
         let invalid = EditError::InvalidEffectTransfer;
         let node = Element::parse(xml).map_err(|_| invalid)?;
         if node.name != "effect" {
             return Err(invalid);
         }
-        let mut warnings = vec![];
-        let effect = Self::read(&node, &mut warnings, "").map_err(|_| invalid)?;
-        if !warnings.is_empty() {
-            return Err(invalid);
-        }
-        Ok(effect)
+        Self::read(&node, warnings, prefix).map_err(|_| invalid)
     }
 
     fn validate_saved_effect(&self) -> Result<(), EditError> {

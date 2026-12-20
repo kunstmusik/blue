@@ -90,6 +90,21 @@ impl OpcodePanel {
             .child(
                 div()
                     .id("opcode-rows")
+                    .can_drop(|data, _, cx| {
+                        crate::workbench::library_transfer::drag_value(data, cx)
+                            .is_some_and(|v| v.kind == blue_host::libraries::LibraryType::Udo)
+                    })
+                    .on_drop(cx.listener(Self::drop_udo))
+                    .on_drop(cx.listener(
+                        |panel,
+                         drag: &crate::workbench::library_transfer::ProjectDrag,
+                         window,
+                         cx| {
+                            if let Some(value) = drag.transfer() {
+                                panel.drop_udo(&value, window, cx)
+                            }
+                        },
+                    ))
                     .role(Role::Table)
                     .aria_label(label)
                     .track_focus(&self.table_focus)
@@ -140,6 +155,10 @@ impl OpcodePanel {
         let row = div()
             .id(SharedString::from(id.clone()))
             .debug_selector(move || format!("opcode-row-{index}"))
+            .on_drag(
+                self.row_drag(id.clone(), row.name.clone(), cx),
+                crate::workbench::library_transfer::ProjectDrag::start,
+            )
             .role(Role::Row)
             .aria_label(format!(
                 "{}, {style}, {edited_out_types}, {edited_inputs}",

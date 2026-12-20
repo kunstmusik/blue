@@ -660,6 +660,8 @@ enum Content {
     Tracker(Box<tracker::Tracker>),
     Machine(Box<machine::Machine>),
 }
+const MAX_REFERENCE_DEPTH: usize = 64;
+
 impl Object {
     pub(super) fn read_live(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
         let object = Self::read_live_cell(node, warnings)?;
@@ -736,7 +738,7 @@ impl Object {
         level: usize,
         require_bound: bool,
     ) -> Result<usize> {
-        if level >= 64 {
+        if level >= MAX_REFERENCE_DEPTH {
             return Err(node.unsupported("nested references deeper than 64"));
         }
         let mut height = 1;
@@ -803,7 +805,7 @@ impl Object {
             }
             _ => {}
         }
-        if height > 64 {
+        if height > MAX_REFERENCE_DEPTH {
             return Err(node.unsupported("nested references deeper than 64"));
         }
         Ok(height)

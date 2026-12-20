@@ -51,6 +51,7 @@ struct ScoreSelection {
 impl ScoreSelection {
     fn new(before: &[String], editor: Option<&str>, change: &SelectionChange) -> Self {
         let after = match change {
+            SelectionChange::SharedDefinition { .. } => before.to_vec(),
             SelectionChange::Removed { .. } => Vec::new(),
             SelectionChange::Added { targets } => targets.clone(),
             SelectionChange::Moved { targets } => {
@@ -212,6 +213,7 @@ impl ProjectHistory {
             | ChangeKind::Structure(_) => label,
         };
         let selection = match &change.kind {
+            ChangeKind::Selection(SelectionChange::SharedDefinition { .. }) => None,
             ChangeKind::Selection(change) => {
                 Some(Box::new(ScoreSelection::new(selection, editor, change)))
             }

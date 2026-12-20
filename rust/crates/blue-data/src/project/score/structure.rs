@@ -216,7 +216,7 @@ impl Object {
     fn is_structure_object(&self) -> bool {
         matches!(
             self.content,
-            Content::Piano(_) | Content::Pattern(_) | Content::Poly(_)
+            Content::Piano(_) | Content::Pattern(_) | Content::Poly(_) | Content::Instance(_)
         )
     }
 

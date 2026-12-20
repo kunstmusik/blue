@@ -25,6 +25,10 @@ impl Item {
         {
             return;
         }
+        let Some(node) = model.node.clone() else {
+            self.publish_definition(reload, cx);
+            return;
+        };
         let Some(source) = self.user.read(cx).source() else {
             self.notice = Some("Library storage is unavailable.".into());
             cx.notify();
@@ -32,7 +36,6 @@ impl Item {
         };
         let submitted = draft.values(cx);
         let edits = submitted.clone();
-        let node = model.node.clone();
         let resource = model.resource.clone();
         let breadcrumb = content.breadcrumb.clone();
         self.busy = true;
@@ -97,7 +100,7 @@ impl Item {
                 preview: resource.preview(),
                 xml,
                 model: Some(Model {
-                    node: saved,
+                    node: Some(saved),
                     resource: Arc::new(resource),
                 }),
                 warning: None,

@@ -609,6 +609,36 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         op: { type: 'move', moves: [{ target: selectionTarget, layer: selectionLayer }] },
       });
     }
+    if (selectionTarget && selectionLayer) {
+      const { document, revision } = project.patch(null, {});
+      const patch = { document, revision };
+      const xml = project.placedSoundObjectXml(selectionTarget);
+      const created = project.applySelection({ ...patch, op: { type: 'addShared', xml } });
+      if (created?.type === 'sharedDefinition') {
+        const id: string = created.id;
+        const itemXml = project.projectSoundObjectXml(id);
+        const detachedXml: string = project.detachedProjectSoundObjectXml(id);
+        project.applySelection({ ...patch, op: { type: 'replaceShared', id, xml: itemXml } });
+        project.applySelection({
+          ...patch,
+          op: { type: 'insertShared', id, layer: selectionLayer, start: 0, linked: true },
+        });
+        project.applySelection({
+          ...patch,
+          op: { type: 'insertSoundObject', xml: detachedXml, layer: selectionLayer, start: 0 },
+        });
+        project.applySelection({ ...patch, op: { type: 'removeShared', id } });
+      }
+      for (const item of project.projectSoundObjects()) {
+        const counts: number = item.linkedInstanceCount;
+        void counts;
+      }
+      project.applySelection({
+        ...patch,
+        // @ts-expect-error insertion requires an explicit linked/independent choice
+        op: { type: 'insertShared', id: 'library', layer: selectionLayer, start: 0 },
+      });
+    }
     for (const { id } of project.scoreObjectPropertiesTargets()) {
       const { document, revision } = project.patch(null, {});
       const patch = { document, revision, target: id };

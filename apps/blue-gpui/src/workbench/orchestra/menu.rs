@@ -1,8 +1,14 @@
 //! Kit owns popup lifetime and focus. Each choice keeps the document and host
 //! that supplied its stable assignment, even if the table is later reordered.
 use super::Orchestra;
-use crate::style::{palette, unit};
-use blue_data::project::{ArrangementEdit, ArrangementPatch, ProjectOperation};
+use crate::{
+    style::{palette, unit},
+    workbench::library_transfer::{self, ProjectDrag, Transfer},
+};
+use blue_data::project::{
+    ArrangementEdit, ArrangementPatch, InstrumentClipboard, InstrumentTarget, ProjectOperation,
+};
+use blue_host::libraries::LibraryType;
 use gpui_kit::{
     component::{
         button::{Button, ButtonRounded, ButtonVariants},
@@ -74,6 +80,7 @@ impl Scope {
 enum Choice {
     Edit(ArrangementEdit),
     Copy(String),
+    LibraryPaste(ArrangementEdit, Transfer),
 }
 
 impl Orchestra {
@@ -129,9 +136,8 @@ impl Orchestra {
                 return menu;
             };
             let enabled = row.enabled;
-            let copy_allowed =
-                row.text.is_some() && row.always_on.is_none() && orchestra.copy_ready(&target, cx);
-            let paste = orchestra.paste_edit(Some(&target), cx);
+            let copy_allowed = library_instrument(row) && orchestra.copy_ready(&target, cx);
+            let paste = orchestra.paste_choice(Some(&target), cx);
             let remove = ArrangementEdit::Remove {
                 target: target.clone(),
             };
@@ -160,13 +166,7 @@ impl Orchestra {
                     &scope,
                     copy_allowed.then(|| Choice::Copy(target.clone())),
                 ))
-                .item(item(
-                    "orchestra-paste",
-                    "Paste",
-                    &view,
-                    &scope,
-                    paste.map(Choice::Edit),
-                ))
+                .item(item("orchestra-paste", "Paste", &view, &scope, paste))
                 .separator()
                 .item(item(
                     "orchestra-remove",
@@ -197,7 +197,7 @@ impl Orchestra {
         }));
     }
 
-    pub(super) fn paste_from_table(
+    pub(super) fn transfer_from_table(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
@@ -209,42 +209,111 @@ impl Orchestra {
         } else {
             modifiers.control && !modifiers.platform
         };
-        if !primary || modifiers.alt || modifiers.shift || event.keystroke.key != "v" {
+        if !primary || modifiers.alt || modifiers.shift {
             return;
         }
-        if self.paste_selected(window, cx) {
+        let handled = match event.keystroke.key.as_str() {
+            "c" => self.copy_selected(window, cx),
+            "v" => self.paste_selected(window, cx),
+            _ => false,
+        };
+        if handled {
             cx.stop_propagation();
         }
     }
 
-    pub(super) fn paste_selected(&self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if !self.table_focus.is_focused(window) || self.clipboard.is_none() {
+    pub(super) fn copy_selected(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.table_focus.is_focused(window) {
+            return false;
+        }
+        let selected = self
+            .project
+            .read(cx)
+            .selected_instrument()
+            .map(str::to_owned);
+        if let Some(target) = selected
+            && let Some(scope) = Scope::new(self, window, cx)
+        {
+            self.choose(&scope, &Choice::Copy(target), window, cx);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn paste_selected(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.table_focus.is_focused(window) {
             return false;
         }
         let selected = self.project.read(cx).selected_instrument();
-        if let Some(edit) = self.paste_edit(selected, cx)
+        if let Some(choice) = self.paste_choice(selected, cx)
             && let Some(scope) = Scope::new(self, window, cx)
         {
-            cx.emit(scope.operation(edit));
+            self.choose(&scope, &choice, window, cx);
+            return true;
         }
-        true
+        self.clipboard.is_some() || library_transfer::has_clipboard_value(cx)
     }
 
-    fn paste_edit(&self, insert_after: Option<&str>, cx: &App) -> Option<ArrangementEdit> {
-        let clipboard = self.clipboard.as_ref()?;
-        let document = self.project.read(cx).history()?.document();
-        document
-            .can_insert_instrument_after(insert_after)
-            .then(|| ArrangementEdit::Paste {
-                insert_after: insert_after.map(str::to_owned),
-                clipboard: clipboard.clone(),
-            })
+    fn paste_choice(&self, after: Option<&str>, cx: &App) -> Option<Choice> {
+        if !self.accepts_library_insertion(after, cx) {
+            return None;
+        }
+        if library_transfer::has_clipboard_value(cx) {
+            let value = library_transfer::current(cx)?;
+            if !self.accepts_transfer(&value, cx) {
+                return None;
+            }
+            let edit = paste_library(&value, after)?;
+            return Some(Choice::LibraryPaste(edit, value));
+        }
+        Some(Choice::Edit(ArrangementEdit::Paste {
+            insert_after: after.map(str::to_owned),
+            clipboard: self.clipboard.clone()?,
+        }))
+    }
+
+    fn accepts_library_insertion(&self, after: Option<&str>, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        project.can_set_range(cx)
+            && project
+                .history()
+                .is_some_and(|history| history.document().can_insert_instrument_after(after))
+    }
+
+    fn accepts_transfer(&self, value: &Transfer, cx: &App) -> bool {
+        value.kind == LibraryType::Instrument
+            && self
+                .project
+                .read(cx)
+                .transport()
+                .is_some_and(|transport| value.can_paste_into(&transport.patch.document))
     }
 
     fn copy_ready(&self, target: &str, cx: &App) -> bool {
         let local = self.opcodes.read(cx);
         self.project.read(cx).can_set_range(cx)
+            && !self.field_dirty(cx)
+            && !self.field_composing(cx)
+            && !self.surface.read(cx).field_dirty(cx)
             && !(local.instrument_target() == Some(target) && local.dirty(cx))
+    }
+
+    fn copy_to_library(&self, target: &str, cx: &App) -> Option<Transfer> {
+        if !self.copy_ready(target, cx) {
+            return None;
+        }
+        let project = self.project.read(cx);
+        let row = project.instruments().iter().find(|row| row.id == target)?;
+        let copy = project
+            .history()?
+            .document()
+            .copy_library_instrument(target)
+            .ok()?;
+        Some(Transfer::detached(
+            LibraryType::Instrument,
+            row.name.clone(),
+            copy.xml().to_owned(),
+        ))
     }
 
     fn choose(&mut self, scope: &Scope, choice: &Choice, window: &Window, cx: &mut Context<Self>) {
@@ -252,19 +321,163 @@ impl Orchestra {
             return;
         }
         match choice {
-            Choice::Edit(op) => cx.emit(scope.operation(op.clone())),
-            Choice::Copy(target) => {
-                let project = self.project.read(cx);
-                if self.copy_ready(target, cx)
-                    && let Some(history) = project.history()
-                    && let Ok(copy) = history.document().copy_instrument(target)
+            Choice::Edit(op) => {
+                if !matches!(op, ArrangementEdit::Paste { .. })
+                    || !library_transfer::has_clipboard_value(cx)
                 {
-                    self.clipboard = Some(copy);
+                    cx.emit(scope.operation(op.clone()));
+                }
+            }
+            Choice::LibraryPaste(edit, value) => {
+                if library_transfer::is_current(value, cx) {
+                    cx.emit(scope.operation(edit.clone()));
+                }
+            }
+            Choice::Copy(target) => {
+                if let Some(value) = self.copy_to_library(target, cx) {
+                    self.clipboard = self
+                        .project
+                        .read(cx)
+                        .history()
+                        .and_then(|history| history.document().copy_instrument(target).ok());
+                    library_transfer::copy(
+                        value.restrict_project_paste(scope.envelope.document.clone()),
+                        cx,
+                    );
                     cx.notify();
                 }
             }
         }
     }
+
+    pub(super) fn arrangement_library_drop(
+        &self,
+        element: Stateful<Div>,
+        anchor: Option<String>,
+        source: Option<&InstrumentTarget>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let Some(history) = self.project.read(cx).history() else {
+            return element;
+        };
+        let envelope = history
+            .document()
+            .arrangement_patch(ArrangementEdit::Add {});
+        let view = cx.weak_entity();
+        let validate = move |panel: &Self, window: &Window, cx: &App| {
+            let scope = Scope::new(panel, window, cx)?;
+            (scope.envelope.document == envelope.document
+                && scope.envelope.revision == envelope.revision
+                && scope.current(panel, window, cx))
+            .then_some(scope)
+        };
+        let accepts = {
+            let validate = validate.clone();
+            let view = view.clone();
+            let anchor = anchor.clone();
+            move |value: &Transfer, window: &Window, cx: &App| {
+                value.kind == LibraryType::Instrument
+                    && view.upgrade().is_some_and(|owner| {
+                        let panel = owner.read(cx);
+                        validate(panel, window, cx).is_some()
+                            && panel.accepts_transfer(value, cx)
+                            && panel.accepts_library_insertion(anchor.as_deref(), cx)
+                    })
+            }
+        };
+        let apply = {
+            let validate = validate.clone();
+            let anchor = anchor.clone();
+            move |panel: &mut Self,
+                  value: &Transfer,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
+                if value.valid(cx)
+                    && let Some(scope) = validate(panel, window, cx)
+                    && panel.accepts_transfer(value, cx)
+                    && panel.accepts_library_insertion(anchor.as_deref(), cx)
+                    && let Some(edit) = paste_library(value, anchor.as_deref())
+                {
+                    cx.emit(scope.operation(edit));
+                }
+            }
+        };
+        let dropped = apply.clone();
+        let direct_hover = accepts.clone();
+        let project_hover = accepts.clone();
+        let element = element
+            .can_drop(move |data, window, cx| {
+                library_transfer::drag_value(data, cx)
+                    .is_some_and(|value| accepts(value, window, cx))
+            })
+            .drag_over::<Transfer>(move |style, value, window, cx| {
+                if direct_hover(value, window, cx) {
+                    style.border_b_2().border_color(rgb(palette::PRIMARY))
+                } else {
+                    style
+                }
+            })
+            .drag_over::<ProjectDrag>(move |style, drag, window, cx| {
+                if library_transfer::drag_value(drag, cx)
+                    .is_some_and(|value| project_hover(value, window, cx))
+                {
+                    style.border_b_2().border_color(rgb(palette::PRIMARY))
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(apply))
+            .on_drop(cx.listener(move |panel, drag: &ProjectDrag, window, cx| {
+                if let Some(value) = drag.transfer() {
+                    dropped(panel, &value, window, cx);
+                }
+            }));
+
+        if let Some(row) = source.filter(|row| library_instrument(row)) {
+            let target = row.id.clone();
+            let drag = ProjectDrag::new(LibraryType::Instrument, row.name.clone(), move |w, cx| {
+                let owner = view.upgrade()?;
+                let panel = owner.read(cx);
+                let scope = validate(panel, w, cx)?;
+                let editor = panel.project.downgrade();
+                let document = scope.envelope.document;
+                let revision = scope.envelope.revision;
+                panel.copy_to_library(&target, cx).map(|value| {
+                    value.guarded(move |cx| {
+                        editor.upgrade().is_some_and(|editor| {
+                            let editor = editor.read(cx);
+                            editor
+                                .transport()
+                                .is_some_and(|transport| transport.patch.document == document)
+                                && editor.history().is_some_and(|history| {
+                                    history.document().revision() == revision
+                                })
+                        })
+                    })
+                })
+            });
+            element.on_drag(drag, ProjectDrag::start)
+        } else {
+            element
+        }
+    }
+}
+
+fn library_instrument(row: &InstrumentTarget) -> bool {
+    matches!(
+        row.kind,
+        "blue.orchestra.GenericInstrument" | "blue.orchestra.BlueSynthBuilder"
+    )
+}
+
+fn paste_library(value: &Transfer, after: Option<&str>) -> Option<ArrangementEdit> {
+    if value.kind != LibraryType::Instrument {
+        return None;
+    }
+    Some(ArrangementEdit::Paste {
+        insert_after: after.map(str::to_owned),
+        clipboard: InstrumentClipboard::from_library_xml(&value.xml).ok()?,
+    })
 }
 
 fn add_generic(

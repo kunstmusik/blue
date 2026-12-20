@@ -101,6 +101,7 @@ impl SearchInput {
 }
 
 pub(super) struct Libraries {
+    pub(super) item: Option<WeakEntity<super::library_item::Item>>,
     focus: FocusHandle,
     search: SearchInput,
     scroll: ScrollHandle,
@@ -131,6 +132,7 @@ impl Libraries {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
+            item: None,
             search: SearchInput::mount("".into(), window, cx),
             scroll: ScrollHandle::new(),
             #[cfg(not(test))]
@@ -225,6 +227,7 @@ impl Libraries {
     }
 
     fn reset_store(&mut self) {
+        self.organization.invalidate_transfer();
         self.failure = None;
         self.warning = None;
         self.retried = false;
@@ -457,6 +460,7 @@ impl Libraries {
                     && self.selected.as_deref() == Some(preview.node.id.as_str())
                 {
                     self.published_preview = Some((preview.node.id.clone(), preview.node.revision));
+                    self.organization.preview(&preview);
                     cx.emit(*preview);
                 }
                 return;

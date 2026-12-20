@@ -42,6 +42,7 @@ pub(super) struct MixerPanel {
     /// Keep the key if history temporarily removes the entry. Only a row
     /// present in the current projection can be shown or acted on.
     selected: Option<String>,
+    local_library_copy: Option<super::library_transfer::Transfer>,
     draft: Option<MixerDraft>,
     status: Option<String>,
     chains: HashMap<String, [ChainState; 2]>,
@@ -378,6 +379,7 @@ impl MixerPanel {
             focus: cx.focus_handle(),
             state: None,
             selected: None,
+            local_library_copy: None,
             draft: None,
             status: None,
             chains: HashMap::new(),

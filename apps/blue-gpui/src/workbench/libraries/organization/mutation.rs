@@ -3,6 +3,12 @@ use blue_host::libraries::{Client, Error, LibraryType, Node};
 
 #[derive(Clone, Debug)]
 pub(in crate::workbench) enum Mutation {
+    Insert {
+        kind: LibraryType,
+        parent: String,
+        name: String,
+        xml: String,
+    },
     CreateFolder {
         kind: LibraryType,
         parent: String,
@@ -76,6 +82,12 @@ impl MutationRequest {
     ) -> Result<MutationResult, Error> {
         let revision = Some(self.store_revision);
         let node = match &self.mutation {
+            Mutation::Insert {
+                kind,
+                parent,
+                name,
+                xml,
+            } => client.create_item_at_revision(*kind, parent, name, xml, self.store_revision)?,
             Mutation::CreateFolder { kind, parent, name } => {
                 client.create_folder_at_revision(*kind, parent, name, self.store_revision)?
             }

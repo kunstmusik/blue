@@ -1,6 +1,6 @@
 //! The document owns these keys independently of its authored project data.
 use crate::project::EditError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -221,6 +221,9 @@ impl MixerEntries {
 #[derive(Clone, Debug, Default)]
 pub(in crate::project) struct IdentityIndex {
     next: Arc<AtomicU64>,
+    // These identifiers were authored before this document's allocator started.
+    // Removing a definition must not allow a queued link to resolve to a new one.
+    loaded_definition_ids: Arc<HashSet<u64>>,
     groups: Vec<NodeId>,
     assignments: Vec<NodeId>,
     mixer_entries: MixerEntries,
@@ -306,7 +309,19 @@ impl IdentityIndex {
     }
 
     pub(in crate::project) fn build(project: &BlueData) -> Result<Self, EditError> {
-        let mut index = Self::default();
+        let loaded_definition_ids = project
+            .score
+            .shared_sound_object_ids()
+            .filter_map(|id| {
+                let suffix = id.strip_prefix("lib_")?;
+                let number = suffix.parse::<u64>().ok()?;
+                (suffix == number.to_string()).then_some(number)
+            })
+            .collect();
+        let mut index = Self {
+            loaded_definition_ids: Arc::new(loaded_definition_ids),
+            ..Self::default()
+        };
         for node in project.score.group_nodes() {
             let branch = index.allocate_score_branch(node)?;
             index.insert(None, index.groups.len(), branch);
@@ -377,6 +392,17 @@ impl IdentityIndex {
                 .map(|_| allocate_id(next))
                 .collect::<Result<_, _>>()?;
             Ok(keys)
+        })
+    }
+
+    pub(in crate::project) fn allocate_shared_definition(&self) -> Result<String, EditError> {
+        self.allocate(|next| {
+            loop {
+                let id = allocate_id(next)?.0;
+                if !self.loaded_definition_ids.contains(&id) {
+                    return Ok(format!("lib_{id}"));
+                }
+            }
         })
     }
 

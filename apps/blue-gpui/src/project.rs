@@ -430,21 +430,29 @@ impl ProjectEditor {
         }
         if changed || retargeted {
             self.media_edited(cx);
-            if matches!(
+            let shared = matches!(
                 outcome.change,
-                Some(
-                    ChangeKind::Structure(blue_data::project::StructureChange::Added { .. })
-                        | ChangeKind::Selection(_)
-                        | ChangeKind::Placement
+                Some(ChangeKind::Selection(
+                    blue_data::project::SelectionChange::SharedDefinition { .. }
+                ))
+            );
+            if !shared
+                && matches!(
+                    outcome.change,
+                    Some(
+                        ChangeKind::Structure(blue_data::project::StructureChange::Added { .. })
+                            | ChangeKind::Selection(_)
+                            | ChangeKind::Placement
+                    )
                 )
-            ) {
+            {
                 self.inspection = None;
             } else if changed {
                 self.refresh_inspection(outcome.change.as_ref());
             }
             match &outcome.change {
                 Some(ChangeKind::Structure(change)) => self.reconcile_structure(change, window, cx),
-                Some(ChangeKind::Selection(_)) => {
+                Some(ChangeKind::Selection(_)) if !shared => {
                     self.restore_score_selection(outcome.previous_editor, window, cx)
                 }
                 Some(ChangeKind::Placement)

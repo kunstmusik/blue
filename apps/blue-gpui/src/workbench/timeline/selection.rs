@@ -1,6 +1,8 @@
 //! Hit testing and commands for the visible score surface.
 use super::*;
+use crate::workbench::library_transfer::{self, Transfer};
 use blue_data::project::LayerKey;
+use blue_host::libraries::LibraryType;
 use std::{cell::RefCell, rc::Rc};
 
 pub(in crate::workbench) struct SelectScores(pub Vec<String>);
@@ -11,13 +13,37 @@ pub(in crate::workbench) enum ScoreClipboardRequest {
     Cut,
     Delete,
     Paste { layer: String, start: f64 },
+    PasteLibrary(Box<LibraryPaste>),
 }
 
+#[derive(Clone)]
 pub(in crate::workbench) struct ClipboardCommand {
     pub document: String,
     pub revision: u32,
     pub targets: Vec<String>,
     pub request: ScoreClipboardRequest,
+}
+
+#[derive(Clone)]
+pub(in crate::workbench) struct LibraryPaste {
+    pub host: AnyWindowHandle,
+    pub layer: String,
+    pub start: f64,
+    pub value: Transfer,
+    root: EntityId,
+    path: Vec<PlacementKey>,
+    inspected: Option<PlacementKey>,
+    from_clipboard: bool,
+}
+
+impl LibraryPaste {
+    pub fn source_current(&self, cx: &App) -> bool {
+        if self.from_clipboard {
+            library_transfer::is_current(&self.value, cx)
+        } else {
+            self.value.valid(cx)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -164,19 +190,96 @@ impl Timeline {
     pub(super) fn paste_command(
         &self,
         point: &PastePoint,
+        window: &Window,
         cx: &App,
     ) -> Option<ScoreClipboardRequest> {
         let project = self.project.read(cx);
-        if !self.placement_mode()
-            || !project.has_score_clipboard()
-            || !self.paste_layer_visible(&point.layer)
-        {
+        let document = &project.transport()?.patch.document;
+        if !self.placement_mode() || !self.paste_layer_visible(&point.layer) {
             return None;
         }
-        Some(ScoreClipboardRequest::Paste {
+        if project.has_score_clipboard() && library_transfer::allows_score_clipboard(document, cx) {
+            return Some(ScoreClipboardRequest::Paste {
+                layer: point.layer.clone(),
+                start: point.start,
+            });
+        }
+        self.library_paste(point, library_transfer::current(cx)?, true, window, cx)
+    }
+
+    pub(super) fn accepts_library_paste(&self, value: &Transfer, cx: &App) -> bool {
+        value.kind == LibraryType::SoundObject
+            && value.valid(cx)
+            && self.project.read(cx).transport().is_some_and(|transport| {
+                value.can_paste_into(&transport.patch.document)
+                    && (!value.xml.is_empty()
+                        || value
+                            .project
+                            .as_ref()
+                            .is_some_and(|(document, _)| document == &transport.patch.document))
+            })
+    }
+
+    pub(super) fn library_paste(
+        &self,
+        point: &PastePoint,
+        value: Transfer,
+        from_clipboard: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Option<ScoreClipboardRequest> {
+        if !self.curve_host(window, cx) || !self.accepts_library_paste(&value, cx) {
+            return None;
+        }
+        let paste = LibraryPaste {
+            host: window.window_handle(),
             layer: point.layer.clone(),
             start: point.start,
-        })
+            value,
+            root: crate::window_content_id(window, cx)?,
+            path: self.path.clone(),
+            inspected: self.project.read(cx).inspected_object().cloned(),
+            from_clipboard,
+        };
+        self.library_destination_current(&paste, window, cx)
+            .then_some(ScoreClipboardRequest::PasteLibrary(Box::new(paste)))
+    }
+
+    pub(in crate::workbench) fn library_destination_current(
+        &self,
+        paste: &LibraryPaste,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        self.placement_mode()
+            && paste.host == window.window_handle()
+            && crate::window_content_id(window, cx) == Some(paste.root)
+            && self.path == paste.path
+            && self.project.read(cx).inspected_object() == paste.inspected.as_ref()
+            && self.gesture.is_none()
+            && self.placement.is_none()
+            && self.layer_activity.is_none()
+            && self.marker_activity.is_none()
+            && self.paste_layer_visible(&paste.layer)
+    }
+
+    pub(in crate::workbench) fn copied_name(&self, target: &str) -> Option<String> {
+        self.sections()
+            .into_iter()
+            .filter(|section| section.placement_enabled)
+            .flat_map(|section| section.layers)
+            .filter(|layer| layer.accepts_new_phrase)
+            .flat_map(|layer| &layer.objects)
+            .find(|item| {
+                item.target.as_deref() == Some(target) || item.key.to_opaque_id() == target
+            })
+            .map(|item| {
+                if item.name.is_empty() {
+                    item.kind.rsplit('.').next().unwrap_or(item.kind).to_owned()
+                } else {
+                    item.name.clone()
+                }
+            })
     }
 
     pub(super) fn clipboard_command(
@@ -191,7 +294,12 @@ impl Timeline {
         let Some(transport) = self.project.read(cx).transport() else {
             return;
         };
-        if targets.is_empty() && !matches!(request, ScoreClipboardRequest::Paste { .. }) {
+        if targets.is_empty()
+            && !matches!(
+                request,
+                ScoreClipboardRequest::Paste { .. } | ScoreClipboardRequest::PasteLibrary(_)
+            )
+        {
             return;
         }
         cx.emit(ClipboardCommand {
@@ -225,7 +333,7 @@ impl Timeline {
             (true, "v") if !modifiers.alt && !modifiers.shift => self
                 .paste_point
                 .as_ref()
-                .and_then(|point| self.paste_command(point, cx)),
+                .and_then(|point| self.paste_command(point, window, cx)),
             (false, "backspace" | "delete") if !modifiers.modified() => {
                 Some(ScoreClipboardRequest::Delete)
             }

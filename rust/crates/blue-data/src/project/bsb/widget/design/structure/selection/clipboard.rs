@@ -13,23 +13,48 @@ use std::collections::{HashMap, HashSet};
 
 const ROOT: &str = "bsbClipboard";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropdownIds {
+    Preserve,
+    Rekey,
+}
+
 impl Widget {
     pub(in crate::project) fn reserve_widget_ids(&self, ids: &mut HashSet<String>) {
         collect_widget_ids(self, ids);
         collect_dropdown_ids(self, ids);
     }
 
-    pub(in crate::project) fn rekey_effect_copy(
+    pub(in crate::project) fn rekey_detached_copy(
         &mut self,
         seed: &str,
         ids: &mut HashSet<String>,
+    ) -> Result<(), EditError> {
+        self.rekey_resource_copy(seed, ids, DropdownIds::Rekey)
+    }
+
+    pub(in crate::project) fn rekey_instrument_copy(
+        &mut self,
+        seed: &str,
+        ids: &mut HashSet<String>,
+    ) -> Result<(), EditError> {
+        // Dropdown item IDs are local to each control and are referenced by
+        // ID in the instrument's presets. Keep those links in the copy.
+        self.rekey_resource_copy(seed, ids, DropdownIds::Preserve)
+    }
+
+    fn rekey_resource_copy(
+        &mut self,
+        seed: &str,
+        ids: &mut HashSet<String>,
+        dropdown_ids: DropdownIds,
     ) -> Result<(), EditError> {
         self.reserve_widget_ids(ids);
         let mut count = 0;
         walk(self, &mut |widget| {
             count += 1 + match &widget.settings {
                 Settings::SliderBank(bank) => bank.sliders.len(),
-                Settings::Dropdown(menu) => menu.items.len(),
+                Settings::Dropdown(menu) if dropdown_ids == DropdownIds::Rekey => menu.items.len(),
                 _ => 0,
             };
         });
@@ -38,10 +63,10 @@ impl Widget {
         }
         let mut next = 0;
         if self.meta.id.is_some() {
-            rekey(self, seed, &mut next, ids);
+            rekey(self, seed, &mut next, ids, dropdown_ids);
         } else if let Settings::Group { children, .. } = &mut self.settings {
             for child in children {
-                rekey(child, seed, &mut next, ids);
+                rekey(child, seed, &mut next, ids, dropdown_ids);
             }
         }
         Ok(())
@@ -94,7 +119,7 @@ pub(super) fn paste(
     let mut next = 0;
     let mut names = PasteNames::new(root, parameters, presets);
     for widget in &mut widgets {
-        rekey(widget, seed, &mut next, &mut ids);
+        rekey(widget, seed, &mut next, &mut ids, DropdownIds::Rekey);
         names.rename_tree(widget)?;
     }
     for widget in &mut widgets {
@@ -159,7 +184,13 @@ fn collect_dropdown_ids(widget: &Widget, ids: &mut HashSet<String>) {
     });
 }
 
-fn rekey(widget: &mut Widget, seed: &str, next: &mut usize, ids: &mut HashSet<String>) {
+fn rekey(
+    widget: &mut Widget,
+    seed: &str,
+    next: &mut usize,
+    ids: &mut HashSet<String>,
+    dropdown_ids: DropdownIds,
+) {
     let mut identity = || {
         let base = format!("{seed}-{}", *next);
         *next += 1;
@@ -169,7 +200,7 @@ fn rekey(widget: &mut Widget, seed: &str, next: &mut usize, ids: &mut HashSet<St
     match &mut widget.settings {
         Settings::Group { children, .. } => {
             for child in children {
-                rekey(child, seed, next, ids);
+                rekey(child, seed, next, ids, dropdown_ids);
             }
         }
         Settings::SliderBank(bank) => {
@@ -177,7 +208,7 @@ fn rekey(widget: &mut Widget, seed: &str, next: &mut usize, ids: &mut HashSet<St
                 slider.meta.id = Some(identity());
             }
         }
-        Settings::Dropdown(menu) => {
+        Settings::Dropdown(menu) if dropdown_ids == DropdownIds::Rekey => {
             for item in &mut menu.items {
                 item.id = identity();
             }

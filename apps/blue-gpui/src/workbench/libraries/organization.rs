@@ -5,8 +5,9 @@ mod mutation;
 
 pub(in crate::workbench) use mutation::{Mutation, MutationRequest, MutationResult};
 
-use super::{Libraries, Row};
+use super::{Libraries, Preview, Row};
 use crate::style::{palette, unit};
+use crate::workbench::library_transfer::{self as transfers, ProjectDrag, Transfer};
 use blue_host::libraries::{Error, Node, NodeKind};
 use gpui_kit::{
     component::{
@@ -27,9 +28,44 @@ pub(super) struct Organization {
     rename: Option<form::Name>,
     dialog: Option<form::Prompt>,
     cut: Option<Node>,
+    cut_generation: u64,
+    prefetch: Option<String>,
+    cached: Option<(String, u64, Transfer)>,
     issue: Option<String>,
 }
 
+impl Organization {
+    pub(super) fn invalidate_transfer(&mut self) {
+        self.cached = None;
+        self.prefetch = None;
+    }
+    pub(super) fn preview(&mut self, preview: &Preview) {
+        let node = &preview.node;
+        let dependencies = &preview.payload.dependencies;
+        let unresolved = dependencies
+            .get("unresolvedExternal")
+            .or_else(|| dependencies.get("unresolved"))
+            .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|items| !items.is_empty()));
+        self.cached = (preview.payload.support_status
+            == blue_host::libraries::SupportStatus::Supported
+            && !unresolved)
+            .then(|| {
+                (
+                    node.id.clone(),
+                    node.revision,
+                    Transfer::detached(
+                        node.library_type,
+                        node.display_name.clone(),
+                        preview.payload.payload_xml.clone(),
+                    ),
+                )
+            });
+    }
+    pub(super) fn cached(&self, node: &Node) -> Option<&Transfer> {
+        let (id, revision, value) = self.cached.as_ref()?;
+        (*id == node.id && *revision == node.revision).then_some(value)
+    }
+}
 #[derive(Clone)]
 struct Target {
     node: Node,
@@ -62,6 +98,7 @@ enum Action {
     CreateFolder,
     Rename,
     Duplicate,
+    Copy,
     Cut,
     Paste,
     MoveUp,
@@ -75,6 +112,7 @@ impl Action {
             Self::CreateFolder => "Create Folder…",
             Self::Rename => "Rename",
             Self::Duplicate => "Duplicate",
+            Self::Copy => "Copy",
             Self::Cut => "Cut",
             Self::Paste => "Paste",
             Self::MoveUp => "Move Up",
@@ -88,6 +126,7 @@ impl Action {
             Self::CreateFolder => "create-folder",
             Self::Rename => "rename",
             Self::Duplicate => "duplicate",
+            Self::Copy => "copy",
             Self::Cut => "cut",
             Self::Paste => "paste",
             Self::MoveUp => "move-up",
@@ -98,6 +137,12 @@ impl Action {
 }
 
 impl Libraries {
+    fn draft_pending(&self, id: &str, cx: &App) -> bool {
+        self.item
+            .as_ref()
+            .and_then(|v| v.upgrade())
+            .is_some_and(|i| i.read(cx).holds(id, cx))
+    }
     pub(super) fn organization_row(
         &self,
         row: Stateful<Div>,
@@ -107,7 +152,54 @@ impl Libraries {
         let owner = cx.weak_entity();
         let id = node.id.clone();
         let clicked = id.clone();
-        row.on_mouse_down(
+        let node_is_item = node.node_kind == NodeKind::Item;
+        let destination = self.organization_target_for_host(&id);
+        let kind = node.library_type;
+        let source = owner.clone();
+        let origin = destination.clone();
+        let apply = move |this: &mut Self,
+                          value: &Transfer,
+                          window: &mut Window,
+                          cx: &mut Context<Self>| {
+            if let Some(target) = destination.clone() {
+                this.insert_transfer(target, value, window, cx);
+            }
+        };
+        let dropped = apply.clone();
+        let hover = node_is_item.then(|| node.clone());
+        row.on_hover(cx.listener(move |panel, hovering: &bool, _, cx| {
+            if *hovering
+                && let Some(node) = &hover
+                && panel.organization.cached(node).is_none()
+                && panel.organization.prefetch.as_deref() != Some(node.id.as_str())
+            {
+                panel.fetch_transfer(node, None, cx);
+            }
+        }))
+        .when(node_is_item, |row| {
+            row.on_drag(
+                ProjectDrag::new(kind, node.display_name.clone(), move |window, cx| {
+                    let panel = source.upgrade()?;
+                    let panel = panel.read(cx);
+                    let target = origin.as_ref()?;
+                    if !target.current(panel, window) || panel.draft_pending(&target.node.id, cx) {
+                        return None;
+                    }
+                    Some(panel.organization.cached(&target.node)?.clone())
+                }),
+                ProjectDrag::start,
+            )
+        })
+        .can_drop(move |data, _, cx| {
+            transfers::drag_value(data, cx).is_some_and(|v| v.kind == kind && !v.xml.is_empty())
+        })
+        .on_drop(cx.listener(apply))
+        .on_drop(cx.listener(move |panel, d: &ProjectDrag, w, cx| {
+            if let Some(v) = d.transfer() {
+                dropped(panel, &v, w, cx)
+            }
+        }))
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
                 if let Some(index) = this.rows.iter().position(|row| row.id() == clicked) {
@@ -131,6 +223,7 @@ impl Libraries {
                 (Action::CreateFolder, place),
                 (Action::Rename, modify),
                 (Action::Duplicate, modify),
+                (Action::Copy, node_is_item),
                 (Action::Cut, modify),
                 (Action::Paste, true),
                 (Action::MoveUp, modify),
@@ -144,7 +237,8 @@ impl Libraries {
                 if matches!(action, Action::MoveUp | Action::Delete) {
                     menu = menu.separator();
                 }
-                let enabled = panel.organization_available(&target, action, window);
+                let generation = transfers::generation(cx);
+                let enabled = panel.organization_available(&target, action, window, cx);
                 let owner = owner.clone();
                 let target = target.clone();
                 menu = menu.item(
@@ -160,7 +254,11 @@ impl Libraries {
                     .disabled(!enabled)
                     .on_click(move |_, window, cx| {
                         _ = owner.update(cx, |this, cx| {
-                            this.organization_action(target.clone(), action, window, cx);
+                            if !matches!(action, Action::Paste)
+                                || generation == transfers::generation(cx)
+                            {
+                                this.organization_action(target.clone(), action, window, cx);
+                            }
                         });
                     }),
                 );
@@ -226,6 +324,7 @@ impl Libraries {
     }
     pub(super) fn retire_organization(&mut self, cx: &mut Context<Self>) {
         self.organization.pending = None;
+        self.organization.cached = None;
         self.organization.rename = None;
         self.organization.cut = None;
         self.organization.issue = None;
@@ -258,6 +357,7 @@ impl Libraries {
         };
         let action = match event.keystroke.key.as_str() {
             "f2" if modifiers == Modifiers::default() => Action::Rename,
+            "c" if command && !modifiers.shift && !modifiers.alt => Action::Copy,
             "x" if command && !modifiers.shift && !modifiers.alt => Action::Cut,
             "v" if command && !modifiers.shift && !modifiers.alt => Action::Paste,
             "escape"
@@ -303,9 +403,16 @@ impl Libraries {
     }
 
     fn organization_target(&self, id: &str, window: &Window) -> Option<Target> {
+        if self.search.host != window.window_handle() {
+            return None;
+        }
+        self.organization_target_for_host(id)
+    }
+
+    fn organization_target_for_host(&self, id: &str) -> Option<Target> {
         Some(Target {
             node: self.known_node(id)?.clone(),
-            host: window.window_handle(),
+            host: self.search.host,
             generation: self.generation,
             store_revision: self.revision?,
         })
@@ -357,18 +464,105 @@ impl Libraries {
         Some(destination)
     }
 
-    fn organization_available(&self, target: &Target, action: Action, window: &Window) -> bool {
+    /// Loading a copy is independent of the item preview and survives navigation.
+    fn fetch_transfer(&mut self, node: &Node, copy: Option<u64>, cx: &mut Context<Self>) {
+        let Some(worker) = &self.worker else { return };
+        let revision = self.revision;
+        let id = node.id.clone();
+        if copy.is_none() {
+            self.organization.prefetch = Some(id.clone());
+        }
+        let task = worker.run(
+            super::Job::Preview {
+                node_id: id.clone(),
+                node_revision: node.revision,
+                target: 0,
+                breadcrumb: Vec::new(),
+            },
+            revision,
+        );
+        cx.spawn(async move|panel,cx|{
+            let result=task.await;
+            _=panel.update(cx,|p,cx|{
+                if p.worker.is_none()||p.revision!=revision{return}
+                if copy.is_none(){
+                    if p.organization.prefetch.as_ref()!=Some(&id){return}
+                    p.organization.prefetch=None;
+                }else if copy!=Some(transfers::generation(cx)){return}
+                if let super::Outcome::Read{data:super::Data::Preview(preview),..}=result{
+                    p.organization.preview(&preview);
+                    if copy.is_some()&& !p.draft_pending(&id,cx)&&let Some(v)=p.organization.cached(&preview.node){
+                        transfers::copy(v.clone(),cx);
+                        cx.notify();return
+                    }
+                }
+                if copy.is_some(){p.organization.issue=Some("Cannot copy this item. Refresh and check its dependencies and pending edits.".into());}
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn insert_transfer(
+        &mut self,
+        target: Target,
+        value: &Transfer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !target.current(self, window)
+            || !value.valid(cx)
+            || value.xml.is_empty()
+            || value.kind != target.node.library_type
+            || window.has_active_dialog(cx)
+            || self.organization.pending.is_some()
+        {
+            return;
+        }
+        let parent = if target.node.node_kind == NodeKind::Item {
+            let Some(parent) = target.node.parent_id.clone() else {
+                return;
+            };
+            parent
+        } else {
+            target.node.id.clone()
+        };
+        self.organization_submit(
+            target,
+            Mutation::Insert {
+                kind: value.kind,
+                parent,
+                name: value.name.clone(),
+                xml: value.xml.clone(),
+            },
+            cx,
+        );
+    }
+    fn organization_available(
+        &self,
+        target: &Target,
+        action: Action,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         if self.organization.pending.is_some() || !target.current(self, window) {
             return false;
         }
         match action {
             Action::CreateFolder => target.node.node_kind != NodeKind::Item,
-            Action::Paste => self
-                .organization
-                .cut
-                .as_ref()
-                .and_then(|source| self.paste_destination(&target.node, source))
-                .is_some(),
+            Action::Copy => {
+                target.node.node_kind == NodeKind::Item && !self.draft_pending(&target.node.id, cx)
+            }
+            Action::Paste if transfers::has_clipboard_value(cx) => transfers::current(cx)
+                .is_some_and(|v| v.kind == target.node.library_type && !v.xml.is_empty()),
+            Action::Paste => {
+                self.organization.cut_generation == transfers::generation(cx)
+                    && self
+                        .organization
+                        .cut
+                        .as_ref()
+                        .and_then(|source| self.paste_destination(&target.node, source))
+                        .is_some()
+            }
             Action::MoveUp => self.move_index(&target.node, false).is_some(),
             Action::MoveDown => self.move_index(&target.node, true).is_some(),
             _ => target.node.node_kind != NodeKind::Root,
@@ -382,7 +576,8 @@ impl Libraries {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.organization_available(&target, action, window) || window.has_active_dialog(cx) {
+        if !self.organization_available(&target, action, window, cx) || window.has_active_dialog(cx)
+        {
             return;
         }
         if self.selected.as_deref() != Some(target.node.id.as_str())
@@ -396,11 +591,27 @@ impl Libraries {
                 self.organization_open_prompt(target, form::Kind::Create, window, cx)
             }
             Action::Rename => self.organization_rename(target, window, cx),
+            Action::Copy => {
+                self.organization.cut = None;
+                if let Some(value) = self.organization.cached(&target.node) {
+                    transfers::copy(value.clone(), cx);
+                } else {
+                    let generation = transfers::reserve(cx);
+                    self.fetch_transfer(&target.node, Some(generation), cx);
+                }
+                cx.notify();
+            }
             Action::Cut => {
+                transfers::clear(cx);
+                self.organization.cut_generation = transfers::generation(cx);
                 self.organization.cut = Some(target.node);
                 cx.notify();
             }
             Action::Paste => {
+                if let Some(value) = transfers::current(cx) {
+                    self.insert_transfer(target, &value, window, cx);
+                    return;
+                }
                 let Some(source) = &self.organization.cut else {
                     return;
                 };
@@ -521,9 +732,10 @@ impl Libraries {
                             self.selected = Some(node.id.clone());
                         }
                     }
-                    (Mutation::CreateFolder { parent, .. }, MutationResult::Node(node))
-                        if selection_current =>
-                    {
+                    (
+                        Mutation::CreateFolder { parent, .. } | Mutation::Insert { parent, .. },
+                        MutationResult::Node(node),
+                    ) if selection_current => {
                         self.expanded.insert(parent.clone());
                         self.selected = Some(node.id.clone());
                     }

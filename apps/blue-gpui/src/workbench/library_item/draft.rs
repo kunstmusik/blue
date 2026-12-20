@@ -10,7 +10,7 @@ use gpui_kit::{
 use std::sync::Arc;
 
 pub(super) struct Model {
-    pub node: Node,
+    pub node: Option<Node>,
     pub resource: Arc<Resource>,
 }
 
@@ -81,7 +81,10 @@ impl Draft {
             }
         }
         Self {
-            kind: model.node.library_type,
+            kind: model
+                .node
+                .as_ref()
+                .map_or(LibraryType::SoundObject, |n| n.library_type),
             index: index.min(long.len()),
             host: window.window_handle(),
             short,
@@ -141,7 +144,7 @@ impl Item {
         self.draft.as_ref().is_some_and(|d| d.dirty(cx))
     }
 
-    pub(super) fn holds(&self, id: &str, cx: &App) -> bool {
+    pub(in crate::workbench) fn holds(&self, id: &str, cx: &App) -> bool {
         (self.content.as_ref().and_then(Content::user_id) == Some(id) && self.dirty(cx))
             || self.parked.iter().any(|p| p.content.user_id() == Some(id))
     }
@@ -174,11 +177,10 @@ impl Item {
         self.notice = None;
         let mut values = Vec::new();
         let mut index = 0;
-        if let Some(id) = content.user_id()
-            && let Some(at) = self
-                .parked
-                .iter()
-                .position(|p| p.content.user_id() == Some(id))
+        if let Some(at) = self
+            .parked
+            .iter()
+            .position(|p| p.content.origin.same_target(&content.origin))
         {
             let previous = self.parked.remove(at);
             if previous.content.origin != content.origin {
@@ -243,7 +245,12 @@ impl Item {
         if self.busy || self.draft.as_ref().is_none_or(|d| d.composing(cx)) {
             return;
         }
-        if self.user.read(cx).source().is_some() {
+        if self.user.read(cx).source().is_some()
+            || self
+                .content
+                .as_ref()
+                .is_some_and(|c| matches!(c.origin, Origin::Project { .. }))
+        {
             self.publish(true, window, cx);
             return;
         }

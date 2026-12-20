@@ -219,7 +219,7 @@ impl Workbench {
             return;
         }
         if let Some(payload) = cut {
-            cx.set_global(payload);
+            payload.publish(cx);
         }
         if let Some(index) = select {
             // Resolve an insertion's newly allocated key from the committed list.
