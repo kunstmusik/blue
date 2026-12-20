@@ -2,11 +2,46 @@
 
 ## GPUI project playback
 
-The [Rust workbench](../apps/blue-gpui/README.md#play-audio) uses Blue Engine’s [one-shot Csound service](../native/blue-engine/README.md#csound-runtime-one-shot-services). A project plays committed generated CSD. Opted-in Java generation runs only on an explicit Play request. A standalone CSD buffer has its own source path. [Player](../apps/blue-gpui/src/engine.rs) owns the temporary CSD, child, pipe readers and cancellation token.
+The [GPUI workbench](../apps/blue-gpui/README.md#play-audio) plays a committed
+project through an ordinary Blue Engine server. The project session captures
+the document, revision, range, directory and grants. One cancellable
+[host compilation](../rust/crates/blue-host/src/lib.rs) produces the Score,
+controls, automation, effective clock and optional Mixer bindings. This
+includes Play requests without host grants. Java and local WAV access are
+independent project grants. GPUI has no JavaScript execution.
 
-- Launch `--run-csound` with `BLUE_ENGINE_REPORT_PROGRESS=1`. Follow the [progress and exit contract](../native/blue-engine/README.md#environment-variables). Read `BLUE_PROGRESS` microseconds from stdout, drain stderr separately and treat exit status as authoritative. Device latency can shift audible time.
-- Repeat a committed snapshot only after a successful pass with positive progress. A stopped or superseded run must never resume or replace newer output. Test missing progress, failure, cancellation and late replies with `pnpm rust:ui:test`.
-- For native changes run the [engine tests](../native/blue-engine/README.md#testing) and [desktop checks](../apps/blue-gpui/README.md#checks). Keep audio-device runs opt-in. The shared engine and live playback paths below describe Electron.
+1. [Player](../apps/blue-gpui/src/engine.rs) owns the run. Its background
+   worker uses the [native host adapter](../rust/crates/blue-host/src/engine.rs)
+   to launch a separate process, verify the private peer and negotiate
+   [qualified ordinary startup](../native/blue-engine/README.md#qualified-ordinary-startup).
+   The adapter submits the orchestra and Score, installs supported curves and
+   seeds initial controls before the first performance block. A Score submission
+   acknowledgement confirms receipt. Check diagnostics and terminal state for the
+   same pass to verify performance.
+2. Reconcile progress and completion through `GET_ENGINE_STATE`. The engine's
+   frame count and sample rate drive position relative to the committed range.
+   Increasing frames can share a lifecycle sequence. When requested, use
+   [acknowledged meter windows](../native/blue-engine/README.md#acknowledged-ordinary-mixer-windows)
+   for normalized RMS, peak and interval maximum. Attribute readings to the
+   active pass and compiled strip bindings.
+3. Repeat only after natural completion with positive progress and zero Csound
+   errors. Retire the old process before starting a fresh pass from the same
+   plan. Stop, close and supersession invalidate old results before teardown.
+   Cleanup commands require a proven peer. Reap the owned child if peer
+   identity cannot be established.
+
+The explicit CSD editor uses `--run-csound` with
+`BLUE_ENGINE_REPORT_PROGRESS=1`. Read `BLUE_PROGRESS` microseconds from stdout
+and the diagnostics from stderr. Use process exit status for completion.
+A project can use this service for a compatible fixed Score after a known
+capability mismatch. The current fallback requires Loop off and no compiled
+control, gate, panner or meter bindings. Other startup failures surface in
+Output. Standalone playback and disk generation have separate entry points.
+
+Run the [native engine tests](../native/blue-engine/README.md#testing) and
+[desktop checks](../apps/blue-gpui/README.md#checks) for lifecycle or wire
+changes. Run actual audio-device checks separately. Shared audio and live
+updates below describe Electron.
 
 ## Electron shared playback
 

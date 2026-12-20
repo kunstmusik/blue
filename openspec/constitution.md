@@ -1,4 +1,12 @@
 <!-- Sync Impact Report
+6.0.0 to 6.1.0, 2026-12-20. Principle IV now covers qualified ordinary
+server playback so GPUI can perform authored automation and report progress,
+completion and Mixer readings from the same committed snapshot. The expanded
+runtime guidance keeps Blue Engine in a separate process. Synchronized the
+OpenSpec configuration, root, Rust and GPUI guidance, and playback docs.
+-->
+
+<!-- Sync Impact Report
 5.0.0 to 6.0.0, 2026-12-18. Principles II and V now prioritize Electron
 for Rust parity because the port must reflect the current desktop experience
 where it differs from Java Blue. GPUI verification requires matched screenshots.
@@ -98,9 +106,27 @@ plan.
 
 ### IV. Host-Owned External Runtimes and Engine Isolation
 
-The GPUI host owns playback, temporary files and cleanup. It invokes the separate
-Blue Engine via `--run-csound` for a generated or explicitly selected CSD. Native and
-JS execution adapters own per-compile sessions, capability checks and cancellation.
+The GPUI host MUST own playback, temporary files and cleanup. Project Play MUST
+prepare the ordinary Score, initial controls, authored automation, playback clock
+and requested meter bindings from one committed snapshot in one cancellable compile
+session. Java and local audio grants MUST remain explicit, independent and scoped
+to the project. GPUI MUST NOT enable JavaScript execution. Native and JS execution
+adapters own their per-compile sessions, capability checks and cancellation.
+
+For supported project playback, the GPUI host MUST launch and verify ownership
+of a private, separate Blue Engine server through the native host adapter. It MUST
+negotiate required capabilities and finish qualified startup before performing.
+Progress, completion and meter observations MUST belong to the active run and pass.
+Stop, close, failure and supersession MUST invalidate outstanding results and retire
+owned resources. Repeating MUST require a verified natural completion with positive
+progress and zero Csound errors.
+
+Explicit standalone CSD playback MUST use the separate Blue Engine's
+`--run-csound` service. A project MAY fall back to that service after a known
+capability mismatch only when it can preserve the requested sound, automation,
+transport and observations. Incompatible or failed playback MUST produce a
+recoverable diagnostic. Engine lifetime MUST remain independent of project
+persistence and disk generation.
 
 `@blue/data` MAY define abstract execution contracts but MUST NOT launch Java, access files, or
 connect directly to the audio engine. Electron main owns Java helper lifecycle, filesystem and
@@ -312,4 +338,4 @@ Code review MUST treat an unexplained MUST violation as blocking. A necessary ex
 documented in the change design with the rejected compliant alternative and
 MUST receive explicit project-owner approval.
 
-**Version**: 6.0.0 | **Ratified**: 2026-04-11 | **Last Amended**: 2026-12-18
+**Version**: 6.1.0 | **Ratified**: 2026-04-11 | **Last Amended**: 2026-12-20

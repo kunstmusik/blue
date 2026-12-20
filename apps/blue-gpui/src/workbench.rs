@@ -43,13 +43,19 @@ use crate::{
         Target, Unavailable,
     },
 };
-use blue_data::project::ProjectOperation;
+use blue_data::project::{EnginePlan, ProjectOperation};
 use gpui_kit::{
     component::{ActiveTheme, Theme, dock::*},
     prelude::FluentBuilder,
     *,
 };
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Clone, Copy)]
 enum PaneFocus {
@@ -290,6 +296,7 @@ impl Workbench {
         let closing_player = player.downgrade();
         let owner = cx.weak_entity();
         subscriptions.push(cx.on_release(|this, cx| {
+            this.player.update(cx, |player, _| player.stop());
             this.cancel_media_observation(cx);
             this.effects.reset(cx);
             this.reset_frames(cx)
@@ -549,6 +556,7 @@ impl Workbench {
             {
                 this._subscriptions
                     .push(cx.observe_release(&root, |this, _, cx| {
+                        this.player.update(cx, |player, _| player.stop());
                         this.cancel_media_observation(cx);
                         this.effects.reset(cx);
                         this.reset_frames(cx);
@@ -848,16 +856,27 @@ impl Workbench {
 
     fn finish_project_playback(
         &self,
-        token: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+        token: &Arc<AtomicBool>,
         completion: PlaybackCompletion,
         window: &mut Window,
         cx: &mut Context<Self>,
-        start: impl FnOnce(&mut Player, &str, &PlaybackScope, Option<MeterLayout>, &mut Context<Player>),
+        start: impl FnOnce(
+            &mut Player,
+            Arc<EnginePlan>,
+            &PlaybackScope,
+            Option<MeterLayout>,
+            &mut Context<Player>,
+        ),
     ) {
         let preview = match &self.playback {
             Playback::Project(preview)
                 if Self::owns_window(window, cx)
-                    && preview.read(cx).playback_scope().as_ref() == Some(&completion.scope) =>
+                    && !token.load(Ordering::Acquire)
+                    && preview.read(cx).playback_scope().as_ref() == Some(&completion.scope)
+                    && completion
+                        .result
+                        .as_ref()
+                        .map_or(true, |plan| completion.scope.matches_plan(plan)) =>
             {
                 preview
             }
@@ -880,8 +899,8 @@ impl Workbench {
             if !player.finish_preparation(token, &result) {
                 return false;
             }
-            if let Ok(csd) = &result {
-                start(player, csd, &scope, meter_layout, cx);
+            if let Ok(plan) = &result {
+                start(player, Arc::clone(plan), &scope, meter_layout, cx);
             }
             cx.notify();
             true
@@ -889,7 +908,12 @@ impl Workbench {
         if current && let Some(channels) = host_channels {
             preview.update(cx, |p, cx| {
                 p.accept_render_media(channels, cx);
-                p.generated(Some(&result));
+                p.generated(Some(
+                    result
+                        .as_ref()
+                        .map(|plan| plan.playback.csd_text.as_str())
+                        .map_err(String::as_str),
+                ));
                 cx.notify();
             });
             self.update_project_pane(window, cx);
@@ -901,10 +925,7 @@ impl Workbench {
             || match &self.playback {
                 Playback::SourceOnly(_) => false,
                 Playback::Editor(..) => true,
-                Playback::Project(preview) => {
-                    let preview = preview.read(cx);
-                    preview.csd().is_some() || preview.host_enabled()
-                }
+                Playback::Project(preview) => preview.read(cx).transport().is_some(),
             }
     }
 
@@ -944,40 +965,37 @@ impl Workbench {
                 .spawn(async move { snapshot.compile(cancelled, jobs) });
             cx.spawn_in(window, async move |shell, cx| {
                 let completion = worker.await;
-                _ = shell.update_in(cx, |shell, window, cx| {
-                    shell.finish_project_playback(
-                        &token,
-                        completion,
-                        window,
-                        cx,
-                        |player, csd, scope, meters, cx| {
-                            let directory = scope.directory();
-                            let looping = scope.looping();
-                            if let Some(meters) = meters {
-                                player.start_metered_project(csd, directory, looping, meters, cx);
-                            } else {
-                                player.start_project(csd, directory, looping, cx);
-                            }
-                        },
-                    );
+                // A detached panel also reads the shell. Resolving the
+                // entity's current window can therefore pick a child frame.
+                // Complete in the project window captured by spawn_in.
+                _ = cx.update(|window, cx| {
+                    _ = shell.update(cx, |shell, cx| {
+                        shell.finish_project_playback(
+                            &token,
+                            completion,
+                            window,
+                            cx,
+                            |player, plan, scope, meters, cx| {
+                                player.start_plan(
+                                    plan,
+                                    scope.directory(),
+                                    scope.looping(),
+                                    meters,
+                                    cx,
+                                );
+                            },
+                        );
+                    });
                 });
             })
             .detach();
             return;
         }
         self.player.update(cx, |player, cx| match &self.playback {
-            Playback::SourceOnly(_) => {}
+            Playback::SourceOnly(_) | Playback::Project(_) => {}
             Playback::Editor(source, dir) => {
                 let text = source.read(cx).editor.read(cx).value();
                 player.start(&text, dir.as_deref(), cx);
-            }
-            Playback::Project(preview) => {
-                let preview = preview.read(cx);
-                if let Some(csd) = preview.csd() {
-                    let dir = preview.directory().map(PathBuf::from);
-                    let looping = preview.transport().is_some_and(|t| t.patch.range.looping);
-                    player.start_project(&csd, dir.as_deref(), looping, cx);
-                }
             }
         });
     }

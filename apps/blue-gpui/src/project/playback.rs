@@ -1,7 +1,7 @@
 //! One explicit Play request owns its document, host access and render range.
 use crate::engine::{MeterLayout, MeterStrip, meter_layout_supported};
 use blue_data::project::{
-    CsdOptions, MeterBindingMap, MeterChannelKind, MixerChannelKind, ProjectDocument,
+    CsdOptions, EnginePlan, MeterBindingMap, MeterChannelKind, MixerChannelKind, ProjectDocument,
     TransportPatch,
 };
 use std::{
@@ -27,6 +27,12 @@ impl PlaybackScope {
     pub(crate) fn looping(&self) -> bool {
         self.transport.range.looping
     }
+
+    pub(crate) fn matches_plan(&self, plan: &EnginePlan) -> bool {
+        self.transport.document == plan.document
+            && self.transport.revision == plan.revision
+            && self.transport.range.start == plan.render_start
+    }
 }
 
 pub(crate) struct PlaybackSnapshot {
@@ -38,7 +44,7 @@ pub(crate) struct PlaybackSnapshot {
 
 pub(crate) struct PlaybackCompletion {
     pub(crate) scope: PlaybackScope,
-    pub(crate) result: Result<String, String>,
+    pub(crate) result: Result<Arc<EnginePlan>, String>,
     pub(crate) meter_layout: Option<MeterLayout>,
     pub(crate) host_channels: Option<HashMap<String, u32>>,
 }
@@ -79,22 +85,25 @@ impl PlaybackSnapshot {
             return completion;
         }
         let options = CsdOptions { emit_metering };
-        let rendered = if let Some(mut host) = host {
-            host.cancelled = cancelled;
-            let (rendered, channels) =
-                blue_host::compile_observed_with_options(&document, false, &host, options);
-            completion.host_channels = Some(channels);
-            rendered
-        } else {
-            document
-                .to_csd_with_options(options)
-                .map_err(|error| error.to_string())
-        };
-        completion.result = rendered.map(|rendered| {
-            if let Some(bindings) = rendered.meter_binding_map {
-                completion.meter_layout = bind_meter_layout(&completion.scope, &document, bindings);
+        let mut host = host.unwrap_or_default();
+        host.cancelled = cancelled;
+        let (plan, channels) = blue_host::compile_playback_observed(&document, &host, options);
+        if let Some(observed) = &mut completion.host_channels {
+            *observed = channels;
+        }
+        completion.result = plan.and_then(|plan| {
+            if emit_metering {
+                completion.meter_layout = Some(
+                    plan.playback
+                        .meter_binding_map
+                        .as_ref()
+                        .and_then(|bindings| {
+                            bind_meter_layout(&completion.scope, &document, bindings)
+                        })
+                        .ok_or("Cannot bind the requested Mixer meters to this playback.")?,
+                );
             }
-            rendered.csd_text
+            Ok(Arc::new(plan))
         });
         completion
     }
@@ -103,7 +112,7 @@ impl PlaybackSnapshot {
 fn bind_meter_layout(
     scope: &PlaybackScope,
     document: &ProjectDocument,
-    bindings: MeterBindingMap,
+    bindings: &MeterBindingMap,
 ) -> Option<MeterLayout> {
     let (strips, outputs) = document.realtime_meter_dimensions()?;
     if (strips, outputs) != (bindings.entries.len(), bindings.nchnls)
@@ -113,7 +122,7 @@ fn bind_meter_layout(
     }
     let strips = bindings
         .entries
-        .into_iter()
+        .iter()
         .map(|entry| {
             let kind = match entry.kind {
                 MeterChannelKind::Source => MixerChannelKind::Source,
@@ -122,7 +131,7 @@ fn bind_meter_layout(
             };
             let strip_id = document.mixer_channel_id_at(kind, entry.channel_index)?;
             Some(MeterStrip {
-                csd_key: entry.csd_key,
+                csd_key: entry.csd_key.clone(),
                 strip_id,
             })
         })

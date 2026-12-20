@@ -9,10 +9,10 @@ pub(in crate::workbench) fn display_position(
     match elapsed {
         // Engine beats can follow a relative Global Score tempo. Advance the
         // committed project clock directly so it stays continuous.
-        Some(seconds) => (
-            t.playhead(seconds),
-            t.project_seconds_at(t.patch.range.start) + seconds,
-        ),
+        Some(elapsed) => {
+            let (beat, seconds) = t.bounded_playhead(elapsed);
+            (beat, t.project_seconds_at(t.patch.range.start) + seconds)
+        }
         None => (start, t.project_seconds_at(start)),
     }
 }
@@ -132,6 +132,7 @@ mod tests {
         }
         t.patch.range.end = 12.;
         assert_eq!(selection(&t, t.patch.range), ["8.00", "12.00", "4.00"]);
+        t.patch.range.end = -1.;
         assert_eq!(
             playhead(&t, t.patch.range.start, Some(3591.9999)),
             ["3600.00", "1:00:00.000"]
@@ -248,6 +249,25 @@ mod tests {
         assert_eq!(playhead(&t, 2., None), ["0:02.000", "96000"]);
         assert_eq!(playhead(&t, 3., None), ["0:03.000", "144000"]);
         assert_eq!(display_position(&t, 3., Some(1.)), (4., 3.));
+    }
+
+    #[test]
+    fn display_clock_stops_at_the_range_end_on_the_audible_tempo() {
+        let mut t = configured_transport("", "t 0 120 2 60", "44100");
+        t.patch.range.start = 2.5;
+        t.patch.range.end = 4.5;
+        let duration = t.seconds_at(2.);
+        let block = 64. / 44100.;
+        let (beat, seconds) = display_position(&t, 2.5, Some(duration - block));
+        assert!((2.5..4.5).contains(&beat));
+        assert_eq!(seconds, 2.5 + (duration - block));
+        assert_eq!(
+            display_position(&t, 2.5, Some(duration + block)),
+            (4.5, 2.5 + duration)
+        );
+        t.patch.range.end = t.patch.range.start;
+        let (_, seconds) = display_position(&t, 2.5, Some(duration + block));
+        assert_eq!(seconds, 2.5 + (duration + block));
     }
 
     #[test]

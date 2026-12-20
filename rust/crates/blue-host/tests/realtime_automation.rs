@@ -349,3 +349,51 @@ fn replay_joint_range_repositions_attack_and_gain_together() {
     assert_eq!(doc.to_disk_csd().unwrap(), changed);
     check(&doc, 3, 1);
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn qualified_meter_pass_preserves_early_master_peak_and_terminal_count() {
+    use blue_data::project::CsdOptions;
+    use blue_host::engine::{Lifecycle, ProjectOutput, StopReason};
+    let run = Run::new();
+    let doc = study(0.);
+    let plan = blue_host::compile_playback_observed(
+        &doc,
+        &Default::default(),
+        CsdOptions {
+            emit_metering: true,
+        },
+    )
+    .0
+    .unwrap();
+    let layout = plan.playback.meter_binding_map.as_ref().unwrap();
+    let keys = layout
+        .entries
+        .iter()
+        .map(|entry| entry.csd_key.as_str())
+        .collect::<Vec<_>>();
+    let master = keys.iter().position(|&key| key == "sub_Master").unwrap() * 2;
+    let mut config = run.config();
+    config.capture_path = Some(run.0.join("meter.master"));
+    config.project = Some(ProjectOutput {
+        meter_manifest: Some(format!("1:2:{}", keys.join(","))),
+    });
+    let mut session = EngineSession::start_plan(config, &plan, 1).unwrap();
+    let end = session
+        .wait_for_completion(Duration::from_secs(12))
+        .unwrap();
+    assert_eq!(end.lifecycle, Lifecycle::Stopped);
+    assert_eq!(end.stop_reason, StopReason::Completed);
+    assert_eq!(end.csound_errors, Some(0));
+    assert!(end.sample_frames > 0);
+    let observed = session.state().unwrap();
+    assert_eq!(observed.pass_id, end.pass_id);
+    let window = observed.meters.unwrap();
+    eprintln!("meter window {window:?}");
+    assert_eq!(window.lanes.len(), keys.len() * 2);
+    let expected = 0.16 * 10f32.powf(-6. / 20.);
+    assert!((window.lanes[master][2] - expected).abs() < 0.001);
+    assert!((window.lanes[master + 1][2] - expected * 0.5).abs() < 0.001);
+    assert!(session.state().unwrap().meters.is_none());
+    session.stop().unwrap();
+}

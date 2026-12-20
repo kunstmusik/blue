@@ -88,6 +88,13 @@ impl ProjectDocument {
     /// clock/curve combinations the elapsed-time engine cannot reproduce.
     pub fn to_realtime_engine_plan(&self) -> Result<EnginePlan, CompileError> {
         let playback = self.to_realtime_playback_csd()?;
+        self.bind_engine_plan(playback)
+    }
+
+    pub(super) fn bind_engine_plan(
+        &self,
+        playback: RenderCsdResult,
+    ) -> Result<EnginePlan, CompileError> {
         let data = self
             .project()
             .ok_or_else(|| CompileError::new(CONTROL_PATH, "No project loaded."))?;
@@ -193,6 +200,8 @@ impl EngineControl {
         {
             return Err(invalid("invalid bounds, initial value or points"));
         }
+        // Electron installs a fixed channel when either the authored line or
+        // the projected pass has fewer than two points. The owner stays locked.
         let automation = if parameter.enabled && parameter.points.len() >= 2 {
             project_curve(
                 &parameter.points,

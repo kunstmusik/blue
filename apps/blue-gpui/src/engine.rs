@@ -1,5 +1,6 @@
 mod meter;
 mod output;
+mod server;
 
 #[cfg(test)]
 mod meter_signals;
@@ -105,15 +106,12 @@ struct Performance {
 }
 
 impl Performance {
-    fn launch(
+    fn stage(
         engine: &Path,
         text: &str,
         cwd: Option<&Path>,
-        looping: bool,
         output: &str,
-        log: Log,
-        meters: Option<(MeterLayout, u64)>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Command, TempPath)> {
         let mut file = Builder::new()
             .prefix("blue-gpui-")
             .suffix(".csd")
@@ -124,10 +122,24 @@ impl Performance {
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
+        blue_host::engine::clear_engine_profiles(&mut command);
         command
             .env("BLUE_ENGINE_REPORT_PROGRESS", "1")
             .args(["--run-csound", "--", "-d", "-+msg_color=0", output])
             .arg(&snapshot);
+        Ok((command, snapshot))
+    }
+
+    fn launch(
+        engine: &Path,
+        text: &str,
+        cwd: Option<&Path>,
+        looping: bool,
+        output: &str,
+        log: Log,
+        meters: Option<(MeterLayout, u64)>,
+    ) -> io::Result<Self> {
+        let (mut command, snapshot) = Self::stage(engine, text, cwd, output)?;
         Ok(Self {
             process: Process::spawn(
                 &mut command,
@@ -152,6 +164,13 @@ struct Process {
 }
 
 impl Process {
+    // Keep final diagnostics after exit, but do not let an inherited pipe
+    // delay completion indefinitely. Meter readers never gate completion.
+    fn draining(&mut self) -> bool {
+        self.readers.iter().any(|r| !r.is_finished())
+            && self.exited.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(250)
+    }
+
     fn spawn(command: &mut Command, log: Log, meters: Option<MeterPass>) -> io::Result<Self> {
         command.env_remove(meter::REQUEST_ENV).stdin(Stdio::null());
         let meter_pipe = meters.as_ref().and_then(|pass| {
@@ -213,11 +232,21 @@ impl Drop for Process {
     }
 }
 
+fn next_run() -> u64 {
+    static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+    NEXT_RUN
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .expect("playback run counter exhausted")
+}
+
 #[derive(Default)]
 pub struct Player {
     #[cfg(test)]
     test_meter_frame: Option<MeterFrame>,
     run: Option<Performance>,
+    server: Option<server::Run>,
+    #[cfg(test)]
+    pub(crate) test_capture_path: Option<PathBuf>,
     position: Option<f64>,
     pending: Option<Arc<AtomicBool>>,
     // Only background workers lock this. A replay waits for the preceding
@@ -247,10 +276,10 @@ impl Player {
         self.pending.insert(Arc::default()).clone()
     }
 
-    pub fn finish_preparation(
+    pub fn finish_preparation<T>(
         &mut self,
         token: &Arc<AtomicBool>,
-        result: &Result<String, String>,
+        result: &Result<T, String>,
     ) -> bool {
         if !self.is_preparing(token) {
             return false;
@@ -277,7 +306,7 @@ impl Player {
     }
 
     pub fn active(&self) -> bool {
-        self.pending.is_some() || self.run.is_some()
+        self.pending.is_some() || self.run.is_some() || self.server.is_some()
     }
 
     pub fn elapsed(&self) -> Option<f64> {
@@ -290,11 +319,11 @@ impl Player {
     }
 
     pub fn status(&self) -> String {
-        match &self.run {
-            Some(_) => self
+        match self.run.is_some() || self.server.is_some() {
+            true => self
                 .elapsed()
                 .map_or_else(|| "Playing".into(), |s| format!("CSD  {s:.1} s")),
-            None => self.outcome.clone().unwrap_or_else(|| "Ready".into()),
+            false => self.outcome.clone().unwrap_or_else(|| "Ready".into()),
         }
     }
 
@@ -325,7 +354,9 @@ impl Player {
             self.outcome = Some("Stopped".into());
         }
         self.monitor = None;
-        if self.run.take().is_some() {
+        let had_process = self.run.take().is_some();
+        let had_server = self.server.take().is_some();
+        if had_process || had_server {
             self.outcome = Some("Stopped".into());
         }
         self.refresh_messages();
@@ -345,17 +376,6 @@ impl Player {
         self.launch_project(source, cwd, looping, None, cx);
     }
 
-    pub(crate) fn start_metered_project(
-        &mut self,
-        source: &str,
-        cwd: Option<&Path>,
-        looping: bool,
-        layout: MeterLayout,
-        cx: &mut Context<Self>,
-    ) {
-        self.launch_project(source, cwd, looping, Some(layout), cx);
-    }
-
     #[cfg(test)]
     pub(crate) fn set_test_meter_frame(&mut self, frame: MeterFrame) {
         self.test_meter_frame = Some(frame);
@@ -366,14 +386,11 @@ impl Player {
         if let Some(frame) = &self.test_meter_frame {
             return MeterObservation::Data(frame.clone());
         }
-        match &self.run {
-            None => MeterObservation::Idle,
-            Some(run) => run
-                .process
-                .meters
-                .as_ref()
-                .map_or(MeterObservation::Unmetered, MeterPass::consume),
+        if self.server.is_none() && self.run.is_none() {
+            return MeterObservation::Idle;
         }
+        self.meter_pass()
+            .map_or(MeterObservation::Unmetered, MeterPass::consume)
     }
 
     pub(crate) fn clear_meter_peaks(&self, pass: MeterPassId, strip_id: &str) -> Option<u64> {
@@ -381,6 +398,9 @@ impl Player {
     }
 
     fn meter_pass(&self) -> Option<&MeterPass> {
+        if let Some(run) = &self.server {
+            return run.latest.meters.as_ref();
+        }
         self.run.as_ref()?.process.meters.as_ref()
     }
 
@@ -398,17 +418,7 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
-        let meters = layout.and_then(|layout| {
-            static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
-            // Some supported rustup toolchains predate AtomicU64::try_update.
-            #[allow(deprecated)]
-            let run = NEXT_RUN
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                    next.checked_add(1)
-                })
-                .ok()?;
-            Some((layout, run))
-        });
+        let meters = layout.map(|layout| (layout, next_run()));
         let launch = executable().and_then(|path| {
             Performance::launch(
                 &path,
@@ -424,25 +434,29 @@ impl Player {
             Err(error) => self.fail(error.to_string()),
             Ok(run) => {
                 self.run = Some(run);
-                // The player owns exactly one poll task. Stop cancels it before
-                // releasing the child, so a replay cannot inherit an old event.
-                self.monitor = Some(cx.spawn(async |player, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(40))
-                            .await;
-                        let running = player.update(cx, |player, cx| {
-                            player.poll();
-                            cx.notify();
-                            player.active()
-                        });
-                        if !matches!(running, Ok(true)) {
-                            break;
-                        }
-                    }
-                }));
+                self.monitor_run(cx);
             }
         }
+    }
+
+    fn monitor_run(&mut self, cx: &mut Context<Self>) {
+        // The player owns exactly one poll task. Stop cancels it before
+        // releasing the child, so a replay cannot inherit an old event.
+        self.monitor = Some(cx.spawn(async |player, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                let running = player.update(cx, |player, cx| {
+                    player.poll();
+                    cx.notify();
+                    player.active()
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     fn fail(&mut self, error: String) {
@@ -454,6 +468,7 @@ impl Player {
     }
 
     fn poll(&mut self) {
+        self.poll_server();
         self.poll_process();
         self.refresh_messages();
     }
@@ -470,12 +485,7 @@ impl Player {
                 return;
             }
             Ok(Some(exit)) => {
-                // The process can exit before its final diagnostics reach the reader.
-                // A grandchild could keep the pipe open. Never wait indefinitely for EOF.
-                if pass.readers.iter().any(|r| !r.is_finished())
-                    && pass.exited.get_or_insert_with(Instant::now).elapsed()
-                        < Duration::from_millis(250)
-                {
+                if pass.draining() {
                     return;
                 }
                 if !exit.success() {
@@ -519,9 +529,9 @@ mod tests {
         assert!(old.load(Ordering::Acquire));
         let new = player.prepare();
         assert!(!player.cancel_preparation(&old));
-        assert!(!player.finish_preparation(&old, &Ok("stale".into())));
+        assert!(!player.finish_preparation(&old, &Ok("stale".to_owned())));
         assert!(player.active());
-        assert!(player.finish_preparation(&new, &Err("unavailable".into())));
+        assert!(player.finish_preparation::<String>(&new, &Err("unavailable".into())));
         assert!(!player.active() && player.failed);
         assert!(player.messages().contains("unavailable"));
         let last = player.prepare();

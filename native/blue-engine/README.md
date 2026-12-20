@@ -279,6 +279,8 @@ Binary protocol over two ZeroMQ transports:
 | 0x09 | GET_CAPABILITIES         | none (response: immutable engine/protocol/features JSON)                                                                                                              |
 | 0x0a | CREATE_OWNED_ENGINE      | 16-byte writer nonce followed by the expected launch name. A mismatch rejects creation.                                                                               |
 | 0x0b | START_QUALIFIED          | Owned writer nonce and the complete ordinary control seed list. Requires `qualified-ordinary-start-v1`.                                                               |
+| 0x0c | PREPARE_METER_WINDOWS    | Version 1 ASCII meter layout. Requires `ordinary-meter-windows-v1`.                                                                                                   |
+| 0x0d | READ_METER_WINDOWS       | Pass identity and acknowledged window sequence. Requires `ordinary-meter-windows-v1`.                                                                                 |
 | 0x10 | SET_CHANNEL              | `name\0` + double value (8B)                                                                                                                                          |
 | 0x11 | GET_CHANNEL              | `name\0` (response: double value)                                                                                                                                     |
 | 0x12 | CREATE_CHANNEL           | `name\0` + initial double value (8B)                                                                                                                                  |
@@ -421,11 +423,65 @@ Example payload:
   "sampleRate": 44100,
   "ksmps": 64,
   "sequence": 3,
+  "passId": 2,
+  "csoundErrors": 0,
   "lastError": ""
 }
 ```
 
 `GET_ENGINE_STATE` returns the same JSON schema on the control socket for polling and reconciliation.
+
+The lifecycle `sequence` can stay the same while live `sampleFrames`
+advances. `passId` is the starting lifecycle sequence of the current
+performance and stays the same until a fresh performance or instance
+replacement. A zero pass ID indicates no performance. IDs are scoped to the
+current engine process and cannot identify a relaunched process.
+
+The server advertises `ordinary-terminal-v1` when the loaded Csound runtime
+provides scoped message diagnostics and the `csoundErrCnt` counter.
+`csoundErrors` is the terminal count read from that
+instance before reset, or `null` while running or if unavailable. A qualified
+ordinary pass that reaches the score end with errors reports `stopReason`
+`error`. Pre-start owned ordinary `READ_SCORE` rejects a typed Csound error
+during synchronous submission, even at a quiet message level. A refused
+submission requires a fresh engine instance. Acknowledgement does not certify
+future execution of the submitted notes. A repeat requires positive progress
+and `completed` with zero Csound errors for the active pass.
+
+### Acknowledged ordinary mixer windows
+
+The server advertises `ordinary-meter-windows-v1` when the loaded Csound runtime
+supports reading output count and effective full scale through its double ABI.
+After compiling a fresh owned ordinary orchestra, submit the same version 1
+ASCII layout used by one-shot metering with `PREPARE_METER_WINDOWS`. An empty
+acknowledgement confirms staging. The next `START_QUALIFIED` checks the
+compiled output count, finite positive `0dbfs` (including Csound's default
+when omitted), and every named RMS and peak output control before performing
+any block. A binding failure rejects the start with a diagnostic. A qualified
+metered performance requires a stable orchestra.
+
+Poll `READ_METER_WINDOWS` with two little-endian unsigned 64-bit fields,
+`passId` and `acknowledgedSequence`. Start with acknowledgement zero. A
+successful reply echoes the pass ID and carries a little-endian unsigned
+64-bit sequence. A zero sequence means no new observation and ends the
+reply. Otherwise the header is followed by three little-endian IEEE 754
+binary32 values per lane in the requested strip order, then ascending
+zero-based output channel order within each strip.
+
+1. RMS of the latest valid completed window.
+2. Peak of that same window.
+3. Highest peak across all windows included in the observation.
+
+The window cadence and normalization match the one-shot pipeline. Values
+remain linear and peaks can exceed 1.0. Invalid windows do not replace a
+valid observation. Withheld windows coalesce into the latest values and
+the highest peak. A reply is retained until a read acknowledges its
+sequence, so retrying with the previous acknowledgement replays the same
+reply after a lost response. Unknown acknowledgements and stale passes
+return an error. Final observations remain available after Stop or a natural
+terminal result until another performance starts or the instance is
+destroyed. The legacy `engine.meters` PUB topic continues to use its existing
+format and delivery semantics.
 
 ### Status Codes
 

@@ -254,7 +254,7 @@ fn offline_meter_burst_clear_and_restart_use_the_measured_pass(cx: &mut TestAppC
         cx.update(|cx| {
             player.update(cx, |player, cx| {
                 player.render_meter_test(
-                    &result.result.unwrap(),
+                    &result.result.unwrap().playback.csd_text,
                     dir.path(),
                     enabled.then_some((layout, run)),
                 );

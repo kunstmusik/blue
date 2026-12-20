@@ -90,6 +90,13 @@ fn scripted_peer() {
             }
         }
         let (status, payload) = match code {
+            9 if mode == "bad-meter" => (0,protocol::CAPABILITIES.replace("\"engine-state-v1\"", "\"engine-state-v1\",\"ordinary-terminal-v1\",\"ordinary-meter-windows-v1\"").into_bytes()),
+            8 if mode == "bad-meter" => {
+                state_requests += 1;
+                let frames=state_requests*32;
+                (0, format!(r#"{{"state":"running","stopReason":"none","engineCreated":true,"running":true,"sampleFrames":{frames},"sampleRate":48000,"ksmps":32,"sequence":4,"passId":1,"lastError":""}}"#).into_bytes())
+            }
+            0x0d if mode == "bad-meter" => (0,vec![1,2]),
             9 if mode == "no-state" => (
                 0,
                 protocol::CAPABILITIES
@@ -138,6 +145,46 @@ fn scripted(private: &Private, mode: &str) -> (EngineConfig, PathBuf) {
     let mut config = EngineConfig::new(path, zmq_library());
     config.request_timeout = Duration::from_millis(500);
     (config, trace)
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn ordinary_capability_refusal_releases_sockets_and_bad_meters_leave_progress_alive() {
+    let private = Private::new().unwrap();
+    let (mut config, trace) = scripted(&private, "old");
+    config.project = Some(crate::engine::ProjectOutput {
+        meter_manifest: None,
+    });
+    let err = EngineSession::start(config, pass(1), program()).unwrap_err();
+    assert!(matches!(
+        err,
+        EngineError::UnsupportedCapability("ordinary-terminal-v1")
+    ));
+    assert_eq!(fs::read(&trace).unwrap(), [9, 0x13]);
+    let address = fs::read(trace.with_extension("control")).unwrap();
+    let socket = std::path::Path::new(std::ffi::OsStr::from_bytes(&address[b"ipc://".len()..]));
+    assert!(!socket.parent().unwrap().exists());
+
+    let (mut config, trace) = scripted(&private, "bad-meter");
+    config.project = Some(crate::engine::ProjectOutput {
+        meter_manifest: Some("1:2:master".into()),
+    });
+    let mut run = EngineSession::start(config, pass(2), program()).unwrap();
+    let first = run.state().unwrap();
+    assert!(first.meters_unavailable && first.meters.is_none());
+    let second = run.state().unwrap();
+    assert!(second.sample_frames > first.sample_frames);
+    assert_eq!(second.sequence, first.sequence);
+    run.stop().unwrap();
+    assert_eq!(
+        fs::read(trace)
+            .unwrap()
+            .iter()
+            .filter(|&&b| b == 0x0d)
+            .count(),
+        1
+    );
+    fs::remove_dir_all(&private.dir).unwrap();
 }
 
 #[test]

@@ -3,6 +3,7 @@
 #include "ProjectPerformance.h"
 #include "RuntimeScoreSession.h"
 #include "csound/RuntimeScoreHost.h"
+#include "csound/OrdinaryScore.h"
 #include "csound/LiveMixerHost.h"
 #include "csound/StockColdMixer.h"
 #include "csound/StockOrchestraRevision.h"
@@ -218,6 +219,8 @@ EngineStateSnapshot CsoundEngine::getStateSnapshot() const {
       ksmps_,
       stateSequence_,
       lastError_,
+      passId_,
+      csoundErrors_,
   };
 }
 
@@ -254,12 +257,16 @@ void CsoundEngine::clearLastError() {
 
 void CsoundEngine::transitionState(EngineLifecycleState state,
                                    EngineStopReason stopReason,
-                                   const std::string &lastError) {
+                                   const std::string &lastError,
+                                   bool newPass,
+                                   std::optional<int32_t> csoundErrors) {
   EngineStateSnapshot snapshot;
   {
     std::lock_guard<std::mutex> lock(stateMutex_);
     state_ = state;
     stopReason_ = stopReason;
+    if (state == EngineLifecycleState::RUNNING || state == EngineLifecycleState::STOPPED)
+      running_.store(state == EngineLifecycleState::RUNNING, std::memory_order_release);
     if (!lastError.empty() || stopReason == EngineStopReason::FAILED) {
       lastError_ = lastError;
     } else if (state == EngineLifecycleState::RUNNING ||
@@ -268,6 +275,15 @@ void CsoundEngine::transitionState(EngineLifecycleState state,
       lastError_.clear();
     }
     stateSequence_ += 1;
+    if (newPass) {
+      passId_ = stateSequence_;
+      csoundErrors_.reset();
+    } else if (state == EngineLifecycleState::EMPTY || state == EngineLifecycleState::READY) {
+      passId_ = 0;
+      csoundErrors_.reset();
+    } else if (state == EngineLifecycleState::STOPPED) {
+      csoundErrors_ = csoundErrors;
+    }
     snapshot = EngineStateSnapshot{
         state_,
         stopReason_,
@@ -278,6 +294,8 @@ void CsoundEngine::transitionState(EngineLifecycleState state,
         ksmps_,
         stateSequence_,
         lastError_,
+        passId_,
+        csoundErrors_,
     };
   }
 
@@ -365,6 +383,9 @@ void CsoundEngine::destroy() {
 void CsoundEngine::destroyLocked(const std::string &startupError) {
   joinPerformThread(false);
   saveMasterObservationLocked();
+  requestedMeterWindows_.reset();
+  meterWindows_.reset();
+  qualifiedScoreRejected_ = false;
   orchestra_.reset();
   projectPerformance_.reset();
   runtimeScore_.reset();
@@ -440,6 +461,10 @@ bool CsoundEngine::compileOrc(const std::string &orc, ChannelWriteReceipt *recom
     return false;
   }
   const bool wasRunning = running_.load(std::memory_order_acquire);
+  if (wasRunning && meterWindows_) {
+    setLastError("Metered ordinary playback requires a stable orchestra");
+    return false;
+  }
   MixerStartup mixerStartup;
   const auto mixerDeclaration = readMixerStartup(orc, mixerStartup);
   if (mixerDeclaration == MixerStartupResult::Invalid) {
@@ -1106,7 +1131,7 @@ private:
   std::unique_lock<std::mutex> lock_;
 };
 
-bool CsoundEngine::readScore(const std::string &sco) {
+bool CsoundEngine::readScore(const std::string &sco, bool qualifiedStartup) {
   std::lock_guard<std::mutex> lock(lifecycleMutex_);
   if (!csound_) {
     setLastError("Engine not created");
@@ -1116,6 +1141,23 @@ bool CsoundEngine::readScore(const std::string &sco) {
   if (runtimeScore_ && (runtimeScore_->isClips() || runtimeScore_->isShared()) && !runtimeScoreStartupAvailable_) {
     setLastError("Clips owns the active Csound note input");
     return false;
+  }
+
+  if (qualifiedStartup && runtimeScoreStartupAvailable_ && !runtimeScore_ && !liveMixer_ &&
+      !running_.load(std::memory_order_acquire) && canObserveOrdinaryScoreSubmission()) {
+    if (qualifiedScoreRejected_) {
+      setLastError("The rejected Score requires a fresh Csound instance");
+      return false;
+    }
+    OrdinaryScoreDiagnosticScope diagnostics(csound_);
+    CsoundLoader::csoundEventString(csound_, sco.c_str(), 0);
+    if (diagnostics.rejected()) {
+      qualifiedScoreRejected_ = true;
+      setLastError("Csound rejected the Score before playback. See Output for details.");
+      return false;
+    }
+    clearLastError();
+    return true;
   }
 
   // Both whole-CSD and non-shared Runtime Score can exit with the 7.0
@@ -1573,6 +1615,33 @@ bool CsoundEngine::seedQualifiedControls(
   return true;
 }
 
+bool CsoundEngine::prepareMeterWindows(std::string_view request) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (!csound_ || running_.load() || !runtimeScoreStartupAvailable_ || runtimeScore_ || liveMixer_) {
+    setLastError("Meter windows require a fresh ordinary orchestra");
+    return false;
+  }
+  if (!CsoundLoader::csoundGet0dBFS || !CsoundLoader::csoundGetChannels) {
+    setLastError("The selected Csound runtime cannot report meter full scale");
+    return false;
+  }
+  auto layout = parseOneShotMeterRequest(request);
+  if (!layout) {
+    setLastError("Invalid meter window layout");
+    return false;
+  }
+  requestedMeterWindows_ = std::move(layout);
+  return true;
+}
+
+std::optional<MeterWindows::Frame> CsoundEngine::readMeterWindows(uint64_t passId, uint64_t ack) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (!meterWindows_ || passId == 0 || passId != getStateSnapshot().passId) return std::nullopt;
+  const auto *frame = meterWindows_->read(ack);
+  if (!frame) return std::nullopt;
+  return frame->sequence ? *frame : MeterWindows::Frame{};
+}
+
 bool CsoundEngine::start(
     const std::vector<std::pair<std::string, double>> *qualifiedControls) {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
@@ -1599,6 +1668,14 @@ bool CsoundEngine::start(
     }
   }
 
+  if (qualifiedScoreRejected_) {
+    setLastError("The rejected Score requires a fresh Csound instance");
+    return false;
+  }
+  if (requestedMeterWindows_ && !qualifiedControls) {
+    setLastError("Prepared meter windows require qualified ordinary startup");
+    return false;
+  }
   if (qualifiedControls && (!runtimeScoreStartupAvailable_ || runtimeScore_ || liveMixer_ ||
                             !pendingChannelValues_.empty() || !pendingChannelBatches_.empty())) {
     setLastError("Qualified startup requires a fresh ordinary orchestra without staged writes");
@@ -1651,6 +1728,8 @@ bool CsoundEngine::start(
     return false;
   }
 
+  meterWindows_.reset();
+  auto meterRequest = std::exchange(requestedMeterWindows_, std::nullopt);
   runtimeScoreStartupAvailable_ = false;
   int result = CsoundLoader::csoundStart(csound_);
   if (result != csound::CSOUND_SUCCESS) {
@@ -1745,6 +1824,15 @@ bool CsoundEngine::start(
     return false;
   }
 
+  if (meterRequest) {
+    auto windows = std::make_unique<MeterWindows>();
+    if (!windows->prepare(csound_, *meterRequest)) {
+      destroyLocked("Cannot qualify meter windows: check Csound full scale, output count and meter exports");
+      return false;
+    }
+    meterWindows_ = std::move(windows);
+  }
+
   std::string runtimeBindingError;
   if (runtimeScore_ && (!runtimeScore_->prepareHost() || !runtimeScore_->bindInitialChannels(runtimeBindingError))) {
     runtimeScoreGeneration_ = allocateRuntimeScoreGeneration();
@@ -1813,13 +1901,15 @@ bool CsoundEngine::start(
     installProjectEvaluationMessages(csound_);
   lastProjectEvaluationRequest_ = 0;
   syncSharedMemoryFromChannels();
-  resumePerformThread();
+  qualifiedPass_ = qualifiedControls != nullptr;
+  resumePerformThread(true);
   return true;
 }
 
 void CsoundEngine::stop() {
   std::lock_guard<std::mutex> lifecycleLock(lifecycleMutex_);
   joinPerformThread(false);
+  requestedMeterWindows_.reset();
   saveMasterObservationLocked();
 }
 
@@ -1863,7 +1953,7 @@ void CsoundEngine::saveMasterObservationLocked() {
   std::filesystem::remove(pendingPath, error);
 }
 
-void CsoundEngine::resumePerformThread() {
+void CsoundEngine::resumePerformThread(bool newPass) {
   {
     std::lock_guard<std::mutex> channelLock(channelMutex_);
     terminalChannelWrites_ = {};
@@ -1874,8 +1964,7 @@ void CsoundEngine::resumePerformThread() {
     std::lock_guard<std::mutex> lock(projectEvaluationMutex_);
     projectEvaluationEnded_ = false;
   }
-  running_.store(true, std::memory_order_release);
-  transitionState(EngineLifecycleState::RUNNING, EngineStopReason::NONE);
+  transitionState(EngineLifecycleState::RUNNING, EngineStopReason::NONE, {}, newPass);
   performThread_ = std::thread(&CsoundEngine::performThread, this);
 }
 
@@ -1912,6 +2001,8 @@ void CsoundEngine::performThread() {
   bool destroyOnPerformer = false;
   bool destroyOnEvaluationCaller = false;
   std::string terminalError;
+  std::optional<int32_t> csoundErrors;
+  uint64_t meterBlock = 0;
   int64_t localSample = sampleNumber_.load(std::memory_order_relaxed);
   auto *cpuObservation = performThreadCpuObservation_.get();
   // A restart must never subtract counters from two different threads.
@@ -2265,6 +2356,8 @@ void CsoundEngine::performThread() {
     // overhead stays visible in the perform diagnostics.
     captureMeterValuesIfDue(localSample, sampleRate, cachedBindings,
                             cachedBindingGeneration);
+    if (meterWindows_ && result == 0)
+      meterWindows_->onCompletedBlock(++meterBlock);
 
 #if BLUE_ENGINE_USE_PERFORMANCE_TRACKING
     const auto afterSharedMemorySync = Clock::now();
@@ -2391,14 +2484,17 @@ void CsoundEngine::performThread() {
       const bool shared = runtimeScore_ && runtimeScore_->isShared();
       const bool coldMixer = liveMixer_ && liveMixer_->hasColdBank();
       const bool stock70 = CsoundLoader::csoundGetVersion() == 7000;
-      const bool guardExit = shared || (coldMixer && stock70);
+      const bool guardExit = shared || qualifiedPass_ || (coldMixer && stock70);
       const bool explicitProjectExit = guardExit && result > 0 && (result & kCsoundExitJumpFlag);
       // A jump with a nonzero exit code can arrive as a negative perform
       // result. A whole-CSD mixer can own the same lock as shared audio.
       destroyOnPerformer = guardExit && stock70 && (result < 0 || explicitProjectExit);
       if (result < 0 || explicitProjectExit) {
         stopReason = EngineStopReason::FAILED;
-        terminalError = explicitProjectExit ? "Csound explicitly ended Project Audio" : "Csound performance failed";
+        terminalError = "Csound performance failed";
+        if (explicitProjectExit)
+          terminalError = qualifiedPass_ ? "Csound explicitly ended the performance"
+                                         : "Csound explicitly ended Project Audio";
       } else {
         stopReason = EngineStopReason::COMPLETED;
       }
@@ -2437,6 +2533,18 @@ void CsoundEngine::performThread() {
   }
   // Leave the audio scheduling policy before final publication, locks or reset.
   scheduling.restore();
+  if (meterWindows_) meterWindows_->finish();
+  if (CsoundLoader::csoundErrCnt) {
+    const auto count = CsoundLoader::csoundErrCnt(csound_);
+    if (count >= 0) csoundErrors = count;
+  }
+  // A positive perform result can include a note that Csound deleted after
+  // an init/performance error. Only ordinary qualified playback requires a
+  // clean whole pass. Shared playback has per-operation failure receipts.
+  if (qualifiedPass_ && stopReason == EngineStopReason::COMPLETED && csoundErrors.value_or(0) > 0) {
+    stopReason = EngineStopReason::FAILED;
+    terminalError = "Csound reported " + std::to_string(*csoundErrors) + " performance error(s)";
+  }
   // Close publication before a declined compile can report a source error.
   // The Orchestra worker may itself be waiting for the boundary notification.
   const bool preservePerformanceState = preservePerformanceState_.load(std::memory_order_acquire);
@@ -2489,9 +2597,10 @@ void CsoundEngine::performThread() {
     resetScoreHost(csound_);
   }
 
-  running_.store(false, std::memory_order_release);
-  if (!preservePerformanceState) {
-    transitionState(EngineLifecycleState::STOPPED, stopReason, terminalError);
+  if (preservePerformanceState) {
+    running_.store(false, std::memory_order_release);
+  } else {
+    transitionState(EngineLifecycleState::STOPPED, stopReason, terminalError, false, csoundErrors);
   }
 
   // Csound 7.0 leaves its recursive API lock held on an exitnow jump (fixed

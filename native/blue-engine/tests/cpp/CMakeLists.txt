@@ -251,6 +251,13 @@ set_tests_properties(ChannelBridgeTests PROPERTIES
     SKIP_RETURN_CODE 77
 )
 
+add_test(NAME OrdinaryPlaybackObservations COMMAND test_channel_bridge ordinary-playback)
+set_tests_properties(OrdinaryPlaybackObservations PROPERTIES
+    LABELS "integration;requires-csound"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+)
+
 add_executable(test_csound_integration
     test_csound_integration.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/CsoundEngine.cpp

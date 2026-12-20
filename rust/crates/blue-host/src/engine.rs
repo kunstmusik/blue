@@ -1,6 +1,8 @@
-//! Explicit native, null-output Blue Engine session. The worker is the only
+//! Private ordinary Blue Engine session. The worker is the only
 //! owner of the child and its non-reconnecting IPC sockets. One handle has
 //! one launch and one pass. Drop cancels and joins the worker.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+mod observation;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod protocol;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -20,8 +22,56 @@ use std::{
     time::Duration,
 };
 
+/// Remove inherited capture and profiling hooks for both server and
+/// standalone launches. Tests opt in explicitly after this boundary.
+pub fn clear_engine_profiles(command: &mut std::process::Command) {
+    for name in [
+        "BLUE_EXAMPLE_MASTER_CAPTURE_PATH",
+        "BLUE_EXAMPLE_MASTER_CAPTURE_PACED",
+        "BLUE_LIVE_MIXER_CAPTURE_PATH",
+        "BLUE_SHARED_PLAYBACK_CAPTURE_PATH",
+        "BLUE_SHARED_PLAYBACK_TEST_PROFILE",
+        "BLUE_LIVE_MIXER_CPU_PATH",
+        "BLUE_LIVE_MIXER_CPU_WINDOW",
+        "BLUE_LIVE_MIXER_PREP_TIMING",
+        "BLUE_LIVE_MIXER_SEND_CAPTURE_TOKEN",
+        "BLUE_RUNTIME_SCORE_PROFILE_BLOCKS",
+        "BLUE_SCORE_PROFILE",
+        "BLUE_SCORE_PROFILE_END",
+        "BLUE_ENGINE_METER_REQUEST",
+        "BLUE_RUNTIME_SCORE_TEST_PROFILE",
+    ] {
+        command.env_remove(name);
+    }
+}
+
+#[test]
+fn inherited_capture_and_profiling_are_not_launch_options() {
+    let mut command = std::process::Command::new("engine");
+    for key in [
+        "BLUE_LIVE_MIXER_CPU_PATH",
+        "BLUE_LIVE_MIXER_PREP_TIMING",
+        "BLUE_LIVE_MIXER_CAPTURE_PATH",
+        "BLUE_EXAMPLE_MASTER_CAPTURE_PATH",
+        "BLUE_ENGINE_METER_REQUEST",
+        "BLUE_SHARED_PLAYBACK_TEST_PROFILE",
+        "BLUE_RUNTIME_SCORE_TEST_PROFILE",
+    ] {
+        command.env(key, "sentinel");
+    }
+    command.env("LIBCSOUND_PATH", "provided");
+    clear_engine_profiles(&mut command);
+    let retained: Vec<_> = command
+        .get_envs()
+        .filter_map(|(key, value)| value.map(|_| key))
+        .collect();
+    assert_eq!(retained, ["LIBCSOUND_PATH"]);
+}
+
 #[derive(Debug)]
 pub struct EngineConfig {
+    /// Explicit desktop playback. Proof sessions default to the null backend.
+    pub project: Option<ProjectOutput>,
     pub executable: PathBuf,
     /// Explicit path to the separately supplied libzmq 4.3.5 shared library.
     pub zmq_library: PathBuf,
@@ -39,6 +89,7 @@ pub struct EngineConfig {
 impl EngineConfig {
     pub fn new(executable: PathBuf, zmq_library: PathBuf) -> Self {
         Self {
+            project: None,
             executable,
             zmq_library,
             csound_library: None,
@@ -50,6 +101,13 @@ impl EngineConfig {
             cancelled: Arc::default(),
         }
     }
+}
+
+/// Project playback is qualified before the first block. A requested meter
+/// layout is part of admission, so a new pass cannot inherit stale meters.
+#[derive(Debug, Default)]
+pub struct ProjectOutput {
+    pub meter_manifest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,11 +228,26 @@ pub struct EngineState {
     pub ksmps: u32,
     pub sequence: u64,
     pub last_error: String,
+    pub pass_id: Option<u64>,
+    pub csound_errors: Option<u32>,
+    pub meters: Option<MeterWindow>,
+    /// A complete reply retired the optional meter reader for this pass.
+    pub meters_unavailable: bool,
+    /// Bounded new diagnostic bytes received since the previous state poll.
+    pub output: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeterWindow {
+    pub sequence: u64,
+    /// In request order, each lane contains RMS, latest peak and interval maximum.
+    pub lanes: Vec<[f32; 3]>,
 }
 
 #[derive(Debug)]
 pub enum EngineError {
     UnsupportedPlatform,
+    UnsupportedCapability(&'static str),
     InvalidInput(String),
     Transport(String),
     Io(&'static str, std::io::Error),
@@ -197,6 +270,7 @@ pub enum EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnsupportedCapability(reason) => write!(f, "Blue Engine: {reason}"),
             Self::UnsupportedPlatform => write!(f, "Blue Engine IPC requires macOS or Linux"),
             Self::InvalidInput(reason) => write!(f, "Invalid engine input: {reason}"),
             Self::Transport(reason) => write!(f, "ZeroMQ: {reason}"),

@@ -1,6 +1,6 @@
 //! Opt-in tests for the local shaded helper. All guest programs are synthetic.
-use blue_data::project::ProjectDocument;
-use blue_host::{JavaConfig, Options, compile};
+use blue_data::project::{CsdOptions, ProjectDocument};
+use blue_host::{JavaConfig, Options, compile, compile_playback_observed};
 use std::{
     env, fs,
     path::PathBuf,
@@ -67,6 +67,11 @@ if counter == 2:
         assert!(csd.contains("out 2"));
         assert!(!csd.contains("guest console"));
     }
+    let (plan, channels) = compile_playback_observed(&doc, &options, CsdOptions::default());
+    let csd = plan.unwrap().playback.csd_text;
+    assert!(csd.contains("i1\t0.0\t2\t2"), "{csd}");
+    assert!(csd.contains("out 2"));
+    assert!(channels.is_empty());
     assert_eq!(doc.project().unwrap().save_xml(), before);
 }
 
@@ -146,7 +151,7 @@ fn cancel_during_guest_evaluation() {
         cancelled.store(true, Ordering::Release);
         true
     });
-    let result = compile(&doc, false, &options);
+    let (result, _) = compile_playback_observed(&doc, &options, CsdOptions::default());
     let started = signal.join().unwrap();
     fs::remove_dir_all(dir).unwrap();
     assert!(started, "{result:?}");
@@ -169,6 +174,14 @@ fn loading_does_not_require_java_or_grant_execution() {
             .unwrap_err()
             .contains("Cannot open Java helper")
     );
+    for (options, message) in [
+        (Options::default(), "Java execution disabled"),
+        (options.clone(), "Cannot open Java helper"),
+    ] {
+        let (plan, channels) = compile_playback_observed(&doc, &options, CsdOptions::default());
+        assert!(plan.unwrap_err().contains(message));
+        assert!(channels.is_empty());
+    }
     assert_eq!(before, doc.project().unwrap().save_xml());
     // An unused Java option does not probe or start the helper.
     let plain = load(SINE);

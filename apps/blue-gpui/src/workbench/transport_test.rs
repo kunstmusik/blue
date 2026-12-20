@@ -401,7 +401,7 @@ fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppCont
     view.update(|_, cx| {
         shell.read(cx).player.clone().update(cx, |p, cx| {
             let token = p.prepare();
-            assert!(p.finish_preparation(&token, &Err("Preparation failed".into())));
+            assert!(p.finish_preparation(&token, &Err::<(), _>("Preparation failed".into())));
             cx.notify();
         });
     });

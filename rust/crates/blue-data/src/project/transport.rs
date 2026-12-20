@@ -175,6 +175,25 @@ impl Transport {
             self.beat_at(self.seconds_at(start) + elapsed)
         }
     }
+    /// Project beat and pass-relative seconds for the visible playhead.
+    /// The engine can advance beyond a bounded range while releasing notes
+    /// or rounding its last report to a whole sample block.
+    pub fn bounded_playhead(&self, elapsed: f64) -> (f64, f64) {
+        let RenderRange { start, end, .. } = self.patch.range;
+        let elapsed = elapsed.max(0.);
+        let beat = self.playhead(elapsed).max(start);
+        if end > start && beat >= end {
+            let limit = if self.relative_tempo {
+                self.seconds_at(end - start)
+            } else {
+                self.seconds_at(end) - self.seconds_at(start)
+            };
+            (end, elapsed.min(limit))
+        } else {
+            (beat, elapsed)
+        }
+    }
+
     pub fn snap_beat(&self, beat: f64) -> f64 {
         self.snap_beat_at_scale(beat, self.state.pixels_per_beat())
     }

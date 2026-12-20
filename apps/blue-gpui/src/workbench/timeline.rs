@@ -975,7 +975,10 @@ impl Timeline {
                                 .transport()
                                 .filter(|_| this.path.is_empty());
                             let pointer = transport.and_then(|t| {
-                                this.player.read(cx).elapsed().map(|e| t.playhead(e))
+                                this.player
+                                    .read(cx)
+                                    .elapsed()
+                                    .map(|e| t.bounded_playhead(e).0)
                             });
                             let next = this.axis(
                                 sections.iter().flat_map(|s| s.layers),
@@ -1046,7 +1049,12 @@ impl Render for Timeline {
             self.last_start = start;
         }
         let sections = self.sections();
-        let pointer = transport.and_then(|t| self.player.read(cx).elapsed().map(|e| t.playhead(e)));
+        let pointer = transport.and_then(|t| {
+            self.player
+                .read(cx)
+                .elapsed()
+                .map(|e| t.bounded_playhead(e).0)
+        });
         let axis = self
             .gesture
             .as_ref()

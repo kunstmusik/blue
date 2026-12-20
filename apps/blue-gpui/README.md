@@ -353,8 +353,9 @@ sessions and Blue Live are available.
   Cmd+R on macOS or Ctrl+R elsewhere toggles playback.
 - **Follow** keeps the orange playhead in view. Toggle it with Cmd+Shift+F or
   Ctrl+Shift+F. This setting belongs to the window.
-- **Loop** repeats the generated CSD until you stop. Each pass starts a new
-  performance, so there can be a gap. Java generation runs once per Play.
+- **Loop** starts a fresh pass after a natural completion with positive progress
+  and zero Csound errors. Each pass uses the same prepared Score, range and
+  automation. There can be a gap between passes. Host generation runs once per Play.
 - **Playhead** uses the project's two ruler formats, normally beats and time.
   **Selection** shows the start, end and length in the primary format.
   Three dashes mean no range is selected. Hover for exact beat positions.
@@ -363,9 +364,9 @@ sessions and Blue Live are available.
 
 Apply or discard draft text before changing the range or Loop. These changes
 are undoable, stop current playback and become part of the saved project.
-Rebuild Blue Engine for [playback progress and repeat support](../../native/blue-engine/README.md#environment-variables). An older engine
-can play once but may report no progress. Csound reports processed audio
-blocks, so audible output can lag the display by the device buffer.
+The server reports processed audio frames. The device buffer can delay
+audible output relative to the playhead. See [engine setup](#play-audio)
+if a project or its meters cannot start.
 
 ### Mark a passage and set the grid
 
@@ -706,16 +707,31 @@ pnpm rust:ui --java-jar "$PWD/packages/blue-java/target/distribution/blue-java.j
 
 Omit `--edit-project` for a read-only project. Jython and Clojure scripts have your user permissions, including filesystem and network access. This option is never saved. The [Java runtime](../../rust/README.md#trusted-java-projects) is separate from the app bundle.
 
-In this mode the generated tab waits for **Play**. Apply pending edits first to include them. Play runs the committed snapshot in the background and sends the generated CSD to Blue Engine. Stop, committing a change, undo, redo or closing the app cancels pending generation. A failed attempt leaves a diagnostic in the project and **Output**. The next Play starts a fresh session. Saving or inspecting a project never starts Java.
+In this mode the generated tab waits for **Play**. Apply pending edits
+first to include them. Play compiles the committed snapshot in the background
+and starts an owned engine session with the prepared Score and controls.
+Stop, committing a change, undo, redo or closing the app cancels pending
+generation. A failed attempt leaves a diagnostic in the project and
+**Output**. The next Play starts a fresh session. Saving or inspecting a
+project never starts Java. GPUI supports separate Java and local WAV grants.
+JavaScript execution is unavailable.
 
 ## Play audio
 
-Playback requires Csound 7 and Blue Engine with `--run-csound` support.
-You can open the editor without them. Build the engine from the repository
-root with `pnpm --filter @blue/engine-native build`. Set `BLUE_ENGINE_PATH`
-to override discovery. The app checks beside its executable and then in
-the checkout's platform-specific `native/blue-engine/dist` directory.
-Blue Engine respects `LIBCSOUND_PATH` for Csound discovery.
+You can edit without audio. For project playback on macOS or Linux, install
+double-precision Csound 7 and libzmq 4.3.5, and build a current Blue Engine from
+the repository root.
+
+```sh
+pnpm --filter @blue/engine-native build
+```
+
+Set `BLUE_ENGINE_PATH` to override engine discovery. The app looks beside its
+executable and in the checkout's platform-specific `native/blue-engine/dist`
+directory. Blue Engine uses `LIBCSOUND_PATH` when supplied. The GPUI client
+looks for the libzmq shared library in standard Homebrew or Linux locations.
+Set `BLUE_ZMQ_LIBRARY` to its absolute path if the app cannot find it. The
+local macOS bundle does not include these shared libraries.
 
 Only play trusted files. Csound runs options and opcodes with your
 permissions. Opening a file leaves audio stopped. Choose **Play** or press
@@ -723,21 +739,21 @@ Cmd+R on macOS or Ctrl+R elsewhere. Press the same shortcut or choose
 **Stop** to end playback. **View → Output** shows the last 32 KiB of
 diagnostics and opens on playback failure unless doing so would hide a pending Mixer edit.
 
-Each run starts a child process with a temporary CSD snapshot and `-odac`.
-Edits to the CSD buffer take effect on the next run. The working directory
-is the imported file's directory, but includes relative to the snapshot
-may resolve in the system temporary directory. The player owns the child,
-monitor and snapshot. Stopping cancels monitoring before terminating and
-reaping the child. Completion, failure and teardown release the snapshot.
-Each run has its own log.
+**Project Play** uses the committed range and enabled Score automation.
+Changes to curves, controls or the Score take effect on a fresh Play.
+A project with the Mixer and meters enabled and a supported layout shows
+[server meter windows](../../native/blue-engine/README.md#acknowledged-ordinary-mixer-windows).
+These use Csound's actual full scale and preserve short peaks between
+reads. If a required capability is unavailable, check **Output**, use a
+current engine and try Play again. A compatible fixed Score can play once
+through the standalone service when the engine reports a missing capability.
+That fallback requires Loop off and no control, gate, panner or meter bindings.
 
-A project with the Mixer and meters explicitly enabled can request
-[one-shot meter readings](../../native/blue-engine/README.md#one-shot-mixer-meters).
-Each pass measures the same CSD that drives the playhead. When host resources
-are enabled, Generated CSD shows the actual instrumented pass without running
-the helpers again. The ordinary host-free preview stays unmetered.
-An older engine or unsupported layout leaves playback available without
-meter readings. Rebuild the engine to enable the new stream.
+**Standalone CSD** uses the separate `--run-csound` service and needs Csound
+and Blue Engine. Edits to the CSD buffer take effect on the next run. The
+working directory is the imported file's directory, but includes relative to
+the snapshot may resolve in the system temporary directory. Each run owns its
+child process and its own log.
 
 To test a real loop and render a new instrument to a temporary WAV without
 opening an audio device, set `BLUE_ENGINE_PATH` to the newly built executable
@@ -821,7 +837,9 @@ The app uses the following components.
 - [Blue Engine](../../native/blue-engine/README.md), built separately from
   MIT source. The local Mac bundle stages the executable under Contents/MacOS.
   See its [third-party notices](../../native/blue-engine/THIRD_PARTY_NOTICES.md)
-  for ZeroMQ, Boost, and Csound. Csound is installed separately.
+  for ZeroMQ, Boost, and Csound. GPUI project playback loads a separate
+  host-supplied libzmq 4.3.5 shared library under MPL-2.0. Csound and this
+  client-side library are installed separately.
 - [Tree-sitter 0.27.3](https://crates.io/crates/tree-sitter/0.27.3), [MIT](assets/tree-sitter-MIT.txt), copyright 2018 Max Brunsfeld.
 - [tree-sitter-csound 1.6.9](https://github.com/PasqualeMainolfi/tree-sitter-csound/tree/54d319fa779cbb6dd0eb6bbc6c41f8cdda6a32ed),
   [MIT](assets/tree-sitter-csound-MIT.txt), copyright 2025 Pasquale Mainolfi. The editor registers the Rust

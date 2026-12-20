@@ -1,0 +1,381 @@
+//! Explicit engine acceptance through the ordinary Workbench Play controls.
+//! Each Player gets a disposable capture, which selects the paced null backend.
+use super::{click_transport, open_input};
+use crate::{
+    engine::{MeterObservation, MeterPassId, Player},
+    project::{Command, ProjectEditor},
+    workbench::{Playback, Workbench, transport::format::display_position},
+};
+use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+const STUDY: &str = include_str!("../../../../../rust/fixtures/automation-gain.blue");
+const RATE: usize = 44_100;
+
+fn study(start: f64, end: f64, looping: bool, meters: bool) -> String {
+    let xml = STUDY
+        .replace("automationEnabled=\"false\"", "automationEnabled=\"true\"")
+        .replace("i1 0 6", &format!("i1 {start} {}", 6. - start))
+        .replace(
+            "</blueData>",
+            &format!(
+                "<renderStartTime>{start}</renderStartTime><renderEndTime>{end}</renderEndTime>\
+                 <loopRendering>{looping}</loopRendering></blueData>"
+            ),
+        );
+    if meters {
+        xml.replace("<mixer>", "<mixer><enableMeters>true</enableMeters>")
+    } else {
+        xml
+    }
+}
+
+fn editable(xml: &str) -> (tempfile::TempDir, PathBuf, crate::Input) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test project.BLUE");
+    fs::write(&path, xml).unwrap();
+    let input = ProjectEditor::open(path.clone(), true).into();
+    (dir, path, input)
+}
+
+fn capture(shell: &Entity<Workbench>, cx: &mut VisualTestContext, path: &Path) -> Entity<Player> {
+    cx.update(|_, cx| {
+        let player = shell.read(cx).player.clone();
+        player.update(cx, |player, _| {
+            assert!(!player.active());
+            player.test_capture_path = Some(path.to_owned());
+        });
+        player
+    })
+}
+
+fn drive(cx: &mut VisualTestContext) {
+    thread::sleep(Duration::from_millis(10));
+    cx.executor().advance_clock(Duration::from_millis(32));
+    cx.run_until_parked();
+}
+
+fn finish(
+    player: &Entity<Player>,
+    cx: &mut VisualTestContext,
+    limit: f64,
+) -> (String, String, f64) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last = 0.;
+    loop {
+        let (active, elapsed, status, log) = cx.update(|_, cx| {
+            let player = player.read(cx);
+            if player.elapsed().is_some() {
+                assert!(matches!(
+                    player.consume_meters(),
+                    MeterObservation::Unmetered
+                ));
+            }
+            (
+                player.active(),
+                player.elapsed(),
+                player.status(),
+                player.messages(),
+            )
+        });
+        if !active {
+            return (status, log.to_string(), last);
+        }
+        if let Some(elapsed) = elapsed {
+            assert!(
+                (last..=limit).contains(&elapsed),
+                "position {elapsed} after {last}"
+            );
+            last = elapsed;
+        }
+        assert!(Instant::now() < deadline, "timed out at {status}: {log}");
+        drive(cx);
+    }
+}
+
+fn gain(path: &Path, elapsed: f64, expected_db: f64) {
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        RATE as u32
+    );
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+    // A 100 ms interval contains exactly 44 tone periods and averages out
+    // the sine phase. At a ramp the block-sized interpolation error is < .01 dB.
+    let first = 16 + ((elapsed - 0.05) * RATE as f64).round() as usize * 16;
+    let last = first + (RATE / 10) * 16;
+    let window = bytes.get(first..last).expect("captured PCM window");
+    let mut power = [0.; 2];
+    for frame in window.as_chunks::<16>().0 {
+        for (power, bytes) in power.iter_mut().zip(frame.as_chunks::<8>().0) {
+            let sample = f64::from_le_bytes(*bytes);
+            assert!(sample.is_finite());
+            *power += sample * sample;
+        }
+    }
+    let rms = power.map(|p| (p / (RATE / 10) as f64).sqrt());
+    let db = 20. * (rms[0] * 2f64.sqrt() / 0.16).log10();
+    eprintln!("master gain at {elapsed:.2}s: {db:.3} dB");
+    assert!(
+        (db - expected_db).abs() < 0.12,
+        "gain at {elapsed}s was {db:.3} dB, expected {expected_db} dB"
+    );
+    assert!(
+        (rms[1] / rms[0] - 0.5).abs() < 0.002,
+        "wrong channel balance: {rms:?}"
+    );
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio only"]
+fn automated_play_without_meters_reaches_natural_completion(cx: &mut TestAppContext) {
+    let xml = study(0., 4.6, false, false);
+    let (dir, path, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("master.pcm");
+    let player = capture(&shell, cx, &pcm);
+
+    click_transport(cx, "blue-play");
+    let (status, log, elapsed) = finish(&player, cx, 4.7);
+    assert_eq!(status, "Finished", "{log}");
+    assert!(elapsed > 3.);
+    gain(&pcm, 1., -6.);
+    gain(&pcm, 3., -12.);
+    gain(&pcm, 4.3, -18.);
+    assert_eq!(fs::read_to_string(path).unwrap(), xml);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio only"]
+fn range_loop_resets_progress_and_meters_with_the_same_automation(cx: &mut TestAppContext) {
+    // One second at 60 BPM before the step, then one second at 120 BPM.
+    // Keep the gain ramp linear in beats on both sides of the tempo step.
+    let xml = study(2.5, 5.5, true, true).replace(
+        "<score>\n    <soundObject",
+        r#"<score><timeContext><tempoMap><enabled>true</enabled>
+            <tempoPoint beat="0" tempo="60" curve="CONSTANT"/>
+            <tempoPoint beat="3.5" tempo="120"/>
+            </tempoMap></timeContext><soundObject"#,
+    );
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    // Detached panels observe the same shell and can be its last drawn view.
+    // Starting Play must still complete in the owning project window.
+    let mixer = cx.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let id = owner
+                .pane_for(crate::workbench::PanelKey::Mixer, cx)
+                .unwrap()
+                .entity_id()
+                .into();
+            owner.float_panels(id, false, window, cx);
+            id
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(shell.read(cx).frames.host(mixer).is_some()));
+    let pcm = dir.path().join("loop.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut first: Option<MeterPassId> = None;
+    let mut previous: Option<(MeterPassId, f64)> = None;
+    loop {
+        let sample = cx.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(
+                player.active(),
+                "{}: {}",
+                player.status(),
+                player.messages()
+            );
+            let (Some(elapsed), MeterObservation::Data(frame)) =
+                (player.elapsed(), player.consume_meters())
+            else {
+                return None;
+            };
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!("expected project");
+            };
+            let project = project.read(cx);
+            let transport = project.transport().unwrap();
+            let range = transport.patch.range;
+            let (beat, seconds) = display_position(transport, range.start, Some(elapsed));
+            let expected_beat = if elapsed < 1. {
+                2.5 + elapsed
+            } else {
+                3.5 + 2. * (elapsed - 1.)
+            };
+            assert!((2.5..=5.5).contains(&beat), "beat {beat}");
+            assert!(
+                (beat - expected_beat.min(5.5)).abs() < 0.001,
+                "beat {beat} at {elapsed}s"
+            );
+            assert!((2.5..=4.5).contains(&seconds), "second {seconds}");
+            assert!((seconds - (2.5 + elapsed).min(4.5)).abs() < 0.001);
+            let document = project.history().unwrap().document();
+            let channels = document.mixer_snapshot().channels;
+            assert_eq!(frame.layout.revision(), document.revision());
+            assert_eq!(frame.layout.nchnls(), 2);
+            assert_eq!(frame.layout.strips().len(), 2);
+            assert_eq!(frame.layout.strips()[0].strip_id, channels[0].id);
+            assert_eq!(frame.layout.strips()[1].strip_id, channels[1].id);
+            assert_eq!(channels[0].name, "1");
+            assert_eq!(channels[1].name, "Master");
+            Some((elapsed, frame))
+        });
+        if let Some((elapsed, frame)) = sample {
+            if let Some((pass, position)) = previous {
+                if frame.pass == pass {
+                    assert!(elapsed >= position, "position regressed within a pass");
+                } else {
+                    assert!(elapsed < position, "position did not reset at the loop");
+                }
+            }
+            previous = Some((frame.pass, elapsed));
+            // Sample the plateau once per pass, with enough time for the
+            // on-disk capture and the latest complete meter window to arrive.
+            if (1.65..1.95).contains(&elapsed) && first != Some(frame.pass) {
+                let expected = 0.16 / 2f32.sqrt();
+                let master = expected * 10f32.powf(-18. / 20.);
+                for (lane, expected) in
+                    frame
+                        .lanes
+                        .iter()
+                        .zip([expected, expected / 2., master, master / 2.])
+                {
+                    assert!(
+                        (lane.rms - expected).abs() < 0.005,
+                        "attributed RMS: {lane:?}, expected {expected}"
+                    );
+                }
+                gain(&pcm, 0.5, -12.);
+                gain(&pcm, 1.15, -16.8);
+                gain(&pcm, 1.55, -18.);
+                if let Some(first) = first {
+                    assert_eq!(first.run, frame.pass.run);
+                    assert_eq!(first.pass + 1, frame.pass.pass);
+                    break;
+                }
+                assert_eq!(frame.pass.pass, 1);
+                first = Some(frame.pass);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "did not observe two metered passes"
+        );
+        drive(cx);
+    }
+    click_transport(cx, "blue-stop");
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert_eq!(player.status(), "Stopped");
+        assert_eq!(player.elapsed(), None);
+        assert!(matches!(player.consume_meters(), MeterObservation::Idle));
+    });
+    let generation = cx.update(|_, cx| player.read(cx).generation.clone());
+    // The capture directory must outlive native teardown.
+    drop(generation.lock().unwrap());
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio only"]
+fn bad_orchestra_and_pending_stop_allow_clean_replay(cx: &mut TestAppContext) {
+    let xml = study(2.5, 4.5, false, false);
+    let broken = xml.replace("aTone poscil 0.16, 440", "aTone = )");
+    let (dir, _, input) = editable(&broken);
+    let (shell, cx) = open_input(cx, input);
+    let abandoned = dir.path().join("abandoned.pcm");
+    let player = capture(&shell, cx, &abandoned);
+
+    click_transport(cx, "blue-play");
+    let (status, log, elapsed) = finish(&player, cx, 2.1);
+    assert_eq!(status, "Failed", "{log}");
+    assert!(
+        log.contains("Project Play failed") && log.to_lowercase().contains("error"),
+        "{log}"
+    );
+    assert_eq!(elapsed, 0.);
+    assert!(!abandoned.exists());
+    assert!(cx.debug_bounds("output-status").is_some());
+
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!("expected project");
+            };
+            let body = project
+                .read(cx)
+                .draft
+                .as_ref()
+                .unwrap()
+                .body
+                .clone()
+                .unwrap();
+            body.update(cx, |state, cx| {
+                state.set_value(
+                    "aTone poscil 0.16, 440\nblueMixerOut aTone, aTone * 0.5",
+                    window,
+                    cx,
+                );
+            });
+            assert!(shell.apply_project_command(Command::Apply, window, cx));
+            // Both actions happen before GPUI can publish the preparation.
+            shell.toggle_csd(window, cx);
+            assert_eq!(player.read(cx).status(), "Generating CSD…");
+            shell.toggle_csd(window, cx);
+            assert_eq!(player.read(cx).status(), "Stopped");
+        });
+    });
+    let pcm = dir.path().join("replay.pcm");
+    capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    let (status, log, elapsed) = finish(&player, cx, 2.1);
+    assert_eq!(status, "Finished", "{log}");
+    assert!(!log.contains("Project Play failed"), "{log}");
+    assert!(elapsed > 1.);
+    assert!(!abandoned.exists());
+    gain(&pcm, 0.5, -12.);
+    gain(&pcm, 1.6, -18.);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, Csound 7 and BLUE_JAVA_JAR; null audio only"]
+fn authorized_java_uses_the_same_automated_play_path(cx: &mut TestAppContext) {
+    let xml = study(2.5, 4.5, false, false)
+        .replace("GenericScore\"", "PythonObject\"")
+        .replace(
+            "<score>i1 2.5 3.5</score>",
+            "<pythonCode>score = 'i1 2.5 3.5'</pythonCode>",
+        );
+    let (dir, path, _) = editable(&xml);
+    let jar = std::env::var_os("BLUE_JAVA_JAR").expect("Supply BLUE_JAVA_JAR");
+    let input = crate::parse_input(
+        [
+            "--java-jar".into(),
+            jar,
+            "--edit-project".into(),
+            path.clone().into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("java.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    let (status, log, elapsed) = finish(&player, cx, 2.1);
+    assert_eq!(status, "Finished", "{log}");
+    assert!(elapsed > 1.);
+    gain(&pcm, 0.5, -12.);
+    gain(&pcm, 1.6, -18.);
+    assert_eq!(fs::read_to_string(path).unwrap(), xml);
+}

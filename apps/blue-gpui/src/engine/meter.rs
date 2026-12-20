@@ -168,6 +168,27 @@ impl MeterPass {
         &self.layout.manifest
     }
 
+    pub(super) fn publish(&self, window: blue_host::engine::MeterWindow) -> Result<(), String> {
+        let mut samples = self
+            .samples
+            .lock()
+            .map_err(|_| "Meter reader is unavailable")?;
+        let count = self.layout.strips.len() * self.layout.nchnls as usize;
+        if window.lanes.len() != count || window.sequence <= samples.sequence {
+            return Err("Stale or mismatched meter reading.".into());
+        }
+        samples.lanes.resize(count, MeterLane::default());
+        for (lane, [rms, peak, maximum]) in samples.lanes.iter_mut().zip(window.lanes) {
+            *lane = MeterLane {
+                rms,
+                peak,
+                max_peak: lane.max_peak.max(maximum),
+            };
+        }
+        samples.sequence = window.sequence;
+        Ok(())
+    }
+
     pub(super) fn read(&self, mut pipe: impl Read) {
         // Expect the exact bounded handshake. No size or offset from the child
         // controls allocation or the attribution of a sample to a strip.
@@ -227,7 +248,7 @@ impl MeterPass {
         }
     }
 
-    fn invalidate(&self) {
+    pub(super) fn invalidate(&self) {
         if let Ok(mut samples) = self.samples.lock() {
             *samples = Samples::default();
         }

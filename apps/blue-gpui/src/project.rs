@@ -199,7 +199,7 @@ impl ProjectEditor {
         self.session.playback_scope()
     }
 
-    pub fn generated(&mut self, result: Option<&Result<String, String>>) {
+    pub(crate) fn generated(&mut self, result: Option<Result<&str, &str>>) {
         self.session.generated(result);
     }
 

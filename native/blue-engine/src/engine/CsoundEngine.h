@@ -6,6 +6,7 @@
 #include "protocol/OrchestraRevisionProtocol.h"
 #include "protocol/ProjectPerformanceProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
+#include "MeterWindows.h"
 #include "RealtimeChannelMailbox.h"
 #include "SharedPlaybackCapture.h"
 #include <array>
@@ -65,6 +66,8 @@ struct EngineStateSnapshot {
   int32_t ksmps = 0;
   uint64_t sequence = 0;
   std::string lastError;
+  uint64_t passId = 0;
+  std::optional<int32_t> csoundErrors;
 };
 
 struct EnginePerformanceSummary {
@@ -179,7 +182,7 @@ public:
   // Report the final FIFO position when a running orchestra is quiesced, even
   // if compilation fails. The caller can settle its old write receipts.
   bool compileOrc(const std::string &orc, ChannelWriteReceipt *recompiledWrites = nullptr);
-  bool readScore(const std::string &sco);
+  bool readScore(const std::string &sco, bool qualifiedStartup = false);
   bool createChannel(const std::string &name, double initialValue);
   bool setChannel(const std::string &name, double value);
   enum class ChannelWriteStatus { Accepted, Rejected, Unavailable };
@@ -241,6 +244,9 @@ public:
   SharedPlaybackCapture::Snapshot readMaster(size_t afterBlock, size_t afterReceipt) const;
 
   // A non-null list requires every ordinary control to resolve before block zero.
+  bool prepareMeterWindows(std::string_view request);
+  std::optional<MeterWindows::Frame> readMeterWindows(uint64_t passId, uint64_t ack);
+
   bool start(const std::vector<std::pair<std::string, double>> *qualifiedControls = nullptr);
   void stop();
 
@@ -317,12 +323,13 @@ private:
       int64_t localSample, double sampleRate,
       std::shared_ptr<const RuntimeChannelBindingSnapshot> &cachedBindings,
       uint64_t &cachedGeneration);
-  void resumePerformThread();
+  void resumePerformThread(bool newPass = false);
   void joinPerformThread(bool preservePerformanceState);
   void setLastError(const std::string &message);
   void clearLastError();
   void transitionState(EngineLifecycleState state, EngineStopReason stopReason,
-                       const std::string &lastError = "");
+                       const std::string &lastError = "", bool newPass = false,
+                       std::optional<int32_t> csoundErrors = std::nullopt);
   void publishStateSnapshot(const EngineStateSnapshot &snapshot);
 
   csound::CSOUND *csound_ = nullptr;
@@ -380,6 +387,12 @@ private:
   std::atomic<uint64_t> channelBindingGeneration_{1};
   std::shared_ptr<const RuntimeChannelBindingSnapshot> runtimeChannelBindings_;
 
+  // The lifecycle owner installs/retires these outside the performance thread.
+  std::optional<OneShotMeterRequest> requestedMeterWindows_;
+  std::unique_ptr<MeterWindows> meterWindows_;
+  bool qualifiedPass_ = false;
+  bool qualifiedScoreRejected_ = false;
+
   // Meter telemetry layout and bounded lock-free handoff (FR-014, T050).
   // The layout setup and slot preallocation happen on the control thread
   // before perform starts; capture on the perform thread writes into the
@@ -427,6 +440,8 @@ private:
   double sampleRate_ = 0.0;
   int32_t ksmps_ = 0;
   uint64_t stateSequence_ = 0;
+  uint64_t passId_ = 0;
+  std::optional<int32_t> csoundErrors_;
   std::string lastError_;
   mutable std::mutex performanceMutex_;
   EnginePerformanceSummary lastPerformanceSummary_{};

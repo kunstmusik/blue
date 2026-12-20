@@ -88,27 +88,15 @@ struct BatchResponseView {
   std::string payload;
 };
 
-BatchResponseView batchRoundTrip(blue::ZmqHandler& handler,
-                                 const std::string& endpoint,
-                                 const std::vector<uint8_t>& request) {
-  void* context = zmq_ctx_new();
-  void* socket = zmq_socket(context, ZMQ_REQ);
-  const int timeoutMs = 4000;
-  zmq_setsockopt(socket, ZMQ_RCVTIMEO, &timeoutMs, sizeof(timeoutMs));
-  zmq_setsockopt(socket, ZMQ_SNDTIMEO, &timeoutMs, sizeof(timeoutMs));
-  zmq_connect(socket, endpoint.c_str());
-
-  bool processed = false;
-  std::thread control([&]() { processed = handler.processOne(); });
+BatchResponseView roundTrip(void *socket, const std::vector<uint8_t> &request) {
   const int sendResult = zmq_send(socket, request.data(), request.size(), 0);
   std::vector<uint8_t> response(64 * 1024);
   const int responseSize = sendResult >= 0
       ? zmq_recv(socket, response.data(), response.size(), 0)
       : -1;
-  control.join();
 
   BatchResponseView result;
-  result.transportOk = sendResult >= 0 && responseSize >= 5 && processed;
+  result.transportOk = sendResult >= 0 && responseSize >= 5;
   if (result.transportOk) {
     result.status = response[0];
     const uint32_t payloadSize = static_cast<uint32_t>(response[1])
@@ -122,6 +110,25 @@ BatchResponseView batchRoundTrip(blue::ZmqHandler& handler,
       result.transportOk = false;
     }
   }
+
+  return result;
+}
+
+BatchResponseView batchRoundTrip(blue::ZmqHandler& handler,
+                                 const std::string& endpoint,
+                                 const std::vector<uint8_t>& request) {
+  void* context = zmq_ctx_new();
+  void* socket = zmq_socket(context, ZMQ_REQ);
+  const int timeoutMs = 4000;
+  zmq_setsockopt(socket, ZMQ_RCVTIMEO, &timeoutMs, sizeof(timeoutMs));
+  zmq_setsockopt(socket, ZMQ_SNDTIMEO, &timeoutMs, sizeof(timeoutMs));
+  zmq_connect(socket, endpoint.c_str());
+
+  bool processed = false;
+  std::thread control([&]() { processed = handler.processOne(); });
+  auto result = roundTrip(socket, request);
+  control.join();
+  result.transportOk = result.transportOk && processed;
 
   zmq_close(socket);
   zmq_ctx_destroy(context);
@@ -597,11 +604,225 @@ endin
   testOrderedGateWritesThroughHandler(handler, controlEndpoint, batchEngine);
 }
 
+void testOrdinaryPlaybackObservations() {
+  blue::SharedMemory shm;
+  blue::CsoundEngine engine;
+  const std::string launchName = "be-ordinary-observations";
+  const std::string endpoint = "tcp://127.0.0.1:39185";
+  blue::ZmqHandler handler(engine, shm, launchName);
+  std::promise<bool> bound;
+  auto binding = bound.get_future();
+  struct Control {
+    blue::ZmqHandler &handler;
+    std::thread worker;
+    ~Control() {
+      handler.requestShutdown();
+      worker.join();
+    }
+  } control{handler, std::thread([&] {
+    const bool ready = handler.bind(endpoint, "tcp://127.0.0.1:39186");
+    bound.set_value(ready);
+    if (ready)
+      while (handler.processOne()) {}
+  })};
+  require(binding.get(), "could not bind ordinary playback test");
+
+  std::unique_ptr<void, decltype(&zmq_ctx_destroy)> context(zmq_ctx_new(), zmq_ctx_destroy);
+  require(static_cast<bool>(context), "could not create client context");
+  std::unique_ptr<void, decltype(&zmq_close)> socket(zmq_socket(context.get(), ZMQ_REQ), zmq_close);
+  require(static_cast<bool>(socket), "could not create client socket");
+  const int timeoutMs = 4000;
+  zmq_setsockopt(socket.get(), ZMQ_RCVTIMEO, &timeoutMs, sizeof(timeoutMs));
+  zmq_setsockopt(socket.get(), ZMQ_SNDTIMEO, &timeoutMs, sizeof(timeoutMs));
+  const int linger = 0;
+  zmq_setsockopt(socket.get(), ZMQ_LINGER, &linger, sizeof(linger));
+  require(zmq_connect(socket.get(), endpoint.c_str()) == 0, "could not connect test client");
+  const auto request = [&](blue::Command command, const std::string &payload = "") {
+    auto reply = roundTrip(socket.get(), makeProtocolRequest(command, payload));
+    require(reply.transportOk, "ordinary playback transport did not reply");
+    return reply;
+  };
+  const auto send = [&](blue::Command command, const std::string &payload = "") {
+    auto reply = request(command, payload);
+    require(reply.status == static_cast<uint8_t>(blue::Status::OK),
+            "ordinary playback request failed: " + reply.payload);
+    return reply.payload;
+  };
+  const auto rejected = [&](blue::Command command, const std::string &payload) {
+    auto reply = request(command, payload);
+    require(reply.status == static_cast<uint8_t>(blue::Status::ERROR),
+            "invalid ordinary playback request succeeded");
+    return reply.payload;
+  };
+  const auto state = [&] { return send(blue::Command::GET_ENGINE_STATE); };
+  const auto field = [](const std::string &json, const std::string &key) {
+    const auto prefix = "\"" + key + "\":";
+    const auto found = json.find(prefix);
+    require(found != std::string::npos, "missing state field: " + key);
+    return std::stoull(json.substr(found + prefix.size()));
+  };
+  const auto waitForState = [&](auto condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    for (;;) {
+      auto snapshot = state();
+      if (condition(snapshot)) return snapshot;
+      require(std::chrono::steady_clock::now() < deadline, "timed out waiting for " + snapshot);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  };
+  const auto readLE = [](const char *bytes, size_t size) {
+    uint64_t result = 0;
+    for (size_t i = 0; i < size; ++i)
+      result |= static_cast<uint64_t>(static_cast<unsigned char>(bytes[i])) << (8 * i);
+    return result;
+  };
+  const auto meterRequest = [](uint64_t pass, uint64_t ack) {
+    std::string body;
+    for (uint64_t value : {pass, ack}) {
+      for (size_t i = 0; i < 8; ++i)
+        body.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
+    }
+    return body;
+  };
+
+  const auto capabilities = send(blue::Command::GET_CAPABILITIES);
+  require(capabilities.find("\"ordinary-terminal-v1\"") != std::string::npos,
+          "the selected Csound must expose the error counter");
+  require(capabilities.find("\"ordinary-meter-windows-v1\"") != std::string::npos,
+          "the selected Csound must expose full scale");
+  const std::string writer(16, 'W');
+  const std::string start = writer + std::string(2, '\0');
+  const auto configure = [&](const std::string &scale) {
+    send(blue::Command::CREATE_OWNED_ENGINE, writer + launchName);
+    send(blue::Command::SET_OPTION, "-+rtaudio=null");
+    send(blue::Command::SET_OPTION, "-odac");
+    send(blue::Command::SET_OPTION, "-d");
+    send(blue::Command::COMPILE_ORC, scale + R"(
+sr = 44100
+ksmps = 64
+nchnls = 2
+chn_k "bm_meter_rms_sub_room_0", 2
+chn_k "bm_meter_peak_sub_room_0", 2
+chn_k "bm_meter_rms_sub_room_1", 2
+chn_k "bm_meter_peak_sub_room_1", 2
+chn_k "bm_meter_rms_sub_room_2_0", 2
+chn_k "bm_meter_peak_sub_room_2_0", 2
+chn_k "bm_meter_rms_sub_room_2_1", 2
+chn_k "bm_meter_peak_sub_room_2_1", 2
+instr 1
+  kWindow = timeinstk()
+  kBurst = (kWindow >= 93 && kWindow <= 115 ? 1.4 : 0.2)
+  chnset 0dbfs * kBurst * 0.5, "bm_meter_rms_sub_room_0"
+  chnset 0dbfs * kBurst, "bm_meter_peak_sub_room_0"
+  chnset 0dbfs * kBurst * 0.25, "bm_meter_rms_sub_room_1"
+  chnset 0dbfs * kBurst * 0.5, "bm_meter_peak_sub_room_1"
+  chnset 0dbfs * 0.3 * 0.5, "bm_meter_rms_sub_room_2_0"
+  chnset 0dbfs * 0.3, "bm_meter_peak_sub_room_2_0"
+  chnset 0dbfs * 0.6 * 0.5, "bm_meter_rms_sub_room_2_1"
+  chnset 0dbfs * 0.6, "bm_meter_peak_sub_room_2_1"
+endin
+instr 2
+  aFail oscili 1, 440, 999
+  out aFail, aFail
+endin
+)");
+  };
+  const auto prepare = [&](const std::string &scale, const std::string &score) {
+    configure(scale);
+    require(send(blue::Command::READ_SCORE, score).empty(), "Score submission must acknowledge");
+  };
+
+  // Csound refuses some Scores without increasing its performance error
+  // counter. Test both ordinary and fully suppressed native messages.
+  for (const auto *option : {"-m0", "-m16"}) {
+    configure("0dbfs = 1\n");
+    send(blue::Command::SET_OPTION, option);
+    require(rejected(blue::Command::READ_SCORE, "i 1 0 0\n}\ni 1 0 0")
+                .find("Csound rejected the Score before playback") != std::string::npos,
+            "a parser refusal must be visible on the control socket");
+    require(rejected(blue::Command::START_QUALIFIED, start).find("fresh Csound instance") != std::string::npos &&
+            field(state(), "sampleFrames") == 0 && field(state(), "passId") == 0,
+            "a rejected Score must not start a silent pass");
+    send(blue::Command::DESTROY_ENGINE);
+  }
+
+  // Invalid export bindings fail synchronously before any block can run.
+  prepare("0dbfs = 1\n", "i1 0 0.4\ne\n");
+  require(rejected(blue::Command::PREPARE_METER_WINDOWS, "1:2:sub_room,sub_room").find("layout") != std::string::npos,
+          "duplicate keys must be rejected");
+  send(blue::Command::PREPARE_METER_WINDOWS, "1:2:missing");
+  require(rejected(blue::Command::START_QUALIFIED, start).find("meter exports") != std::string::npos &&
+          field(state(), "sampleFrames") == 0,
+          "unqualified exports must fail before audio");
+  send(blue::Command::DESTROY_ENGINE);
+
+  uint64_t lastPass = 0;
+  for (const std::string scale : {"0dbfs = 1\n", "0dbfs = 8\n", ""}) {
+    prepare(scale, "i1 0 0.4\ne\n");
+    send(blue::Command::PREPARE_METER_WINDOWS, "1:2:sub_room_2,sub_room");
+    send(blue::Command::START_QUALIFIED, start);
+    const auto live = waitForState([&](const auto &json) { return field(json, "sampleFrames") >= 1472; });
+    const auto pass = field(live, "passId");
+    require(pass > lastPass, "every fresh pass needs a new identity");
+    lastPass = pass;
+    require(live.find("\"csoundErrors\":null") != std::string::npos,
+            "a running pass cannot certify a terminal error count");
+    const auto firstRequest = meterRequest(pass, 0);
+    const auto first = send(blue::Command::READ_METER_WINDOWS, firstRequest);
+    require(first.size() == 16 + 4 * 12, "first meter observation did not arrive");
+    const auto firstSeq = readLE(first.data() + 8, 8);
+    require(firstSeq > 0 && firstSeq < 5, "first receipt must predate the burst");
+    rejected(blue::Command::READ_METER_WINDOWS, meterRequest(pass + 1, 0));
+    rejected(blue::Command::READ_METER_WINDOWS, meterRequest(pass, firstSeq + 500));
+
+    // No read or acknowledgement during the overload window. All status is
+    // reconciled by polling, with no subscriber to receive terminal PUB.
+    const auto terminal = waitForState([](const auto &json) {
+      return json.find("\"state\":\"stopped\"") != std::string::npos;
+    });
+    require(field(terminal, "passId") == pass && field(terminal, "sampleFrames") > 1472 &&
+            terminal.find("\"stopReason\":\"completed\"") != std::string::npos &&
+            terminal.find("\"csoundErrors\":0") != std::string::npos,
+            "natural completion must certify a clean pass: " + terminal);
+    require(send(blue::Command::READ_METER_WINDOWS, firstRequest) == first,
+            "an unacknowledged observation must replay exactly after pressure");
+    const auto latest = send(blue::Command::READ_METER_WINDOWS, meterRequest(pass, firstSeq));
+    require(latest.size() == first.size() && readLE(latest.data(), 8) == pass &&
+            readLE(latest.data() + 8, 8) > firstSeq,
+            "the next observation must cover the withheld windows of this pass");
+    const float expected[] = {0.15f, 0.3f, 0.3f, 0.3f, 0.6f, 0.6f,
+                              0.1f, 0.2f, 1.4f, 0.05f, 0.1f, 0.7f};
+    for (size_t i = 0; i < 12; ++i) {
+      const auto bits = static_cast<uint32_t>(readLE(latest.data() + 16 + i * 4, 4));
+      float actual;
+      std::memcpy(&actual, &bits, sizeof(actual));
+      require(approxEqual(actual, expected[i]), "wrong calibrated meter lane value " + std::to_string(i));
+    }
+    const auto empty = send(blue::Command::READ_METER_WINDOWS,
+                            meterRequest(pass, readLE(latest.data() + 8, 8)));
+    require(empty.size() == 16 && readLE(empty.data() + 8, 8) == 0,
+            "reading an exhausted pass must not replay acknowledged peaks");
+    send(blue::Command::DESTROY_ENGINE);
+    rejected(blue::Command::READ_METER_WINDOWS, firstRequest);
+  }
+
+  prepare("0dbfs = 1\n", "i1 0 0.4\ni2 0.18 0.1\ne\n");
+  send(blue::Command::START_QUALIFIED, start);
+  const auto failed = waitForState([](const auto &json) {
+    return json.find("\"state\":\"stopped\"") != std::string::npos;
+  });
+  require(field(failed, "passId") > lastPass && field(failed, "sampleFrames") > 1472 &&
+          field(failed, "csoundErrors") > 0 &&
+          failed.find("\"stopReason\":\"error\"") != std::string::npos,
+          "an acknowledged Score can fail after positive progress: " + failed);
+  send(blue::Command::DESTROY_ENGINE);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char **argv) {
   try {
-    testIeee754BitwiseDeduplicationAndSpecialValues();
+    if (argc == 1) testIeee754BitwiseDeduplicationAndSpecialValues();
 
     if (!blue::CsoundLoader::load()) {
       std::cout << "Skipping channel bridge test: "
@@ -609,9 +830,13 @@ int main() {
       return kCtestSkipReturnCode;
     }
 
-    const std::string shmName = "be-chan-bridge";
+    if (argc == 2 && std::string_view(argv[1]) == "ordinary-playback") {
+      testOrdinaryPlaybackObservations();
+      std::cout << "Ordinary playback observation tests passed" << std::endl;
+      return 0;
+    }
     blue::SharedMemory shm;
-    require(shm.create(shmName), "Failed to create shared memory");
+    require(shm.create("be-chan-bridge"), "Failed to create shared memory");
 
     blue::CsoundEngine engine;
     engine.setSharedMemory(&shm);

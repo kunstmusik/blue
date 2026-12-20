@@ -1,19 +1,13 @@
 #include "OneShotMeters.h"
 
-#include "CsoundLoader.h"
-
-#include <algorithm>
 #include <array>
 #include <atomic>
-#include <charconv>
 #include <chrono>
-#include <cmath>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <system_error>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 
 #ifdef _WIN32
@@ -30,17 +24,6 @@
 
 namespace blue {
 namespace {
-
-constexpr size_t kMaxStrips = 256;
-constexpr size_t kMaxOutputs = 256;
-constexpr size_t kMaxLanes = 4096;
-constexpr size_t kMaxKeyBytes = 42;
-constexpr double kMeterWindowsPerSecond = 30;
-
-bool keyByte(char byte) {
-  return (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') ||
-         (byte >= 'a' && byte <= 'z') || byte == '_';
-}
 
 constexpr size_t kSequenceBytes = sizeof(uint64_t);
 constexpr size_t kPairBytes = 2 * sizeof(float);
@@ -69,36 +52,6 @@ struct Frame {
   uint64_t sequence = 0;
   std::vector<Lane> lanes;
 };
-
-struct ControlPointers {
-  const double *rms;
-  const double *peak;
-};
-
-const double *findOutputControl(csound::CSOUND *csound, const std::string &name) {
-  void *pointer = nullptr;
-  // Type 0 probes without creating a missing channel. Asking for an output
-  // channel directly could fabricate a valid-looking, always-silent source.
-  const int type = CsoundLoader::csoundGetChannelPtr(csound, &pointer, name.c_str(), 0);
-  if (type <= 0 || (type & csound::CSOUND_CHANNEL_TYPE_MASK) != csound::CSOUND_CONTROL_CHANNEL ||
-      (type & csound::CSOUND_OUTPUT_CHANNEL) == 0) {
-    return nullptr;
-  }
-  if (CsoundLoader::csoundGetChannelPtr(csound, &pointer, name.c_str(), type) !=
-      csound::CSOUND_SUCCESS) {
-    return nullptr;
-  }
-  return static_cast<const double *>(pointer);
-}
-
-bool normalize(double raw, double fullScale, float &out) {
-  const double value = raw / fullScale;
-  if (!std::isfinite(value) || value < 0 || value > std::numeric_limits<float>::max()) {
-    return false;
-  }
-  out = static_cast<float>(value);
-  return true;
-}
 
 // The one-shot child reserves stdout for progress and diagnostics go to
 // stderr. Its stdin slot optionally holds a private writable endpoint.
@@ -180,39 +133,6 @@ std::ptrdiff_t writeMeterBytes(Endpoint endpoint, const char *data, size_t size)
 
 } // namespace
 
-std::optional<OneShotMeterRequest> parseOneShotMeterRequest(std::string_view text) {
-  if (text.size() > kMaxOneShotMeterRequestBytes || text.substr(0, 2) != "1:") {
-    return std::nullopt;
-  }
-  text.remove_prefix(2);
-  const auto separator = text.find(':');
-  if (separator == std::string_view::npos || separator == 0 || text.front() == '0') {
-    return std::nullopt;
-  }
-  const char *end = text.data() + separator;
-  OneShotMeterRequest result;
-  const auto parsed = std::from_chars(text.data(), end, result.outputs);
-  if (parsed.ec != std::errc{} || parsed.ptr != end || result.outputs > kMaxOutputs) {
-    return std::nullopt;
-  }
-  text.remove_prefix(separator + 1);
-  std::unordered_set<std::string_view> seen;
-  for (;;) {
-    const auto comma = text.find(',');
-    const auto key = text.substr(0, comma);
-    if (key.empty() || key.size() > kMaxKeyBytes ||
-        !std::all_of(key.begin(), key.end(), keyByte) ||
-        result.keys.size() >= kMaxStrips ||
-        result.keys.size() >= kMaxLanes / result.outputs ||
-        !seen.insert(key).second) {
-      return std::nullopt;
-    }
-    result.keys.emplace_back(key);
-    if (comma == std::string_view::npos) return result;
-    text.remove_prefix(comma + 1);
-  }
-}
-
 struct OneShotMeters::State {
   State(Endpoint endpoint, OneShotMeterRequest request, std::string header)
       : endpoint(endpoint), request(std::move(request)), header(std::move(header)) {}
@@ -220,11 +140,9 @@ struct OneShotMeters::State {
   Endpoint endpoint;
   OneShotMeterRequest request;
   std::string header;
-  double fullScale = 0;
-  uint64_t blocksPerWindow = 0;
   uint64_t sequence = 0;
 
-  std::vector<ControlPointers> bindings;
+  MeterTaps taps;
   std::vector<Lane> observation;
   std::array<Frame, 2> frames;
   std::vector<char> wire;
@@ -330,33 +248,9 @@ std::unique_ptr<OneShotMeters> OneShotMeters::prepare(const char *request) {
 
 void OneShotMeters::start(csound::CSOUND *csound) {
   auto &state = *state_;
-  if (!CsoundLoader::csoundGet0dBFS || !CsoundLoader::csoundGetChannels ||
-      CsoundLoader::csoundGetChannels(csound, 0) != state.request.outputs) {
-    return;
-  }
-  state.fullScale = CsoundLoader::csoundGet0dBFS(csound);
-  const double rate = CsoundLoader::csoundGetSr(csound);
-  const int blockSize = CsoundLoader::csoundGetKsmps(csound);
-  if (!std::isfinite(state.fullScale) || state.fullScale <= 0 ||
-      !std::isfinite(rate) || rate <= 0 || blockSize <= 0) {
-    return;
-  }
-  const double interval = std::ceil(rate / (kMeterWindowsPerSecond * blockSize));
-  if (interval < 1 || interval >= static_cast<double>(std::numeric_limits<uint64_t>::max())) {
-    return;
-  }
   try {
-    const size_t lanes = state.request.keys.size() * state.request.outputs;
-    state.bindings.reserve(lanes);
-    for (const auto &key : state.request.keys) {
-      for (size_t lane = 0; lane < state.request.outputs; ++lane) {
-        const auto suffix = key + "_" + std::to_string(lane);
-        const auto rms = findOutputControl(csound, "bm_meter_rms_" + suffix);
-        const auto peak = findOutputControl(csound, "bm_meter_peak_" + suffix);
-        if (!rms || !peak) return;
-        state.bindings.push_back({rms, peak});
-      }
-    }
+    if (!state.taps.prepare(csound, state.request)) return;
+    const size_t lanes = state.taps.lanes();
     state.observation.resize(lanes);
     for (auto &frame : state.frames) frame.lanes.resize(lanes);
     state.wire.resize(2 * kSequenceBytes + lanes * kPairBytes);
@@ -364,7 +258,6 @@ void OneShotMeters::start(csound::CSOUND *csound) {
       workerState->send();
       workerState->senderExited.store(true, std::memory_order_relaxed);
     });
-    state.blocksPerWindow = static_cast<uint64_t>(interval);
   } catch (const std::bad_alloc &) {
     // Acquisition is optional when preparation cannot allocate.
   } catch (const std::system_error &) {
@@ -374,23 +267,21 @@ void OneShotMeters::start(csound::CSOUND *csound) {
 
 void OneShotMeters::onCompletedBlock(uint64_t block) {
   auto &state = *state_;
-  if (!state.blocksPerWindow || state.senderExited.load(std::memory_order_relaxed)) return;
+  if (!state.sender.joinable() || state.senderExited.load(std::memory_order_relaxed)) return;
   state.publishPending();
-  if (block % state.blocksPerWindow != 0 ||
+  if (!state.taps.due(block) ||
       state.sequence == std::numeric_limits<uint64_t>::max()) {
     return;
   }
   ++state.sequence;
-  for (size_t i = 0; i < state.bindings.size(); ++i) {
-    const auto &binding = state.bindings[i];
+  for (size_t i = 0; i < state.taps.lanes(); ++i) {
     auto &observation = state.observation[i];
-    if (!normalize(*binding.rms, state.fullScale, observation.rms) ||
-        !normalize(*binding.peak, state.fullScale, observation.peak)) {
+    if (!state.taps.read(i, observation.rms, observation.peak)) {
       return;
     }
   }
   auto &frame = state.frames[state.pending];
-  for (size_t i = 0; i < state.bindings.size(); ++i) {
+  for (size_t i = 0; i < state.taps.lanes(); ++i) {
     auto &value = frame.lanes[i];
     value.rms = state.observation[i].rms;
     value.peak = frame.sequence ? std::max(value.peak, state.observation[i].peak)

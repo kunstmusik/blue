@@ -201,7 +201,7 @@ fn failed_playback_keeps_the_pending_mixer_input_until_explicit_reveal(cx: &mut 
     view.update(|_, cx| {
         shell.read(cx).player.clone().update(cx, |player, cx| {
             let token = player.prepare();
-            assert!(player.finish_preparation(&token, &Err("Preparation failed".into())));
+            assert!(player.finish_preparation(&token, &Err::<(), _>("Preparation failed".into())));
             cx.notify();
         });
     });

@@ -222,24 +222,19 @@ impl ProjectSession {
 
     pub(super) fn playback_snapshot(&self) -> Option<PlaybackSnapshot> {
         let document = self.document()?;
-        let host = self.host_options();
-        let emit_metering = PlaybackSnapshot::metering_requested(document);
-        if host.is_none() && (!emit_metering || self.csd.is_none()) {
-            return None;
-        }
         Some(PlaybackSnapshot {
             scope: self.playback_scope()?,
             document: document.clone(),
-            host,
-            emit_metering,
+            host: self.host_options(),
+            emit_metering: PlaybackSnapshot::metering_requested(document),
         })
     }
 
     // The Player matches the run's cancellation token before delivering host output.
-    pub(super) fn generated(&mut self, result: Option<&Result<String, String>>) {
+    pub(super) fn generated(&mut self, result: Option<Result<&str, &str>>) {
         match result {
-            Some(Ok(csd)) => self.replace_generation(Some(Ok(csd.as_str().into()))),
-            Some(Err(e)) => self.replace_generation(Some(Err(e.clone()))),
+            Some(Ok(csd)) => self.replace_generation(Some(Ok(csd.into()))),
+            Some(Err(e)) => self.replace_generation(Some(Err(e.into()))),
             None => self.replace_generation(None),
         }
     }
@@ -766,7 +761,7 @@ mod tests {
             .unwrap();
         session.execute(Edit::Undo, None, || {}).unwrap();
         let first = base(&session);
-        session.generated(Some(&Ok("latest Java CSD".into())));
+        session.generated(Some(Ok("latest Java CSD")));
         let result = session
             .execute(text(&first, "First"), Some(Save::New(&taken)), || {
                 panic!("failed path-only change must not invalidate playback");
@@ -828,7 +823,9 @@ mod tests {
         ] {
             let session = open(xml);
             assert!(session.csd.is_some(), "{:?}", session.diagnostics);
-            assert!(session.playback_snapshot().is_none());
+            let snapshot = session.playback_snapshot().unwrap();
+            assert!(!snapshot.has_host());
+            assert!(!snapshot.emit_metering);
         }
 
         let sources: String = (1..=16)
@@ -848,7 +845,7 @@ mod tests {
             Some((17, 256))
         );
         assert!(session.csd.is_some(), "{:?}", session.diagnostics);
-        assert!(session.playback_snapshot().is_none());
+        assert!(!session.playback_snapshot().unwrap().emit_metering);
 
         let longest = "Shared meter prefix".repeat(4);
         let upstream = format!("{longest} Upstream");
@@ -875,7 +872,8 @@ mod tests {
         assert_eq!(layout.document(), completion.scope.transport.document);
         assert_eq!(layout.revision(), completion.scope.transport.revision);
         assert!(completion.scope.looping());
-        let csd = completion.result.unwrap();
+        let plan = completion.result.unwrap();
+        let csd = &plan.playback.csd_text;
         for (strip, expected) in layout.strips().iter().zip(&expected) {
             assert_eq!(strip.strip_id, expected.id);
             assert!(csd.contains(&format!("bm_meter_rms_{}_1", strip.csd_key)));

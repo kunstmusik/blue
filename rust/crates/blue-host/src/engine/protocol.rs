@@ -30,6 +30,8 @@ pub(super) enum Request {
     Set,
     LaunchName,
     Automations,
+    PrepareMeters,
+    ReadMeters,
 }
 
 impl Request {
@@ -39,6 +41,8 @@ impl Request {
             Self::Score => 3,
             Self::Option => 4,
             Self::Start => 0x0b,
+            Self::PrepareMeters => 0x0c,
+            Self::ReadMeters => 0x0d,
             Self::Stop => 6,
             Self::Destroy => 7,
             Self::State => 8,
@@ -54,6 +58,8 @@ impl Request {
         match self {
             Self::Compile => "COMPILE_ORC",
             Self::Score => "READ_SCORE",
+            Self::PrepareMeters => "PREPARE_METER_WINDOWS",
+            Self::ReadMeters => "READ_METER_WINDOWS",
             Self::Option => "SET_OPTION",
             Self::Start => "START_QUALIFIED",
             Self::Stop => "STOP",
@@ -107,7 +113,7 @@ pub(super) fn ack(payload: &[u8]) -> Result<(), EngineError> {
     }
 }
 
-pub(super) fn capabilities(payload: &[u8]) -> Result<(), EngineError> {
+pub(super) fn capabilities(payload: &[u8]) -> Result<Value, EngineError> {
     let invalid = || EngineError::Protocol("invalid capability document");
     let data: Value = serde_json::from_slice(payload).map_err(|_| invalid())?;
     if data["schemaVersion"].as_u64() != Some(1) {
@@ -146,7 +152,7 @@ pub(super) fn capabilities(payload: &[u8]) -> Result<(), EngineError> {
             return Err(EngineError::Protocol(message));
         }
     }
-    Ok(())
+    Ok(data)
 }
 
 pub(super) fn state(payload: &[u8]) -> Result<EngineState, EngineError> {
@@ -192,6 +198,22 @@ pub(super) fn state(payload: &[u8]) -> Result<EngineState, EngineError> {
         sample_rate,
         ksmps,
         sequence: data["sequence"].as_u64().ok_or_else(invalid)?,
+        pass_id: data
+            .get("passId")
+            .map(|v| v.as_u64().ok_or_else(invalid))
+            .transpose()?,
+        csound_errors: data
+            .get("csoundErrors")
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|x| u32::try_from(x).ok())
+                    .ok_or_else(invalid)
+            })
+            .transpose()?,
+        meters: None,
+        meters_unavailable: false,
+        output: Vec::new(),
         last_error: data["lastError"].as_str().ok_or_else(invalid)?.to_owned(),
     })
 }

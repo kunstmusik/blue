@@ -1,0 +1,391 @@
+//! A project run owns one cancellation token, one committed plan and one
+//! worker. A loop opens a new private engine pass from that same plan.
+use super::*;
+use blue_data::project::EnginePlan;
+use blue_host::engine::{
+    EngineConfig, EngineError, EngineSession, Lifecycle, ProjectOutput, StopReason,
+};
+
+pub(super) struct Run {
+    cancelled: Arc<AtomicBool>,
+    current: Arc<Mutex<Observation>>,
+    worker: Option<thread::JoinHandle<Result<(), String>>>,
+    pub(super) latest: Observation,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Observation {
+    pub(super) elapsed: Option<f64>,
+    pub(super) meters: Option<MeterPass>,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
+        // Never wait for a transport timeout on the UI thread. The worker
+        // holds generation until its private engine has been reaped.
+    }
+}
+
+struct Request {
+    plan: Arc<EnginePlan>,
+    directory: Option<PathBuf>,
+    looping: bool,
+    meters: Option<MeterPass>,
+    log: Log,
+    #[cfg(test)]
+    capture_path: Option<PathBuf>,
+}
+
+fn library() -> Result<PathBuf, String> {
+    if let Some(path) = env::var_os("BLUE_ZMQ_LIBRARY") {
+        let path = PathBuf::from(path);
+        return path
+            .is_absolute()
+            .then_some(path)
+            .ok_or("BLUE_ZMQ_LIBRARY must be an absolute path.".into());
+    }
+    let paths: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "/opt/homebrew/opt/zeromq/lib/libzmq.5.dylib",
+            "/usr/local/opt/zeromq/lib/libzmq.5.dylib",
+        ]
+    } else if cfg!(target_os = "linux") {
+        &[
+            "/usr/lib/x86_64-linux-gnu/libzmq.so.5",
+            "/usr/lib/aarch64-linux-gnu/libzmq.so.5",
+            "/usr/lib64/libzmq.so.5",
+            "/usr/lib/libzmq.so.5",
+        ]
+    } else {
+        &[]
+    };
+    paths.iter().map(PathBuf::from).find(|p| p.is_file()).ok_or(
+        "Set BLUE_ZMQ_LIBRARY to the absolute path of libzmq 4.3.5 for project playback.".into(),
+    )
+}
+
+impl Request {
+    fn perform(
+        mut self,
+        cancelled: Arc<AtomicBool>,
+        current: Arc<Mutex<Observation>>,
+    ) -> Result<(), String> {
+        let engine = executable().map_err(|e| e.to_string())?;
+        let zmq = library()?;
+        let mut pass = 1u64;
+        while !cancelled.load(Ordering::Acquire) {
+            let mut config = EngineConfig::new(engine.clone(), zmq.clone());
+            config.cancelled = cancelled.clone();
+            config.working_directory = self.directory.clone();
+            config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
+            config.project = Some(ProjectOutput {
+                meter_manifest: self.meters.as_ref().map(|m| m.manifest().to_owned()),
+            });
+            #[cfg(test)]
+            {
+                config.capture_path = self.capture_path.clone();
+                config.paced_capture = config.capture_path.is_some();
+            }
+            let mut session = match EngineSession::start_plan(config, &self.plan, pass) {
+                Ok(session) => session,
+                Err(EngineError::UnsupportedCapability(capability))
+                    if pass == 1 && self.compatible() =>
+                {
+                    capture(format!("Engine lacks {capability}. Playing this fixed Score as standalone CSD.\n").as_bytes(),self.log.clone());
+                    return self.fallback(&engine, &cancelled, current);
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "Project Play failed. Check Blue Engine and Csound, then retry. {error}"
+                    ));
+                }
+            };
+            while !cancelled.load(Ordering::Acquire) {
+                let state = session.state().map_err(|e| e.to_string())?;
+                if !state.output.is_empty() {
+                    capture(state.output.as_slice(), self.log.clone());
+                }
+                if let Some(meters) = &self.meters {
+                    if state.meters_unavailable {
+                        meters.invalidate();
+                        capture(
+                            "Mixer meter readings unavailable for this pass.\n".as_bytes(),
+                            self.log.clone(),
+                        );
+                    } else if let Some(window) = state.meters
+                        && let Err(reason) = meters.publish(window)
+                    {
+                        meters.invalidate();
+                        capture(reason.as_bytes(), self.log.clone());
+                    }
+                }
+                let elapsed = state.sample_frames as f64 / state.sample_rate;
+                *current
+                    .lock()
+                    .map_err(|_| "Cannot publish playback position")? = Observation {
+                    elapsed: Some(elapsed),
+                    meters: self.meters.clone(),
+                };
+                if state.lifecycle == Lifecycle::Stopped {
+                    if state.stop_reason != StopReason::Completed
+                        || state.csound_errors != Some(0)
+                        || state.sample_frames == 0
+                    {
+                        return Err(format!(
+                            "Incomplete Score performance ({:?}, {:?} Csound errors, {} frames). {}",
+                            state.stop_reason,
+                            state.csound_errors,
+                            state.sample_frames,
+                            state.last_error
+                        ));
+                    }
+                    break;
+                }
+                thread::park_timeout(Duration::from_millis(16));
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            session.stop().map_err(|e| e.to_string())?;
+            if !self.looping {
+                return Ok(());
+            }
+            pass = pass.checked_add(1).ok_or("Playback pass limit reached")?;
+            if let Some(meters) = &self.meters {
+                self.meters = Some(meters.next().ok_or("Meter pass limit reached")?);
+            }
+            *current
+                .lock()
+                .map_err(|_| "Cannot reset playback position")? = Observation {
+                elapsed: None,
+                meters: self.meters.clone(),
+            };
+        }
+        Ok(())
+    }
+
+    fn compatible(&self) -> bool {
+        !self.looping
+            && self.meters.is_none()
+            && self.plan.controls.is_empty()
+            && self.plan.playback.mixer_gate_bindings.is_none()
+            && self.plan.playback.panner_bindings.is_none()
+    }
+
+    fn fallback(
+        &self,
+        engine: &Path,
+        cancelled: &AtomicBool,
+        current: Arc<Mutex<Observation>>,
+    ) -> Result<(), String> {
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let output = "-odac";
+        #[cfg(test)]
+        let output = if self.capture_path.is_some() {
+            "-n"
+        } else {
+            output
+        };
+        let (mut command, _snapshot) = Performance::stage(
+            engine,
+            &self.plan.playback.csd_text,
+            self.directory.as_deref(),
+            output,
+        )
+        .map_err(|e| e.to_string())?;
+        command.env("CSOUND7RC", "");
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut process =
+            Process::spawn(&mut command, self.log.clone(), None).map_err(|e| e.to_string())?;
+        while !cancelled.load(Ordering::Acquire) {
+            if let Some(status) = process.child.try_wait().map_err(|e| e.to_string())? {
+                if process.draining() {
+                    thread::park_timeout(Duration::from_millis(8));
+                    continue;
+                }
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("Blue Engine exited with {status}"))
+                };
+            }
+            current
+                .lock()
+                .map_err(|_| "Cannot publish fallback playback position")?
+                .elapsed = process.progress.seconds();
+            thread::park_timeout(Duration::from_millis(16));
+        }
+        Ok(())
+    }
+}
+
+impl Run {
+    #[cfg(test)]
+    pub(super) fn measured(plan: EnginePlan, meters: MeterPass, dir: &Path, log: Log) -> Self {
+        Self::start(
+            Request {
+                plan: Arc::new(plan),
+                directory: Some(dir.to_owned()),
+                looping: false,
+                meters: Some(meters),
+                log,
+                capture_path: Some(dir.join("signal.pcm")),
+            },
+            Arc::default(),
+        )
+        .unwrap()
+    }
+
+    fn start(request: Request, generation: Arc<Mutex<()>>) -> io::Result<Self> {
+        let cancelled = Arc::<AtomicBool>::default();
+        let latest = Observation {
+            elapsed: None,
+            meters: request.meters.clone(),
+        };
+        let current = Arc::new(Mutex::new(latest.clone()));
+        let token = cancelled.clone();
+        let observation = current.clone();
+        let worker = thread::Builder::new()
+            .name("blue-project-play".into())
+            .spawn(move || {
+                let _exclusive = generation
+                    .lock()
+                    .map_err(|_| "Previous playback worker failed")?;
+                request.perform(token, observation)
+            })?;
+        Ok(Self {
+            cancelled,
+            current,
+            worker: Some(worker),
+            latest,
+        })
+    }
+}
+
+impl Player {
+    pub(crate) fn start_plan(
+        &mut self,
+        plan: Arc<EnginePlan>,
+        cwd: Option<&Path>,
+        looping: bool,
+        meters: Option<MeterLayout>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active() {
+            return;
+        }
+        self.failed = false;
+        self.reset_messages();
+        let request = Request {
+            plan,
+            directory: cwd.map(Path::to_path_buf),
+            looping,
+            meters: meters.map(|layout| MeterPass::new(layout, next_run())),
+            log: self.log.clone(),
+            #[cfg(test)]
+            capture_path: self.test_capture_path.clone(),
+        };
+        match Run::start(request, self.generation.clone()) {
+            Ok(run) => {
+                self.server = Some(run);
+                self.monitor_run(cx);
+            }
+            Err(error) => self.fail(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn poll_server(&mut self) {
+        let Some(run) = self.server.as_mut() else {
+            return;
+        };
+        let finished = run
+            .worker
+            .as_ref()
+            .is_some_and(thread::JoinHandle::is_finished);
+        run.latest = run
+            .current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        self.position = run.latest.elapsed;
+        if !finished {
+            return;
+        }
+        let mut run = self.server.take().expect("observed server run");
+        self.position = None;
+        match run.worker.take().expect("active server worker").join() {
+            Ok(Ok(())) => self.outcome = Some("Finished".into()),
+            Ok(Err(e)) => self.fail(e),
+            Err(_) => self.fail("Project playback worker failed".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blue_data::project::ProjectDocument;
+
+    fn playback(xml: &str) -> Request {
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(xml, "play.blue", "engine").ok);
+        let plan =
+            blue_host::compile_playback_observed(&doc, &Default::default(), Default::default())
+                .0
+                .unwrap();
+        Request {
+            plan: Arc::new(plan),
+            directory: None,
+            looping: false,
+            meters: None,
+            log: Log::default(),
+            capture_path: None,
+        }
+    }
+
+    const FIXED: &str = include_str!("../../../../rust/fixtures/sine.blue");
+    const AUTOMATED: &str = include_str!("../../../../rust/fixtures/automation-gain.blue");
+
+    #[test]
+    fn standalone_fallback_excludes_loops_and_bound_projects() {
+        let mut request = playback(FIXED);
+        assert!(request.compatible());
+        request.looping = true;
+        assert!(!request.compatible());
+        assert!(!playback(AUTOMATED).compatible());
+    }
+
+    #[test]
+    #[ignore = "requires pre-71 Blue Engine at BLUE_ENGINE_PATH and ZeroMQ, null audio only"]
+    fn old_server_accepts_only_equivalent_standalone_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let play = |xml| {
+            let mut request = playback(xml);
+            request.capture_path = Some(dir.path().join("fallback.pcm"));
+            let log = request.log.clone();
+            let result = request.perform(Arc::default(), Arc::default());
+            (result, log)
+        };
+        let (result, log) = play(FIXED);
+        result.unwrap();
+        let mut player = Player::default();
+        player.log = log;
+        player.refresh_messages();
+        assert!(
+            player.messages().contains("standalone CSD"),
+            "{}",
+            player.messages()
+        );
+        let (result, _) = play(AUTOMATED);
+        assert!(result.unwrap_err().contains("ordinary-terminal-v1"));
+    }
+}

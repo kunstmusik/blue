@@ -3,7 +3,10 @@
 pub mod engine;
 mod java;
 mod media;
-use blue_data::project::{CsdOptions, HostReply, HostRequest, ProjectDocument, RenderCsdResult};
+use blue_data::project::{
+    CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest, ProjectDocument,
+    RenderCsdResult,
+};
 pub use java::JavaConfig;
 pub use media::observe_audio;
 #[cfg(feature = "javascript")]
@@ -88,13 +91,46 @@ pub fn compile_observed_with_options(
     options: &Options,
     csd_options: CsdOptions,
 ) -> (Result<RenderCsdResult, String>, HashMap<String, u32>) {
+    compile_with_media(doc, options, |python, channels, callback| {
+        doc.compile_with_host_audio_layout_and_options(
+            disk,
+            python,
+            channels,
+            csd_options,
+            callback,
+        )
+    })
+}
+
+/// Prepare one Playback pass from a committed document using explicit grants.
+/// Uses the canonical audio root captured at launch. Cancellation or
+/// supersession invalidates both the plan and the observed audio counts.
+pub fn compile_playback_observed(
+    doc: &ProjectDocument,
+    options: &Options,
+    csd_options: CsdOptions,
+) -> (Result<EnginePlan, String>, HashMap<String, u32>) {
+    compile_with_media(doc, options, |python, channels, callback| {
+        doc.compile_playback_with_host(python, channels, csd_options, callback)
+    })
+}
+
+fn compile_with_media<T>(
+    doc: &ProjectDocument,
+    options: &Options,
+    compile: impl for<'a> FnOnce(
+        bool,
+        &HashMap<String, u32>,
+        &'a mut CompileHost<'a>,
+    ) -> Result<T, CompileError>,
+) -> (Result<T, String>, HashMap<String, u32>) {
     let paths = if options.audio_root.is_some() && options.check().is_ok() {
         doc.track_audio_paths()
     } else {
         Vec::new()
     };
     let mut media = media::Media::inspect(paths, options);
-    let result = generate(doc, disk, options, csd_options, &mut media);
+    let result = generate(doc, options, &mut media, compile);
     let validated = media.validate(options);
     (
         result.and_then(|csd| validated.map(|()| csd)),
@@ -102,22 +138,23 @@ pub fn compile_observed_with_options(
     )
 }
 
-fn generate(
+fn generate<T>(
     doc: &ProjectDocument,
-    disk: bool,
     options: &Options,
-    csd_options: CsdOptions,
     media: &mut media::Media,
-) -> Result<RenderCsdResult, String> {
+    compile: impl for<'a> FnOnce(
+        bool,
+        &HashMap<String, u32>,
+        &'a mut CompileHost<'a>,
+    ) -> Result<T, CompileError>,
+) -> Result<T, String> {
     options.check()?;
     #[cfg(feature = "javascript")]
     let mut js = None;
     let mut java = java::Session::default();
-    let result = doc.compile_with_host_audio_layout_and_options(
-        disk,
+    let result = compile(
         options.java.is_some(),
         &media.channels.clone(),
-        csd_options,
         &mut |request| {
             options.check()?;
             match request {
@@ -354,6 +391,46 @@ mod tests {
     }
 
     #[test]
+    fn host_free_playback_without_meters_uses_playback_profile() {
+        let doc = load(SINE);
+        let (plan, channels) =
+            compile_playback_observed(&doc, &Options::default(), CsdOptions::default());
+        let plan = plan.unwrap();
+        assert!(channels.is_empty());
+        assert!(plan.playback.meter_binding_map.is_none());
+        assert_eq!(
+            serde_json::to_value(&plan).unwrap(),
+            serde_json::to_value(doc.to_realtime_engine_plan().unwrap()).unwrap(),
+        );
+        assert_eq!(plan.playhead(0.75), 0.75);
+    }
+
+    #[test]
+    #[cfg(feature = "javascript")]
+    fn playback_uses_explicit_javascript_grant_and_a_fresh_session() {
+        let doc = script(
+            "var counter = (counter || 0) + 1; score = 'i1 0 ' + blueDuration + ' ' + counter;",
+        );
+        let csd_options = CsdOptions::default();
+        let denied = compile_playback_observed(&doc, &Options::default(), csd_options).0;
+        assert!(denied.unwrap_err().contains("JavaScript disabled"));
+        for _ in 0..2 {
+            let (plan, channels) = compile_playback_observed(&doc, &enabled(), csd_options);
+            let csd = plan.unwrap().playback.csd_text;
+            assert!(csd.contains("i1\t0.0\t2\t2"));
+            assert!(csd.contains("out 2"));
+            assert!(channels.is_empty());
+        }
+        let failing = script("throw new Error('unavailable')");
+        assert!(
+            compile_playback_observed(&failing, &enabled(), csd_options)
+                .0
+                .unwrap_err()
+                .contains("unavailable")
+        );
+    }
+
+    #[test]
     #[cfg(feature = "javascript")]
     fn errors_and_interruption_discard_output() {
         let options = enabled();
@@ -415,6 +492,25 @@ mod tests {
             ..Options::default()
         };
         assert!(compile(&doc, false, &options).unwrap().contains("test.wav"));
+        let track = load(&SINE.replace(
+            "  </score>",
+            r#"<trackLayerGroup uniqueId="group"><tracks><track uniqueId="track">
+               <audioClip><audioFile>test.wav</audioFile><numChannels>2</numChannels><duration>1</duration><looping>false</looping></audioClip>
+               </track></tracks></trackLayerGroup></score>"#,
+        ));
+        let csd_options = CsdOptions::default();
+        let java_only = Options {
+            java: Some(JavaConfig::new(PathBuf::new(), root.clone())),
+            ..Options::default()
+        };
+        let (plan, channels) = compile_playback_observed(&track, &java_only, csd_options);
+        let error = plan.unwrap_err();
+        assert!(error.contains("Audio access disabled"), "{error}");
+        assert!(channels.is_empty());
+        let (plan, channels) = compile_playback_observed(&track, &options, csd_options);
+        let path_expected = path.to_str().unwrap().replace('\\', "/");
+        assert!(plan.unwrap().playback.csd_text.contains(&path_expected));
+        assert_eq!(channels, HashMap::from([("test.wav".into(), 2)]));
         let paths = ["test.wav".to_owned(), "missing.wav".to_owned()];
         assert!(observe_audio(&paths, &Options::default()).is_empty());
         let observed = observe_audio(&paths, &options);
@@ -438,6 +534,9 @@ mod tests {
         };
         assert!(observe_audio(&paths, &cancelled).is_empty());
         assert!(compile_observed(&doc, false, &cancelled).0.is_err());
+        let (plan, channels) = compile_playback_observed(&track, &cancelled, csd_options);
+        assert!(plan.unwrap_err().contains("cancelled"));
+        assert!(channels.is_empty());
         let inner = root.join("inner");
         fs::create_dir(&inner).unwrap();
         assert_eq!(
@@ -449,9 +548,26 @@ mod tests {
             ..Options::default()
         };
         assert!(observe_audio(&["../test.wav".to_owned()], &restricted).is_empty());
+        let outside = load(
+            &SINE
+                .replace(
+                    "<score>i1 0 2 440 0.2</score>",
+                    "<soundFileName>../test.wav</soundFileName>",
+                )
+                .replace("GenericScore", "AudioFile"),
+        );
+        assert!(
+            compile_playback_observed(&outside, &restricted, csd_options)
+                .0
+                .unwrap_err()
+                .contains("inside the audio root")
+        );
         fs::write(path, &bytes[..44]).unwrap();
         assert!(observe_audio(&paths, &options).is_empty());
         assert!(compile(&doc, false, &options).is_err());
+        let (plan, channels) = compile_playback_observed(&track, &options, csd_options);
+        assert!(plan.is_err());
+        assert!(channels.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 }

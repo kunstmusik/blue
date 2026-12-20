@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <string>
 #include <string_view>
@@ -74,6 +75,13 @@ void appendUint64LE(std::string& output, uint64_t value) {
     for (unsigned int index = 0; index < sizeof(value); ++index) {
         output.push_back(static_cast<char>((value >> (index * 8)) & 0xffu));
     }
+}
+
+void appendFloatLE(std::string& output, float value) {
+    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    appendUint32LE(output, bits);
 }
 
 void appendDoubleLE(std::string& output, double value) {
@@ -511,6 +519,41 @@ bool ZmqHandler::processOne() {
                 break;
             }
 
+            case Command::PREPARE_METER_WINDOWS:
+                if (!qualifiedStartupOwner_) {
+                    resp = Response::error("Meter windows require an owned ordinary engine");
+                } else if (engine_.prepareMeterWindows(req.payload)) {
+                    resp = Response::ok();
+                } else {
+                    resp = Response::error(engine_.getLastError());
+                }
+                break;
+
+            case Command::READ_METER_WINDOWS: {
+                if (req.payload.size() != 16) {
+                    resp = Response::error("Invalid meter window read request");
+                    break;
+                }
+                const auto passId = readUint64LE(req.payload.data());
+                const auto ack = readUint64LE(req.payload.data() + 8);
+                auto frame = engine_.readMeterWindows(passId, ack);
+                if (!frame) {
+                    resp = Response::error("Meter window pass or acknowledgement does not match");
+                    break;
+                }
+                std::string bytes;
+                bytes.reserve(16 + frame->lanes.size() * 3 * sizeof(float));
+                appendUint64LE(bytes, passId);
+                appendUint64LE(bytes, frame->sequence);
+                for (const auto &lane : frame->lanes) {
+                    appendFloatLE(bytes, lane.rms);
+                    appendFloatLE(bytes, lane.peak);
+                    appendFloatLE(bytes, lane.maxPeak);
+                }
+                resp = Response::ok(std::move(bytes));
+                break;
+            }
+
             case Command::COMPILE_ORC: {
                 CsoundEngine::ChannelWriteReceipt retired;
                 const bool compiled = engine_.compileOrc(req.payload, &retired);
@@ -524,7 +567,7 @@ bool ZmqHandler::processOne() {
             }
 
             case Command::READ_SCORE:
-                if (engine_.readScore(req.payload)) {
+                if (engine_.readScore(req.payload, qualifiedStartupOwner_)) {
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
@@ -1204,7 +1247,10 @@ std::string ZmqHandler::serializeStateSnapshot(const EngineStateSnapshot &snapsh
     json += "\"sampleRate\":" + std::to_string(snapshot.sampleRate) + ",";
     json += "\"ksmps\":" + std::to_string(snapshot.ksmps) + ",";
     json += "\"sequence\":" + std::to_string(snapshot.sequence) + ",";
-    json += "\"lastError\":\"" + escapeJsonString(snapshot.lastError) + "\"";
+    json += "\"passId\":" + std::to_string(snapshot.passId) + ",";
+    json += "\"csoundErrors\":";
+    json += snapshot.csoundErrors ? std::to_string(*snapshot.csoundErrors) : "null";
+    json += ",\"lastError\":\"" + escapeJsonString(snapshot.lastError) + "\"";
     json += "}";
     return json;
 }

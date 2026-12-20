@@ -1,4 +1,8 @@
-use blue_data::project::{EngineControl, EngineControlPolicy, EngineCurve, ProjectDocument};
+use blue_data::project::{
+    CsdOptions, EngineControl, EngineControlPolicy, EngineCurve, HostReply, HostRequest,
+    ProjectDocument,
+};
+use std::collections::HashMap;
 
 const GAIN: &str = include_str!("../../../fixtures/automation-gain.blue");
 const RANGE: &str = "<renderStartTime>3</renderStartTime><renderEndTime>3.5</renderEndTime>";
@@ -98,6 +102,122 @@ fn binds_the_unique_owner_and_exact_decimal_without_changing_numeric_playback() 
 }
 
 #[test]
+fn host_playback_binds_returned_score_instrument_and_meters_in_compile_order() {
+    let xml = range(
+        &map(
+            &curve_xml("0.2500"),
+            r#"<tempoPoint beat="0" tempo="120"/>"#,
+        ),
+        "<renderStartTime>1</renderStartTime>",
+    )
+    .replace("GenericInstrument", "PythonInstrument")
+    .replace(
+        "GenericScore\"",
+        "PythonObject\" onLoadProcessable=\"true\"",
+    )
+    .replace(
+        "<score>i1 0 6</score>",
+        "<pythonCode>first</pythonCode>",
+    )
+    .replace(
+        "<soundLayer name=\"Layer 2\"/>",
+        r#"<soundLayer name="Layer 2"><soundObject type="blue.soundObject.PythonObject" onLoadProcessable="true">
+           <startTime>2</startTime><subjectiveDuration>2</subjectiveDuration>
+           <pythonCode>second</pythonCode>
+           </soundObject></soundLayer>"#,
+    );
+    let mut doc = load(&xml);
+    let before = doc.project().unwrap().save_xml();
+    let mut requests = Vec::new();
+    let options = CsdOptions {
+        emit_metering: true,
+    };
+    let plan = doc
+        .compile_playback_with_host(true, &HashMap::new(), options, &mut |request| {
+            let HostRequest::Script {
+                language,
+                phase,
+                code,
+                ..
+            } = request
+            else {
+                panic!("{request:?}");
+            };
+            assert_eq!(language, "python");
+            let text = match (phase.as_str(), code.as_str()) {
+                ("onLoad", _) => "",
+                ("score", "first") => "i1 2 1 11",
+                ("score", "second") => "i1 0 1 22",
+                ("instrument", _) => "aHosted poscil 0.3, 440\nblueMixerOut aHosted, aHosted",
+                _ => panic!("Unexpected {phase}: {code}"),
+            };
+            requests.push((
+                phase,
+                if code.starts_with("aTone") {
+                    "voice".into()
+                } else {
+                    code
+                },
+            ));
+            Ok(HostReply::Text { text: text.into() })
+        })
+        .unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|(phase, code)| (phase.as_str(), code.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("onLoad", "first"),
+            ("onLoad", "second"),
+            ("score", "first"),
+            ("score", "second"),
+            ("instrument", "voice")
+        ],
+    );
+    let csd = &plan.playback.csd_text;
+    assert!(csd.contains("t 0 120.0"), "{csd}");
+    assert!(csd.contains("i1\t3.0\t2\t11"), "{csd}");
+    assert!(csd.contains("i1\t1.0\t2\t22"), "{csd}");
+    assert!(csd.contains("aHosted poscil 0.3, 440"), "{csd}");
+    let control = gain(&plan.controls);
+    assert_eq!(control.resolution, "0.2500");
+    assert!(csd.contains(&format!(r#"{0} chnexport "{0}", 3"#, control.channel)));
+    assert_eq!(plan.playhead(0.5), 2.0);
+    assert_eq!(
+        control.automation.as_ref().unwrap().points,
+        [(0., -6.), (0.5, -6.), (1.5, -18.), (2.5, -18.)]
+    );
+    let meters = plan.playback.meter_binding_map.as_ref().unwrap();
+    assert_eq!(meters.nchnls, 2);
+    assert_eq!(meters.entries.len(), 2);
+    for entry in &meters.entries {
+        for lane in 0..meters.nchnls {
+            for quantity in ["rms", "peak"] {
+                let name = format!("\"bm_meter_{quantity}_{}_{lane}\"", entry.csd_key);
+                assert_eq!(csd.matches(&name).count(), 2, "{name}");
+            }
+        }
+    }
+    assert_eq!(doc.project().unwrap().save_xml(), before);
+
+    let error = doc
+        .compile_playback_with_host(true, &HashMap::new(), options, &mut |_| {
+            Err("unavailable".into())
+        })
+        .unwrap_err();
+    assert!(error.message.contains("python onLoad: unavailable"));
+    assert_eq!(doc.project().unwrap().save_xml(), before);
+    assert!(!doc.load_xml("<", "invalid.blue", "test").ok);
+    assert!(
+        doc.compile_playback_with_host(true, &HashMap::new(), options, &mut |_| panic!(
+            "invalid load"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
 fn cut_keeps_the_next_endpoint_and_fresh_passes_rebase() {
     let xml = curve_xml("-1");
     let plan = load(&range(&xml, RANGE)).to_realtime_engine_plan().unwrap();
@@ -150,11 +270,19 @@ fn fixed_pass_distinguishes_seeded_finished_and_manual_controls() {
             true,
         ),
     ] {
-        let plan = load(&xml).to_realtime_engine_plan().unwrap();
-        let control = gain(&plan.controls);
-        assert_eq!(control.value, value);
-        assert_eq!(control.manual_locked, manual_locked);
-        assert!(control.automation.is_none());
+        let doc = load(&xml);
+        let direct = doc.to_realtime_engine_plan().unwrap();
+        let hosted = doc
+            .compile_playback_with_host(false, &HashMap::new(), CsdOptions::default(), &mut |_| {
+                panic!("Unexpected host request")
+            })
+            .unwrap();
+        for plan in [direct, hosted] {
+            let control = gain(&plan.controls);
+            assert_eq!(control.value, value);
+            assert_eq!(control.manual_locked, manual_locked);
+            assert!(control.automation.is_none());
+        }
     }
 }
 

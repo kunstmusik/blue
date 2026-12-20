@@ -1,23 +1,10 @@
 #pragma once
 
-#include "CsoundTypes.h"
+#include "MeterTaps.h"
 
-#include <cstddef>
 #include <memory>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <vector>
 
 namespace blue {
-
-struct OneShotMeterRequest {
-  size_t outputs = 0;
-  std::vector<std::string> keys;
-};
-
-constexpr size_t kMaxOneShotMeterRequestBytes = 6 + 256 * (42 + 1) - 1;
-std::optional<OneShotMeterRequest> parseOneShotMeterRequest(std::string_view);
 
 // One pass reserves the inherited meter endpoint and owns its sender. Csound pointers
 // are only touched by the thread doing the one-shot performance.

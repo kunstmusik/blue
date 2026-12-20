@@ -223,15 +223,15 @@ fn metered_play_hands_the_exact_host_result_to_one_current_pass(cx: &mut TestApp
             let request = shell.player.update(cx, |p, _| p.prepare());
             let result = snapshot.compile(request.clone(), Default::default());
             let original = result.result.as_ref().unwrap().clone();
-            assert!(original.contains("bm_meter_peak_0_0"));
+            assert!(original.playback.csd_text.contains("bm_meter_peak_0_0"));
             shell.finish_project_playback(
                 &request,
                 result,
                 window,
                 cx,
-                |_, csd, scope, meters, _| {
+                |_, plan, scope, meters, _| {
                     starts += 1;
-                    assert_eq!(csd, original);
+                    assert!(std::sync::Arc::ptr_eq(&plan, &original));
                     assert!(scope.looping());
                     assert_eq!(
                         scope.directory().unwrap().canonicalize().unwrap(),
@@ -249,7 +249,10 @@ fn metered_play_hands_the_exact_host_result_to_one_current_pass(cx: &mut TestApp
                     assert_eq!(layout.nchnls(), 2);
                 },
             );
-            assert_eq!(project.read(cx).csd().unwrap().as_ref(), original.as_str());
+            assert_eq!(
+                project.read(cx).csd().unwrap().as_ref(),
+                original.playback.csd_text.as_str()
+            );
             assert!(project.read(cx).mono_track("mono-track"));
             assert!(!shell.player.read(cx).active());
         })
@@ -286,7 +289,7 @@ fn audio_only_project_reobserves_sources_and_save_as_revokes_the_grant(cx: &mut 
     assert!(options.java.is_none() && !options.javascript);
     let snapshot = cx.read(|cx| project.read(cx).playback_snapshot().unwrap());
     let completion = snapshot.compile(Default::default(), Default::default());
-    let original = completion.result.as_ref().unwrap();
+    let original = &completion.result.as_ref().unwrap().playback.csd_text;
     assert_eq!(completion.host_channels.as_ref().unwrap()["mono.wav"], 1);
     let layout = completion.meter_layout.as_ref().unwrap();
     assert_eq!(layout.nchnls(), 2);
@@ -348,13 +351,20 @@ fn audio_only_project_reobserves_sources_and_save_as_revokes_the_grant(cx: &mut 
         assert!(editor.host_snapshot().is_none());
         assert!(!editor.mono_track("mono-track"));
         assert!(editor.csd().is_none());
-        assert!(!shell.read(cx).can_toggle_playback(cx));
+        assert!(shell.read(cx).can_toggle_playback(cx));
     });
     assert!(
         !fs::read_to_string(new_path)
             .unwrap()
             .contains(root.to_str().unwrap())
     );
+    view.update(|window, cx| shell.update(cx, |s, cx| s.toggle_csd(window, cx)));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let player = shell.read(cx).player.read(cx);
+        assert!(player.failed);
+        assert!(player.messages().contains("Audio access disabled"));
+    });
     assert_history(cx, &project, false, None);
 }
 
@@ -476,6 +486,11 @@ fn a_late_layout_reply_cannot_update_a_retired_workbench(cx: &mut TestAppContext
         write_signal(&dir.path().join("mono.wav"), 2);
         view.update(|window, cx| {
             project.update(cx, |p, cx| p.refresh_media(cx));
+            shell
+                .read(cx)
+                .player
+                .clone()
+                .update(cx, |player, _| player.prepare());
             if replace {
                 window.replace_root(cx, |window, cx| {
                     let welcome = cx.new(|cx| crate::welcome::Welcome::new(window, cx));
@@ -486,6 +501,7 @@ fn a_late_layout_reply_cannot_update_a_retired_workbench(cx: &mut TestAppContext
             }
         });
         cx.run_until_parked();
+        assert!(!cx.read(|cx| shell.read(cx).player.read(cx).active()));
         assert!(cx.read(|cx| project.read(cx).mono_track("mono-track")));
         drop(shell);
     }

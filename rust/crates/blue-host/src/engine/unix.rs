@@ -146,6 +146,7 @@ struct OwnedChild {
     child: Child,
     log: UnixStream,
     tail: Vec<u8>,
+    pending: usize,
     reaped: bool,
     hard_abort: bool,
 }
@@ -178,13 +179,8 @@ impl OwnedChild {
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)
-            .env("CSOUND7RC", "")
-            .env_remove("BLUE_EXAMPLE_MASTER_CAPTURE_PATH")
-            .env_remove("BLUE_EXAMPLE_MASTER_CAPTURE_PACED")
-            .env_remove("BLUE_LIVE_MIXER_CAPTURE_PATH")
-            .env_remove("BLUE_SHARED_PLAYBACK_CAPTURE_PATH")
-            .env_remove("BLUE_SHARED_PLAYBACK_TEST_PROFILE")
-            .env_remove("BLUE_RUNTIME_SCORE_TEST_PROFILE");
+            .env("CSOUND7RC", "");
+        super::clear_engine_profiles(&mut command);
         if let Some(directory) = &config.working_directory {
             command.current_dir(directory);
         }
@@ -206,6 +202,7 @@ impl OwnedChild {
             child,
             log,
             tail: Vec::new(),
+            pending: 0,
             reaped: false,
             hard_abort: false,
         })
@@ -220,6 +217,7 @@ impl OwnedChild {
                     let trim = (self.tail.len() + n).saturating_sub(LOG_TAIL);
                     self.tail.drain(..trim);
                     self.tail.extend_from_slice(&buffer[..n]);
+                    self.pending = (self.pending + n).min(self.tail.len());
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -315,8 +313,10 @@ struct Peer<'a> {
     deadline: Duration,
     cancellation: &'a Cancellation,
     clean: bool,
+    created: bool,
     sequence: u64,
     event_sequence: u64,
+    observations: super::observation::Observations,
 }
 
 impl<'a> Peer<'a> {
@@ -350,8 +350,10 @@ impl<'a> Peer<'a> {
             deadline: request_timeout,
             cancellation,
             clean: true,
+            created: false,
             sequence: 0,
             event_sequence: 0,
+            observations: Default::default(),
         })
     }
 
@@ -452,29 +454,48 @@ impl<'a> Peer<'a> {
     fn admit(
         &mut self,
         program: EngineProgram,
-        capture: bool,
+        config: &EngineConfig,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut expected = protocol::LAUNCH_QUERY.to_vec();
         expected.push(b':');
         expected.extend_from_slice(self.private.name.as_bytes());
-        protocol::capabilities(self.send(Request::Capabilities, &[], deadline)?)?;
+        let capabilities =
+            protocol::capabilities(self.send(Request::Capabilities, &[], deadline)?)?;
         if self.send(Request::LaunchName, protocol::LAUNCH_QUERY, deadline)? != expected {
             self.child.hard_abort = true;
             return Err(EngineError::WrongPeer);
         }
+        // Local socket cleanup and remote mutation require distinct proofs.
         self.private.verified = true;
+        if let Some(project) = &config.project {
+            self.observations = super::observation::Observations::project(
+                &capabilities,
+                project.meter_manifest.as_deref(),
+            )?;
+        }
         let writer = self.private.writer;
         let mut create = writer.to_vec();
         create.extend_from_slice(self.private.name.as_bytes());
         protocol::ack(self.send(Request::Create, &create, deadline)?)?;
-        for option in [
-            b"-+rtaudio=null".as_slice(),
-            b"-+rtmidi=null",
-            b"-d",
-            if capture { b"-n".as_slice() } else { b"-odac" },
-        ] {
-            protocol::ack(self.send(Request::Option, option, deadline)?)?;
+        self.created = true;
+        let capture = config.capture_path.is_some();
+        let options: &[&str] = if config.project.is_some() && !capture {
+            &["-d", "-+msg_color=0", "-odac"]
+        } else {
+            &[
+                "-+rtaudio=null",
+                "-+rtmidi=null",
+                "-d",
+                if capture && !config.paced_capture {
+                    "-n"
+                } else {
+                    "-odac"
+                },
+            ]
+        };
+        for option in options {
+            protocol::ack(self.send(Request::Option, option.as_bytes(), deadline)?)?;
         }
         protocol::ack(self.send(Request::Compile, program.orchestra.as_bytes(), deadline)?)?;
         let curves: Vec<_> = program
@@ -503,6 +524,13 @@ impl<'a> Peer<'a> {
         // Csound publishes chnexport bindings during internal start. The
         // qualified request validates that table, seeds all values and only
         // then launches the performer. No SET_CHANNEL staging masks exports.
+        if let Some(manifest) = config
+            .project
+            .as_ref()
+            .and_then(|p| p.meter_manifest.as_deref())
+        {
+            protocol::ack(self.send(Request::PrepareMeters, manifest.as_bytes(), deadline)?)?;
+        }
         let start = protocol::qualified_start(&writer, &program.channels);
         protocol::ack(self.send(Request::Start, &start, deadline)?)?;
         let state = self.state(deadline)?;
@@ -516,6 +544,7 @@ impl<'a> Peer<'a> {
 
     fn state(&mut self, deadline: Instant) -> Result<EngineState, EngineError> {
         let state = protocol::state(self.send(Request::State, &[], deadline)?)?;
+        self.observations.observe(&state)?;
         if state.sequence < self.sequence {
             return Err(EngineError::Protocol("stale lifecycle sequence"));
         }
@@ -564,7 +593,31 @@ impl<'a> Peer<'a> {
             };
             let deadline = Instant::now() + self.deadline;
             let result = match action {
-                Action::State => self.state(deadline),
+                Action::State => {
+                    let mut state = self.state(deadline)?;
+                    let tail = &self.child.tail;
+                    state.output = tail[tail.len() - self.child.pending..].to_vec();
+                    self.child.pending = 0;
+                    if let Some(bytes) = self.observations.meter_request() {
+                        // Keep transport and peer errors fatal. A well-framed
+                        // but unusable meter reply cannot invalidate the Score.
+                        let window = match self.send(Request::ReadMeters, &bytes, deadline) {
+                            Ok(reply) => {
+                                let payload = reply.to_vec();
+                                self.observations.meter_reply(&payload).ok()
+                            }
+                            Err(EngineError::Rejected { .. }) => None,
+                            Err(error) => return Err(error),
+                        };
+                        if let Some(reading) = window {
+                            state.meters = reading;
+                        } else {
+                            self.observations.disable_meters();
+                            state.meters_unavailable = true;
+                        }
+                    }
+                    Ok(state)
+                }
                 Action::Set(name, value) => {
                     if let Err(error) = protocol::validate_channel(&name, value) {
                         let _ = answer.send(Err(error));
@@ -592,7 +645,7 @@ impl<'a> Peer<'a> {
     }
 
     fn cleanup(&mut self) -> Result<(), EngineError> {
-        if !self.private.verified || !self.clean {
+        if !self.created || !self.clean {
             return Ok(());
         }
         // No new socket or reconnection is permitted. The established pipe
@@ -664,19 +717,25 @@ pub(super) fn run(
             deadline,
             config.request_timeout,
         )?;
-        let outcome = peer
-            .admit(
-                program,
-                config.capture_path.is_some() && !config.paced_capture,
-                deadline,
-            )
-            .and_then(|_| {
-                if report.send(peer.private.name.clone()).is_ok() {
-                    peer.actions(input)
-                } else {
-                    Ok(())
+        let outcome = peer.admit(program, &config, deadline).and_then(|_| {
+            if report.send(peer.private.name.clone()).is_ok() {
+                peer.actions(input)
+            } else {
+                Ok(())
+            }
+        });
+        let outcome = outcome.map_err(|mut error| {
+            if config.project.is_some() {
+                peer.child.drain();
+                if let EngineError::Performance(message) | EngineError::Rejected { message, .. } =
+                    &mut error
+                {
+                    message.push('\n');
+                    message.push_str(&String::from_utf8_lossy(&peer.child.tail));
                 }
-            });
+            }
+            error
+        });
         // Preserve the main diagnostic over a secondary teardown error.
         let cleanup = peer.cleanup();
         if peer.private.unchanged().is_err() {
@@ -684,8 +743,9 @@ pub(super) fn run(
         }
         outcome.and(cleanup)
     };
-    let reaped = child.reap();
-    outcome.and(reaped)
+    // A fallback is safe only after confirmed child exit.
+    child.reap()?;
+    outcome
 }
 
 #[cfg(test)]

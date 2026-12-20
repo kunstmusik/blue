@@ -110,6 +110,41 @@ impl ProjectDocument {
         options: CsdOptions,
         host: &'a mut super::CompileHost<'a>,
     ) -> Result<RenderCsdResult, CompileError> {
+        let profile = if disk {
+            Profile::Disk
+        } else {
+            Profile::Realtime
+        };
+        self.compile_host_profile(profile, python_processor, channels, options, host)
+    }
+
+    /// Compile one ordinary playback pass with the supplied host services.
+    /// Its Score, controls, clock and meters all come from this compilation.
+    pub fn compile_playback_with_host<'a>(
+        &self,
+        python_processor: bool,
+        channels: &HashMap<String, u32>,
+        options: CsdOptions,
+        host: &'a mut super::CompileHost<'a>,
+    ) -> Result<super::EnginePlan, CompileError> {
+        let playback = self.compile_host_profile(
+            Profile::Playback,
+            python_processor,
+            channels,
+            options,
+            host,
+        )?;
+        self.bind_engine_plan(playback)
+    }
+
+    fn compile_host_profile<'a>(
+        &self,
+        profile: Profile,
+        python_processor: bool,
+        channels: &HashMap<String, u32>,
+        options: CsdOptions,
+        host: &'a mut super::CompileHost<'a>,
+    ) -> Result<RenderCsdResult, CompileError> {
         let project = self.compilable()?;
         let mut session = super::host::Session {
             callback: Some(host),
@@ -117,16 +152,7 @@ impl ProjectDocument {
             track_channels: HashMap::new(),
         };
         project.score.on_load(project.live.sounds(), &mut session)?;
-        project.compile_session(
-            if disk {
-                Profile::Disk
-            } else {
-                Profile::Realtime
-            },
-            options,
-            &mut session,
-            channels,
-        )
+        project.compile_session(profile, options, &mut session, channels)
     }
 
     fn compilable(&self) -> Result<&BlueData, CompileError> {

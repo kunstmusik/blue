@@ -139,6 +139,12 @@ The [audio check](parity/audio.mjs) renders trusted fixtures including a line-co
 
 The [host interface](../openspec/specs/host-execution/evidence.md) keeps both the parser and normal compiler independent of runtimes. A native caller can pass a callback to `ProjectDocument::compile_with_host(disk, host)` or use [blue-host](crates/blue-host/src/lib.rs). For typed PythonProcessor requests use `compile_with_host_options(disk, python_processor, host)` and enable the flag only when the host supports it. Each compile gets a fresh session. Only enable capabilities for trusted inputs.
 
+Native project Play uses `blue_host::compile_playback_observed` to produce
+one ordinary Playback plan, including its control definitions and optional
+meter bindings, from the same compile. `blue_host::engine::EngineSession`
+can run that plan on an owned Blue Engine server. The native adapter owns
+engine transport and process access. See [GPUI project playback](../docs/blue-engine.md#gpui-project-playback).
+
 ```sh
 pnpm rust:host --disk rust/fixtures/sine.blue > example.csd
 pnpm rust:host --javascript rust/fixtures/scripted.blue > scripted.csd
@@ -183,7 +189,18 @@ node rust/toolchain.mjs portable test --locked -p blue-host --lib engine:: -- --
 node rust/toolchain.mjs portable test --locked -p blue-host --test realtime_automation -- --ignored --nocapture --test-threads=1
 ```
 
-The tests open a private IPC server with null output and a disposable working directory. They measure the fixture's stereo master, compare disk and frozen playback, test fresh and cut starts, and try a manual write during paced playback. Supply `LIBCSOUND_PATH` for a non-default runtime. The client currently targets macOS and Linux. It resolves the public C ABI from a host-supplied [ZeroMQ library](https://github.com/zeromq/libzmq/tree/v4.3.5) (MPL-2.0). No additional library enters the app or WASM bundle. Keep the native engine's [existing license and source obligations](../native/blue-engine/THIRD_PARTY_NOTICES.md).
+The tests open a private IPC server with null output and a disposable
+working directory. They measure the fixture's stereo master, compare disk
+and frozen playback, test fresh and cut starts, and try a manual write
+during paced playback. Supply `LIBCSOUND_PATH` for a non-default runtime.
+
+The same native client serves GPUI project Play on macOS and Linux. It
+resolves the public C ABI from a host-supplied
+[libzmq 4.3.5 shared library](https://github.com/zeromq/libzmq/tree/v4.3.5)
+(MPL-2.0). The local desktop bundle stages the separate engine executable.
+It leaves the client-side shared library to the host. Keep the native
+engine's [existing license and source obligations](../native/blue-engine/THIRD_PARTY_NOTICES.md)
+for the code it ships.
 
 ## Standalone builds
 

@@ -1,3 +1,5 @@
+mod server_playback;
+
 use super::Workbench;
 use crate::{csound, editor::Source, project::PlaybackCompletion};
 use gpui_kit::{
@@ -196,7 +198,7 @@ fn project_input(xml: &str) -> (tempfile::TempDir, crate::Input) {
     (dir, input)
 }
 
-fn rejected(cx: &mut TestAppContext, xml: &str, reason: &str) {
+fn rejected(cx: &mut TestAppContext, xml: &str, reason: &str, failure: Option<&str>) {
     let (_dir, input) = project_input(xml);
     let crate::Input::Project(preview) = &input else {
         panic!()
@@ -209,30 +211,42 @@ fn rejected(cx: &mut TestAppContext, xml: &str, reason: &str) {
     );
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
-    cx.update(|window, cx| assert!(!window.is_action_available(&crate::ToggleCsd, cx)));
+    cx.update(|window, cx| {
+        assert_eq!(
+            window.is_action_available(&crate::ToggleCsd, cx),
+            failure.is_some()
+        );
+    });
     click_transport(cx, "blue-play");
-    cx.simulate_keystrokes(crate::RUN_KEY);
     cx.run_until_parked();
     cx.update(|_, cx| {
         let shell = shell.read(cx);
         assert!(matches!(shell.playback, super::Playback::Project(_)));
         let player = shell.player.read(cx);
-        assert_eq!(player.status(), "Ready");
-        assert!(player.messages().is_empty());
+        assert!(!player.active());
+        if let Some(message) = failure {
+            assert!(player.failed);
+            assert!(player.messages().contains(message), "{}", player.messages());
+            assert!(shell.can_toggle_playback(cx));
+        } else {
+            assert_eq!(player.status(), "Ready");
+            assert!(player.messages().is_empty());
+        }
     });
 }
 
 #[gpui::test]
 fn failed_load_disables_project_playback(cx: &mut TestAppContext) {
-    rejected(cx, "<broken>", "syntax");
+    rejected(cx, "<broken>", "syntax", None);
 }
 
 #[gpui::test]
-fn failed_compile_disables_project_playback(cx: &mut TestAppContext) {
+fn failed_compile_reports_the_error_and_keeps_play_available(cx: &mut TestAppContext) {
     rejected(
         cx,
         &SINE.replace("i1 0 2 440 0.2", "i1 0 invalid"),
         "Cannot generate CSD",
+        Some("supported p-fields"),
     );
 }
 
@@ -504,7 +518,7 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
         assert!(!preview.read(cx).pending(cx));
         shell.update(cx, |shell, cx| {
             shell.toggle_csd(window, cx);
-            assert_eq!(shell.player.read(cx).status(), "Ready");
+            assert_eq!(shell.player.read(cx).status(), "Generating CSD…");
             shell.project_command(Command::Undo, window, cx);
             assert!(
                 preview
@@ -516,10 +530,11 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
             assert!(!preview.read(cx).history().unwrap().dirty());
             shell.project_command(Command::Redo, window, cx);
             assert!(preview.read(cx).csd().is_none());
-            assert_eq!(shell.player.read(cx).status(), "Ready");
+            assert_eq!(shell.player.read(cx).status(), "Stopped");
         });
     });
     cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(shell.read(cx).player.read(cx).status(), "Stopped"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), SINE);
 }
 
@@ -921,7 +936,127 @@ fn a_script_without_java_opt_in_never_starts_playback(cx: &mut TestAppContext) {
         "<score>i1 0 2 440 0.2</score>",
         "<pythonCode>score = 'i1 0 2 440 0.2'</pythonCode>",
     );
-    rejected(cx, &xml, "requires an external score runtime");
+    rejected(
+        cx,
+        &xml,
+        "requires an external score runtime",
+        Some("Java execution disabled"),
+    );
+}
+
+#[gpui::test]
+fn editable_project_prepares_the_committed_curve_and_range_with_meters_off(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automation.blue");
+    let xml = include_str!("../../../../rust/fixtures/automation-gain.blue")
+        .replace("automationEnabled=\"false\"", "automationEnabled=\"true\"")
+        .replace(
+            "<score>\n    <soundObject",
+            "<score><timeContext><tempoMap><enabled>true</enabled>\
+             <tempoPoint beat=\"0\" tempo=\"120\"/>\
+             </tempoMap></timeContext>\n    <soundObject",
+        )
+        .replace(
+            "</blueData>",
+            "<renderStartTime>3</renderStartTime><renderEndTime>5</renderEndTime>\
+             <loopRendering>true</loopRendering></blueData>",
+        );
+    std::fs::write(&path, &xml).unwrap();
+    let editor = crate::project::ProjectEditor::open(path.clone(), true);
+    let (shell, cx) = open_input(cx, editor.into());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(window.is_action_available(&crate::ToggleCsd, cx));
+        shell.update(cx, |shell, cx| {
+            let super::Playback::Project(project) = &shell.playback else {
+                panic!("expected editable project");
+            };
+            let editor = project.read(cx);
+            assert!(editor.history().is_some());
+            let before = editor.csd().unwrap();
+            assert_eq!(editor.transport().unwrap().patch.range.end, 5.);
+            let captured = editor.playback_scope().unwrap();
+            let token = shell.player.update(cx, |p, _| p.prepare());
+            let snapshot = project.read(cx).playback_snapshot().unwrap();
+            assert!(!snapshot.has_host());
+            let completion = snapshot.compile(token.clone(), Default::default());
+            let plan = completion.result.as_ref().unwrap().clone();
+            assert!(completion.host_channels.is_none());
+            let mut starts = 0;
+            shell.finish_project_playback(
+                &token,
+                completion,
+                window,
+                cx,
+                |_, started, scope, meters, _| {
+                    starts += 1;
+                    assert!(std::sync::Arc::ptr_eq(&started, &plan));
+                    assert!(scope.matches_plan(&started));
+                    assert_eq!(scope, &captured);
+                    assert_eq!(scope.directory(), path.parent());
+                    assert!(scope.looping());
+                    assert!(meters.is_none());
+                    assert!(started.playback.meter_binding_map.is_none());
+                    assert_eq!(started.render_start, 3.);
+                    assert_eq!(started.playhead(0.25), 3.5);
+                    let gain = started
+                        .controls
+                        .iter()
+                        .find(|control| control.parameter_id == "study-gain")
+                        .unwrap();
+                    assert!(gain.manual_locked);
+                    assert_eq!(gain.value, -12.);
+                    assert_eq!(gain.automation.as_ref().unwrap().points[1], (0.5, -18.));
+                },
+            );
+            assert_eq!(starts, 1);
+            assert_eq!(project.read(cx).csd(), Some(before));
+            assert!(!project.read(cx).history().unwrap().dirty());
+        });
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), xml);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_JAVA_JAR and companion pythonLib"]
+fn authorized_java_compiles_an_editable_playback_snapshot(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("authorized.blue");
+    let xml = SINE
+        .replace(
+            "GenericScore\"",
+            "PythonObject\" onLoadProcessable=\"true\"",
+        )
+        .replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<pythonCode>counter = globals().get('counter', 0) + 1\n\
+             score = 'i1 0 2 %d 0.2' % (counter * 275)</pythonCode>",
+        );
+    std::fs::write(&path, &xml).unwrap();
+    let jar = std::env::var_os("BLUE_JAVA_JAR").expect("Set BLUE_JAVA_JAR to the helper JAR");
+    let editor =
+        crate::project::ProjectEditor::with_runtime(path.clone(), true, Some(jar.into()), None);
+    let (shell, cx) = open_input(cx, editor.into());
+    cx.run_until_parked();
+    let snapshot = cx.update(|_, cx| {
+        let super::Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let editor = project.read(cx);
+        assert!(editor.history().is_some());
+        let (host, _) = editor.host_snapshot().unwrap();
+        assert!(!host.javascript);
+        assert!(host.audio_root.is_none());
+        editor.playback_snapshot().unwrap()
+    });
+    let completion = snapshot.compile(Default::default(), Default::default());
+    let plan = completion.result.unwrap();
+    assert!(completion.scope.matches_plan(&plan));
+    assert_eq!(completion.scope.directory(), path.parent());
+    assert!(plan.playback.csd_text.contains("i1\t0.0\t2\t550\t0.2"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), xml);
 }
 
 #[gpui::test]
@@ -946,11 +1081,11 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
                 panic!()
             };
             assert!(preview.read(cx).history().is_none());
-            let (_, doc) = preview.read(cx).host_snapshot().unwrap();
-            let csd = doc.to_csd().unwrap();
-            let scope = preview.read(cx).playback_scope().unwrap();
+            let snapshot = preview.read(cx).playback_snapshot().unwrap();
+            let playback = snapshot.compile(Default::default(), Default::default());
+            let plan = playback.result.unwrap();
             let completion = |result| PlaybackCompletion {
-                scope: scope.clone(),
+                scope: playback.scope.clone(),
                 result,
                 meter_layout: None,
                 host_channels: Some(Default::default()),
@@ -970,7 +1105,7 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
             let retry = prepare(cx);
             shell.finish_project_playback(
                 &stale,
-                completion(Ok("stale".into())),
+                completion(Ok(plan.clone())),
                 window,
                 cx,
                 |_, _, _, _, _| panic!("started stale audio"),
@@ -979,18 +1114,21 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
             let mut starts = 0;
             shell.finish_project_playback(
                 &retry,
-                completion(Ok(csd.clone())),
+                completion(Ok(plan.clone())),
                 window,
                 cx,
-                |_, text, scope, meters, _| {
-                    assert_eq!(text, csd);
+                |_, started, scope, meters, _| {
+                    assert!(std::sync::Arc::ptr_eq(&started, &plan));
                     assert_eq!(scope.directory(), path.parent());
                     assert!(meters.is_none());
                     starts += 1;
                 },
             );
             assert_eq!(starts, 1);
-            assert_eq!(preview.read(cx).csd().as_deref(), Some(csd.as_str()));
+            assert_eq!(
+                preview.read(cx).csd().as_deref(),
+                Some(plan.playback.csd_text.as_str())
+            );
             assert!(preview.read(cx).diagnostics().is_empty());
         })
     });
@@ -1006,8 +1144,10 @@ fn revised_project_rejects_even_the_current_playback_token(cx: &mut TestAppConte
             let super::Playback::Project(project) = &shell.playback else {
                 panic!("expected a project");
             };
-            let scope = project.read(cx).playback_scope().unwrap();
             let token = shell.player.update(cx, |p, _| p.prepare());
+            let snapshot = project.read(cx).playback_snapshot().unwrap();
+            let completion = snapshot.compile(token.clone(), Default::default());
+            assert!(completion.result.is_ok());
             let mut patch = project.read(cx).transport().unwrap().patch.clone();
             patch.range.looping = !patch.range.looping;
             project.update(cx, |p, cx| {
@@ -1022,18 +1162,9 @@ fn revised_project_rejects_even_the_current_playback_token(cx: &mut TestAppConte
             });
             assert!(shell.player.read(cx).active());
             let preview = project.read(cx).csd();
-            shell.finish_project_playback(
-                &token,
-                PlaybackCompletion {
-                    scope,
-                    result: Ok("old revision".into()),
-                    meter_layout: None,
-                    host_channels: Some(Default::default()),
-                },
-                window,
-                cx,
-                |_, _, _, _, _| panic!("started a superseded compile"),
-            );
+            shell.finish_project_playback(&token, completion, window, cx, |_, _, _, _, _| {
+                panic!("started a superseded compile")
+            });
             assert!(!shell.player.read(cx).active());
             assert_eq!(project.read(cx).csd(), preview);
         });
@@ -1099,7 +1230,7 @@ fn playback_menu_observes_state_and_respects_the_active_root(cx: &mut TestAppCon
 fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) {
     let (shell, cx) = open_input(cx, crate::project::ProjectEditor::untitled().into());
     cx.run_until_parked();
-    let (token, scope) = cx.update(|window, cx| {
+    let (token, completion) = cx.update(|window, cx| {
         let shell = shell.read(cx);
         let super::Playback::Project(project) = &shell.playback else {
             panic!("expected project");
@@ -1112,8 +1243,11 @@ fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) 
         });
         assert!(project.read(cx).pending(cx));
         assert!(!project.update(cx, |p, cx| p.should_close(window, cx, |_| true)));
-        let scope = project.read(cx).playback_scope().unwrap();
-        (player.update(cx, |player, _| player.prepare()), scope)
+        let token = player.update(cx, |player, _| player.prepare());
+        let snapshot = project.read(cx).playback_snapshot().unwrap();
+        let completion = snapshot.compile(token.clone(), Default::default());
+        assert!(completion.result.is_ok());
+        (token, completion)
     });
     cx.update(|window, cx| {
         window.replace_root(cx, |window, cx| {
@@ -1126,20 +1260,9 @@ fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.finish_project_playback(
-                &token,
-                PlaybackCompletion {
-                    scope,
-                    result: Ok("detached".into()),
-                    meter_layout: None,
-                    host_channels: Some(Default::default()),
-                },
-                window,
-                cx,
-                |_, _, _, _, _| {
-                    panic!("detached shell started audio");
-                },
-            );
+            shell.finish_project_playback(&token, completion, window, cx, |_, _, _, _, _| {
+                panic!("detached shell started audio");
+            });
             assert!(!shell.player.read(cx).active());
         });
     });
