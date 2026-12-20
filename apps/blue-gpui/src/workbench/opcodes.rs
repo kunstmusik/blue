@@ -1,4 +1,4 @@
-//! Project UDO selection and text drafts. Workbench owns publication and history.
+//! Project and instrument UDO selection and drafts. Workbench owns publication and history.
 mod commands;
 mod preview;
 mod split;
@@ -7,7 +7,7 @@ mod view;
 pub(super) use commands::OpcodeCommand;
 
 use super::ProjectEditor;
-use crate::csound;
+use crate::{csound, project::InstrumentTab};
 use blue_data::project::{
     ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeSnapshot, ProjectOpcodeState,
 };
@@ -52,12 +52,20 @@ pub(super) struct OpcodeSelection {
     document: String,
     revision: u32,
     epoch: u64,
+    owner: OpcodeOwner,
     selected: Option<String>,
     values: Option<[Rope; 5]>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum OpcodeOwner {
+    Project,
+    Instrument(Option<String>),
+}
+
 pub(super) struct OpcodePanel {
     project: Entity<ProjectEditor>,
+    owner: OpcodeOwner,
     state: Option<ProjectOpcodeState>,
     buffers: Option<Buffers>,
     tab: OpcodeTab,
@@ -87,7 +95,21 @@ impl OpcodePanel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let state = Self::load(&project, cx);
+        Self::with_owner(project, OpcodeOwner::Project, cx)
+    }
+
+    pub(super) fn new_instrument(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
+        let owner =
+            OpcodeOwner::Instrument(Self::selected_instrument(project.read(cx)).map(str::to_owned));
+        Self::with_owner(project, owner, cx)
+    }
+
+    fn with_owner(
+        project: Entity<ProjectEditor>,
+        owner: OpcodeOwner,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state = Self::load(project.read(cx), &owner);
         let view = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let key = event.keystroke.key.as_str();
@@ -122,6 +144,7 @@ impl OpcodePanel {
         });
         Self {
             project,
+            owner,
             state,
             buffers: None,
             tab: OpcodeTab::Code,
@@ -135,12 +158,45 @@ impl OpcodePanel {
         }
     }
 
-    fn load(project: &Entity<ProjectEditor>, cx: &App) -> Option<ProjectOpcodeState> {
-        project
-            .read(cx)
-            .history()?
-            .document()
-            .project_opcode_state()
+    fn load(project: &ProjectEditor, owner: &OpcodeOwner) -> Option<ProjectOpcodeState> {
+        let document = project.history()?.document();
+        match owner {
+            OpcodeOwner::Project => document.project_opcode_state(),
+            OpcodeOwner::Instrument(Some(target)) => document.instrument_opcode_state(target).ok(),
+            OpcodeOwner::Instrument(None) => None,
+        }
+    }
+
+    fn selected_instrument(project: &ProjectEditor) -> Option<&str> {
+        project.instrument_editor(InstrumentTab::Body)?;
+        project.selected_instrument()
+    }
+
+    /// The owner whose values are loaded, including a retained stale draft.
+    pub(super) fn instrument_target(&self) -> Option<&str> {
+        match &self.owner {
+            OpcodeOwner::Instrument(target) => target.as_deref(),
+            OpcodeOwner::Project => None,
+        }
+    }
+
+    fn owner_is_current(&self, cx: &App) -> bool {
+        match &self.owner {
+            OpcodeOwner::Project => true,
+            OpcodeOwner::Instrument(target) => {
+                target.as_deref() == Self::selected_instrument(self.project.read(cx))
+            }
+        }
+    }
+
+    pub(super) fn retaining_draft(&self, cx: &App) -> bool {
+        !self.owner_is_current(cx) && self.dirty(cx)
+    }
+
+    fn accepts_editor_commands(&self, cx: &App) -> bool {
+        self.owner_is_current(cx)
+            && (self.owner == OpcodeOwner::Project
+                || self.project.read(cx).instrument_tab() == InstrumentTab::Udo)
     }
 
     fn revision(&self, cx: &App) -> Option<u32> {
@@ -209,7 +265,10 @@ impl OpcodePanel {
 
     pub(super) fn command_scope(&self, window: &Window, cx: &App) -> Option<OpcodeSelection> {
         let state = self.state.as_ref()?;
-        if self.composing(cx) || Some(state.revision) != self.revision(cx) {
+        if !self.accepts_editor_commands(cx)
+            || self.composing(cx)
+            || Some(state.revision) != self.revision(cx)
+        {
             return None;
         }
         Some(OpcodeSelection {
@@ -218,15 +277,20 @@ impl OpcodePanel {
             document: state.document.clone(),
             revision: state.revision,
             epoch: self.epoch,
+            owner: self.owner.clone(),
             selected: self.selected_key().map(str::to_owned),
             values: self.draft_values(cx),
         })
     }
 
     fn accepts_scope(&self, from: &OpcodeSelection, window: &Window, cx: &App) -> bool {
+        // Delayed menu and confirmation events belong to their original
+        // owner, tab activation, window root, revision and exact draft.
         window.window_handle() == from.host
             && crate::window_content_id(window, cx) == Some(from.root)
             && self.epoch == from.epoch
+            && self.owner == from.owner
+            && self.accepts_editor_commands(cx)
             && self.selected_key() == from.selected.as_deref()
             && !self.composing(cx)
             && from.values == self.draft_values(cx)
@@ -347,7 +411,7 @@ impl OpcodePanel {
         let Some(patch) = self.text_patch(cx) else {
             return Ok(None);
         };
-        if self.revision(cx) != Some(patch.revision) {
+        if !self.owner_is_current(cx) || self.revision(cx) != Some(patch.revision) {
             return Err(
                 "The selected UDO changed. Copy your pending text or press Escape to reload it.",
             );
@@ -390,10 +454,13 @@ impl OpcodePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.composing(cx) || self.text_patch(cx).as_ref() != Some(patch) {
+        if !self.owner_is_current(cx)
+            || self.composing(cx)
+            || self.text_patch(cx).as_ref() != Some(patch)
+        {
             return;
         }
-        let state = Self::load(&self.project, cx);
+        let state = Self::load(self.project.read(cx), &self.owner);
         // Workbench calls finish after successful synchronous publication.
         // An accepted edit may normalize its text or be a canonical no-op.
         let applied = state.as_ref().is_some_and(|state| {
@@ -414,8 +481,12 @@ impl OpcodePanel {
         if !self.dirty(cx) || self.composing(cx) {
             return false;
         }
-        let state = Self::load(&self.project, cx);
-        self.rebase(state, true, window, cx);
+        if self.owner_is_current(cx) {
+            let state = Self::load(self.project.read(cx), &self.owner);
+            self.rebase(state, true, window, cx);
+        } else {
+            self.rebind_instrument(window, cx);
+        }
         self.draft_changed(cx);
         true
     }
@@ -425,6 +496,9 @@ impl OpcodePanel {
         if self.reported_dirty != dirty {
             self.reported_dirty = dirty;
             cx.emit(OpcodeEvent::Changed);
+            if self.owner != OpcodeOwner::Project {
+                cx.notify();
+            }
         }
     }
 
@@ -441,20 +515,46 @@ impl OpcodePanel {
     }
 
     pub(super) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Selection can change at the same document revision. Rebinding is
+        // allowed only after the original buffers are settled or cancelled.
+        if !self.owner_is_current(cx) {
+            if self.dirty(cx) {
+                self.deactivate(cx);
+                self.dismiss_preview(window, cx);
+                cx.notify();
+            } else {
+                self.rebind_instrument(window, cx);
+            }
+            return;
+        }
         let revision = self.revision(cx);
         if self.state.as_ref().map(|state| state.revision) == revision || self.dirty(cx) {
             return;
         }
         // A panel stays with one project. Advance the stale-command guard on
         // unrelated edits without copying every body or disturbing the editor.
-        if let (Some(state), Some(revision)) = (&mut self.state, revision)
+        if self.owner == OpcodeOwner::Project
+            && let (Some(state), Some(revision)) = (&mut self.state, revision)
             && state.revision < revision
             && state.revision >= self.project.read(cx).opcode_revision
         {
             state.revision = revision;
             return;
         }
-        self.rebase(Self::load(&self.project, cx), false, window, cx);
+        let state = Self::load(self.project.read(cx), &self.owner);
+        self.rebase(state, false, window, cx);
+    }
+
+    fn rebind_instrument(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.deactivate(cx);
+        self.owner = OpcodeOwner::Instrument(
+            Self::selected_instrument(self.project.read(cx)).map(str::to_owned),
+        );
+        self.buffers = None;
+        self.tab = OpcodeTab::Code;
+        self.table_scroll = ScrollHandle::new();
+        let state = Self::load(self.project.read(cx), &self.owner);
+        self.rebase(state, false, window, cx);
     }
 
     fn rebase(

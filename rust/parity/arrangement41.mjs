@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
+import { applyReferenceDefinition, opcodeListReference } from './project-opcodes.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { GenericInstrument, Preset, readProjectXml } = referenceRequire('index.js');
+const reference = referenceRequire('index.js');
+const { BlueSynthBuilder, GenericInstrument, Preset, readProjectXml } = reference;
 
 // Alias the original assignments by their authored IDs and bind new aliases at
 // creation. Renumbered targets are used through their original aliases.
@@ -56,6 +58,47 @@ export function arrangementCases({ add, canonical }) {
       { type: 'recall', preset: 'capture' },
     ].map((edit) => ({ op: { type: 'bsb', target: '1', edit }, outcome: 'bsb' })),
   });
+  const opcodeStudy = readFileSync(
+    new URL('../fixtures/instrument-udos.blue', import.meta.url),
+    'utf8',
+  );
+  const opcodeSeed = readProjectXml(opcodeStudy, { kind: 'project', label: 'Instrument UDOs' });
+  assert.ok(opcodeSeed.ok, JSON.stringify(opcodeSeed.diagnostics));
+  const local = (target, edit, spec = {}) => ({
+    op: { type: 'opcode', target, edit },
+    outcome: 'opcode',
+    ...spec,
+  });
+  const copiedCode = 'aSignal xin\nxout aSignal * 0.875';
+  add('arrangement instrument UDO ownership and aliases', opcodeSeed.value.saveToString(), {
+    arrangementSteps: [
+      local(
+        '1',
+        { kind: 'edit', id: 0, code: 'xout 0' },
+        { opcodeOwner: '2', reject: true, outcome: null },
+      ),
+      local('1', { kind: 'edit', id: 0, code: 'aSignal xin\nxout aSignal * 0.625' }),
+      local('2', {
+        kind: 'edit',
+        id: 0,
+        code: 'xout aSignal * 2',
+        comments: 'Independent BSB body',
+      }),
+      local('2', { kind: 'duplicate', id: 0 }, { createdName: 'ToneGainCopy' }),
+      local('2', { kind: 'move', id: 1, to: 0 }),
+      local('2', { kind: 'remove', id: 0 }),
+      { op: { type: 'renumber', target: '1', id: '4' }, outcome: 'renumber' },
+      {
+        op: { type: 'paste', insertAfter: '2' },
+        copy: '1',
+        pasteId: '3',
+        remember: 'copy',
+        outcome: 'paste',
+      },
+      local('copy', { kind: 'edit', id: 0, code: copiedCode }),
+      local('copy', { kind: 'edit', id: 0, code: copiedCode }, { outcome: null }),
+    ],
+  });
   const voice = [
     '<instrumentAssignment arrangementId="7" isEnabled="true">',
     '<instrument type="blue.orchestra.GenericInstrument">',
@@ -106,13 +149,39 @@ export function arrangementReference(name, xml, steps, inspect, load) {
   const project = input.value;
   const arrangement = project.getArrangement();
   const aliases = new Map(arrangement.getArrangement().map((a) => [a.arrangementId, a]));
+  const includeOpcodes = steps.some(({ op }) => op?.type === 'opcode');
   const snapshot = (p) => ({
     targets: inspect(p),
+    ...(includeOpcodes && {
+      udoLists: {
+        project: opcodeListReference(p.getOpcodeList()),
+        instruments: p
+          .getArrangement()
+          .getArrangement()
+          .filter(
+            ({ instr }) => instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder,
+          )
+          .map(({ arrangementId, instr }) => ({
+            arrangementId,
+            ...opcodeListReference(instr.getOpcodeList()),
+          })),
+      },
+    }),
     xml: p.saveToString(),
     csd: compilePair(p, () => p.saveToString()),
   });
   const before = snapshot(project);
-  const snapshots = steps.map(({ op, edit, copy, pasteId, remember, outcome }) => {
+  if (includeOpcodes) {
+    for (const csd of Object.values(before.csd)) {
+      assert.match(csd, /opcode ToneGain,a,a/);
+      assert.match(csd, /opcode uniqueUDO0,a,a/);
+      assert.match(csd, /opcode uniqueUDO1\(aSignal\):a/);
+      assert.match(csd, /aWet uniqueUDO0 aDry/);
+      assert.match(csd, /aWet uniqueUDO1 aDry/);
+    }
+  }
+  const snapshots = steps.map((step) => {
+    const { op, edit, copy, pasteId, remember, outcome, reject, createdName } = step;
     const prior = project.saveToString();
     if (edit) {
       const instrument = aliases.get(edit.target).instr;
@@ -124,6 +193,16 @@ export function arrangementReference(name, xml, steps, inspect, load) {
     } else {
       const target = aliases.get(op.target);
       switch (op.type) {
+        case 'opcode':
+          // The Rust authoring boundary rejects owner mismatches before mutation.
+          if (!reject) {
+            applyReferenceDefinition(
+              target.instr.getOpcodeList(),
+              { edit: op.edit, createdName },
+              reference,
+            );
+          }
+          break;
         case 'bsb': {
           const { instr } = target;
           const change = op.edit;

@@ -284,10 +284,7 @@ impl Workbench {
         [
             (PanelKey::Details, Some(draft.title.clone())),
             (PanelKey::ScoreEditor, Some(draft.score.clone())),
-            (
-                PanelKey::Orchestra,
-                p.instrument_editor(p.instrument_tab()).cloned(),
-            ),
+            (PanelKey::Orchestra, self.orchestra_editor(p, cx)),
             (
                 PanelKey::Opcodes,
                 self.opcodes

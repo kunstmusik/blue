@@ -1,11 +1,16 @@
 //! Guard destructive declarations without executing project code. A token use
 //! cannot assign an overload safely, so protect every same-name definition.
-use super::{Opcode, OpcodeList, names::active_code, signatures::modern_inputs};
+use super::{
+    Opcode, OpcodeList,
+    names::{active_code, authored_bindings},
+    signatures::modern_inputs,
+};
 use crate::project::{
     BlueData, EditError,
     instrument::{Assignment, GenericInstrument},
-    mixer::Entry,
+    mixer::{Effect, Entry},
 };
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn guard(
     project: &BlueData,
@@ -16,18 +21,7 @@ pub(super) fn guard(
     let old = project.opcodes.0[selected].name.trim();
     let mut scan = References::new(old, renamed_to);
     scan.code(&project.global_orc);
-    for (slot, opcode) in project.opcodes.0.iter().enumerate() {
-        if slot != selected {
-            scan.definition(opcode);
-        }
-    }
-    if let Some(opcode) = replacement {
-        // A newly authored recursive call may address the new name. A retained
-        // call to the old name still blocks a rename away from it.
-        let destination = scan.renamed_to.take();
-        scan.definition(opcode);
-        scan.renamed_to = destination;
-    }
+    scan.other_definitions(&project.opcodes, selected, replacement);
     for assignment in project.assignment.iter() {
         scan.instrument(&assignment.instrument, Some(assignment));
     }
@@ -43,13 +37,209 @@ pub(super) fn guard(
     for (_, channel) in project.mixer.channels() {
         for entry in channel.chains.iter().flatten() {
             if let Entry::Effect(effect) = entry {
-                scan.code(&effect.code);
-                let expanded =
-                    effect
-                        .interface
-                        .expand_controls(&effect.code, &effect.parameters, 0);
-                scan.code(&expanded);
-                scan.list(&effect.opcodes);
+                scan.effect(effect);
+            }
+        }
+    }
+    scan.check()
+}
+
+pub(super) fn guard_instrument(
+    project: &BlueData,
+    owner_slot: usize,
+    selected: usize,
+    replacement: Option<&Opcode>,
+    renamed_to: Option<&str>,
+) -> Result<(), EditError> {
+    let owner = &project.assignment.iter().as_slice()[owner_slot];
+    let old = owner.instrument.opcodes.0[selected].name.trim();
+    let mut scan = References::new(old, renamed_to);
+    scan.instrument_code(&owner.instrument, Some(owner));
+    scan.other_definitions(&owner.instrument.opcodes, selected, replacement);
+    scan.check()?;
+
+    // A name may also be visible without a local declaration after
+    // compilation. Preserve discoverable consumers of that exported name;
+    // known local or project definitions have their own authored bindings.
+    for name in [Some(old), renamed_to].into_iter().flatten() {
+        if owner.enabled && !has_name(&project.opcodes, name) {
+            guard_export(project, Some(owner_slot), name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Inserting an authored alias may rewrite an existing call even if the
+/// inserted definition itself is deduplicated instead of being emitted.
+pub(super) fn reserved_instrument_names(
+    project: &BlueData,
+    owner_slot: usize,
+    base: &str,
+) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut reserve = |name: &str| {
+        if name
+            .strip_prefix(base)
+            .is_some_and(|suffix| suffix.bytes().all(|ch| ch.is_ascii_digit()))
+        {
+            names.insert(name.to_owned());
+        }
+    };
+    for list in std::iter::once(&project.opcodes)
+        .chain(
+            project
+                .assignment
+                .iter()
+                .map(|owner| &owner.instrument.opcodes),
+        )
+        .chain(
+            project
+                .score
+                .track_instruments()
+                .map(|(_, instrument)| &instrument.opcodes),
+        )
+        .chain(
+            project
+                .machine_instruments()
+                .into_iter()
+                .map(|instrument| &instrument.opcodes),
+        )
+        .chain(
+            project
+                .mixer
+                .channels()
+                .flat_map(|(_, channel)| channel.chains.iter().flatten())
+                .filter_map(|entry| match entry {
+                    Entry::Effect(effect) => Some(&effect.opcodes),
+                    Entry::Send(_) => None,
+                }),
+        )
+    {
+        for opcode in &list.0 {
+            reserve(opcode.name.trim());
+        }
+    }
+    let mut scan = |source: &str| {
+        for token in active_code(source).split(token_separator) {
+            reserve(token);
+        }
+    };
+    let owner = &project.assignment.iter().as_slice()[owner_slot];
+    visit_instrument_code(&owner.instrument, Some(owner), &mut scan);
+    for opcode in &owner.instrument.opcodes.0 {
+        scan(&opcode.code);
+        if opcode.modern {
+            scan(&opcode.inputs);
+        }
+    }
+    names
+}
+
+/// A local declaration can disappear after an ordinary body edit if the
+/// compiler starts reusing an equivalent definition from another list. A
+/// later instrument can then publish its own definition under that same name.
+pub(super) fn guard_instrument_aliases(
+    project: &BlueData,
+    owner_slot: usize,
+    candidate: &OpcodeList,
+) -> Result<(), EditError> {
+    let owner = &project.assignment.iter().as_slice()[owner_slot];
+    let before = authored_bindings(project, owner_slot, &owner.instrument.opcodes);
+    let after = authored_bindings(project, owner_slot, candidate);
+    // Equivalent bodies can induce A → B and an unrelated name collision
+    // B → C. Sequential compiler replacement would call C instead of A.
+    if !after.chains.is_subset(&before.chains) {
+        return Err(EditError::ProjectOpcodeReferenced);
+    }
+    // An earlier overload deduplicating to a different name can leave a
+    // later overload exporting the original name from the same assignment.
+    for ((slot, name), destinations) in &before.overload_aliases {
+        if after.overload_aliases.get(&(*slot, name.clone())) != Some(destinations) {
+            let assignment = &project.assignment.iter().as_slice()[*slot];
+            let mut callers = References::new(name, None);
+            callers.instrument(&assignment.instrument, Some(assignment));
+            callers.check()?;
+            guard_export(project, None, name)?;
+        }
+    }
+    let mut surviving = HashMap::new();
+    for (name, owner) in &after.exports {
+        surviving.entry(name.trim()).or_insert(*owner);
+    }
+    let mut checked = HashSet::new();
+    for (name, owner) in &before.exports {
+        let name = name.trim();
+        if !name.is_empty() && checked.insert(name) && surviving.get(name) != Some(owner) {
+            guard_export(project, None, name)?;
+        }
+    }
+    Ok(())
+}
+
+fn token_separator(ch: char) -> bool {
+    !(ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn visit_instrument_code(
+    instrument: &GenericInstrument,
+    assignment: Option<&Assignment>,
+    mut visit: impl FnMut(&str),
+) {
+    for raw in [
+        &instrument.text,
+        &instrument.global_orc,
+        &instrument.always_on,
+    ] {
+        visit(raw);
+        let expanded = instrument.expand_controls(raw, 0);
+        let compiled = match assignment {
+            Some(owner) => owner.expand_target(&expanded),
+            None => expanded,
+        };
+        if &compiled != raw {
+            visit(&compiled);
+        }
+    }
+}
+
+fn has_name(list: &OpcodeList, name: &str) -> bool {
+    list.0
+        .iter()
+        .any(|definition| definition.name.trim() == name)
+}
+
+fn guard_export(
+    project: &BlueData,
+    owner_slot: Option<usize>,
+    name: &str,
+) -> Result<(), EditError> {
+    let mut scan = References::new(name, None);
+    scan.code(&project.global_orc);
+    scan.list(&project.opcodes);
+    for (slot, assignment) in project.assignment.iter().enumerate() {
+        if Some(slot) != owner_slot && !has_name(&assignment.instrument.opcodes, name) {
+            scan.instrument(&assignment.instrument, Some(assignment));
+        }
+    }
+    for (_, instrument) in project.score.track_instruments() {
+        if !has_name(&instrument.opcodes, name) {
+            scan.instrument(instrument, None);
+        }
+    }
+    for instrument in project.machine_instruments() {
+        if !has_name(&instrument.opcodes, name) {
+            scan.instrument(instrument, None);
+        }
+    }
+    for code in project.audio_post_code() {
+        scan.code(code);
+    }
+    for (_, channel) in project.mixer.channels() {
+        for entry in channel.chains.iter().flatten() {
+            if let Entry::Effect(effect) = entry
+                && !has_name(&effect.opcodes, name)
+            {
+                scan.effect(effect);
             }
         }
     }
@@ -104,21 +294,42 @@ impl References<'_> {
     }
 
     fn instrument(&mut self, instrument: &GenericInstrument, assignment: Option<&Assignment>) {
-        let expand = |code: &str| {
-            let compiled = instrument.expand_controls(code, 0);
-            match assignment {
-                Some(owner) => owner.expand_target(&compiled),
-                None => compiled,
-            }
-        };
-        self.unresolved |= instrument.scripted() && !instrument.text.trim().is_empty();
-        self.code(&instrument.text);
-        self.code(&expand(&instrument.text));
-        self.code(&instrument.global_orc);
-        self.code(&expand(&instrument.global_orc));
-        self.code(&instrument.always_on);
-        self.code(&expand(&instrument.always_on));
+        self.instrument_code(instrument, assignment);
         self.list(&instrument.opcodes);
+    }
+
+    fn instrument_code(&mut self, instrument: &GenericInstrument, assignment: Option<&Assignment>) {
+        self.unresolved |= instrument.scripted() && !instrument.text.trim().is_empty();
+        visit_instrument_code(instrument, assignment, |code| self.code(code));
+    }
+
+    fn effect(&mut self, effect: &Effect) {
+        self.code(&effect.code);
+        let expanded = effect
+            .interface
+            .expand_controls(&effect.code, &effect.parameters, 0);
+        self.code(&expanded);
+        self.list(&effect.opcodes);
+    }
+
+    fn other_definitions(
+        &mut self,
+        list: &OpcodeList,
+        selected: usize,
+        replacement: Option<&Opcode>,
+    ) {
+        for (slot, opcode) in list.0.iter().enumerate() {
+            if slot != selected {
+                self.definition(opcode);
+            }
+        }
+        if let Some(opcode) = replacement {
+            // Newly authored recursion can address the new name. Retained
+            // calls to the old name still block a rename away from it.
+            let destination = self.renamed_to.take();
+            self.definition(opcode);
+            self.renamed_to = destination;
+        }
     }
 
     fn list(&mut self, list: &OpcodeList) {
@@ -149,7 +360,7 @@ impl References<'_> {
         }
         let active = active_code(source);
         for token in active
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .split(token_separator)
             .filter(|token| !token.is_empty())
         {
             self.found |= token == self.old || self.renamed_to == Some(token);

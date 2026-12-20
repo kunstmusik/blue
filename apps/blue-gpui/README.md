@@ -114,13 +114,17 @@ Escape in the editor cancels it. With multiple cursors, the first Escape
 returns to one cursor. Undo and redo follow project history after publication.
 Play again to hear a changed definition.
 
-Apply or discard pending edits before changing **Style**. If Blue cannot
+Apply or discard pending edits before changing the list or **Style**. If Blue cannot
 convert a declaration safely, edit it manually. **Test Opcode** previews
 the current draft as read-only Csound source. It does not start playback.
 
-Apply or discard pending edits before removal. Blue checks for known callers
+Blue checks for known callers
 and can decline destructive changes when it cannot resolve references.
-Instrument and effect UDO tabs still show their own embedded definitions.
+In **Orchestra**, open **UDO** on a Generic instrument or BlueSynthBuilder
+to edit the selected assignment's local definitions. Switching instruments
+applies the current UDO draft when valid. Resolve competing drafts in their
+own editors before saving. The [instrument study](../../rust/fixtures/instrument-udos.blue)
+plays two tones through different local definitions of ToneGain.
 The [project UDO study](../../rust/fixtures/project-udos.blue) contains two
 AdjustLevel overloads for trying the editor.
 
@@ -489,7 +493,7 @@ Narrow panes stack the arrangement over the editor. Scroll to reach the rest
 of a small pane when zoomed in.
 
 For a GenericInstrument, choose **Instrument**, **Global Orc**, **Global Sco**
-or **Comments**. The **UDO** tab displays embedded opcodes for inspection.
+or **Comments**. The **UDO** tab edits this instrument’s embedded opcodes.
 On the starter, change `aTone poscil aEnv, p4` to `aTone poscil aEnv, p4 * 0.5`
 and apply. **Generated CSD** shows the updated body and the next playback
 sounds an octave lower. Editing does not replace code in a running engine.
@@ -530,7 +534,7 @@ as a `.preset` file. Import it on a folder to create an independent copy.
 
 Under **Code**, choose **Instrument**, **Always On**, **Global Orc** or
 **Global Sco**. Apply or discard pending changes before adjusting controls.
-**Comments** shares the same draft. **UDO** is read-only. Editing bank counts,
+**Comments** shares the same draft. **UDO** edits local definitions. Editing bank counts,
 dropdown item lists and line definitions remains future work. Restart playback
 to hear changes.
 Other instrument classes keep their data.

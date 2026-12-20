@@ -9,6 +9,7 @@ export interface ProjectBindings {
     scoreTimeline(): string;
     keyedScoreTimeline(): string;
     instrumentTargets(): string;
+    instrumentOpcodeState(target: string): string;
     bsbInterface(target: string): string;
     exportBsbPreset(target: string, path: string): string;
     copyBsbWidgets(target: string, widgets: string): string;
@@ -873,7 +874,8 @@ export type ArrangementEdit =
   | { type: 'rename'; target: string; name: string }
   | { type: 'remove'; target: string }
   | { type: 'paste'; insertAfter?: string | null; clipboard: InstrumentClipboard }
-  | { type: 'bsb'; target: string; edit: BsbEdit };
+  | { type: 'bsb'; target: string; edit: BsbEdit }
+  | { type: 'opcode'; target: string; edit: ProjectOpcodeDefinitionEdit };
 
 export interface ArrangementPatch {
   document: string;
@@ -884,7 +886,16 @@ export interface ArrangementPatch {
 export interface ArrangementChange {
   /** The affected assignment's stable target. Removal invalidates this target. */
   target: string;
-  action: 'add' | 'paste' | 'enable' | 'disable' | 'renumber' | 'rename' | 'remove' | 'bsb';
+  action:
+    | 'add'
+    | 'paste'
+    | 'enable'
+    | 'disable'
+    | 'renumber'
+    | 'rename'
+    | 'remove'
+    | 'bsb'
+    | 'opcode';
 }
 
 export interface ScoreTarget {
@@ -1062,6 +1073,8 @@ export class BlueProject {
   /** Read document-local keys and clip geometry, with effective layer mute and solo values. */
   keyedScoreTimeline(): KeyedTimelineGroup[];
   instrumentTargets(): InstrumentTarget[];
+  /** Read the ordered UDOs of a GenericInstrument or BlueSynthBuilder assignment. */
+  instrumentOpcodeState(target: string): ProjectOpcodeState;
   /** Inspect BlueSynthBuilder controls, bindings and presets by stable assignment target. */
   bsbInterface(target: string): BsbInterface;
   exportBsbPreset(target: string, path: readonly number[]): string;

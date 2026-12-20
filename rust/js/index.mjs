@@ -53,15 +53,18 @@ function bindingOptions(input) {
   return options;
 }
 
-function opcodeDefinitionFields(record, numberField, mapEdit) {
+function opcodeDefinitionFields(record, numberField, nestedField) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     throw new TypeError('Expected a project opcode definition record');
   }
   const fields = Object.create(null);
   for (const key of Reflect.ownKeys(record)) {
     const value = record[key];
-    if (mapEdit && key === 'edit') {
-      fields.edit = opcodeDefinitionFields(value, 'to', false);
+    if (key === nestedField) {
+      fields[key] =
+        key === 'op'
+          ? opcodeDefinitionFields(value, undefined, 'edit')
+          : opcodeDefinitionFields(value, 'to');
     } else if (
       typeof key !== 'string' ||
       (key === numberField ? !Number.isInteger(value) : typeof value !== 'string')
@@ -186,6 +189,11 @@ export class BlueProject {
     return JSON.parse(this.#current().instrumentTargets());
   }
 
+  instrumentOpcodeState(target) {
+    if (typeof target !== 'string') throw new TypeError('Instrument target must be a string');
+    return JSON.parse(this.#current().instrumentOpcodeState(target));
+  }
+
   bsbInterface(target) {
     return JSON.parse(this.#current().bsbInterface(target));
   }
@@ -203,13 +211,21 @@ export class BlueProject {
   }
 
   applyArrangement(patch) {
-    const input = JSON.stringify(patch, (key, value) => {
-      validateOptionalEditString(key, value);
-      if (typeof value === 'number' && !Number.isFinite(value)) {
-        throw new TypeError('Arrangement edits require finite numbers');
-      }
-      return value;
-    });
+    const opcode = patch?.op?.type === 'opcode';
+    const input = opcode
+      ? JSON.stringify(opcodeDefinitionFields(patch, 'revision', 'op'))
+      : JSON.stringify(patch, (key, value) => {
+          validateOptionalEditString(key, value);
+          if (typeof value === 'number' && !Number.isFinite(value)) {
+            throw new TypeError('Arrangement edits require finite numbers');
+          }
+          return value;
+        });
+    // Getters, boxed strings and toJSON can change the discriminator between
+    // inspection and serialization. Only validated fields may reach this edit.
+    if ((JSON.parse(input)?.op?.type === 'opcode') !== opcode) {
+      throw new TypeError('Arrangement command changed during serialization');
+    }
     const change = JSON.parse(this.#current().applyArrangement(input));
     if (change !== null) this.#active?.abort();
     return change;
@@ -238,7 +254,7 @@ export class BlueProject {
 
   applyProjectOpcodeDefinition(patch) {
     // Copy primitive fields before JSON can discard values or invoke toJSON.
-    const fields = opcodeDefinitionFields(patch, 'revision', true);
+    const fields = opcodeDefinitionFields(patch, 'revision', 'edit');
     const changed = this.#current().applyProjectOpcodeDefinition(JSON.stringify(fields));
     if (changed) this.#active?.abort();
     return changed;

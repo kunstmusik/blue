@@ -1,3 +1,4 @@
+use super::project_opcode_exercise::opcode_list_snapshot;
 use blue_data::project::{
     ChangeKind, EditError, InstrumentEdit, ProjectDocument, ProjectEdit, ProjectOperation,
 };
@@ -12,20 +13,48 @@ pub(super) struct ArrangementStep {
     copy: Option<String>,
     remember: Option<String>,
     outcome: Option<String>,
+    #[serde(default)]
+    reject: bool,
+    #[serde(rename = "opcodeOwner")]
+    opcode_owner: Option<String>,
 }
 
-fn snapshot(doc: &ProjectDocument, include_ids: bool) -> Value {
-    let mut targets = json!(doc.instrument_targets());
+fn snapshot(doc: &ProjectDocument, include_ids: bool, include_opcodes: bool) -> Value {
+    let targets = doc.instrument_targets();
+    let mut serialized_targets = json!(targets);
     if !include_ids {
-        for target in targets.as_array_mut().unwrap() {
+        for target in serialized_targets.as_array_mut().unwrap() {
             target.as_object_mut().unwrap().remove("id");
         }
     }
-    json!({
-        "targets": targets,
+    let mut state = json!({
+        "targets": serialized_targets,
         "xml": doc.project().unwrap().save_xml(),
         "csd": super::compile_pair(doc, false, false, false),
-    })
+    });
+    if include_opcodes {
+        let project = doc.project_opcode_state().unwrap();
+        let instruments: Vec<_> = targets
+            .iter()
+            .filter(|target| {
+                matches!(
+                    target.kind,
+                    "blue.orchestra.GenericInstrument" | "blue.orchestra.BlueSynthBuilder"
+                )
+            })
+            .map(|target| {
+                let local = doc.instrument_opcode_state(&target.id).unwrap();
+                let mut state = opcode_list_snapshot(&local.opcodes, include_ids);
+                state["arrangementId"] = json!(target.arrangement_id);
+                state
+            })
+            .collect();
+        state["udoLists"] = json!({
+            "project": opcode_list_snapshot(&project.opcodes, include_ids),
+            "instruments": instruments,
+        });
+    }
+    state
 }
 
 pub(super) fn exercise_arrangement(
@@ -38,7 +67,10 @@ pub(super) fn exercise_arrangement(
         .into_iter()
         .map(|target| (target.arrangement_id, target.id))
         .collect();
-    let before = snapshot(doc, false);
+    let include_opcodes = edits
+        .iter()
+        .any(|step| step.op.as_ref().is_some_and(|op| op["type"] == "opcode"));
+    let before = snapshot(doc, false, include_opcodes);
     let mut previous = before.clone();
     let mut last_operation = None;
     let mut steps = Vec::new();
@@ -48,11 +80,13 @@ pub(super) fn exercise_arrangement(
         copy,
         remember,
         outcome,
+        reject,
+        opcode_owner,
     } in edits
     {
         let revision = doc.revision();
         let history = doc.history_state();
-        let original = snapshot(doc, true);
+        let original = snapshot(doc, true, include_opcodes);
         let outcome = if let Some(mut edit) = edit {
             edit.target = ids[&edit.target].clone();
             let operation = ProjectOperation::Text(doc.patch(
@@ -70,14 +104,14 @@ pub(super) fn exercise_arrangement(
                     ..
                 }
             ));
-            let edited = snapshot(doc, true);
+            let edited = snapshot(doc, true, include_opcodes);
             let committed = doc.history_state();
             let redo = doc.replay(&change.inverse).unwrap();
             assert_eq!(doc.history_state(), history);
-            assert_eq!(snapshot(doc, true), original);
+            assert_eq!(snapshot(doc, true, include_opcodes), original);
             doc.replay(&redo.inverse).unwrap();
             assert_eq!(doc.history_state(), committed);
-            assert_eq!(snapshot(doc, true), edited);
+            assert_eq!(snapshot(doc, true, include_opcodes), edited);
             Some(String::from("text"))
         } else {
             let mut op = op.unwrap();
@@ -89,10 +123,31 @@ pub(super) fn exercise_arrangement(
             if let Some(copy) = copy {
                 op["clipboard"] = json!(doc.copy_instrument(&ids[&copy]).unwrap());
             }
+            if op["type"] == "opcode" {
+                let owner = opcode_owner
+                    .map(|alias| ids[&alias].as_str())
+                    .unwrap_or_else(|| op["target"].as_str().unwrap());
+                let state = doc.instrument_opcode_state(owner).unwrap();
+                for field in ["id", "after"] {
+                    if let Some(index) = op["edit"][field].as_u64() {
+                        op["edit"][field] =
+                            json!(state.opcodes[usize::try_from(index).unwrap()].id);
+                    }
+                }
+            }
             let operation = ProjectOperation::Arrangement(
                 doc.arrangement_patch(serde_json::from_value(op.clone()).unwrap()),
             );
-            let change = doc.submit(operation.clone()).unwrap();
+            let submitted = doc.submit(operation.clone());
+            let change = if reject {
+                assert!(
+                    submitted.is_err(),
+                    "{name}: invalid arrangement edit succeeded: {op}"
+                );
+                None
+            } else {
+                submitted.unwrap()
+            };
             assert_eq!(change.is_some(), outcome.is_some(), "{name}: {op}");
             assert_eq!(doc.revision(), revision + u32::from(change.is_some()));
             if let Some(change) = change {
@@ -117,22 +172,22 @@ pub(super) fn exercise_arrangement(
                         .any(|target| target.id == result.target),
                     op["type"] != "remove",
                 );
-                let edited = snapshot(doc, true);
+                let edited = snapshot(doc, true, include_opcodes);
                 let committed = doc.history_state();
                 let redo = doc.replay(&change.inverse).unwrap();
                 assert_eq!(doc.history_state(), history);
-                assert_eq!(snapshot(doc, true), original);
+                assert_eq!(snapshot(doc, true, include_opcodes), original);
                 doc.replay(&redo.inverse).unwrap();
                 assert_eq!(doc.history_state(), committed);
-                assert_eq!(snapshot(doc, true), edited);
+                assert_eq!(snapshot(doc, true, include_opcodes), edited);
             } else {
                 assert_eq!(doc.history_state(), history);
-                assert_eq!(snapshot(doc, true), original);
+                assert_eq!(snapshot(doc, true, include_opcodes), original);
             }
             outcome
         };
 
-        let next = snapshot(doc, false);
+        let next = snapshot(doc, false, include_opcodes);
         assert_eq!(next["xml"] != previous["xml"], outcome.is_some(), "{name}");
         previous = next.clone();
         let mut current = next;
@@ -150,7 +205,7 @@ pub(super) fn exercise_arrangement(
             .iter()
             .all(|target| ids.values().all(|id| id != &target.id))
     );
-    let reopened = snapshot(doc, false);
+    let reopened = snapshot(doc, false, include_opcodes);
     assert_eq!(reopened, previous);
     json!({ "before": before, "steps": steps, "reopened": reopened, "diagnostics": diagnostics })
 }

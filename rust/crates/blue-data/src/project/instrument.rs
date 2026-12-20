@@ -4,7 +4,7 @@ mod library;
 use super::bsb::{Interface, Preset};
 use super::mixer::Parameter;
 use std::sync::Arc;
-const BSB: &str = "blue.orchestra.BlueSynthBuilder";
+pub(super) const BSB: &str = "blue.orchestra.BlueSynthBuilder";
 use super::opcode::OpcodeList;
 use super::xml::{Element, Issue, Result, Writer};
 pub(super) use library::resolve_library;

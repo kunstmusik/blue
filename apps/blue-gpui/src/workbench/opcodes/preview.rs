@@ -57,7 +57,7 @@ impl OpcodePanel {
             .text_size(unit(13.))
             .font_weight(FontWeight::MEDIUM)
             .accessibility_label("Test Opcode")
-            .disabled(self.composing(cx))
+            .disabled(!self.accepts_editor_commands(cx) || self.composing(cx))
             .child(
                 div()
                     .flex()

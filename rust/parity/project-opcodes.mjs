@@ -92,9 +92,8 @@ export function projectOpcodeCases({ add }) {
   });
 }
 
-function snapshot(project) {
-  const save = () => project.saveToString();
-  const definitions = project.getOpcodeList().getOpcodes();
+export function opcodeListReference(list) {
+  const definitions = list.getOpcodes();
   const opcodes = definitions.map((opcode) => ({
     name: opcode.getName(),
     style: opcode.getStyle(),
@@ -106,12 +105,19 @@ function snapshot(project) {
   return {
     opcodes,
     source: definitions.map((opcode) => opcode.generateCode()),
+  };
+}
+
+function snapshot(project) {
+  const save = () => project.saveToString();
+  return {
+    ...opcodeListReference(project.getOpcodeList()),
     xml: save(),
     csd: compilePair(project, save),
   };
 }
 
-function applyReferenceDefinition(
+export function applyReferenceDefinition(
   list,
   { edit, createdName },
   { OpcodeDefinition, convertToClassic, convertToModern },

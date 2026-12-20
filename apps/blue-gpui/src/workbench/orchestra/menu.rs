@@ -130,7 +130,7 @@ impl Orchestra {
             };
             let enabled = row.enabled;
             let copy_allowed =
-                row.text.is_some() && row.always_on.is_none() && project.can_set_range(cx);
+                row.text.is_some() && row.always_on.is_none() && orchestra.copy_ready(&target, cx);
             let paste = orchestra.paste_edit(Some(&target), cx);
             let remove = ArrangementEdit::Remove {
                 target: target.clone(),
@@ -241,6 +241,12 @@ impl Orchestra {
             })
     }
 
+    fn copy_ready(&self, target: &str, cx: &App) -> bool {
+        let local = self.opcodes.read(cx);
+        self.project.read(cx).can_set_range(cx)
+            && !(local.instrument_target() == Some(target) && local.dirty(cx))
+    }
+
     fn choose(&mut self, scope: &Scope, choice: &Choice, window: &Window, cx: &mut Context<Self>) {
         if !scope.current(self, window, cx) {
             return;
@@ -249,7 +255,7 @@ impl Orchestra {
             Choice::Edit(op) => cx.emit(scope.operation(op.clone())),
             Choice::Copy(target) => {
                 let project = self.project.read(cx);
-                if project.can_set_range(cx)
+                if self.copy_ready(target, cx)
                     && let Some(history) = project.history()
                     && let Ok(copy) = history.document().copy_instrument(target)
                 {

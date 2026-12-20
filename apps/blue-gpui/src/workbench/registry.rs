@@ -181,6 +181,18 @@ impl Workbench {
 
     // Some project variants omit a view altogether. Their command path
     // stays on the caller's window. A missing native host vetoes the edit.
+    pub(super) fn orchestra_editor(
+        &self,
+        p: &crate::project::ProjectEditor,
+        cx: &App,
+    ) -> Option<Entity<gpui_kit::component::input::EditorState>> {
+        if p.instrument_tab() == crate::project::InstrumentTab::Udo {
+            self.orchestra.as_ref()?.read(cx).opcodes.read(cx).editor()
+        } else {
+            p.instrument_editor(p.instrument_tab()).cloned()
+        }
+    }
+
     pub(super) fn in_view_window<R>(
         &self,
         key: PanelKey,
@@ -280,7 +292,7 @@ impl Workbench {
             (PanelKey::Mixer, _) => self.mixer.as_ref().map(|view| view.focus_handle(cx)),
             (PanelKey::Orchestra, Playback::Project(project)) => {
                 let p = project.read(cx);
-                if let Some(editor) = p.instrument_editor(p.instrument_tab()).cloned() {
+                if let Some(editor) = self.orchestra_editor(p, cx) {
                     editor.update(cx, |editor, cx| editor.focus(window, cx));
                     return;
                 }

@@ -103,14 +103,20 @@ export function compilePair(project, save, reject = false, profiles = null) {
   return outputs;
 }
 
-function exerciseProjectOpcodes(handle, edits) {
-  const save = () => handle.saveXml();
-  const read = () => JSON.parse(handle.projectOpcodeState());
-  const snapshot = ({ opcodes }) => ({
+function opcodeListSnapshot(handle, { opcodes }) {
+  return {
     opcodes: opcodes.map(({ id: _id, ...fields }) => fields),
     source: opcodes.map(({ name, style, outTypes, inputs, code }) =>
       handle.formatProjectOpcodeSource(name, style, outTypes, inputs, code),
     ),
+  };
+}
+
+function exerciseProjectOpcodes(handle, edits) {
+  const save = () => handle.saveXml();
+  const read = () => JSON.parse(handle.projectOpcodeState());
+  const snapshot = (state) => ({
+    ...opcodeListSnapshot(handle, state),
     xml: save(),
     csd: compilePair(handle, save),
   });
@@ -705,8 +711,23 @@ function exerciseStructure(handle, start, reload) {
 function exerciseArrangement(handle, edits) {
   const save = () => handle.saveXml();
   const targets = () => JSON.parse(handle.instrumentTargets());
+  const includeOpcodes = edits.some(({ op }) => op?.type === 'opcode');
+  const read = (target) => JSON.parse(handle.instrumentOpcodeState(target));
   const snapshot = () => ({
     targets: targets().map(({ id: _id, ...target }) => target),
+    ...(includeOpcodes && {
+      udoLists: {
+        project: opcodeListSnapshot(handle, JSON.parse(handle.projectOpcodeState())),
+        instruments: targets()
+          .filter(({ kind }) =>
+            ['blue.orchestra.GenericInstrument', 'blue.orchestra.BlueSynthBuilder'].includes(kind),
+          )
+          .map(({ arrangementId, id }) => ({
+            arrangementId,
+            ...opcodeListSnapshot(handle, read(id)),
+          })),
+      },
+    }),
     xml: save(),
     csd: compilePair(handle, save),
   });
@@ -716,7 +737,7 @@ function exerciseArrangement(handle, edits) {
   const before = snapshot();
   let previous = before;
   let lastPatch;
-  const steps = edits.map(({ op, edit, copy, remember, outcome }) => {
+  const steps = edits.map(({ op, edit, copy, remember, outcome, reject, opcodeOwner }) => {
     const { document, revision } = patch();
     if (edit) {
       const input = handle.patch(
@@ -737,8 +758,17 @@ function exerciseArrangement(handle, edits) {
       if (op.target !== undefined) wire.target = ids.get(op.target);
       if (op.insertAfter !== undefined) wire.insertAfter = ids.get(op.insertAfter);
       if (copy !== undefined) wire.clipboard = JSON.parse(handle.copyInstrument(ids.get(copy)));
+      if (op.type === 'opcode') {
+        const { opcodes } = read(ids.get(opcodeOwner ?? op.target));
+        wire.edit = { ...op.edit };
+        for (const key of ['id', 'after']) {
+          if (typeof wire.edit[key] === 'number') wire.edit[key] = opcodes[wire.edit[key]].id;
+        }
+      }
       const input = { document, revision, op: wire };
-      const change = apply(input);
+      let change = null;
+      if (reject) expectError(() => apply(input));
+      else change = apply(input);
       if ((change?.action ?? null) !== outcome)
         throw new Error('Unexpected arrangement edit result for ' + op.type);
       if (handle.revision() !== revision + Number(outcome !== null))

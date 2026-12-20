@@ -1,10 +1,13 @@
 //! Scoped authoring of existing project definitions. Embedded lists remain with their owners.
 use crate::project::{
-    ChangeKind, EditError, ProjectDocument, editing::target_key, operation::named, valid_text,
+    ChangeKind, EditError, ProjectDocument,
+    editing::{identity::NodeId, target_key},
+    operation::named,
+    valid_text,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{ProjectOpcodeStyle, outputs, render_source};
+use super::{OpcodeList, ProjectOpcodeStyle, outputs, render_source};
 
 pub(super) const PREFIX: &str = "project-opcode:";
 
@@ -116,17 +119,23 @@ pub(in crate::project) struct ProjectOpcodeText {
 impl ProjectDocument {
     pub fn project_opcode_state(&self) -> Option<ProjectOpcodeState> {
         let project = self.project()?;
-        let opcodes = self
-            .identities
-            .project_opcodes()
+        Some(self.opcode_state(&project.opcodes, self.identities.project_opcodes(), PREFIX))
+    }
+
+    pub(in crate::project) fn opcode_state(
+        &self,
+        list: &OpcodeList,
+        keys: &[NodeId],
+        prefix: &str,
+    ) -> ProjectOpcodeState {
+        let opcodes = keys
             .iter()
-            .zip(&project.opcodes.0)
+            .zip(&list.0)
             .map(|(&key, opcode)| ProjectOpcodeSnapshot {
-                id: format!("{PREFIX}{}", self.target_id(key)),
+                id: format!("{prefix}{}", self.target_id(key)),
                 name: opcode.name.clone(),
                 style: if opcode.modern { "MODERN" } else { "CLASSIC" },
-                // Electron exposes an empty Modern output in its form. The
-                // canonical XML and generated declaration still use "void".
+                // Canonical XML and render source still use "void".
                 out_types: if opcode.modern && opcode.outputs == "void" {
                     String::new()
                 } else {
@@ -137,11 +146,11 @@ impl ProjectDocument {
                 comments: opcode.comments.clone(),
             })
             .collect();
-        Some(ProjectOpcodeState {
+        ProjectOpcodeState {
             document: self.document.clone(),
             revision: self.revision,
             opcodes,
-        })
+        }
     }
 
     pub(in crate::project) fn swap_project_opcode(

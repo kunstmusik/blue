@@ -4,6 +4,13 @@
 It overloads AdjustLevel with classic and modern definitions. Use the same
 input for Electron, portable history and GPUI editing checks.
 
+[instrument-udos.blue](instrument-udos.blue) is an original GPL-3.0-or-later study.
+A project definition and two independent instrument definitions share ToneGain.
+Generic and BlueSynthBuilder callers play separate 440 Hz tones at 0 and 0.4
+seconds, each lasting 0.2 seconds. The expected peak amplitudes are 0.1 and
+0.15. The BSB caller uses one explicit gain parameter. The fixture requires
+no audio files or scripts. SHA-256 `325c043271b14ef7b886b720ef0da0cfb17c0eb4ffa108c5ae002f83b605e07b`.
+
 [scheduled-piano-roll.blue](scheduled-piano-roll.blue) is an original GPL-3.0-or-later
 shared Score study. The 48 kHz stereo fixture keeps a C4 sounding as E4 moves
 from beat 9 to beat 11. G4 and D4 share a later attack.

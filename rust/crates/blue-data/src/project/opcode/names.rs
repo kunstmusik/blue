@@ -1,7 +1,77 @@
 //! Merge local UDOs in order. An equivalent definition reuses the original's
 //! name. A collision with a different body needs a fresh compilation-local name.
 use super::{Opcode, OpcodeList};
-use crate::project::instrument::GenericInstrument;
+use crate::project::{BlueData, instrument::GenericInstrument};
+
+const GENERATED_ALIAS: &str = "uniqueUDO";
+
+pub(super) fn is_generated_alias(name: &str) -> bool {
+    name.strip_prefix(GENERATED_ALIAS)
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_digit()))
+}
+
+use std::collections::{HashMap, HashSet};
+
+pub(super) struct AuthoredBindings {
+    pub overload_aliases: HashMap<(usize, String), Vec<String>>,
+    pub exports: Vec<(String, Option<usize>)>,
+    // Source, intermediate and final spelling in one assignment. Historical
+    // projects retain the compiler's sequential aliases on load and render.
+    pub chains: HashSet<(usize, String, String, String)>,
+}
+
+/// Reuse compilation's definition ordering and deduplication, with one
+/// candidate list, without constructing a project or executing instruments.
+pub(super) fn authored_bindings(
+    project: &BlueData,
+    owner: usize,
+    list: &OpcodeList,
+) -> AuthoredBindings {
+    let mut chains = HashSet::new();
+    let mut overload_aliases = HashMap::new();
+    let mut master = project.opcodes.clone();
+    let mut exports: Vec<_> = master
+        .0
+        .iter()
+        .map(|opcode| (opcode.name.clone(), None))
+        .collect();
+    let mut counter = 0;
+    for (slot, assignment) in project.assignment.iter().enumerate() {
+        if assignment.enabled {
+            let mut local = if slot == owner {
+                list.clone()
+            } else {
+                assignment.instrument.opcodes.clone()
+            };
+            let mut names = HashSet::new();
+            for row in &local.0 {
+                if !names.insert(row.name.as_str()) {
+                    overload_aliases.insert((slot, row.name.clone()), Vec::new());
+                }
+            }
+            let before = master.0.len();
+            let aliases = merge(&mut master, &mut local, &mut counter, Aliases::Authored);
+            for (index, (from, via)) in aliases.iter().enumerate() {
+                if let Some(destinations) = overload_aliases.get_mut(&(slot, from.clone())) {
+                    destinations.push(via.clone());
+                }
+                if let Some((_, to)) = aliases[index + 1..].iter().find(|(name, _)| name == via) {
+                    chains.insert((slot, from.clone(), via.clone(), to.clone()));
+                }
+            }
+            exports.extend(
+                master.0[before..]
+                    .iter()
+                    .map(|opcode| (opcode.name.clone(), Some(slot))),
+            );
+        }
+    }
+    AuthoredBindings {
+        exports,
+        chains,
+        overload_aliases,
+    }
+}
 
 fn equivalent(a: &Opcode, b: &Opcode) -> bool {
     if a.modern != b.modern || a.code != b.code || a.inputs != b.inputs {
@@ -59,7 +129,7 @@ fn merge(
             existing.name.clone()
         } else {
             while master.0.iter().any(|old| old.name == op.name) {
-                op.name = format!("uniqueUDO{counter}");
+                op.name = format!("{GENERATED_ALIAS}{counter}");
                 *counter += 1;
             }
             let name = op.name.clone();

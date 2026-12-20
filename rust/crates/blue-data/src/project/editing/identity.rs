@@ -79,6 +79,7 @@ struct Node {
     slot: usize,
     children: Vec<NodeId>,
     note_keys: Vec<NodeId>,
+    opcode_keys: Vec<NodeId>,
 }
 
 /// A new or removed subtree owns its keys until attached. The allocation
@@ -89,6 +90,7 @@ pub(in crate::project) struct DetachedKeys {
     kind: Kind,
     children: Vec<Self>,
     note_keys: Vec<NodeId>,
+    opcode_keys: Vec<NodeId>,
 }
 
 impl DetachedKeys {
@@ -102,6 +104,7 @@ impl DetachedKeys {
             kind,
             children: vec![],
             note_keys: vec![],
+            opcode_keys: vec![],
         })
     }
 
@@ -283,8 +286,8 @@ impl IdentityIndex {
             let branch = index.allocate_score_branch(node)?;
             index.insert(None, index.groups.len(), branch);
         }
-        for slot in 0..project.assignment.iter().len() {
-            let branch = index.allocate_assignment()?;
+        for (slot, assignment) in project.assignment.iter().enumerate() {
+            let branch = index.allocate_assignment(assignment.instrument.opcodes.len())?;
             index.insert(None, slot, branch);
         }
         for (channel, model) in project.mixer.channels() {
@@ -330,8 +333,17 @@ impl IdentityIndex {
         Ok(index)
     }
 
-    pub(in crate::project) fn allocate_assignment(&self) -> Result<DetachedKeys, EditError> {
-        self.allocate(|next| DetachedKeys::allocate(Kind::Assignment, next))
+    pub(in crate::project) fn allocate_assignment(
+        &self,
+        opcode_count: usize,
+    ) -> Result<DetachedKeys, EditError> {
+        self.allocate(|next| {
+            let mut keys = DetachedKeys::allocate(Kind::Assignment, next)?;
+            keys.opcode_keys = (0..opcode_count)
+                .map(|_| allocate_id(next))
+                .collect::<Result<_, _>>()?;
+            Ok(keys)
+        })
     }
 
     pub(in crate::project) fn allocate_score_branch(
@@ -416,6 +428,7 @@ impl IdentityIndex {
             kind,
             children,
             note_keys,
+            opcode_keys,
         } = branch;
         let record = Node {
             kind,
@@ -423,6 +436,7 @@ impl IdentityIndex {
             slot,
             children: children.iter().map(|child| child.id).collect(),
             note_keys,
+            opcode_keys,
         };
         let previous = self.nodes.insert(id, record);
         debug_assert!(previous.is_none());
@@ -465,6 +479,7 @@ impl IdentityIndex {
             id,
             kind: node.kind,
             note_keys: node.note_keys,
+            opcode_keys: node.opcode_keys,
             children: node
                 .children
                 .into_iter()
@@ -522,16 +537,27 @@ impl IdentityIndex {
         self.project_opcodes.iter().position(|&id| id == key)
     }
 
-    pub(in crate::project) fn allocate_project_opcode(&self) -> Result<NodeId, EditError> {
+    pub(in crate::project) fn allocate_opcode(&self) -> Result<NodeId, EditError> {
         self.allocate(allocate_id)
     }
 
-    pub(in crate::project) fn insert_project_opcode(&mut self, slot: usize, key: NodeId) {
-        self.project_opcodes.insert(slot, key);
+    pub(in crate::project) fn project_opcodes_mut(&mut self) -> &mut Vec<NodeId> {
+        &mut self.project_opcodes
     }
 
-    pub(in crate::project) fn remove_project_opcode(&mut self, slot: usize) -> NodeId {
-        self.project_opcodes.remove(slot)
+    pub(in crate::project) fn assignment_opcodes(&self, assignment: NodeId) -> &[NodeId] {
+        &self.nodes[&assignment].opcode_keys
+    }
+
+    pub(in crate::project) fn assignment_opcodes_mut(
+        &mut self,
+        assignment: NodeId,
+    ) -> &mut Vec<NodeId> {
+        &mut self
+            .nodes
+            .get_mut(&assignment)
+            .expect("resolved assignment key")
+            .opcode_keys
     }
 
     pub(in crate::project) fn assignments(&self) -> &[NodeId] {
@@ -666,6 +692,7 @@ impl IdentityIndex {
             visit(self, group, *id, None, slot, &mut seen, &mut live_notes);
         }
         assert_eq!(self.assignments.len(), project.assignment.iter().len());
+        let mut live_instrument_opcodes = 0;
         for (slot, id) in self.assignments.iter().enumerate() {
             assert!(seen.insert(*id));
             let node = &self.nodes[id];
@@ -675,6 +702,17 @@ impl IdentityIndex {
             );
             assert!(node.children.is_empty());
             assert!(node.note_keys.is_empty());
+            assert_eq!(
+                node.opcode_keys.len(),
+                project.assignment.iter().as_slice()[slot]
+                    .instrument
+                    .opcodes
+                    .len()
+            );
+            for &key in &node.opcode_keys {
+                assert!(seen.insert(key));
+                live_instrument_opcodes += 1;
+            }
         }
         let mut live_channels = 0;
         let mut live_entries = 0;
@@ -721,6 +759,7 @@ impl IdentityIndex {
                 + live_notes
                 + live_channels
                 + live_entries
+                + live_instrument_opcodes
                 + self.project_opcodes.len(),
             seen.len()
         );

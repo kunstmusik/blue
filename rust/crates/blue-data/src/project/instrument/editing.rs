@@ -3,7 +3,7 @@ mod references;
 
 pub(in crate::project) use references::check_always_on;
 
-use super::{Assignment, Builder, GENERIC, GenericInstrument};
+use super::{Assignment, BSB, Builder, GENERIC, GenericInstrument};
 use crate::project::{
     AssignmentKey, BlueData, ChangeKind, EditError, ProjectDocument,
     bsb::{
@@ -17,10 +17,11 @@ use crate::project::{
         identity::{DetachedKeys, IdentityIndex, NodeId},
         target_key,
     },
+    opcode::{INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner},
     operation::{named, named_patch},
     xml::{Element, Writer, valid_text},
 };
-use crate::project::{BsbEdit, BsbInterface};
+use crate::project::{BsbEdit, BsbInterface, ProjectOpcodeEdit, ProjectOpcodeState};
 use references::{
     ChannelIdentity, next_assignment, prepare_enable, prepare_removal, prepare_renumber,
 };
@@ -40,6 +41,11 @@ pub enum ArrangementEdit {
         target: String,
         #[serde(deserialize_with = "named")]
         edit: BsbEdit,
+    },
+    Opcode {
+        target: String,
+        #[serde(deserialize_with = "named")]
+        edit: ProjectOpcodeEdit,
     },
     Paste {
         insert_after: Option<String>,
@@ -66,6 +72,7 @@ impl ArrangementEdit {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Bsb { edit, .. } => edit.label(),
+            Self::Opcode { edit, .. } => edit.instrument_label(),
             Self::Add {} => "Add Instrument",
             Self::Paste { .. } => "Paste Instrument",
             Self::SetEnabled { enabled: true, .. } => "Enable Instrument",
@@ -135,6 +142,7 @@ pub struct ArrangementChange {
 pub enum ArrangementActionKind {
     Add,
     Bsb,
+    Opcode,
     Paste,
     Enable,
     Disable,
@@ -161,6 +169,10 @@ enum Restore {
     Bsb {
         key: NodeId,
         state: Arc<Builder>,
+    },
+    Opcode {
+        key: NodeId,
+        action: OpcodeListAction,
     },
     Attach(Arc<DetachedAssignment>),
     Detach {
@@ -207,6 +219,19 @@ impl ProjectDocument {
             subchannels(project),
             builder.interface.grid(),
         )
+    }
+
+    /// Project UDO fields for one supported, keyed Orchestra assignment.
+    pub fn instrument_opcode_state(&self, target: &str) -> Result<ProjectOpcodeState, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (key, slot) = resolve(&self.document, &self.identities, target)?;
+        let instrument = &project.assignment.0[slot].instrument;
+        check_opcode_owner(instrument)?;
+        Ok(self.opcode_state(
+            &instrument.opcodes,
+            self.identities.assignment_opcodes(key),
+            INSTRUMENT_OPCODE_PREFIX,
+        ))
     }
 
     /// Export one node using the canonical preset serializer and tree order.
@@ -359,6 +384,14 @@ fn assignment_slot(index: &IdentityIndex, key: NodeId) -> Result<usize, EditErro
         .ok_or(EditError::MissingAssignmentTarget)
 }
 
+fn check_opcode_owner(instrument: &GenericInstrument) -> Result<(), EditError> {
+    if matches!(instrument.kind, GENERIC | BSB) && instrument.blue_x7.is_none() {
+        Ok(())
+    } else {
+        Err(EditError::UnsupportedInstrumentOpcodeOwner)
+    }
+}
+
 fn prepare(
     project: &BlueData,
     index: &IdentityIndex,
@@ -444,6 +477,20 @@ fn prepare(
                 references::check_builder(project, slot, next, code, false)?;
             }
             Restore::Bsb { key, state }
+        }
+        ArrangementEdit::Opcode { target, edit } => {
+            let (key, slot) = resolve(document, index, target)?;
+            check_opcode_owner(&assignments[slot].instrument)?;
+            let Some(action) = (OpcodeOwner::Instrument { project, slot }).prepare(
+                document,
+                index,
+                index.assignment_opcodes(key),
+                edit,
+            )?
+            else {
+                return Ok(None);
+            };
+            Restore::Opcode { key, action }
         }
         ArrangementEdit::Add {} => attach_new(
             project,
@@ -540,9 +587,10 @@ fn attach_new(
         track: None,
         instrument,
     };
+    let keys = index.allocate_assignment(assignment.instrument.opcodes.len())?;
     Ok(Restore::Attach(Arc::new(DetachedAssignment {
         assignment,
-        keys: index.allocate_assignment()?,
+        keys,
         slot,
         restore_as,
     })))
@@ -565,6 +613,14 @@ impl Restore {
                     .ok_or(EditError::HistoryStateMismatch)?;
                 let state = mem::replace(active, state);
                 (Self::Bsb { key, state }, key, Kind::Bsb)
+            }
+            Self::Opcode { key, mut action } => {
+                let slot = assignment_slot(index, key)?;
+                action.swap(
+                    &mut assignments[slot].instrument.opcodes,
+                    index.assignment_opcodes_mut(key),
+                )?;
+                (Self::Opcode { key, action }, key, Kind::Opcode)
             }
             Self::Attach(detached) => {
                 let key = detached.keys.id();

@@ -115,7 +115,12 @@ impl OpcodePanel {
                     .text_size(unit(13.))
                     .text_color(rgb(palette::BRIGHT))
                     .accessibility_label("Add UDO")
-                    .disabled(self.composing(cx) || !self.project.read(cx).can_set_range(cx))
+                    .disabled(
+                        self.state.is_none()
+                            || !self.accepts_editor_commands(cx)
+                            || self.composing(cx)
+                            || !self.project.read(cx).can_set_range(cx),
+                    )
                     .child(
                         div()
                             .flex()
@@ -156,7 +161,11 @@ impl OpcodePanel {
             .text_size(unit(13.))
             .font_weight(FontWeight::NORMAL)
             .accessibility_label(format!("Style, {label}"))
-            .disabled(self.composing(cx) || !self.project.read(cx).can_set_range(cx))
+            .disabled(
+                !self.accepts_editor_commands(cx)
+                    || self.composing(cx)
+                    || !self.project.read(cx).can_set_range(cx),
+            )
             .child(
                 div()
                     .w_full()

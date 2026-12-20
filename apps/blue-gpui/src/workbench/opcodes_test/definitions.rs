@@ -145,6 +145,29 @@ fn opcode_add_after_an_overload_and_invalid_name_preserve_redo(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn opcode_reorder_keeps_uncommitted_text_and_redo(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    click(&mut v, "opcode-add");
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    click(&mut v, "opcode-row-0");
+    let before = w.state(cx);
+    click(&mut v, "opcode-comments-tab");
+    w.edit(&mut v, COMMENT);
+    action(
+        &w,
+        &mut v,
+        OpcodeCommand::MoveDown(before.opcodes[0].id.clone()),
+    );
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    v.run_until_parked();
+    assert_eq!(w.visible(cx), COMMENT);
+    assert_eq!(w.state(cx), before);
+    assert!(cx.read(|cx| w.project.read(cx).history().unwrap().redo_label().is_some()));
+}
+
+#[gpui::test]
 fn opcode_remove_cancel_and_late_text_preserve_both_definitions(cx: &mut TestAppContext) {
     let (w, mut v) = Workspace::open(cx);
     let before = w.state(cx);

@@ -50,6 +50,10 @@ A committed command returns `true` and cancels pending compilation. No-ops retur
 
 Use `formatProjectOpcodeSource({ name, style, outTypes, inputs, code })` to format a detached draft as Csound source. Pass all five fields, including empty strings when applicable. Use `CLASSIC` or `MODERN` for `style`. This uses the CSD declaration formatter and leaves project state and pending compilation intact. Conversion is a separate command and rejects a change that would lose authored information such as a default argument.
 
+### Instrument UDOs
+
+Use `instrumentOpcodeState(target)` for a GenericInstrument or BlueSynthBuilder assignment. Get the stable assignment `target` from `instrumentTargets()`. Submit its document, revision and local UDO key through `applyArrangement({ document, revision, op: { type: 'opcode', target, edit } })`. The `edit` variants match project definition edits. Read the current list after each commit. A commit returns `{ target, action: 'opcode' }` and cancels pending compilation. Identical edits return `null`. The definition key stays with the assignment across renumbering. A pasted instrument receives independent definition keys.
+
 ### Other project edits
 
 Use `bsbInterface(target)` to inspect a BlueSynthBuilder by its stable assignment ID. The snapshot includes nested widgets, bound parameter IDs and fixed values, available subchannels and authored presets. Use widget or preset IDs from that snapshot when editing. For example, submit a changed knob value with the current document and revision.

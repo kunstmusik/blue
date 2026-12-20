@@ -1,0 +1,219 @@
+use super::{Playback, ProjectEditor, Workbench, click, show};
+use crate::{
+    project::Target,
+    test_support::open_score,
+    workbench::{PanelKey, opcodes::OpcodePanel},
+};
+use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext, px, size};
+
+const STUDY: &str = include_str!("../../../../../rust/fixtures/instrument-udos.blue");
+const GENERIC: &str = "aSignal xin\naOut = aSignal * 0.25\nxout aOut";
+const BUILDER: &str = "aOut = aSignal * 2\nxout aOut";
+
+struct Study {
+    dir: tempfile::TempDir,
+    shell: Entity<Workbench>,
+    project: Entity<ProjectEditor>,
+    panel: Entity<OpcodePanel>,
+}
+impl Study {
+    fn open(cx: &mut TestAppContext) -> (Self, VisualTestContext) {
+        let (dir, shell, mut view) = open_score(cx, STUDY, true);
+        show(&mut view, &shell);
+        let (project, panel) = cx.read(|cx| {
+            let s = shell.read(cx);
+            let Playback::Project(p) = &s.playback else {
+                panic!()
+            };
+            (
+                p.clone(),
+                s.orchestra.as_ref().unwrap().read(cx).opcodes.clone(),
+            )
+        });
+        click(&mut view, "orchestra-tab-udo");
+        click(&mut view, "opcode-row-0");
+        (
+            Self {
+                dir,
+                shell,
+                project,
+                panel,
+            },
+            view,
+        )
+    }
+    fn edit(&self, view: &mut VisualTestContext, text: &'static str) {
+        view.update(|w, cx| {
+            self.panel.read(cx).editor().unwrap().update(cx, |e, cx| {
+                e.set_value(text, w, cx);
+                e.focus(w, cx)
+            });
+        });
+        view.run_until_parked();
+        view.update(|_, cx| assert!(self.panel.read(cx).dirty(cx)));
+    }
+    fn csd(&self, cx: &TestAppContext) -> String {
+        cx.read(|cx| self.project.read(cx).csd().unwrap().to_string())
+    }
+}
+
+fn edit_callers(cx: &mut TestAppContext) -> [String; 3] {
+    let (study, mut view) = Study::open(cx);
+    let original = study.csd(cx);
+    study.edit(&mut view, GENERIC);
+    click(&mut view, "instrument-1");
+    let first = study.csd(cx);
+    assert_ne!(first, original);
+    cx.read(|cx| {
+        let p = study.project.read(cx);
+        assert_eq!(
+            p.selected_instrument(),
+            Some(p.instruments()[1].id.as_str())
+        );
+        let panel = study.panel.read(cx);
+        assert_eq!(panel.instrument_target(), p.selected_instrument());
+        assert!(panel.editor().is_none());
+        let doc = p.history().unwrap().document();
+        assert_eq!(
+            doc.instrument_opcode_state(&p.instruments()[0].id)
+                .unwrap()
+                .opcodes[0]
+                .code,
+            GENERIC
+        );
+        assert!(
+            doc.project_opcode_state().unwrap().opcodes[0]
+                .code
+                .contains("0.125")
+        );
+    });
+    click(&mut view, "orchestra-tab-udo");
+    click(&mut view, "opcode-row-0");
+    study.edit(&mut view, BUILDER);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let after = study.csd(cx);
+    assert_ne!(after, first);
+    let reopened = ProjectEditor::open(study.dir.path().join("score.blue"), true);
+    assert_eq!(&*reopened.csd().unwrap(), after.as_str());
+    for expected in [&first, &original] {
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        assert_eq!(&study.csd(cx), expected);
+    }
+    for expected in [&first, &after] {
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+        assert_eq!(&study.csd(cx), expected);
+    }
+    cx.read(|cx| assert!(!study.project.read(cx).history().unwrap().dirty()));
+    [original, first, after]
+}
+
+#[gpui::test]
+fn opcodes_switch_owners_replay_and_reopen(cx: &mut TestAppContext) {
+    edit_callers(cx);
+}
+
+#[gpui::test]
+fn opcodes_dirty_owner_cannot_replace_the_instrument_clipboard(cx: &mut TestAppContext) {
+    use super::rows::menu;
+    let (study, mut view) = Study::open(cx);
+    menu(&mut view, "instrument-0");
+    click(&mut view, "orchestra-copy");
+    study.edit(&mut view, GENERIC);
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    study.edit(&mut view, "aSignal xin\nxout aSignal");
+    menu(&mut view, "instrument-0");
+    click(&mut view, "orchestra-copy");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    menu(&mut view, "instrument-1");
+    click(&mut view, "orchestra-paste");
+    cx.read(|cx| {
+        let p = study.project.read(cx);
+        assert_eq!(p.instruments().len(), 3);
+        let copied = p
+            .history()
+            .unwrap()
+            .document()
+            .instrument_opcode_state(&p.instruments()[2].id)
+            .unwrap();
+        assert!(copied.opcodes[0].code.contains("0.5"));
+    });
+}
+
+#[gpui::test]
+fn opcodes_displaced_draft_keeps_text_until_cancel(cx: &mut TestAppContext) {
+    let (study, mut view) = Study::open(cx);
+    study.edit(&mut view, GENERIC);
+    view.update(|w, cx| {
+        let destination = study.project.read(cx).instruments()[1].id.clone();
+        study.project.update(cx, |p, cx| {
+            p.accept_selection(&Target::Instrument(destination.clone()), w, cx)
+        });
+        study.panel.update(cx, |v, cx| {
+            v.refresh(w, cx);
+            assert!(v.prepare_draft(cx).is_err());
+            assert_eq!(v.editor().unwrap().read(cx).value().to_string(), GENERIC);
+            assert!(v.cancel(w, cx));
+            assert_eq!(v.instrument_target(), Some(destination.as_str()));
+            assert!(v.editor().is_none());
+        });
+        assert!(!study.project.read(cx).history().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+fn opcodes_orchestra_floating_save(cx: &mut TestAppContext) {
+    let (study, mut main) = Study::open(cx);
+    let id = main.update(|w, cx| {
+        study.shell.update(cx, |s, cx| {
+            let id = s
+                .pane_for(PanelKey::Orchestra, cx)
+                .unwrap()
+                .entity_id()
+                .into();
+            s.float_panels(id, false, w, cx);
+            id
+        })
+    });
+    main.run_until_parked();
+    let host = cx.read(|cx| study.shell.read(cx).frames.host(id).unwrap().0);
+    let mut frame = VisualTestContext::from_window(host, cx);
+    frame.simulate_resize(size(px(940.), px(650.)));
+    frame.run_until_parked();
+    study.edit(&mut frame, GENERIC);
+    frame.dispatch_action(crate::SaveProject);
+    frame.run_until_parked();
+    let reopened = ProjectEditor::open(study.dir.path().join("score.blue"), true);
+    assert!(reopened.csd().unwrap().contains("aSignal * 0.25"));
+    cx.read(|cx| assert!(!study.shell.read(cx).opcode_draft(cx)));
+}
+
+#[gpui::test]
+#[ignore = "requires the current Blue Engine with Csound 7, renders temporary WAV files"]
+fn offline_instrument_opcodes_change_only_their_own_tone(cx: &mut TestAppContext) {
+    let peaks = edit_callers(cx).map(|csd| {
+        let pcm = super::rows::render_pcm(&csd);
+        [0, 17640].map(|start| {
+            pcm.as_chunks::<4>().0[start..start + 8000]
+                .iter()
+                .map(|frame| i16::from_le_bytes([frame[0], frame[1]]).unsigned_abs())
+                .max()
+                .unwrap()
+        })
+    });
+    eprintln!("Generic and BlueSynthBuilder PCM peaks {peaks:?}");
+    for (actual, expected) in peaks
+        .into_iter()
+        .zip([[3277, 4915], [1638, 4915], [1638, 3277]])
+    {
+        for (peak, target) in actual.into_iter().zip(expected) {
+            assert!(peak.abs_diff(target) < 6);
+        }
+    }
+}

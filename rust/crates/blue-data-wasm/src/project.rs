@@ -38,6 +38,17 @@ impl Project {
         Ok(serde_json::to_string(&self.0.instrument_targets())?)
     }
 
+    /// Return a detached JSON projection of one assignment's authored UDO list.
+    #[wasm_bindgen(js_name=instrumentOpcodeState)]
+    pub fn instrument_opcode_state(&self, target: JsValue) -> Result<String, JsError> {
+        let target = target
+            .as_string()
+            .ok_or_else(|| JsError::new("Instrument target must be a string"))?;
+        Ok(serde_json::to_string(
+            &self.0.instrument_opcode_state(&target)?,
+        )?)
+    }
+
     /// Return a detached BlueSynthBuilder interface for an assignment target.
     #[wasm_bindgen(js_name=bsbInterface)]
     pub fn bsb_interface(&self, target: &str) -> Result<String, JsError> {

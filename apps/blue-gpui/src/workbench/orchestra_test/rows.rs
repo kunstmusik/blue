@@ -13,7 +13,7 @@ fn input(view: &mut VisualTestContext, id: &'static str, value: &str) {
     view.run_until_parked();
 }
 
-fn menu(view: &mut VisualTestContext, row: &'static str) {
+pub(super) fn menu(view: &mut VisualTestContext, row: &'static str) {
     let bounds = view.debug_bounds(row).unwrap();
     let at = point(bounds.left() + px(4.), bounds.center().y);
     view.simulate_mouse_move(at, None, Modifiers::default());
@@ -119,7 +119,7 @@ fn offline_arrangement_plays_the_authored_instrument_after_reopening(cx: &mut Te
     );
 }
 
-pub(super) fn tone_peak(csd: &str) -> u16 {
+pub(super) fn render_pcm(csd: &str) -> Vec<u8> {
     let wave = crate::engine::Player::render_test_wave(csd);
     assert_eq!(&wave[..4], b"RIFF");
     assert_eq!(&wave[8..12], b"WAVE");
@@ -127,35 +127,39 @@ pub(super) fn tone_peak(csd: &str) -> u16 {
     loop {
         let len = u32::from_le_bytes(chunks[4..8].try_into().unwrap()) as usize;
         if &chunks[..4] == b"data" {
-            let samples = &chunks[8..8 + len];
-            // Count rising zero crossings on the left channel in the
-            // first quarter second of stereo 44.1 kHz, 16-bit PCM.
-            let left: Vec<_> = samples
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .take(11025)
-                .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]))
-                .collect();
-            assert_eq!(left.len(), 11025);
-            let cycles = left
-                .windows(2)
-                .filter(|pair| pair[0] <= 0 && pair[1] > 0)
-                .count();
-            assert!(
-                (109..=111).contains(&cycles),
-                "unexpected zero crossings {cycles}"
-            );
-            return samples
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|v| i16::from_le_bytes([v[0], v[1]]).unsigned_abs())
-                .max()
-                .unwrap();
+            return chunks[8..8 + len].to_vec();
         }
         chunks = &chunks[8 + len + len % 2..];
     }
+}
+
+pub(super) fn tone_peak(csd: &str) -> u16 {
+    let samples = render_pcm(csd);
+    // Count rising zero crossings on the left channel in the
+    // first quarter second of stereo 44.1 kHz, 16-bit PCM.
+    let left: Vec<_> = samples
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(11025)
+        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]))
+        .collect();
+    assert_eq!(left.len(), 11025);
+    let cycles = left
+        .windows(2)
+        .filter(|pair| pair[0] <= 0 && pair[1] > 0)
+        .count();
+    assert!(
+        (109..=111).contains(&cycles),
+        "unexpected zero crossings {cycles}"
+    );
+    samples
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|v| i16::from_le_bytes([v[0], v[1]]).unsigned_abs())
+        .max()
+        .unwrap()
 }
 
 #[gpui::test]

@@ -1,5 +1,7 @@
 import {
   BlueProject,
+  type ArrangementChange,
+  type ArrangementPatch,
   type AutomationPointEdit,
   type AutomationRangePatch,
   type AutomationRangePreview,
@@ -110,6 +112,37 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         ...owner,
         // @ts-expect-error Move destinations are numeric slots
         edit: { kind: 'move', id: opcode.id, to: '0' },
+      });
+    }
+    {
+      const [instrument] = project.instrumentTargets();
+      const state: ProjectOpcodeState = project.instrumentOpcodeState(instrument.id);
+      const {
+        document,
+        revision,
+        opcodes: [opcode],
+      } = state;
+      const patch: ArrangementPatch = {
+        document,
+        revision,
+        op: {
+          type: 'opcode',
+          target: instrument.id,
+          edit: { kind: 'edit', id: opcode.id, code: '' },
+        },
+      };
+      const change: ArrangementChange | null = project.applyArrangement(patch);
+      if (change?.action === 'opcode') {
+        const target: string = change.target;
+        void target;
+      }
+      // @ts-expect-error An opaque assignment target is required
+      project.instrumentOpcodeState(1);
+      project.applyArrangement({
+        document,
+        revision,
+        // @ts-expect-error The assignment target and local UDO target serve different roles
+        op: { type: 'opcode', edit: { kind: 'remove', id: opcode.id } },
       });
     }
     const undo = project.edit({ title });

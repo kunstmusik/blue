@@ -7,6 +7,7 @@ mod split;
 
 pub(super) use field::{FieldKind, FinishField};
 
+use super::opcodes::OpcodePanel;
 use crate::panels::CodeViewport;
 use crate::project::{DraftReplaced, InstrumentTab, ProjectEditor};
 use crate::style::{palette, unit};
@@ -58,6 +59,7 @@ pub(super) struct Orchestra {
     owner: WeakEntity<super::Workbench>,
     viewport: CodeViewport,
     pub(super) surface: Entity<super::bsb::BsbSurface>,
+    pub(super) opcodes: Entity<OpcodePanel>,
     split: split::Split,
     field: Option<field::Field>,
     clipboard: Option<InstrumentClipboard>,
@@ -90,11 +92,22 @@ impl Orchestra {
             cx.emit(op.clone());
         })
         .detach();
+        let opcodes = cx.new(|cx| OpcodePanel::new_instrument(project.clone(), cx));
+        let mut recovering = false;
+        cx.observe(&opcodes, move |_, view, cx| {
+            let next = view.read(cx).retaining_draft(cx);
+            if next != recovering {
+                recovering = next;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             project,
             owner,
             viewport: Default::default(),
             surface,
+            opcodes,
             split: split::Split::new(cx),
             field: None,
             clipboard: None,
@@ -123,9 +136,22 @@ impl Orchestra {
         self.surface.update(cx, |s, cx| {
             s.cancel_field(cx);
         });
-        self.project.update(cx, |project, cx| {
-            project.set_instrument_tab(tab, window, cx)
+        let previous = self.project.read(cx).instrument_tab();
+        let current = self.project.update(cx, |project, cx| {
+            project.set_instrument_tab(tab, window, cx);
+            project.instrument_tab()
         });
+        if previous != current {
+            if current == InstrumentTab::Udo {
+                self.opcodes
+                    .update(cx, |panel, cx| panel.refresh(window, cx));
+            } else if previous == InstrumentTab::Udo {
+                self.opcodes.update(cx, |panel, cx| {
+                    panel.deactivate(cx);
+                    panel.dismiss_preview(window, cx);
+                });
+            }
+        }
     }
 
     fn tabs(
@@ -205,6 +231,13 @@ impl Orchestra {
             .bg(rgb(palette::BACKGROUND))
             .debug_selector(|| "orchestra-editor".into());
 
+        // A selection reset can switch the instrument's active tab. Keep a
+        // displaced draft visible until its text can be recovered or discarded.
+        if self.opcodes.read(cx).retaining_draft(cx) {
+            return panel
+                .child(editor_header())
+                .child(self.opcode_workspace(true));
+        }
         let Some(item) = item else {
             return panel
                 .child(editor_header())
@@ -270,9 +303,7 @@ impl Orchestra {
 
         match active {
             InstrumentTab::Interface => panel.child(self.surface.clone()),
-            InstrumentTab::Udo => {
-                panel.child(udo_view(item.udo_code.as_deref().unwrap_or_default(), cx))
-            }
+            InstrumentTab::Udo => panel.child(self.opcode_workspace(!builder)),
             _ => panel
                 .children(input.map(|input| self.code_view(input, active, builder)))
                 .when(builder, |panel| {
@@ -286,6 +317,18 @@ impl Orchestra {
                     ))
                 }),
         }
+    }
+
+    fn opcode_workspace(&self, padded: bool) -> Div {
+        div()
+            .debug_selector(|| "instrument-udo".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when(padded, |body| body.p(unit(12.)))
+            .child(self.opcodes.clone())
     }
 
     fn code_view(
@@ -382,38 +425,6 @@ fn code_frame() -> Div {
         .border_1()
         .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(EDITOR_FILL))
-}
-
-fn udo_view(code: &str, cx: &App) -> Div {
-    let content = if code.is_empty() {
-        guidance("No embedded UDOs.".into()).into_any_element()
-    } else {
-        div()
-            .id("embedded-udo-code")
-            .flex_1()
-            .min_h_0()
-            .overflow_scroll()
-            .p(unit(12.))
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_size(unit(13.))
-            .line_height(unit(18.2))
-            .text_color(rgb(palette::EMPHASIS))
-            .children(code.lines().map(|line| {
-                div()
-                    .min_h(unit(18.2))
-                    .whitespace_nowrap()
-                    .child(line.to_owned())
-            }))
-            .into_any_element()
-    };
-    div()
-        .debug_selector(|| "instrument-udo".into())
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .p(unit(12.))
-        .child(code_frame().child(content))
 }
 
 fn comments_view(input: &Entity<gpui_kit::component::input::EditorState>, cx: &App) -> Div {

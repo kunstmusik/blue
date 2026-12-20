@@ -1,4 +1,4 @@
-use super::{OpcodeField, OpcodePanel, OpcodeTab};
+use super::{OpcodeField, OpcodeOwner, OpcodePanel, OpcodeTab};
 use crate::style::{palette, unit};
 use blue_data::project::ProjectOpcodeSnapshot;
 use gpui_kit::{
@@ -27,8 +27,20 @@ impl Focusable for OpcodePanel {
 
 impl Render for OpcodePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = if self.owner == OpcodeOwner::Project {
+            "project-opcodes"
+        } else {
+            "instrument-opcodes"
+        };
         self.split
-            .layout(self.table(cx), self.definition(window, cx), window, cx)
+            .layout(
+                id,
+                self.state.as_ref().is_some_and(|s| s.opcodes.len() > 1),
+                self.table(cx),
+                self.definition(window, cx),
+                window,
+                cx,
+            )
             .bg(rgb(INPUT_FILL))
             .text_size(unit(13.))
             .line_height(unit(16.))
@@ -38,6 +50,11 @@ impl Render for OpcodePanel {
 
 impl OpcodePanel {
     fn table(&self, cx: &Context<Self>) -> Div {
+        let (label, empty) = if self.owner == OpcodeOwner::Project {
+            ("Project UDOs", "This project has no UDOs.")
+        } else {
+            ("Instrument UDOs", "This instrument has no UDOs.")
+        };
         let rows = self
             .state
             .as_ref()
@@ -74,7 +91,7 @@ impl OpcodePanel {
                 div()
                     .id("opcode-rows")
                     .role(Role::Table)
-                    .aria_label("Project UDOs")
+                    .aria_label(label)
                     .track_focus(&self.table_focus)
                     .tab_index(0)
                     .focus_visible(|style| style.bg(rgb(palette::PANEL_HEADER)))
@@ -92,7 +109,7 @@ impl OpcodePanel {
                                 .px(unit(12.))
                                 .py(unit(8.))
                                 .text_color(rgb(palette::MUTED))
-                                .child("This project has no UDOs."),
+                                .child(empty),
                         )
                     }),
             )
@@ -169,7 +186,8 @@ impl OpcodePanel {
                 MouseButton::Right,
                 cx.listener(move |panel, _, window, cx| {
                     // Opening a menu must not apply or discard an unfinished edit.
-                    if !panel.dirty(cx)
+                    if panel.accepts_editor_commands(cx)
+                        && !panel.dirty(cx)
                         && panel.project.read(cx).can_set_range(cx)
                         && panel.selected_key() != Some(context_id.as_str())
                     {
@@ -252,6 +270,18 @@ impl OpcodePanel {
             "UDO comments editor"
         };
         content
+            .when(!self.owner_is_current(cx), |content| {
+                content.child(
+                    div()
+                        .flex_none()
+                        .px(unit(12.))
+                        .py(unit(8.))
+                        .text_color(rgb(palette::WARNING))
+                        .child(
+                            "These edits belong to the previous instrument. Copy your text or press Escape in the editor to discard it.",
+                        ),
+                )
+            })
             .child(
                 div()
                     .debug_selector(|| "opcode-signature".into())

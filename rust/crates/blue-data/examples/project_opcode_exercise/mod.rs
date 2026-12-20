@@ -22,10 +22,8 @@ pub(super) enum ProjectOpcodeStep {
     },
 }
 
-fn snapshot(doc: &ProjectDocument) -> Value {
-    let state = doc.project_opcode_state().unwrap();
-    let source: Vec<_> = state
-        .opcodes
+pub(super) fn opcode_list_snapshot(opcodes: &[ProjectOpcodeSnapshot], include_ids: bool) -> Value {
+    let source: Vec<_> = opcodes
         .iter()
         .map(|opcode| {
             let style = match opcode.style {
@@ -42,16 +40,21 @@ fn snapshot(doc: &ProjectDocument) -> Value {
             )
         })
         .collect();
-    let mut opcodes = json!(state.opcodes);
-    for opcode in opcodes.as_array_mut().unwrap() {
-        opcode.as_object_mut().unwrap().remove("id");
+    let mut opcodes = json!(opcodes);
+    if !include_ids {
+        for opcode in opcodes.as_array_mut().unwrap() {
+            opcode.as_object_mut().unwrap().remove("id");
+        }
     }
-    json!({
-        "opcodes": opcodes,
-        "source": source,
-        "xml": doc.project().unwrap().save_xml(),
-        "csd": super::compile_pair(doc, false, false, false),
-    })
+    json!({ "opcodes": opcodes, "source": source })
+}
+
+fn snapshot(doc: &ProjectDocument) -> Value {
+    let state = doc.project_opcode_state().unwrap();
+    let mut snapshot = opcode_list_snapshot(&state.opcodes, false);
+    snapshot["xml"] = json!(doc.project().unwrap().save_xml());
+    snapshot["csd"] = super::compile_pair(doc, false, false, false);
+    snapshot
 }
 
 pub(super) fn exercise_project_opcodes(

@@ -3,6 +3,7 @@ mod bsb_fields;
 mod controls;
 mod designer;
 mod fields;
+mod opcodes;
 mod performance;
 mod presets;
 mod rows;

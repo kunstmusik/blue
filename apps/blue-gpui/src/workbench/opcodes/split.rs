@@ -6,13 +6,14 @@ use std::{cell::Cell, rc::Rc};
 
 const DIVIDER: f32 = 12.;
 const DEFAULT_TABLE: f32 = 200.;
-// Keep the toolbar, header and two rows reachable at the constrained size.
-const MIN_TABLE: f32 = 156.;
+// Allow more space for the signature when there is no second row to select.
+const ONE_ROW: f32 = 120.;
+const TWO_ROWS: f32 = 156.;
 const MIN_DEFINITION: f32 = 192.;
-const MIN_HEIGHT: f32 = MIN_TABLE + DIVIDER + MIN_DEFINITION;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Frame {
+    min_table: f32,
     height: Pixels,
     rem: Pixels,
     host: AnyWindowHandle,
@@ -23,15 +24,20 @@ impl Frame {
     fn new(height: Pixels, window: &Window, cx: &App) -> Self {
         Self {
             height,
+            min_table: TWO_ROWS,
             rem: window.rem_size(),
             host: window.window_handle(),
             root: crate::window_content_id(window, cx),
         }
     }
 
+    fn min_height(self) -> f32 {
+        self.min_table + DIVIDER + MIN_DEFINITION
+    }
+
     fn constrain(self, height: f32) -> f32 {
-        let available = f32::from(self.height / scale(self.rem)).max(MIN_HEIGHT);
-        height.clamp(MIN_TABLE, available - DIVIDER - MIN_DEFINITION)
+        let available = f32::from(self.height / scale(self.rem)).max(self.min_height());
+        height.clamp(self.min_table, available - DIVIDER - MIN_DEFINITION)
     }
 }
 
@@ -62,6 +68,8 @@ impl Split {
 
     pub(super) fn layout(
         &self,
+        id: &'static str,
+        multiple: bool,
         table: Div,
         definition: Div,
         window: &Window,
@@ -72,12 +80,15 @@ impl Split {
         let view = cx.weak_entity();
         let measured = self.measured.clone();
         div()
-            .debug_selector(|| "project-opcodes".into())
-            .id("project-opcodes")
+            .debug_selector(move || id.into())
+            .id(id)
             .size_full()
             .overflow_y_scroll()
             .on_prepaint(move |bounds, window, cx| {
-                let next = Frame::new(bounds.size.height, window, cx);
+                let mut next = Frame::new(bounds.size.height, window, cx);
+                if !multiple {
+                    next.min_table = ONE_ROW;
+                }
                 if measured.replace(Some(next)) == Some(next) {
                     return;
                 }
@@ -99,7 +110,7 @@ impl Split {
             .child(
                 div()
                     .size_full()
-                    .min_h(unit(MIN_HEIGHT))
+                    .min_h(unit(frame.min_height()))
                     .flex()
                     .flex_col()
                     .child(table.h(unit(extent)))

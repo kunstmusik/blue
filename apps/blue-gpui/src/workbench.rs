@@ -374,6 +374,13 @@ impl Workbench {
                         window,
                         cx,
                     ));
+                    subscriptions.extend(Self::bind_opcodes(
+                        &instruments.read(cx).opcodes.clone(),
+                        &orchestra_tab,
+                        PanelKey::Orchestra,
+                        window,
+                        cx,
+                    ));
                     orchestra = Some(instruments);
                     let owner = cx.weak_entity();
                     mixer = Some(
@@ -387,7 +394,13 @@ impl Workbench {
                         PaneFocus::TrackContainer,
                         cx,
                     );
-                    subscriptions.extend(Self::bind_opcodes(&view, &tab, window, cx));
+                    subscriptions.extend(Self::bind_opcodes(
+                        &view,
+                        &tab,
+                        PanelKey::Opcodes,
+                        window,
+                        cx,
+                    ));
                     opcodes = Some(view);
                     center.push(tab);
                     score_editor = Some(ScorePanel::install(
@@ -751,6 +764,10 @@ impl Workbench {
                 p.accept_selection(&selection.target, window, cx)
             })
         });
+        if matches!(selection.target, Target::Instrument(_)) {
+            // Assignment changes can happen without a document revision.
+            self.sync_opcodes(window, cx);
+        }
         if matches!(selection.target, Target::Object(_))
             && let Some(inspector) = self
                 .project_panels

@@ -4,7 +4,8 @@ use super::{
     opcodes::{OpcodeCommand, OpcodeEvent, OpcodePanel, OpcodeSelection},
 };
 use blue_data::project::{
-    ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeState, ProjectOpcodeStyle,
+    ArrangementEdit, ArrangementPatch, ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit,
+    ProjectOpcodeState, ProjectOpcodeStyle,
 };
 use gpui_kit::{component::dock::PanelId, *};
 
@@ -15,6 +16,7 @@ impl Workbench {
     pub(super) fn bind_opcodes(
         view: &Entity<OpcodePanel>,
         pane: &Entity<Pane>,
+        key: PanelKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> [Subscription; 3] {
@@ -25,11 +27,11 @@ impl Workbench {
                 cx,
                 pane,
                 window,
-                |owner, _, active: &PaneActivity, window, cx| {
+                move |owner, _, active: &PaneActivity, window, cx| {
                     if !active.0
-                        && let Some(view) = &owner.opcodes
+                        && let Some(view) = owner.opcode_panel(key, cx)
                     {
-                        owner.in_view_window(PanelKey::Opcodes, window, cx, |window, cx| {
+                        owner.in_view_window(key, window, cx, |window, cx| {
                             view.update(cx, |panel, cx| {
                                 panel.deactivate(cx);
                                 panel.dismiss_preview(window, cx);
@@ -39,13 +41,15 @@ impl Workbench {
                 },
             ),
             Self::subscribe_panel(view, panel, cx, move |owner, view, event, window, cx| {
-                if owner.opcodes.as_ref() != Some(view) || !owner.active_panel(panel, cx) {
+                if owner.opcode_panel(key, cx).as_ref() != Some(view)
+                    || !owner.active_panel(panel, cx)
+                {
                     return;
                 }
                 match event {
                     OpcodeEvent::Select { id, from }
                         if view.read(cx).accepts_selection(id, from, window, cx)
-                            && owner.settle_opcodes(window, cx)
+                            && owner.settle_opcode_view(view, window, cx)
                             && owner.active_panel(panel, cx)
                             && owner.panel_window(panel, cx) == window.window_handle() =>
                     {
@@ -54,13 +58,13 @@ impl Workbench {
                     OpcodeEvent::Commit { from }
                         if view.read(cx).accepts_commit(from, window, cx) =>
                     {
-                        owner.settle_opcodes(window, cx);
+                        owner.settle_opcode_view(view, window, cx);
                     }
                     OpcodeEvent::Command { action, from }
                         if view.read(cx).accepts_command(action, from, window, cx) =>
                     {
                         if matches!(action, OpcodeCommand::Remove(_)) {
-                            owner.confirm_opcode_removal(action, from, window, cx);
+                            owner.confirm_opcode_removal(key, action, from, window, cx);
                         } else {
                             owner.apply_opcode_list(view, action, from, window, cx);
                         }
@@ -69,12 +73,17 @@ impl Workbench {
                 }
             }),
             Self::subscribe_main(cx, view, window, move |owner, view, event, window, cx| {
-                if !matches!(event, OpcodeEvent::Changed) || owner.opcodes.as_ref() != Some(view) {
+                if !matches!(event, OpcodeEvent::Changed)
+                    || owner.opcode_panel(key, cx).as_ref() != Some(view)
+                {
                     return;
                 }
-                let next = owner.opcode_draft(cx);
+                let next = view.read(cx).dirty(cx);
                 if pending != next {
                     pending = next;
+                    if !next {
+                        owner.sync_opcodes(window, cx);
+                    }
                     owner.update_edited(window, cx);
                     cx.notify();
                 }
@@ -84,13 +93,14 @@ impl Workbench {
 
     fn confirm_opcode_removal(
         &self,
+        key: PanelKey,
         action: &OpcodeCommand,
         from: &OpcodeSelection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (Playback::Project(project), Some(view), OpcodeCommand::Remove(id)) =
-            (&self.playback, &self.opcodes, action)
+            (&self.playback, self.opcode_panel(key, cx), action)
         else {
             return;
         };
@@ -140,11 +150,11 @@ impl Workbench {
                 let _ = host.update(cx, |_, window, cx| {
                     let _ = shell.update(cx, |owner, cx| {
                         let Some(view) = view.upgrade() else { return };
-                        let Some(pane) = owner.pane_for(PanelKey::Opcodes, cx) else {
+                        let Some(pane) = owner.pane_for(key, cx) else {
                             return;
                         };
                         let panel = pane.entity_id().into();
-                        if owner.opcodes.as_ref() == Some(&view)
+                        if owner.opcode_panel(key, cx).as_ref() == Some(&view)
                             && owner.owns_project_window(window, cx)
                             && owner.active_panel(panel, cx)
                             && owner.panel_window(panel, cx) == host
@@ -167,17 +177,14 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Converting replaces both the body and the declaration. Keep an
-        // unapplied draft and the redo branch intact if conversion is unsafe.
-        if matches!(action, OpcodeCommand::Convert(..)) && self.opcode_draft(cx) {
+        // A rejected list operation must not publish a pending text edit or
+        // consume the redo branch before the command has been validated.
+        if self.opcode_draft(cx) {
             files::alert(
-                "Apply or discard the pending UDO edit before changing style.",
+                "Apply or discard the pending UDO edit before changing the list or style.",
                 window,
                 cx,
             );
-            return;
-        }
-        if !self.settle_opcodes(window, cx) || self.opcode_draft(cx) {
             return;
         }
         let Some(state) = view.read(cx).state() else {
@@ -191,12 +198,11 @@ impl Workbench {
             revision: state.revision,
             edit,
         };
-        if self.run_prepared_project_command(
-            ProjectOperation::ProjectOpcodeDefinition(patch).into(),
-            EditOwner::Opcode,
-            window,
-            cx,
-        ) && let Some(index) = select
+        let Some(operation) = self.opcode_operation(view, patch, cx) else {
+            return;
+        };
+        if self.run_prepared_project_command(operation.into(), EditOwner::Opcode, window, cx)
+            && let Some(index) = select
         {
             // Resolve an insertion's newly allocated key from the committed list.
             view.update(cx, |view, cx| {
@@ -208,37 +214,100 @@ impl Workbench {
         }
     }
 
+    fn opcode_panel(&self, key: PanelKey, cx: &App) -> Option<Entity<OpcodePanel>> {
+        match key {
+            PanelKey::Opcodes => self.opcodes.clone(),
+            PanelKey::Orchestra => Some(self.orchestra.as_ref()?.read(cx).opcodes.clone()),
+            _ => None,
+        }
+    }
+
+    fn opcode_views(
+        &self,
+        cx: &App,
+    ) -> impl Iterator<Item = (PanelKey, Entity<OpcodePanel>)> + use<> {
+        [PanelKey::Opcodes, PanelKey::Orchestra]
+            .map(|key| self.opcode_panel(key, cx).map(|view| (key, view)))
+            .into_iter()
+            .flatten()
+    }
+
+    fn opcode_operation(
+        &self,
+        view: &Entity<OpcodePanel>,
+        patch: ProjectOpcodeDefinitionPatch,
+        cx: &App,
+    ) -> Option<ProjectOperation> {
+        if self.opcodes.as_ref() == Some(view) {
+            return Some(ProjectOperation::ProjectOpcodeDefinition(patch));
+        }
+        let target = view.read(cx).instrument_target()?.to_owned();
+        Some(ProjectOperation::Arrangement(ArrangementPatch {
+            document: patch.document,
+            revision: patch.revision,
+            op: ArrangementEdit::Opcode {
+                target,
+                edit: patch.edit,
+            },
+        }))
+    }
+
     pub(super) fn opcode_draft(&self, cx: &App) -> bool {
-        self.opcodes
-            .as_ref()
-            .is_some_and(|view| view.read(cx).dirty(cx))
+        self.opcode_views(cx)
+            .any(|(_, view)| view.read(cx).dirty(cx))
     }
 
     pub(super) fn sync_opcodes(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = &self.opcodes {
-            self.in_view_window(PanelKey::Opcodes, window, cx, |window, cx| {
+        for (key, view) in self.opcode_views(cx) {
+            self.in_view_window(key, window, cx, |window, cx| {
                 view.update(cx, |view, cx| view.refresh(window, cx));
             });
         }
     }
 
     pub(super) fn cancel_opcodes(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &self.opcodes else {
+        let mut drafts = self
+            .opcode_views(cx)
+            .filter(|(_, view)| view.read(cx).dirty(cx));
+        let Some((key, view)) = drafts.next() else {
             return false;
         };
-        if view.read(cx).composing(cx) {
+        if drafts.next().is_some() || view.read(cx).composing(cx) {
             return false;
         }
-        self.in_view_window(PanelKey::Opcodes, window, cx, |window, cx| {
+        self.in_view_window(key, window, cx, |window, cx| {
             view.update(cx, |view, cx| view.cancel(window, cx))
         })
         .unwrap_or(false)
     }
 
+    fn settle_opcode_view(
+        &mut self,
+        source: &Entity<OpcodePanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .opcode_views(cx)
+            .any(|(_, view)| &view != source && view.read(cx).dirty(cx))
+        {
+            files::alert(PENDING, window, cx);
+            return false;
+        }
+        self.settle_opcodes(window, cx)
+    }
+
     pub(super) fn settle_opcodes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(view) = self.opcodes.clone().filter(|_| self.opcode_draft(cx)) else {
+        let mut drafts = self
+            .opcode_views(cx)
+            .filter(|(_, view)| view.read(cx).dirty(cx));
+        let Some((key, view)) = drafts.next() else {
             return true;
         };
+        if drafts.next().is_some() {
+            files::alert(PENDING, window, cx);
+            return false;
+        }
         let Playback::Project(project) = &self.playback else {
             return false;
         };
@@ -261,16 +330,14 @@ impl Workbench {
                 return false;
             }
         };
-        let Some(pane) = self.pane_for(PanelKey::Opcodes, cx) else {
+        let Some(pane) = self.pane_for(key, cx) else {
             return false;
         };
         let panel = pane.entity_id().into();
-        if !self.run_prepared_project_command(
-            ProjectOperation::ProjectOpcodeDefinition(patch.clone()).into(),
-            EditOwner::Opcode,
-            window,
-            cx,
-        ) {
+        let Some(operation) = self.opcode_operation(&view, patch.clone(), cx) else {
+            return false;
+        };
+        if !self.run_prepared_project_command(operation.into(), EditOwner::Opcode, window, cx) {
             return false;
         }
         self.in_panel_window(panel, window, cx, |window, cx| {

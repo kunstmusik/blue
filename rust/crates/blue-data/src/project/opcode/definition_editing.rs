@@ -1,11 +1,15 @@
 //! Revision-bound authoring for the project list. Keys and exact inverse
 //! coordinates belong to the document, independently of the serialized UDOs.
 use super::{
-    Opcode, conversion, editing::PREFIX, editing::present_text, outputs, references, signatures,
+    Opcode, OpcodeList, conversion, editing::PREFIX, editing::present_text, names, outputs,
+    references, signatures,
 };
 use crate::project::{
-    ChangeKind, EditError, ProjectDocument,
-    editing::{identity::NodeId, target_key},
+    BlueData, ChangeKind, EditError, ProjectDocument,
+    editing::{
+        identity::{IdentityIndex, NodeId},
+        target_key,
+    },
     operation::{named, named_patch},
     valid_text,
 };
@@ -102,8 +106,16 @@ pub enum ProjectOpcodeEdit {
 
 impl ProjectOpcodeEdit {
     pub fn label(&self) -> &'static str {
+        self.labels().0
+    }
+
+    pub(in crate::project) fn instrument_label(&self) -> &'static str {
+        self.labels().1
+    }
+
+    fn labels(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Add { .. } => "Add Project UDO",
+            Self::Add { .. } => ("Add Project UDO", "Add Instrument UDO"),
             Self::Edit {
                 name: Some(_),
                 inputs: None,
@@ -111,12 +123,12 @@ impl ProjectOpcodeEdit {
                 code: None,
                 comments: None,
                 ..
-            } => "Rename Project UDO",
-            Self::Edit { .. } => "Edit Project UDO",
-            Self::Convert { .. } => "Convert Project UDO Style",
-            Self::Duplicate { .. } => "Duplicate Project UDO",
-            Self::Move { .. } => "Move Project UDO",
-            Self::Remove { .. } => "Remove Project UDO",
+            } => ("Rename Project UDO", "Rename Instrument UDO"),
+            Self::Edit { .. } => ("Edit Project UDO", "Edit Instrument UDO"),
+            Self::Convert { .. } => ("Convert Project UDO Style", "Convert Instrument UDO Style"),
+            Self::Duplicate { .. } => ("Duplicate Project UDO", "Duplicate Instrument UDO"),
+            Self::Move { .. } => ("Move Project UDO", "Move Instrument UDO"),
+            Self::Remove { .. } => ("Remove Project UDO", "Remove Instrument UDO"),
         }
     }
 }
@@ -139,9 +151,16 @@ impl ProjectOpcodeDefinitionPatch {
     }
 }
 
+pub(in crate::project) const INSTRUMENT_OPCODE_PREFIX: &str = "instrument-opcode:";
+
 #[derive(Clone, Debug)]
 pub(in crate::project) enum ProjectOpcodeAction {
     Edit(ProjectOpcodeEdit),
+    History(OpcodeListAction),
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::project) enum OpcodeListAction {
     Insert {
         key: NodeId,
         slot: usize,
@@ -158,53 +177,128 @@ pub(in crate::project) enum ProjectOpcodeAction {
     },
 }
 
-impl ProjectDocument {
-    fn opcode_key(&self, id: &str) -> Result<NodeId, EditError> {
-        id.strip_prefix(PREFIX)
-            .and_then(|id| target_key(&self.document, id))
-            .ok_or(EditError::InvalidProjectOpcodeTarget)
+/// The same definition changes can be prepared for a different owner without
+/// transferring its IDs or borrowing mutable authored state.
+pub(in crate::project) enum OpcodeOwner<'a> {
+    Project(&'a BlueData),
+    Instrument { project: &'a BlueData, slot: usize },
+}
+
+impl OpcodeOwner<'_> {
+    fn opcodes(&self) -> &OpcodeList {
+        match self {
+            Self::Project(project) => &project.opcodes,
+            Self::Instrument { project, slot } => {
+                &project.assignment.iter().as_slice()[*slot]
+                    .instrument
+                    .opcodes
+            }
+        }
     }
 
-    fn opcode_slot(&self, key: NodeId) -> Result<usize, EditError> {
-        self.identities
-            .project_opcode_slot(key)
-            .ok_or(EditError::MissingProjectOpcodeTarget)
-    }
-
-    fn opcode_key_and_slot(&self, id: &str) -> Result<(NodeId, usize), EditError> {
-        let key = self.opcode_key(id)?;
-        Ok((key, self.opcode_slot(key)?))
-    }
-
-    fn prepare_project_opcode(
+    fn resolve(
         &self,
+        document: &str,
+        keys: &[NodeId],
+        id: &str,
+    ) -> Result<(NodeId, usize), EditError> {
+        let (prefix, invalid, missing) = match self {
+            Self::Project(_) => (
+                PREFIX,
+                EditError::InvalidProjectOpcodeTarget,
+                EditError::MissingProjectOpcodeTarget,
+            ),
+            Self::Instrument { .. } => (
+                INSTRUMENT_OPCODE_PREFIX,
+                EditError::InvalidInstrumentOpcodeTarget,
+                EditError::MissingInstrumentOpcodeTarget,
+            ),
+        };
+        let key = id
+            .strip_prefix(prefix)
+            .and_then(|id| target_key(document, id))
+            .ok_or(invalid)?;
+        let slot = keys.iter().position(|&id| id == key).ok_or(missing)?;
+        Ok((key, slot))
+    }
+
+    fn guard(
+        &self,
+        slot: usize,
+        replacement: Option<&Opcode>,
+        renamed_to: Option<&str>,
+    ) -> Result<(), EditError> {
+        match self {
+            Self::Project(project) => references::guard(project, slot, replacement, renamed_to),
+            Self::Instrument {
+                project,
+                slot: owner,
+            } => references::guard_instrument(project, *owner, slot, replacement, renamed_to),
+        }
+    }
+
+    fn fresh_name(&self, base: &str) -> String {
+        match self {
+            Self::Project(project) => {
+                let reserved: HashSet<_> = project
+                    .opcodes
+                    .0
+                    .iter()
+                    .map(|opcode| opcode.name.trim())
+                    .collect();
+                first_available(base, |name| !reserved.contains(name))
+            }
+            Self::Instrument { project, slot } => {
+                let reserved = references::reserved_instrument_names(project, *slot, base);
+                first_available(base, |name| !reserved.contains(name))
+            }
+        }
+    }
+
+    fn guard_aliases(&self, prepare: impl FnOnce(&mut Vec<Opcode>)) -> Result<(), EditError> {
+        if let Self::Instrument { project, slot } = self
+            && project.assignment.iter().as_slice()[*slot].enabled
+        {
+            let mut candidate = self.opcodes().clone();
+            prepare(&mut candidate.0);
+            references::guard_instrument_aliases(project, *slot, &candidate)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::project) fn prepare(
+        &self,
+        document: &str,
+        index: &IdentityIndex,
+        keys: &[NodeId],
         edit: &ProjectOpcodeEdit,
-    ) -> Result<Option<ProjectOpcodeAction>, EditError> {
-        let project = self.project().ok_or(EditError::NoProject)?;
-        let rows = &project.opcodes.0;
+    ) -> Result<Option<OpcodeListAction>, EditError> {
+        let rows = &self.opcodes().0;
         let action = match edit {
             ProjectOpcodeEdit::Add { style, after } => {
                 let slot = if let Some(id) = after {
-                    self.opcode_key_and_slot(id)?.1 + 1
+                    self.resolve(document, keys, id)?.1 + 1
                 } else {
                     rows.len()
                 };
                 let modern = *style == ProjectOpcodeStyle::Modern;
-                ProjectOpcodeAction::Insert {
+                let definition = Opcode {
+                    modern,
+                    name: self.fresh_name("newOpcode"),
+                    inputs: if modern { "" } else { "0" }.into(),
+                    outputs: outputs(modern, ""),
+                    code: String::new(),
+                    comments: String::new(),
+                };
+                self.guard_aliases(|rows| rows.insert(slot, definition.clone()))?;
+                OpcodeListAction::Insert {
                     slot,
-                    key: self.identities.allocate_project_opcode()?,
-                    definition: Opcode {
-                        modern,
-                        name: unique_name(rows, "newOpcode"),
-                        inputs: if modern { "" } else { "0" }.into(),
-                        outputs: outputs(modern, ""),
-                        code: String::new(),
-                        comments: String::new(),
-                    },
+                    key: index.allocate_opcode()?,
+                    definition,
                 }
             }
             ProjectOpcodeEdit::Duplicate { id } => {
-                let (_, slot) = self.opcode_key_and_slot(id)?;
+                let (_, slot) = self.resolve(document, keys, id)?;
                 let mut definition = rows[slot].clone();
                 let name = definition.name.trim();
                 let base = if signatures::identifier(name) {
@@ -212,25 +306,27 @@ impl ProjectDocument {
                 } else {
                     "newOpcodeCopy".into()
                 };
-                definition.name = unique_name(rows, &base);
-                ProjectOpcodeAction::Insert {
-                    key: self.identities.allocate_project_opcode()?,
+                definition.name = self.fresh_name(&base);
+                self.guard_aliases(|rows| rows.insert(slot + 1, definition.clone()))?;
+                OpcodeListAction::Insert {
+                    key: index.allocate_opcode()?,
                     slot: slot + 1,
                     definition,
                 }
             }
             ProjectOpcodeEdit::Convert { id, style } => {
-                let (key, slot) = self.opcode_key_and_slot(id)?;
+                let (key, slot) = self.resolve(document, keys, id)?;
                 let current = &rows[slot];
                 let modern = *style == ProjectOpcodeStyle::Modern;
                 if current.modern == modern {
                     return Ok(None);
                 }
                 let definition = conversion::convert(current)?;
-                ProjectOpcodeAction::Replace { key, definition }
+                self.guard_aliases(|rows| rows[slot] = definition.clone())?;
+                OpcodeListAction::Replace { key, definition }
             }
             ProjectOpcodeEdit::Move { id, to } => {
-                let (key, slot) = self.opcode_key_and_slot(id)?;
+                let (key, slot) = self.resolve(document, keys, id)?;
                 if *to >= rows.len() {
                     return Err(EditError::InvalidProjectOpcodePosition);
                 }
@@ -238,12 +334,28 @@ impl ProjectDocument {
                     return Ok(None);
                 }
                 references::guard_move(rows, slot, *to)?;
-                ProjectOpcodeAction::Move { key, to: *to }
+                if matches!(self, Self::Instrument { .. })
+                    && rows[slot.min(*to)..=slot.max(*to)].iter().any(|crossed| {
+                        crossed != &rows[slot] && crossed.name.trim() == rows[slot].name.trim()
+                    })
+                {
+                    // Embedded alias application is name-based. Swapping
+                    // same-name rows can retarget an otherwise valid caller.
+                    self.guard(slot, Some(&rows[slot]), None)?;
+                }
+                self.guard_aliases(|rows| {
+                    let definition = rows.remove(slot);
+                    rows.insert(*to, definition);
+                })?;
+                OpcodeListAction::Move { key, to: *to }
             }
             ProjectOpcodeEdit::Remove { id } => {
-                let (key, slot) = self.opcode_key_and_slot(id)?;
-                references::guard(project, slot, None, None)?;
-                ProjectOpcodeAction::Remove(key)
+                let (key, slot) = self.resolve(document, keys, id)?;
+                self.guard(slot, None, None)?;
+                self.guard_aliases(|rows| {
+                    rows.remove(slot);
+                })?;
+                OpcodeListAction::Remove(key)
             }
             ProjectOpcodeEdit::Edit {
                 id,
@@ -253,7 +365,7 @@ impl ProjectDocument {
                 code,
                 comments,
             } => {
-                let (key, slot) = self.opcode_key_and_slot(id)?;
+                let (key, slot) = self.resolve(document, keys, id)?;
                 let fields = [name, inputs, out_types, code, comments];
                 if fields.iter().all(|field| field.is_none()) {
                     return Err(EditError::EmptyProjectOpcodeDefinitionEdit);
@@ -266,7 +378,10 @@ impl ProjectDocument {
                 if let Some(value) = name {
                     let value = value.trim();
                     if value != current.name.trim() {
-                        if !signatures::opcode_name(value) {
+                        if !signatures::opcode_name(value)
+                            || (matches!(self, Self::Instrument { .. })
+                                && names::is_generated_alias(value))
+                        {
                             return Err(EditError::InvalidProjectOpcodeName);
                         }
                         definition.name = value.into();
@@ -309,81 +424,111 @@ impl ProjectDocument {
                 }
                 if renamed || signature_changed || signatures::removed_default(current, &definition)
                 {
-                    references::guard(
-                        project,
+                    self.guard(
                         slot,
                         Some(&definition),
                         renamed.then_some(definition.name.as_str()),
                     )?;
                 }
-                ProjectOpcodeAction::Replace { key, definition }
+                if renamed
+                    || current.code != definition.code
+                    || current.inputs != definition.inputs
+                    || current.outputs != definition.outputs
+                {
+                    self.guard_aliases(|rows| rows[slot] = definition.clone())?;
+                }
+                OpcodeListAction::Replace { key, definition }
             }
         };
         Ok(Some(action))
     }
+}
 
+impl ProjectDocument {
     pub(in crate::project) fn swap_project_opcode_definition(
         &mut self,
         action: &mut ProjectOpcodeAction,
     ) -> Result<Option<ChangeKind>, EditError> {
         if let ProjectOpcodeAction::Edit(edit) = action {
-            let Some(prepared) = self.prepare_project_opcode(edit)? else {
+            let project = self.project().ok_or(EditError::NoProject)?;
+            let index = &self.identities;
+            let Some(prepared) = OpcodeOwner::Project(project).prepare(
+                &self.document,
+                index,
+                index.project_opcodes(),
+                edit,
+            )?
+            else {
                 return Ok(None);
             };
-            *action = prepared;
+            *action = ProjectOpcodeAction::History(prepared);
         }
-        let inverse = match action {
-            ProjectOpcodeAction::Insert {
+        let ProjectOpcodeAction::History(prepared) = action else {
+            unreachable!("public opcode edits are prepared above");
+        };
+        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+        prepared.swap(&mut project.opcodes, self.identities.project_opcodes_mut())?;
+        Ok(Some(ChangeKind::ProjectOpcode))
+    }
+}
+
+impl OpcodeListAction {
+    pub(in crate::project) fn swap(
+        &mut self,
+        list: &mut OpcodeList,
+        keys: &mut Vec<NodeId>,
+    ) -> Result<(), EditError> {
+        let rows = &mut list.0;
+        let slot_of = |key| {
+            keys.iter()
+                .position(|&id| id == key)
+                .ok_or(EditError::HistoryStateMismatch)
+        };
+        let inverse = match self {
+            Self::Insert {
                 key,
                 slot,
                 definition,
             } => {
-                let project = self.current.as_mut().ok_or(EditError::NoProject)?;
-                // Prepared inserts and history replay have the same validated slot.
-                self.identities.insert_project_opcode(*slot, *key);
-                project.opcodes.0.insert(*slot, definition.clone());
-                ProjectOpcodeAction::Remove(*key)
+                keys.insert(*slot, *key);
+                rows.insert(*slot, definition.clone());
+                Self::Remove(*key)
             }
-            ProjectOpcodeAction::Remove(key) => {
-                let slot = self.opcode_slot(*key)?;
-                let project = self.current.as_mut().ok_or(EditError::NoProject)?;
-                let key = self.identities.remove_project_opcode(slot);
-                let definition = project.opcodes.0.remove(slot);
-                ProjectOpcodeAction::Insert {
+            Self::Remove(key) => {
+                let slot = slot_of(*key)?;
+                let key = keys.remove(slot);
+                let definition = rows.remove(slot);
+                Self::Insert {
                     key,
                     slot,
                     definition,
                 }
             }
-            ProjectOpcodeAction::Move { key, to } => {
-                let slot = self.opcode_slot(*key)?;
-                let project = self.current.as_mut().ok_or(EditError::NoProject)?;
-                let definition = project.opcodes.0.remove(slot);
-                let key = self.identities.remove_project_opcode(slot);
-                self.identities.insert_project_opcode(*to, key);
-                project.opcodes.0.insert(*to, definition);
-                ProjectOpcodeAction::Move { key, to: slot }
+            Self::Move { key, to } => {
+                let slot = slot_of(*key)?;
+                let definition = rows.remove(slot);
+                let key = keys.remove(slot);
+                keys.insert(*to, key);
+                rows.insert(*to, definition);
+                Self::Move { key, to: slot }
             }
-            ProjectOpcodeAction::Replace { key, definition } => {
-                let slot = self.opcode_slot(*key)?;
-                let project = self.current.as_mut().ok_or(EditError::NoProject)?;
-                mem::swap(&mut project.opcodes.0[slot], definition);
-                return Ok(Some(ChangeKind::ProjectOpcode));
+            Self::Replace { key, definition } => {
+                let slot = slot_of(*key)?;
+                mem::swap(&mut rows[slot], definition);
+                return Ok(());
             }
-            ProjectOpcodeAction::Edit(_) => unreachable!("public UDO edits are prepared above"),
         };
-        *action = inverse;
-        Ok(Some(ChangeKind::ProjectOpcode))
+        *self = inverse;
+        Ok(())
     }
 }
 
-fn unique_name(rows: &[Opcode], base: &str) -> String {
-    let names: HashSet<_> = rows.iter().map(|row| row.name.trim()).collect();
-    if !names.contains(base) {
+fn first_available(base: &str, available: impl Fn(&str) -> bool) -> String {
+    if available(base) {
         return base.into();
     }
     (2..)
         .map(|suffix| format!("{base}{suffix}"))
-        .find(|name| !names.contains(name.as_str()))
+        .find(|name| available(name))
         .expect("a finite UDO list cannot occupy all names")
 }
