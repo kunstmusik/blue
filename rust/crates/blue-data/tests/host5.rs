@@ -1,6 +1,6 @@
 use blue_data::project::{HostReply, HostRequest, ProjectDocument};
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 
 fn load(xml: &str) -> ProjectDocument {
     let mut doc = ProjectDocument::default();

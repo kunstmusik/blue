@@ -2,7 +2,7 @@ use blue_data::project::{
     EditError, MixerChannel, MixerEdit, MixerRoutingIssue, ProjectDocument, ProjectOperation,
 };
 
-const STUDY: &str = include_str!("mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
 
 fn fixture(strips: &[(&str, &str)], bypassed: bool) -> String {
     let marker = r#"<channelList list="subChannels">"#;

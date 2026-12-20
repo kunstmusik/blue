@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { toolchain } from '../rust/toolchain.mjs';
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifests = new Map([
   ['portable', 'rust/Cargo.toml'],
@@ -42,7 +44,9 @@ export function differences(expected, actual) {
   return changes;
 }
 
-function metadata(manifest) {
+function metadata(name) {
+  const manifest = manifests.get(name);
+  const { env } = toolchain(name, { job: 'licenses' });
   return JSON.parse(
     execFileSync(
       'cargo',
@@ -57,6 +61,7 @@ function metadata(manifest) {
       ],
       {
         cwd: root,
+        env,
         encoding: 'utf8',
         maxBuffer: 32 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'inherit'],
@@ -72,7 +77,7 @@ if (import.meta.main) {
   if (args.length > 1 || (print && !args.length) || (args.length && !manifests.has(args[0])))
     throw new Error('Usage: node scripts/rust-licenses.mjs [--print] [portable|gpui]');
   for (const name of args.length ? args : manifests.keys()) {
-    const { packages } = metadata(manifests.get(name));
+    const { packages } = metadata(name);
     const actual = inventory(packages, root);
     if (print) {
       console.log(JSON.stringify(actual, null, 2));

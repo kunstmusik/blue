@@ -3,7 +3,7 @@ use blue_data::project::{
     MixerPanMode, MixerPatch, MixerTap, ProjectChange, ProjectDocument, ProjectOperation,
 };
 
-const STUDY: &str = include_str!("mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
 const SENDS: &str = r#"<effectsChain bin="pre">
   <send><sendChannel>Bus</sendChannel><level>0.4</level>
     <parameter name="Send Amount" uniqueId="test-send"/>

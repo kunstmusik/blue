@@ -4,7 +4,14 @@ use blue_data::project::{
 
 fn opened() -> ProjectDocument {
     let mut d = ProjectDocument::default();
-    assert!(d.load_xml(include_str!("targets.blue"), "edit", "fresh").ok);
+    assert!(
+        d.load_xml(
+            include_str!("../../../fixtures/targets.blue"),
+            "edit",
+            "fresh"
+        )
+        .ok
+    );
     d
 }
 

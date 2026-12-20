@@ -623,7 +623,7 @@ mod tests {
             let editor = cx.new(|cx| {
                 let mut editor = ProjectEditor::open(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../rust/crates/blue-data/tests/targets.blue"),
+                        .join("../../rust/fixtures/targets.blue"),
                     true,
                 );
                 editor.reset_draft(window, cx);
@@ -670,7 +670,7 @@ mod tests {
             let editor = cx.new(|cx| {
                 let mut editor = ProjectEditor::open(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../rust/crates/blue-data/tests/targets.blue"),
+                        .join("../../rust/fixtures/targets.blue"),
                     true,
                 );
                 editor.reset_draft(window, cx);

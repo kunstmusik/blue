@@ -7,10 +7,7 @@ const { GenericScore, PolyObject, beatsToDuration, beatsToTimePosition } =
   referenceRequire('index.js');
 
 export function objectPropertyCases({ add }) {
-  const xml = readFileSync(
-    new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
-    'utf8',
-  );
+  const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
   const inner = 2;
   const poly = 1;
   const step = (index, op, rejected = false) => ({ index, op, rejected });

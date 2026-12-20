@@ -363,7 +363,7 @@ mod tests {
     }
 
     fn transport(timing: &str, before_score: &str) -> Transport {
-        let xml = include_str!("../../tests/targets.blue").replacen(
+        let xml = include_str!("../../../../fixtures/targets.blue").replacen(
             "<score>",
             &format!("{before_score}<score>{timing}"),
             1,

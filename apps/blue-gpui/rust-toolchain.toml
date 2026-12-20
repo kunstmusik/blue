@@ -1,0 +1,5 @@
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+# rustfmt 1.11.0
+components = ["rustfmt", "clippy"]

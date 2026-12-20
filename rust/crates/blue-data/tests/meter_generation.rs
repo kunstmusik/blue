@@ -2,7 +2,7 @@ use blue_data::project::{
     CompileError, CsdOptions, MeterChannelKind, ProjectDocument, RenderCsdResult,
 };
 
-const STUDY: &str = include_str!("mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
 const METERS: CsdOptions = CsdOptions {
     emit_metering: true,
 };

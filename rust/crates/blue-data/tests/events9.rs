@@ -1,7 +1,7 @@
 use blue_data::project::ProjectDocument;
 
 fn project(score: &str) -> ProjectDocument {
-    let xml = include_str!("../../../../skills/blue-projects/assets/example.blue").replace(
+    let xml = include_str!("../../../fixtures/sine.blue").replace(
         "<score>i1 0 2 440 0.2</score>",
         &format!("<timeBehavior>2</timeBehavior><score>{score}</score>"),
     );
@@ -88,7 +88,7 @@ fn signed_instrument_carry_uses_the_integer_id() {
 #[test]
 fn expansion_charges_fields_before_copying_wide_notes() {
     let score = format!("i1 0 1{}", " 1".repeat(128));
-    let xml = include_str!("../../../../skills/blue-projects/assets/example.blue")
+    let xml = include_str!("../../../fixtures/sine.blue")
         .replace(
             "<csoundBeats>2</csoundBeats>",
             "<csoundBeats>4096</csoundBeats>",

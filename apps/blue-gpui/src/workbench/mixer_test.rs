@@ -19,7 +19,7 @@ use blue_data::project::MixerSnapshot;
 use gpui_kit::{self as gpui, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use std::sync::atomic::Ordering;
 
-const STUDY: &str = include_str!("../../../../rust/crates/blue-data/tests/mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../../rust/fixtures/mixer-insert-study.blue");
 const PRE_GAIN: &str = "mixer-entry-2-pre-0";
 const POST_GAIN: &str = "mixer-entry-2-post-0";
 

@@ -3,7 +3,7 @@ use blue_data::project::{
     SelectionChange, SelectionEdit, SelectionMove, SelectionPatch,
 };
 
-const XML: &str = include_str!("targets.blue");
+const XML: &str = include_str!("../../../fixtures/targets.blue");
 
 fn load(xml: &str) -> ProjectDocument {
     let mut document = ProjectDocument::default();

@@ -152,7 +152,7 @@ mod tests {
         let mut doc = ProjectDocument::default();
         assert!(
             doc.load_xml(
-                include_str!("../../../../../../rust/crates/blue-data/tests/bsb-controls.blue"),
+                include_str!("../../../../../../rust/fixtures/bsb-controls.blue"),
                 "Control study",
                 "design"
             )

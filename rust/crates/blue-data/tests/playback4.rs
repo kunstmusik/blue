@@ -1,6 +1,6 @@
 //! Direct host API checks complement byte-for-byte TypeScript comparisons.
 use blue_data::project::ProjectDocument;
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 
 fn loaded(xml: &str) -> ProjectDocument {
     let mut doc = ProjectDocument::default();

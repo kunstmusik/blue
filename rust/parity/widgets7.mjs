@@ -2,10 +2,7 @@ import { readFileSync } from 'node:fs';
 import { builder, widget } from './project4.mjs';
 
 export function widgetCases({ add, canonical }) {
-  const study = readFileSync(
-    new URL('../crates/blue-data/tests/bsb-controls.blue', import.meta.url),
-    'utf8',
-  );
+  const study = readFileSync(new URL('../fixtures/bsb-controls.blue', import.meta.url), 'utf8');
   add('widgets7 control study', study, { csdIncludes: ['gk_blue_auto0 init 0.25'] });
   const project = (controls, text = '; widget', other = '') =>
     canonical.replace(

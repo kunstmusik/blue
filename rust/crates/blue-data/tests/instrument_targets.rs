@@ -1,6 +1,6 @@
 use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit};
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 const BODY: &str = "outs 0, 0\n\t; <&>\r\n  ";
 
 fn load(xml: &str) -> ProjectDocument {

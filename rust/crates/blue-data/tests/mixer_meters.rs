@@ -2,7 +2,7 @@ use blue_data::project::{
     ChangeKind, CsdOptions, EditError, MixerEdit, ProjectDocument, ProjectOperation,
 };
 
-const STUDY: &str = include_str!("mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
 const LINEAR: &str = "peak-rms-linear-plus-6";
 const MIXING: &str = "peak-rms-mixing-plus-6";
 

@@ -3,7 +3,7 @@ use blue_data::project::{
     ProjectChange, ProjectDocument, ProjectOperation, ScoreLayerTarget,
 };
 
-const XML: &str = include_str!("targets.blue");
+const XML: &str = include_str!("../../../fixtures/targets.blue");
 const TRACK: &str = r#"<trackLayerGroup uniqueId="tracks"><defaultHeightIndex>2</defaultHeightIndex>
     <tracks><track name="Layer 1" uniqueId="mixed">"#;
 const END_TRACK: &str = "</track></tracks></trackLayerGroup>";

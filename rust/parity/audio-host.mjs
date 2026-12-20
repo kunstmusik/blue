@@ -44,10 +44,7 @@ export function audioCase(directory, exampleXml) {
 }
 
 export function trackAudioCases(directory) {
-  const xml = readFileSync(
-    new URL('../crates/blue-data/tests/mixer-track-audio.blue', import.meta.url),
-    'utf8',
-  );
+  const xml = readFileSync(new URL('../fixtures/mixer-track-audio.blue', import.meta.url), 'utf8');
   const audio = {
     'mono.wav': silentWav(directory, 'mono.wav', 1),
     'stereo.wav': silentWav(directory, 'stereo.wav', 2),

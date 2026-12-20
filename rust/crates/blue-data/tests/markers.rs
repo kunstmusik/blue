@@ -17,7 +17,7 @@ fn load(xml: &str, namespace: &str) -> ProjectDocument {
 }
 
 fn fixture(display: &str) -> ProjectDocument {
-    let xml = include_str!("targets.blue").replacen(
+    let xml = include_str!("../../../fixtures/targets.blue").replacen(
         "<score>",
         &format!(
             r#"{MARKERS}<score>

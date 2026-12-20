@@ -15,10 +15,7 @@ const counts = {
   copies: count('BLUE_MEASURE_COPIES', 100),
   cycles: count('BLUE_MEASURE_CYCLES', 20),
 };
-const sine = readFileSync(
-  new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
-  'utf8',
-);
+const sine = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
 const input = { sine, ...counts };
 
 async function browserRun() {

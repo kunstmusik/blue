@@ -3,7 +3,7 @@ use crate::test_support::open_score;
 use blue_data::project::BsbInterface;
 use gpui_kit::{self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
 
-const STUDY: &str = include_str!("../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+const STUDY: &str = include_str!("../../../../../rust/fixtures/bsb-controls.blue");
 const NAME: &str = "bsb-preset-name";
 const CANCEL: &str = "bsb-preset-cancel";
 const ADD: &str = "Add BlueSynthBuilder preset";

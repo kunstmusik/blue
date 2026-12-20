@@ -6,7 +6,7 @@ use gpui_kit::{self as gpui, TestAppContext};
 
 const BUILDER: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../rust/crates/blue-data/tests/bsb-controls.blue"
+    "/../../rust/fixtures/bsb-controls.blue"
 ));
 const UDO: &str = r#"<opcodeList>
     <udo><opcodeName>DraftTestGain</opcodeName><outTypes>i</outTypes><inTypes>i</inTypes>

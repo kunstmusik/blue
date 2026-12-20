@@ -1,6 +1,6 @@
 use blue_data::project::{EditError, MixerEdit, ProjectDocument, ProjectOperation};
 
-const STUDY: &str = include_str!("mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
 
 fn load(xml: &str) -> ProjectDocument {
     let mut doc = ProjectDocument::default();

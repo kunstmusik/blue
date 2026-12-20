@@ -514,7 +514,7 @@ mod tests {
         let mut document = ProjectDocument::default();
         let xml = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../rust/crates/blue-data/tests/bsb-controls.blue",
+            "/../../rust/fixtures/bsb-controls.blue",
         ));
         let report = document.load_xml(xml, "bsb-sheet.blue", "sheet-fixture");
         assert!(report.ok, "{report:?}");

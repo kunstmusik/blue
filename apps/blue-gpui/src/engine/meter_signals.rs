@@ -4,7 +4,7 @@ use super::*;
 use blue_data::project::{CsdOptions, ProjectDocument};
 use std::fs;
 
-const STUDY: &str = include_str!("../../../../rust/crates/blue-data/tests/mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../../rust/fixtures/mixer-insert-study.blue");
 
 fn project(scale: Option<f64>, source: &str, returns: &str) -> ProjectDocument {
     let (front, tail) = STUDY.split_once("<mixer>").unwrap();

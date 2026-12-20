@@ -2,7 +2,7 @@ use blue_data::project::{
     ProjectDocument, ResourceKind, ResourceOrigin, ResourceSource, read_resource_xml,
 };
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 const TEMPO: &str = r#"<tempo><enabled>false</enabled><visible>true</visible><line min="60" max="180"><points>0,0.25 4,0.5</points></line></tempo>"#;
 
 fn round_trip(input: &str) -> String {

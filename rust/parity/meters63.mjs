@@ -9,7 +9,7 @@ const { sortSubChannelsForRendering } = referenceRequire('mixer/mute-solo-policy
 
 export function meterCases({ add, sparse, replace }) {
   const insertStudy = readFileSync(
-    new URL('../crates/blue-data/tests/mixer-insert-study.blue', import.meta.url),
+    new URL('../fixtures/mixer-insert-study.blue', import.meta.url),
     'utf8',
   );
   const stereo = insertStudy

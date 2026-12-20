@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { referenceRequire } from './reference-build.mjs';
 
 const reference = referenceRequire('index.js');
-export const scriptFile = fileURLToPath(new URL('./scripted.blue', import.meta.url));
+export const scriptFile = fileURLToPath(new URL('../fixtures/scripted.blue', import.meta.url));
 export const scripted = readFileSync(scriptFile, 'utf8');
 export const executable = fileURLToPath(
   new URL(

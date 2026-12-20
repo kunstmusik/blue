@@ -33,8 +33,7 @@ jobs:
           OPENSPEC_TELEMETRY: '0'
       - name: Install Rust tools
         run: |
-          rustup default stable
-          rustup component add clippy rustfmt
+          rustup toolchain install "$(node rust/toolchain.mjs portable --version)" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
           pnpm rust:setup
       - name: Check development policy and portable dependency declarations
         run: |
@@ -70,8 +69,7 @@ jobs:
           package-manager-cache: false
       - name: Prepare the desktop toolchain
         run: |
-          rustup default stable
-          rustup component add clippy rustfmt
+          rustup toolchain install "$(node ../../rust/toolchain.mjs gpui --version)" --profile minimal --component rustfmt,clippy
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Check the independent desktop dependency inventory
         run: node ../../scripts/rust-licenses.mjs gpui
@@ -81,8 +79,4 @@ jobs:
           test -s ../../LICENSES/Apache-2.0.txt
           test -s assets/fonts/NOTICE.txt
       - name: Check the desktop app without an audio device
-        run: |
-          cargo fmt --all --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-          cargo build --locked
+        run: node ../../rust/dev.mjs ui-verify

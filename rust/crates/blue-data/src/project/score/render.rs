@@ -1120,7 +1120,7 @@ mod tests {
     }
     fn phrase(text: &str) -> BlueData {
         let mut project = BlueData::read(
-            include_str!("../../../../../../skills/blue-projects/assets/example.blue"),
+            include_str!("../../../../../fixtures/sine.blue"),
             "notes",
             &mut vec![],
         )

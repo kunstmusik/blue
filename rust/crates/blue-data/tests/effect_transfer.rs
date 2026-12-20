@@ -4,8 +4,8 @@ use blue_data::project::{
 };
 use serde_json::{Value, json};
 
-const STUDY: &str = include_str!("mixer-insert-study.blue");
-const TRACKS: &str = include_str!("mixer-track-audio.blue");
+const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
+const TRACKS: &str = include_str!("../../../fixtures/mixer-track-audio.blue");
 const PRE_PARAMETER: &str = r#"<parameter name="gain" uniqueId="master-pre-gain" min="0" max="1" value="0.25" bdresolution="-1"/>"#;
 
 fn load(xml: &str) -> ProjectDocument {

@@ -5,7 +5,7 @@ fn xml_growth_limits_are_independent_and_atomic() {
     let mut doc = ProjectDocument::default();
     assert!(
         doc.load_xml(
-            include_str!("../../../../skills/blue-projects/assets/example.blue"),
+            include_str!("../../../fixtures/sine.blue"),
             "existing",
             "test"
         )

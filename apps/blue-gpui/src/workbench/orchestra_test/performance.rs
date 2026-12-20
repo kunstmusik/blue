@@ -2,7 +2,7 @@ use super::{Playback, rows::tone_peak, show};
 use crate::{project::ProjectEditor, test_support::open_score};
 use gpui_kit::{self as gpui, App, Modifiers, MouseButton, TestAppContext, point, px};
 
-const STUDY: &str = include_str!("../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+const STUDY: &str = include_str!("../../../../../rust/fixtures/bsb-controls.blue");
 
 fn change_gain(cx: &mut TestAppContext) -> (String, String) {
     let (dir, shell, mut view) = open_score(cx, STUDY, true);
@@ -129,8 +129,7 @@ fn zoom_cancels_old_gesture_and_scales_the_replacement_hit_area(cx: &mut TestApp
 #[ignore = "requires the current Blue Engine with Csound 7, temporary WAV files only"]
 fn offline_project_effect_changes_gain_after_reopening(cx: &mut TestAppContext) {
     use blue_data::project::{BsbEdit, EffectEdit, MixerEdit, ProjectOperation};
-    const MIXER: &str =
-        include_str!("../../../../../rust/crates/blue-data/tests/mixer-insert-study.blue");
+    const MIXER: &str = include_str!("../../../../../rust/fixtures/mixer-insert-study.blue");
     let (dir, shell, mut view) = open_score(cx, MIXER, true);
     let project = cx.read(|cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {

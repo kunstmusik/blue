@@ -2,7 +2,7 @@
 # Make a local, unsigned app for launching Blue from Finder.
 set -eu
 cd "$(dirname "$0")"
-cargo build --locked
+node ../../rust/toolchain.mjs gpui build --locked
 app="target/Blue GPUI.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/licenses"
 case "$(uname -m)" in
@@ -19,7 +19,7 @@ if [ -z "${BLUE_ENGINE_PATH:-}" ] && [ ! -x "$engine" ]; then
     engine="$(dirname "$common")/$artifact"
 fi
 if [ ! -x "$engine" ]; then
-    echo "Build @blue/engine-native or set BLUE_ENGINE_PATH to the executable" >&2
+    echo "Missing executable $engine. Build @blue/engine-native or set BLUE_ENGINE_PATH to the executable" >&2
     exit 1
 fi
 

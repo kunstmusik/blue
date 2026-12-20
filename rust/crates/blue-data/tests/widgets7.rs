@@ -14,7 +14,7 @@ const CONTROLS: &str = r#"<graphicInterface>
 </graphicInterface>"#;
 
 fn project(graphic: &str) -> String {
-    include_str!("targets.blue")
+    include_str!("../../../fixtures/targets.blue")
         .replace(
             "blue.orchestra.GenericInstrument",
             "blue.orchestra.BlueSynthBuilder",

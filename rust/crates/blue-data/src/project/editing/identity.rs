@@ -690,7 +690,7 @@ mod tests {
     fn subtree_allocation_failure_leaves_the_counter_and_index_intact() {
         let mut doc = crate::project::ProjectDocument::default();
         let report = doc.load_xml(
-            include_str!("../../../tests/targets.blue"),
+            include_str!("../../../../../fixtures/targets.blue"),
             "fixture",
             "seed",
         );
@@ -714,7 +714,7 @@ mod tests {
         use crate::project::{InstrumentEdit, ProjectDocument, ProjectEdit};
 
         let mut doc = ProjectDocument::default();
-        let xml = include_str!("../../../tests/targets.blue").replace(
+        let xml = include_str!("../../../../../fixtures/targets.blue").replace(
             "</arrangement>",
             r#"<instrumentAssignment arrangementId="1" isEnabled="false">
               <instrument type="blue.orchestra.GenericInstrument"><name>Sine</name></instrument>

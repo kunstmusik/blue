@@ -1,0 +1,27 @@
+# Rust project fixtures
+
+The portable tests, desktop tests and live differential checks use these shared
+projects. They contain Blue-authored test data under
+[GPL-3.0-or-later](../../LICENSE). This directory records the paths relative to the
+repository root and the SHA-256 of each exact input. The source links point to the
+revision before relocation.
+
+| Fixture | Source at `f4017b047` | SHA-256 |
+| --- | --- | --- |
+| [`rust/fixtures/bsb-controls.blue`](bsb-controls.blue) | [`rust/crates/blue-data/tests/bsb-controls.blue`](https://github.com/kunstmusik/blue/blob/f4017b047c1ab8e19723fdc7f73c2245a976990f/rust/crates/blue-data/tests/bsb-controls.blue) | `84f81f7c86670dc49a44e207b77a9fc2816d09dce939d92dd07c51de4aef2128` |
+| [`rust/fixtures/mixer-insert-study.blue`](mixer-insert-study.blue) | [`rust/crates/blue-data/tests/mixer-insert-study.blue`](https://github.com/kunstmusik/blue/blob/f4017b047c1ab8e19723fdc7f73c2245a976990f/rust/crates/blue-data/tests/mixer-insert-study.blue) | `c5acfb7d75293382fa2edf55c2cd80711726974d5232fa6eab72debf5c65a6d6` |
+| [`rust/fixtures/mixer-track-audio.blue`](mixer-track-audio.blue) | [`rust/crates/blue-data/tests/mixer-track-audio.blue`](https://github.com/kunstmusik/blue/blob/f4017b047c1ab8e19723fdc7f73c2245a976990f/rust/crates/blue-data/tests/mixer-track-audio.blue) | `05d13dda41d2c905f3da1a0745f8cac9d1e832a8b0b743ff98d0312b2b292666` |
+| [`rust/fixtures/scripted.blue`](scripted.blue) | [`rust/parity/scripted.blue`](https://github.com/kunstmusik/blue/blob/f4017b047c1ab8e19723fdc7f73c2245a976990f/rust/parity/scripted.blue) | `141095a8669a5f5048d983d982d1d17e960da893c4671a51cd2465276affb361` |
+| [`rust/fixtures/sine.blue`](sine.blue) | [`skills/blue-projects/assets/example.blue`](https://github.com/kunstmusik/blue/blob/f4017b047c1ab8e19723fdc7f73c2245a976990f/skills/blue-projects/assets/example.blue) | `5aa4cb1bda9456faf10ad2fed085ed245d028b15e424cad378dad98fafe32f3f` |
+| [`rust/fixtures/targets.blue`](targets.blue) | [`rust/crates/blue-data/tests/targets.blue`](https://github.com/kunstmusik/blue/blob/f4017b047c1ab8e19723fdc7f73c2245a976990f/rust/crates/blue-data/tests/targets.blue) | `cc16522ae1b815da7b011d8eaa718165cb0a8aab333a4f6dcc5b7b28b41f3596` |
+
+The [skill example](../../skills/blue-projects/assets/example.blue) keeps its own
+copy and [license](../../skills/blue-projects/LICENSE). Its bytes are identical
+to `sine.blue`. The two audio clips in `mixer-track-audio.blue` refer to
+`mono.wav` and `stereo.wav`. The audio tests generate those relative files in a
+temporary project directory or resolve them through the test host. The BSB
+control study's `tone.wav` is an authored selector value used by the control
+tests. Both fixture types retain their original path text.
+
+The licensed [example corpus](../../examples) and the Electron copies remain in
+their original locations. The full differential checks still use both trees.

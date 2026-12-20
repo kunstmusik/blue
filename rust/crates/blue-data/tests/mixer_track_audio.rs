@@ -1,7 +1,7 @@
 use blue_data::project::{CsdOptions, HostReply, HostRequest, ProjectDocument};
 use std::collections::{HashMap, HashSet};
 
-const XML: &str = include_str!("mixer-track-audio.blue");
+const XML: &str = include_str!("../../../fixtures/mixer-track-audio.blue");
 
 fn load(xml: &str) -> ProjectDocument {
     let mut document = ProjectDocument::default();

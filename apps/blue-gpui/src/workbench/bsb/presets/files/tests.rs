@@ -121,7 +121,7 @@ use gpui_kit as gpui;
 fn import_picker_cannot_publish_after_cancellation_or_manager_dismissal(cx: &mut TestAppContext) {
     const BUILDER: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../rust/crates/blue-data/tests/bsb-controls.blue"
+        "/../../rust/fixtures/bsb-controls.blue"
     ));
     let (dir, shell, mut view) = crate::test_support::open_score(cx, BUILDER, true);
     view.dispatch_action(crate::ShowOrchestra);

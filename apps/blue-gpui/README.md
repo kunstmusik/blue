@@ -7,12 +7,13 @@ and [Rust data library](../../rust/README.md) for supported behavior.
 
 ## Run
 
-Use stable Rust and the native GPUI build tools. On macOS, install Xcode
+Use the [pinned desktop toolchain](rust-toolchain.toml) and native GPUI build tools.
+See [standalone setup](../../rust/README.md#standalone-builds) for mixed rustup and Homebrew installations. On macOS, install Xcode
 with Metal support. From the repository root, run any of these commands.
 
 ```sh
 pnpm rust:ui
-pnpm rust:ui skills/blue-projects/assets/example.blue
+pnpm rust:ui rust/fixtures/sine.blue
 pnpm rust:ui /path/to/piece.csd
 ```
 
@@ -20,7 +21,7 @@ From this directory, use Cargo directly.
 
 ```sh
 cargo run --locked
-cargo run --locked -- ../../skills/blue-projects/assets/example.blue
+cargo run --locked -- ../../rust/fixtures/sine.blue
 cargo run --locked -- --edit-project /path/to/study.blue
 ```
 
@@ -144,7 +145,7 @@ run the following commands.
 
 ```sh
 project_dir="$(mktemp -d)"
-cp rust/crates/blue-data/tests/targets.blue "$project_dir/study.blue"
+cp rust/fixtures/targets.blue "$project_dir/study.blue"
 pnpm rust:ui --edit-project "$project_dir/study.blue"
 ```
 
@@ -468,7 +469,7 @@ and apply. **Generated CSD** shows the updated body and the next playback
 sounds an octave lower. Editing does not replace code in a running engine.
 
 For an existing BlueSynthBuilder, **Interface** opens in performance mode.
-Try the [control study](../../rust/crates/blue-data/tests/bsb-controls.blue)
+Try the [control study](../../rust/fixtures/bsb-controls.blue)
 on a copy. Drag Gain around the dial or use Tab and the arrow keys. Escape
 cancels an active drag. Choose **Presets → Dynamics → Loud** to change several
 values at once. One Undo restores the previous settings. Press Play again
@@ -609,7 +610,7 @@ Double-click an effect or press Enter on its row to open the interface.
 A second request focuses the same window. Each insert has its own controls
 even when two effects have the same name. Changes share the project's
 history and take effect on the next run. To try two instances, open
-[the insert study](../../rust/crates/blue-data/tests/mixer-insert-study.blue)
+[the insert study](../../rust/fixtures/mixer-insert-study.blue)
 and compare the Gain controls on either side of Master.
 
 Right-click an effect and choose **Edit Effect Definition** to change its name,
@@ -700,7 +701,7 @@ With Java 17+ and Maven installed, build Blue's separate helper. Enable it for o
 
 ```sh
 pnpm --filter @blue/java-runtime build
-pnpm rust:ui --java-jar "$PWD/packages/blue-app/assets/java/blue-java.jar" --edit-project /path/to/trusted.blue
+pnpm rust:ui --java-jar "$PWD/packages/blue-java/target/distribution/blue-java.jar" --edit-project /path/to/trusted.blue
 ```
 
 Omit `--edit-project` for a read-only project. Jython and Clojure scripts have your user permissions, including filesystem and network access. This option is never saved. The [Java runtime](../../rust/README.md#trusted-java-projects) is separate from the app bundle.
@@ -766,6 +767,8 @@ open "target/Blue GPUI.app"
 
 ## Checks
 
+From the root, `pnpm rust:ui:verify` or `node rust/dev.mjs ui-verify` runs the locked desktop CI checks, including ordinary tests, formatting, Clippy and builds in both default and zoom-probe configurations. Use `pnpm rust:ui:test <filter>` during editing. No reference build or audio device is needed.
+
 For editor changes use [session ownership](../../docs/modularization.md#rust-and-gpui-ownership), the [Electron comparison procedure](../../DESIGN.md#gpui-ports) and the [delivery checklist](../../openspec/delivery.md).
 
 From this directory, run the standard checks.
@@ -775,6 +778,8 @@ cargo test --locked
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
+cargo clippy --locked --all-targets --features zoom-probe -- -D warnings
+cargo build --locked --features zoom-probe
 ```
 
 For [zoom checks](../../openspec/changes/add-app-zoom/evidence.md), the

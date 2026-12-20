@@ -9,7 +9,7 @@ use gpui_kit::{
 
 const STUDY: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../rust/crates/blue-data/tests/bsb-controls.blue"
+    "/../../rust/fixtures/bsb-controls.blue"
 ));
 const FONT_BUTTON: &str = "bsb-choose-font";
 const FONT_DIALOG: &str = "bsb-font-dialog";

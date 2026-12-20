@@ -6,7 +6,7 @@ For a new development session read the [Rust instructions](AGENTS.md), [ownershi
 
 ## Run from the repository root
 
-Use stable Rust through rustup, Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
+Use the [pinned Rust toolchain](#standalone-builds), Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
 
 ```sh
 pnpm --filter blue-workspace --filter @blue/data install --frozen-lockfile --ignore-scripts
@@ -38,7 +38,7 @@ For [local measurements](../openspec/specs/rust-development/evidence.md), run `p
 
 ## Project XML
 
-The [sine example](../skills/blue-projects/assets/example.blue) remains the smallest starting point. The model also reads nested scores, shared library objects, MIDI and markers, typed plugin data, arrangements, Blue Synth Builder, BlueX7, mixer routing, Blue Live and clip scenes. The [coverage matrix](../openspec/specs/csd-generation/evidence.md#coverage-and-boundaries) lists supported forms and limits. The [migration evidence](../openspec/specs/project-xml/evidence.md) records the limits.
+The [sine example](../rust/fixtures/sine.blue) remains the smallest starting point. The model also reads nested scores, shared library objects, MIDI and markers, typed plugin data, arrangements, Blue Synth Builder, BlueX7, mixer routing, Blue Live and clip scenes. The [coverage matrix](../openspec/specs/csd-generation/evidence.md#coverage-and-boundaries) lists supported forms and limits. The [migration evidence](../openspec/specs/project-xml/evidence.md) records the limits.
 
 Run `pnpm rust:corpus` for the read-only [inventory](../openspec/specs/project-xml/evidence.md#bundled-project-inventory) in native Rust and Node WASM. Add `--chromium` for the browser checks included in `pnpm rust:verify` or `--out <new-file.json>` for per-path results. All original paths and their TypeScript re-saves must load, save and reopen. The scan never requests script execution, media or playback. After building the Node bindings, run `node rust/parity/generation.mjs` for the separate realtime and disk CSD check without hosts. Full verification includes both checks. Two reviewed legacy Sound examples also compare realtime and disk CSD, playback metadata and Blue Live against TypeScript. The [private voice contract](../openspec/specs/csd-generation/evidence.md#private-machine-automation) describes the supported timing and mixer behavior. See the [separate CSD results](../openspec/specs/csd-generation/evidence.md#bundled-project-generation) for execution limits.
 
@@ -140,8 +140,8 @@ The [audio check](parity/audio.mjs) renders trusted fixtures including a line-co
 The [host interface](../openspec/specs/host-execution/evidence.md) keeps both the parser and normal compiler independent of runtimes. A native caller can pass a callback to `ProjectDocument::compile_with_host(disk, host)` or use [blue-host](crates/blue-host/src/lib.rs). For typed PythonProcessor requests use `compile_with_host_options(disk, python_processor, host)` and enable the flag only when the host supports it. Each compile gets a fresh session. Only enable capabilities for trusted inputs.
 
 ```sh
-pnpm rust:host --disk skills/blue-projects/assets/example.blue > example.csd
-pnpm rust:host --javascript rust/parity/scripted.blue > scripted.csd
+pnpm rust:host --disk rust/fixtures/sine.blue > example.csd
+pnpm rust:host --javascript rust/fixtures/scripted.blue > scripted.csd
 pnpm rust:host --audio-root /path/to/assets /path/to/trusted.blue > trusted.csd
 ```
 
@@ -155,7 +155,7 @@ For projects you trust, install Java 17 or newer and build the [separate helper]
 
 ```sh
 pnpm --filter @blue/java-runtime build
-jar="$PWD/packages/blue-app/assets/java/blue-java.jar"
+jar="$PWD/packages/blue-java/target/distribution/blue-java.jar"
 pnpm rust:host --java-jar "$jar" --disk /path/to/trusted.blue > trusted.csd
 pnpm rust:ui --java-jar "$jar" /path/to/trusted.blue
 ```
@@ -165,9 +165,67 @@ pnpm rust:ui --java-jar "$jar" /path/to/trusted.blue
 Ordinary verification uses deterministic host responses and requires no JAR. After `pnpm rust:verify` and the helper build, exercise the real runtimes and the optional offline engine path with the following commands.
 
 ```sh
-cargo test --manifest-path rust/Cargo.toml --locked -p blue-host -- --ignored
+BLUE_JAVA_JAR="$jar" node rust/toolchain.mjs portable test --locked -p blue-host -- --ignored
 BLUE_JAVA_JAR="$jar" BLUE_ENGINE_PATH="$PWD/native/blue-engine/dist/darwin-arm64/blue-engine" pnpm --dir rust/parity run test:audio
 ```
+
+## Standalone builds
+
+The portable and desktop workspaces keep separate Cargo locks, targets and
+[compiler](rust-toolchain.toml) [pins](../apps/blue-gpui/rust-toolchain.toml).
+Install the toolchains used in CI without changing the rustup global default.
+
+```sh
+rustup toolchain install "$(node rust/toolchain.mjs portable --version)" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+rustup toolchain install "$(node rust/toolchain.mjs gpui --version)" --profile minimal --component rustfmt,clippy
+```
+
+With rustup proxies first on PATH, Cargo in each workspace follows that
+workspace's pin. An unrelated Homebrew Cargo can ignore a rustup file.
+For mixed installations, the root commands below locate a matching release,
+check the components required by the command and report the effective tools
+and lock digest. They use only Node built-ins. The same commands work without
+`packages/`, `node_modules/` or pnpm. Install a C compiler for QuickJS and
+the platform tools for GPUI. Use `node rust/bindings.mjs --setup` once for a
+matching wasm-bindgen CLI or provision the exact CLI on PATH.
+
+```sh
+(cd rust && cargo build --locked --workspace && cargo test --locked --workspace)
+node rust/toolchain.mjs portable test --locked --workspace
+node rust/bindings.mjs
+node rust/dev.mjs ui-verify
+```
+
+The binding command emits optimized Node and web builds in `rust/target/node`
+and `rust/target/web`. In the full checkout, `pnpm rust:bindings` calls the same
+generator. `pnpm rust:verify` also runs live TypeScript and browser comparisons.
+Keep [shared tests](fixtures/README.md) and licensed reference projects available.
+
+For a clean macOS rehearsal, provision both locked Cargo graphs, including the
+Git sources, and the platform SDKs first. Stage new inputs in Git. Use the
+verified engine artifact with adjacent `artifact.json` and an external CLI.
+The script copies tracked working files to a fresh temporary tree. It denies
+build subprocesses access to the checkout and Git worktrees, uses offline
+external Cargo caches and requires fresh local targets. It rejects local Cargo
+configuration overrides. Allow at least 12 GiB free. Use `--temp-dir` for
+another volume.
+
+```sh
+(cd rust && cargo fetch --locked)
+(cd apps/blue-gpui && cargo fetch --locked)
+pnpm --filter @blue/engine-native verify
+tools="$(mktemp -d)"
+cp rust/target/tools/bin/wasm-bindgen "$tools/"
+WASM_BINDGEN="$tools/wasm-bindgen" BLUE_ENGINE_PATH="$PWD/native/blue-engine/dist/darwin-arm64/blue-engine" node scripts/rust-source-check.mjs
+```
+
+Substitute the native target on an Intel Mac. The command verifies the supplied
+engine and bundle, including deliberate missing fixture, missing executable and
+changed notice checks. `--keep` retains the export for inspection.
+`--desktop <retained-directory>` repeats only desktop checks against retained
+sources. Use a fresh export for acceptance after any changes. The independent
+source check has no Java requirement. See the [optional helper](../packages/blue-java/README.md)
+for its separate build and provenance.
 
 ## Musical time
 

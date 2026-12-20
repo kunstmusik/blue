@@ -8,8 +8,7 @@ use blue_data::project::{
 use gpui_kit::{self as gpui, TestAppContext};
 use std::{fs, path::Path};
 
-const TRACKS: &str =
-    include_str!("../../../../../rust/crates/blue-data/tests/mixer-track-audio.blue");
+const TRACKS: &str = include_str!("../../../../../rust/fixtures/mixer-track-audio.blue");
 const RATE: u32 = 44100;
 const SOURCE: i16 = 4096;
 

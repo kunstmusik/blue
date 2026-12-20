@@ -3,7 +3,11 @@ mod audio_clip;
 mod auxiliary;
 mod blue_x7;
 mod bsb;
-pub use bsb::*;
+pub use bsb::{
+    BsbAxis, BsbBankSlider, BsbBinding, BsbBindingLock, BsbDropdownItem, BsbEdit, BsbFont, BsbGrid,
+    BsbGridStyle, BsbInterface, BsbKind, BsbLine, BsbLineSeparator, BsbOrientation, BsbPosition,
+    BsbPreset, BsbPresetEdit, BsbPresetNode, BsbProperty, BsbResolution, BsbWidget, BsbWidgetType,
+};
 mod clips;
 mod coordinate;
 mod csd;

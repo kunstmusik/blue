@@ -33,7 +33,7 @@ Java class paths are relative to `blue-core/src/main/java/blue/` unless otherwis
 
 ## Verification and provenance
 
-The [native tests](../../../rust/crates/blue-data/tests/project.rs) and [differential fixtures](../../../rust/parity/project-suite.mjs) use the [GPL sine project](../../../skills/blue-projects/assets/example.blue) in place. Compare sparse and complete saves, a missing Pan ID, isolated loads, edits and reversals, CDATA, character references, whitespace and Unicode. With the reference at Blue `d88265794`, the native, Node WASM and Chromium WASM comparisons covered the following cases.
+The [native tests](../../../rust/crates/blue-data/tests/project.rs) and [differential fixtures](../../../rust/parity/project-suite.mjs) use the [GPL sine project](../../../rust/fixtures/sine.blue) in place. Compare sparse and complete saves, a missing Pan ID, isolated loads, edits and reversals, CDATA, character references, whitespace and Unicode. With the reference at Blue `d88265794`, the native, Node WASM and Chromium WASM comparisons covered the following cases.
 
 - 317 project XML cases cover 207 successful round trips and 110 rejections, including intentionally unsupported inputs. Successful cases compare full canonical XML before and after an edit, undo, redo, reload and TypeScript cross-reading. Shared rejection cases compare structured diagnostics apart from XML parser wording. Rust-specific rejections must preserve prior state.
 - 114 standalone item cases cover 60 successes and 54 failures across three origins. Compare complete XML and standalone opcode text when applicable.

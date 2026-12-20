@@ -1,11 +1,14 @@
 use blue_data::project::{ProjectDocument, ProjectEdit};
-const XML: &str = include_str!("targets.blue");
+const XML: &str = include_str!("../../../fixtures/targets.blue");
 
 #[test]
 fn nested_targets_are_document_local() {
     let mut doc = ProjectDocument::default();
     assert!(doc.score_timeline().is_empty());
-    assert!(doc.load_xml(XML, "targets.blue", "shared").ok);
+    assert!(
+        doc.load_xml(XML, "../../../fixtures/targets.blue", "shared")
+            .ok
+    );
     let groups = doc.score_timeline();
     let objects = &groups[0].layers[0].objects;
     let inner = &objects[1].layers[0].objects[0];

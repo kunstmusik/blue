@@ -5,7 +5,7 @@ import test from 'node:test';
 import { BlueProject } from './index.mjs';
 
 const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
-const fixture = new URL('../crates/blue-data/tests/mixer-insert-study.blue', import.meta.url);
+const fixture = new URL('../fixtures/mixer-insert-study.blue', import.meta.url);
 
 function knob(snapshot, id) {
   const control = snapshot.interface.widgets.find((widget) => widget.id === id);

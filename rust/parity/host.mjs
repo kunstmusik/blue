@@ -13,10 +13,7 @@ import { scripted, executable, expected } from './host-reference.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
 const data = createRequire(new URL('../../packages/blue-data/package.json', import.meta.url));
-const example = readFileSync(
-  new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
-  'utf8',
-);
+const example = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
 function failingScript(source) {
   return scripted.replace(
     /<javaScriptCode>[\s\S]*?<\/javaScriptCode>/,

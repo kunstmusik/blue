@@ -22,7 +22,7 @@ fn load(xml: &str) -> ProjectDocument {
 
 fn project(grid: &str) -> ProjectDocument {
     load(
-        &include_str!("../../../../skills/blue-projects/assets/example.blue")
+        &include_str!("../../../fixtures/sine.blue")
             .replace("GenericScore", "TrackerObject")
             .replace("<score>i1 0 2 440 0.2</score>", grid),
     )

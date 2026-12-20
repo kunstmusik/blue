@@ -1,6 +1,6 @@
 use blue_data::project::ProjectDocument;
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 
 fn project(kind: &str, fields: &str) -> String {
     SINE.replace("</soundLayer>", &format!(r#"<noteProcessorChain><noteProcessor type="blue.noteProcessor.{kind}Processor">{fields}</noteProcessor></noteProcessorChain></soundLayer>"#))

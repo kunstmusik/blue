@@ -1,6 +1,6 @@
 use blue_data::project::{ProjectDocument, ProjectEdit};
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 
 fn opened() -> ProjectDocument {
     let mut doc = ProjectDocument::default();

@@ -1,7 +1,7 @@
 //! Shared identity, nested score edits and generation failures.
 use blue_data::project::{ProjectDocument, ProjectEdit};
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 fn load(xml: &str) -> ProjectDocument {
     let mut d = ProjectDocument::default();
     let report = d.load_xml(xml, "score.blue", "score");

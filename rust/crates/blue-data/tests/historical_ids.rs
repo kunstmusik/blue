@@ -2,7 +2,7 @@ use blue_data::project::{
     ProjectDocument, ResourceKind, ResourceOrigin, ResourceSource, read_resource_xml,
 };
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 
 #[test]
 fn missing_presets_reserve_later_ids_and_cannot_repair_selections() {

@@ -1,7 +1,7 @@
 //! Public Rust entry points, independent of the Node/TypeScript parity harness.
 use blue_data::project::{ProjectDocument, ProjectEdit};
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 
 fn load(xml: &str) -> ProjectDocument {
     let mut doc = ProjectDocument::default();

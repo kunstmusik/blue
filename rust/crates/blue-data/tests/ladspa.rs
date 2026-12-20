@@ -1,6 +1,6 @@
 use blue_data::project::ProjectDocument;
 
-const PROJECT: &str = include_str!("targets.blue");
+const PROJECT: &str = include_str!("../../../fixtures/targets.blue");
 const RETIRED: &str = "<csladspaSettings><name/><maker/><uniqueId>0</uniqueId><copyright/><portDefinitionList/><enabled>false</enabled></csladspaSettings>";
 
 fn project(settings: &str) -> String {

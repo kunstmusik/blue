@@ -3,8 +3,7 @@ use blue_data::project::{BsbBindingLock, ProjectDocument};
 use gpui_kit::{self as gpui, TestAppContext};
 use std::path::Path;
 
-const SIGNAL: &str =
-    include_str!("../../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+const SIGNAL: &str = include_str!("../../../../../../rust/fixtures/bsb-controls.blue");
 
 fn at(rect: Rect) -> (f32, f32) {
     (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)

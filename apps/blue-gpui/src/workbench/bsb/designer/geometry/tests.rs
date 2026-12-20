@@ -15,7 +15,7 @@ const FREE: BsbGrid = BsbGrid {
 };
 
 fn fixture() -> BsbInterface {
-    let xml = include_str!("../../../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+    let xml = include_str!("../../../../../../../rust/fixtures/bsb-controls.blue");
     let mut doc = ProjectDocument::default();
     let report = doc.load_xml(xml, "bsb-controls.blue", "designer-geometry");
     assert!(report.ok, "{report:?}");

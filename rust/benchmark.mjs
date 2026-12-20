@@ -15,6 +15,7 @@ import {
 import { arch, cpus, platform, release, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toolchain } from './toolchain.mjs';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -57,10 +58,7 @@ mkdirSync(dirname(out), { recursive: true });
 if (existsSync(out)) throw new Error('Choose a new --out file to keep previous observations');
 const command = (program, ...args) =>
   execFileSync(program, args, { cwd: root, encoding: 'utf8' }).trim();
-const compiler = execFileSync('rustup', ['which', 'rustc'], {
-  cwd: join(root, 'rust'),
-  encoding: 'utf8',
-}).trim();
+const { compiler } = toolchain('portable', { job: 'benchmark' });
 const report = {
   mode: values.mode,
   rounds,
@@ -89,6 +87,10 @@ function copy() {
       'rust/Cargo.toml',
       'rust/Cargo.lock',
       'rust/dev.mjs',
+      'rust/fixtures',
+      'rust/toolchain.mjs',
+      'rust/rust-toolchain.toml',
+      'rust/bindings.mjs',
       'package.json',
       'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
@@ -150,7 +152,7 @@ function sample(scenario, i, cwd) {
 function projectCopy() {
   const dir = copy();
   try {
-    for (const name of ['packages', 'node_modules', 'skills', 'examples', 'fixtures']) {
+    for (const name of ['packages', 'node_modules', 'examples', 'fixtures']) {
       if (existsSync(join(root, name)))
         symlinkSync(
           join(root, name),

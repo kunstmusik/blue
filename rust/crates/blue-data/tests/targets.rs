@@ -1,9 +1,9 @@
 use blue_data::project::{EditError, ProjectDocument, ProjectEdit};
 
-const XML: &str = include_str!("targets.blue");
+const XML: &str = include_str!("../../../fixtures/targets.blue");
 fn loaded() -> ProjectDocument {
     let mut doc = ProjectDocument::default();
-    let report = doc.load_xml(XML, "targets.blue", "shared");
+    let report = doc.load_xml(XML, "../../../fixtures/targets.blue", "shared");
     assert!(report.ok, "{report:?}");
     doc
 }
@@ -61,7 +61,10 @@ fn rejected_patches_leave_title_score_and_revision_untouched() {
     let other = loaded();
     let foreign = other.score_targets()[1].id.clone();
     let old = doc.patch(Some(id.clone()), edit());
-    assert!(doc.load_xml(XML, "targets.blue", "shared").ok);
+    assert!(
+        doc.load_xml(XML, "../../../fixtures/targets.blue", "shared")
+            .ok
+    );
     let current = doc.score_targets()[1].id.clone();
     let mut invalid = doc.patch(Some(current.clone()), edit());
     invalid.edit.score_text = Some("\0".into());

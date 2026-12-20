@@ -20,11 +20,11 @@ the reference for historical projects and resources. Its source is preserved on 
 
 ## Run the Rust app
 
-Install stable Rust with rustup. For the [desktop build](apps/blue-gpui/README.md#run) on macOS use Xcode with the Metal toolchain. For [portable verification](rust/README.md#run-from-the-repository-root) use the pinned pnpm, Node, Playwright Chromium, a C compiler for QuickJS and `pnpm rust:setup`. The portable build does not require GPUI. Launch the welcome screen or open a small project from the repository root.
+Install the [pinned Rust toolchains](rust/README.md#standalone-builds) with rustup. For the [desktop build](apps/blue-gpui/README.md#run) on macOS use Xcode with the Metal toolchain. For [portable verification](rust/README.md#run-from-the-repository-root) use the pinned pnpm, Node, Playwright Chromium, a C compiler for QuickJS and `pnpm rust:setup`. The portable build does not require GPUI. Launch the welcome screen or open a small project from the repository root.
 
 ```sh
 cargo run --locked --manifest-path apps/blue-gpui/Cargo.toml
-pnpm rust:ui skills/blue-projects/assets/example.blue
+pnpm rust:ui rust/fixtures/sine.blue
 ```
 
 Use the welcome screen to create a project, open a `.blue` file, or return

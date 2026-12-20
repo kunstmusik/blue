@@ -8,10 +8,7 @@ const { GenericInstrument, Preset, readProjectXml } = referenceRequire('index.js
 // Alias the original assignments by their authored IDs and bind new aliases at
 // creation. Renumbered targets are used through their original aliases.
 export function arrangementCases({ add, canonical }) {
-  const study = readFileSync(
-    new URL('../crates/blue-data/tests/bsb-controls.blue', import.meta.url),
-    'utf8',
-  );
+  const study = readFileSync(new URL('../fixtures/bsb-controls.blue', import.meta.url), 'utf8');
   const move = {
     type: 'moveWidgets',
     positions: [

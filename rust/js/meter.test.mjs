@@ -121,7 +121,7 @@ test(
       project.close();
     });
     const xml = readFileSync(
-      new URL('../crates/blue-data/tests/mixer-insert-study.blue', import.meta.url),
+      new URL('../fixtures/mixer-insert-study.blue', import.meta.url),
       'utf8',
     );
     assert.ok(JSON.parse(raw.loadXml(xml, 'meters.blue', 'raw')).ok);
@@ -205,7 +205,7 @@ test(
     const project = new BlueProject(bindings);
     t.after(() => project.close());
     const xml = readFileSync(
-      new URL('../crates/blue-data/tests/mixer-insert-study.blue', import.meta.url),
+      new URL('../fixtures/mixer-insert-study.blue', import.meta.url),
       'utf8',
     );
     assert.ok(project.load(xml, 'plain.blue', 'plain').ok);

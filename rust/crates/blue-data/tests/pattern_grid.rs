@@ -5,7 +5,7 @@ use blue_data::project::{
 use serde_json::json;
 
 const EXAMPLE: &str = include_str!("../../../../examples/soundObjects/patternObject.blue");
-const NESTED: &str = include_str!("targets.blue");
+const NESTED: &str = include_str!("../../../fixtures/targets.blue");
 
 fn load(xml: &str) -> ProjectDocument {
     let mut document = ProjectDocument::default();

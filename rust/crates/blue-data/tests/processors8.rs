@@ -2,7 +2,7 @@ use blue_data::project::{HostNote, HostReply, HostRequest, ProjectDocument};
 use serde_json::json;
 
 fn project() -> ProjectDocument {
-    let xml = include_str!("../../../../skills/blue-projects/assets/example.blue")
+    let xml = include_str!("../../../fixtures/sine.blue")
         .replace("<score>i1 0 2 440 0.2</score>", r#"<timeBehavior>2</timeBehavior>
         <noteProcessorChain>
             <noteProcessor type="blue.noteProcessor.PythonProcessor"><code>  first  </code></noteProcessor>
@@ -115,7 +115,7 @@ fn unsupported_processor_prevents_on_load_requests_on_its_branch() {
         r#"<soundLayer name="Layer 1">"#,
         "<name>Sine Phrase</name>",
     ] {
-        let xml = include_str!("../../../parity/scripted.blue")
+        let xml = include_str!("../../../fixtures/scripted.blue")
             .replace(marker, &format!("{marker}{chain}"));
         let mut doc = ProjectDocument::default();
         let report = doc.load_xml(&xml, "processor.blue", "processor");
@@ -131,7 +131,7 @@ fn unsupported_processor_prevents_on_load_requests_on_its_branch() {
 
 #[test]
 fn identity_processor_preserves_turnoff_and_literal_macro_fields() {
-    let xml = include_str!("../../../../skills/blue-projects/assets/example.blue").replace(
+    let xml = include_str!("../../../fixtures/sine.blue").replace(
         "<score>i1 0 2 440 0.2</score>",
         r#"<timeBehavior>2</timeBehavior>
         <noteProcessorChain>

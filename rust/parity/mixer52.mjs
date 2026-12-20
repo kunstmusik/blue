@@ -39,7 +39,7 @@ const sendEditTypes = new Set([
 
 export function mixerCases({ add }) {
   const study = readFileSync(
-    new URL('../crates/blue-data/tests/mixer-insert-study.blue', import.meta.url),
+    new URL('../fixtures/mixer-insert-study.blue', import.meta.url),
     'utf8',
   );
   const sourcePre = [

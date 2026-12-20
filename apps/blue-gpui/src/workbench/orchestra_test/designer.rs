@@ -6,7 +6,7 @@ use gpui_kit::{
     VisualTestContext, component::dock::DockPlacement, point, px,
 };
 
-const STUDY: &str = include_str!("../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+const STUDY: &str = include_str!("../../../../../rust/fixtures/bsb-controls.blue");
 const CANVAS: &str = "bsb-design-canvas";
 const EDIT_MODE: &str = "bsb-edit-mode";
 const ROOT: &str = "bsb-crumb-0";

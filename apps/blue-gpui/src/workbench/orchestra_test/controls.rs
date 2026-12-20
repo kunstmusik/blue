@@ -5,7 +5,7 @@ use gpui_kit::{
     component::dock::DockPlacement, point, px,
 };
 
-const STUDY: &str = include_str!("../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+const STUDY: &str = include_str!("../../../../../rust/fixtures/bsb-controls.blue");
 
 fn open(
     cx: &mut TestAppContext,

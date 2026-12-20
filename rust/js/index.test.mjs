@@ -274,10 +274,7 @@ test(
     const doc = new BlueProject(bindings);
     t.after(() => doc.close());
     assert.throws(() => doc.markerState(), /no project loaded/i);
-    const xml = readFileSync(
-      new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
-      'utf8',
-    );
+    const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
     assert.ok(doc.load(xml, 'example.blue', 'markers').ok);
     const initial = doc.markerState();
     const { document, revision } = initial;
@@ -333,10 +330,7 @@ test(
     const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
     const doc = new BlueProject(bindings);
     t.after(() => doc.close());
-    const xml = readFileSync(
-      new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
-      'utf8',
-    );
+    const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
     assert.throws(() => doc.copyScoreSelection(['missing']), /no project loaded/i);
     assert.ok(doc.load(xml, 'example.blue', 'selection').ok);
     const [{ id: target }] = doc.scoreTargets();
@@ -406,10 +400,7 @@ test(
     const doc = new BlueProject(bindings);
     t.after(() => doc.close());
     assert.throws(() => doc.scoreLayerTargets(), /no project loaded/i);
-    const xml = readFileSync(
-      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
-      'utf8',
-    );
+    const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
     assert.ok(doc.load(xml, 'targets.blue', 'layers').ok);
     const initial = doc.scoreLayerTargets();
     const [parent, inner] = initial;
@@ -467,10 +458,7 @@ test(
     const doc = new BlueProject(bindings);
     t.after(() => doc.close());
     assert.throws(() => doc.scoreObjectPropertiesTargets(), /no project loaded/i);
-    const xml = readFileSync(
-      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
-      'utf8',
-    );
+    const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
     assert.ok(doc.load(xml, 'targets.blue', 'properties').ok);
     const objects = doc.scoreObjectPropertiesTargets();
     const [sibling, poly, phrase] = objects;
@@ -2025,10 +2013,7 @@ test(
     const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
     const doc = new BlueProject(bindings);
     t.after(() => doc.close());
-    const xml = readFileSync(
-      new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
-      'utf8',
-    );
+    const xml = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
     assert.ok(doc.load(xml, 'example.blue', 'test').ok);
     const step = new bindings.Project();
     try {
@@ -2105,10 +2090,7 @@ test(
     const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
     const doc = new BlueProject(bindings);
     t.after(() => doc.close());
-    const xml = readFileSync(
-      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
-      'utf8',
-    );
+    const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
     assert.ok(doc.load(xml, 'targets.blue', 'test').ok);
     const initialCsd = await doc.compile();
     const initialXml = doc.saveXml();
@@ -2220,10 +2202,7 @@ test(
     const doc = new BlueProject(bindings);
     t.after(() => doc.close());
     assert.throws(() => doc.scoreTimeline(), /No project loaded/);
-    const xml = readFileSync(
-      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
-      'utf8',
-    );
+    const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
     assert.ok(doc.load(xml, 'targets.blue', 'original').ok);
     const saved = doc.saveXml();
     const [group] = doc.scoreTimeline();
@@ -2357,10 +2336,7 @@ test(
       raw.free();
       doc.close();
     });
-    const xml = readFileSync(
-      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
-      'utf8',
-    );
+    const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
     assert.ok(doc.load(xml, 'targets.blue', 'arrangement').ok);
     assert.ok(JSON.parse(raw.loadXml(xml, 'other.blue', 'other')).ok);
     const [original] = doc.instrumentTargets();

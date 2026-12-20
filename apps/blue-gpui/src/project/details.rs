@@ -350,7 +350,7 @@ mod tests {
             let project = cx.new(|cx| {
                 let mut preview = ProjectEditor::open(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../rust/crates/blue-data/tests/targets.blue"),
+                        .join("../../rust/fixtures/targets.blue"),
                     true,
                 );
                 preview.reset_draft(window, cx);

@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use std::fs;
 
-const STUDY: &str = include_str!("../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+const STUDY: &str = include_str!("../../../../../rust/fixtures/bsb-controls.blue");
 const FIELD: &str = "bsb-inline-field";
 const LABEL: &str = "Change BlueSynthBuilder control";
 

@@ -3,7 +3,7 @@ use blue_data::project::{
     ProjectDocument, ProjectOperation,
 };
 
-const STUDY: &str = include_str!("mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
 const EFFECT: &str = "<effect><name>Insert</name><code>aout1 = ain1\naout2 = ain2</code></effect>";
 const WIDGET: &str = r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBSubChannelDropdown"
     uniqueId="route"><objectName>route</objectName><channelOutput>Bus</channelOutput></bsbObject>"#;

@@ -48,10 +48,7 @@ const {
   PatternsLayerGroup,
 } = referenceRequire('index.js');
 
-const sparse = readFileSync(
-  new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
-  'utf8',
-);
+const sparse = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
 const edit = { title: 'Rust & Blue', scoreText: 'i1 0 2 660 0.25' };
 
 function instrumentReference(project) {
@@ -774,7 +771,7 @@ historicalCases({ add, sparse });
 family = 'score';
 add(
   'address second nested score',
-  readFileSync(new URL('../crates/blue-data/tests/targets.blue', import.meta.url), 'utf8'),
+  readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8'),
   { nested: true, timeline: true },
 );
 for (const [category, suites] of Object.entries({

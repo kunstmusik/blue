@@ -3,7 +3,7 @@ use blue_data::project::{
     StructureEdit, StructurePatch,
 };
 
-const XML: &str = include_str!("targets.blue");
+const XML: &str = include_str!("../../../fixtures/targets.blue");
 const LAYER_START: &str = r#"<soundLayer name="Layer 1">"#;
 const TRACK: &str = r#"<trackLayerGroup uniqueId="tracks"><tracks><track uniqueId="mixed">"#;
 const END_TRACK: &str = "</track></tracks></trackLayerGroup>";

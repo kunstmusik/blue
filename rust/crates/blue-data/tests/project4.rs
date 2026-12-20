@@ -3,7 +3,7 @@ use blue_data::project::{
     ProjectDocument, ResourceKind, ResourceOrigin, ResourceSource, read_resource_xml,
 };
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 
 #[test]
 fn full_scale_and_legacy_opcodes_are_migrated_once() {

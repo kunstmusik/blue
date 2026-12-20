@@ -3,7 +3,7 @@ use crate::project::{
     ProjectDocument, ProjectEdit, editing::identity::DetachedKeys, score::Object,
 };
 
-const XML: &str = include_str!("../../../../tests/targets.blue");
+const XML: &str = include_str!("../../../../../../fixtures/targets.blue");
 
 fn loaded() -> ProjectDocument {
     let mut doc = ProjectDocument::default();

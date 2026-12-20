@@ -2,8 +2,7 @@ use super::*;
 use blue_data::project::ProjectDocument;
 use gpui_kit::{self as gpui, TestAppContext};
 
-const SIGNAL: &str =
-    include_str!("../../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+const SIGNAL: &str = include_str!("../../../../../../rust/fixtures/bsb-controls.blue");
 const HIDDEN: &str =
     include_str!("../../../../../../examples/pieces/stevenYi/09_hidden_laws/hidden_laws.blue");
 const PATTERNS: &str =

@@ -6,7 +6,7 @@ import { BlueProject } from '@blue/project-wasm';
 import { builder, widget } from '../parity/project4.mjs';
 
 const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
-const targetXml = new URL('../crates/blue-data/tests/targets.blue', import.meta.url);
+const targetXml = new URL('../fixtures/targets.blue', import.meta.url);
 
 test(
   'designer edits preserve nested targets, validate wire objects and round-trip authored sizes',
@@ -306,10 +306,7 @@ test(
 
     // A public inverse is revalidated like every other wire request. Reject
     // an edit that would strand an existing colliding helper on undo.
-    const conflict = readFileSync(
-      new URL('../crates/blue-data/tests/bsb-controls.blue', import.meta.url),
-      'utf8',
-    )
+    const conflict = readFileSync(new URL('../fixtures/bsb-controls.blue', import.meta.url), 'utf8')
       .replace('arrangementId="1"', 'arrangementId="Lead"')
       .replace(
         '</instrument>',

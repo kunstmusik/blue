@@ -1,22 +1,19 @@
 // Run from any working directory. Keep UI and engine builds independent.
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { watch, readdirSync, statSync } from 'node:fs';
-import { dirname, delimiter, join } from 'node:path';
+import { toolchain } from './toolchain.mjs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const cwd = fileURLToPath(new URL('../', import.meta.url));
 const [task, ...args] = process.argv.slice(2);
 const node = process.execPath;
 const portable = !task.startsWith('ui');
-const env = { ...process.env };
-if (portable) {
-  const compiler = execFileSync('rustup', ['which', 'rustc'], {
-    cwd: join(cwd, 'rust'),
-    encoding: 'utf8',
-  }).trim();
-  env.PATH = [dirname(compiler), env.PATH].join(delimiter);
-  env.CARGO_TARGET_DIR = join(cwd, 'rust', 'target');
-}
+const { env } = toolchain(portable ? 'portable' : 'gpui', {
+  verify: task === 'verify' || task === 'ui-verify',
+  wasm: task === 'verify' || task === 'wasm',
+  job: task,
+});
 const run = (cmd, ...argv) => {
   const r = spawnSync(cmd, argv, { cwd, env, stdio: 'inherit' });
   if (r.error) throw r.error;
@@ -73,6 +70,27 @@ switch (task) {
   case 'ui-test':
     run('cargo', 'test', '--locked', '--manifest-path', 'apps/blue-gpui/Cargo.toml', ...args);
     break;
+  case 'ui-verify': {
+    if (args.length) throw new Error('Desktop verification does not accept filters');
+    const manifest = ['--manifest-path', 'apps/blue-gpui/Cargo.toml'];
+    run('cargo', 'fmt', ...manifest, '--all', '--check');
+    run('cargo', 'test', ...manifest, '--locked');
+    for (const features of [[], ['--features', 'zoom-probe']]) {
+      run(
+        'cargo',
+        'clippy',
+        ...manifest,
+        '--locked',
+        '--all-targets',
+        ...features,
+        '--',
+        '-D',
+        'warnings',
+      );
+      run('cargo', 'build', ...manifest, '--locked', ...features);
+    }
+    break;
+  }
   case 'host':
     cargo('run', '-p', 'blue-host', '--', ...args);
     break;

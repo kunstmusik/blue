@@ -433,7 +433,7 @@ mod tests {
         let file = dir.path().join("mixer.blue");
         fs::write(
             &file,
-            include_str!("../../../../rust/crates/blue-data/tests/mixer-insert-study.blue"),
+            include_str!("../../../../rust/fixtures/mixer-insert-study.blue"),
         )
         .unwrap();
         let mut session = ProjectSession::open(file.clone(), true, None, None);
@@ -762,8 +762,7 @@ mod tests {
         }
     }
 
-    const MIXER: &str =
-        include_str!("../../../../rust/crates/blue-data/tests/mixer-insert-study.blue");
+    const MIXER: &str = include_str!("../../../../rust/fixtures/mixer-insert-study.blue");
 
     #[test]
     fn explicit_play_requests_meters_only_for_enabled_supported_projects() {

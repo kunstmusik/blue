@@ -3,7 +3,7 @@ use blue_data::project::{
     ProjectDocument, ProjectOperation,
 };
 
-const XML: &str = include_str!("bsb-controls.blue");
+const XML: &str = include_str!("../../../fixtures/bsb-controls.blue");
 
 fn load(xml: &str) -> ProjectDocument {
     let mut doc = ProjectDocument::default();

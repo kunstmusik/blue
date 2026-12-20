@@ -2,7 +2,7 @@ use blue_data::project::{
     ProjectDocument, ResourceKind, ResourceOrigin, ResourceSource, read_resource_xml,
 };
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../fixtures/sine.blue");
 
 fn object(kind: &str, fields: &str) -> String {
     format!(r#"<soundObject type="blue.soundObject.{kind}">{fields}</soundObject>"#)

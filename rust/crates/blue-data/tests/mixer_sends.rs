@@ -3,7 +3,7 @@ use blue_data::project::{
     MixerRoutingIssue, MixerTap, ProjectChange, ProjectDocument, ProjectOperation, SendTransfer,
 };
 
-const STUDY: &str = include_str!("mixer-insert-study.blue");
+const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
 const AUTOMATED: &str = r#"<send><sendChannel>Bus</sendChannel><level>0.27</level>
   <parameter name="Send Amount" uniqueId="send-original" automationEnabled="true" value="0.51" curve="STEP">
     <points><point time="0" value="0.83"/><point time="1" value="0.67"/></points>
