@@ -87,7 +87,7 @@ Use the generation manifest entries for `blueLiveMidi.blue`, `mixer.blue` and `p
 
 ## Next rounds toward Electron parity
 
-These are provisional priorities. Scope and verify each slice separately. First finish the UDO and Orchestra authoring path so a composer can write a definition, call it from an instrument, save, reopen and hear it on Play. Use the [same-name UDO study](../rust/fixtures/project-udos.blue), Electron’s [workspace](../packages/blue-app/src/renderer/components/workbench/panels/udo/UdoWorkspacePanel.tsx), [embedded panel](../packages/blue-app/src/renderer/components/workbench/panels/orchestra/EmbeddedUdoPanel.tsx) and current data package as references. Preserve keyboard access, project history, draft recovery, direct comparison of generated text, and actual audio checks when claiming sound.
+Update the [Electron parity inventory](electron-parity.md) with each phase, including source entry points, unverified commands and evidence for the complete user workflow. These are provisional priorities. Scope and verify each slice separately. First finish the UDO and Orchestra authoring path so a composer can write a definition, call it from an instrument, save, reopen and hear it on Play. Use the [same-name UDO study](../rust/fixtures/project-udos.blue), Electron’s [workspace](../packages/blue-app/src/renderer/components/workbench/panels/udo/UdoWorkspacePanel.tsx), [embedded panel](../packages/blue-app/src/renderer/components/workbench/panels/orchestra/EmbeddedUdoPanel.tsx) and current data package as references. Preserve keyboard access, project history, draft recovery, direct comparison of generated text, and actual audio checks when claiming sound.
 
 ### Project and embedded UDOs
 
@@ -101,12 +101,19 @@ These are provisional priorities. Scope and verify each slice separately. First 
 | 80    | Embedded effect UDOs                                                                                        | Edit within the existing effect transaction. Verify cancel, reordering, same-name instances, undo and a rendered gain change.                              |
 | 81    | UDO transfers and completion                                                                                | Implement clipboard and file transfers, prepare library insertion for Phase 85 and test overload-aware completion in project and local scopes.             |
 
+### Phase 81.5 — Score authoring from New Project
+
+1. Compare absent and empty Score and arrangement sections with both loaders. Enable the [Score Manager](../packages/blue-app/src/renderer/components/workbench/panels/score/ScoreManagerDialog.tsx) and layer/group insertion, removal and reordering. Verify stable identities, nested references, cancellation, history and save/reopen.
+2. Expand [Add SoundObject](../packages/blue-app/src/renderer/components/workbench/panels/score/layer-groups/ScoreTimeCanvasContextMenus.tsx) from GenericScore to PianoRoll, PatternObject and nested PolyObject. Track all fourteen choices individually in the [matrix](electron-parity.md#score-creation-matrix).
+3. Begin the [cumulative desktop acceptance](electron-parity.md#cumulative-desktop-acceptance) from a new project. Keep later steps open until tempo and meter, Play and verified WAV export work from within the app.
+
 ### Unified Libraries
 
 Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and [Libraries panel](../packages/blue-app/src/renderer/components/workbench/panels/LibrariesPanel.tsx) as the reference. Cover Instruments, UDOs, Effects and SoundObjects. Keep user storage separate from project history. Exercise real project copies, standalone resources, reopen and recovery without writing to an existing Java or Electron library during tests.
 
 - Phase 82 uses the **same SQLite database and migration system as Electron**. Resolve [Electron’s user data directory](../packages/blue-app/src/main/main.ts), open its `blue_libraries.sqlite` and honor `blue-libraries-state.json` and the legacy `~/.blue` sources. Keep [the ordered schema migrations](../packages/blue-app/src/main/unified-library/schema.ts), fixed root IDs, Machine metadata upgrade, transactional `user_version`, WAL and [one-time Java migration](../packages/blue-app/src/main/unified-library/service.ts) compatible. Preserve existing items, recovery state and originals. Verify opening and editing the same disposable database from both apps, upgrades, repeat startup, concurrent access, failure rollback and refusal of newer schemas. Project scope remains backed by the active project.
 - Phase 83 introduces the dockable Libraries panel, scope and type navigation, search, selection and preview. Compare wide, constrained and floating states, keyboard focus and empty results.
+- Keep [Project SoundObjects](../packages/blue-app/src/renderer/components/workbench/panels/SoundObjectLibraryPanel.tsx) separate from Libraries in 83–85, as registered in the [Window menu](../packages/blue-app/src/shared/workbench-menu.ts). Verify shared definitions, linked Instances and independent copies, propagation, safe deletion, transfer and undo through project history.
 - Phase 84 adds the four library item editors, organization and draft handling. Share the existing editors where possible. Verify Apply, Cancel, close, independent copies and concurrent project windows.
 - Phase 85 connects contextual insertion, copy, cut, paste and drag-and-drop across project and user scopes, including the UDO transfers prepared in Phase 81. Verify destination eligibility, identity remapping, dependencies, undo and failed transfers.
 - Phase 86 covers import, export, name conflicts and storage recovery. Test malformed resources, external changes and interrupted writes. Protect both the original and any recoverable draft.
@@ -115,11 +122,13 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 
 - Phase 87 adds BlueSynthBuilder creation and guarded conversion from GenericInstrument. Keep comments, globals, body, local UDOs, assignment identity and linked routes. Prove undo, reload and an offline render.
 - Phase 88 covers replacement, cut and resource transfer. Protect Track, automation and mixer references, pending drafts and library originals.
-- Phases 89–90 cover BlueX7 and script instrument editors independently. Use the local BlueX7 resource and existing script grants. Opening a project must never execute its scripts.
-- Phase 91 compares the remaining global orchestra, global score, tables and project settings commands against Electron, then delivers missing editor actions in independently reviewed changes. Check tab ownership and the registered panel shortcuts.
+- Phase 89 covers BlueX7 editing and SysEx import. Phase 90 covers script instrument editors. Use the local BlueX7 resource and existing script grants. Opening a project must never execute its scripts.
+- Phase 91 compares the remaining global orchestra, global score, tables and project settings commands against Electron, then delivers missing editor actions in independently reviewed changes. Distinguish Project Properties from Program Settings. Check tab ownership, persistence and the registered panel shortcuts.
 
 ### Score, media and live playback
 
+- Before 92, deliver tempo and meter editing. Schedule Open Example, Revert, CSD and ORC/SCO import, MIDI file import and Score Object Test preview separately from audition. Track remaining editors, processors, utilities and deferrals in the inventory.
+- Qualify Render to Disk and CSD export before Freeze/Unfreeze and advanced live playback. Resolve missing media and cover waveform, AudioClip editing and stretching before scheduled media.
 - Phase 92 targets linked Track clip looping and boundaries. Repeat the Phase 72 comparison with the original short looping source, including a nonzero start, release and mute/solo, without expanding it to a longer file.
 - Phases 93–95 extend scheduled dependencies and parameter bindings, shared stock Score, then prepared Track media. Verify parked and paused transport, device ownership, timing changes, missed deadlines and fallback before publication.
 - Phase 96 builds the [Clips grid and scene editor](../specs/125-clips-scene-authoring/spec.md). Author and reopen bins, slots, clips and scenes. Cover selection, reordering, naming, duplication, deletion and undo before launching audio.
@@ -130,6 +139,7 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 ### Sharing and live performance
 
 - Phase 103 covers [BlueShare](../specs/117-blueshare-parity/spec.md) as a separate library workflow. Verify browsing and preview, controlled import, attribution and explicit publication. Use isolated fixtures for remote actions.
+- Before Blue Live, qualify live MIDI input permissions, device loss, note release and the virtual keyboard.
 - Phase 104 covers [Blue Live](../specs/065-blue-live-parity/spec.md), its performance controls, authoring, triggering and scene transfers. Qualify [audio sharing](../specs/133-share-bluelive-audio/spec.md) independently and verify release, stop and ownership changes with Score and Clips.
 
 ### Engine references
@@ -137,7 +147,11 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 - Extend [shared Score and Clips](../specs/129-shared-score-clips-playback/contracts/engine.md) in separate changes for parameterized scores and mixer bindings, track-free stock Score, prepared media and Track ownership, then Clip launching and handoffs. Prove parked transport, pause, device ownership and performed audio through release. Keep Blue Live and audition decisions separate.
 - Schedule [live effects](../specs/130-live-mixer-effects/contracts/mixer-revision.md), [Orchestra replacement](../specs/131-dynamic-orchestra-crud/contracts/engine.md) and [routing](../specs/132-dynamic-mixer-routing/contracts/engine.md) independently. An effect needs a qualified insertion site. Replacing an instrument needs a compatible shared session and reserved definitions. Routing needs the mixer contract and its own routing and automation capabilities. Require real audio, rejection and recovery for each.
 
+- For Windows, qualify the engine server over Electron’s loopback TCP transport. Verify startup, stop/replay, process ownership, controls, meters and scheduling. Diagnose unsupported platforms before library discovery. Qualify or distribute a reviewed libzmq build before relaxing the exact 4.3.5 requirement.
+
 ## Carry forward
+
+- At the next relevant change check zmq_getsockopt result sizes, name SIGTERM and handle a poisoned layout queue lock and condition wait. Measure large-project open and save before changing I/O and keep conflict checks at publication. Reconsider Electron archival after feature parity.
 
 - Electron accepts a project containing only project properties and an opcode list. Rust currently requires an arrangement and a Score with a layer group. Check absent versus explicitly empty sections against historical projects and both loaders before changing those diagnostics. The shared UDO study includes an empty arrangement and one Score layer.
 - App zoom is implemented. Controlled visible latency, physical keyboard and display checks remain open under `add-app-zoom`. Check active changes before scheduling. See [desktop verification](specs/desktop-workbench/evidence.md).
