@@ -192,6 +192,12 @@ impl Workbench {
         }
         if matches!(cmd, Command::Discard)
             && !preview.read(cx).pending(cx)
+            && self.sound_object_draft(cx)
+        {
+            return self.discard_sound_object(window, cx);
+        }
+        if matches!(cmd, Command::Discard)
+            && !preview.read(cx).pending(cx)
             && self.project_properties_dirty(cx)
         {
             return self.discard_project_properties(cx);

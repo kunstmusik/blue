@@ -1,5 +1,8 @@
 use crate::style::{palette, unit};
-use crate::workbench::{pattern_editor::PatternEditor, piano_roll::PianoRollEditor, score_preview};
+use crate::workbench::{
+    pattern_editor::PatternEditor, piano_roll::PianoRollEditor, score_preview,
+    sound_object_editor::SoundObjectEditor,
+};
 use crate::{editor::Source, engine::Player, project::ProjectEditor};
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle};
@@ -102,6 +105,7 @@ pub struct ScoreEditor {
     viewport: CodeViewport,
     pattern: Entity<PatternEditor>,
     piano_roll: Entity<PianoRollEditor>,
+    sound_object: Entity<SoundObjectEditor>,
 }
 
 impl EventEmitter<score_preview::Request> for ScoreEditor {}
@@ -111,14 +115,23 @@ impl ScoreEditor {
         project: Entity<ProjectEditor>,
         pattern: Entity<PatternEditor>,
         piano_roll: Entity<PianoRollEditor>,
+        sound_object: Entity<SoundObjectEditor>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Picking a placed object switches editors without replacing the text draft.
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sound_object, |editor, _, cx| {
+            // A rejected stale draft stays visible until explicitly cancelled.
+            if editor.project.read(cx).inspected_sound_object().is_none() {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             project,
             pattern,
             piano_roll,
+            sound_object,
             viewport: Default::default(),
         }
     }
@@ -131,6 +144,9 @@ impl Render for ScoreEditor {
         let panel = div().size_full().flex().flex_col().bg(rgb(palette::CANVAS));
         if p.inspected_piano_roll().is_some() {
             return panel.child(self.piano_roll.clone());
+        }
+        if p.inspected_sound_object().is_some() || self.sound_object.read(cx).has_draft(cx) {
+            return panel.child(self.sound_object.clone());
         }
         if p.inspected_pattern().is_some() {
             return panel.child(self.pattern.clone());

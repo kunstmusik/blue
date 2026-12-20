@@ -109,6 +109,7 @@ pub use score::selection::{
     ScoreClipboard, ScoreClipboardEntry, SelectionChange, SelectionEdit, SelectionMove,
     SelectionPatch,
 };
+pub use score::sound_object_editing::{SoundObjectContent, SoundObjectEdit, SoundObjectPatch};
 pub use score::structure::{
     EditableScoreLayer, ScoreGroupType, StructureChange, StructureEdit, StructurePatch,
 };

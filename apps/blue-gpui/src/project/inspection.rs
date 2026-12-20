@@ -4,7 +4,7 @@ use super::ProjectEditor;
 use blue_data::project::{
     ChangeKind, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch, PatternGridProjection,
     PatternRowChange, PianoNoteKey, PianoRollEdit, PianoRollPatch, PianoRollProjection,
-    PlacementKey,
+    PlacementKey, SoundObjectContent, SoundObjectEdit, SoundObjectPatch,
 };
 use std::rc::Rc;
 
@@ -17,6 +17,7 @@ enum ObjectEditor {
     Group,
     Pattern(Rc<PatternBinding>),
     PianoRoll(Rc<PianoRollBinding>),
+    Content(Rc<SoundObjectBinding>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +67,25 @@ impl PianoRollBinding {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SoundObjectBinding {
+    pub(crate) document: String,
+    pub(crate) revision: u32,
+    pub(crate) target: String,
+    pub(crate) content: SoundObjectContent,
+}
+
+impl SoundObjectBinding {
+    pub(crate) fn patch(&self, op: SoundObjectEdit) -> SoundObjectPatch {
+        SoundObjectPatch {
+            document: self.document.clone(),
+            revision: self.revision,
+            target: self.target.clone(),
+            op,
+        }
+    }
+}
+
 impl ProjectEditor {
     pub(super) fn inspect(
         &self,
@@ -77,6 +97,16 @@ impl ProjectEditor {
         let editor = match doc.object_properties(&id).ok()?.kind {
             ObjectPropertiesKind::GenericScore => return None,
             ObjectPropertiesKind::PolyObject => ObjectEditor::Group,
+            ObjectPropertiesKind::Comment
+            | ObjectPropertiesKind::AudioFile
+            | ObjectPropertiesKind::External => {
+                ObjectEditor::Content(Rc::new(SoundObjectBinding {
+                    document: self.draft.as_ref()?.base.document.clone(),
+                    revision: doc.revision(),
+                    content: doc.sound_object_content(&id).ok()?,
+                    target: id,
+                }))
+            }
             ObjectPropertiesKind::PianoRoll => ObjectEditor::PianoRoll(Rc::new(PianoRollBinding {
                 document: self.draft.as_ref()?.base.document.clone(),
                 revision: doc.revision(),
@@ -123,6 +153,13 @@ impl ProjectEditor {
     pub(crate) fn inspected_piano_roll(&self) -> Option<Rc<PianoRollBinding>> {
         match &self.inspection.as_ref()?.editor {
             ObjectEditor::PianoRoll(binding) => Some(binding.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn inspected_sound_object(&self) -> Option<Rc<SoundObjectBinding>> {
+        match &self.inspection.as_ref()?.editor {
+            ObjectEditor::Content(binding) => Some(binding.clone()),
             _ => None,
         }
     }

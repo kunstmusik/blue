@@ -234,7 +234,7 @@ fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
         "<backgroundColor>66051</backgroundColor><name>Sine Phrase</name>",
     ).replace(
         "      </soundLayer>\n    </soundObject>",
-        r#"        <soundObject type="blue.soundObject.Comment"><name>Comment</name></soundObject>
+        r#"        <soundObject type="blue.soundObject.LineObject"><name>LineObject</name></soundObject>
       </soundLayer>
     </soundObject>"#,
     );
@@ -263,11 +263,11 @@ fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
         0xff12_3456_u32 as i32
     );
     let redo = document.replay(&change.inverse).unwrap();
-    let comment = document.keyed_score_timeline()[0].layers[0].objects[2]
+    let line = document.keyed_score_timeline()[0].layers[0].objects[2]
         .key
         .to_opaque_id();
     assert_eq!(
-        document.object_properties(&comment).unwrap_err(),
+        document.object_properties(&line).unwrap_err(),
         EditError::UnsupportedObjectProperties
     );
 
@@ -313,7 +313,7 @@ fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
             EditError::InvalidObjectTime,
         ),
         (
-            &comment,
+            &line,
             Edit::Rename {
                 name: "unsupported".into(),
             },

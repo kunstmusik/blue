@@ -193,7 +193,7 @@ An isolated API probe using midir 0.11.2 (MIT) compiled on Apple Silicon with Ru
 Track direct Score creation, editing and playback separately from library editing and XML coverage. Split these into independently testable changes using the [inventory](electron-parity.md).
 
 - [Phase 114](specs/desktop-workbench/evidence.md#phase-114-score-preview-and-audition) covers Score Object Test, separate audition and Piano Roll local zoom.
-- Phase 115 covers Comment, AudioFile and External SoundObjects.
+- [Phase 115](specs/desktop-workbench/evidence.md#phase-115-basic-sound-objects) covers Comment, AudioFile and External SoundObjects.
 - Phase 116 adds LineObject and ZakLineObject editors.
 - Phase 117 adds JMask and TrackerObject editors.
 - Phase 118 covers Machine and private sound automation.

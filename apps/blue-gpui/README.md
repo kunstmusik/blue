@@ -382,6 +382,10 @@ Select SoundObjects in the Score and choose **Playback → Audition ScoreObjects
 
 For individual notes, turn on **Project Audio** and press a pitch in the Piano Roll header. Release the pointer or press Escape to end the note. This requires an instrument available to Project Audio.
 
+### Basic sound objects
+
+Choose **Add SoundObject** on a Score layer and select Comment, External or AudioFile. Click an existing block to edit it. Apply or discard pending text before browsing for audio. AudioFile links a mono or stereo WAV under the approved audio root. For a saved project, turn off Copy Imported Media before linking. The Csound tab edits post-processing code. External stores command and score text without launching it.
+
 ### Edit piano roll notes
 
 With the Notes grid focused, use **Cmd/Ctrl+=** or **Cmd/Ctrl+-** to change horizontal magnification and **Cmd/Ctrl+Down** or **Cmd/Ctrl+Up** to increase or decrease row height. These dimensions save with the roll and support Undo. Application zoom stays unchanged.

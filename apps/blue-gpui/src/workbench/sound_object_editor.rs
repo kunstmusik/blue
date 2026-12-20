@@ -1,0 +1,504 @@
+//! Text drafts and pane lifetime for the selected placed SoundObject.
+mod view;
+
+use crate::{
+    panels::CodeViewport,
+    project::{ProjectEditor, SoundObjectBinding},
+};
+use blue_data::project::{SoundObjectContent, SoundObjectEdit, SoundObjectPatch};
+use gpui_kit::{
+    component::input::{EditorState, InputEvent, TextareaState},
+    *,
+};
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub(super) struct Scope {
+    pub(super) binding: Rc<SoundObjectBinding>,
+    pub(super) host: AnyWindowHandle,
+    root: EntityId,
+    prompt: Option<u64>,
+    presentation: u64,
+}
+
+pub(super) enum Request {
+    Apply(Scope),
+    Browse(Scope),
+}
+
+impl EventEmitter<Request> for SoundObjectEditor {}
+
+struct Draft {
+    binding: Rc<SoundObjectBinding>,
+    code: Entity<EditorState>,
+    clean_code: String,
+    command: Option<Entity<TextareaState>>,
+    clean_command: Option<String>,
+    _events: Vec<Subscription>,
+}
+
+impl Draft {
+    fn changed(&self, cx: &App) -> bool {
+        self.composing(cx)
+            || self.code.read(cx).text() != self.clean_code.as_str()
+            || self
+                .command
+                .as_ref()
+                .zip(self.clean_command.as_ref())
+                .is_some_and(|(input, clean)| input.read(cx).text() != clean.as_str())
+    }
+
+    fn composing(&self, cx: &App) -> bool {
+        self.code.read(cx).is_composing()
+            || self
+                .command
+                .as_ref()
+                .is_some_and(|input| input.read(cx).is_composing())
+    }
+
+    fn content(&self, cx: &App) -> SoundObjectContent {
+        let code = self.code.read(cx).text();
+        let changed_code = |original: &str| {
+            if code == self.clean_code.as_str() {
+                original.to_owned()
+            } else {
+                code.to_string()
+            }
+        };
+        match &self.binding.content {
+            SoundObjectContent::Comment { text } => SoundObjectContent::Comment {
+                text: changed_code(text),
+            },
+            SoundObjectContent::AudioFile {
+                file_path,
+                csound_post_code,
+            } => SoundObjectContent::AudioFile {
+                file_path: file_path.clone(),
+                csound_post_code: changed_code(csound_post_code),
+            },
+            SoundObjectContent::External {
+                command_line,
+                score_text,
+                syntax_type,
+            } => {
+                let command_line = self
+                    .command
+                    .as_ref()
+                    .zip(self.clean_command.as_deref())
+                    .and_then(|(input, clean)| {
+                        let text = input.read(cx).text();
+                        (text != clean).then(|| text.to_string())
+                    })
+                    .unwrap_or_else(|| command_line.clone());
+                SoundObjectContent::External {
+                    command_line,
+                    score_text: changed_code(score_text),
+                    syntax_type: syntax_type.clone(),
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct SoundObjectEditor {
+    project: Entity<ProjectEditor>,
+    draft: Option<Draft>,
+    viewport: CodeViewport,
+    host: AnyWindowHandle,
+    inputs_host: AnyWindowHandle,
+    project_editable: bool,
+    visible: bool,
+    presentation: u64,
+    code_tab: bool,
+    inspector_pending: bool,
+    notice: Option<String>,
+    audio: Option<(String, blue_host::TrackAudioFile)>,
+    audio_error: Option<String>,
+    probe: Option<Task<()>>,
+    _escape: Subscription,
+    _project_events: Subscription,
+}
+
+impl SoundObjectEditor {
+    pub(super) fn new(
+        project: Entity<ProjectEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let project_events =
+            super::listeners::follow_project(cx, &project, |view| view.host, Self::sync_project);
+        let editor = cx.weak_entity();
+        let escape = cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key != "escape" || event.keystroke.modifiers != Modifiers::default()
+            {
+                return;
+            }
+            _ = editor.update(cx, |editor, cx| {
+                if editor.scope(window, cx).is_some()
+                    && let Some(draft) = &editor.draft
+                    && draft.changed(cx)
+                    && !draft.composing(cx)
+                {
+                    let command = draft
+                        .command
+                        .as_ref()
+                        .is_some_and(|input| input.focus_handle(cx).is_focused(window));
+                    if command || draft.code.focus_handle(cx).is_focused(window) {
+                        cx.stop_propagation();
+                        editor.reset(window, cx, Some(command));
+                    }
+                }
+            });
+        });
+        let mut view = Self {
+            project,
+            draft: None,
+            viewport: CodeViewport::default(),
+            host: window.window_handle(),
+            inputs_host: window.window_handle(),
+            project_editable: false,
+            visible: true,
+            presentation: 0,
+            code_tab: false,
+            inspector_pending: false,
+            notice: None,
+            audio: None,
+            audio_error: None,
+            probe: None,
+            _escape: escape,
+            _project_events: project_events,
+        };
+        view.sync_project(window, cx);
+        view
+    }
+
+    pub(super) fn set_presentation(
+        &mut self,
+        host: AnyWindowHandle,
+        visible: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if host != self.host || visible != self.visible {
+            self.host = host;
+            self.visible = visible;
+            self.presentation += 1;
+            self.observe_audio(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_inspector_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
+        if self.inspector_pending != pending {
+            self.inspector_pending = pending;
+            cx.notify();
+        }
+    }
+
+    fn readonly(&self, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        !project.can_set_range(cx)
+            || (self.inspector_pending && !self.has_draft(cx))
+            || !self.draft.as_ref().is_some_and(|draft| {
+                project
+                    .inspected_sound_object()
+                    .is_some_and(|binding| Rc::ptr_eq(&binding, &draft.binding))
+            })
+    }
+
+    pub(super) fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        let next = project.inspected_sound_object();
+        let editable = project.can_set_range(cx);
+        let editable_changed = std::mem::replace(&mut self.project_editable, editable) != editable;
+        let Some(draft) = &self.draft else {
+            if next.is_some() {
+                self.reset(window, cx, None);
+            }
+            return;
+        };
+        let same_target = next.as_ref().is_some_and(|next| {
+            next.document == draft.binding.document && next.target == draft.binding.target
+        });
+        if same_target
+            && next
+                .as_ref()
+                .is_some_and(|next| Rc::ptr_eq(next, &draft.binding))
+            && self.inputs_host == window.window_handle()
+        {
+            if editable_changed {
+                cx.notify();
+            }
+            return;
+        }
+        if draft.composing(cx)
+            || draft.changed(cx)
+                && !next
+                    .as_ref()
+                    .is_some_and(|next| same_target && next.content == draft.content(cx))
+        {
+            // Keep a stale draft recoverable until the user explicitly cancels.
+            cx.notify();
+            return;
+        }
+        let focused = if same_target {
+            let command = draft
+                .command
+                .as_ref()
+                .is_some_and(|input| input.focus_handle(cx).is_focused(window));
+            (command || draft.code.focus_handle(cx).is_focused(window)).then_some(command)
+        } else {
+            None
+        };
+        if !same_target {
+            self.code_tab = false;
+            self.audio = None;
+        }
+        self.reset(window, cx, focused);
+    }
+
+    pub(super) fn rehost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inputs_host != window.window_handle() && !self.has_draft(cx) {
+            self.reset(window, cx, None);
+        }
+    }
+
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>, focus_command: Option<bool>) {
+        self.notice = None;
+        self.inputs_host = window.window_handle();
+        self.draft = self
+            .project
+            .read(cx)
+            .inspected_sound_object()
+            .map(|binding| {
+                let (text, csound) = match &binding.content {
+                    SoundObjectContent::Comment { text } => (text, false),
+                    SoundObjectContent::AudioFile {
+                        csound_post_code, ..
+                    } => (csound_post_code, true),
+                    SoundObjectContent::External {
+                        score_text,
+                        syntax_type,
+                        ..
+                    } => (score_text, syntax_type.eq_ignore_ascii_case("Csound")),
+                };
+                let comment = matches!(binding.content, SoundObjectContent::Comment { .. });
+                let code = cx.new(|cx| {
+                    let buffer = EditorState::new(window, cx)
+                        .line_number(true)
+                        .soft_wrap(comment)
+                        .default_value(text.clone());
+                    if csound {
+                        buffer.language(crate::csound::LANGUAGE)
+                    } else {
+                        buffer
+                    }
+                });
+                let command = match &binding.content {
+                    SoundObjectContent::External { command_line, .. } => Some(cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .rows(1)
+                            .soft_wrap(false)
+                            .submit_on_enter(true)
+                            .default_value(command_line.clone())
+                    })),
+                    _ => None,
+                };
+                let mut events = vec![cx.observe(&code, |_, _, cx| cx.notify())];
+                if let Some(input) = &command {
+                    events.push(cx.observe(input, |_, _, cx| cx.notify()));
+                    let id = input.entity_id();
+                    events.push(super::listeners::listen(
+                        cx,
+                        input,
+                        window,
+                        move |view, input, event, window, cx| {
+                            if matches!(event, InputEvent::PressEnter { shift: false, .. })
+                                && !input.read(cx).is_composing()
+                                && view
+                                    .draft
+                                    .as_ref()
+                                    .and_then(|draft| draft.command.as_ref())
+                                    .is_some_and(|current| current.entity_id() == id)
+                                && let Some(scope) = view.scope(window, cx)
+                            {
+                                cx.emit(Request::Apply(scope));
+                            }
+                        },
+                    ));
+                }
+                match focus_command {
+                    Some(true) => {
+                        if let Some(input) = &command {
+                            input.focus_handle(cx).focus(window, cx);
+                        }
+                    }
+                    Some(false) => code.focus_handle(cx).focus(window, cx),
+                    None => {}
+                }
+                Draft {
+                    clean_code: code.read(cx).text().to_string(),
+                    clean_command: command
+                        .as_ref()
+                        .map(|input| input.read(cx).text().to_string()),
+                    binding,
+                    code,
+                    command,
+                    _events: events,
+                }
+            });
+        self.observe_audio(cx);
+        cx.notify();
+    }
+
+    // A file chooser is not the only way the path changes. Re-open the header
+    // on selection and undo, with the same authorization boundary as playback.
+    fn observe_audio(&mut self, cx: &mut Context<Self>) {
+        self.probe = None;
+        self.audio = None;
+        self.audio_error = None;
+        let Some(draft) = &self.draft else { return };
+        let binding = draft.binding.clone();
+        let SoundObjectContent::AudioFile { file_path, .. } = &binding.content else {
+            return;
+        };
+        if !self.visible || file_path.is_empty() {
+            return;
+        }
+        let Some(root) = self
+            .project
+            .read(cx)
+            .track_audio_root()
+            .map(std::path::PathBuf::from)
+        else {
+            self.audio_error = Some("Audio folder access is required to inspect this file.".into());
+            return;
+        };
+        let path = root.join(file_path);
+        let grant = root.clone();
+        let task = cx.background_executor().spawn(async move {
+            blue_host::select_track_audio(
+                &path,
+                None,
+                &blue_host::Options {
+                    audio_root: Some(grant),
+                    ..Default::default()
+                },
+            )
+        });
+        self.probe = Some(cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                if !view.visible
+                    || view.project.read(cx).track_audio_root() != Some(root.as_path())
+                    || !view
+                        .draft
+                        .as_ref()
+                        .is_some_and(|current| Rc::ptr_eq(&current.binding, &binding))
+                {
+                    return;
+                }
+                match result {
+                    Ok(mut media) => {
+                        if let SoundObjectContent::AudioFile { file_path, .. } = &binding.content {
+                            media.path = file_path.clone();
+                            view.audio = Some((binding.target.clone(), media));
+                        }
+                    }
+                    Err(error) => {
+                        view.audio_error = Some(format!("Cannot read audio file. {error}"))
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(window, cx, None);
+    }
+
+    pub(crate) fn has_draft(&self, cx: &App) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.changed(cx))
+    }
+
+    pub(super) fn prepare(&self, cx: &App) -> Result<Option<SoundObjectPatch>, String> {
+        let Some(draft) = self.draft.as_ref().filter(|draft| draft.changed(cx)) else {
+            return Ok(None);
+        };
+        if draft.composing(cx) {
+            return Err("Finish composing the SoundObject text first.".into());
+        }
+        let project = self.project.read(cx);
+        if self.inspector_pending
+            || !project.can_set_range(cx)
+            || !project
+                .inspected_sound_object()
+                .is_some_and(|binding| Rc::ptr_eq(&binding, &draft.binding))
+        {
+            return Err("The current SoundObject edit cannot be applied. Resolve any competing edit or press Escape in its field.".into());
+        }
+        let content = draft.content(cx);
+        Ok(Some(
+            draft.binding.patch(SoundObjectEdit::SetContent { content }),
+        ))
+    }
+
+    pub(super) fn scope(&self, window: &Window, cx: &App) -> Option<Scope> {
+        if !self.visible || self.host != window.window_handle() {
+            return None;
+        }
+        let project = self.project.read(cx);
+        Some(Scope {
+            binding: project.inspected_sound_object()?,
+            host: self.host,
+            root: crate::window_content_id(window, cx)?,
+            prompt: project.prompt_epoch(),
+            presentation: self.presentation,
+        })
+    }
+
+    fn rendered_scope(
+        &self,
+        binding: &Rc<SoundObjectBinding>,
+        presentation: u64,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Scope> {
+        self.scope(window, cx).filter(|scope| {
+            scope.presentation == presentation && Rc::ptr_eq(&scope.binding, binding)
+        })
+    }
+
+    pub(super) fn current(&self, scope: &Scope, window: &Window, cx: &App) -> bool {
+        self.scope(window, cx).is_some_and(|current| {
+            Rc::ptr_eq(&current.binding, &scope.binding)
+                && current.host == scope.host
+                && current.root == scope.root
+                && current.prompt == scope.prompt
+                && current.presentation == scope.presentation
+                && !self.readonly(cx)
+        })
+    }
+
+    pub(super) fn begin_browse(&mut self, window: &Window, cx: &App) -> Option<Scope> {
+        self.presentation += 1;
+        self.scope(window, cx)
+    }
+
+    pub(super) fn audio_selected(
+        &mut self,
+        media: blue_host::TrackAudioFile,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(binding) = self.project.read(cx).inspected_sound_object() {
+            self.audio = Some((binding.target.clone(), media));
+        }
+        self.notice = None;
+        cx.notify();
+    }
+
+    pub(super) fn report(&mut self, message: String, cx: &mut Context<Self>) {
+        self.notice = Some(message);
+        cx.notify();
+    }
+}

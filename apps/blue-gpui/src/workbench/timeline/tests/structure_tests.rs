@@ -649,3 +649,210 @@ fn audio_clip_create_reobserves_missing_source_and_rebases_saved_text(cx: &mut T
     );
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
+
+fn selected_content(
+    project: &Entity<ProjectEditor>,
+    cx: &App,
+) -> crate::project::SoundObjectBinding {
+    project
+        .read(cx)
+        .inspected_sound_object()
+        .unwrap()
+        .as_ref()
+        .clone()
+}
+
+#[gpui::test]
+fn comment_created_from_score_menu_keeps_draft_until_save_and_replays_by_identity(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::SoundObjectContent;
+    let (dir, shell, project, mut view) = setup(cx, EMPTY);
+    insert(&mut view, "down enter down down down down enter");
+    let created = cx.read(|cx| selected_content(&project, cx));
+    assert!(matches!(&created.content, SoundObjectContent::Comment { text } if text.is_empty()));
+    assert!(view.debug_bounds("sound-object-comment").is_some());
+    replace_field(
+        &mut view,
+        "sound-object-comment",
+        "An introduction\n  and a pause.",
+    );
+    assert!(cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), created);
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(saved.target, created.target);
+    let expected = SoundObjectContent::Comment {
+        text: "An introduction\n  and a pause.".into(),
+    };
+    assert_eq!(saved.content, expected);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let doc = reopened.history().unwrap().document();
+    let key = doc.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    assert_eq!(doc.sound_object_content(&key).unwrap(), expected);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        created.content
+    );
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        expected
+    );
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn external_command_and_code_apply_together_and_escape_discards_followup_draft(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::SoundObjectContent;
+    let (_dir, shell, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(&mut view, "down enter down down down down down down enter");
+    let created = cx.read(|cx| selected_content(&project, cx));
+    replace_field(&mut view, "sound-object-command", "python notes.py");
+    replace_field(&mut view, "sound-object-external", "# Score description");
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), created);
+    click(&mut view, "sound-object-apply");
+    let edited = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(edited.revision, created.revision + 1);
+    assert_eq!(edited.target, created.target);
+    assert_eq!(
+        edited.content,
+        SoundObjectContent::External {
+            command_line: "python notes.py".into(),
+            score_text: "# Score description".into(),
+            syntax_type: "Python".into(),
+        }
+    );
+
+    replace_field(&mut view, "sound-object-command", "discard this text");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), edited);
+    assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+}
+
+#[gpui::test]
+fn audio_file_chooser_replaces_name_and_path_then_post_code_has_its_own_history_step(
+    cx: &mut TestAppContext,
+) {
+    use crate::{Input, test_support};
+    use blue_data::project::SoundObjectContent;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("score.blue");
+    let recording = root.join("freeze17.wav");
+    let xml = EMPTY.replace(
+        "</projectProperties>",
+        "<copyToMediaFileOnImport>false</copyToMediaFileOnImport></projectProperties>",
+    );
+    std::fs::write(&path, xml).unwrap();
+    test_support::write_track_wave(&recording, 4096, -4096);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(path, true, None, Some(root))),
+    );
+    view.simulate_resize(size(px(1300.), px(920.)));
+    view.run_until_parked();
+    let project = cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("missing project")
+        };
+        project.clone()
+    });
+    insert(&mut view, "down enter down down down down down enter");
+    let created = cx.read(|cx| selected_content(&project, cx));
+    click(&mut view, "sound-object-audio-browse");
+    assert!(cx.did_prompt_for_paths());
+    view.update(|window, cx| shell.update(cx, |shell, cx| shell.show_output(window, cx)));
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![recording.clone()]));
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), created);
+
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.show_panel(shell.score_panel().unwrap().id, window, cx);
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "sound-object-audio-browse");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![recording.clone()]));
+    view.run_until_parked();
+    let linked = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(linked.target, created.target);
+    assert_eq!(linked.revision, created.revision + 1);
+    cx.read(|cx| {
+        let project = project.read(cx);
+        let properties = project
+            .history()
+            .unwrap()
+            .document()
+            .object_properties(&linked.target)
+            .unwrap();
+        assert_eq!(properties.name, "freeze17.wav");
+        assert_eq!(properties.duration.beats, 4.);
+    });
+    assert!(
+        matches!(&linked.content, SoundObjectContent::AudioFile { file_path, .. } if file_path == "freeze17.wav")
+    );
+
+    click(&mut view, "sound-object-audio-code-tab");
+    replace_field(
+        &mut view,
+        "sound-object-audio-code",
+        "outs aChannel1, aChannel2",
+    );
+    click(&mut view, "sound-object-audio-file-tab");
+    click(&mut view, "sound-object-audio-browse");
+    assert!(!cx.did_prompt_for_paths());
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), linked);
+    assert!(cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+    click(&mut view, "sound-object-audio-code-tab");
+    click(&mut view, "sound-object-apply");
+    let code = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(
+        code.content,
+        SoundObjectContent::AudioFile {
+            file_path: "freeze17.wav".into(),
+            csound_post_code: "outs aChannel1, aChannel2".into(),
+        }
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        linked.content
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        created.content
+    );
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().highest_freeze()),
+        Some(17)
+    );
+}
+#[gpui::test]
+fn clicking_existing_sound_objects_opens_the_matching_editor(cx: &mut TestAppContext) {
+    let (_dir,_shell,project,mut view)=setup(cx, &EMPTY.replace(r#"<soundLayer name="Layer 1"/>"#,r#"<soundLayer name="Layer 1"><soundObject type="blue.soundObject.Comment"><name>Existing</name><startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime><subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration><commentText>memo</commentText></soundObject></soundLayer>"#));
+    click(&mut view, "timeline-block-0-0-0");
+    assert!(view.debug_bounds("sound-object-comment").is_some());
+    assert!(
+        matches!(cx.read(|cx| selected_content(&project,cx)).content,blue_data::project::SoundObjectContent::Comment {text} if text=="memo")
+    );
+}

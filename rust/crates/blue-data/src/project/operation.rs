@@ -17,7 +17,7 @@ use super::{
         automation_range::AutomationRangeAction, freeze::FreezeReplacement, layers::LayerAction,
         object_properties::ObjectPropertiesAction, pattern_grid::PatternGridAction,
         piano::PianoRollAction, placement::PlacementAction, selection::SelectionAction,
-        structure::StructureAction,
+        sound_object_editing::SoundObjectAction, structure::StructureAction,
     },
     timing::TimingAction,
 };
@@ -111,6 +111,7 @@ pub enum ProjectOperation {
     Layer(super::LayerPatch),
     Selection(super::SelectionPatch),
     ObjectProperties(super::ObjectPropertiesPatch),
+    SoundObject(super::SoundObjectPatch),
     PatternGrid(PatternGridPatch),
     PianoRoll(PianoRollPatch),
 }
@@ -150,6 +151,7 @@ pub enum ChangeKind {
     Selection(super::SelectionChange),
     Layer,
     ObjectProperties,
+    SoundObject,
     Freeze {
         text_target: Option<String>,
     },
@@ -239,6 +241,10 @@ enum UndoOperation {
     ObjectProperties {
         target: String,
         action: ObjectPropertiesAction,
+    },
+    SoundObject {
+        target: String,
+        action: SoundObjectAction,
     },
     PatternGrid {
         target: String,
@@ -377,6 +383,14 @@ impl ProjectOperation {
                     action: ObjectPropertiesAction::Edit(patch.op),
                 },
             ),
+            Self::SoundObject(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::SoundObject {
+                    target: patch.target,
+                    action: SoundObjectAction::Edit(patch.op),
+                },
+            ),
             Self::PatternGrid(patch) => (
                 patch.document,
                 patch.revision,
@@ -511,6 +525,9 @@ impl ProjectDocument {
             UndoOperation::Layer { target, action } => self.swap_layer(target, action)?,
             UndoOperation::ObjectProperties { target, action } => {
                 self.swap_object_property(target, action)?
+            }
+            UndoOperation::SoundObject { target, action } => {
+                self.swap_sound_object(target, action)?
             }
             UndoOperation::PatternGrid { target, action } => {
                 self.swap_pattern_grid(target, action)?

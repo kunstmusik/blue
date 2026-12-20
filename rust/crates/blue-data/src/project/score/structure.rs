@@ -44,6 +44,18 @@ pub enum StructureEdit {
         layer: String,
         start: f64,
     },
+    CreateComment {
+        layer: String,
+        start: f64,
+    },
+    CreateAudioFile {
+        layer: String,
+        start: f64,
+    },
+    CreateExternal {
+        layer: String,
+        start: f64,
+    },
     Duplicate {
         target: String,
     },
@@ -86,6 +98,9 @@ impl StructureEdit {
             Self::CreatePianoRoll { .. } => "Add PianoRoll",
             Self::CreatePatternObject { .. } => "Add PatternObject",
             Self::CreatePolyObject { .. } => "Add PolyObject",
+            Self::CreateComment { .. } => "Add Comment",
+            Self::CreateAudioFile { .. } => "Add AudioFile",
+            Self::CreateExternal { .. } => "Add External",
             Self::Duplicate { .. } => "Duplicate GenericScore",
             Self::Delete { target } if target.starts_with("placement:") => "Remove SoundObject",
             Self::Delete { .. } => "Delete GenericScore",
@@ -152,12 +167,17 @@ pub(super) enum NewPlacement {
     PianoRoll,
     PatternObject,
     PolyObject,
+    Comment,
+    AudioFile,
+    External,
 }
 
 impl NewPlacement {
     fn xml_depth(self) -> usize {
         match self {
-            Self::Generic | Self::PolyObject => 2,
+            Self::Generic | Self::PolyObject | Self::Comment | Self::AudioFile | Self::External => {
+                2
+            }
             Self::PianoRoll | Self::PatternObject => 3,
         }
     }
@@ -196,6 +216,31 @@ impl NewPlacement {
                     layers: vec![SoundLayer::authored(None, 0)],
                 }),
             ),
+            Self::Comment => (
+                "Comment",
+                TimeBehavior::None,
+                None,
+                Content::Comment(String::new()),
+            ),
+            Self::AudioFile => (
+                "AudioFile",
+                TimeBehavior::None,
+                None,
+                Content::Audio {
+                    file: String::new(),
+                    post: super::DEFAULT_AUDIO_FILE_POST_CODE.into(),
+                },
+            ),
+            Self::External => (
+                "External",
+                TimeBehavior::Scale,
+                None,
+                Content::External {
+                    text: String::new(),
+                    command: String::new(),
+                    syntax: "Python".into(),
+                },
+            ),
         };
         Object {
             basic: SoundObjectFields {
@@ -226,7 +271,13 @@ impl Object {
     fn is_structure_object(&self) -> bool {
         matches!(
             self.content,
-            Content::Piano(_) | Content::Pattern(_) | Content::Poly(_) | Content::Instance(_)
+            Content::Piano(_)
+                | Content::Pattern(_)
+                | Content::Poly(_)
+                | Content::Instance(_)
+                | Content::Comment(_)
+                | Content::Audio { .. }
+                | Content::External { .. }
         )
     }
 
@@ -255,11 +306,14 @@ impl Score {
         path: &[usize],
         kind: NewPlacement,
     ) -> Result<(), EditError> {
-        if kind == NewPlacement::PolyObject
-            && let &[group, _] = path
+        if let &[group, _] = path
             && matches!(self.groups.get(group), Some(Group::Tracks { .. }))
         {
-            return Err(EditError::TrackPolyObject);
+            match kind {
+                NewPlacement::PolyObject => return Err(EditError::TrackPolyObject),
+                NewPlacement::AudioFile => return Err(EditError::TrackAudioFile),
+                _ => {}
+            }
         }
         if !self.accepts_phrase_depth(path, kind.xml_depth()) {
             return Err(EditError::LayerXmlLimit);
@@ -358,6 +412,25 @@ impl ProjectDocument {
                     layer,
                     *start,
                     NewPlacement::PolyObject,
+                )?,
+                StructureEdit::CreateComment { layer, start } => {
+                    create(score, index, document, layer, *start, NewPlacement::Comment)?
+                }
+                StructureEdit::CreateAudioFile { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::AudioFile,
+                )?,
+                StructureEdit::CreateExternal { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::External,
                 )?,
                 StructureEdit::Duplicate { target } => {
                     let (_, layer_key, slot) = locate(index, document, target)?;

@@ -521,6 +521,22 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Read the authored payload of a directly placed SoundObject.
+    #[wasm_bindgen(js_name=soundObjectContent)]
+    pub fn sound_object_content(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(
+            &self.0.sound_object_content(target)?,
+        )?)
+    }
+
+    /// Apply a revision-bound content edit without invoking a host.
+    #[wasm_bindgen(js_name=applySoundObject)]
+    pub fn apply_sound_object(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::SoundObject(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Create a Track AudioClip from host-verified metadata or edit a placed clip.
     #[wasm_bindgen(js_name=applyAudioClip)]
     pub fn apply_audio_clip(&mut self, patch: &str) -> Result<bool, JsError> {

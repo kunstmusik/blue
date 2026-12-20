@@ -661,6 +661,16 @@ export class BlueProject {
     return changed;
   }
 
+  soundObjectContent(target) {
+    return JSON.parse(this.#current().soundObjectContent(target));
+  }
+
+  applySoundObject(patch) {
+    const changed = this.#current().applySoundObject(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   applyAudioClip(patch) {
     const changed = this.#current().applyAudioClip(JSON.stringify(patch));
     if (changed) this.#active?.abort();

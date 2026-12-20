@@ -24,6 +24,9 @@ pub enum ObjectPropertiesKind {
     PolyObject,
     PatternObject,
     PianoRoll,
+    Comment,
+    AudioFile,
+    External,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -232,7 +235,17 @@ impl ProjectDocument {
         let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
             return Err(EditError::MissingObjectPropertiesTarget);
         };
-        properties_kind(object)?;
+        let kind = properties_kind(object)?;
+        if let ObjectPropertiesAction::Edit(ObjectPropertyEdit::SetTimeBehavior { behavior }) =
+            action
+            && matches!(
+                kind,
+                ObjectPropertiesKind::Comment | ObjectPropertiesKind::AudioFile
+            )
+            && *behavior != TimeBehavior::None
+        {
+            return Err(EditError::ObjectTimeBehaviorUnavailable);
+        }
         let fields = &mut object.basic;
         let value = match action {
             ObjectPropertiesAction::Edit(edit) => prepare_property(fields, edit, &context)?,
@@ -270,6 +283,9 @@ fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {
         Content::Poly(_) => Ok(ObjectPropertiesKind::PolyObject),
         Content::Pattern(_) => Ok(ObjectPropertiesKind::PatternObject),
         Content::Piano(_) => Ok(ObjectPropertiesKind::PianoRoll),
+        Content::Comment(_) => Ok(ObjectPropertiesKind::Comment),
+        Content::Audio { .. } => Ok(ObjectPropertiesKind::AudioFile),
+        Content::External { .. } => Ok(ObjectPropertiesKind::External),
         _ => Err(EditError::UnsupportedObjectProperties),
     }
 }

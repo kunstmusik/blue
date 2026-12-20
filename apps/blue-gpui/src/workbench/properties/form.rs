@@ -135,25 +135,36 @@ impl Render for ScoreObjectProperties {
                     "Color",
                     self.color_control(binding.properties.background_color, window, cx),
                 ),
-                row(
-                    "Time Behavior",
-                    self.behavior_control(binding.properties.time_behavior, cx),
-                ),
-                row(
-                    "Use Repeat Point",
-                    self.repeat_toggle(binding.repeats(), checked, cx),
-                ),
-                row(
-                    Field::Repeat.label(),
-                    self.time_input(
-                        Field::Repeat,
-                        binding.time(Field::Repeat),
-                        !checked,
-                        window,
-                        cx,
-                    ),
-                ),
             ])
+            .when(
+                !matches!(
+                    binding.properties.kind,
+                    blue_data::project::ObjectPropertiesKind::Comment
+                        | blue_data::project::ObjectPropertiesKind::AudioFile
+                ),
+                |form| {
+                    form.children([
+                        row(
+                            "Time Behavior",
+                            self.behavior_control(binding.properties.time_behavior, cx),
+                        ),
+                        row(
+                            "Use Repeat Point",
+                            self.repeat_toggle(binding.repeats(), checked, cx),
+                        ),
+                        row(
+                            Field::Repeat.label(),
+                            self.time_input(
+                                Field::Repeat,
+                                binding.time(Field::Repeat),
+                                !checked,
+                                window,
+                                cx,
+                            ),
+                        ),
+                    ])
+                },
+            )
     }
 }
 

@@ -21,6 +21,7 @@ pub(super) use scheduled_track::ScheduledTrack;
 pub(super) mod object_properties;
 pub(super) mod pattern_grid;
 pub(super) mod selection;
+pub(super) mod sound_object_editing;
 pub(super) mod structure;
 pub(super) mod timeline;
 pub(super) mod timing_geometry;
@@ -192,7 +193,13 @@ impl super::BlueData {
         fn collect<'a>(node: ScoreNode<'a>, paths: &mut HashSet<&'a str>) {
             match node.0 {
                 ScoreNodeKind::Placement(Object {
-                    content: Content::Audio { file, .. } | Content::Frozen { file, .. },
+                    content: Content::Audio { file, .. },
+                    ..
+                }) if !file.is_empty() => {
+                    paths.insert(file);
+                }
+                ScoreNodeKind::Placement(Object {
+                    content: Content::Frozen { file, .. },
                     ..
                 }) => {
                     paths.insert(file);
@@ -691,6 +698,8 @@ pub(super) struct Object {
     basic: SoundObjectFields,
     content: Content,
 }
+const DEFAULT_AUDIO_FILE_POST_CODE: &str = "\touts\taChannel1, aChannel1";
+
 #[derive(Clone, Debug)]
 enum Content {
     Poly(PolyObject),
@@ -1078,7 +1087,7 @@ impl Object {
             "Comment" => Content::Comment(node.string_or("commentText", "")?),
             "AudioFile" => Content::Audio {
                 file: node.string_or("soundFileName", "")?,
-                post: node.string_or("csoundPostCode", "\touts\taChannel1, aChannel1")?,
+                post: node.string_or("csoundPostCode", DEFAULT_AUDIO_FILE_POST_CODE)?,
             },
             "JMask" => Content::JMask(jmask::JMask::read(node)?),
             "ZakLineObject" => {

@@ -251,6 +251,7 @@ impl ProjectHistory {
         if matches!(
             change.kind,
             ChangeKind::Freeze { .. }
+                | ChangeKind::SoundObject
                 | ChangeKind::AudioClipMedia { .. }
                 | ChangeKind::Clips
                 | ChangeKind::Structure(_)
@@ -288,6 +289,7 @@ impl ProjectHistory {
             | ChangeKind::Freeze { .. }
             | ChangeKind::PatternGrid
             | ChangeKind::PianoRoll
+            | ChangeKind::SoundObject
             | ChangeKind::PatternRows { .. }
             | ChangeKind::Layer
             | ChangeKind::Marker

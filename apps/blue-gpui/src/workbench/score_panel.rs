@@ -2,6 +2,8 @@
 //! checked while the original buffer and placement are still current.
 mod fields;
 mod scale;
+mod sound_object;
+use super::sound_object_editor::SoundObjectEditor;
 mod timing;
 use super::{
     Command, Pane, PaneActivity, PaneFocus, Playback, ProjectEditor, ProjectOperation, ScoreEditor,
@@ -138,6 +140,7 @@ pub(super) struct ScorePanel {
     pub(super) id: PanelId,
     pub(super) pattern: Entity<PatternEditor>,
     pub(super) piano_roll: Entity<PianoRollEditor>,
+    pub(super) sound_object: Entity<SoundObjectEditor>,
     pub(super) score_test: Rc<score_preview::State>,
 }
 
@@ -162,8 +165,22 @@ impl ScorePanel {
         };
         let piano_roll =
             cx.new(|cx| PianoRollEditor::new(project.clone(), player.clone(), dock, window, cx));
-        let editor =
-            cx.new(|cx| ScoreEditor::new(project.clone(), pattern.clone(), piano_roll.clone(), cx));
+        let sound_object = cx.new(|cx| SoundObjectEditor::new(project.clone(), window, cx));
+        let editor = cx.new(|cx| {
+            ScoreEditor::new(
+                project.clone(),
+                pattern.clone(),
+                piano_roll.clone(),
+                sound_object.clone(),
+                cx,
+            )
+        });
+        subscriptions.push(Workbench::subscribe_panel(
+            &sound_object,
+            id,
+            cx,
+            Workbench::request_sound_object,
+        ));
         subscriptions.extend([
             Workbench::subscribe_panel(&editor, id, cx, |this, _, request, window, cx| {
                 this.test_score_object(request, window, cx);
@@ -296,7 +313,8 @@ impl ScorePanel {
                 // Inline renames finish on blur before the workbench receives
                 // the operation. Don't start one against an unsettled roll.
                 if let Some(timeline) = &this.timeline {
-                    timeline.update(cx, |t, _| t.roll_draft = dirty);
+                    let content_dirty = this.sound_object_draft(cx);
+                    timeline.update(cx, |t, _| t.roll_draft = dirty || content_dirty);
                 }
                 this.guard_inspector(invalid, cx);
                 this.update_edited(window, cx);
@@ -345,6 +363,24 @@ impl ScorePanel {
                 }
             },
         ));
+        let mut sound_object_dirty = false;
+        subscriptions.push(Workbench::observe_main(
+            cx,
+            &sound_object,
+            window,
+            move |this, view, window, cx| {
+                let dirty = view.read(cx).has_draft(cx);
+                if dirty != sound_object_dirty && Workbench::owns_window(window, cx) {
+                    sound_object_dirty = dirty;
+                    if let Some(timeline) = &this.timeline {
+                        let roll_dirty = this.piano_property_draft(cx);
+                        timeline.update(cx, |t, _| t.roll_draft = dirty || roll_dirty);
+                    }
+                    this.update_edited(window, cx);
+                    cx.notify();
+                }
+            },
+        ));
         let mut was_dirty = false;
         subscriptions.push(Workbench::observe_main(
             cx,
@@ -386,6 +422,7 @@ impl ScorePanel {
             id,
             pattern,
             piano_roll,
+            sound_object,
             score_test: Rc::default(),
         }
     }
@@ -399,6 +436,8 @@ impl ScorePanel {
         self.pattern
             .update(cx, |editor, cx| editor.sync_project(window, cx));
         self.piano_roll
+            .update(cx, |editor, cx| editor.sync_project(window, cx));
+        self.sound_object
             .update(cx, |editor, cx| editor.sync_project(window, cx));
     }
 }
@@ -583,6 +622,9 @@ impl Workbench {
                 panel
                     .piano_roll
                     .update(cx, |editor, cx| editor.rehost_inputs(window, cx));
+                panel
+                    .sound_object
+                    .update(cx, |editor, cx| editor.rehost(window, cx));
             });
         }
         self.inspector_host_changed(window, cx);
@@ -605,7 +647,11 @@ impl Workbench {
             panel
                 .piano_roll
                 .update(cx, |view, cx| view.set_host(host, cx));
-            if !self.score_panel_visible(cx) {
+            let visible = self.score_panel_visible(cx);
+            panel
+                .sound_object
+                .update(cx, |editor, cx| editor.set_presentation(host, visible, cx));
+            if !visible {
                 panel.cancel_preview(cx);
             } else {
                 panel
@@ -623,6 +669,9 @@ impl Workbench {
                 .update(cx, |editor, cx| editor.set_inspector_pending(pending, cx));
             panel
                 .piano_roll
+                .update(cx, |editor, cx| editor.set_inspector_pending(pending, cx));
+            panel
+                .sound_object
                 .update(cx, |editor, cx| editor.set_inspector_pending(pending, cx));
         }
     }
@@ -709,7 +758,7 @@ impl Workbench {
     }
 
     pub(super) fn score_editor_draft(&self, cx: &App) -> bool {
-        self.pattern_draft(cx) || self.piano_property_draft(cx)
+        self.pattern_draft(cx) || self.piano_property_draft(cx) || self.sound_object_draft(cx)
     }
 
     fn piano_property_error(&self, error: String, window: &mut Window, cx: &mut App) {
@@ -784,6 +833,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.settle_pattern(window, cx) && self.settle_piano_properties(window, cx)
+        self.settle_pattern(window, cx)
+            && self.settle_piano_properties(window, cx)
+            && self.settle_sound_object(window, cx)
     }
 }

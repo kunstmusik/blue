@@ -1043,6 +1043,17 @@ impl Score {
             .budget
             .checked_sub(1)
             .ok_or_else(|| CompileError::new(PATH, "Too many object placements."))?;
+        // The Electron constructors create empty placeholders. Without
+        // authored input these objects need neither a file nor a runtime.
+        match &object.content {
+            Content::Audio { file, .. } if file.is_empty() => return Ok(vec![]),
+            Content::External { text, command, .. }
+                if text.trim().is_empty() && command.trim().is_empty() =>
+            {
+                return Ok(vec![]);
+            }
+            _ => {}
+        }
         let timing = &object.basic;
         let mut length_override = None;
         if !matches!(&object.content, Content::Machine(m) if m.output == "AUDIO")

@@ -666,6 +666,9 @@ impl Timeline {
         let editor = match kind {
             "PianoRoll" if placement_enabled => Some("Edit piano roll"),
             "PatternObject" if placement_enabled => Some("Edit pattern"),
+            "Comment" if placement_enabled => Some("Edit comment"),
+            "External" if placement_enabled => Some("Edit command and score"),
+            "AudioFile" if placement_enabled => Some("Edit audio file"),
             _ => None,
         };
         let key = item.key.clone();

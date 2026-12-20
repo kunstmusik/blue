@@ -76,6 +76,8 @@ export interface ProjectBindings {
     scoreObjectProperties(target: string): string;
     scoreObjectPropertiesTargets(): string;
     applyScoreObjectProperties(input: string): boolean;
+    soundObjectContent(target: string): string;
+    applySoundObject(input: string): boolean;
     applyAudioClip(input: string): boolean;
     patternGrid(target: string): string;
     patternGridTargets(): string;
@@ -829,6 +831,9 @@ export type StructureEdit =
   | { type: 'createPianoRoll'; layer: string; start: number }
   | { type: 'createPatternObject'; layer: string; start: number }
   | { type: 'createPolyObject'; layer: string; start: number }
+  | { type: 'createComment'; layer: string; start: number }
+  | { type: 'createAudioFile'; layer: string; start: number }
+  | { type: 'createExternal'; layer: string; start: number }
   | { type: 'duplicate'; target: string }
   | { type: 'delete'; target: string }
   | { type: 'addGroup'; groupType: ScoreGroupType; index: number }
@@ -936,7 +941,14 @@ export interface ScoreObjectProperties {
   /** Opaque placement identifier. */
   id: string;
   name: string;
-  kind: 'genericScore' | 'polyObject' | 'patternObject' | 'pianoRoll';
+  kind:
+    | 'genericScore'
+    | 'polyObject'
+    | 'patternObject'
+    | 'pianoRoll'
+    | 'comment'
+    | 'audioFile'
+    | 'external';
   /** Opaque signed 32-bit ARGB. */
   backgroundColor: number;
   start: ScoreObjectTime;
@@ -984,6 +996,23 @@ export interface AudioClipPatch {
     | { type: 'fadeIn' | 'fadeOut'; seconds: number }
     | { type: 'fitToBeats'; beats: number }
     | { type: 'setSpeedMode'; mode: 'original' | 'sync' | 'repitch' };
+}
+
+/** Authored content; paths and external code are resolved only by an explicit host. */
+export type SoundObjectContent =
+  | { kind: 'comment'; text: string }
+  | { kind: 'audioFile'; filePath: string; csoundPostCode: string }
+  | { kind: 'external'; commandLine: string; scoreText: string; syntaxType: string };
+
+export type SoundObjectEdit =
+  | { type: 'setContent'; content: SoundObjectContent }
+  | { type: 'replaceAudioFileSource'; filePath: string; name: string };
+
+export interface SoundObjectPatch {
+  document: string;
+  revision: number;
+  target: string;
+  op: SoundObjectEdit;
 }
 
 export interface PatternGridTarget {
@@ -1662,6 +1691,8 @@ export class BlueProject {
   scoreObjectProperties(target: string): ScoreObjectProperties;
   scoreObjectPropertiesTargets(): ScoreObjectProperties[];
   applyScoreObjectProperties(patch: ScoreObjectPropertiesPatch): boolean;
+  soundObjectContent(target: string): SoundObjectContent;
+  applySoundObject(patch: SoundObjectPatch): boolean;
   applyAudioClip(patch: AudioClipPatch): boolean;
   patternGrid(target: string): PatternGridProjection;
   patternGridTargets(): PatternGridTarget[];

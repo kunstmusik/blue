@@ -512,6 +512,109 @@ test(
 );
 
 test(
+  'SoundObject editor patches preserve authored payloads and cancel compilation only on commit',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
+    assert.ok(doc.load(xml, 'targets.blue', 'sound-objects').ok);
+    const [{ id: layer }] = doc.editableScoreLayers();
+    const before = await doc.compile();
+    for (const type of ['createComment', 'createAudioFile', 'createExternal']) {
+      const { document, revision } = doc.patch(null, {});
+      assert.equal(doc.applyStructure({ document, revision, op: { type, layer, start: 1 } }), true);
+    }
+    assert.equal(await doc.compile(), before);
+
+    const targets = doc.scoreObjectPropertiesTargets();
+    const target = (kind) => targets.find((entry) => entry.kind === kind).id;
+    const patch = (kind, op) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, target: target(kind), op };
+    };
+    const setup = doc.saveXml();
+    const unchanged = doc.compile();
+    const same = doc.soundObjectContent(target('comment'));
+    assert.equal(
+      doc.applySoundObject(patch('comment', { type: 'setContent', content: same })),
+      false,
+    );
+    assert.throws(() =>
+      doc.applySoundObject(
+        patch('comment', {
+          type: 'setContent',
+          content: { kind: 'comment', text: 'bad\0' },
+        }),
+      ),
+    );
+    assert.throws(() =>
+      doc.applySoundObject(
+        patch('comment', {
+          type: 'setContent',
+          content: ['comment', 'text'],
+        }),
+      ),
+    );
+    assert.equal(doc.saveXml(), setup);
+    assert.equal(await unchanged, before);
+
+    const comment = { kind: 'comment', text: '  & <blue>\n\t音符\n' };
+    const change = patch('comment', { type: 'setContent', content: comment });
+    const pending = doc.compile();
+    assert.equal(doc.applySoundObject(change), true);
+    await assert.rejects(pending, aborted);
+    assert.throws(() => doc.applySoundObject(change), /stale/i);
+    assert.deepEqual(doc.soundObjectContent(target('comment')), comment);
+    const audio = {
+      kind: 'audioFile',
+      filePath: 'media/Take 1.wav',
+      csoundPostCode: '\touts aChannel1, aChannel1\n',
+    };
+    assert.equal(
+      doc.applySoundObject(patch('audioFile', { type: 'setContent', content: audio })),
+      true,
+    );
+    const replace = {
+      type: 'replaceAudioFileSource',
+      filePath: 'media/Take 2.wav',
+      name: 'Take 2',
+    };
+    assert.equal(doc.applySoundObject(patch('audioFile', replace)), true);
+    assert.equal(doc.scoreObjectProperties(target('audioFile')).name, 'Take 2');
+    assert.deepEqual(doc.soundObjectContent(target('audioFile')), {
+      ...audio,
+      filePath: replace.filePath,
+    });
+    const external = {
+      kind: 'external',
+      commandLine: 'generator --input',
+      scoreText: '  # contents\n',
+      syntaxType: 'Python',
+    };
+    assert.equal(
+      doc.applySoundObject(patch('external', { type: 'setContent', content: external })),
+      true,
+    );
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'targets.blue', 'sound-objects-reopened').ok);
+    const reopened = doc.scoreObjectPropertiesTargets();
+    assert.deepEqual(
+      doc.soundObjectContent(reopened.find(({ kind }) => kind === 'external').id),
+      external,
+    );
+    assert.equal(doc.saveXml(), saved);
+    assert.throws(() => doc.applySoundObject(change), /wrong document/i);
+  },
+);
+
+test(
   'PatternObject grid edits detach snapshots and cancel compilation only after a change',
   {
     skip:

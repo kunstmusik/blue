@@ -2,7 +2,7 @@ mod details;
 mod draft;
 mod file;
 mod inspection;
-pub(crate) use inspection::{PatternBinding, PianoRollBinding};
+pub(crate) use inspection::{PatternBinding, PianoRollBinding, SoundObjectBinding};
 mod media;
 pub(crate) use media::WaveformPreview;
 mod playback;
@@ -61,6 +61,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::ObjectProperties(p) => p.op.label(),
             ProjectOperation::PatternGrid(p) => p.op.label(),
             ProjectOperation::PianoRoll(p) => p.op.label(),
+            ProjectOperation::SoundObject(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
             ProjectOperation::Freeze(p) => p.label(),
             ProjectOperation::Selection(p) => p.op.label(),
@@ -443,6 +444,13 @@ impl ProjectEditor {
         let relink_path = match &cmd {
             Command::Operation(operation, _) => match operation.as_ref() {
                 ProjectOperation::AudioClip(patch) => patch.op.relink_path().map(str::to_owned),
+                ProjectOperation::SoundObject(patch) => match &patch.op {
+                    blue_data::project::SoundObjectEdit::ReplaceAudioFileSource {
+                        file_path,
+                        ..
+                    } => Some(file_path.clone()),
+                    _ => None,
+                },
                 _ => None,
             },
             _ => None,
@@ -514,6 +522,7 @@ impl ProjectEditor {
                         | ChangeKind::ScoreTiming
                         | ChangeKind::MixerAndScore
                         | ChangeKind::ObjectProperties
+                        | ChangeKind::SoundObject
                         | ChangeKind::Freeze { .. }
                         | ChangeKind::AudioClip
                         | ChangeKind::AudioClipMedia { .. }
@@ -565,7 +574,7 @@ impl ProjectEditor {
             Some(ChangeKind::AudioClipMedia { previous, current }) => {
                 Some([previous.as_str(), current.as_str()])
             }
-            None => relink_path.as_deref().map(|path| [path, path]),
+            None | Some(ChangeKind::SoundObject) => relink_path.as_deref().map(|path| [path, path]),
             _ => added_media.as_deref().map(|path| [path, path]),
         };
         // An explicit same-path repair may replace bytes outside the document.

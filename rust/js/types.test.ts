@@ -777,6 +777,9 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         { type: 'createPianoRoll', layer: layer.key, start: 0 },
         { type: 'createPatternObject', layer: layer.key, start: 1.25 },
         { type: 'createPolyObject', layer: layer.key, start: 0 },
+        { type: 'createComment', layer: layer.key, start: 0 },
+        { type: 'createAudioFile', layer: layer.key, start: 0 },
+        { type: 'createExternal', layer: layer.key, start: 0 },
         { type: 'addGroup', groupType: 'polyObject', index: 0 },
         { type: 'addGroup', groupType: 'track', index: 1 },
         { type: 'addGroup', groupType: 'patterns', index: 2 },
@@ -900,6 +903,33 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         ...patch,
         // @ts-expect-error property edits cannot replay history
         op: { type: 'restore' },
+      });
+    }
+    for (const { id, kind } of project.scoreObjectPropertiesTargets()) {
+      if (kind !== 'comment' && kind !== 'audioFile' && kind !== 'external') continue;
+      const { document, revision } = project.patch(null, {});
+      const patch = { document, revision, target: id };
+      const content = project.soundObjectContent(id);
+      const changed: boolean = project.applySoundObject({
+        ...patch,
+        op: { type: 'setContent', content },
+      });
+      if (changed) throw new Error('Reapplying the same content changed the project');
+      if (content.kind === 'audioFile') {
+        project.applySoundObject({
+          ...patch,
+          op: { type: 'replaceAudioFileSource', filePath: content.filePath, name: 'Take' },
+        });
+      }
+      project.applySoundObject({
+        ...patch,
+        // @ts-expect-error external edits require the retained syntax
+        op: { type: 'setContent', content: { kind: 'external', commandLine: '', scoreText: '' } },
+      });
+      project.applySoundObject({
+        ...patch,
+        // @ts-expect-error positional payloads are not authorable
+        op: { type: 'setContent', content: ['comment', 'text'] },
       });
     }
     for (const { id } of project.patternGridTargets()) {

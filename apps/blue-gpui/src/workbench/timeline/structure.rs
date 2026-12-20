@@ -526,6 +526,29 @@ impl Timeline {
                                 },
                             ));
                         }
+                        options.push((
+                            "Comment",
+                            StructureEdit::CreateComment {
+                                layer: layer.clone(),
+                                start,
+                            },
+                        ));
+                        if !*track {
+                            options.push((
+                                "AudioFile",
+                                StructureEdit::CreateAudioFile {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ));
+                        }
+                        options.push((
+                            "External",
+                            StructureEdit::CreateExternal {
+                                layer: layer.clone(),
+                                start,
+                            },
+                        ));
                         Choices::Create(options, request, track.then(|| (layer.clone(), start)))
                     }
                     StructureMenu::TrackClip { target } => {

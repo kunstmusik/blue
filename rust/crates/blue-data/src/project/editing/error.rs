@@ -188,6 +188,10 @@ pub enum EditError {
     InvalidObjectPropertiesTarget,
     MissingObjectPropertiesTarget,
     UnsupportedObjectProperties,
+    InvalidSoundObjectTarget,
+    MissingSoundObjectTarget,
+    UnsupportedSoundObjectContent,
+    ObjectTimeBehaviorUnavailable,
     InvalidObjectColor,
     InvalidObjectTime,
     RepeatPointUnavailable,
@@ -435,6 +439,10 @@ impl fmt::Display for EditError {
             Self::UnsupportedObjectProperties => {
                 "Object does not support these placement properties"
             }
+            Self::InvalidSoundObjectTarget => "Invalid SoundObject target",
+            Self::MissingSoundObjectTarget => "Missing placed SoundObject",
+            Self::UnsupportedSoundObjectContent => "SoundObject does not support this content edit",
+            Self::ObjectTimeBehaviorUnavailable => "Time behavior is unavailable for this SoundObject",
             Self::InvalidObjectColor => "Object color must be a signed or unsigned 32-bit integer",
             Self::InvalidObjectTime => "Invalid score object time",
             Self::RepeatPointUnavailable => "Repeat point requires Repeat or Repeat (Classic)",
