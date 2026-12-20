@@ -63,7 +63,15 @@ pub(super) struct Session<'a> {
     pub callback: Option<&'a mut CompileHost<'a>>,
     pub python_processor: bool,
     pub track_channels: HashMap<String, u32>,
+    // Unlike layout hints these are verified resolutions for this compilation.
+    pub resolved_audio: HashMap<String, (String, u32, u64)>,
 }
+pub(super) struct AudioSource {
+    pub path: String,
+    pub channels: u32,
+    pub seconds: f64,
+}
+
 impl Session<'_> {
     pub fn script(
         &mut self,
@@ -99,7 +107,7 @@ impl Session<'_> {
             _ => Err(error("Expected script text without NUL.".into())),
         }
     }
-    pub fn audio(&mut self, path: &'static str, file: &str) -> Result<(String, u32), CompileError> {
+    pub fn audio(&mut self, path: &'static str, file: &str) -> Result<AudioSource, CompileError> {
         let error = |message: String| CompileError::new(path, format!("{message}: {file}"));
         let host = self
             .callback
@@ -117,7 +125,20 @@ impl Session<'_> {
                 && sample_rate > 0
                 && (1..=9007199254740991).contains(&frames) =>
             {
-                Ok((path.replace('\\', "/").replace('"', "\\\""), channels))
+                let metadata = (path.clone(), sample_rate, frames);
+                if self
+                    .resolved_audio
+                    .entry(file.into())
+                    .or_insert_with(|| metadata.clone())
+                    != &metadata
+                {
+                    return Err(error("Audio source changed during generation".into()));
+                }
+                Ok(AudioSource {
+                    path: path.replace('\\', "/").replace('"', "\\\""),
+                    channels,
+                    seconds: frames as f64 / f64::from(sample_rate),
+                })
             }
             _ => Err(error("Invalid resolved audio path or metadata".into())),
         }

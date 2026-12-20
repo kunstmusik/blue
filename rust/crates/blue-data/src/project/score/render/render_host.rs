@@ -114,6 +114,7 @@ impl Generation<'_, '_> {
         path: &str,
         channels: u32,
         post: &str,
+        looping: bool,
     ) -> Result<String, CompileError> {
         let required = post
             .split("aChannel")
@@ -136,9 +137,10 @@ impl Generation<'_, '_> {
             .map(|n| format!("aChannel{n}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let wrap = if looping { ", 1" } else { "" };
         self.reserve(&GenericInstrument::audio(
             name,
-            format!("{vars}\tdiskin2\t\"{path}\", 1, p4\n{post}\n"),
+            format!("{vars}\tdiskin2\t\"{path}\", 1, p4{wrap}\n{post}\n"),
         ))
     }
 }

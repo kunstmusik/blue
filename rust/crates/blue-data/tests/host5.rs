@@ -129,7 +129,7 @@ fn tracks_require_unprocessed_audio() {
             .contains("outs aChannel1, aChannel2")
     );
     assert!(
-        load(&xml.replace("<looping>false", "<looping>true"))
+        load(&xml.replace("<looping>false</looping>", "<fadeOut>0.1</fadeOut>"))
             .compile_with_host(false, &mut |_| panic!())
             .is_err()
     );

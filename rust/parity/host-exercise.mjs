@@ -31,13 +31,16 @@ export async function exercise(bindings, quickjs, { fixtures, failure, loop, jav
       load(fixture.xml);
       const saved = project.saveXml();
       await expectFailure(project.compile(), /host|runtime|audio|JavaScript/i);
-      if (fixture.audioLayout) {
+      if (fixture.audioLayout || fixture.looped) {
         await expectFailure(
           project.compile({
             audioLayout: fixture.audioLayout,
             openSession: () => ({
               resolve(request) {
-                if (request.kind !== 'audio' || request.path !== 'mono.wav')
+                if (
+                  request.kind !== 'audio' ||
+                  request.path !== (fixture.looped ? 'loop mono.wav' : 'mono.wav')
+                )
                   throw new Error('Unexpected initial request');
                 throw new Error('Playback was denied');
               },
@@ -75,6 +78,11 @@ export async function exercise(bindings, quickjs, { fixtures, failure, loop, jav
         if (saved !== project.saveXml()) throw new Error('Compilation changed XML');
         const result = { csd, log: [...log] };
         results.push(result);
+        if (fixture.looped) {
+          load(saved);
+          const reloaded = await project.compile({ disk, openSession });
+          if (reloaded !== csd) throw new Error('Looped Track CSD changed on canonical reload');
+        }
         if (fixture.audio) {
           // Reuse the same observations, with an independent host for this request.
           const original = result.log;

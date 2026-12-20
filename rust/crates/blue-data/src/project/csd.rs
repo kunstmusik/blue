@@ -151,6 +151,7 @@ impl ProjectDocument {
             callback: Some(host),
             python_processor,
             track_channels: HashMap::new(),
+            resolved_audio: HashMap::new(),
         };
         project.score.on_load(project.live.sounds(), &mut session)?;
         project.compile_session(profile, options, &mut session, channels)

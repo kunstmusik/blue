@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, toNamespacedPath } from 'node:path';
 
-// Two seconds of PCM16 silence. The legacy reference embeds the source path
+// PCM16 silence with a fixed sample rate and a caller-controlled length.
+// The legacy reference embeds the source path
 // directly, so give every compiler the same resolved file in this fixture.
-function silentWav(directory, name, channels) {
+function silentWav(directory, name, channels, frames = 16000) {
   const sampleRate = 8000;
-  const frames = 2 * sampleRate;
   const block = channels * 2;
   const wav = Buffer.alloc(44 + frames * block);
   wav.write('RIFF', 0);
@@ -74,8 +74,33 @@ export function trackAudioCases(directory) {
       `<effectsChain bin="${bin}"/>`,
       `<effectsChain bin="${bin}"><effect><name>Splitter</name><enabled>${enabled}</enabled><numIns>2</numIns><numOuts>2</numOuts><code>aout1 = ain1&#10;aout2 = -ain2</code></effect></effectsChain>`,
     );
+  const loopPaths = ['loop mono.wav', 'loop stereo.wav'];
+  const loopXml = xml
+    .replace('mono.wav', loopPaths[0])
+    .replace('stereo.wav', loopPaths[1])
+    .replaceAll('<duration>1</duration>', '<duration>3</duration>')
+    .replace(
+      '<looping>false</looping>',
+      '<audioDuration>99</audioDuration><fileStart>2.125</fileStart><looping>true</looping>',
+    )
+    .replace(
+      '<looping>false</looping>',
+      '<audioDuration>99</audioDuration><fileStart>4.625</fileStart><looping>true</looping>',
+    )
+    .replace(
+      '</blueData>',
+      '<renderStartTime>0.75</renderStartTime><renderEndTime>3.25</renderEndTime></blueData>',
+    );
   return [
     use('verified mono and stereo tracks', xml, true),
+    {
+      ...use('short looping sources with file and render offsets', loopXml, true, loopPaths),
+      looped: true,
+      audio: {
+        [loopPaths[0]]: silentWav(directory, loopPaths[0], 1, 4000),
+        [loopPaths[1]]: silentWav(directory, loopPaths[1], 2, 4000),
+      },
+    },
     use('two clips from verified mono media', add(clip('mono.wav', 1)), true, [
       'mono.wav',
       'mono.wav',
@@ -138,9 +163,50 @@ function routingAndPanning(csd) {
   };
 }
 
+function scoreEvents(csd) {
+  const score = csd.split('<CsScore>')[1];
+  assert.ok(score);
+  return score
+    .split('\n')
+    .filter((line) => /^i\d+\s/.test(line))
+    .map((line) => line.match(/"(?:\\.|[^"\\])*"|\S+/g))
+    .filter((fields) => fields.length > 3);
+}
+
+function verifyLoopPhase(reference, rust, periods, label) {
+  // The live TypeScript reader carries the raw file and render offsets.
+  // Rust's streaming reader receives their equivalent first-pass position.
+  const ts = scoreEvents(reference);
+  const actual = scoreEvents(rust);
+  assert.equal(ts.length, periods.length, label);
+  assert.equal(actual.length, ts.length, label);
+  assert.match(reference, /iwrap = p12/, label);
+  assert.match(reference, /diskin2[^\n]+ifileStart, iwrap/, label);
+  assert.equal([...rust.matchAll(/diskin2[^\n]+, 1, p4, 1$/gm)].length, ts.length, label);
+  const bounds = [];
+  for (const [index, fields] of ts.entries()) {
+    assert.equal(Number(fields[11]), 1, label);
+    assert.equal(actual[index].length, 4, label);
+    const start = Number(fields[1]);
+    const duration = Number(fields[2]);
+    const phase = (Number(fields[4]) + Number(fields[5])) % periods[index];
+    assert.deepEqual(actual[index].slice(1).map(Number), [start, duration, phase], label);
+    bounds.push([start, duration, phase]);
+  }
+  // Both loops cross EOF. The last release is the requested render boundary.
+  assert.deepEqual(
+    bounds,
+    [
+      [0, 2.25, 0.375],
+      [1.25, 1.25, 0.125],
+    ],
+    label,
+  );
+}
+
 export function verifyTrackAudio(
   reference,
-  { name, xml, audio, mono, extraObservation },
+  { name, xml, audio, mono, extraObservation, looped },
   disk,
   csd,
 ) {
@@ -156,7 +222,8 @@ export function verifyTrackAudio(
   const compile = (manifest) =>
     disk ? report.value.toDiskCSD(undefined, manifest) : report.value.toCSD(undefined, manifest);
   assert.throws(() => compile(), /Missing audio layout observation/);
-  const expected = routingAndPanning(compile({ observations }));
+  const referenceCsd = compile({ observations });
+  const expected = routingAndPanning(referenceCsd);
   const label = `${name} (${disk ? 'disk' : 'realtime'})`;
   assert.equal(expected.compensations.length, mono ? 2 : 0, label);
   assert.equal(expected.downmix, expected.output === 1, label);
@@ -164,4 +231,8 @@ export function verifyTrackAudio(
   assert.equal(expected.panEnabled, expected.output === 2, label);
   assert.equal(expected.metered, false, label);
   assert.deepEqual(routingAndPanning(csd), expected, label);
+  if (looped) {
+    const periods = Object.values(audio).map(({ frames, sampleRate }) => frames / sampleRate);
+    verifyLoopPhase(referenceCsd, csd, periods, label);
+  }
 }

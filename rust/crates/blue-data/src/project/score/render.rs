@@ -655,10 +655,10 @@ impl Score {
                 .checked_sub(1)
                 .ok_or_else(|| CompileError::new(PATH, "Too many audio placements."))?;
             let location = "/blueData/score/trackLayerGroup/tracks/track/audioClip";
-            let Some((name, expected, offset)) = clip.simple_source() else {
+            let Some(source) = clip.simple_source() else {
                 return Err(CompileError::new(
                     location,
-                    "Track audio does not support processing, fades, excerpts or looping.",
+                    "Track audio does not support processing, fades or excerpts.",
                 ));
             };
             if !matches!(generation.count, 1 | 2) {
@@ -667,14 +667,15 @@ impl Score {
                     "Track audio requires mono or stereo output.",
                 ));
             }
-            let (path, channels) = generation.session.audio(location, clip.file())?;
+            let media = generation.session.audio(location, clip.file())?;
+            let channels = media.channels;
             if !matches!(channels, 1 | 2) {
                 return Err(CompileError::new(
                     location,
                     "Expected mono or stereo audio.",
                 ));
             }
-            if expected != 0 && expected != i64::from(channels) {
+            if source.channels != 0 && source.channels != i64::from(channels) {
                 return Err(CompileError::new(location, "Track channel count changed."));
             }
             if generation
@@ -700,16 +701,32 @@ impl Score {
             } else {
                 at + duration
             };
+            let entered = self.seek(at, from - at)?;
+            let offset = if source.looping {
+                // Adjust against verified media, not the saved audioDuration.
+                // Reduce both terms before adding so a large authored seek
+                // does not lose the render-window contribution.
+                (source.offset.rem_euclid(media.seconds) + entered.rem_euclid(media.seconds))
+                    .rem_euclid(media.seconds)
+            } else {
+                finite(source.offset + entered)?
+            };
             local.push(Note {
                 envelope: None,
                 private_instrument_target: false,
-                instrument: generation.voice(name, &path, channels, &post)?,
+                instrument: generation.voice(
+                    source.name,
+                    &media.path,
+                    channels,
+                    &post,
+                    source.looping,
+                )?,
                 start: from,
                 duration: until - from,
                 p2: None,
                 p3: java_double(until - from),
                 tied: false,
-                fields: vec![number(finite(offset + self.seek(at, from - at)?)?)],
+                fields: vec![number(offset)],
             });
         }
         if layer.id.is_some() {
@@ -945,13 +962,19 @@ impl Score {
                 if until <= from {
                     return Ok(vec![]);
                 }
-                let (path, channels) = generation
+                let media = generation
                     .session
                     .audio("/blueData/score/soundObject/soundFileName", file)?;
                 return Ok(vec![Note {
                     envelope: None,
                     private_instrument_target: true,
-                    instrument: generation.voice(&timing.name, &path, channels, post)?,
+                    instrument: generation.voice(
+                        &timing.name,
+                        &media.path,
+                        media.channels,
+                        post,
+                        false,
+                    )?,
                     start: finite(timing.start.beats + from)?,
                     duration: until - from,
                     p2: None,

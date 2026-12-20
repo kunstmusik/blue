@@ -1,4 +1,6 @@
-use blue_data::project::{CsdOptions, HostReply, HostRequest, ProjectDocument};
+use blue_data::project::{
+    CsdOptions, HostReply, HostRequest, MixerEdit, ProjectDocument, ProjectOperation,
+};
 use std::collections::{HashMap, HashSet};
 
 const XML: &str = include_str!("../../../fixtures/mixer-track-audio.blue");
@@ -254,13 +256,25 @@ fn unrendered_observations_seed_layout_without_granting_media_access() {
 
 #[test]
 fn unsupported_audio_and_output_preserve_diagnostics() {
-    for change in ["<looping>true</looping>", "<fadeIn>0.1</fadeIn>"] {
-        let xml = XML.replacen("<looping>false</looping>", change, 1);
-        let error = load(&xml)
+    let looped = XML.replace("<looping>false", "<looping>true");
+    for unsupported in [
+        looped.replacen("</audioClip>", "<fadeIn>0.1</fadeIn></audioClip>", 1),
+        looped.replacen(
+            "</audioClip>",
+            "<audioProcessing version=\"1\" gainDb=\"3\"/></audioClip>",
+            1,
+        ),
+        looped.replacen(
+            "<duration>1</duration>",
+            "<subjectiveDuration type=\"SECONDS\"><totalSeconds>1</totalSeconds></subjectiveDuration><audioTiming version=\"1\" mode=\"original\" endSeconds=\"1\"/>",
+            1,
+        ),
+    ] {
+        let error = load(&unsupported)
             .compile_with_host(false, &mut |_| panic!("unsupported clip dispatched"))
             .unwrap_err();
         assert!(
-            error.message.contains("fades, excerpts or looping"),
+            error.message.contains("does not support processing, fades or excerpts"),
             "{error}"
         );
     }
@@ -336,5 +350,190 @@ fn direct_stereo_track_without_pan_writes_mono_to_left_only() {
         let csd = render(&doc, disk);
         assert!(csd.contains("aDirectR = 0\nouts aChannel1, aDirectR"));
         assert!(!csd.contains("aUpmix"));
+    }
+}
+
+fn loops() -> String {
+    XML.replace("<duration>1</duration>", "<duration>3</duration>")
+        .replacen(
+            "<looping>false</looping>",
+            "<audioDuration>99</audioDuration><fileStart>2.125</fileStart><looping>true</looping>",
+            1,
+        )
+        .replace(
+            "<looping>false</looping>",
+            "<audioDuration>99</audioDuration><fileStart>4.625</fileStart><looping>true</looping>",
+        )
+        .replace(
+            "</blueData>",
+            "<renderStartTime>0.75</renderStartTime><renderEndTime>3.25</renderEndTime></blueData>",
+        )
+}
+
+fn short_audio(request: HostRequest) -> Result<HostReply, String> {
+    let HostRequest::Audio { path } = request else {
+        panic!("{request:?}")
+    };
+    let channels = match path.as_str() {
+        "mono.wav" => 1,
+        "stereo.wav" => 2,
+        _ => panic!("unexpected path {path:?}"),
+    };
+    Ok(HostReply::Audio {
+        path: format!("fixtures/{path}"),
+        channels,
+        sample_rate: 8000,
+        frames: 4000,
+    })
+}
+
+#[test]
+fn overlapping_loop_and_one_shot_require_consistent_media_and_keep_their_buses() {
+    let xml = loops()
+        .replace("stereo.wav", "mono.wav")
+        .replace("<numChannels>2", "<numChannels>1")
+        .replace(
+            "<fileStart>4.625</fileStart><looping>true",
+            "<fileStart>0.125</fileStart><looping>false",
+        );
+    let doc = load(&xml);
+    for disk in [false, true] {
+        let csd = doc.compile_with_host(disk, &mut short_audio).unwrap();
+        let mut voices = csd.split("diskin2\t\"fixtures/mono.wav\", 1, p4").skip(1);
+        for (wrap, bus) in [(", 1\n", "ga_bluemix_0_0"), ("\n", "ga_bluemix_1_0")] {
+            let voice = voices.next().unwrap().split("endin").next().unwrap();
+            assert!(voice.starts_with(wrap) && voice.contains(bus), "{voice}");
+        }
+        assert!(voices.next().is_none());
+        assert!(csd.contains("i1\t0.0\t2.25\t0.375"));
+        assert!(csd.contains("i2\t1.25\t1.25\t0.125"));
+    }
+    for (sample_rate, frames, path) in [
+        (8000, 2000, "fixtures/mono.wav"),
+        (16000, 4000, "fixtures/mono.wav"),
+        (8000, 4000, "different.wav"),
+    ] {
+        let mut second = false;
+        let error = doc
+            .compile_with_host(false, &mut |request| {
+                if std::mem::replace(&mut second, true) {
+                    Ok(HostReply::Audio {
+                        path: path.into(),
+                        channels: 1,
+                        sample_rate,
+                        frames,
+                    })
+                } else {
+                    short_audio(request)
+                }
+            })
+            .unwrap_err();
+        assert!(
+            error.message.contains("source changed during generation"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn looping_streams_original_mono_and_stereo_and_releases_at_clipped_end() {
+    let doc = load(&loops());
+    let saved = doc.project().unwrap().save_xml();
+    let reopened = load(&saved);
+    for disk in [false, true] {
+        let csd = doc.compile_with_host(disk, &mut short_audio).unwrap();
+        assert!(csd.contains("aChannel1\tdiskin2\t\"fixtures/mono.wav\", 1, p4, 1"));
+        assert!(csd.contains("aChannel1, aChannel2\tdiskin2\t\"fixtures/stereo.wav\", 1, p4, 1"));
+        // Both offsets exceed EOF. The first clip is entered .75 s late.
+        // The second is clipped by renderEnd rather than its natural end.
+        assert!(
+            csd.lines().any(|line| line == "i1\t0.0\t2.25\t0.375"),
+            "{csd}"
+        );
+        assert!(
+            csd.lines().any(|line| line == "i2\t1.25\t1.25\t0.125"),
+            "{csd}"
+        );
+        assert!(csd.contains("ga_bluemix_0_0 += aUpmix"));
+        assert!(csd.contains("ga_bluemix_1_1 += aChannel2"));
+        assert_eq!(
+            csd,
+            reopened.compile_with_host(disk, &mut short_audio).unwrap()
+        );
+    }
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    let outside = loops()
+        .replace("<renderStartTime>0.75", "<renderStartTime>5")
+        .replace("<renderEndTime>3.25", "<renderEndTime>6");
+    assert!(
+        load(&outside)
+            .compile_with_host(false, &mut |_| panic!("outside window"))
+            .is_ok()
+    );
+}
+
+#[test]
+fn loop_phase_uses_performed_entry_time_and_exact_period_boundaries() {
+    let xml = loops()
+        .replace("<renderStartTime>0.75", "<renderStartTime>1.75")
+        .replace(
+            "</score>",
+            "<timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"120\" curve=\"CONSTANT\"/></tempoMap></timeContext></score>",
+        );
+    let doc = load(&xml);
+    let csd = doc.compile_with_host(false, &mut short_audio).unwrap();
+    // Mono: 2.125 s into source + .875 s elapsed = six exact .5 s periods.
+    // Stereo enters later at its authored nonzero position within the file.
+    assert!(csd.lines().any(|line| line == "i1\t0.0\t1.25\t0"), "{csd}");
+    assert!(
+        csd.lines().any(|line| line == "i2\t0.25\t1.25\t0.125"),
+        "{csd}"
+    );
+}
+
+#[test]
+fn looped_readers_stay_in_the_playback_graph_when_linked_mixer_gates_close() {
+    let mut doc = load(&loops());
+    let compile = |doc: &ProjectDocument| {
+        let playback = doc
+            .compile_playback_with_host(
+                false,
+                &HashMap::new(),
+                CsdOptions::default(),
+                &mut short_audio,
+            )
+            .unwrap()
+            .playback;
+        let gates = playback
+            .mixer_gate_bindings
+            .unwrap()
+            .gates
+            .into_iter()
+            .map(|gate| gate.initial)
+            .collect::<Vec<_>>();
+        (playback.csd_text, gates)
+    };
+    let (initial, gates) = compile(&doc);
+    assert_eq!(gates, [1, 1, 1]);
+    let target = doc.mixer_snapshot().channels[0].id.clone();
+    for (muted, solo, expected) in [
+        (None, Some(true), [1, 0, 1]),
+        (Some(true), Some(false), [0, 1, 1]),
+    ] {
+        let patch = doc.mixer_patch(MixerEdit::SetChannelGates {
+            target: target.clone(),
+            muted,
+            solo,
+        });
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        let (csd, gates) = compile(&doc);
+        assert_eq!(gates, expected);
+        assert_eq!(csd.matches(", 1, p4, 1").count(), 2);
+        assert_eq!(
+            csd.split("<CsScore>").nth(1),
+            initial.split("<CsScore>").nth(1)
+        );
+        doc.replay(&change.inverse).unwrap();
+        assert_eq!(compile(&doc).1, [1, 1, 1]);
     }
 }

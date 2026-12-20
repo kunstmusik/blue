@@ -230,14 +230,26 @@ impl AudioClip {
     }
 }
 
+/// Source settings supported by the ordinary Track streaming reader.
+pub(super) struct SimpleTrackAudio<'a> {
+    pub name: &'a str,
+    pub channels: i64,
+    pub offset: f64,
+    pub looping: bool,
+}
+
 impl AudioClip {
-    pub(super) fn simple_source(&self) -> Option<(&str, i64, f64)> {
-        (!self.looping
-            && self.excerpt.is_none()
+    pub(super) fn simple_source(&self) -> Option<SimpleTrackAudio<'_>> {
+        (self.excerpt.is_none()
             && self.processing == Processing::default()
             && self.fade_in == 0.
             && self.fade_out == 0.
             && self.file_start >= 0.)
-            .then_some((&self.name, self.channels, self.file_start))
+            .then_some(SimpleTrackAudio {
+                name: &self.name,
+                channels: self.channels,
+                offset: self.file_start,
+                looping: self.looping,
+            })
     }
 }

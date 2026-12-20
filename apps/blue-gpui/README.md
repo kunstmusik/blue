@@ -840,8 +840,8 @@ The audio option works without Java. Both options may be supplied explicitly.
 
 A linked track containing only verified mono clips with no active effects
 gets **Mono Pan**. Other strips keep their stereo controls. Simple mono and
-stereo Track clips are supported. Processing, fades, excerpts and looping
-remain unsupported. Missing or changed files can prevent playback. Review
+stereo Track clips can loop over the original source. Playback can start
+within a loop. Processing, fades and excerpts remain unsupported. Missing or changed files can prevent playback. Review
 **Output** for details. Mixer panning supports one or two project outputs.
 
 ## Play a trusted Java project

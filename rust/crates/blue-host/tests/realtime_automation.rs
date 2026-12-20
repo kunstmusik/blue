@@ -918,6 +918,263 @@ fn ordered_linked_audio_gates_follow_header_and_history_keep_event_flags() {
     live.check();
 }
 
+const LOOP_SEGMENT_FRAMES: usize = RATE / 10;
+
+/// Four 100 ms PCM16 plateaus in a 400 ms file. Repeats are the reader's work.
+fn write_short_loop<const CHANNELS: usize>(path: &std::path::Path, segments: [[i16; CHANNELS]; 4]) {
+    let channels = CHANNELS as u16;
+    let length = (LOOP_SEGMENT_FRAMES * 4 * CHANNELS * 2) as u32;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + length).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0");
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&(RATE as u32).to_le_bytes());
+    wav.extend_from_slice(&(RATE as u32 * 2 * u32::from(channels)).to_le_bytes());
+    wav.extend_from_slice(&(channels * 2).to_le_bytes());
+    wav.extend_from_slice(b"\x10\0data");
+    wav.extend_from_slice(&length.to_le_bytes());
+    for samples in segments {
+        for _ in 0..LOOP_SEGMENT_FRAMES {
+            for sample in samples {
+                wav.extend_from_slice(&sample.to_le_bytes());
+            }
+        }
+    }
+    fs::write(path, wav).unwrap();
+}
+
+fn looping_linked_tracks() -> String {
+    include_str!("../../../fixtures/mixer-track-audio.blue")
+        .replace("<looping>false</looping>", "<looping>true</looping>")
+        .replace(
+            r#"name="Mono" uniqueId="mono-track""#,
+            r#"name="Mono" uniqueId="mono-track" muted="true""#,
+        )
+        .replace(
+            r#"name="Stereo" uniqueId="stereo-track""#,
+            r#"name="Stereo" uniqueId="stereo-track" solo="true""#,
+        )
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn short_looped_track_audio_wraps_a_seek_and_respects_both_clip_boundaries() {
+    use blue_data::project::CsdOptions;
+
+    const MONO: [[i16; 1]; 4] = [[8192], [-4096], [2048], [-6144]];
+    const STEREO: [[i16; 2]; 4] = [[2048, 0], [0, 6144], [-8192, 2048], [4096, -4096]];
+    // 1.15 seconds enters the already sounding mono clip past two wraps,
+    // 50 ms before the next wrap. Stereo enters later and outlasts its cut.
+    const START: f64 = 1.15;
+    const END: f64 = 2.8;
+    const MONO_END: f64 = 2.65;
+    const STEREO_START: f64 = 1.37;
+    const EDGE_FRAMES: usize = 64 + 4;
+
+    let run = Run::new();
+    let mono_path = run.0.join("mono.wav");
+    let stereo_path = run.0.join("stereo.wav");
+    write_short_loop(&mono_path, MONO);
+    write_short_loop(&stereo_path, STEREO);
+    let sources = [
+        fs::read(&mono_path).unwrap(),
+        fs::read(&stereo_path).unwrap(),
+    ];
+    assert_eq!(sources[0].len(), 44 + 4 * LOOP_SEGMENT_FRAMES * 2);
+    assert_eq!(sources[1].len(), 44 + 4 * LOOP_SEGMENT_FRAMES * 4);
+
+    let track = looping_linked_tracks()
+        .replace(
+            "<startTime>0</startTime><duration>1</duration>",
+            &format!("<startTime>0</startTime><duration>{MONO_END}</duration>"),
+        )
+        .replace(
+            "<startTime>2</startTime><duration>1</duration>",
+            &format!("<startTime>{STEREO_START}</startTime><duration>2.15</duration>"),
+        )
+        .replace(
+            "</blueData>",
+            &format!("<renderStartTime>{START}</renderStartTime><renderEndTime>{END}</renderEndTime></blueData>"),
+        );
+    let doc = live_fixture(&track);
+    let options = blue_host::Options {
+        audio_root: Some(run.0.canonicalize().unwrap()),
+        ..Default::default()
+    };
+    let disk = blue_host::compile(&doc, true, &options).unwrap();
+    let (plan, _) = blue_host::compile_playback_observed(&doc, &options, CsdOptions::default());
+    let plan = plan.unwrap();
+    assert_eq!(plan.render_start, START);
+
+    let expected_frames = ((END - START) * RATE as f64).round() as usize;
+    let mono_duration = (MONO_END * RATE as f64).round() as usize;
+    let stereo_start = (STEREO_START * RATE as f64).round() as usize;
+    let start_frame = (START * RATE as f64).round() as usize;
+    let file_frames = LOOP_SEGMENT_FRAMES * 4;
+    for (mode, pcm) in [
+        ("disk", run.render(&disk)),
+        ("server", run.capture(&plan, 1).1),
+    ] {
+        let total = pcm.len() / 2;
+        // The mixer can keep its regular 100 ms tail after the render cut.
+        // The clip must be silent once its own scheduled interval ends.
+        assert!(
+            (expected_frames - EDGE_FRAMES..=expected_frames + RATE / 10 + EDGE_FRAMES)
+                .contains(&total),
+            "{mode}: expected {expected_frames} frames plus any mixer tail, got {total}"
+        );
+        assert!(
+            pcm.chunks_exact(2)
+                .skip(expected_frames + EDGE_FRAMES)
+                .flatten()
+                .all(|sample| sample.abs() < 0.0005),
+            "{mode}: loop continued past the selected range"
+        );
+        let mut compared = 0;
+        for (frame, pair) in pcm.chunks_exact(2).take(expected_frames).enumerate() {
+            let absolute = start_frame + frame;
+            let mono_offset = absolute % file_frames;
+            let stereo_offset = absolute.saturating_sub(stereo_start) % file_frames;
+            let near_plateau_edge = |offset| {
+                let within = offset % LOOP_SEGMENT_FRAMES;
+                within < EDGE_FRAMES || LOOP_SEGMENT_FRAMES - within < EDGE_FRAMES
+            };
+            // Csound schedules at a control boundary. Exclude only edges
+            // where realtime quantization and interpolation are permitted.
+            if frame < EDGE_FRAMES
+                || expected_frames - frame < EDGE_FRAMES
+                || absolute.abs_diff(mono_duration) < EDGE_FRAMES
+                || absolute.abs_diff(stereo_start) < EDGE_FRAMES
+                || (absolute < mono_duration && near_plateau_edge(mono_offset))
+                || (absolute >= stereo_start && near_plateau_edge(stereo_offset))
+            {
+                continue;
+            }
+            let mono = if absolute < mono_duration {
+                f64::from(MONO[mono_offset / LOOP_SEGMENT_FRAMES][0])
+                    * std::f64::consts::FRAC_1_SQRT_2
+            } else {
+                0.
+            };
+            let stereo = if absolute >= stereo_start {
+                STEREO[stereo_offset / LOOP_SEGMENT_FRAMES]
+            } else {
+                [0; 2]
+            };
+            for (lane, (&actual, stereo)) in pair.iter().zip(stereo).enumerate() {
+                let expected = (mono + f64::from(stereo)) / 32768.;
+                assert!(
+                    (actual - expected).abs() < 0.0005,
+                    "{mode} frame {frame} lane {lane}: expected {expected}, got {actual}"
+                );
+            }
+            compared += 1;
+        }
+        assert!(
+            compared > expected_frames * 9 / 10,
+            "{mode}: only {compared} compared frames"
+        );
+        eprintln!(
+            "{mode}: compared both signed lanes over {compared}/{expected_frames} frames; source is only {file_frames} frames"
+        );
+    }
+    assert_eq!(
+        [fs::read(mono_path).unwrap(), fs::read(stereo_path).unwrap()],
+        sources
+    );
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn short_looped_track_audio_reconciles_header_mute_and_solo_on_one_pass() {
+    use blue_data::project::{CsdOptions, LayerEdit, LayerMuteSoloAuthority};
+
+    let run = Run::new();
+    write_short_loop(&run.0.join("mono.wav"), [[4096]; 4]);
+    write_short_loop(&run.0.join("stereo.wav"), [[2048, 6144]; 4]);
+    let track = looping_linked_tracks()
+        .replace("<duration>1</duration>", "<duration>3.4</duration>")
+        .replace("<startTime>2</startTime>", "<startTime>0</startTime>")
+        .replace(
+            "</blueData>",
+            "<renderStartTime>0.95</renderStartTime></blueData>",
+        );
+    let mut doc = live_fixture(&track);
+    let beginning = doc.history_state();
+    let plan = blue_host::compile_playback_observed(
+        &doc,
+        &blue_host::Options {
+            audio_root: Some(run.0.canonicalize().unwrap()),
+            ..Default::default()
+        },
+        CsdOptions::default(),
+    )
+    .0
+    .unwrap();
+    let mut live = LivePcm::start(&run, &plan, &doc);
+    let mono = 0.125 * std::f64::consts::FRAC_1_SQRT_2;
+    let stereo = [0.0625, 0.1875];
+    let both = [mono + stereo[0], mono + stereo[1]];
+    let headers = doc.score_layer_targets();
+    let linked = |name| {
+        let layer = headers.iter().find(|layer| layer.name == name).unwrap();
+        assert_eq!(layer.mute_solo_authority, LayerMuteSoloAuthority::Audio);
+        layer.id.clone()
+    };
+    let mono_header = linked("Mono");
+    let stereo_header = linked("Stereo");
+    let assert_link = |doc: &ProjectDocument, id: &str, association, muted, solo| {
+        let strips = doc.mixer_snapshot();
+        let strip = strips
+            .channels
+            .iter()
+            .find(|strip| strip.association == association)
+            .unwrap();
+        let layers = doc.score_layer_targets();
+        let layer = layers.iter().find(|layer| layer.id == id).unwrap();
+        assert_eq!((layer.muted, layer.solo), (muted, solo));
+        assert_eq!((strip.muted, strip.solo), (muted, solo));
+        assert!(doc.score_timeline()[0].layers[0].muted);
+        assert!(doc.score_timeline()[0].layers[1].solo);
+    };
+
+    live.observe(both);
+    let solo_patch = doc.layer_patch(stereo_header.clone(), LayerEdit::SetSolo { solo: true });
+    let solo = doc
+        .submit(ProjectOperation::Layer(solo_patch))
+        .unwrap()
+        .unwrap();
+    assert_link(&doc, &stereo_header, "stereo-track", false, true);
+    live.reconcile(&doc, &solo, LiveEdit::Gates);
+    live.observe(stereo);
+    let redo_solo = doc.replay(&solo.inverse).unwrap();
+    assert_eq!(doc.history_state(), beginning);
+    assert_link(&doc, &stereo_header, "stereo-track", false, false);
+    live.reconcile(&doc, &redo_solo, LiveEdit::Gates);
+    live.observe(both);
+    let solo_again = doc.replay(&redo_solo.inverse).unwrap();
+    live.reconcile(&doc, &solo_again, LiveEdit::Gates);
+    live.observe(stereo);
+    let no_solo = doc.replay(&solo_again.inverse).unwrap();
+    live.reconcile(&doc, &no_solo, LiveEdit::Gates);
+    live.observe(both);
+
+    let mute_patch = doc.layer_patch(mono_header.clone(), LayerEdit::SetMuted { muted: true });
+    let mute = doc
+        .submit(ProjectOperation::Layer(mute_patch))
+        .unwrap()
+        .unwrap();
+    assert_link(&doc, &mono_header, "mono-track", true, false);
+    live.reconcile(&doc, &mute, LiveEdit::Gates);
+    live.observe(stereo);
+    let no_mute = doc.replay(&mute.inverse).unwrap();
+    assert_eq!(doc.history_state(), beginning);
+    assert_link(&doc, &mono_header, "mono-track", false, false);
+    live.reconcile(&doc, &no_mute, LiveEdit::Gates);
+    live.observe(both);
+    live.check();
+}
+
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
 fn ordered_bsb_i_rate_consumption_preserves_old_voice_and_changes_next_voice() {
