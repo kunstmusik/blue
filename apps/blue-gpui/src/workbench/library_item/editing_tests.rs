@@ -8,10 +8,14 @@ use std::sync::Arc;
 const XML: &str = "<udo><opcodeName>Audible</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes><codeBody>ain xin\nxout ain</codeBody><comments>original</comments></udo>";
 
 fn content(node: Node) -> Content {
+    fixture_content(node, ResourceKind::Udo, XML)
+}
+
+fn fixture_content(node: Node, kind: ResourceKind, xml: &str) -> Content {
     let resource = read_resource_xml(
-        XML,
+        xml,
         &ResourceSource {
-            kind: ResourceKind::Udo,
+            kind,
             origin: ResourceOrigin::Library,
             label: node.display_name.clone(),
             id_prefix: "library".into(),
@@ -30,7 +34,7 @@ fn content(node: Node) -> Content {
             node: Some(node),
             resource: Arc::new(resource),
         }),
-        xml: XML.into(),
+        xml: xml.into(),
         warning: None,
     }
 }
@@ -552,4 +556,141 @@ fn library_definition_save_uses_project_history_and_scope(cx: &mut TestAppContex
     view.update(|w, cx| item.update(cx, |i, cx| i.revert(w, cx)));
     view.run_until_parked();
     check(cx, "440", false);
+}
+
+#[gpui::test]
+fn library_script_drafts_keep_identity_content_and_project_state_independent(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::ResourceFieldKey as Key;
+
+    const SCRIPT: &str = r#"<soundObject type="blue.soundObject.PythonObject" onLoadProcessable="false">
+      <name>Same Name</name><pythonCode>original</pythonCode></soundObject>"#;
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let mut first = super::tests::user_node();
+    first.library_type = LibraryType::SoundObject;
+    first.display_name = "Same Name".into();
+    let mut second = first.clone();
+    second.id = "second-script".into();
+    let item = cx.read(|cx| shell.read(cx).library_panels().unwrap().item.clone());
+    let select = |view: &mut VisualTestContext, node: Node| {
+        view.update(|window, cx| {
+            shell.update(cx, |owner, cx| {
+                owner.present_item(
+                    fixture_content(node, ResourceKind::SoundObject, SCRIPT),
+                    window,
+                    cx,
+                )
+            });
+        });
+        view.run_until_parked();
+    };
+    let type_into =
+        |view: &mut VisualTestContext, contents: &str, duration: &str, process_on_load: bool| {
+            view.update(|window, cx| {
+                let (code, field) = item.update(cx, |item, _| {
+                    let draft = item.draft.as_mut().unwrap();
+                    draft.process_on_load = Some(process_on_load);
+                    (
+                        draft
+                            .long
+                            .iter()
+                            .find(|(key, _)| *key == Key::Code)
+                            .unwrap()
+                            .1
+                            .clone(),
+                        draft
+                            .short
+                            .iter()
+                            .find(|(key, _)| *key == Key::SoundDuration)
+                            .unwrap()
+                            .1
+                            .clone(),
+                    )
+                });
+                code.update(cx, |editor, cx| editor.set_value(contents, window, cx));
+                field.update(cx, |editor, cx| editor.set_value(duration, window, cx));
+            });
+            view.run_until_parked();
+        };
+    let check = |view: &mut VisualTestContext,
+                 node: &Node,
+                 contents: &str,
+                 duration: &str,
+                 process_on_load: bool| {
+        view.update(|_, cx| {
+            let item = item.read(cx);
+            assert_eq!(
+                item.content.as_ref().unwrap().user_id(),
+                Some(node.id.as_str())
+            );
+            let draft = item.draft.as_ref().unwrap();
+            let values = draft.values(cx);
+            assert!(values.contains(&(Key::Code, contents.into())));
+            assert!(values.contains(&(Key::SoundDuration, duration.into())));
+            assert_eq!(draft.process_on_load, Some(process_on_load));
+            item.content
+                .as_ref()
+                .unwrap()
+                .model
+                .as_ref()
+                .unwrap()
+                .resource
+                .edited_xml(&values)
+        })
+    };
+    select(&mut view, first.clone());
+    // Hidden Repeat Point text cannot invalidate or silently change a Scale save.
+    view.update(|window, cx| {
+        for value in ["0.5", "invalid"] {
+            for (key, text) in [
+                (Key::SoundBehavior, "Repeat"),
+                (Key::SoundRepeat, value),
+                (Key::SoundBehavior, "Scale"),
+            ] {
+                let input = item
+                    .read(cx)
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .short
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .unwrap()
+                    .1
+                    .clone();
+                input.update(cx, |field, cx| field.set_value(text, window, cx));
+            }
+            let values = item.read(cx).draft.as_ref().unwrap().values(cx);
+            assert!(!values.iter().any(|(k, _)| *k == Key::SoundRepeat));
+        }
+    });
+    type_into(&mut view, "first <draft>\n", "2.5", true);
+    select(&mut view, second.clone());
+    type_into(&mut view, "second draft", "-1", false);
+    assert!(check(&mut view, &second, "second draft", "-1", false).is_err());
+
+    select(&mut view, first.clone());
+    let first_xml = check(&mut view, &first, "first <draft>\n", "2.5", true).unwrap();
+    assert!(first_xml.contains("onLoadProcessable=\"true\""));
+    assert!(first_xml.contains("first &lt;draft&gt;\n"));
+    assert!(view.debug_bounds("library-editor-duration").is_some());
+
+    select(&mut view, second.clone());
+    assert!(check(&mut view, &second, "second draft", "-1", false).is_err());
+    view.update(|window, cx| item.update(cx, |item, cx| item.revert(window, cx)));
+    view.run_until_parked();
+    assert!(check(&mut view, &second, "original", "4", false).is_ok());
+
+    select(&mut view, first.clone());
+    assert_eq!(
+        check(&mut view, &first, "first <draft>\n", "2.5", true).unwrap(),
+        first_xml
+    );
+    cx.read(|cx| {
+        let crate::workbench::Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("missing project");
+        };
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
 }

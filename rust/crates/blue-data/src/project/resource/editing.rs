@@ -2,7 +2,7 @@
 use super::{Payload, Resource, ResourceKind, ResourceOrigin, ResourceSource, Writer};
 use crate::project::{
     EditError, OpcodeDefinition, ProjectOpcodeStyle,
-    instrument::{BSB, GENERIC},
+    instrument::BSB,
     xml::{MAX_NODES, valid_text},
 };
 use std::{collections::BTreeSet, ops::Range};
@@ -21,6 +21,15 @@ pub enum ResourceFieldKey {
     EffectInputs,
     EffectOutputs,
     EffectStyle,
+    SoundStart,
+    SoundDuration,
+    SoundColor,
+    SoundBehavior,
+    SoundRepeat,
+    AudioFilePath,
+    ExternalCommand,
+    ExternalSyntax,
+    ProcessOnLoad,
 }
 
 impl ResourceFieldKey {
@@ -38,6 +47,15 @@ impl ResourceFieldKey {
             Self::EffectInputs => "In",
             Self::EffectOutputs => "Out",
             Self::EffectStyle => "Style",
+            Self::SoundStart => "Start Time (beats)",
+            Self::SoundDuration => "Subjective Duration (beats)",
+            Self::SoundColor => "Color",
+            Self::SoundBehavior => "Time Behavior",
+            Self::SoundRepeat => "Repeat Point (beats)",
+            Self::AudioFilePath => "Audio File",
+            Self::ExternalCommand => "Command Line",
+            Self::ExternalSyntax => "Syntax",
+            Self::ProcessOnLoad => "Process on Load",
         }
     }
 
@@ -78,6 +96,9 @@ impl Resource {
         if let Payload::Udo(opcode) = &self.0 {
             return udo_fields(OpcodeDefinition::from(opcode.clone()));
         }
+        if let Payload::Sound(sound, _) = &self.0 {
+            return super::sound_editing::fields(sound);
+        }
         self.editable_fields()
             .into_iter()
             .map(|field| field.field)
@@ -89,6 +110,9 @@ impl Resource {
     pub fn edited_xml(&self, edits: &[(ResourceFieldKey, String)]) -> Result<String, String> {
         if let Payload::Udo(opcode) = &self.0 {
             return Ok(prepare_udo(OpcodeDefinition::from(opcode.clone()), edits)?.to_xml());
+        }
+        if let Payload::Sound(sound, context) = &self.0 {
+            return super::sound_editing::edited_xml(sound, edits, context.as_deref());
         }
         let fields = self.editable_fields();
         let mut seen = BTreeSet::new();
@@ -122,7 +146,7 @@ impl Resource {
         let kind = match self.0 {
             Payload::Instrument(_) => ResourceKind::Instrument,
             Payload::Effect(_) => ResourceKind::Effect,
-            Payload::Sound(_) => ResourceKind::SoundObject,
+            Payload::Sound(..) => ResourceKind::SoundObject,
             Payload::Udo(_) => ResourceKind::Udo,
             Payload::Preset(_) => ResourceKind::Preset,
         };
@@ -194,7 +218,7 @@ impl Resource {
         use ResourceFieldKey::*;
 
         match &self.0 {
-            Payload::Instrument(instrument) if matches!(instrument.kind, GENERIC | BSB) => {
+            Payload::Instrument(instrument) if instrument.supports_code_editing() => {
                 let mut fields = vec![
                     Field::new(Name, "name", &instrument.name),
                     Field::new(Code, "instrumentText", &instrument.text),
@@ -223,24 +247,6 @@ impl Resource {
                 Field::new(Code, "code", &effect.code),
                 Field::new(Comments, "comments", effect.comments()),
             ],
-            Payload::Sound(sound) => {
-                let preview = sound.preview();
-                match preview.object_type.as_str() {
-                    "blue.soundObject.GenericScore" => vec![
-                        Field::new(Name, "name", preview.name),
-                        Field::new(Code, "score", preview.code.unwrap_or_default()),
-                    ],
-                    "blue.soundObject.Comment" => vec![
-                        Field::new(Name, "name", preview.name),
-                        Field::new(
-                            Comments,
-                            "commentText",
-                            preview.comments.unwrap_or_default(),
-                        ),
-                    ],
-                    _ => Vec::new(),
-                }
-            }
             _ => Vec::new(),
         }
     }

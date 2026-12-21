@@ -2775,3 +2775,31 @@ Blue SHALL report the configured Blue Engine and Csound availability from an exp
 
 - **WHEN** the configured installation reports compatible capabilities
 - **THEN** settings display the outcome without opening an audio stream
+
+### Requirement: Specialized standalone library fields
+
+Blue SHALL edit detached script instruments, scripted SoundObjects, External and AudioFile text through validated standalone drafts, preserving independent identities and untouched data.
+
+#### Scenario: Two similar resources
+
+- **WHEN** two same-name user nodes have different drafts
+- **THEN** editing or rejecting one preserves the other and the active project
+
+#### Scenario: Script or media source
+
+- **WHEN** a user changes text on an eligible resource
+- **THEN** the saved fields survive reload without running scripts or opening the authored file
+
+### Requirement: Shared library exchange and recovery checks
+
+Blue SHALL preserve the shared Electron SQLite contract across supported resource edits and XML exchange and refuse recovery during active use.
+
+#### Scenario: Concurrent users
+
+- **WHEN** an Electron peer or GPUI helper is writing a library
+- **THEN** another client cannot reset the underlying store and a stale save cannot discard the write
+
+#### Scenario: Exchange
+
+- **WHEN** a user exports supported resources through either client
+- **THEN** the equivalent XML contains the same payloads and can be read by the other client

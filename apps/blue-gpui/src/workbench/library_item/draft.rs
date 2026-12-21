@@ -5,7 +5,10 @@ use crate::csound::{self, completion};
 use blue_data::project::{ProjectOpcodeStyle, Resource, ResourceFieldKey as Key};
 use blue_host::libraries::{LibraryType, Node};
 use gpui_kit::{
-    component::input::{EditorState, TextareaState},
+    component::{
+        highlighter::LanguageRegistry,
+        input::{EditorState, TextareaState},
+    },
     *,
 };
 use std::sync::Arc;
@@ -30,6 +33,7 @@ pub(super) struct Draft {
     pub index: usize,
     pub host: AnyWindowHandle,
     pub udo_style: Option<ProjectOpcodeStyle>,
+    pub process_on_load: Option<bool>,
     baseline: Values,
     _subscriptions: Vec<Subscription>,
 }
@@ -52,6 +56,15 @@ impl Draft {
             .map(|f| (f.key, f.value))
             .collect::<Values>();
         let mut udo_style = None;
+        let mut process_on_load = None;
+        let object_type = model.resource.preview().object_type;
+        let source_language = match object_type.rsplit('.').next() {
+            Some("PythonInstrument" | "PythonObject") => Some("python"),
+            Some("JavaScriptInstrument" | "JavaScriptObject") => Some("javascript"),
+            Some("ClojureObject") => Some("clojure"),
+            Some("External") => None,
+            _ => Some(csound::LANGUAGE),
+        };
         for (key, original) in &baseline {
             let text = values
                 .iter()
@@ -60,6 +73,8 @@ impl Draft {
                 .clone();
             if *key == Key::UdoStyle {
                 udo_style = ProjectOpcodeStyle::try_from(text).ok();
+            } else if *key == Key::ProcessOnLoad {
+                process_on_load = text.parse().ok();
             } else if key.is_multiline() {
                 let item = cx.weak_entity();
                 let recursive = *key == Key::Code
@@ -72,8 +87,15 @@ impl Draft {
                         .line_number(true)
                         .soft_wrap(*key == Key::Comments)
                         .default_value(text);
-                    if *key != Key::Comments {
-                        editor = editor.language(csound::LANGUAGE);
+                    let language = match key {
+                        Key::Code => source_language,
+                        Key::Comments => None,
+                        _ => Some(csound::LANGUAGE),
+                    };
+                    if let Some(language) = language
+                        && LanguageRegistry::singleton().language(language).is_some()
+                    {
+                        editor = editor.language(language);
                     }
                     if recursive {
                         let source = cx.entity_id();
@@ -106,6 +128,7 @@ impl Draft {
             index: index.min(long.len()),
             host: window.window_handle(),
             udo_style,
+            process_on_load,
             short,
             long,
             baseline,
@@ -121,8 +144,14 @@ impl Draft {
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.composing(cx)
             || self.baseline.iter().any(|(key, v)| {
+                if *key == Key::SoundRepeat && !self.repeat_active(cx) {
+                    return false;
+                }
                 if *key == Key::UdoStyle {
                     return self.udo_style.map(style_value) != Some(v.as_str());
+                }
+                if *key == Key::ProcessOnLoad {
+                    return self.process_on_load.map(bool_text) != Some(v.as_str());
                 }
                 self.short
                     .iter()
@@ -138,9 +167,18 @@ impl Draft {
             })
     }
 
+    fn repeat_active(&self, cx: &App) -> bool {
+        matches!(
+            self.short_value(Key::SoundBehavior, cx).as_deref(),
+            Some("Repeat" | "Repeat (Classic)")
+        )
+    }
+
     pub(super) fn values(&self, cx: &App) -> Values {
+        let repeat = self.repeat_active(cx);
         self.short
             .iter()
+            .filter(|(key, _)| repeat || *key != Key::SoundRepeat)
             .map(|(k, e)| (*k, e.read(cx).value().to_string()))
             .chain(
                 self.long
@@ -151,13 +189,21 @@ impl Draft {
                 self.udo_style
                     .map(|style| (Key::UdoStyle, style_value(style).into())),
             )
+            .chain(
+                self.process_on_load
+                    .map(|checked| (Key::ProcessOnLoad, bool_text(checked).into())),
+            )
             .collect()
     }
 
-    fn signature_field(&self, key: Key, cx: &App) -> Option<String> {
+    pub(super) fn short_value(&self, key: Key, cx: &App) -> Option<String> {
         let (_, field) = self.short.iter().find(|(field_key, _)| *field_key == key)?;
         Some(field.read(cx).value().to_string())
     }
+}
+
+fn bool_text(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
 }
 
 fn style_value(style: ProjectOpcodeStyle) -> &'static str {
@@ -240,10 +286,10 @@ impl Item {
         // It never borrows the open project's opcode list.
         Some(
             completion::Definition::new(
-                &draft.signature_field(Key::Name, cx)?,
+                &draft.short_value(Key::Name, cx)?,
                 style_value(draft.udo_style?),
-                &draft.signature_field(Key::UdoInputs, cx)?,
-                &draft.signature_field(Key::UdoOutputs, cx)?,
+                &draft.short_value(Key::UdoInputs, cx)?,
+                &draft.short_value(Key::UdoOutputs, cx)?,
                 completion::Source::Code,
             )
             .into_iter()

@@ -8,6 +8,7 @@ use gpui_kit::{
     component::{
         Icon, IconName,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         input::{Editor, GutterStyle, Textarea},
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -36,12 +37,19 @@ impl Item {
         let tabs = draft
             .long
             .iter()
-            .map(|(key, _)| (field_id(*key), tab_label(draft.kind, *key)))
+            .map(|(key, _)| (field_id(*key), tab_label(content, draft.kind, *key)))
             .chain(xml.map(|_| ("xml", "XML")));
         let source = draft
             .long
             .get(draft.index)
-            .map(|(key, editor)| (field_id(*key), tab_label(draft.kind, *key), editor, false))
+            .map(|(key, editor)| {
+                (
+                    field_id(*key),
+                    tab_label(content, draft.kind, *key),
+                    editor,
+                    false,
+                )
+            })
             .or_else(|| {
                 xml.filter(|_| draft.index == draft.long.len())
                     .map(|editor| ("xml", "XML", editor, true))
@@ -103,6 +111,14 @@ impl Item {
                             }))
                     })),
             )
+            .when(
+                draft.kind == LibraryType::SoundObject
+                    && draft
+                        .long
+                        .get(draft.index)
+                        .is_some_and(|(key, _)| *key == ResourceFieldKey::Code),
+                |body| body.child(self.sound_source_controls(draft, window, cx)),
+            )
             .when_some(source, |body, (id, label, editor, readonly)| {
                 body.child(
                     div()
@@ -140,7 +156,7 @@ impl Item {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .child(self.editor_fields_view(content, draft, window, cx))
+                .child(self.editor_fields_view(draft, window, cx))
                 .child(text)
         } else {
             div()
@@ -149,7 +165,7 @@ impl Item {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .child(self.editor_fields_view(content, draft, window, cx))
+                .child(self.editor_fields_view(draft, window, cx))
                 .child(text)
         };
 
@@ -285,16 +301,11 @@ impl Item {
             })
     }
 
-    fn editor_fields_view(
-        &self,
-        content: &Content,
-        draft: &Draft,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn editor_fields_view(&self, draft: &Draft, window: &Window, cx: &Context<Self>) -> AnyElement {
         use ResourceFieldKey as Key;
 
         let field = |key, label| input(draft, key, label, self.busy, window, cx);
+        let behavior = draft.short_value(Key::SoundBehavior, cx);
         let header = div()
             .flex()
             .flex_none()
@@ -395,19 +406,140 @@ impl Item {
                 .overflow_y_scroll()
                 .border_r_1()
                 .border_color(rgb(palette::SURFACE_EDGE))
-                .when_some(field(Key::Name, "SoundObject name"), |properties, input| {
-                    properties.child(property_row("Name", input.flex_1()))
+                .children(
+                    [
+                        Key::Name,
+                        Key::SoundStart,
+                        Key::SoundDuration,
+                        Key::SoundColor,
+                    ]
+                    .into_iter()
+                    .filter_map(|key| {
+                        field(key, key.label())
+                            .map(|value| property_row(key.label(), value.flex_1()))
+                    }),
+                )
+                .when_some(behavior.as_deref(), |properties, behavior| {
+                    properties.child(property_row(
+                        Key::SoundBehavior.label(),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.sound_behavior_control(behavior, draft, cx)),
+                    ))
                 })
-                .children(content.preview.fields.iter().map(|(title, value)| {
-                    let caption = match title.as_str() {
-                        "Start" => "Start Time",
-                        "Duration" => "Subjective Duration",
-                        _ => title,
-                    };
-                    property_row(caption, div().flex_1().child(value.clone()))
-                }))
+                .when(
+                    matches!(behavior.as_deref(), Some("Repeat" | "Repeat (Classic)")),
+                    |properties| {
+                        properties.children(
+                            field(Key::SoundRepeat, Key::SoundRepeat.label()).map(|value| {
+                                property_row(Key::SoundRepeat.label(), value.flex_1())
+                            }),
+                        )
+                    },
+                )
                 .into_any_element(),
         }
+    }
+
+    fn sound_source_controls(&self, draft: &Draft, window: &Window, cx: &Context<Self>) -> Div {
+        use ResourceFieldKey as Key;
+        let request = self.request;
+        let read_only = self.busy || draft.composing(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(unit(8.))
+            .children(
+                [
+                    Key::AudioFilePath,
+                    Key::ExternalCommand,
+                    Key::ExternalSyntax,
+                ]
+                .into_iter()
+                .filter_map(|key| {
+                    input(draft, key, key.label(), self.busy, window, cx).map(|field| {
+                        property_row(key.label(), field.flex_1())
+                            .px(unit(12.))
+                            .pt(unit(8.))
+                    })
+                }),
+            )
+            .when_some(draft.process_on_load, |control, checked| {
+                control.child(
+                    Checkbox::new("library-process-on-load")
+                        .debug_selector(|| "library-process-on-load".into())
+                        .label(Key::ProcessOnLoad.label())
+                        .accessibility_label(Key::ProcessOnLoad.label())
+                        .checked(checked)
+                        .disabled(read_only)
+                        .mx(unit(12.))
+                        .mt(unit(8.))
+                        .on_click(cx.listener(move |item, checked, window, cx| {
+                            if item.request != request || item.busy {
+                                return;
+                            }
+                            if let Some(draft) = item.draft.as_mut()
+                                && draft.host == window.window_handle()
+                                && !draft.composing(cx)
+                                && draft.process_on_load.is_some()
+                            {
+                                draft.process_on_load = Some(*checked);
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+    }
+
+    fn sound_behavior_control(
+        &self,
+        current: &str,
+        draft: &Draft,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let item = cx.weak_entity();
+        let request = self.request;
+        let current = current.to_owned();
+        toolbar_button(
+            "library-sound-behavior",
+            current.clone(),
+            self.busy || draft.composing(cx),
+        )
+        .w_full()
+        .bg(rgb(INPUT_FILL))
+        .accessibility_label(format!("Time Behavior, {current}"))
+        .child(Icon::new(IconName::ChevronDown).size(unit(14.)))
+        .dropdown_menu(move |menu, _, _| {
+            ["Scale", "Repeat", "Repeat (Classic)", "None"]
+                .into_iter()
+                .fold(menu, |menu, choice| {
+                    let item = item.clone();
+                    menu.item(
+                        PopupMenuItem::new(choice)
+                            .checked(current == choice)
+                            .on_click(move |_, window, cx| {
+                                _ = item.update(cx, |item, cx| {
+                                    if item.request != request || item.busy {
+                                        return;
+                                    }
+                                    if let Some(draft) = item.draft.as_ref()
+                                        && draft.host == window.window_handle()
+                                        && !draft.composing(cx)
+                                        && let Some((_, field)) =
+                                            draft.short.iter().find(|(key, _)| {
+                                                *key == ResourceFieldKey::SoundBehavior
+                                            })
+                                    {
+                                        field.update(cx, |field, cx| {
+                                            field.set_value(choice, window, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+                })
+        })
     }
 
     fn udo_style_control(
@@ -458,7 +590,8 @@ impl Item {
     }
 }
 
-fn toolbar_button(id: &'static str, caption: &'static str, disabled: bool) -> Button {
+fn toolbar_button(id: &'static str, caption: impl Into<SharedString>, disabled: bool) -> Button {
+    let caption = caption.into();
     Button::new(id)
         .debug_selector(move || id.into())
         .ghost()
@@ -470,7 +603,7 @@ fn toolbar_button(id: &'static str, caption: &'static str, disabled: bool) -> Bu
         .border_color(rgb(palette::SURFACE_EDGE))
         .text_size(unit(12.))
         .font_weight(FontWeight::NORMAL)
-        .accessibility_label(caption)
+        .accessibility_label(caption.clone())
         .disabled(disabled)
         .child(caption)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -549,10 +682,19 @@ fn property_row(caption: &str, value: Div) -> Div {
         .child(value)
 }
 
-fn tab_label(kind: LibraryType, key: ResourceFieldKey) -> &'static str {
+fn tab_label(content: &Content, kind: LibraryType, key: ResourceFieldKey) -> &'static str {
     match (kind, key) {
         (LibraryType::Instrument, ResourceFieldKey::Code) => "Instrument",
-        (LibraryType::SoundObject, ResourceFieldKey::Code) => "Score",
+        (LibraryType::SoundObject, ResourceFieldKey::Code) => {
+            match content.preview.object_type.rsplit('.').next() {
+                Some("PythonObject") => "Python",
+                Some("JavaScriptObject") => "JavaScript",
+                Some("ClojureObject") => "Clojure",
+                Some("AudioFile") => "Csound Post Code",
+                Some("External") => "Text",
+                _ => "Score",
+            }
+        }
         _ => key.label(),
     }
 }
@@ -571,5 +713,14 @@ fn field_id(key: ResourceFieldKey) -> &'static str {
         ResourceFieldKey::EffectInputs => "effect-inputs",
         ResourceFieldKey::EffectOutputs => "effect-outputs",
         ResourceFieldKey::EffectStyle => "effect-style",
+        ResourceFieldKey::SoundStart => "start-time",
+        ResourceFieldKey::SoundDuration => "duration",
+        ResourceFieldKey::SoundColor => "color",
+        ResourceFieldKey::SoundBehavior => "time-behavior",
+        ResourceFieldKey::SoundRepeat => "repeat-point",
+        ResourceFieldKey::AudioFilePath => "audio-file",
+        ResourceFieldKey::ExternalCommand => "command-line",
+        ResourceFieldKey::ExternalSyntax => "syntax",
+        ResourceFieldKey::ProcessOnLoad => "process-on-load",
     }
 }

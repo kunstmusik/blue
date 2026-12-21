@@ -190,10 +190,15 @@ impl Item {
         };
         match project_content(project, &pick) {
             Some(next)
-                if self
-                    .content
-                    .as_ref()
-                    .is_some_and(|old| next.xml == old.xml && next.preview == old.preview) =>
+                if self.content.as_ref().is_some_and(|old| {
+                    next.xml == old.xml
+                        && next.preview == old.preview
+                        && match (&old.model, &next.model) {
+                            (Some(a), Some(b)) => a.resource.same_edit_clock(&b.resource),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                }) =>
             {
                 self.content = Some(next);
             }
@@ -212,7 +217,7 @@ fn project_content(project: &ProjectEditor, pick: &Pick) -> Option<Content> {
     let preview = doc.project_sound_object_preview(&pick.id)?;
     let xml = doc.project_sound_object_xml(&pick.id)?;
     Some(Content {
-        model: definitions::model(&xml, &preview.name),
+        model: definitions::model(doc.project_sound_object_resource(&pick.id)?),
         origin: Origin::Project {
             document: pick.document.clone(),
             id: pick.id.clone(),

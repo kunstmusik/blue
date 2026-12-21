@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 mod editing;
 mod preview;
+mod sound_editing;
 pub use editing::{ResourceField, ResourceFieldKey};
 pub use preview::ResourcePreview;
 
@@ -45,7 +46,10 @@ impl ResourceKind {
 enum Payload {
     Instrument(Box<GenericInstrument>),
     Effect(Box<Effect>),
-    Sound(Box<Object>),
+    Sound(
+        Box<Object>,
+        Option<std::sync::Arc<crate::time::TimeContext>>,
+    ),
     Udo(Opcode),
     Preset(Preset),
 }
@@ -128,6 +132,24 @@ pub fn read_resource_xml(xml: &str, source: &ResourceSource) -> ResourceLoad {
 }
 
 impl Resource {
+    pub(super) fn project_sound(
+        object: &Object,
+        context: std::sync::Arc<crate::time::TimeContext>,
+    ) -> Self {
+        Self(Payload::Sound(Box::new(object.clone()), Some(context)))
+    }
+
+    /// A pending coordinate draft cannot be rebound to a changed tempo map.
+    pub fn same_edit_clock(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Payload::Sound(_, Some(a)), Payload::Sound(_, Some(b))) => {
+                std::sync::Arc::ptr_eq(a, b)
+            }
+            (Payload::Sound(_, Some(_)), _) | (_, Payload::Sound(_, Some(_))) => false,
+            _ => true,
+        }
+    }
+
     fn read(xml: &str, source: &ResourceSource, warnings: &mut Vec<Issue>) -> Result<Self> {
         let mut node = Element::parse(xml)?;
         let roots = source.kind.roots();
@@ -158,7 +180,7 @@ impl Resource {
             }
             ResourceKind::SoundObject => {
                 super::timing::prepare_states(&mut node, warnings)?;
-                Payload::Sound(Box::new(Object::read_live(&node, warnings)?))
+                Payload::Sound(Box::new(Object::read_live(&node, warnings)?), None)
             }
             ResourceKind::Preset => Payload::Preset(Preset::read(&node)?),
             ResourceKind::Udo => Payload::Udo(Opcode::read(&node, warnings)?),
@@ -169,7 +191,7 @@ impl Resource {
         match &self.0 {
             Payload::Instrument(i) => i.write(&mut w),
             Payload::Effect(e) => e.write(&mut w),
-            Payload::Sound(s) => s.write_live(&mut w),
+            Payload::Sound(s, _) => s.write_live(&mut w),
             Payload::Udo(o) => o.write(&mut w),
             Payload::Preset(p) => p.write(&mut w),
         }

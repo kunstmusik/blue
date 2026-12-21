@@ -400,3 +400,263 @@ fn library_alias_is_separate_from_the_editable_embedded_name() {
     assert_eq!(field(&reopened, Comments), "Edited comments");
     assert!(!payload_renamed.contains("Pad (Imported 1)"));
 }
+
+#[test]
+fn script_instrument_fields_edit_without_replacing_globals_or_private_opcodes() {
+    use ResourceFieldKey::*;
+
+    for kind in ["PythonInstrument", "JavaScriptInstrument"] {
+        let xml = format!(
+            r#"<instrument type="blue.orchestra.{kind}" enabled="false">
+                <name>Voice</name><instrumentText>original</instrumentText>
+                <comment>  unchanged&#13;comment  </comment><globalOrc>gkValue init 5</globalOrc>
+                <globalSco>i 1 0 1</globalSco><opcodeList><udo>
+                  <opcodeName>Private</opcodeName><inTypes>a</inTypes><outTypes>a</outTypes>
+                  <codeBody>ain xin&#10;xout ain</codeBody><comments>Inner</comments>
+                </udo></opcodeList>
+              </instrument>"#,
+        );
+        let original = read(ResourceKind::Instrument, &xml);
+        let baseline = original.save_xml();
+        assert_eq!(field(&original, Code), "original");
+        assert_eq!(field(&original, GlobalSco), "i 1 0 1");
+        let edited = original
+            .edited_xml(&[
+                (Code, "\tnew & <source>\r\n".into()),
+                (GlobalOrc, "gkValue init 9".into()),
+            ])
+            .unwrap();
+        assert!(edited.contains("enabled=\"false\""));
+        assert!(edited.contains("<opcodeName>Private</opcodeName>"));
+        assert!(edited.contains("<comments>Inner</comments>"));
+        let reopened = read(ResourceKind::Instrument, &edited);
+        assert_eq!(field(&reopened, Code), "\tnew & <source>\r\n");
+        assert_eq!(field(&reopened, GlobalOrc), "gkValue init 9");
+        assert_eq!(field(&reopened, GlobalSco), "i 1 0 1");
+        assert_eq!(field(&reopened, Comments), "  unchanged\rcomment  ");
+        assert_eq!(edited, reopened.save_xml());
+        assert_eq!(original.save_xml(), baseline);
+    }
+}
+
+#[test]
+fn script_sound_objects_round_trip_code_and_load_flag_without_touching_their_time() {
+    use ResourceFieldKey::*;
+
+    for (kind, field_tag) in [
+        ("blue.soundObject.PythonObject", "pythonCode"),
+        ("blue.soundObject.JavaScriptObject", "javaScriptCode"),
+        ("blue.clojure.soundObject.ClojureObject", "clojureCode"),
+    ] {
+        let xml = format!(
+            r#"<soundObject type="{kind}" onLoadProcessable="false">
+            <name>Shared source</name>
+            <startTime type="SECONDS"><totalSeconds>2.5</totalSeconds></startTime>
+            <subjectiveDuration type="FRAME"><frameCount>44100</frameCount></subjectiveDuration>
+            <timeBehavior>3</timeBehavior><repeatPoint>1.5</repeatPoint>
+            <{field_tag}>initial</{field_tag}>
+            </soundObject>"#,
+        );
+        let original = read(ResourceKind::SoundObject, &xml);
+        let baseline = original.save_xml();
+        let edited = original
+            .edited_xml(&[
+                (Code, "New <&> source\r\n".into()),
+                (ProcessOnLoad, "true".into()),
+            ])
+            .unwrap();
+        let expected = baseline
+            .replace("onLoadProcessable=\"false\"", "onLoadProcessable=\"true\"")
+            .replace("initial", "New &lt;&amp;&gt; source&#13;\n");
+        assert_eq!(edited, expected);
+        let reopened = read(ResourceKind::SoundObject, &edited);
+        assert_eq!(field(&reopened, Code), "New <&> source\r\n");
+        assert_eq!(field(&reopened, ProcessOnLoad), "true");
+        assert_eq!(reopened.preview().object_type, kind);
+        assert!(
+            original
+                .edited_xml(&[(ProcessOnLoad, "unexpected".into())])
+                .is_err()
+        );
+        assert_eq!(original.save_xml(), baseline);
+    }
+}
+
+#[test]
+fn standalone_audio_and_external_edit_authored_strings_without_resolving_them() {
+    use ResourceFieldKey::*;
+    let audio = read(
+        ResourceKind::SoundObject,
+        r#"<soundObject type="blue.soundObject.AudioFile">
+          <name>Stored Path</name><soundFileName>missing.wav</soundFileName>
+          <csoundPostCode>outs aChannel1, aChannel1</csoundPostCode>
+        </soundObject>"#,
+    );
+    let path = "empty folder/🎵 & test.wav";
+    let edited = audio
+        .edited_xml(&[
+            (AudioFilePath, path.into()),
+            (Code, "  out aChannel1\t".into()),
+        ])
+        .unwrap();
+    let reopened = read(ResourceKind::SoundObject, &edited);
+    assert_eq!(field(&reopened, AudioFilePath), path);
+    assert_eq!(field(&reopened, Code), "  out aChannel1\t");
+    assert_eq!(field(&audio, AudioFilePath), "missing.wav");
+    assert!(
+        audio
+            .edited_xml(&[(SoundBehavior, "Repeat".into())])
+            .is_err()
+    );
+
+    let external = read(
+        ResourceKind::SoundObject,
+        r#"<soundObject type="blue.soundObject.External">
+         <name>External</name><commandLine>original</commandLine><syntaxType>text/plain</syntaxType>
+         <text>authored</text>
+        </soundObject>"#,
+    );
+    let authored = r#"command "document with spaces" & value"#;
+    let edited = external
+        .edited_xml(&[
+            (ExternalCommand, authored.into()),
+            (ExternalSyntax, "text/x-score".into()),
+            (Code, "  i2 0 1\n".into()),
+        ])
+        .unwrap();
+    let reopened = read(ResourceKind::SoundObject, &edited);
+    assert_eq!(field(&reopened, ExternalCommand), authored);
+    assert_eq!(field(&reopened, ExternalSyntax), "text/x-score");
+    assert_eq!(field(&reopened, Code), "  i2 0 1\n");
+    assert_eq!(field(&external, ExternalCommand), "original");
+    assert!(
+        external
+            .edited_xml(&[(AudioFilePath, "unsupported".into())])
+            .is_err()
+    );
+}
+
+#[test]
+fn project_library_coordinates_follow_the_owning_clock() {
+    let mut doc = blue_data::project::ProjectDocument::default();
+    let xml=include_str!("../../../fixtures/targets.blue").replacen("<score>",r#"<soundObjectLibrary><soundObject type="GenericScore" objRefId="shared"><name>Row</name><subjectiveDuration type="SECONDS"><totalSeconds>3</totalSeconds></subjectiveDuration><score>i1 0 1</score></soundObject></soundObjectLibrary><score><timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext>"#,1);
+    let result = doc.load_xml(&xml, "project.blue", "clock");
+    assert!(result.ok, "{result:?}");
+    let row = doc.project_sound_objects().into_iter().next().unwrap();
+    let resource = doc.project_sound_object_resource(&row.id).unwrap();
+    assert_eq!(field(&resource, ResourceFieldKey::SoundDuration), "6");
+    let changed = resource
+        .edited_xml(&[(ResourceFieldKey::SoundDuration, "2".into())])
+        .unwrap();
+    assert!(
+        changed.contains("<totalSeconds>1</totalSeconds>"),
+        "{changed}"
+    );
+}
+
+#[test]
+fn standalone_shared_properties_validate_and_preserve_nested_score_content() {
+    use ResourceFieldKey::*;
+    let poly = read(
+        ResourceKind::SoundObject,
+        r#"<soundObject type="blue.soundObject.PolyObject">
+          <name>Group</name><timeBehavior>0</timeBehavior>
+          <startTime type="SECONDS"><totalSeconds>2.5</totalSeconds></startTime>
+          <subjectiveDuration type="FRAME"><frameCount>88200</frameCount></subjectiveDuration>
+          <soundLayer name="Nested"><soundObject type="blue.soundObject.GenericScore">
+            <name>Child</name><score>i1 0 1 440 0.1</score>
+          </soundObject></soundLayer>
+        </soundObject>"#,
+    );
+    let baseline = poly.save_xml();
+    let edited = poly
+        .edited_xml(&[
+            (SoundRepeat, "0.5".into()),
+            (SoundColor, "#336699".into()),
+            (SoundBehavior, "Repeat".into()),
+            (SoundStart, "3.5".into()),
+            (Name, "Independent Group".into()),
+        ])
+        .unwrap();
+    let reopened = read(ResourceKind::SoundObject, &edited);
+    assert_eq!(field(&reopened, SoundStart), "3.5");
+    assert_eq!(field(&reopened, SoundColor), "#336699");
+    assert_eq!(field(&reopened, SoundRepeat), "0.5");
+    assert_eq!(field(&reopened, SoundBehavior), "Repeat");
+    assert_eq!(field(&reopened, SoundDuration), field(&poly, SoundDuration));
+    assert!(edited.contains("<startTime type=\"SECONDS\">"));
+    assert!(edited.contains("<totalSeconds>3.5</totalSeconds>"));
+    assert!(edited.contains("<subjectiveDuration type=\"FRAME\">"));
+    assert!(edited.contains("<frameCount>88200</frameCount>"));
+    assert!(edited.contains("<score>i1 0 1 440 0.1</score>"));
+
+    for edits in [
+        vec![(SoundStart, "-1".into()), (Name, "Rejected".into())],
+        vec![(SoundColor, "invalid".into())],
+        vec![(SoundRepeat, "1".into())],
+        vec![(SoundDuration, "0".into())],
+    ] {
+        assert!(poly.edited_xml(&edits).is_err());
+        assert_eq!(poly.save_xml(), baseline);
+    }
+    let disabled = reopened.edited_xml(&[(SoundRepeat, "".into())]).unwrap();
+    assert_eq!(
+        field(&read(ResourceKind::SoundObject, &disabled), SoundRepeat),
+        ""
+    );
+}
+
+#[test]
+fn edited_standalone_object_transfers_to_a_project_with_an_independent_payload() {
+    use ResourceFieldKey::*;
+    use blue_data::project::{ProjectDocument, ProjectOperation, SelectionEdit};
+
+    let original = read(
+        ResourceKind::SoundObject,
+        r#"<soundObject type="blue.soundObject.External">
+         <name>Draft transfer</name><commandLine>previous</commandLine><text>i1 0 1</text>
+        </soundObject>"#,
+    );
+    let edited = original
+        .edited_xml(&[
+            (ExternalCommand, "next template".into()),
+            (SoundDuration, "2".into()),
+        ])
+        .unwrap();
+    let mut project = ProjectDocument::default();
+    assert!(
+        project
+            .load_xml(
+                include_str!("../../../fixtures/scheduled-piano-roll.blue"),
+                "library-copy.blue",
+                "test-library-copy",
+            )
+            .ok
+    );
+    let previous = project.project().unwrap().save_xml();
+    let operation = ProjectOperation::Selection(
+        project.selection_patch(SelectionEdit::AddShared { xml: edited }),
+    );
+    let changed = project.submit(operation).unwrap().unwrap();
+    let objects = project.project_sound_objects();
+    let attached = objects
+        .iter()
+        .find(|object| object.name == "Draft transfer")
+        .unwrap();
+    let transferred = project
+        .detached_project_sound_object_xml(&attached.id)
+        .unwrap();
+    let copy = read(ResourceKind::SoundObject, &transferred);
+    assert_eq!(field(&copy, ExternalCommand), "next template");
+    assert_eq!(field(&copy, SoundDuration), "2");
+    assert_eq!(field(&original, ExternalCommand), "previous");
+    let redo = project.replay(&changed.inverse).unwrap();
+    assert_eq!(project.project().unwrap().save_xml(), previous);
+    project.replay(&redo.inverse).unwrap();
+    assert_eq!(
+        project
+            .detached_project_sound_object_xml(&attached.id)
+            .as_deref(),
+        Ok(transferred.as_str())
+    );
+}

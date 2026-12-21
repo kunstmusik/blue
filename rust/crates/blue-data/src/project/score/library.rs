@@ -71,6 +71,14 @@ impl ProjectDocument {
         self.library_object(id).map(Object::preview)
     }
 
+    /// Detach the original model without a lossy standalone XML round trip.
+    pub fn project_sound_object_resource(&self, id: &str) -> Option<crate::project::Resource> {
+        Some(crate::project::Resource::project_sound(
+            self.library_object(id)?,
+            self.project()?.score.context.clone(),
+        ))
+    }
+
     /// Inspect the canonical object XML as text. References still use this
     /// project's definition IDs, so the text may need this project's context.
     pub fn project_sound_object_xml(&self, id: &str) -> Option<String> {

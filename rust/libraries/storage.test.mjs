@@ -1119,6 +1119,79 @@ test('export review binds the approved files and protects managed paths', async 
   }
 });
 
+test('shared exports preserve each resource across both importers and a concurrent recovery attempt', async (t) => {
+  const paths = await profile();
+  const editor = await electronClient(t, paths);
+  const peer = helper(t, paths);
+  const intoDesktop = helper(t, await profile());
+  const intoElectron = await electronClient(t, await profile());
+  const exporter = new electron.UnifiedLibraryImportExportService(editor);
+  const importer = new electron.UnifiedLibraryImportExportService(intoElectron);
+  t.after(() => {
+    exporter.dispose();
+    importer.dispose();
+  });
+  const examples = [
+    ['instrument', instrumentXml],
+    [
+      'soundObject',
+      '<soundObject type="blue.soundObject.PythonObject" onLoadProcessable="false"><name>Motif</name><pythonCode>score = "i1 0 1"\n</pythonCode></soundObject>',
+    ],
+    ['effect', '<effect><name>Trim</name><code>aout1 = ain1 * 0.5</code></effect>'],
+    ['udo', '<udo><opcodeName>Trim</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes></udo>'],
+  ];
+  for (const [libraryType, payloadXml] of examples) {
+    const parentId = (await editor.getRoot(libraryType)).id;
+    const item = await peer.request('createItem', {
+      libraryType,
+      parentId,
+      displayName: 'Source',
+      payloadXml,
+    });
+    const selected = await editor.getItemPayload(item.id);
+    const desktopFile = join(dirname(paths.databasePath), libraryType + '-desktop.xml');
+    const electronFile = join(dirname(paths.databasePath), libraryType + '-electron.xml');
+    const prepared = await peer.request('previewExport', libraryType, desktopFile);
+    await peer.request('applyExport', prepared.previewToken);
+    assert.equal(await exporter.exportCurrent(libraryType, electronFile), true);
+    assert.equal(await readFile(desktopFile, 'utf8'), await readFile(electronFile, 'utf8'));
+    const review = await importer.previewManualImport([desktopFile]);
+    await importer.executeManualImport(review.previewToken);
+    const accepted = await intoDesktop.request('previewImport', [electronFile]);
+    await intoDesktop.request('applyImport', accepted.previewToken, {});
+    const imported = await intoElectron.listChildren((await intoElectron.getRoot(libraryType)).id);
+    const copied = await intoDesktop.request(
+      'listChildren',
+      (await intoDesktop.request('getRoot', libraryType)).id,
+    );
+    assert.equal(imported.length, 1);
+    assert.equal(copied.length, 1);
+    for (const payload of [
+      await intoElectron.getItemPayload(imported[0].id),
+      await intoDesktop.request('getItemPayload', copied[0].id),
+    ]) {
+      assert.equal(payload.payloadXml, selected.payloadXml);
+      assert.equal(payload.canonicalContentHash, selected.canonicalContentHash);
+    }
+  }
+  const root = await editor.getRoot('soundObject');
+  const [row] = await editor.listChildren(root.id);
+  const [saved] = await Promise.all([
+    editor.renameNode(row.id, row.revision, 'Committed by Electron'),
+    assert.rejects(helper(t, paths, true).request('recoverFresh'), /locked/i),
+  ]);
+  await assert.rejects(
+    peer.request('updateItem', row.id, row.revision, 'Stale name', examples[1][1]),
+    /stale revision/i,
+  );
+  await peer.request('close');
+  await peer.exited;
+  await editor.close();
+  const reopened = helper(t, paths);
+  assert.deepEqual(await reopened.request('getNode', row.id), saved);
+  assert.equal((await reopened.request('getItemPayload', row.id)).payloadXml, examples[1][1]);
+});
+
 test('recovery refuses active leases, healthy stores, and newer or unrelated databases', async (t) => {
   const paths = await profile();
   const reader = await electronClient(t, paths);

@@ -6,24 +6,11 @@ use super::{
     project_content,
 };
 use crate::workbench::{Playback, library_transfer, project_sounds::Change};
-use blue_data::project::{
-    ProjectOperation, ResourceKind, ResourceOrigin, ResourceSource, SelectionEdit,
-    read_resource_xml,
-};
+use blue_data::project::{ProjectOperation, Resource, SelectionEdit};
 use gpui_kit::*;
 use std::sync::Arc;
 
-pub(super) fn model(xml: &str, name: &str) -> Option<Model> {
-    let resource = read_resource_xml(
-        xml,
-        &ResourceSource {
-            kind: ResourceKind::SoundObject,
-            origin: ResourceOrigin::Library,
-            label: name.to_owned(),
-            id_prefix: "definition".into(),
-        },
-    )
-    .value?;
+pub(super) fn model(resource: Resource) -> Option<Model> {
     (!resource.editor_fields().is_empty()).then(|| Model {
         node: None,
         resource: Arc::new(resource),

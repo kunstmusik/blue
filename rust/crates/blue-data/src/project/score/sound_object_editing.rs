@@ -194,6 +194,48 @@ impl SoundObjectContent {
     }
 }
 
+impl super::Object {
+    pub(in crate::project) fn library_text_content(&self) -> Option<SoundObjectContent> {
+        match &self.content {
+            Content::Comment(_)
+            | Content::Audio { .. }
+            | Content::External { .. }
+            | Content::Script { .. } => SoundObjectContent::capture(&self.content).ok(),
+            _ => None,
+        }
+    }
+
+    pub(in crate::project) fn edit_library_text_content(
+        &mut self,
+        next: SoundObjectContent,
+    ) -> Result<(), EditError> {
+        let old = self
+            .library_text_content()
+            .ok_or(EditError::UnsupportedSoundObjectContent)?;
+        self.content = next.prepare(&old, &self.content)?;
+        Ok(())
+    }
+
+    pub(in crate::project) fn library_score_text(&self) -> Option<&str> {
+        match &self.content {
+            Content::Generic(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(in crate::project) fn edit_library_score_text(
+        &mut self,
+        replacement: &str,
+    ) -> Result<(), EditError> {
+        let Content::Generic(text) = &mut self.content else {
+            return Err(EditError::UnsupportedSoundObjectContent);
+        };
+        check_text(&[replacement])?;
+        *text = replacement.into();
+        Ok(())
+    }
+}
+
 fn check_text(fields: &[&str]) -> Result<(), EditError> {
     if fields.iter().any(|text| !valid_text(text)) {
         Err(EditError::InvalidProjectText)

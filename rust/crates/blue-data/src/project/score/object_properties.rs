@@ -243,46 +243,93 @@ impl ProjectDocument {
         let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
             return Err(EditError::MissingObjectPropertiesTarget);
         };
-        let kind = properties_kind(object)?;
-        if let ObjectPropertiesAction::Edit(ObjectPropertyEdit::SetTimeBehavior { behavior }) =
-            action
-            && matches!(
-                kind,
-                ObjectPropertiesKind::Comment | ObjectPropertiesKind::AudioFile
-            )
-            && *behavior != TimeBehavior::None
-        {
-            return Err(EditError::ObjectTimeBehaviorUnavailable);
-        }
-        let fields = &mut object.basic;
         let value = match action {
-            ObjectPropertiesAction::Edit(edit) => prepare_property(fields, edit, &context)?,
-            ObjectPropertiesAction::Restore(value) => value.0.clone(),
+            ObjectPropertiesAction::Edit(edit) => prepare_object_property(object, edit, &context)?,
+            ObjectPropertiesAction::Restore(value) => {
+                properties_kind(object)?;
+                value.0.clone()
+            }
         };
-        let inverse = match value {
-            ObjectPropertyValue::Name(value) if fields.name != value => {
-                ObjectPropertyValue::Name(mem::replace(&mut fields.name, value))
-            }
-            ObjectPropertyValue::Color(value) if fields.background_color != value => {
-                ObjectPropertyValue::Color(mem::replace(&mut fields.background_color, value))
-            }
-            ObjectPropertyValue::Start(value) if fields.start != value => {
-                ObjectPropertyValue::Start(mem::replace(&mut fields.start, value))
-            }
-            ObjectPropertyValue::Duration(value) if fields.duration != value => {
-                ObjectPropertyValue::Duration(mem::replace(&mut fields.duration, value))
-            }
-            ObjectPropertyValue::Behavior(value) if fields.behavior != value => {
-                ObjectPropertyValue::Behavior(mem::replace(&mut fields.behavior, value))
-            }
-            ObjectPropertyValue::Repeat(value) if fields.repeat != value => {
-                ObjectPropertyValue::Repeat(mem::replace(&mut fields.repeat, value))
-            }
-            _ => return Ok(None),
+        let Some(inverse) = swap_property(&mut object.basic, value) else {
+            return Ok(None);
         };
         *action = ObjectPropertiesAction::Restore(RestoredProperty(inverse));
         Ok(Some(ChangeKind::ObjectProperties))
     }
+}
+
+impl Object {
+    pub(in crate::project) fn library_properties(&self) -> Option<ObjectProperties> {
+        let kind = properties_kind(self).ok()?;
+        Some(ObjectProperties::new(String::new(), kind, &self.basic))
+    }
+
+    /// Project definitions use the owning clock. Detached user items use
+    /// the same default context as the standalone resource reader.
+    pub(in crate::project) fn edit_library_properties(
+        &mut self,
+        edits: &[ObjectPropertyEdit],
+        context: Option<&TimeContext>,
+    ) -> Result<(), EditError> {
+        let default;
+        let context = match context {
+            Some(clock) => clock,
+            None => {
+                default = TimeContext::new(Default::default()).expect("valid default time context");
+                &default
+            }
+        };
+        for edit in edits {
+            let value = prepare_object_property(self, edit, context)?;
+            let _ = swap_property(&mut self.basic, value);
+        }
+        Ok(())
+    }
+}
+
+fn prepare_object_property(
+    object: &Object,
+    edit: &ObjectPropertyEdit,
+    context: &TimeContext,
+) -> Result<ObjectPropertyValue, EditError> {
+    let kind = properties_kind(object)?;
+    if let ObjectPropertyEdit::SetTimeBehavior { behavior } = edit
+        && matches!(
+            kind,
+            ObjectPropertiesKind::Comment | ObjectPropertiesKind::AudioFile
+        )
+        && *behavior != TimeBehavior::None
+    {
+        return Err(EditError::ObjectTimeBehaviorUnavailable);
+    }
+    prepare_property(&object.basic, edit, context)
+}
+
+fn swap_property(
+    fields: &mut SoundObjectFields,
+    value: ObjectPropertyValue,
+) -> Option<ObjectPropertyValue> {
+    Some(match value {
+        ObjectPropertyValue::Name(value) if fields.name != value => {
+            ObjectPropertyValue::Name(mem::replace(&mut fields.name, value))
+        }
+        ObjectPropertyValue::Color(value) if fields.background_color != value => {
+            ObjectPropertyValue::Color(mem::replace(&mut fields.background_color, value))
+        }
+        ObjectPropertyValue::Start(value) if fields.start != value => {
+            ObjectPropertyValue::Start(mem::replace(&mut fields.start, value))
+        }
+        ObjectPropertyValue::Duration(value) if fields.duration != value => {
+            ObjectPropertyValue::Duration(mem::replace(&mut fields.duration, value))
+        }
+        ObjectPropertyValue::Behavior(value) if fields.behavior != value => {
+            ObjectPropertyValue::Behavior(mem::replace(&mut fields.behavior, value))
+        }
+        ObjectPropertyValue::Repeat(value) if fields.repeat != value => {
+            ObjectPropertyValue::Repeat(mem::replace(&mut fields.repeat, value))
+        }
+        _ => return None,
+    })
 }
 
 fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {

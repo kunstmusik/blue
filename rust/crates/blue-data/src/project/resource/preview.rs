@@ -38,7 +38,7 @@ impl Resource {
                     ("Outputs".into(), effect.outputs.to_string()),
                 ],
             },
-            Payload::Sound(sound) => sound.preview(),
+            Payload::Sound(sound, _) => sound.preview(),
             Payload::Udo(opcode) => {
                 let definition = OpcodeDefinition::from(opcode.clone());
                 ResourcePreview {
