@@ -24,6 +24,7 @@ pub struct TrackAudioFile {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioWaveform {
     pub duration_seconds: f64,
+    pub sample_rate: u32,
     pub channels: Vec<Vec<(f32, f32)>>,
     /// Large sources contribute a bounded sample of each source bin.
     pub sampled: bool,
@@ -206,6 +207,7 @@ pub fn read_track_waveform(path: &str, options: &Options) -> io::Result<AudioWav
     options.check().map_err(io::Error::other)?;
     Ok(AudioWaveform {
         duration_seconds: duration(&header),
+        sample_rate: header.rate,
         channels,
         sampled,
     })
@@ -390,6 +392,7 @@ mod tests {
             read_track_waveform("sample.wav", &options).unwrap(),
             AudioWaveform {
                 duration_seconds: 0.5,
+                sample_rate: 4,
                 channels: vec![vec![(-1., -1.), (0., 0.)], vec![(0.5, 0.5), (-0.25, -0.25)]],
                 sampled: false,
             }
@@ -443,6 +446,7 @@ mod tests {
     fn merges_intersecting_bins_across_wrap_with_no_midpoint_bias() {
         let data = AudioWaveform {
             duration_seconds: 4.,
+            sample_rate: 4,
             channels: vec![vec![(-1., 0.), (0., 0.25), (0., 1.), (-0.5, 0.)]],
             sampled: false,
         };

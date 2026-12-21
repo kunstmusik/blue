@@ -56,20 +56,23 @@ pub(in crate::project) enum Stored {
 
 enum Slot<'a> {
     File(&'a mut String),
+    Frozen(&'a mut String, Option<i64>),
     Clip(&'a mut AudioClip),
 }
 
 impl Slot<'_> {
     fn path(&self) -> &str {
         match self {
-            Self::File(path) => path,
+            Self::File(path) | Self::Frozen(path, _) => path,
             Self::Clip(clip) => clip.file(),
         }
     }
 
     fn replace(self, value: &mut Stored) {
         match (self, value) {
-            (Self::File(path), Stored::File(previous)) => std::mem::swap(path, previous),
+            (Self::File(path) | Self::Frozen(path, _), Stored::File(previous)) => {
+                std::mem::swap(path, previous)
+            }
             (Self::Clip(clip), Stored::Clip(previous)) => std::mem::swap(clip, previous.as_mut()),
             _ => unreachable!("the linear history index preserves the media slot type"),
         }
@@ -77,13 +80,18 @@ impl Slot<'_> {
 }
 
 impl ProjectDocument {
-    /// First-seen, distinct authored references from the active Score and
-    /// the owned Clips cells. Shared definitions and Freeze internals have
-    /// separate ownership and are deliberately outside this repair.
+    /// First-seen references from the Score, owned Clips cells and the
+    /// project library. Include the source that Unfreeze would restore.
     pub fn repairable_audio_paths(&self) -> Vec<String> {
         fn collect<'a>(object: &'a Object, add: &mut impl FnMut(&'a str)) {
             match &object.content {
                 Content::Audio { file, .. } => add(file),
+                Content::Frozen { file, original, .. } => {
+                    add(file);
+                    if let Some(original) = original {
+                        collect(original, add);
+                    }
+                }
                 Content::Poly(poly) => {
                     for child in poly.layers.iter().flat_map(|layer| &layer.objects) {
                         collect(child, add);
@@ -124,6 +132,9 @@ impl ProjectDocument {
                 }
                 Group::Patterns(_) => {}
             }
+        }
+        for (_, object) in &project.score.library {
+            collect(object, &mut add);
         }
         if let Some(clips) = &project.clips {
             for item in clips.owned_items() {
@@ -179,9 +190,16 @@ impl ProjectDocument {
                     return Ok(());
                 };
                 matched.insert(replacement.original_path.as_str());
+                if let Slot::Frozen(_, channels) = &slot
+                    && *channels != Some(i64::from(replacement.channels))
+                {
+                    return Err(EditError::FrozenMediaChannels);
+                }
                 if replacement.replacement_path != slot.path() {
                     let candidate = match slot {
-                        Slot::File(_) => Stored::File(replacement.replacement_path.clone()),
+                        Slot::File(_) | Slot::Frozen(_, _) => {
+                            Stored::File(replacement.replacement_path.clone())
+                        }
                         Slot::Clip(clip) => Stored::Clip(Box::new(clip.edited(
                             &AudioClipEdit::Relink {
                                 path: replacement.replacement_path.clone(),
@@ -231,6 +249,16 @@ fn visit_slots(
     ) -> Result<(), EditError> {
         match &mut object.content {
             Content::Audio { file, .. } => visit(Slot::File(file))?,
+            Content::Frozen {
+                file,
+                channels,
+                original,
+            } => {
+                visit(Slot::Frozen(file, *channels))?;
+                if let Some(original) = original {
+                    walk(original, visit)?;
+                }
+            }
             Content::Poly(poly) => {
                 for child in poly.layers.iter_mut().flat_map(|layer| &mut layer.objects) {
                     walk(child, visit)?;
@@ -256,6 +284,9 @@ fn visit_slots(
             }
             Group::Patterns(_) => {}
         }
+    }
+    for (_, object) in &mut project.score.library {
+        walk(object, visit)?;
     }
     if let Some(clips) = &mut project.clips {
         for item in clips.owned_items_mut() {

@@ -1275,3 +1275,13 @@ Electron's voice interface was reviewed in source. Side-by-side qualification an
 An opt-in desktop check used the existing library helper with a disposable SQLite profile. It saved BlueX7 Comments through the normal worker and reloaded via the production content path. The same-name peer retained its XML and revision.
 
 The native and desktop drafts and the opt-in SQLite regression passed. Independent review traced the normal authoring and storage path.
+
+## Phase 169 Waveform source trim and stored audio repair
+
+The Track inspector offers a local Sec or Beats source ruler. It uses the committed source calibration and starts beats at the clip's source origin. Bounded excerpts expose the two waveform edges. Drag motion is a preview, and release submits one source-range edit rounded to a source sample frame while the frame, focus, geometry and revision still match. Escape and ownership loss discard it. The headless editor test verifies exact sample-grid landing, history and save/reopen after cancelling a preview. Legacy implicit ranges and numeric inputs retain their established behavior. Pointer resolution at usual zoom and keyboard nudge remain open. Electron has separately focusable slider handles and also exposes legacy looping In.
+
+The batch traverses all matching placed and project library references, including Frozen output and the retained original preserved in XML. An AudioFile original remains outside GPUI’s current Unfreeze whitelist. A Frozen replacement needs the stored channel count. The native tests check atomic refusal, identity, undo/redo and canonical reopen. A controlled audio host verifies realtime and disk CSD use the repaired Frozen output and linked library reference. Audible output for the repaired fixture and SQLite user assets remain open.
+
+The matched dark-mode captures use the same excerpt and recording with clip start set to 1.4 beats, at 1200 × 768, 2× display scale and 100% app zoom on macOS. Both put the unit choice on the waveform toolbar. The comparison shows different default viewport ranges, waveform presentation, side-field labels and dock proportions. The drag and Beats mode were exercised with the GPUI test harness.
+
+The two focused native repair tests and both desktop ruler and drag regressions passed. Review led to per-edge hitboxes and explicit blur and deactivation cancellation.

@@ -50,6 +50,8 @@ pub(super) struct State {
     granted: bool,
     waveform: Option<WaveformPreview>,
     viewport: waveform::Viewport,
+    wave_focus: FocusHandle,
+    range_drag: Option<waveform::Gesture>,
     field: Option<fields::Draft>,
     field_error: Option<String>,
 }
@@ -157,10 +159,12 @@ impl SoundObjectEditor {
                     .flatten();
                 Some(State {
                     selection,
+                    viewport: waveform::Viewport::for_clip(&clip),
+                    wave_focus: cx.focus_handle(),
+                    range_drag: None,
                     clip,
                     granted,
                     waveform,
-                    viewport: waveform::Viewport::default(),
                     field: None,
                     field_error: None,
                 })
@@ -180,6 +184,7 @@ impl SoundObjectEditor {
         self.track_clip = next.map(|mut track| {
             if let Some(old) = old.filter(|old| old.same_source(&track)) {
                 track.viewport = old.viewport;
+                track.wave_focus = old.wave_focus;
                 track.field = old.field;
                 track.field_error = old.field_error;
             }
@@ -450,7 +455,9 @@ impl SoundObjectEditor {
                                 .flex()
                                 .flex_col()
                                 .child(match waveform {
-                                    Some(data) => waveform::view(data, state, presentation, cx),
+                                    Some(data) => {
+                                        waveform::view(data, state, presentation, can_edit, cx)
+                                    }
                                     None => self.track_waveform_status(state, cx),
                                 }),
                         ),

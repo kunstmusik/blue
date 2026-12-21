@@ -48,7 +48,7 @@ impl Workbench {
         };
         let view = panel.sound_object.clone();
         view.update(cx, |view, cx| {
-            if view.cancel_jmask_drag() {
+            if view.cancel_jmask_drag() || view.cancel_waveform_drag() {
                 cx.notify();
             }
         });

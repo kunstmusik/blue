@@ -1,5 +1,6 @@
 use blue_data::project::{
-    AudioRepairReplacement, ChangeKind, EditError, ProjectDocument, ProjectOperation,
+    AudioRepairReplacement, ChangeKind, EditError, HostReply, HostRequest, ProjectDocument,
+    ProjectOperation,
 };
 
 const XML: &str = include_str!("../../../fixtures/mixer-track-audio-interleaved.blue");
@@ -149,4 +150,110 @@ fn repair_applies_selected_paths_once_and_restores_exact_graph_and_keys() {
     assert_eq!(reapplied.kind, ChangeKind::AudioAssetsRelinked);
     assert_eq!(save(&doc), saved);
     assert_eq!(doc.keyed_score_timeline(), changed);
+}
+
+#[test]
+fn phase169_repairs_frozen_sources_and_shared_definitions_without_rekeying() {
+    const PLACE: &str = include_str!("../../../fixtures/sine.blue");
+    let xml = PLACE
+        .replacen(
+            "</soundLayer>",
+            r#"<soundObject type="FrozenSoundObject"><name>Frozen study</name>
+            <subjectiveDuration>1</subjectiveDuration><numChannels>2</numChannels><frozenWaveFileName>freeze0.wav</frozenWaveFileName>
+            <soundObject type="AudioFile"><subjectiveDuration>1</subjectiveDuration><soundFileName>thaw.wav</soundFileName></soundObject>
+            </soundObject>
+            <soundObject type="Instance"><subjectiveDuration>1</subjectiveDuration><soundObjectReference soundObjectLibraryID="0"/></soundObject>
+            </soundLayer>"#,
+            1,
+        )
+        .replacen(
+            "<score>",
+            r#"<soundObjectLibrary>
+            <soundObject type="AudioFile"><name>Shared recording</name>
+            <subjectiveDuration>1</subjectiveDuration><soundFileName>library.wav</soundFileName></soundObject>
+            </soundObjectLibrary><score>"#,
+            1,
+        );
+    let mut doc = load(&xml);
+    assert_eq!(
+        doc.repairable_audio_paths(),
+        ["freeze0.wav", "thaw.wav", "library.wav"]
+    );
+    let before = save(&doc);
+    let id = doc.project_sound_objects()[0].id.clone();
+    let linked = doc.project_sound_objects()[0].linked_instance_count;
+    assert_eq!(linked, 1);
+    let mut mono = replacement("freeze0.wav", 2.);
+    mono.channels = 1;
+    let invalid = repair(&doc, vec![replacement("library.wav", 2.), mono]);
+    assert_eq!(
+        doc.submit(invalid).unwrap_err(),
+        EditError::FrozenMediaChannels
+    );
+    assert_eq!(save(&doc), before);
+    assert_eq!(doc.revision(), 0);
+
+    let mut frozen = replacement("freeze0.wav", 2.);
+    frozen.replacement_path = "media/frozen.wav".into();
+    let mut private = replacement("thaw.wav", 2.);
+    private.replacement_path = "media/thaw.wav".into();
+    let valid = repair(&doc, vec![frozen, private, replacement("library.wav", 2.)]);
+    let changed = doc.submit(valid).unwrap().unwrap();
+    assert_eq!(changed.kind, ChangeKind::AudioAssetsRelinked);
+    let post = save(&doc);
+    let reopened = load(&post);
+    assert_eq!(save(&reopened), post);
+    assert_eq!(
+        reopened.repairable_audio_paths(),
+        [
+            "media/frozen.wav",
+            "media/thaw.wav",
+            "media/replacement.wav"
+        ]
+    );
+    assert_eq!(reopened.project_sound_objects()[0].id, id);
+    assert_eq!(
+        reopened.project_sound_objects()[0].linked_instance_count,
+        linked
+    );
+    assert!(post.contains("<numChannels>2</numChannels>"));
+    let verify_generation = |doc: &ProjectDocument, active_path: &str, absent: &str| {
+        for disk in [false, true] {
+            let csd = doc
+                .compile_with_host(disk, &mut |request| {
+                    let HostRequest::Audio { path } = request else {
+                        panic!("unexpected request: {request:?}");
+                    };
+                    assert!(
+                        path == active_path || path == "media/replacement.wav",
+                        "{path}"
+                    );
+                    Ok(HostReply::Audio {
+                        path,
+                        channels: 2,
+                        sample_rate: 48_000,
+                        frames: 96_000,
+                    })
+                })
+                .unwrap();
+            assert!(csd.contains(active_path));
+            assert!(csd.contains("media/replacement.wav"));
+            assert!(!csd.contains(absent));
+        }
+    };
+    verify_generation(&reopened, "media/frozen.wav", "media/thaw.wav");
+    let mut unfrozen = reopened;
+    let key = unfrozen.keyed_score_timeline()[0].layers[0].objects[1]
+        .key
+        .to_opaque_id();
+    assert_eq!(
+        unfrozen
+            .submit(unfrozen.unfreeze_operation(key))
+            .unwrap_err(),
+        EditError::FreezeOriginal
+    );
+    let redo = doc.replay(&changed.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), post);
 }

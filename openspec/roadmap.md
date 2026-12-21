@@ -324,7 +324,7 @@ Use the Phase 165 findings to set priorities. Before expanding the Workbench, re
 - **[Phase 166](specs/desktop-workbench/evidence.md#phase-166-score-object-xml-export-and-compound-meter). Score authoring.** Single-object XML export and mixed-meter snap regressions. Host-assisted PolyObject duration and additional transform and timing workflows remain open.
 - **[Phase 167](specs/project-editing/evidence.md#phase-167-bsb-bank-sizing). BSB controls and geometry.** Reversible horizontal and vertical slider-bank counts. Dropdown option editing, line and XY workflows, and native font, group, zoom and hit testing comparisons remain open.
 - **[Phase 168](specs/desktop-workbench/evidence.md#phase-168-detached-bluex7-library-metadata). Specialized library editors.** Detached BlueX7 voice metadata and same-name isolation. Full voice editing, structured SoundObjects, effects and embedded UDOs remain open.
-- **Phase 169. Audio editing.** Check waveform boundary handles at fine sample resolution and seconds/beats displays. Extend missing-media discovery to Frozen objects and library assets. Confirm relinked sources after reopening.
+- **[Phase 169](specs/desktop-workbench/evidence.md#phase-169-waveform-source-trim-and-stored-audio-repair). Audio editing.** Source ruler units, bounded waveform trim and Frozen and project-library asset repair. Physical single-frame control, legacy looping handles and repaired audio output qualification remain open.
 - **Phase 170. Rendering.** Qualify additional formats, advanced render commands and external player configuration separately. Extend Freeze progress, cancellation and reversible coverage to additional object families.
 
 #### Live performance and desktop workflows

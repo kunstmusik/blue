@@ -1,9 +1,12 @@
 //! A viewport projects the waveform, passage and ruler in source seconds.
+mod edges;
 use super::{Selection, SoundObjectEditor, State, WaveformPreview};
 use crate::style::{palette, unit};
 use blue_data::project::TrackClipDetails;
 use blue_host::AudioWaveform;
+pub(super) use edges::Gesture;
 use gpui_kit::{
+    base::Selectable,
     component::{Disableable, Sizable, Size as ButtonSize, button::Button},
     prelude::FluentBuilder,
     *,
@@ -14,6 +17,7 @@ use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
 pub(super) struct Viewport {
     zoom: f64,
     start: f64,
+    ruler: Ruler,
 }
 
 impl Default for Viewport {
@@ -21,8 +25,15 @@ impl Default for Viewport {
         Self {
             zoom: 1.,
             start: 0.,
+            ruler: Ruler::Seconds,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ruler {
+    Seconds,
+    Beats,
 }
 
 #[derive(Clone, Copy)]
@@ -34,9 +45,21 @@ enum ViewEdit {
     },
     Pan(f64),
     Reset,
+    Ruler(Ruler),
 }
 
 impl Viewport {
+    pub(super) fn for_clip(clip: &TrackClipDetails) -> Self {
+        Self {
+            ruler: if clip.media.synchronized && calibration(clip).is_some() {
+                Ruler::Beats
+            } else {
+                Ruler::Seconds
+            },
+            ..Self::default()
+        }
+    }
+
     fn range(self, duration: f64) -> Range<f64> {
         let span = duration / self.zoom;
         let start = self.start.clamp(0., duration - span);
@@ -47,7 +70,11 @@ impl Viewport {
         let before = self.range(duration);
         let span = before.end - before.start;
         match edit {
-            ViewEdit::Reset => *self = Self::default(),
+            ViewEdit::Reset => {
+                self.zoom = 1.;
+                self.start = 0.;
+            }
+            ViewEdit::Ruler(ruler) => self.ruler = ruler,
             ViewEdit::Pan(amount) => self.start = before.start + amount * span,
             ViewEdit::Zoom {
                 factor,
@@ -85,9 +112,13 @@ impl SoundObjectEditor {
         let Some(WaveformPreview::Ready(waveform)) = &state.waveform else {
             return false;
         };
+        if matches!(edit, ViewEdit::Ruler(Ruler::Beats)) && calibration(&state.clip).is_none() {
+            return false;
+        }
         let before = state.viewport;
         state.viewport.apply(edit, waveform.duration_seconds);
         if before != state.viewport {
+            state.range_drag = None;
             cx.notify();
         }
         true
@@ -110,6 +141,32 @@ impl SoundObjectEditor {
                 }))
         };
         let zoom = state.viewport.zoom;
+        let beat_ruler = state.viewport.ruler == Ruler::Beats && calibration(&state.clip).is_some();
+        let ruler_button = |id: &'static str,
+                            label: &'static str,
+                            accessible: &'static str,
+                            mode: Ruler,
+                            selected: bool,
+                            disabled: bool| {
+            let selection = selection.clone();
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .with_size(ButtonSize::Small)
+                .outline()
+                .label(label)
+                .selected(selected)
+                .accessibility_label(accessible)
+                .disabled(disabled)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.change_track_view(
+                        &selection,
+                        presentation,
+                        ViewEdit::Ruler(mode),
+                        window,
+                        cx,
+                    );
+                }))
+        };
         div()
             .flex()
             .gap(unit(2.))
@@ -142,6 +199,22 @@ impl SoundObjectEditor {
                 },
                 zoom >= 32.,
             ))
+            .child(ruler_button(
+                "track-wave-ruler-seconds",
+                "Sec",
+                "Waveform ruler in seconds",
+                Ruler::Seconds,
+                !beat_ruler,
+                false,
+            ))
+            .child(ruler_button(
+                "track-wave-ruler-beats",
+                "Beats",
+                "Waveform ruler in source beats",
+                Ruler::Beats,
+                beat_ruler,
+                calibration(&state.clip).is_none(),
+            ))
     }
 }
 
@@ -149,22 +222,19 @@ pub(super) fn view(
     source: Arc<AudioWaveform>,
     state: &State,
     presentation: u64,
+    can_edit: bool,
     cx: &Context<SoundObjectEditor>,
 ) -> Div {
     let duration = source.duration_seconds;
     let viewport = state.viewport.range(duration);
     let span = viewport.end - viewport.start;
     let ranges = passage(&state.clip, duration);
-    let step = ruler_step(span);
-    let precision = if step < 1. {
-        (-step.log10().floor()).clamp(1., 6.) as usize
-    } else {
-        1
-    };
-    let first = (viewport.start / step).ceil() * step;
-    let ticks = (0..=7)
-        .map(|i| first + i as f64 * step)
-        .take_while(|v| *v < viewport.end);
+    let editable = can_edit && state.clip.media.source_end_seconds.is_some() && span > 0.;
+    let source_end = state.source_end().unwrap_or(duration).min(duration);
+    let endpoints = state.clip.media.source_start_seconds..source_end;
+    let selection_for_edges = state.selection.clone();
+    let owner = cx.weak_entity();
+    let ticks = ruler_ticks(&state.clip, state.viewport.ruler, &viewport, duration);
     let ruler = div()
         .relative()
         .h(unit(21.))
@@ -174,22 +244,33 @@ pub(super) fn view(
         .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(palette::PANEL_HEADER))
         .text_color(rgb(palette::MUTED))
-        .children(ticks.map(|second| {
-            div()
-                .absolute()
-                .left(relative(((second - viewport.start) / span) as f32))
-                .top_0()
-                .h_full()
-                .px(unit(4.))
-                .border_l_1()
-                .border_color(rgb(palette::SURFACE_EDGE))
-                .child(format!("{second:.precision$}s"))
-        }));
+        .children(
+            ticks
+                .into_iter()
+                .enumerate()
+                .map(|(index, (second, label))| {
+                    div()
+                        .debug_selector({
+                            let label = label.clone();
+                            move || format!("track-wave-tick-{index}-{label}")
+                        })
+                        .absolute()
+                        .left(relative(((second - viewport.start) / span) as f32))
+                        .top_0()
+                        .h_full()
+                        .px(unit(4.))
+                        .border_l_1()
+                        .border_color(rgb(palette::SURFACE_EDGE))
+                        .child(label)
+                }),
+        );
     let sampled = source.sampled;
     let selection = state.selection.clone();
     let geometry = Rc::new(Cell::new(None::<Bounds<Pixels>>));
     let measured = geometry.clone();
     let visible = viewport.clone();
+    let edge_view = visible.clone();
+    let rate = source.sample_rate;
     let pan = |id: &'static str,
                label: &'static str,
                title: &'static str,
@@ -216,6 +297,9 @@ pub(super) fn view(
         .child(ruler)
         .child(
             div()
+                .id("track-wave-source")
+                .debug_selector(|| "track-wave-source".into())
+                .track_focus(&state.wave_focus)
                 .relative()
                 .flex_1()
                 .min_h_0()
@@ -246,10 +330,46 @@ pub(super) fn view(
                 }))
                 .child(
                     canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _| {
+                        move |bounds, window, _| {
+                            (editable && endpoints.start < endpoints.end).then(|| {
+                                let plot = edges::Plot {
+                                    bounds,
+                                    visible: edge_view.clone(),
+                                    source: endpoints.clone(),
+                                    duration,
+                                    rate,
+                                };
+                                let hitboxes = plot.hitboxes(window);
+                                (plot, hitboxes)
+                            })
+                        },
+                        move |bounds, handles, window, cx| {
                             measured.set(Some(bounds));
-                            paint(bounds, &source, &visible, &ranges, window);
+                            let preview = owner.upgrade().and_then(|editor| {
+                                let track = editor.read(cx).track_clip.as_ref()?;
+                                track
+                                    .range_drag
+                                    .as_ref()?
+                                    .preview(track, window)
+                                    .map(|range| [Some(range.clone()), None])
+                            });
+                            paint(
+                                bounds,
+                                &source,
+                                &visible,
+                                preview.as_ref().unwrap_or(&ranges),
+                                window,
+                            );
+                            if let Some((plot, hitboxes)) = handles {
+                                edges::input(
+                                    owner.clone(),
+                                    selection_for_edges,
+                                    presentation,
+                                    plot,
+                                    hitboxes,
+                                    window,
+                                );
+                            }
                         },
                     )
                     .absolute()
@@ -300,6 +420,63 @@ pub(super) fn view(
                     )),
             )
         })
+}
+
+fn calibration(clip: &TrackClipDetails) -> Option<f64> {
+    clip.media
+        .source_bpm
+        .filter(|bpm| bpm.is_finite() && *bpm > 0.)
+}
+
+fn ruler_ticks(
+    clip: &TrackClipDetails,
+    ruler: Ruler,
+    viewport: &Range<f64>,
+    duration: f64,
+) -> Vec<(f64, String)> {
+    let span = viewport.end - viewport.start;
+    if let Ruler::Beats = ruler
+        && let Some(bpm) = calibration(clip)
+    {
+        let seconds_per_beat = 60. / bpm;
+        let source_start = clip.media.source_start_seconds;
+        let source_end = clip
+            .media
+            .source_end_seconds
+            .unwrap_or(duration)
+            .min(duration);
+        let stride = ((span / (6. * seconds_per_beat)).log2().ceil())
+            .max(0.)
+            .exp2();
+        let first =
+            (((viewport.start - source_start) / seconds_per_beat).max(0.) / stride).ceil() * stride;
+        let last = (viewport.end.min(source_end) - source_start) / seconds_per_beat;
+        if !stride.is_finite() || last >= (1_u64 << 53) as f64 {
+            return Vec::new();
+        }
+        return (0..=7)
+            .map(|index| first + index as f64 * stride)
+            .take_while(|beat| *beat <= last + 1e-9)
+            .map(|beat| {
+                (
+                    source_start + beat * seconds_per_beat,
+                    format!("{:.0}", beat + 1.),
+                )
+            })
+            .collect();
+    }
+    let step = ruler_step(span);
+    let precision = if step < 1. {
+        (-step.log10().floor()).clamp(1., 6.) as usize
+    } else {
+        1
+    };
+    let first = (viewport.start / step).ceil() * step;
+    (0..=7)
+        .map(|index| first + index as f64 * step)
+        .take_while(|second| *second < viewport.end)
+        .map(|second| (second, format!("{second:.precision$}s")))
+        .collect()
 }
 
 fn ruler_step(duration: f64) -> f64 {

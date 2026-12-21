@@ -263,6 +263,11 @@ impl SoundObjectEditor {
                     cx.stop_propagation();
                     return;
                 }
+                if editor.waveform_drag_focused(window) && editor.cancel_waveform_drag() {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if editor.cancel_line_edit(window, cx)
                     || editor.cancel_sequence_field(window, cx)
                     || editor.cancel_machine_edit(window, cx)
@@ -355,6 +360,7 @@ impl SoundObjectEditor {
             self.cancel_object_test(cx);
             self.cancel_line_drag();
             self.cancel_jmask_drag();
+            self.cancel_waveform_drag();
             self.cancel_machine_automation_drag();
             self.sync_machine_mount(cx);
             self.observe_audio(cx);
