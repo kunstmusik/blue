@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { describe, expect, it } from 'vite-plus/test';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { CODE_REPOSITORY_ROOT_ID, createEmptyCodeRepositoryDocument } from '@blue/data';
 import { CodeRepositoryRepository } from './repository';
 import { createCodeRepositoryTestDirectory } from './test-helpers';
@@ -16,6 +17,46 @@ describe('CodeRepositoryRepository', () => {
       expect(snapshot.initialized).toBe(false);
     } finally {
       repo.close();
+    }
+  });
+
+  it('reads the tree, revision, and initialized flag from the same commit', () => {
+    const dir = createCodeRepositoryTestDirectory();
+    const reader = CodeRepositoryRepository.open(dir.databasePath);
+    const writer = CodeRepositoryRepository.open(dir.databasePath);
+    try {
+      const prepare = DatabaseSync.prototype.prepare;
+      vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementationOnce(function (
+        this: DatabaseSync,
+        sql,
+      ) {
+        const statement = prepare.call(this, sql);
+        const all = statement.all.bind(statement);
+        vi.spyOn(statement, 'all').mockImplementationOnce((...args) => {
+          const rows = all(...args);
+          // Publish after the reader has fetched its tree and before it builds the snapshot.
+          writer.createGroup(CODE_REPOSITORY_ROOT_ID, 'concurrent group', 0);
+          return rows;
+        });
+        return statement;
+      });
+
+      const stale = reader.getSnapshot();
+      expect(stale.root.children).toEqual([]);
+      expect(stale.contentRevision).toBe(0);
+      expect(stale.initialized).toBe(false);
+      expect(() => reader.commitDraft(stale.contentRevision, stale.root)).toThrow(
+        /revision-conflict/,
+      );
+      const current = reader.getSnapshot();
+      expect(current.root.children?.[0]?.name).toBe('concurrent group');
+      expect(current.contentRevision).toBe(1);
+      expect(current.initialized).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      reader.close();
+      writer.close();
+      dir.cleanup();
     }
   });
 
