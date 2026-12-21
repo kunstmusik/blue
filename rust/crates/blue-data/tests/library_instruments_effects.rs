@@ -1,7 +1,7 @@
 use blue_data::project::{
-    ArrangementEdit, BsbEdit, BsbKind, EditError, InstrumentClipboard, MixerEdit, MixerTap,
-    ProjectDocument, ProjectOperation, ResourceKind, ResourceOrigin, ResourceSource,
-    read_resource_xml,
+    ArrangementEdit, BsbEdit, BsbInterface, BsbKind, BsbWidget, EditError, InstrumentClipboard,
+    MixerEdit, MixerTap, ProjectDocument, ProjectOpcodeEdit, ProjectOperation, ResourceKind,
+    ResourceOrigin, ResourceSource, read_resource_xml,
 };
 
 const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
@@ -338,4 +338,372 @@ fn library_effect_checks_missing_destinations_and_does_not_execute_code() {
             .xml()
             .contains("this_is_only_authored_text")
     );
+}
+
+const NESTED_BSB_VOICE_ORIGINAL: &str =
+    "kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult\nxout aSig";
+const NESTED_BSB_VOICE_EDITED: &str =
+    "kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult * 2\nxout aSig";
+const NESTED_BSB_SOURCE_IDS: [&str; 7] = [
+    "lib-outer-group",
+    "lib-inner-group",
+    "lib-freq-knob",
+    "lib-mult-dd",
+    "lib-amp-knob",
+    "lib-param-freq",
+    "lib-param-amp",
+];
+
+fn nested_bsb_library_xml() -> String {
+    format!(
+        r#"<instrument type="blue.orchestra.BlueSynthBuilder" editEnabled="false">
+  <name>Nested Synth</name>
+  <comment>Structured library fixture</comment>
+  <instrumentText>aTone VoiceTone &lt;freq&gt;, &lt;mult&gt;, &lt;amp&gt;
+outs aTone, aTone</instrumentText>
+  <graphicInterface editEnabled="false">
+    <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+      <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="lib-outer-group">
+        <x>12</x><y>12</y><groupName>Voice</groupName><height>120</height><width>260</width>
+        <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="lib-inner-group">
+          <x>10</x><y>10</y><groupName>Controls</groupName><height>96</height><width>236</width>
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="lib-freq-knob">
+            <objectName>freq</objectName><x>10</x><y>10</y><minimum>200</minimum><maximum>1000</maximum><value>440</value>
+            <label>Freq</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>
+            <valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>
+          </bsbObject>
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBDropdown" version="2" uniqueId="lib-mult-dd">
+            <objectName>mult</objectName><x>82</x><y>18</y><selectedIndex>0</selectedIndex><automationAllowed>false</automationAllowed>
+            <bsbDropdownItemList>
+              <bsbDropdownItem uniqueId="opt-unison"><name>Unison</name><value>1</value></bsbDropdownItem>
+              <bsbDropdownItem uniqueId="opt-fifth"><name>Fifth</name><value>1.5</value></bsbDropdownItem>
+            </bsbDropdownItemList>
+          </bsbObject>
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="lib-amp-knob">
+            <objectName>amp</objectName><x>162</x><y>10</y><minimum>0</minimum><maximum>0.5</maximum><value>0.12</value>
+            <label>Amp</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>
+            <valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>
+          </bsbObject>
+        </bsbObject>
+      </bsbObject>
+    </bsbObject>
+  </graphicInterface>
+  <parameterList>
+    <parameter name="freq" uniqueId="lib-param-freq" min="200" max="1000" value="440" bdresolution="-1" automationEnabled="false"/>
+    <parameter name="amp" uniqueId="lib-param-amp" min="0" max="0.5" value="0.12" bdresolution="-1" automationEnabled="false"/>
+  </parameterList>
+  <presetGroup name="Presets">
+    <presetGroup name="Tones">
+      <preset name="Base" uniqueId="preset-base">
+        <setting name="freq">ver2:440</setting>
+        <setting name="mult">id:opt-unison</setting>
+        <setting name="amp">ver2:0.12</setting>
+      </preset>
+      <preset name="High" uniqueId="preset-high">
+        <setting name="freq">ver2:300</setting>
+        <setting name="mult">id:opt-fifth</setting>
+        <setting name="amp">ver2:0.16</setting>
+      </preset>
+    </presetGroup>
+  </presetGroup>
+  <opcodeList>
+    <udo><style>CLASSIC</style><opcodeName>VoiceTone</opcodeName><outTypes>a</outTypes><inTypes>kik</inTypes>
+      <codeBody>{NESTED_BSB_VOICE_ORIGINAL}</codeBody>
+      <comments>Local voice oscillator</comments></udo>
+  </opcodeList>
+</instrument>"#
+    )
+}
+
+fn nested_bsb_state(interface: &BsbInterface) -> (Vec<String>, f64, usize, f64) {
+    let [outer] = interface.widgets.as_slice() else {
+        panic!("expected outer group");
+    };
+    let BsbKind::Group {
+        title,
+        children: outer_children,
+        ..
+    } = &outer.kind
+    else {
+        panic!("expected outer BSBGroup");
+    };
+    assert_eq!(title, "Voice");
+    let [inner] = outer_children.as_slice() else {
+        panic!("expected inner group");
+    };
+    let BsbKind::Group {
+        title, children, ..
+    } = &inner.kind
+    else {
+        panic!("expected inner BSBGroup");
+    };
+    assert_eq!(title, "Controls");
+    let find = |name: &str| -> &BsbWidget {
+        children
+            .iter()
+            .find(|w| w.name == name)
+            .unwrap_or_else(|| panic!("missing widget {name}"))
+    };
+    let freq_w = find("freq");
+    let BsbKind::Knob {
+        value: freq,
+        binding: freq_binding,
+        ..
+    } = &freq_w.kind
+    else {
+        panic!("expected freq knob");
+    };
+    let mult_w = find("mult");
+    let BsbKind::Dropdown {
+        selected_index,
+        items,
+        ..
+    } = &mult_w.kind
+    else {
+        panic!("expected mult dropdown");
+    };
+    let option_ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(option_ids, ["opt-unison", "opt-fifth"]);
+    let amp_w = find("amp");
+    let BsbKind::Knob {
+        value: amp,
+        binding: amp_binding,
+        ..
+    } = &amp_w.kind
+    else {
+        panic!("expected amp knob");
+    };
+    let ids = vec![
+        outer.id.clone(),
+        inner.id.clone(),
+        freq_w.id.clone(),
+        freq_binding.parameter_id.clone().expect("freq param id"),
+        mult_w.id.clone(),
+        amp_w.id.clone(),
+        amp_binding.parameter_id.clone().expect("amp param id"),
+    ];
+    (ids, *freq, *selected_index, *amp)
+}
+
+#[test]
+fn structured_bsb_library_instrument_two_copies_isolate_presets_udos_csd_and_undo_redo() {
+    let xml = nested_bsb_library_xml();
+    let clipboard = InstrumentClipboard::from_library_xml(&xml).unwrap();
+    let detached_before = clipboard.xml().to_owned();
+    let mut document = load(STUDY);
+    let anchor = document.instrument_targets()[0].id.clone();
+
+    let paste = |after: &str| ArrangementEdit::Paste {
+        insert_after: Some(after.into()),
+        clipboard: clipboard.clone(),
+    };
+    let paste1 = document
+        .submit(ProjectOperation::Arrangement(
+            document.arrangement_patch(paste(&anchor)),
+        ))
+        .unwrap()
+        .unwrap();
+    let first = document.instrument_targets()[1].id.clone();
+    let after_paste1 = save(&document);
+    let paste2 = document
+        .submit(ProjectOperation::Arrangement(
+            document.arrangement_patch(paste(&first)),
+        ))
+        .unwrap()
+        .unwrap();
+    let second = document.instrument_targets()[2].id.clone();
+    let after_paste2 = save(&document);
+
+    assert_ne!(first, second);
+    let (ids1, freq1, mult1, amp1) = nested_bsb_state(&document.bsb_interface(&first).unwrap());
+    let (ids2, freq2, mult2, amp2) = nested_bsb_state(&document.bsb_interface(&second).unwrap());
+    assert_eq!((freq1, mult1, amp1), (440.0, 0, 0.12));
+    assert_eq!((freq2, mult2, amp2), (440.0, 0, 0.12));
+    let mut persistent = std::collections::HashSet::new();
+    for id in ids1.iter().chain(ids2.iter()) {
+        assert!(
+            !NESTED_BSB_SOURCE_IDS.contains(&id.as_str()),
+            "source ID leaked into copy: {id}"
+        );
+        assert!(
+            persistent.insert(id.as_str()),
+            "duplicate persistent ID: {id}"
+        );
+    }
+    assert_eq!(persistent.len(), 14);
+    let udo1 = document.instrument_opcode_state(&first).unwrap().opcodes[0]
+        .id
+        .clone();
+    let udo2 = document.instrument_opcode_state(&second).unwrap().opcodes[0]
+        .id
+        .clone();
+    assert_ne!(udo1, udo2);
+
+    let recall = document
+        .submit(ProjectOperation::Arrangement(document.arrangement_patch(
+            ArrangementEdit::Bsb {
+                target: first.clone(),
+                edit: BsbEdit::Recall {
+                    preset: "preset-high".into(),
+                },
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let after_recall = save(&document);
+    let udo_edit = document
+        .submit(ProjectOperation::Arrangement(document.arrangement_patch(
+            ArrangementEdit::Opcode {
+                target: first.clone(),
+                edit: ProjectOpcodeEdit::Edit {
+                    id: udo1.clone(),
+                    name: None,
+                    inputs: None,
+                    out_types: None,
+                    code: Some(NESTED_BSB_VOICE_EDITED.into()),
+                    comments: None,
+                },
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let after_edit = save(&document);
+
+    // Copy 1 reflects preset + edited UDO; Copy 2 and detached clipboard are untouched.
+    let i1 = document.bsb_interface(&first).unwrap();
+    assert_eq!(i1.selected_preset_id.as_deref(), Some("preset-high"));
+    assert_eq!(nested_bsb_state(&i1), (ids1.clone(), 300.0, 1, 0.16));
+    assert_eq!(
+        document.instrument_opcode_state(&first).unwrap().opcodes[0].code,
+        NESTED_BSB_VOICE_EDITED
+    );
+    let i2 = document.bsb_interface(&second).unwrap();
+    assert_eq!(i2.selected_preset_id, None);
+    assert_eq!(nested_bsb_state(&i2), (ids2.clone(), 440.0, 0, 0.12));
+    assert_eq!(
+        document.instrument_opcode_state(&second).unwrap().opcodes[0].code,
+        NESTED_BSB_VOICE_ORIGINAL
+    );
+    assert_eq!(clipboard.xml(), detached_before);
+
+    // Both disk and realtime CSD isolate UDOs, automation init values, and dropdown expansions.
+    let disk_csd = document.to_disk_csd().unwrap();
+    let rt_csd = document.to_realtime_playback_csd().unwrap().csd_text;
+    for csd in [&disk_csd, &rt_csd] {
+        assert_two_copy_bsb_csd(csd);
+    }
+
+    // Re-exported standalone copies load cleanly without source IDs and keep per-copy edits.
+    let exported1 = document.copy_library_instrument(&first).unwrap();
+    let exported2 = document.copy_library_instrument(&second).unwrap();
+    for exported in [&exported1, &exported2] {
+        standalone(ResourceKind::Instrument, exported.xml());
+        for source in NESTED_BSB_SOURCE_IDS {
+            assert!(!exported.xml().contains(source), "leaked {source}");
+        }
+    }
+    assert!(exported1.xml().contains("kFreq * iMult * 2"));
+    assert!(
+        exported1
+            .xml()
+            .contains(r#"currentPresetUniqueId="preset-high""#)
+    );
+    assert!(exported2.xml().contains("poscil kAmp, kFreq * iMult\n"));
+    assert!(!exported2.xml().contains("kFreq * iMult * 2"));
+    assert!(
+        !exported2
+            .xml()
+            .contains(r#"currentPresetUniqueId="preset-high""#)
+    );
+
+    // Reopen preserves canonical XML and CSD byte-for-byte.
+    let reopened = load(&after_edit);
+    assert_eq!(save(&reopened), after_edit);
+    assert_eq!(reopened.to_disk_csd().unwrap(), disk_csd);
+    assert_eq!(
+        after_edit,
+        include_str!("../../../fixtures/structured-bsb-two-copy-rust.blue")
+    );
+
+    // Full undo/redo chain across edit -> recall -> paste2 -> paste1.
+    let r_udo = document.replay(&udo_edit.inverse).unwrap();
+    assert_eq!(save(&document), after_recall);
+    let r_recall = document.replay(&recall.inverse).unwrap();
+    assert_eq!(save(&document), after_paste2);
+    let r_paste2 = document.replay(&paste2.inverse).unwrap();
+    assert_eq!(save(&document), after_paste1);
+    let r_paste1 = document.replay(&paste1.inverse).unwrap();
+    assert_eq!(document.instrument_targets().len(), 1);
+    document.replay(&r_paste1.inverse).unwrap();
+    assert_eq!(save(&document), after_paste1);
+    document.replay(&r_paste2.inverse).unwrap();
+    assert_eq!(save(&document), after_paste2);
+    document.replay(&r_recall.inverse).unwrap();
+    assert_eq!(save(&document), after_recall);
+    document.replay(&r_udo.inverse).unwrap();
+    assert_eq!(save(&document), after_edit);
+}
+
+fn extract_block<'a>(csd: &'a str, start_prefix: &str, end_marker: &str) -> &'a str {
+    let start = csd
+        .find(start_prefix)
+        .unwrap_or_else(|| panic!("missing block starting with {start_prefix:?} in:\n{csd}"));
+    let rest = &csd[start..];
+    let end = rest
+        .find(end_marker)
+        .unwrap_or_else(|| panic!("missing end marker {end_marker:?} after {start_prefix:?}"));
+    &rest[..end + end_marker.len()]
+}
+
+fn assert_two_copy_bsb_csd(csd: &str) {
+    let mut inits = std::collections::HashMap::new();
+    for line in csd.lines().map(str::trim) {
+        if let Some((var, val)) = line.split_once(" init ")
+            && var.starts_with("gk_blue_auto")
+        {
+            assert!(
+                inits.insert(var.trim(), val.trim()).is_none(),
+                "duplicate init {var}"
+            );
+        }
+    }
+
+    let udo1 = extract_block(csd, "opcode VoiceTone,a,kik", "endop");
+    let udo2 = extract_block(csd, "opcode uniqueUDO0,a,kik", "endop");
+    assert!(udo1.contains("kFreq * iMult * 2"), "{udo1}");
+    assert!(udo2.contains("poscil kAmp, kFreq * iMult\n"), "{udo2}");
+    assert!(!udo2.contains("kFreq * iMult * 2"), "{udo2}");
+
+    let instr2 = extract_block(csd, "instr 2\t;Nested Synth", "endin");
+    let instr3 = extract_block(csd, "instr 3\t;Nested Synth", "endin");
+    let check_call = |block: &str, opcode: &str, mult: &str, freq: &str, amp: &str| {
+        let line = block
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with(&format!("aTone {opcode} ")))
+            .unwrap_or_else(|| panic!("missing call to {opcode} in:\n{block}"));
+        let args: Vec<&str> = line
+            .strip_prefix(&format!("aTone {opcode} "))
+            .unwrap()
+            .split(',')
+            .map(str::trim)
+            .collect();
+        assert_eq!(args.len(), 3, "unexpected args in {line}");
+        assert_eq!(inits.get(args[0]).copied(), Some(freq), "freq arg {line}");
+        assert_eq!(args[1], mult, "mult arg {line}");
+        assert_eq!(inits.get(args[2]).copied(), Some(amp), "amp arg {line}");
+        assert_ne!(args[0], args[2]);
+    };
+    check_call(instr2, "VoiceTone", "1.5", "300", "0.16");
+    check_call(instr3, "uniqueUDO0", "1", "440", "0.12");
+}
+
+#[test]
+fn structured_bsb_library_instrument_rejects_malformed_xml() {
+    let malformed = nested_bsb_library_xml().replace(
+        "<comments>Local voice oscillator</comments>",
+        "<unexpectedTag>nope</unexpectedTag>",
+    );
+    assert!(InstrumentClipboard::from_library_xml(&malformed).is_err());
+    assert!(InstrumentClipboard::from_library_xml("<instrument><broken").is_err());
 }

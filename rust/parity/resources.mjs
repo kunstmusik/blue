@@ -16,8 +16,65 @@ const instrument =
   '</opcodeList></instrument>';
 const phrase =
   '<soundObject type="blue.soundObject.GenericScore"><name>Scale</name><scoreText> i1 0 2 550 0.25 </scoreText></soundObject>';
+const nestedLibrarySynth =
+  '<instrument type="blue.orchestra.BlueSynthBuilder" editEnabled="false">' +
+  '<name>Nested Synth</name>' +
+  '<comment>Structured library fixture</comment>' +
+  '<instrumentText>aTone VoiceTone &lt;freq&gt;, &lt;mult&gt;, &lt;amp&gt;\nouts aTone, aTone</instrumentText>' +
+  '<graphicInterface editEnabled="false">' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="lib-outer-group">' +
+  '<x>12</x><y>12</y><groupName>Voice</groupName><height>120</height><width>260</width>' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="lib-inner-group">' +
+  '<x>10</x><y>10</y><groupName>Controls</groupName><height>96</height><width>236</width>' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="lib-freq-knob">' +
+  '<objectName>freq</objectName><x>10</x><y>10</y><minimum>200</minimum><maximum>1000</maximum><value>440</value>' +
+  '<label>Freq</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>' +
+  '<valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>' +
+  '</bsbObject>' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBDropdown" version="2" uniqueId="lib-mult-dd">' +
+  '<objectName>mult</objectName><x>82</x><y>18</y><selectedIndex>0</selectedIndex><automationAllowed>false</automationAllowed>' +
+  '<bsbDropdownItemList>' +
+  '<bsbDropdownItem uniqueId="opt-unison"><name>Unison</name><value>1</value></bsbDropdownItem>' +
+  '<bsbDropdownItem uniqueId="opt-fifth"><name>Fifth</name><value>1.5</value></bsbDropdownItem>' +
+  '</bsbDropdownItemList>' +
+  '</bsbObject>' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="lib-amp-knob">' +
+  '<objectName>amp</objectName><x>162</x><y>10</y><minimum>0</minimum><maximum>0.5</maximum><value>0.12</value>' +
+  '<label>Amp</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>' +
+  '<valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>' +
+  '</bsbObject>' +
+  '</bsbObject>' +
+  '</bsbObject>' +
+  '</bsbObject>' +
+  '</graphicInterface>' +
+  '<parameterList>' +
+  '<parameter name="freq" uniqueId="lib-param-freq" min="200" max="1000" value="440" bdresolution="-1" automationEnabled="false"/>' +
+  '<parameter name="amp" uniqueId="lib-param-amp" min="0" max="0.5" value="0.12" bdresolution="-1" automationEnabled="false"/>' +
+  '</parameterList>' +
+  '<presetGroup name="Presets">' +
+  '<presetGroup name="Tones">' +
+  '<preset name="Base" uniqueId="preset-base">' +
+  '<setting name="freq">ver2:440</setting>' +
+  '<setting name="mult">id:opt-unison</setting>' +
+  '<setting name="amp">ver2:0.12</setting>' +
+  '</preset>' +
+  '<preset name="High" uniqueId="preset-high">' +
+  '<setting name="freq">ver2:300</setting>' +
+  '<setting name="mult">id:opt-fifth</setting>' +
+  '<setting name="amp">ver2:0.16</setting>' +
+  '</preset>' +
+  '</presetGroup>' +
+  '</presetGroup>' +
+  '<opcodeList>' +
+  '<udo><style>CLASSIC</style><opcodeName>VoiceTone</opcodeName><outTypes>a</outTypes><inTypes>kik</inTypes>' +
+  '<codeBody>kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult\nxout aSig</codeBody>' +
+  '<comments>Local voice oscillator</comments></udo>' +
+  '</opcodeList>' +
+  '</instrument>';
 const inputs = [
   ['instrument', instrument],
+  ['instrument', nestedLibrarySynth],
   [
     'instrument',
     builder(

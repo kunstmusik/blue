@@ -36,7 +36,14 @@ before(async () => {
             export { UnifiedLibraryRepositoryClient } from './${electronLibrary}/repository-client';
             export { openUnifiedLibraryRepository } from './${electronLibrary}/startup';
             export { UnifiedLibraryImportExportService } from './${electronLibrary}/import-export-service';
-            export { classifyLibraryPayload, parseRawXmlDocument } from '@blue/data';
+            export {
+              BlueData,
+              classifyLibraryPayload,
+              copyInstrumentForProject,
+              parseRawXmlDocument,
+              readProjectXml,
+              readResourceXml,
+            } from '@blue/data';
           `,
           resolveDir: root,
           sourcefile: 'electron-fixture.ts',
@@ -1295,4 +1302,322 @@ test('recoverable missing store state accepts an empty backup and suppresses Jav
   await recovery.exited;
   const reopened = await electronClient(t, damaged);
   assert.equal((await reopened.getSnapshot()).itemCounts.instrument, 0);
+});
+
+const nestedBsbXml =
+  '<instrument type="blue.orchestra.BlueSynthBuilder" editEnabled="false">' +
+  '<name>Nested Synth</name>' +
+  '<comment>Structured library fixture</comment>' +
+  '<instrumentText>aTone VoiceTone &lt;freq&gt;, &lt;mult&gt;, &lt;amp&gt;\nouts aTone, aTone</instrumentText>' +
+  '<graphicInterface editEnabled="false">' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="lib-outer-group">' +
+  '<x>12</x><y>12</y><groupName>Voice</groupName><height>120</height><width>260</width>' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="lib-inner-group">' +
+  '<x>10</x><y>10</y><groupName>Controls</groupName><height>96</height><width>236</width>' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="lib-freq-knob">' +
+  '<objectName>freq</objectName><x>10</x><y>10</y><minimum>200</minimum><maximum>1000</maximum><value>440</value>' +
+  '<label>Freq</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>' +
+  '<valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>' +
+  '</bsbObject>' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBDropdown" version="2" uniqueId="lib-mult-dd">' +
+  '<objectName>mult</objectName><x>82</x><y>18</y><selectedIndex>0</selectedIndex><automationAllowed>false</automationAllowed>' +
+  '<bsbDropdownItemList>' +
+  '<bsbDropdownItem uniqueId="opt-unison"><name>Unison</name><value>1</value></bsbDropdownItem>' +
+  '<bsbDropdownItem uniqueId="opt-fifth"><name>Fifth</name><value>1.5</value></bsbDropdownItem>' +
+  '</bsbDropdownItemList>' +
+  '</bsbObject>' +
+  '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="lib-amp-knob">' +
+  '<objectName>amp</objectName><x>162</x><y>10</y><minimum>0</minimum><maximum>0.5</maximum><value>0.12</value>' +
+  '<label>Amp</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>' +
+  '<valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>' +
+  '</bsbObject>' +
+  '</bsbObject>' +
+  '</bsbObject>' +
+  '</bsbObject>' +
+  '</graphicInterface>' +
+  '<parameterList>' +
+  '<parameter name="freq" uniqueId="lib-param-freq" min="200" max="1000" value="440" bdresolution="-1" automationEnabled="false"/>' +
+  '<parameter name="amp" uniqueId="lib-param-amp" min="0" max="0.5" value="0.12" bdresolution="-1" automationEnabled="false"/>' +
+  '</parameterList>' +
+  '<presetGroup name="Presets">' +
+  '<presetGroup name="Tones">' +
+  '<preset name="Base" uniqueId="preset-base">' +
+  '<setting name="freq">ver2:440</setting>' +
+  '<setting name="mult">id:opt-unison</setting>' +
+  '<setting name="amp">ver2:0.12</setting>' +
+  '</preset>' +
+  '<preset name="High" uniqueId="preset-high">' +
+  '<setting name="freq">ver2:300</setting>' +
+  '<setting name="mult">id:opt-fifth</setting>' +
+  '<setting name="amp">ver2:0.16</setting>' +
+  '</preset>' +
+  '</presetGroup>' +
+  '</presetGroup>' +
+  '<opcodeList>' +
+  '<udo><style>CLASSIC</style><opcodeName>VoiceTone</opcodeName><outTypes>a</outTypes><inTypes>kik</inTypes>' +
+  '<codeBody>kFreq, iMult, kAmp xin\naSig poscil kAmp, kFreq * iMult\nxout aSig</codeBody>' +
+  '<comments>Local voice oscillator</comments></udo>' +
+  '</opcodeList>' +
+  '</instrument>';
+
+function collectBsbWidgets(group, out = []) {
+  for (const widget of group.getChildren()) {
+    out.push(widget);
+    if (typeof widget.getChildren === 'function') collectBsbWidgets(widget, out);
+  }
+  return out;
+}
+
+function findPresetByName(group, name) {
+  for (const preset of group.getPresets()) {
+    if (preset.getPresetName() === name) return preset;
+  }
+  for (const sub of group.getSubGroups()) {
+    const found = findPresetByName(sub, name);
+    if (found) return found;
+  }
+  return null;
+}
+
+function extractCsdBlock(csd, startPrefix, endMarker) {
+  const start = csd.indexOf(startPrefix);
+  assert.ok(start >= 0, `missing block starting with ${startPrefix} in:\n${csd}`);
+  const end = csd.indexOf(endMarker, start);
+  assert.ok(end >= 0, `missing end marker ${endMarker} after ${startPrefix}`);
+  return csd.slice(start, end + endMarker.length);
+}
+
+function assertTwoCopyCsd(csd) {
+  const inits = new Map();
+  for (const raw of csd.split('\n')) {
+    const line = raw.trim();
+    const match = /^(gk_blue_auto\d+)\s+init\s+(\S+)$/.exec(line);
+    if (match) {
+      assert.ok(!inits.has(match[1]), `duplicate init for ${match[1]}`);
+      inits.set(match[1], match[2]);
+    }
+  }
+  const udo1 = extractCsdBlock(csd, 'opcode VoiceTone,a,kik', 'endop');
+  const udo2 = extractCsdBlock(csd, 'opcode uniqueUDO0,a,kik', 'endop');
+  assert.match(udo1, /kFreq \* iMult \* 2/);
+  assert.match(udo2, /poscil kAmp, kFreq \* iMult\n/);
+  assert.doesNotMatch(udo2, /kFreq \* iMult \* 2/);
+
+  const instr2 = extractCsdBlock(csd, 'instr 2\t;Nested Synth', 'endin');
+  const instr3 = extractCsdBlock(csd, 'instr 3\t;Nested Synth', 'endin');
+  const checkCall = (block, opcode, mult, freq, amp) => {
+    const line = block
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.startsWith(`aTone ${opcode} `));
+    assert.ok(line, `missing call to ${opcode} in:\n${block}`);
+    const args = line.slice(`aTone ${opcode} `.length).split(',').map((s) => s.trim());
+    assert.equal(args.length, 3, line);
+    assert.equal(inits.get(args[0]), freq, line);
+    assert.equal(args[1], mult, line);
+    assert.equal(inits.get(args[2]), amp, line);
+    assert.notEqual(args[0], args[2]);
+  };
+  checkCall(instr2, 'VoiceTone', '1.5', '300', '0.16');
+  checkCall(instr3, 'uniqueUDO0', '1', '440', '0.12');
+}
+
+test('structured BSB library instrument round-trips through Electron and Rust-canonical two-copy projects', async (t) => {
+  const paths = await profile();
+  const fromElectron = await electronClient(t, paths);
+  const fromHelper = helper(t, paths);
+  const root = await fromHelper.request('getRoot', 'instrument');
+  const stored = await fromHelper.request('createItem', {
+    libraryType: 'instrument',
+    parentId: root.id,
+    displayName: 'Nested Synth',
+    payloadXml: nestedBsbXml,
+  });
+  const storedPayload = await fromElectron.getItemPayload(stored.id);
+  assert.equal(storedPayload.payloadXml, nestedBsbXml);
+
+  const loadedResource = electron.readResourceXml('instrument', storedPayload.payloadXml, {
+    kind: 'library',
+    label: 'Nested Synth',
+  });
+  assert.equal(loadedResource.ok, true, JSON.stringify(loadedResource.diagnostics));
+  assert.deepEqual(loadedResource.diagnostics, []);
+
+  const baseProjectXml =
+    '<blueData version="2.10.1">' +
+    '<projectProperties>' +
+    '<sampleRate>44100</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>' +
+    '<diskSampleRate>44100</diskSampleRate><diskKsmps>1</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>' +
+    '</projectProperties>' +
+    '<arrangement/>' +
+    '<score><soundObject type="blue.soundObject.PolyObject">' +
+    '<startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>' +
+    '<subjectiveDuration type="BEATS"><csoundBeats>2</csoundBeats></subjectiveDuration>' +
+    '<name>Score</name><timeBehavior>2</timeBehavior>' +
+    '<soundLayer name="Layer 1"><soundObject type="blue.soundObject.GenericScore">' +
+    '<startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>' +
+    '<subjectiveDuration type="BEATS"><csoundBeats>2</csoundBeats></subjectiveDuration>' +
+    '<name>Notes</name><score>i2 0.25 0.5\ni3 1 0.5</score>' +
+    '</soundObject></soundLayer></soundObject></score>' +
+    '</blueData>';
+  const projectRead = electron.readProjectXml(baseProjectXml, {
+    kind: 'project',
+    label: 'two-copy.blue',
+  });
+  assert.equal(projectRead.ok, true, JSON.stringify(projectRead.diagnostics));
+  const project = projectRead.value;
+  const copy1 = electron.copyInstrumentForProject(loadedResource.value);
+  const copy2 = electron.copyInstrumentForProject(loadedResource.value);
+  project.getArrangement().addInstrument(copy1, '2');
+  project.getArrangement().addInstrument(copy2, '3');
+
+  const highPreset = findPresetByName(copy1.getPresetGroup(), 'High');
+  assert.ok(highPreset, 'expected nested High preset on copy 1');
+  assert.equal(copy1.applyPreset(highPreset.getUniqueId()), true);
+  const copy1Op = copy1.getOpcodeList().getOpcode(0);
+  copy1Op.setCode(copy1Op.getCode().replace('kFreq * iMult', 'kFreq * iMult * 2'));
+
+  const savedXml = project.saveToString();
+  const reloadedRead = electron.readProjectXml(savedXml, {
+    kind: 'project',
+    label: 'two-copy-reloaded.blue',
+  });
+  assert.equal(reloadedRead.ok, true, JSON.stringify(reloadedRead.diagnostics));
+  assert.deepEqual(reloadedRead.diagnostics, []);
+
+  const reloaded = reloadedRead.value;
+  const r1 = reloaded.getArrangement().getInstrumentById('2');
+  const r2 = reloaded.getArrangement().getInstrumentById('3');
+  const w1 = collectBsbWidgets(r1.getGraphicInterface().getRootGroup());
+  const w2 = collectBsbWidgets(r2.getGraphicInterface().getRootGroup());
+  assert.equal(w1.length, 5);
+  assert.equal(w2.length, 5);
+  const ids1 = new Set(w1.map((w) => w.id));
+  const ids2 = new Set(w2.map((w) => w.id));
+  assert.equal(ids1.size, 5);
+  assert.equal(ids2.size, 5);
+  for (const id of ids1) assert.ok(!ids2.has(id), `shared widget id ${id}`);
+  for (const id of [...ids1, ...ids2]) assert.ok(!id.startsWith('lib-'), `leaked lib id ${id}`);
+
+  const p1 = r1.getParameters();
+  const p2 = r2.getParameters();
+  const paramIds1 = p1.map((p) => p.getUniqueId());
+  const paramIds2 = p2.map((p) => p.getUniqueId());
+  for (const id of paramIds1) assert.ok(!paramIds2.includes(id), `shared param id ${id}`);
+  for (const id of [...paramIds1, ...paramIds2]) {
+    assert.ok(!id.startsWith('lib-'), `leaked lib param id ${id}`);
+  }
+  assert.deepEqual(
+    p1.map((p) => [p.getName(), p.getFixedValue()]),
+    [
+      ['freq', 300],
+      ['amp', 0.16],
+    ],
+  );
+  assert.deepEqual(
+    p2.map((p) => [p.getName(), p.getFixedValue()]),
+    [
+      ['freq', 440],
+      ['amp', 0.12],
+    ],
+  );
+  assert.equal(w1.find((w) => w.objectName === 'mult').selectedIndex, 1);
+  assert.equal(w2.find((w) => w.objectName === 'mult').selectedIndex, 0);
+  assert.match(r1.getOpcodeList().getOpcode(0).getCode(), /kFreq \* iMult \* 2/);
+  assert.doesNotMatch(r2.getOpcodeList().getOpcode(0).getCode(), /\* 2/);
+  assertTwoCopyCsd(reloaded.toCSD());
+  assertTwoCopyCsd(reloaded.toDiskCSD());
+
+  // Electron rekeys preset and dropdown item IDs on duplication.
+  const electronDd1 = w1.find((w) => w.objectName === 'mult');
+  const electronDd2 = w2.find((w) => w.objectName === 'mult');
+  assert.notEqual(electronDd1.dropdownItems[0].uniqueId, 'opt-unison');
+  assert.notEqual(electronDd1.dropdownItems[0].uniqueId, electronDd2.dropdownItems[0].uniqueId);
+  const electronHigh1 = findPresetByName(r1.getPresetGroup(), 'High');
+  const electronHigh2 = findPresetByName(r2.getPresetGroup(), 'High');
+  assert.notEqual(electronHigh1.getUniqueId(), 'preset-high');
+  assert.notEqual(electronHigh1.getUniqueId(), electronHigh2.getUniqueId());
+
+  // SQLite library node revision and payload XML remain completely untouched.
+  assert.deepEqual(await fromElectron.getNode(stored.id), stored);
+  assert.deepEqual(await fromElectron.getItemPayload(stored.id), storedPayload);
+
+  // Real Rust-canonical two-copy project (preserving per-instrument dropdown item & preset IDs)
+  // loads and re-saves cleanly in live TypeScript with zero error diagnostics and isolated CSD.
+  const rustProjectXml = await readFile(
+    fileURLToPath(new URL('../fixtures/structured-bsb-two-copy-rust.blue', import.meta.url)),
+    'utf8',
+  );
+  const rustRead = electron.readProjectXml(rustProjectXml, {
+    kind: 'project',
+    label: 'structured-bsb-two-copy-rust.blue',
+  });
+  assert.equal(rustRead.ok, true, JSON.stringify(rustRead.diagnostics));
+  assert.deepEqual(rustRead.diagnostics, []);
+  const rustProject = rustRead.value;
+  const rc1 = rustProject.getArrangement().getInstrumentById('2');
+  const rc2 = rustProject.getArrangement().getInstrumentById('3');
+  const rw1 = collectBsbWidgets(rc1.getGraphicInterface().getRootGroup());
+  const rw2 = collectBsbWidgets(rc2.getGraphicInterface().getRootGroup());
+  assert.deepEqual(
+    rw1.map((w) => w.id),
+    [
+      'library-instrument-2-0',
+      'library-instrument-2-1',
+      'library-instrument-2-2',
+      'library-instrument-2-3',
+      'library-instrument-2-4',
+    ],
+  );
+  assert.deepEqual(
+    rw2.map((w) => w.id),
+    [
+      'library-instrument-3-0',
+      'library-instrument-3-1',
+      'library-instrument-3-2',
+      'library-instrument-3-3',
+      'library-instrument-3-4',
+    ],
+  );
+  assert.deepEqual(
+    rw1.find((w) => w.objectName === 'mult').dropdownItems.map((i) => i.uniqueId),
+    ['opt-unison', 'opt-fifth'],
+  );
+  assert.deepEqual(
+    rw2.find((w) => w.objectName === 'mult').dropdownItems.map((i) => i.uniqueId),
+    ['opt-unison', 'opt-fifth'],
+  );
+  assert.deepEqual(
+    rc1.getParameters().map((p) => [p.getUniqueId(), p.getName(), p.getFixedValue()]),
+    [
+      ['library-instrument-2-parameter-0', 'freq', 300],
+      ['library-instrument-2-parameter-1', 'amp', 0.16],
+    ],
+  );
+  assert.deepEqual(
+    rc2.getParameters().map((p) => [p.getUniqueId(), p.getName(), p.getFixedValue()]),
+    [
+      ['library-instrument-3-parameter-0', 'freq', 440],
+      ['library-instrument-3-parameter-1', 'amp', 0.12],
+    ],
+  );
+  assert.equal(rw1.find((w) => w.objectName === 'mult').selectedIndex, 1);
+  assert.equal(rw2.find((w) => w.objectName === 'mult').selectedIndex, 0);
+  assert.match(rc1.getOpcodeList().getOpcode(0).getCode(), /kFreq \* iMult \* 2/);
+  assert.doesNotMatch(rc2.getOpcodeList().getOpcode(0).getCode(), /\* 2/);
+  assert.equal(rc1.getPresetGroup().getCurrentPresetUniqueId(), 'preset-high');
+  assert.equal(rc2.getPresetGroup().getCurrentPresetUniqueId(), '');
+  assertTwoCopyCsd(rustProject.toCSD());
+  assertTwoCopyCsd(rustProject.toDiskCSD());
+
+  const rustResavedXml = rustProject.saveToString();
+  const rustResavedRead = electron.readProjectXml(rustResavedXml, {
+    kind: 'project',
+    label: 'structured-bsb-two-copy-rust-resaved.blue',
+  });
+  assert.equal(rustResavedRead.ok, true, JSON.stringify(rustResavedRead.diagnostics));
+  assert.deepEqual(rustResavedRead.diagnostics, []);
+  assertTwoCopyCsd(rustResavedRead.value.toCSD());
+  assertTwoCopyCsd(rustResavedRead.value.toDiskCSD());
 });

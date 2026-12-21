@@ -1,0 +1,780 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Mixer insert study</title>
+    <author></author>
+    <notes></notes>
+    <sampleRate>44100</sampleRate>
+    <ksmps>64</ksmps>
+    <channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS>
+    <zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate>
+    <diskKsmps>1</diskKsmps>
+    <diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS>
+    <diskZeroDbFS>1</diskZeroDbFS>
+    <useAudioOut>true</useAudioOut>
+    <useAudioIn>false</useAudioIn>
+    <useMidiIn>false</useMidiIn>
+    <useMidiOut>false</useMidiOut>
+    <noteAmpsEnabled>true</noteAmpsEnabled>
+    <outOfRangeEnabled>true</outOfRangeEnabled>
+    <warningsEnabled>true</warningsEnabled>
+    <benchmarkEnabled>true</benchmarkEnabled>
+    <advancedSettings></advancedSettings>
+    <completeOverride>false</completeOverride>
+    <fileName></fileName>
+    <askOnRender>false</askOnRender>
+    <diskNoteAmpsEnabled>true</diskNoteAmpsEnabled>
+    <diskOutOfRangeEnabled>true</diskOutOfRangeEnabled>
+    <diskWarningsEnabled>true</diskWarningsEnabled>
+    <diskBenchmarkEnabled>true</diskBenchmarkEnabled>
+    <diskAdvancedSettings></diskAdvancedSettings>
+    <diskCompleteOverride>false</diskCompleteOverride>
+    <diskAlwaysRenderEntireProject>false</diskAlwaysRenderEntireProject>
+    <mediaFolder></mediaFolder>
+    <copyToMediaFileOnImport>true</copyToMediaFileOnImport>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Sine</name>
+        <comment></comment>
+        <globalOrc></globalOrc>
+        <globalSco></globalSco>
+        <instrumentText>aTone poscil 0.16, 440
+blueMixerOut aTone, aTone</instrumentText>
+        <opcodeList/>
+      </instrument>
+    </instrumentAssignment>
+    <instrumentAssignment arrangementId="2" isEnabled="true">
+      <instrument type="blue.orchestra.BlueSynthBuilder" enabled="true" editEnabled="false">
+        <name>Nested Synth</name>
+        <comment>Structured library fixture</comment>
+        <globalOrc></globalOrc>
+        <globalSco></globalSco>
+        <instrumentText>aTone VoiceTone &lt;freq&gt;, &lt;mult&gt;, &lt;amp&gt;
+outs aTone, aTone</instrumentText>
+        <alwaysOnInstrumentText></alwaysOnInstrumentText>
+        <graphicInterface editEnabled="false">
+          <gridSettings>
+            <width>10</width>
+            <height>10</height>
+            <gridStyle>NONE</gridStyle>
+            <snapGridEnabled>false</snapGridEnabled>
+          </gridSettings>
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <objectName></objectName>
+            <x>0</x>
+            <y>0</y>
+            <groupName>Group</groupName>
+            <titleEnabled>true</titleEnabled>
+            <width>20</width>
+            <height>20</height>
+            <backgroundColor>0x00000033</backgroundColor>
+            <borderColor>0x000000ff</borderColor>
+            <labelTextColor>0xffffffff</labelTextColor>
+            <font>
+              <name>Roboto</name>
+              <size>12.0</size>
+              <style>0</style>
+            </font>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="library-instrument-2-0">
+              <objectName></objectName>
+              <x>12</x>
+              <y>12</y>
+              <groupName>Voice</groupName>
+              <titleEnabled>true</titleEnabled>
+              <width>260</width>
+              <height>120</height>
+              <backgroundColor>0x00000033</backgroundColor>
+              <borderColor>0x000000ff</borderColor>
+              <labelTextColor>0xffffffff</labelTextColor>
+              <font>
+                <name>Roboto</name>
+                <size>12.0</size>
+                <style>0</style>
+              </font>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="library-instrument-2-1">
+                <objectName></objectName>
+                <x>10</x>
+                <y>10</y>
+                <groupName>Controls</groupName>
+                <titleEnabled>true</titleEnabled>
+                <width>236</width>
+                <height>96</height>
+                <backgroundColor>0x00000033</backgroundColor>
+                <borderColor>0x000000ff</borderColor>
+                <labelTextColor>0xffffffff</labelTextColor>
+                <font>
+                  <name>Roboto</name>
+                  <size>12.0</size>
+                  <style>0</style>
+                </font>
+                <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="library-instrument-2-2">
+                  <objectName>freq</objectName>
+                  <x>10</x>
+                  <y>10</y>
+                  <automationAllowed>true</automationAllowed>
+                  <minimum>200</minimum>
+                  <maximum>1000</maximum>
+                  <value>300</value>
+                  <knobWidth>60</knobWidth>
+                  <randomizable>true</randomizable>
+                  <valueDisplayEnabled>true</valueDisplayEnabled>
+                  <label>Freq</label>
+                  <labelEnabled>true</labelEnabled>
+                  <font>
+                    <name>Roboto</name>
+                    <size>12.0</size>
+                    <style>0</style>
+                  </font>
+                </bsbObject>
+                <bsbObject type="blue.orchestra.blueSynthBuilder.BSBDropdown" version="2" uniqueId="library-instrument-2-3">
+                  <objectName>mult</objectName>
+                  <x>82</x>
+                  <y>18</y>
+                  <automationAllowed>false</automationAllowed>
+                  <selectedIndex>1</selectedIndex>
+                  <fontSize>12</fontSize>
+                  <randomizable>true</randomizable>
+                  <bsbDropdownItemList>
+                    <bsbDropdownItem uniqueId="opt-unison">
+                      <name>Unison</name>
+                      <value>1</value>
+                    </bsbDropdownItem>
+                    <bsbDropdownItem uniqueId="opt-fifth">
+                      <name>Fifth</name>
+                      <value>1.5</value>
+                    </bsbDropdownItem>
+                  </bsbDropdownItemList>
+                </bsbObject>
+                <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="library-instrument-2-4">
+                  <objectName>amp</objectName>
+                  <x>162</x>
+                  <y>10</y>
+                  <automationAllowed>true</automationAllowed>
+                  <minimum>0</minimum>
+                  <maximum>0.5</maximum>
+                  <value>0.16</value>
+                  <knobWidth>60</knobWidth>
+                  <randomizable>true</randomizable>
+                  <valueDisplayEnabled>true</valueDisplayEnabled>
+                  <label>Amp</label>
+                  <labelEnabled>true</labelEnabled>
+                  <font>
+                    <name>Roboto</name>
+                    <size>12.0</size>
+                    <style>0</style>
+                  </font>
+                </bsbObject>
+              </bsbObject>
+            </bsbObject>
+          </bsbObject>
+        </graphicInterface>
+        <parameterList>
+          <parameter uniqueId="library-instrument-2-parameter-0" name="freq" label="" min="200.0" max="1000.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="300.0">
+            <line name="" version="2" max="1000.0" min="200.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+          </parameter>
+          <parameter uniqueId="library-instrument-2-parameter-1" name="amp" label="" min="0.0" max="0.5" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.16">
+            <line name="" version="2" max="0.5" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+          </parameter>
+        </parameterList>
+        <presetGroup name="Presets" currentPresetUniqueId="preset-high" currentPresetModified="false">
+          <presetGroup name="Tones" currentPresetModified="false">
+            <preset name="Base" uniqueId="preset-base">
+              <setting name="amp">ver2:0.12</setting>
+              <setting name="freq">ver2:440</setting>
+              <setting name="mult">id:opt-unison</setting>
+            </preset>
+            <preset name="High" uniqueId="preset-high">
+              <setting name="amp">ver2:0.16</setting>
+              <setting name="freq">ver2:300</setting>
+              <setting name="mult">id:opt-fifth</setting>
+            </preset>
+          </presetGroup>
+        </presetGroup>
+        <opcodeList>
+          <udo>
+            <style>CLASSIC</style>
+            <opcodeName>VoiceTone</opcodeName>
+            <outTypes>a</outTypes>
+            <inTypes>kik</inTypes>
+            <codeBody>kFreq, iMult, kAmp xin
+aSig poscil kAmp, kFreq * iMult * 2
+xout aSig</codeBody>
+            <comments>Local voice oscillator</comments>
+          </udo>
+        </opcodeList>
+      </instrument>
+    </instrumentAssignment>
+    <instrumentAssignment arrangementId="3" isEnabled="true">
+      <instrument type="blue.orchestra.BlueSynthBuilder" enabled="true" editEnabled="false">
+        <name>Nested Synth</name>
+        <comment>Structured library fixture</comment>
+        <globalOrc></globalOrc>
+        <globalSco></globalSco>
+        <instrumentText>aTone VoiceTone &lt;freq&gt;, &lt;mult&gt;, &lt;amp&gt;
+outs aTone, aTone</instrumentText>
+        <alwaysOnInstrumentText></alwaysOnInstrumentText>
+        <graphicInterface editEnabled="false">
+          <gridSettings>
+            <width>10</width>
+            <height>10</height>
+            <gridStyle>NONE</gridStyle>
+            <snapGridEnabled>false</snapGridEnabled>
+          </gridSettings>
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <objectName></objectName>
+            <x>0</x>
+            <y>0</y>
+            <groupName>Group</groupName>
+            <titleEnabled>true</titleEnabled>
+            <width>20</width>
+            <height>20</height>
+            <backgroundColor>0x00000033</backgroundColor>
+            <borderColor>0x000000ff</borderColor>
+            <labelTextColor>0xffffffff</labelTextColor>
+            <font>
+              <name>Roboto</name>
+              <size>12.0</size>
+              <style>0</style>
+            </font>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="library-instrument-3-0">
+              <objectName></objectName>
+              <x>12</x>
+              <y>12</y>
+              <groupName>Voice</groupName>
+              <titleEnabled>true</titleEnabled>
+              <width>260</width>
+              <height>120</height>
+              <backgroundColor>0x00000033</backgroundColor>
+              <borderColor>0x000000ff</borderColor>
+              <labelTextColor>0xffffffff</labelTextColor>
+              <font>
+                <name>Roboto</name>
+                <size>12.0</size>
+                <style>0</style>
+              </font>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="library-instrument-3-1">
+                <objectName></objectName>
+                <x>10</x>
+                <y>10</y>
+                <groupName>Controls</groupName>
+                <titleEnabled>true</titleEnabled>
+                <width>236</width>
+                <height>96</height>
+                <backgroundColor>0x00000033</backgroundColor>
+                <borderColor>0x000000ff</borderColor>
+                <labelTextColor>0xffffffff</labelTextColor>
+                <font>
+                  <name>Roboto</name>
+                  <size>12.0</size>
+                  <style>0</style>
+                </font>
+                <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="library-instrument-3-2">
+                  <objectName>freq</objectName>
+                  <x>10</x>
+                  <y>10</y>
+                  <automationAllowed>true</automationAllowed>
+                  <minimum>200</minimum>
+                  <maximum>1000</maximum>
+                  <value>440</value>
+                  <knobWidth>60</knobWidth>
+                  <randomizable>true</randomizable>
+                  <valueDisplayEnabled>true</valueDisplayEnabled>
+                  <label>Freq</label>
+                  <labelEnabled>true</labelEnabled>
+                  <font>
+                    <name>Roboto</name>
+                    <size>12.0</size>
+                    <style>0</style>
+                  </font>
+                </bsbObject>
+                <bsbObject type="blue.orchestra.blueSynthBuilder.BSBDropdown" version="2" uniqueId="library-instrument-3-3">
+                  <objectName>mult</objectName>
+                  <x>82</x>
+                  <y>18</y>
+                  <automationAllowed>false</automationAllowed>
+                  <selectedIndex>0</selectedIndex>
+                  <fontSize>12</fontSize>
+                  <randomizable>true</randomizable>
+                  <bsbDropdownItemList>
+                    <bsbDropdownItem uniqueId="opt-unison">
+                      <name>Unison</name>
+                      <value>1</value>
+                    </bsbDropdownItem>
+                    <bsbDropdownItem uniqueId="opt-fifth">
+                      <name>Fifth</name>
+                      <value>1.5</value>
+                    </bsbDropdownItem>
+                  </bsbDropdownItemList>
+                </bsbObject>
+                <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="library-instrument-3-4">
+                  <objectName>amp</objectName>
+                  <x>162</x>
+                  <y>10</y>
+                  <automationAllowed>true</automationAllowed>
+                  <minimum>0</minimum>
+                  <maximum>0.5</maximum>
+                  <value>0.12</value>
+                  <knobWidth>60</knobWidth>
+                  <randomizable>true</randomizable>
+                  <valueDisplayEnabled>true</valueDisplayEnabled>
+                  <label>Amp</label>
+                  <labelEnabled>true</labelEnabled>
+                  <font>
+                    <name>Roboto</name>
+                    <size>12.0</size>
+                    <style>0</style>
+                  </font>
+                </bsbObject>
+              </bsbObject>
+            </bsbObject>
+          </bsbObject>
+        </graphicInterface>
+        <parameterList>
+          <parameter uniqueId="library-instrument-3-parameter-0" name="freq" label="" min="200.0" max="1000.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="440.0">
+            <line name="" version="2" max="1000.0" min="200.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+          </parameter>
+          <parameter uniqueId="library-instrument-3-parameter-1" name="amp" label="" min="0.0" max="0.5" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.12">
+            <line name="" version="2" max="0.5" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+          </parameter>
+        </parameterList>
+        <presetGroup name="Presets" currentPresetModified="false">
+          <presetGroup name="Tones" currentPresetModified="false">
+            <preset name="Base" uniqueId="preset-base">
+              <setting name="amp">ver2:0.12</setting>
+              <setting name="freq">ver2:440</setting>
+              <setting name="mult">id:opt-unison</setting>
+            </preset>
+            <preset name="High" uniqueId="preset-high">
+              <setting name="amp">ver2:0.16</setting>
+              <setting name="freq">ver2:300</setting>
+              <setting name="mult">id:opt-fifth</setting>
+            </preset>
+          </presetGroup>
+        </presetGroup>
+        <opcodeList>
+          <udo>
+            <style>CLASSIC</style>
+            <opcodeName>VoiceTone</opcodeName>
+            <outTypes>a</outTypes>
+            <inTypes>kik</inTypes>
+            <codeBody>kFreq, iMult, kAmp xin
+aSig poscil kAmp, kFreq * iMult
+xout aSig</codeBody>
+            <comments>Local voice oscillator</comments>
+          </udo>
+        </opcodeList>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer panningEnabled="false" panLawDb="-3" panOffCenterBoost="false">
+    <enabled>true</enabled>
+    <enableMeters>false</enableMeters>
+    <meterProfile>peak-rms-linear-plus-6</meterProfile>
+    <channelList listName="Orchestra" list="channels">
+      <channel>
+        <name>1</name>
+        <outChannel>Master</outChannel>
+        <level>0.0</level>
+        <pan>0.5</pan>
+        <stereoPanMode>balance</stereoPanMode>
+        <panWidth>1.0</panWidth>
+        <dualPanLeft>0.0</dualPanLeft>
+        <dualPanRight>1.0</dualPanRight>
+        <muted>false</muted>
+        <solo>false</solo>
+        <effectsChain bin="pre"/>
+        <effectsChain bin="post"/>
+        <parameter uniqueId="library-transfer-7" name="Volume" label="dB" min="-96.0" max="12.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+          <line name="" version="2" max="12.0" min="-96.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="library-transfer-8" name="Pan" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.5">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="library-transfer-9" name="Width" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="library-transfer-10" name="Dual Left" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="library-transfer-11" name="Dual Right" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+      </channel>
+    </channelList>
+    <channelList listName="SubChannels" list="subChannels">
+      <channel>
+        <name>Bus</name>
+        <outChannel>Master</outChannel>
+        <level>0.0</level>
+        <pan>0.5</pan>
+        <stereoPanMode>balance</stereoPanMode>
+        <panWidth>1.0</panWidth>
+        <dualPanLeft>0.0</dualPanLeft>
+        <dualPanRight>1.0</dualPanRight>
+        <muted>false</muted>
+        <solo>false</solo>
+        <effectsChain bin="pre"/>
+        <effectsChain bin="post"/>
+        <parameter uniqueId="library-transfer-12" name="Volume" label="dB" min="-96.0" max="12.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+          <line name="" version="2" max="12.0" min="-96.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="library-transfer-13" name="Pan" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.5">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="library-transfer-14" name="Width" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="library-transfer-15" name="Dual Left" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="library-transfer-16" name="Dual Right" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+      </channel>
+    </channelList>
+    <channel>
+      <name>Master</name>
+      <outChannel>Master</outChannel>
+      <level>0.0</level>
+      <pan>0.5</pan>
+      <stereoPanMode>balance</stereoPanMode>
+      <panWidth>1.0</panWidth>
+      <dualPanLeft>0.0</dualPanLeft>
+      <dualPanRight>1.0</dualPanRight>
+      <muted>false</muted>
+      <solo>false</solo>
+      <effectsChain bin="pre">
+        <effect>
+          <style>CLASSIC</style>
+          <name>Gain</name>
+          <enabled>true</enabled>
+          <numIns>2</numIns>
+          <numOuts>2</numOuts>
+          <code>; Master Pre gain
+aout1 = ain1 * &lt;gain&gt;
+aout2 = ain2 * &lt;gain&gt;</code>
+          <comments>Master Pre gain. Same display name, independent instance.</comments>
+          <opcodeList>
+            <udo>
+              <style>CLASSIC</style>
+              <opcodeName>PreScale</opcodeName>
+              <outTypes>k</outTypes>
+              <inTypes>kk</inTypes>
+              <codeBody>kValue, kGain xin
+xout kValue * kGain</codeBody>
+              <comments>Pre example opcode.</comments>
+            </udo>
+          </opcodeList>
+          <graphicInterface editEnabled="false">
+            <gridSettings>
+              <width>10</width>
+              <height>10</height>
+              <gridStyle>NONE</gridStyle>
+              <snapGridEnabled>false</snapGridEnabled>
+            </gridSettings>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+              <objectName></objectName>
+              <x>0</x>
+              <y>0</y>
+              <groupName>Group</groupName>
+              <titleEnabled>true</titleEnabled>
+              <width>20</width>
+              <height>20</height>
+              <backgroundColor>0x00000033</backgroundColor>
+              <borderColor>0x000000ff</borderColor>
+              <labelTextColor>0xffffffff</labelTextColor>
+              <font>
+                <name>Roboto</name>
+                <size>12.0</size>
+                <style>0</style>
+              </font>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" version="2" uniqueId="pre-label">
+                <objectName></objectName>
+                <x>12</x>
+                <y>10</y>
+                <label>Master Pre</label>
+                <font>
+                  <name>Roboto</name>
+                  <size>12.0</size>
+                  <style>0</style>
+                </font>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="pre-knob">
+                <objectName>gain</objectName>
+                <x>12</x>
+                <y>36</y>
+                <automationAllowed>true</automationAllowed>
+                <minimum>0</minimum>
+                <maximum>1</maximum>
+                <value>0.25</value>
+                <knobWidth>60</knobWidth>
+                <randomizable>true</randomizable>
+                <valueDisplayEnabled>true</valueDisplayEnabled>
+                <label>Gain</label>
+                <labelEnabled>true</labelEnabled>
+                <font>
+                  <name>Roboto</name>
+                  <size>12.0</size>
+                  <style>0</style>
+                </font>
+              </bsbObject>
+            </bsbObject>
+          </graphicInterface>
+          <parameterList>
+            <parameter uniqueId="master-pre-gain" name="gain" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.25">
+              <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+            </parameter>
+          </parameterList>
+        </effect>
+      </effectsChain>
+      <effectsChain bin="post">
+        <effect>
+          <style>CLASSIC</style>
+          <name>Gain</name>
+          <enabled>true</enabled>
+          <numIns>2</numIns>
+          <numOuts>2</numOuts>
+          <code>; Master Post gain
+aout1 = ain1 * &lt;gain&gt;
+aout2 = ain2 * &lt;gain&gt;</code>
+          <comments>Master Post gain. Same display name, independent instance.</comments>
+          <opcodeList>
+            <udo>
+              <style>CLASSIC</style>
+              <opcodeName>PostScale</opcodeName>
+              <outTypes>k</outTypes>
+              <inTypes>kk</inTypes>
+              <codeBody>kValue, kGain xin
+xout kValue * kGain</codeBody>
+              <comments>Post example opcode.</comments>
+            </udo>
+          </opcodeList>
+          <graphicInterface editEnabled="false">
+            <gridSettings>
+              <width>10</width>
+              <height>10</height>
+              <gridStyle>NONE</gridStyle>
+              <snapGridEnabled>false</snapGridEnabled>
+            </gridSettings>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+              <objectName></objectName>
+              <x>0</x>
+              <y>0</y>
+              <groupName>Group</groupName>
+              <titleEnabled>true</titleEnabled>
+              <width>20</width>
+              <height>20</height>
+              <backgroundColor>0x00000033</backgroundColor>
+              <borderColor>0x000000ff</borderColor>
+              <labelTextColor>0xffffffff</labelTextColor>
+              <font>
+                <name>Roboto</name>
+                <size>12.0</size>
+                <style>0</style>
+              </font>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" version="2" uniqueId="post-label">
+                <objectName></objectName>
+                <x>12</x>
+                <y>10</y>
+                <label>Master Post</label>
+                <font>
+                  <name>Roboto</name>
+                  <size>12.0</size>
+                  <style>0</style>
+                </font>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="post-knob">
+                <objectName>gain</objectName>
+                <x>12</x>
+                <y>36</y>
+                <automationAllowed>true</automationAllowed>
+                <minimum>0</minimum>
+                <maximum>1</maximum>
+                <value>0.75</value>
+                <knobWidth>60</knobWidth>
+                <randomizable>true</randomizable>
+                <valueDisplayEnabled>true</valueDisplayEnabled>
+                <label>Gain</label>
+                <labelEnabled>true</labelEnabled>
+                <font>
+                  <name>Roboto</name>
+                  <size>12.0</size>
+                  <style>0</style>
+                </font>
+              </bsbObject>
+            </bsbObject>
+          </graphicInterface>
+          <parameterList>
+            <parameter uniqueId="master-post-gain" name="gain" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.75">
+              <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+            </parameter>
+          </parameterList>
+        </effect>
+      </effectsChain>
+      <parameter uniqueId="library-transfer-0" name="Volume" label="dB" min="-96.0" max="12.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+        <line name="" version="2" max="12.0" min="-96.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+      </parameter>
+      <parameter uniqueId="library-transfer-1" name="Pan" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.5">
+        <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+      </parameter>
+      <parameter uniqueId="library-transfer-2" name="Width" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+        <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+      </parameter>
+      <parameter uniqueId="library-transfer-3" name="Dual Left" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+        <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+      </parameter>
+      <parameter uniqueId="library-transfer-4" name="Dual Right" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+        <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+      </parameter>
+    </channel>
+    <extraRenderTime>0.0</extraRenderTime>
+  </mixer>
+  <tables></tables>
+  <soundObjectLibrary/>
+  <globalOrcSco>
+    <globalOrc></globalOrc>
+    <globalSco></globalSco>
+  </globalOrcSco>
+  <opcodeList/>
+  <liveData>
+    <commandLine>csound -Wdo devaudio -L stdin</commandLine>
+    <commandLineEnabled>false</commandLineEnabled>
+    <commandLineOverride>false</commandLineOverride>
+    <liveObjectBins columns="1" rows="8">
+      <bin>
+        <null/>
+        <null/>
+        <null/>
+        <null/>
+        <null/>
+        <null/>
+        <null/>
+        <null/>
+      </bin>
+    </liveObjectBins>
+    <liveObjectSetList/>
+    <repeat>4</repeat>
+    <tempo>60</tempo>
+    <repeatEnabled>false</repeatEnabled>
+    <liveCodeText></liveCodeText>
+  </liveData>
+  <score trackLayerMuteSoloMode="event">
+    <timeContext>
+      <tempoMap>
+        <enabled>false</enabled>
+        <visible>false</visible>
+        <tempoPoint tempo="60" curve="CONSTANT">
+          <timePosition type="BEATS">
+            <csoundBeats>0</csoundBeats>
+          </timePosition>
+        </tempoPoint>
+      </tempoMap>
+      <meterMap>
+        <measureMeterPair>
+          <measureNumber>1</measureNumber>
+          <meter>
+            <numBeats>4</numBeats>
+            <beatLength>4</beatLength>
+          </meter>
+        </measureMeterPair>
+      </meterMap>
+      <smpteFrameRate>24</smpteFrameRate>
+    </timeContext>
+    <timeState version="2">
+      <zoomIterations>0</zoomIterations>
+      <snapEnabled>false</snapEnabled>
+      <snapValue>BEAT</snapValue>
+      <timeDisplay>BEATS</timeDisplay>
+      <secondaryTimeDisplay>TIME</secondaryTimeDisplay>
+      <secondaryRulerEnabled>false</secondaryRulerEnabled>
+      <tempoRowVisible>true</tempoRowVisible>
+      <meterRowVisible>true</meterRowVisible>
+      <markersRowVisible>true</markersRowVisible>
+      <smpteFrameRate>24.0</smpteFrameRate>
+    </timeState>
+    <noteProcessorChain/>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS">
+        <csoundBeats>0</csoundBeats>
+      </startTime>
+      <subjectiveDuration type="BEATS">
+        <csoundBeats>1</csoundBeats>
+      </subjectiveDuration>
+      <name>Score</name>
+      <backgroundColor>6710937</backgroundColor>
+      <timeBehavior>2</timeBehavior>
+      <repeatPoint>-1.0</repeatPoint>
+      <noteProcessorChain/>
+      <defaultHeightIndex>0</defaultHeightIndex>
+      <timeState version="2">
+        <zoomIterations>0</zoomIterations>
+        <snapEnabled>false</snapEnabled>
+        <snapValue>BEAT</snapValue>
+        <timeDisplay>BEATS</timeDisplay>
+        <secondaryTimeDisplay>TIME</secondaryTimeDisplay>
+        <secondaryRulerEnabled>false</secondaryRulerEnabled>
+        <tempoRowVisible>true</tempoRowVisible>
+        <meterRowVisible>true</meterRowVisible>
+        <markersRowVisible>true</markersRowVisible>
+        <smpteFrameRate>24.0</smpteFrameRate>
+      </timeState>
+      <soundLayer name="Layer 1" muted="false" solo="false" heightIndex="0" automationSelectedIndex="-1">
+        <backgroundColor>-12566464</backgroundColor>
+        <noteProcessorChain/>
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS">
+            <csoundBeats>0</csoundBeats>
+          </startTime>
+          <subjectiveDuration type="BEATS">
+            <csoundBeats>1</csoundBeats>
+          </subjectiveDuration>
+          <name>Tone</name>
+          <backgroundColor>4210752</backgroundColor>
+          <timeBehavior>0</timeBehavior>
+          <repeatPoint>-1.0</repeatPoint>
+          <noteProcessorChain/>
+          <score>i1 0 0.5</score>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+  <scratchPadData>
+    <isWordWrapEnabled>true</isWordWrapEnabled>
+    <scratchText></scratchText>
+  </scratchPadData>
+  <noteProcessorChainMap/>
+  <renderStartTime>0</renderStartTime>
+  <renderEndTime>-1</renderEndTime>
+  <markersList/>
+  <loopRendering>false</loopRendering>
+  <midiInputProcessor>
+    <keyMapping>PCH</keyMapping>
+    <velMapping>MIDI</velMapping>
+    <pitchConstant></pitchConstant>
+    <ampConstant></ampConstant>
+    <scale>
+      <scaleName>12TET</scaleName>
+      <baseFrequency>261.625565</baseFrequency>
+      <octave>2</octave>
+      <ratios>
+        <ratio>1</ratio>
+        <ratio>1.0594630943592953</ratio>
+        <ratio>1.122462048309373</ratio>
+        <ratio>1.1892071150027212</ratio>
+        <ratio>1.2599210498948734</ratio>
+        <ratio>1.3348398541700346</ratio>
+        <ratio>1.4142135623730954</ratio>
+        <ratio>1.498307076876682</ratio>
+        <ratio>1.5874010519682</ratio>
+        <ratio>1.6817928305074297</ratio>
+        <ratio>1.7817974362806794</ratio>
+        <ratio>1.887748625363388</ratio>
+      </ratios>
+    </scale>
+  </midiInputProcessor>
+  <pluginData/>
+</blueData>

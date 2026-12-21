@@ -29,6 +29,16 @@ from `mixer-track-audio.blue` under the same license. Its first Track interleave
 two mono clips and two GenericScores. The first clip uses authored seconds with
 a 120 BPM tempo. The clips reference the same generated media as the base study.
 
+[structured-bsb-two-copy-rust.blue](structured-bsb-two-copy-rust.blue) is an
+original GPL-3.0-or-later Rust-canonical two-copy `BlueSynthBuilder` study
+derived from `mixer-insert-study.blue` by pasting two independent copies of
+`Nested Synth`, recalling nested preset `High` on Copy 1, and editing Copy 1's
+`VoiceTone` body to multiply frequency by `2`. The portable
+`library_instruments_effects` test asserts byte-for-byte equality with
+`blue-data`'s canonical serializer, and `rust/libraries/storage.test.mjs` loads
+and re-saves it through live Electron `@blue/data`. SHA-256
+`ea01d04e3213ad729660523649e9168d924545f7d58419f3d2e7ed943f76ea2c`.
+
 The portable tests, desktop tests and live differential checks use these shared
 projects. They contain Blue-authored test data under
 [GPL-3.0-or-later](../../LICENSE). This directory records the paths relative to the

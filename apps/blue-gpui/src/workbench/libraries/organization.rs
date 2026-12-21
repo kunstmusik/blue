@@ -354,6 +354,16 @@ impl Libraries {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn organization_status_text(&self) -> Option<&str> {
+        self.organization_status()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_failure(&self) -> bool {
+        self.failure.is_some()
+    }
+
     pub(super) fn organization_key(
         &mut self,
         event: &KeyDownEvent,
