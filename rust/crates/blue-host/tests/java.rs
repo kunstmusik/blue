@@ -467,3 +467,31 @@ fn machine_test_runs_only_the_active_score_language() {
         assert_eq!(doc.revision(), 0);
     }
 }
+
+#[test]
+#[ignore = "requires BLUE_JAVA_JAR"]
+fn python_processor_records_each_scope_once_in_render_order() {
+    let mut xml = SINE.to_owned();
+    for (anchor, digit) in [
+        ("<name>Sine Phrase</name>", 1),
+        ("<soundLayer name=\"Layer 1\">", 2),
+        ("<name>SoundObject Layer Group</name>", 3),
+        ("<score>", 4),
+    ] {
+        let chain = format!(
+            r#"<noteProcessorChain>
+        <noteProcessor type="blue.noteProcessor.PythonProcessor"><code>for note in noteList:
+    note.setPField(str(10 * int(float(note.getPField(4))) + {digit}), 4)</code></noteProcessor>
+        </noteProcessorChain>"#
+        );
+        xml = xml.replacen(anchor, &format!("{anchor}{chain}"), 1);
+    }
+    let document = load(&xml);
+    let saved = document.project().unwrap().checked_save_xml().unwrap();
+    let csd = compile(&load(&saved), false, &enabled(env::temp_dir())).unwrap();
+    assert!(csd.contains("i1\t0.0\t2\t4401234\t0.2"), "{csd}");
+    assert_eq!(
+        document.project().unwrap().checked_save_xml().unwrap(),
+        saved
+    );
+}

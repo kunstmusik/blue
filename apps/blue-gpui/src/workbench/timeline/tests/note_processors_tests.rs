@@ -15,16 +15,12 @@ fn open_root(view: &mut VisualTestContext) {
 
 fn click_add(view: &mut VisualTestContext, kind: NoteProcessorKind) {
     click(view, "processors-add");
-    let id = match kind {
-        NoteProcessorKind::Add => "processors-add-AddProcessor",
-        NoteProcessorKind::Multiply => "processors-add-MultiplyProcessor",
-        NoteProcessorKind::Retrograde => "processors-add-RetrogradeProcessor",
-        _ => unreachable!("test processor has no selector"),
-    };
-    let bounds = view
-        .debug_bounds(id)
-        .unwrap_or_else(|| panic!("Missing {id}"));
-    view.simulate_click(bounds.center(), Modifiers::default());
+    let index = NoteProcessorKind::ALL
+        .iter()
+        .position(|entry| *entry == kind)
+        .unwrap();
+    // The last families can be below the visible menu in a constrained frame.
+    view.simulate_keystrokes(&format!("{}enter", "down ".repeat(index + 1)));
     view.run_until_parked();
 }
 
@@ -116,7 +112,9 @@ fn score_chain_saves_in_order_and_recovers_after_validation(cx: &mut TestAppCont
 fn object_chain_draft_closes_when_its_captured_revision_changes(cx: &mut TestAppContext) {
     let (_dir, _, project, mut view) = setup(cx, TARGETS);
     open_first_object(&mut view);
-    click_add(&mut view, NoteProcessorKind::Retrograde);
+    click_add(&mut view, NoteProcessorKind::Python);
+    click(&mut view, "processor-edit-code");
+    assert!(view.debug_bounds("processor-code-dialog").is_some());
     let placement = cx.read(|cx| {
         let project = project.read(cx);
         let doc = project.history().unwrap().document();
@@ -146,6 +144,7 @@ fn object_chain_draft_closes_when_its_captured_revision_changes(cx: &mut TestApp
     });
     view.run_until_parked();
     assert!(view.debug_bounds("score-note-processor-dialog").is_none());
+    assert!(view.debug_bounds("processor-code-dialog").is_none());
     cx.read(|cx| {
         let project = project.read(cx);
         let history = project.history().unwrap();
@@ -326,4 +325,275 @@ fn nested_automation_blocks_removal_but_keeps_processor_menu(cx: &mut TestAppCon
         );
     });
     open_object(&mut view, "timeline-block-0-0-1");
+}
+
+#[gpui::test]
+fn processor_python_code_saves_to_the_chain_only_after_both_dialogs_accept(
+    cx: &mut TestAppContext,
+) {
+    const SOURCE: &str = "# keep this indentation\nfor note in notes:\n    print(note)\n";
+    let (dir, _, project, mut view) = setup(cx, TARGETS);
+    let state = |cx: &App| {
+        let doc = project.read(cx).history().unwrap().document();
+        (
+            doc.note_processor_chain(&NoteProcessorTarget::Score)
+                .unwrap(),
+            doc.revision(),
+        )
+    };
+    let before = cx.read(state);
+    open_root(&mut view);
+    click_add(&mut view, NoteProcessorKind::Python);
+    click(&mut view, "processor-edit-code");
+    assert!(view.debug_bounds("processor-code-dialog").is_some());
+    paste(&mut view, "processor-code-editor", "# cancelled draft");
+    click(&mut view, "processor-code-cancel");
+    assert!(view.debug_bounds("processor-code-dialog").is_none());
+    assert_eq!(cx.read(state), before);
+
+    // Reopening the child gets the pending chain, independent of a cancelled child draft.
+    click(&mut view, "processor-edit-code");
+    click(&mut view, "processor-code-save");
+    click(&mut view, "processors-save");
+    let default = NoteProcessorKind::Python.authored();
+    assert_eq!(cx.read(state), (vec![default], before.1 + 1));
+    open_root(&mut view);
+    click(&mut view, "processor-row-0");
+    click(&mut view, "processor-edit-code");
+    paste(&mut view, "processor-code-editor", SOURCE);
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("processor-code-dialog").is_none());
+    assert!(view.debug_bounds("score-note-processor-dialog").is_some());
+    assert_eq!(cx.read(state).1, before.1 + 1);
+    click(&mut view, "processors-save");
+    let authored = NoteProcessor::Python {
+        code: SOURCE.into(),
+    };
+    assert_eq!(cx.read(state), (vec![authored.clone()], before.1 + 2));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state).0, [NoteProcessorKind::Python.authored()]);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state).0.as_slice(), std::slice::from_ref(&authored));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = crate::project::ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(
+        reopened
+            .history()
+            .unwrap()
+            .document()
+            .note_processor_chain(&NoteProcessorTarget::Score)
+            .unwrap(),
+        [authored]
+    );
+}
+
+#[gpui::test]
+fn processor_preset_save_as_checks_draft_and_imports_a_detached_chain(cx: &mut TestAppContext) {
+    let (dir, _, project, mut view) = setup(cx, TARGETS);
+    let state = |cx: &App| {
+        let doc = project.read(cx).history().unwrap().document();
+        (
+            doc.note_processor_chain(&NoteProcessorTarget::Score)
+                .unwrap(),
+            doc.note_processor_presets(),
+            doc.revision(),
+        )
+    };
+    let initial = cx.read(state);
+    open_root(&mut view);
+    click_add(&mut view, NoteProcessorKind::Add);
+    replace_field(&mut view, "processor-value", "unfinished");
+    click(&mut view, "processors-save-as");
+    replace_field(&mut view, "processors-preset-name", "Reusable");
+    click(&mut view, "processors-preset-ok");
+    assert!(view.debug_bounds("processors-error").is_some());
+    assert_eq!(cx.read(state), initial);
+    replace_field(&mut view, "processor-value", "2");
+    click(&mut view, "processors-preset-ok");
+    assert!(view.debug_bounds("score-note-processor-dialog").is_some());
+    assert!(view.debug_bounds("processors-preset-name").is_none());
+    let preset = cx.read(state);
+    assert!(preset.0.is_empty());
+    assert_eq!(preset.1[0].name, "Reusable");
+    assert_eq!(
+        preset.1[0].processors,
+        [NoteProcessor::Add {
+            field: 4,
+            value: 2.
+        }]
+    );
+    assert_eq!(preset.2, initial.2 + 1);
+    click(&mut view, "processors-cancel");
+    assert_eq!(cx.read(state), preset);
+
+    open_root(&mut view);
+    click_add(&mut view, NoteProcessorKind::Multiply);
+    click(&mut view, "processors-import");
+    click(&mut view, "processors-import-Reusable");
+    replace_field(&mut view, "processor-value", "7");
+    click(&mut view, "processors-save");
+    let imported = cx.read(state);
+    assert_eq!(
+        imported.0,
+        [
+            NoteProcessorKind::Multiply.authored(),
+            NoteProcessor::Add {
+                field: 4,
+                value: 7.
+            }
+        ]
+    );
+    assert_eq!(imported.1, preset.1);
+    assert_eq!(imported.2, preset.2 + 1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(cx.read(state).0.is_empty());
+    assert_eq!(cx.read(state).1, preset.1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(cx.read(state).1.is_empty());
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state).0, imported.0);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = crate::project::ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(
+        reopened
+            .history()
+            .unwrap()
+            .document()
+            .note_processor_presets(),
+        preset.1
+    );
+}
+
+#[gpui::test]
+fn processor_tuning_ratios_are_read_only_and_base_frequency_must_be_positive(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::NoteProcessorTuning;
+    let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    let state = |cx: &App| {
+        let doc = project.read(cx).history().unwrap().document();
+        doc.note_processor_chain(&NoteProcessorTarget::Score)
+            .unwrap()
+    };
+    open_root(&mut view);
+    click_add(&mut view, NoteProcessorKind::Tuning);
+    assert!(view.debug_bounds("processor-scale-ratios").is_some());
+    paste(&mut view, "processor-scale-ratios", "9\n10");
+    replace_field(&mut view, "processor-base-frequency", "-20");
+    click(&mut view, "processors-save");
+    assert!(view.debug_bounds("processors-error").is_some());
+    assert!(cx.read(state).is_empty());
+    replace_field(&mut view, "processor-base-frequency", "440");
+    click(&mut view, "processors-save");
+    let NoteProcessor::Tuning {
+        field: 4,
+        tuning: NoteProcessorTuning::Embedded { mut scale },
+    } = NoteProcessorKind::Tuning.authored()
+    else {
+        panic!("Embedded tuning default")
+    };
+    scale.base_frequency = 440.;
+    assert_eq!(
+        cx.read(state),
+        [NoteProcessor::Tuning {
+            field: 4,
+            tuning: NoteProcessorTuning::Embedded { scale }
+        }]
+    );
+}
+
+#[gpui::test]
+fn processor_random_fields_keep_an_inactive_seed_and_validate_bounds(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    let state = |cx: &App| {
+        let doc = project.read(cx).history().unwrap().document();
+        doc.note_processor_chain(&NoteProcessorTarget::Score)
+            .unwrap()
+    };
+    open_root(&mut view);
+    click_add(&mut view, NoteProcessorKind::RandomAdd);
+    replace_field(&mut view, "processor-min", "2.5");
+    click(&mut view, "processors-save");
+    assert!(view.debug_bounds("processors-error").is_some());
+    assert!(cx.read(state).is_empty());
+    replace_field(&mut view, "processor-max", "3.5");
+    replace_field(&mut view, "processor-seed", "-9223372036854775808");
+    click(&mut view, "processor-use-seed");
+    click_add(&mut view, NoteProcessorKind::RandomMultiply);
+    replace_field(&mut view, "processor-pfield", "5");
+    replace_field(&mut view, "processor-seed", "93");
+    click(&mut view, "processors-save");
+    assert_eq!(
+        cx.read(state),
+        [
+            NoteProcessor::RandomAdd {
+                field: 4,
+                min: 2.5,
+                max: 3.5,
+                seed: "-9223372036854775808".into(),
+                seed_used: true,
+            },
+            NoteProcessor::RandomMultiply {
+                field: 5,
+                min: 0.,
+                max: 1.,
+                seed: "93".into(),
+                seed_used: false,
+            },
+        ]
+    );
+}
+
+#[gpui::test]
+fn processor_line_and_time_warp_fields_keep_order_and_reject_invalid_pairs(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    let state = |cx: &App| {
+        let doc = project.read(cx).history().unwrap().document();
+        doc.note_processor_chain(&NoteProcessorTarget::Score)
+            .unwrap()
+    };
+    open_root(&mut view);
+    click_add(&mut view, NoteProcessorKind::LineAdd);
+    replace_field(&mut view, "processor-line", "0 0 4 2");
+    click_add(&mut view, NoteProcessorKind::LineMultiply);
+    replace_field(&mut view, "processor-line", "0 1 4 2");
+    click_add(&mut view, NoteProcessorKind::TimeWarp);
+    replace_field(&mut view, "processor-time-warp", "0 60 4");
+    click(&mut view, "processors-save");
+    assert!(view.debug_bounds("processors-error").is_some());
+    assert!(cx.read(state).is_empty());
+    replace_field(&mut view, "processor-time-warp", "0 60 4 120");
+    click(&mut view, "processors-save");
+    assert_eq!(
+        cx.read(state),
+        [
+            NoteProcessor::LineAdd {
+                field: 4,
+                line: "0 0 4 2".into()
+            },
+            NoteProcessor::LineMultiply {
+                field: 4,
+                line: "0 1 4 2".into()
+            },
+            NoteProcessor::TimeWarp {
+                line: "0 60 4 120".into()
+            },
+        ]
+    );
 }

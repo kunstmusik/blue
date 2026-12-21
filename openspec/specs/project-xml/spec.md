@@ -241,3 +241,17 @@ Blue SHALL load and save the authored generator, mask, quantizer and accumulator
 
 - **WHEN** the seed is a signed 64-bit integer beyond the safe numeric range of a JavaScript number
 - **THEN** XML and typed editing preserve its exact decimal value and reject out-of-range values
+
+### Requirement: Random, line and time warp processor XML
+
+Blue SHALL load and write supported RandomAdd, RandomMultiply, LineAdd, LineMultiply and TimeWarp settings in active chains and named presets using the Electron XML contract.
+
+#### Scenario: Seed flag off
+
+- **WHEN** a valid random processor has a stored seed with seeding disabled
+- **THEN** the saved chain retains the seed and its disabled state
+
+#### Scenario: Line text
+
+- **WHEN** a supported time or value line contains significant whitespace
+- **THEN** loading and saving preserve the line text

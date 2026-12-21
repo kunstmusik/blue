@@ -468,3 +468,22 @@ Blue SHALL generate Machine Test output with the same supported runtime gates as
 
 - **WHEN** a supported Machine is tested
 - **THEN** preview notes use the detached placement and preserve the project and playback state
+
+### Requirement: Processor order and attachment scopes
+
+Blue SHALL verify processor semantics in Electron and portable Rust including chain order at Score, group, layer and placement scope.
+
+#### Scenario: Ordered arithmetic
+
+- **WHEN** two different scopes apply noncommuting operations
+- **THEN** generated notes observe the Electron order
+
+#### Scenario: Inactive chain
+
+- **WHEN** a processor occurs only in an unused preset or muted placement
+- **THEN** no host work is requested for it
+
+#### Scenario: Missing dependency
+
+- **WHEN** an active processor requires a missing scale or script runtime
+- **THEN** generation fails explicitly without a partial result

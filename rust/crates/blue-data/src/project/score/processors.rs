@@ -1,8 +1,10 @@
 //! Note processors and named presets. Presets are templates, never applied implicitly.
 pub(in crate::project) mod editing;
+mod mapping;
 mod tuning;
 use super::super::xml::number;
 use super::{Element, PROCESSORS, Result, Writer};
+use mapping::Mapping;
 pub(super) use tuning::Tuning;
 
 #[derive(Debug, Clone, Default)]
@@ -16,6 +18,7 @@ pub(super) enum Processor {
     Retrograde,
     Rotate(i64),
     SubList(usize, usize),
+    TimeWarp(Mapping),
 }
 #[derive(Debug, Clone)]
 pub(super) enum Op {
@@ -25,6 +28,17 @@ pub(super) enum Op {
     Invert(f64),
     PitchAdd(i64),
     PitchInvert(f64),
+    Random {
+        min: f64,
+        max: f64,
+        seed: i64,
+        seed_used: bool,
+        multiply: bool,
+    },
+    Line {
+        mapping: Mapping,
+        multiply: bool,
+    },
 }
 
 impl Chain {
@@ -94,6 +108,86 @@ impl Chain {
                         index("start", 1, 1)? as usize,
                         index("end", 1, 2)? as usize,
                     ));
+                    continue;
+                }
+                "blue.noteProcessor.TimeWarpProcessor" | "TimeWarpProcessor" => {
+                    p.shape(&["type"], &["timeWarpString"], &[])?;
+                    processors.push(Processor::TimeWarp(read_mapping(
+                        p,
+                        "timeWarpString",
+                        "0 60",
+                        true,
+                    )?));
+                    continue;
+                }
+                "blue.noteProcessor.RandomAddProcessor"
+                | "RandomAddProcessor"
+                | "blue.noteProcessor.RandomMultiplyProcessor"
+                | "RandomMultiplyProcessor" => {
+                    p.shape(
+                        &["type"],
+                        &["pfield", "min", "max", "seedUsed", "seed"],
+                        &[],
+                    )?;
+                    let bound = |name, default| {
+                        p.one(name)
+                            .map(Element::number)
+                            .transpose()
+                            .map(|v| v.unwrap_or(default))
+                    };
+                    let min = bound("min", 0.)?;
+                    let max = bound("max", 1.)?;
+                    if min > max {
+                        return Err(p.issue(
+                            "value",
+                            None,
+                            None,
+                            "Random processor minimum exceeds maximum.",
+                            "Correct the bounds.",
+                        ));
+                    }
+                    let seed = p
+                        .one("seed")
+                        .map(|seed| {
+                            let text = seed.text()?;
+                            editing::NoteProcessor::parse_seed(text).ok_or_else(|| {
+                                seed.issue(
+                                    "value",
+                                    Some("#text"),
+                                    Some(text),
+                                    "Expected a signed 64-bit seed.",
+                                    "Supply a decimal integer within the supported range.",
+                                )
+                            })
+                        })
+                        .transpose()?
+                        .unwrap_or(0);
+                    processors.push(Processor::Field {
+                        field: index("pfield", 1, 4)? as usize,
+                        op: Op::Random {
+                            min,
+                            max,
+                            seed,
+                            seed_used: p.bool_or("seedUsed", false)?,
+                            multiply: kind.ends_with("RandomMultiplyProcessor"),
+                        },
+                    });
+                    continue;
+                }
+                "blue.noteProcessor.LineAddProcessor"
+                | "LineAddProcessor"
+                | "blue.noteProcessor.LineMultiplyProcessor"
+                | "LineMultiplyProcessor" => {
+                    let multiply = kind.ends_with("LineMultiplyProcessor");
+                    let (name, default) = line_field(multiply);
+                    p.shape(&["type"], &["pfield", name], &[])?;
+                    processors.push(Processor::Field {
+                        field: index("pfield", 1, 4)? as usize,
+                        op: Op::Line {
+                            mapping: read_mapping(p, name, default, false)?,
+                            multiply,
+                        },
+                    });
                     continue;
                 }
                 _ => {}
@@ -188,6 +282,15 @@ impl Chain {
                     w.close("noteProcessor");
                     continue;
                 }
+                Processor::TimeWarp(mapping) => {
+                    w.open(
+                        "noteProcessor",
+                        &[("type", "blue.noteProcessor.TimeWarpProcessor")],
+                    );
+                    w.leaf("timeWarpString", mapping.text());
+                    w.close("noteProcessor");
+                    continue;
+                }
                 Processor::SubList(start, end) => {
                     w.open(
                         "noteProcessor",
@@ -206,6 +309,39 @@ impl Chain {
                 Op::Multiply(v) => ("blue.noteProcessor.MultiplyProcessor", number(*v)),
                 Op::Invert(v) => ("blue.noteProcessor.InversionProcessor", number(*v)),
                 Op::Equals(v) => ("blue.noteProcessor.EqualsProcessor", v.clone()),
+                Op::Random {
+                    min,
+                    max,
+                    seed,
+                    seed_used,
+                    multiply,
+                } => {
+                    let kind = if *multiply {
+                        "blue.noteProcessor.RandomMultiplyProcessor"
+                    } else {
+                        "blue.noteProcessor.RandomAddProcessor"
+                    };
+                    w.open("noteProcessor", &[("type", kind)]);
+                    w.leaf("pfield", field);
+                    w.leaf("min", number(*min));
+                    w.leaf("max", number(*max));
+                    w.leaf("seedUsed", seed_used);
+                    w.leaf("seed", seed);
+                    w.close("noteProcessor");
+                    continue;
+                }
+                Op::Line { mapping, multiply } => {
+                    let kind = if *multiply {
+                        "blue.noteProcessor.LineMultiplyProcessor"
+                    } else {
+                        "blue.noteProcessor.LineAddProcessor"
+                    };
+                    w.open("noteProcessor", &[("type", kind)]);
+                    w.leaf("pfield", field);
+                    w.leaf(line_field(*multiply).0, mapping.text());
+                    w.close("noteProcessor");
+                    continue;
+                }
             };
             w.open("noteProcessor", &[("type", kind)]);
             w.leaf("pfield", field);
@@ -245,4 +381,23 @@ impl Chain {
         }
         w.close(tag);
     }
+}
+
+fn line_field(multiply: bool) -> (&'static str, &'static str) {
+    if multiply {
+        ("lineMultiplyString", "0 1")
+    } else {
+        ("lineAddString", "0 0")
+    }
+}
+
+fn read_mapping(p: &Element, name: &str, default: &str, tempo: bool) -> Result<Mapping> {
+    let text = p.string_or(name, default)?;
+    Mapping::parse(&text, tempo).ok_or_else(|| {
+        p.one(name).unwrap_or(p).issue(
+        "value", None, Some(&text),
+        "Mapping requires ordered nonnegative beats and finite values. Tempos must be positive.",
+        "Correct the complete mapping.",
+    )
+    })
 }

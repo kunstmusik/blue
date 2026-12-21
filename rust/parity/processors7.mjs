@@ -1,4 +1,7 @@
+import { processorExecutionCases } from './processor-execution.mjs';
+
 export function processorCases7({ add, canonical, replace }) {
+  processorExecutionCases({ add, canonical, replace });
   const project = (kind, fields, score = '8.03 11 12') =>
     replace(
       canonical,

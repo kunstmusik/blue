@@ -313,5 +313,94 @@ fn defaults_round_trip_and_bad_wire_and_parameters_leave_the_document_unchanged(
             .unwrap(),
         all
     );
-    assert!(doc.to_csd().is_err()); // No Python processor evaluator was granted.
+    assert!(doc.to_csd().unwrap_err().message.contains("enabled seed"));
+    let python = patch(
+        &doc,
+        Target::Score,
+        vec![NoteProcessorKind::Python.authored()],
+        None,
+    );
+    doc.submit(ProjectOperation::NoteProcessors(python))
+        .unwrap()
+        .unwrap();
+    assert!(
+        doc.to_csd()
+            .unwrap_err()
+            .message
+            .contains("PythonProcessor requires a Python host")
+    );
+}
+#[test]
+fn save_as_publishes_only_the_detached_preset_and_preserves_history() {
+    let mut doc = load(PROJECT);
+    let current = xml(&doc);
+    let before = doc.to_csd().unwrap();
+    let preset = |doc: &ProjectDocument, processors| {
+        ProjectOperation::NoteProcessors(doc.note_processor_patch(
+            Target::Score,
+            NoteProcessorEdit::SavePreset {
+                name: "Distant".into(),
+                processors,
+            },
+        ))
+    };
+    assert!(doc.submit(preset(&doc, Vec::new())).is_err());
+    let saved = doc.submit(preset(&doc, vec![add(2.)])).unwrap().unwrap();
+    let after = xml(&doc);
+    assert!(doc.note_processor_chain(&Target::Score).unwrap().is_empty());
+    assert_eq!(doc.to_csd().unwrap(), before);
+    assert_eq!(
+        load(&after).note_processor_presets()[0].processors,
+        [add(2.)]
+    );
+    assert!(doc.submit(preset(&doc, vec![add(2.)])).unwrap().is_none());
+    let overwritten = doc.submit(preset(&doc, vec![add(3.)])).unwrap().unwrap();
+    assert_eq!(doc.note_processor_presets()[0].processors, [add(3.)]);
+    doc.replay(&overwritten.inverse).unwrap();
+    assert_eq!(xml(&doc), after);
+    let undo = doc.replay(&saved.inverse).unwrap();
+    assert_eq!(xml(&doc), current);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(xml(&doc), after);
+}
+
+#[test]
+fn equivalent_seed_text_keeps_chain_preset_and_redo_intact() {
+    let mut doc = load(PROJECT);
+    let random = |seed: &str| {
+        vec![Processor::RandomAdd {
+            field: 4,
+            min: 0.,
+            max: 1.,
+            seed: seed.into(),
+            seed_used: true,
+        }]
+    };
+    let edit = |doc: &ProjectDocument, seed: &str| {
+        ProjectOperation::NoteProcessors(patch(doc, Target::Score, random(seed), Some("Noise")))
+    };
+    doc.submit(edit(&doc, "0")).unwrap().unwrap();
+    let changed = doc.submit(edit(&doc, "42")).unwrap().unwrap();
+    let redo = doc.replay(&changed.inverse).unwrap();
+    let before = (doc.revision(), doc.history_state(), xml(&doc));
+    assert!(doc.submit(edit(&doc, "+000")).unwrap().is_none());
+    let preset = doc.note_processor_patch(
+        Target::Score,
+        NoteProcessorEdit::SavePreset {
+            name: "Noise".into(),
+            processors: random(" 0 "),
+        },
+    );
+    assert!(
+        doc.submit(ProjectOperation::NoteProcessors(preset))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(before, (doc.revision(), doc.history_state(), xml(&doc)));
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(
+        doc.note_processor_chain(&Target::Score).unwrap(),
+        random("42")
+    );
+    assert_eq!(doc.note_processor_presets()[0].processors, random("42"));
 }

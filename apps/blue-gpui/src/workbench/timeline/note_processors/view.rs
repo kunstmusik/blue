@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputEvent};
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -51,6 +51,10 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .label(label)
 }
 
+pub(super) fn dialog_button(id: &'static str, label: &'static str) -> Button {
+    button(id, label).h(unit(30.)).px(unit(12.))
+}
+
 impl Render for Draft {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
@@ -79,28 +83,36 @@ impl Render for Draft {
                     })
             });
         let owner = cx.weak_entity();
-        let import = button("processors-import", "Import…").dropdown_menu(move |menu, _, cx| {
-            let Some(entity) = owner.upgrade() else {
-                return menu;
-            };
-            entity
-                .read(cx)
-                .presets
-                .iter()
-                .enumerate()
-                .fold(menu, |menu, (index, preset)| {
+        let import = button("processors-import", "Import")
+            .debug_selector(|| "processors-import".into())
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(entity) = owner.upgrade() else {
+                    return menu;
+                };
+                entity.read(cx).presets.iter().fold(menu, |menu, preset| {
                     let owner = owner.clone();
-                    menu.item(PopupMenuItem::new(preset.name.clone()).on_click(
-                        move |_, window, cx| {
+                    let name = preset.name.clone();
+                    let label = name.clone();
+                    menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            let selector = format!("processors-import-{label}");
+                            div()
+                                .debug_selector(move || selector.clone())
+                                .child(label.clone())
+                        })
+                        .accessibility_label(name.clone())
+                        .on_click(move |_, window, cx| {
                             _ = owner.update(cx, |draft, cx| {
-                                if let Some(preset) = draft.presets.get(index) {
+                                if let Some(preset) =
+                                    draft.presets.iter().find(|preset| preset.name == name)
+                                {
                                     draft.append(preset.processors.clone(), window, cx);
                                 }
                             });
-                        },
-                    ))
+                        }),
+                    )
                 })
-        });
+            });
         let chosen = self.selected.and_then(|index| self.rows.get(index));
         let controls = div()
             .flex()
@@ -146,7 +158,30 @@ impl Render for Draft {
                     .on_click(
                         cx.listener(|form, _, window, cx| form.action(Action::Preset, window, cx)),
                     ),
-            );
+            )
+            .children(self.preset.as_ref().map(|input| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(unit(4.))
+                    .child(
+                        div()
+                            .w(unit(96.))
+                            .debug_selector(|| "processors-preset-name".into())
+                            .child(Input::new(input).h(unit(22.)).aria_label("Chain name")),
+                    )
+                    .child(
+                        button("processors-preset-ok", "OK")
+                            .debug_selector(|| "processors-preset-ok".into())
+                            .disabled(
+                                self.rows.is_empty() || input.read(cx).value().trim().is_empty(),
+                            )
+                            .on_click(
+                                cx.listener(|form, _, window, cx| form.save_preset(window, cx)),
+                            ),
+                    )
+            }));
         let row_list = div()
             .id("score-processor-list")
             .flex_none()
@@ -174,14 +209,14 @@ impl Render for Draft {
                     .debug_selector(move || format!("processor-row-{index}"))
                     .cursor_pointer()
                     .px(unit(8.))
-                    .py(unit(3.))
+                    .py(unit(4.))
                     .text_color(rgb(palette::FOREGROUND))
                     .hover(|style| style.bg(rgb(palette::ACTIVE_LINE)))
-                    .when(selected, |row| row.bg(rgb(palette::SELECTED_TAB)))
+                    .when(selected, |row| row.bg(rgba(palette::PROPERTY_SELECTED)))
                     .child(label)
                     .on_click(cx.listener(move |form, _, window, cx| {
                         if form.current(window, cx)
-                            && !form.composing(cx)
+                            && !form.busy(cx)
                             && let Some(index) = form.rows.iter().position(|row| row.id == id)
                         {
                             form.selected = Some(index);
@@ -196,7 +231,7 @@ impl Render for Draft {
             .flex_col()
             .min_w_0()
             .max_h(window.viewport_size().height * 0.82)
-            .text_size(unit(12.))
+            .text_size(unit(13.))
             .text_color(rgb(palette::FOREGROUND))
             .child(
                 div()
@@ -204,8 +239,8 @@ impl Render for Draft {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(unit(14.))
-                    .py(unit(9.))
+                    .px(unit(16.))
+                    .py(unit(12.))
                     .border_b_1()
                     .border_color(rgb(palette::BORDER))
                     .child(
@@ -233,27 +268,10 @@ impl Render for Draft {
                     .flex()
                     .flex_col()
                     .gap(unit(6.))
-                    .p(unit(12.))
+                    .p(unit(16.))
                     .child(controls)
-                    .children(self.preset.as_ref().map(|input| {
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(unit(6.))
-                            .child("Preset name")
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .debug_selector(|| "processors-preset-name".into())
-                                    .child(
-                                        Input::new(input).h(unit(23.)).aria_label("Preset name"),
-                                    ),
-                            )
-                    }))
                     .child(row_list)
-                    .children(chosen.map(fields::Row::render))
+                    .children(chosen.map(|row| row.render(cx)))
                     .children(self.error.as_ref().map(|message| {
                         div()
                             .flex_none()
@@ -268,20 +286,21 @@ impl Render for Draft {
                     .flex_none()
                     .items_center()
                     .justify_end()
-                    .gap(unit(6.))
-                    .px(unit(12.))
-                    .py(unit(8.))
+                    .gap(unit(8.))
+                    .px(unit(16.))
+                    .py(unit(12.))
                     .border_t_1()
                     .border_color(rgb(palette::BORDER))
                     .child(
-                        button("processors-cancel", "Cancel")
+                        dialog_button("processors-cancel", "Cancel")
                             .track_focus(&self.cancel_focus)
                             .debug_selector(|| "processors-cancel".into())
                             .on_click(cx.listener(|form, _, window, cx| form.cancel(window, cx))),
                     )
                     .child(
-                        button("processors-save", "Save")
+                        dialog_button("processors-save", "Save")
                             .primary()
+                            .disabled(self.preset.is_some())
                             .track_focus(&self.save_focus)
                             .debug_selector(|| "processors-save".into())
                             .on_click(cx.listener(|form, _, window, cx| form.save(window, cx))),
@@ -292,7 +311,7 @@ impl Render for Draft {
 
 impl Draft {
     fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.current(window, cx) || self.composing(cx) {
+        if !self.current(window, cx) || self.busy(cx) {
             return;
         }
         self.error = None;
@@ -330,7 +349,25 @@ impl Draft {
                 if self.preset.is_some() {
                     self.preset = None;
                 } else {
-                    let input = cx.new(|cx| InputState::new(window, cx));
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Chain name"));
+                    crate::workbench::listeners::listen(
+                        cx,
+                        &input,
+                        window,
+                        |draft, source, event: &InputEvent, window, cx| {
+                            if draft.preset.as_ref() != Some(source) {
+                                return;
+                            }
+                            match event {
+                                InputEvent::PressEnter { shift: false, .. } => {
+                                    draft.save_preset(window, cx)
+                                }
+                                InputEvent::Change => cx.notify(),
+                                _ => {}
+                            }
+                        },
+                    )
+                    .detach();
                     input.focus_handle(cx).focus(window, cx);
                     self.preset = Some(input);
                 }

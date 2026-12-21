@@ -1,4 +1,5 @@
 //! The Score frame owns an independent processor chain draft until Save.
+mod code;
 mod fields;
 mod view;
 
@@ -373,6 +374,7 @@ impl Timeline {
                     .collect(),
                 presets,
                 preset: None,
+                code_dialog: None,
                 dialog: None,
                 error: None,
                 save_focus: cx.focus_handle().tab_stop(true),
@@ -408,8 +410,18 @@ impl Timeline {
                 })
                 .on_cancel(move |_, _, cx| {
                     abort
-                        .upgrade()
-                        .is_none_or(|form| !form.read(cx).composing(cx))
+                        .update(cx, |form, cx| {
+                            if form.busy(cx) {
+                                return false;
+                            }
+                            if form.preset.take().is_some() {
+                                form.error = None;
+                                cx.notify();
+                                return false;
+                            }
+                            true
+                        })
+                        .unwrap_or(true)
                 })
                 .on_close(move |_, _, cx| {
                     _ = closed.update(cx, |form, _| form.dialog = None);
@@ -433,6 +445,7 @@ struct Draft {
     selected: Option<usize>,
     presets: Vec<NoteProcessorPreset>,
     preset: Option<Entity<InputState>>,
+    code_dialog: Option<code::CodeDialog>,
     dialog: Option<DialogId>,
     error: Option<String>,
     save_focus: FocusHandle,
@@ -462,16 +475,25 @@ impl Draft {
             || self.rows.iter().any(|row| row.composing(cx))
     }
 
+    fn busy(&self, cx: &App) -> bool {
+        self.code_dialog.is_some() || self.composing(cx)
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.dialog.take()
-            && self.scope.in_frame(window, cx)
-        {
-            window.close_dialog_by_id(dialog, cx);
+        let code = self.code_dialog.take();
+        let dialog = self.dialog.take();
+        if self.scope.in_frame(window, cx) {
+            if let Some(code) = code {
+                window.close_dialog_by_id(code.dialog, cx);
+            }
+            if let Some(dialog) = dialog {
+                window.close_dialog_by_id(dialog, cx);
+            }
         }
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.composing(cx) {
+        if !self.busy(cx) {
             self.close(window, cx);
         }
     }
@@ -481,27 +503,19 @@ impl Draft {
             self.close(window, cx);
             return;
         }
-        if self.composing(cx) {
+        if self.busy(cx) || self.preset.is_some() {
             return;
         }
-        let result = self
-            .rows
-            .iter()
-            .map(|row| row.value(cx))
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(|processors| {
-                let save_preset = self
-                    .preset
-                    .as_ref()
-                    .map(|input| input.read(cx).value().trim().to_owned());
-                if save_preset.as_ref().is_some_and(|name| name.is_empty()) {
-                    return Err("Enter a name for the processor preset or close Save As.".into());
-                }
-                let owner = self.owner.upgrade().ok_or("The project closed.")?;
-                owner.update(cx, |owner, cx| {
-                    owner.save_note_processors(&self.scope, processors, save_preset, window, cx)
-                })
-            });
+        let result = self.values(cx).and_then(|processors| {
+            self.publish(
+                NoteProcessorEdit::Replace {
+                    processors,
+                    save_preset: None,
+                },
+                window,
+                cx,
+            )
+        });
         if let Err(error) = result {
             self.error = Some(error);
             cx.notify();
@@ -510,13 +524,75 @@ impl Draft {
         }
     }
 
+    fn values(&self, cx: &App) -> Result<Vec<NoteProcessor>, String> {
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                row.value(cx).map_err(|error| {
+                    format!("{} ({}) — {error}", row.original.kind().label(), index + 1)
+                })
+            })
+            .collect()
+    }
+
+    fn publish(
+        &self,
+        edit: NoteProcessorEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(u32, Vec<NoteProcessorPreset>), String> {
+        let owner = self.owner.upgrade().ok_or("The project closed.")?;
+        owner.update(cx, |owner, cx| {
+            owner.save_note_processors(&self.scope, edit, window, cx)
+        })
+    }
+
+    fn save_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.current(window, cx) || self.busy(cx) || self.rows.is_empty() {
+            return;
+        }
+        let Some(input) = &self.preset else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.error = Some("Enter a name for the processor preset.".into());
+            cx.notify();
+            return;
+        }
+        let result = self.values(cx).and_then(|processors| {
+            self.publish(
+                NoteProcessorEdit::SavePreset { name, processors },
+                window,
+                cx,
+            )
+        });
+        match result {
+            Ok((revision, presets)) => {
+                // This publication belongs to this captured draft. Keep its rows and
+                // accept subsequent operations only against the resulting revision.
+                self.scope.revision = revision;
+                self.presets = presets;
+                self.preset = None;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn selected_row_mut(&mut self, id: usize) -> Option<&mut fields::Row> {
+        self.rows.get_mut(self.selected?).filter(|row| row.id == id)
+    }
+
     fn append(
         &mut self,
         values: impl IntoIterator<Item = NoteProcessor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.current(window, cx) || self.composing(cx) {
+        if !self.current(window, cx) || self.busy(cx) {
             return;
         }
         for value in values {
@@ -534,11 +610,10 @@ impl Workbench {
     fn save_note_processors(
         &mut self,
         scope: &Scope,
-        processors: Vec<NoteProcessor>,
-        save_preset: Option<String>,
+        edit: NoteProcessorEdit,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(u32, Vec<NoteProcessorPreset>), String> {
         let Playback::Project(project) = &self.playback else {
             return Err("The project closed.".into());
         };
@@ -565,16 +640,15 @@ impl Workbench {
                 "Finish the pending project edit before saving the processor chain.".into(),
             );
         }
-        let command = ProjectOperation::NoteProcessors(document.note_processor_patch(
-            scope.target.clone(),
-            NoteProcessorEdit::Replace {
-                processors,
-                save_preset,
-            },
-        ));
+        let command = ProjectOperation::NoteProcessors(
+            document.note_processor_patch(scope.target.clone(), edit),
+        );
         let project = project.clone();
         if self.run_project_command(command.into(), window, cx) {
-            Ok(())
+            let project = project.read(cx);
+            let transport = project.transport().ok_or("The project closed.")?;
+            let document = project.history().ok_or("The project closed.")?.document();
+            Ok((transport.patch.revision, document.note_processor_presets()))
         } else {
             let message = project.read(cx).message.as_str();
             Err(if message.is_empty() {

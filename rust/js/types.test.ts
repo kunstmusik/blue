@@ -1248,6 +1248,31 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         document,
         revision,
         target,
+        op: {
+          type: 'savePreset',
+          name: 'Motion',
+          processors: [
+            {
+              kind: 'randomAdd',
+              field: 4,
+              min: 0,
+              max: 1,
+              seedUsed: true,
+              seed: '-9223372036854775808',
+            },
+            { kind: 'randomMultiply', field: 4, min: 0, max: 1, seedUsed: false, seed: '0' },
+            { kind: 'lineAdd', field: 4, line: '0 1' },
+            { kind: 'lineMultiply', field: 4, line: '0 2' },
+            { kind: 'timeWarp', line: '0 120' },
+            // @ts-expect-error signed 64-bit seeds use decimal strings
+            { kind: 'randomMultiply', field: 4, min: 0, max: 1, seedUsed: true, seed: 1 },
+          ],
+        },
+      });
+      project.applyNoteProcessors({
+        document,
+        revision,
+        target,
         op: { type: 'replace', processors, savePreset: 'Template' },
       });
       project.applyNoteProcessors({

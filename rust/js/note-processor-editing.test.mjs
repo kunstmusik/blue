@@ -68,9 +68,34 @@ test(
     assert.throws(() => project.applyNoteProcessors(patch([['add', 4, 1]])));
     const csd = await unchanged;
     assert.match(csd, /\t890\t0\.2/);
+    const motion = [
+      { kind: 'randomAdd', field: 4, min: 0, max: 1, seedUsed: true, seed: '-9223372036854775808' },
+      { kind: 'randomMultiply', field: 4, min: 0, max: 1, seedUsed: false, seed: '42' },
+      { kind: 'lineAdd', field: 4, line: '0 1' },
+      { kind: 'lineMultiply', field: 4, line: '0 2' },
+      { kind: 'timeWarp', line: '0 120' },
+    ];
+    const save = (rows) =>
+      project.applyNoteProcessors({
+        ...patch([]),
+        op: { type: 'savePreset', name: 'Motion', processors: rows },
+      });
+    assert.throws(() => save([]));
+    assert.throws(() => save([{ ...motion[0], seed: '9223372036854775808' }]));
+    assert.equal(save(motion), true);
+    assert.equal(save(motion), false);
+    assert.equal(
+      save([motion[0], { ...motion[1], seed: '\uFEFF+0042' }, ...motion.slice(2)]),
+      false,
+    );
+    assert.throws(() => save([{ ...motion[0], seed: '\u00857' }]));
+    assert.deepEqual(project.noteProcessorChain(target), processors);
     const saved = project.saveXml();
     assert.ok(project.load(saved, 'reopened.blue', 'reopened').ok);
-    assert.deepEqual(project.noteProcessorPresets(), [{ name: 'Layer A', processors }]);
+    assert.deepEqual(project.noteProcessorPresets(), [
+      { name: 'Layer A', processors },
+      { name: 'Motion', processors: motion },
+    ]);
     assert.equal(project.saveXml(), saved);
     assert.equal(await project.compile(), csd);
   },

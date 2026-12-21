@@ -290,3 +290,11 @@ Compared the selected score path to Electron `packages/blue-app/src/main/score-o
 Private controls now carry compiler-owned bounds and exact resolution into the managed engine plan without changing the public playback JSON. Their IDs cannot be confused with an authored ID by spelling. Public reseeding keeps private automation intact and manual live writes remain unavailable. Tests cover delayed linear and fixed controls and a decimal curve at render start. Late-start quantized curves still fail explicitly where the pass cannot project them.
 
 The opt-in GPUI test `machine_private_automation_reaches_project_audio_and_replays` starts the normal Player with a temporary paced null capture. A 440 Hz stereo voice ramps from 0.25 to 0.75. Both runs measured −10.106, −6.023 and −3.256 dB at 0.25, 1 and 1.75 seconds, with the right channel at half amplitude. This verifies performed PCM. Physical output and live replacement during a run remain open.
+
+## Phase 138 Note processors
+
+The 74 new cases in `rust/parity/processor-execution.mjs` exercise the 16 portable families across placement, layer, group and Score scopes, including a noncommuting chain, siblings, Track order, an inactive preset, a muted layer, missing dependencies and invalid line coverage. Seeded processors use an independent Java-compatible draw sequence on each render. The existing JMask stream tests still pass. Active unseeded random generation reports a diagnostic on desktop as well as portable targets. External tuning files still need a resolver.
+
+The separate opt-in `blue-host` Java tests used the standalone JAR and synthetic Python. After canonical reload each processor appended one digit to p4. Input 440 became 4401234 in placement, layer, group and Score order. A Machine followed by a Python layer processor returned 880. No bundled project code was executed for these tests.
+
+`pnpm rust:verify` compared 655 XML projects, 438 CSD results, 334 playback and Blue Live pairs and 267 standalone resources per native, Node WASM and Chromium WASM target.

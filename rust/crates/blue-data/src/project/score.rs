@@ -9,6 +9,7 @@ pub(super) mod freeze;
 mod generators;
 mod group;
 pub(in crate::project) use clips_transfer::{ClipTrack, TrackItemRef};
+mod java_random;
 pub(super) mod jmask;
 mod library;
 pub(super) mod line_editing;

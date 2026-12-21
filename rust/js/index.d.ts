@@ -978,6 +978,16 @@ export type NoteProcessorTuning =
 
 export type NoteProcessor =
   | {
+      kind: 'randomAdd' | 'randomMultiply';
+      field: number;
+      min: number;
+      max: number;
+      seed: string;
+      seedUsed: boolean;
+    }
+  | { kind: 'lineAdd' | 'lineMultiply'; field: number; line: string }
+  | { kind: 'timeWarp'; line: string }
+  | {
       kind: 'add' | 'multiply' | 'inversion' | 'pitchAdd' | 'pitchInversion';
       field: number;
       value: number;
@@ -995,11 +1005,13 @@ export interface NoteProcessorPreset {
   processors: NoteProcessor[];
 }
 
-export type NoteProcessorEdit = {
-  type: 'replace';
-  processors: NoteProcessor[];
-  savePreset?: string | null;
-};
+export type NoteProcessorEdit =
+  | { type: 'savePreset'; name: string; processors: NoteProcessor[] }
+  | {
+      type: 'replace';
+      processors: NoteProcessor[];
+      savePreset?: string | null;
+    };
 
 export interface NoteProcessorPatch {
   document: string;

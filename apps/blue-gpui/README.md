@@ -411,7 +411,9 @@ Use Add SoundObject for Python or JavaScript, or select an existing Clojure plac
 
 ### Note processors
 
-Use the Root chevron or the N control on an eligible group or layer, or right-click a supported object and choose Edit Note Processors. Add and reorder rows to set generation order. Copy, Cut and Paste work across processor dialogs. Import appends an existing project preset. Save As stages a named preset. Save commits the chain and optional preset together. Cancel leaves both unchanged.
+Use the Root chevron or the N control on an eligible group or layer, or right-click a supported object and choose Edit Note Processors. Add and reorder rows to set generation order. Copy, Cut and Paste work across processor dialogs. Import appends a copy of a project preset. **Save As** followed by **OK** or Enter saves the preset as its own undo step. **Save** applies the current chain. **Cancel** discards pending chain edits and keeps any preset already saved.
+
+Enable **Use Seed** for RandomAdd and RandomMultiply before rendering. The seed is a signed 64-bit integer. Enter beat and value pairs for LineAdd and LineMultiply, or beat and positive tempo pairs for TimeWarp. Tuning shows the embedded ratios. External scale paths are retained but cannot be resolved during playback. Python’s **Edit Code** opens a separate draft. Save or press Cmd/Ctrl+Enter to copy it into the chain draft. Running Python requires the optional Java helper.
 
 ### Score selection transforms
 

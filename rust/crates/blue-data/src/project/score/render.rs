@@ -2,6 +2,7 @@
 //! sound-objects/{note,generic-score,sound-layer,poly-object}.ts (MIT).
 use super::super::xml::number;
 use super::super::{CompileError, blue_number, java_double};
+use super::java_random::JavaRandom;
 use super::processors::{Chain, Op, Processor, Tuning};
 use super::{
     Content, MAX_SCORE_EVENT_BYTES, Object, PolyObject, RenderedNotes, Score, SoundObjectFields,
@@ -275,6 +276,18 @@ impl Chain {
     fn check_dependencies(&self, session: &Session<'_>) -> Result<(), CompileError> {
         for processor in &self.0 {
             match processor {
+                Processor::Field {
+                    op:
+                        Op::Random {
+                            seed_used: false, ..
+                        },
+                    ..
+                } => {
+                    return Err(CompileError::new(
+                        PATH,
+                        "Random note processor generation requires an enabled seed.",
+                    ));
+                }
                 Processor::Python(_) if !session.python_processor => {
                     return Err(CompileError::new(
                         PATH,
@@ -354,6 +367,25 @@ impl Chain {
                     }
                     continue;
                 }
+                Processor::TimeWarp(mapping) => {
+                    let tempo = mapping.tempo();
+                    for note in &mut *notes {
+                        let start = finite(tempo.seconds(note.start))?;
+                        let end = finite(tempo.seconds(finite(note.start + note.duration)?))?;
+                        let duration = finite(end - start)?;
+                        if duration < 0. {
+                            return Err(CompileError::new(
+                                PATH,
+                                "Invalid TimeWarpProcessor duration.",
+                            ));
+                        }
+                        note.set_start(start);
+                        // Like setSubjectiveDuration in Blue, this keeps the
+                        // original p3 string and the tie flag.
+                        note.duration = duration;
+                    }
+                    continue;
+                }
                 Processor::SubList(start, end) => {
                     notes.truncate(*end);
                     notes.drain(..(start - 1).min(notes.len()));
@@ -393,6 +425,17 @@ impl Chain {
                     continue;
                 }
             };
+            let mut random = match op {
+                Op::Random {
+                    seed,
+                    seed_used: true,
+                    ..
+                } => Some(JavaRandom::seeded(*seed)),
+                Op::Random {
+                    seed_used: false, ..
+                } => return self.check_dependencies(session),
+                _ => None,
+            };
             for n in &mut *notes {
                 let old = || {
                     match field {
@@ -414,6 +457,33 @@ impl Chain {
                     Op::Add(v) => number(finite(old()? + v)?),
                     Op::Multiply(v) => number(finite(old()? * v)?),
                     Op::Invert(v) => number(finite(v - (old()? - v))?),
+                    Op::Random {
+                        min, max, multiply, ..
+                    } => {
+                        let old = old()?;
+                        let draw = random
+                            .as_mut()
+                            .expect("validated processor seed")
+                            .next_double();
+                        let sample = draw * (max - min) + min;
+                        number(finite(if *multiply {
+                            old * sample
+                        } else {
+                            old + sample
+                        })?)
+                    }
+                    Op::Line { mapping, multiply } => {
+                        let old = old()?;
+                        let value = mapping.value_at(n.start).ok_or_else(|| {
+                            CompileError::new(
+                                PATH,
+                                format!(
+                                    "Note beat out of range for line processor p-field {field}."
+                                ),
+                            )
+                        })?;
+                        number(finite(if *multiply { old * value } else { old + value })?)
+                    }
                     Op::Equals(v) => {
                         generation.fields.charge(1, v.len())?;
                         v.clone()

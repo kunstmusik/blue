@@ -1,5 +1,6 @@
 //! Authored generators and their per-render state. Behavior follows the
 //! MIT-licensed @blue/data sound-objects/jmask/generators.ts.
+use super::super::java_random::JavaRandom;
 use super::{
     CompileError, Element, PATH, Result, Writer, double, number,
     probability::JMaskProbability,
@@ -397,17 +398,17 @@ impl<'a> GeneratorRun<'a> {
 /// The same java.util.Random stream serves every parameter of a run. Bound
 /// rejection sampling as well as the count of generated events.
 pub(super) struct Draws {
-    state: Option<u64>,
-    shuffle_state: Option<u64>,
+    state: Option<JavaRandom>,
+    shuffle_state: Option<JavaRandom>,
     remaining: usize,
 }
 impl Draws {
     pub(super) fn new(seed: Option<i64>) -> Self {
         Self {
-            state: seed.map(|s| s as u64 ^ 0x5deece66d),
+            state: seed.map(JavaRandom::seeded),
             // Heap uses Math.random in Electron. Give it its own reproducible
             // stream so permutations never shift seeded pitch or timing draws.
-            shuffle_state: seed.map(|s| s as u64 ^ 0x6a09_e667_f3bc),
+            shuffle_state: seed.map(|s| JavaRandom::from_state(s as u64 ^ 0x6a09_e667_f3bc)),
             remaining: 16 * 1024 * 1024,
         }
     }
@@ -418,7 +419,7 @@ impl Draws {
         Self::draw(&mut self.shuffle_state, &mut self.remaining)
     }
     fn draw(
-        state: &mut Option<u64>,
+        state: &mut Option<JavaRandom>,
         remaining: &mut usize,
     ) -> std::result::Result<f64, CompileError> {
         let state = state
@@ -427,11 +428,7 @@ impl Draws {
         *remaining = remaining
             .checked_sub(1)
             .ok_or_else(|| CompileError::new(PATH, "JMask exceeded its random draw limit."))?;
-        let mut draw = |bits: u32| {
-            *state = state.wrapping_mul(0x5deece66d).wrapping_add(11) & ((1 << 48) - 1);
-            *state >> (48 - bits)
-        };
-        Ok(((draw(26) << 27) + draw(27)) as f64 / (1u64 << 53) as f64)
+        Ok(state.next_double())
     }
 }
 

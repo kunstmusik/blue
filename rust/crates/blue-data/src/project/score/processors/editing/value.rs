@@ -1,6 +1,6 @@
 //! Typed editor values preserve the decimal spelling of Equals and both
 //! historical tuning representations.
-use super::super::{Op, Processor, Tuning};
+use super::super::{Mapping, Op, Processor, Tuning};
 use crate::project::{MidiInputScale, operation::named, valid_text};
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +23,12 @@ pub enum NoteProcessorTuning {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum NoteProcessor {
     Add {
         field: u32,
@@ -70,6 +75,31 @@ pub enum NoteProcessor {
     Python {
         code: String,
     },
+    RandomAdd {
+        field: u32,
+        min: f64,
+        max: f64,
+        seed: String,
+        seed_used: bool,
+    },
+    RandomMultiply {
+        field: u32,
+        min: f64,
+        max: f64,
+        seed: String,
+        seed_used: bool,
+    },
+    LineAdd {
+        field: u32,
+        line: String,
+    },
+    LineMultiply {
+        field: u32,
+        line: String,
+    },
+    TimeWarp {
+        line: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -87,21 +117,31 @@ pub enum NoteProcessorKind {
     Rotate,
     SubList,
     Python,
+    RandomAdd,
+    RandomMultiply,
+    LineAdd,
+    LineMultiply,
+    TimeWarp,
 }
 
 impl NoteProcessorKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 17] = [
         Self::Add,
-        Self::Multiply,
-        Self::Equals,
-        Self::Inversion,
         Self::PitchAdd,
-        Self::PitchInversion,
-        Self::Switch,
-        Self::Tuning,
-        Self::Retrograde,
-        Self::Rotate,
+        Self::Multiply,
+        Self::RandomAdd,
+        Self::RandomMultiply,
         Self::SubList,
+        Self::Rotate,
+        Self::Retrograde,
+        Self::Inversion,
+        Self::PitchInversion,
+        Self::Equals,
+        Self::Switch,
+        Self::TimeWarp,
+        Self::LineAdd,
+        Self::LineMultiply,
+        Self::Tuning,
         Self::Python,
     ];
 
@@ -119,6 +159,11 @@ impl NoteProcessorKind {
             Self::Rotate => "RotateProcessor",
             Self::SubList => "SubListProcessor",
             Self::Python => "PythonProcessor",
+            Self::RandomAdd => "RandomAddProcessor",
+            Self::RandomMultiply => "RandomMultiplyProcessor",
+            Self::LineAdd => "LineAddProcessor",
+            Self::LineMultiply => "LineMultiplyProcessor",
+            Self::TimeWarp => "TimeWarpProcessor",
         }
     }
 
@@ -160,13 +205,51 @@ impl NoteProcessorKind {
             Self::Rotate => P::Rotate { index: 1 },
             Self::SubList => P::SubList { start: 1, end: 2 },
             Self::Python => P::Python {
-                code: String::new(),
+                code: concat!(
+                    "# Example: shorten each note to 95 percent of its duration.\n",
+                    "# for note in noteList:\n",
+                    "#     duration = float(note.getPField(3))\n",
+                    "#     note.setPField(str(duration * 0.95), 3)\n",
+                )
+                .into(),
+            },
+            Self::RandomAdd => P::RandomAdd {
+                field: 4,
+                min: 0.,
+                max: 1.,
+                seed: "0".into(),
+                seed_used: false,
+            },
+            Self::RandomMultiply => P::RandomMultiply {
+                field: 4,
+                min: 0.,
+                max: 1.,
+                seed: "0".into(),
+                seed_used: false,
+            },
+            Self::LineAdd => P::LineAdd {
+                field: 4,
+                line: "0 0".into(),
+            },
+            Self::LineMultiply => P::LineMultiply {
+                field: 4,
+                line: "0 1".into(),
+            },
+            Self::TimeWarp => P::TimeWarp {
+                line: "0 60".into(),
             },
         }
     }
 }
 
 impl NoteProcessor {
+    /// Parse the signed decimal seed using the same whitespace rule as Electron.
+    pub fn parse_seed(text: &str) -> Option<i64> {
+        text.trim_matches(crate::project::format::is_ecmascript_whitespace)
+            .parse()
+            .ok()
+    }
+
     pub fn kind(&self) -> NoteProcessorKind {
         use NoteProcessorKind as K;
         match self {
@@ -182,6 +265,11 @@ impl NoteProcessor {
             Self::Rotate { .. } => K::Rotate,
             Self::SubList { .. } => K::SubList,
             Self::Python { .. } => K::Python,
+            Self::RandomAdd { .. } => K::RandomAdd,
+            Self::RandomMultiply { .. } => K::RandomMultiply,
+            Self::LineAdd { .. } => K::LineAdd,
+            Self::LineMultiply { .. } => K::LineMultiply,
+            Self::TimeWarp { .. } => K::TimeWarp,
         }
     }
 
@@ -214,9 +302,46 @@ impl NoteProcessor {
                         field,
                         value: *value,
                     },
+                    Op::Random {
+                        min,
+                        max,
+                        seed,
+                        seed_used,
+                        multiply,
+                    } => {
+                        let seed = seed.to_string();
+                        if *multiply {
+                            Self::RandomMultiply {
+                                field,
+                                min: *min,
+                                max: *max,
+                                seed,
+                                seed_used: *seed_used,
+                            }
+                        } else {
+                            Self::RandomAdd {
+                                field,
+                                min: *min,
+                                max: *max,
+                                seed,
+                                seed_used: *seed_used,
+                            }
+                        }
+                    }
+                    Op::Line { mapping, multiply } => {
+                        let line = mapping.text().into();
+                        if *multiply {
+                            Self::LineMultiply { field, line }
+                        } else {
+                            Self::LineAdd { field, line }
+                        }
+                    }
                 }
             }
             Processor::Python(code) => Self::Python { code: code.clone() },
+            Processor::TimeWarp(mapping) => Self::TimeWarp {
+                line: mapping.text().into(),
+            },
             Processor::Switch(first, second) => Self::Switch {
                 first: *first as u32,
                 second: *second as u32,
@@ -306,6 +431,43 @@ impl NoteProcessor {
                 Some(Processor::SubList(index(*start, 1)?, index(*end, 1)?))
             }
             Self::Python { code } if valid_text(code) => Some(Processor::Python(code.clone())),
+            Self::RandomAdd {
+                field,
+                min,
+                max,
+                seed,
+                seed_used,
+            }
+            | Self::RandomMultiply {
+                field,
+                min,
+                max,
+                seed,
+                seed_used,
+            } if min <= max => field_op(
+                *field,
+                Op::Random {
+                    min: number(*min)?,
+                    max: number(*max)?,
+                    seed: Self::parse_seed(seed)?,
+                    seed_used: *seed_used,
+                    multiply: matches!(self, Self::RandomMultiply { .. }),
+                },
+            ),
+            Self::LineAdd { field, line } | Self::LineMultiply { field, line }
+                if valid_text(line) =>
+            {
+                field_op(
+                    *field,
+                    Op::Line {
+                        mapping: Mapping::parse(line, false)?,
+                        multiply: matches!(self, Self::LineMultiply { .. }),
+                    },
+                )
+            }
+            Self::TimeWarp { line } if valid_text(line) => {
+                Some(Processor::TimeWarp(Mapping::parse(line, true)?))
+            }
             _ => None,
         }
     }

@@ -191,6 +191,7 @@ pub enum EditError {
     InvalidNoteProcessor {
         index: usize,
     },
+    EmptyNoteProcessorPreset,
     InvalidNoteProcessorPresetName,
     NoteProcessorXmlLimit,
     InvalidObjectPropertiesTarget,
@@ -475,6 +476,7 @@ impl fmt::Display for EditError {
             Self::InvalidNoteProcessor { index } => {
                 return write!(f, "Invalid fields for note processor {}", index + 1);
             }
+            Self::EmptyNoteProcessorPreset => "Add at least one processor before saving a preset.",
             Self::InvalidNoteProcessorPresetName => "A processor preset needs a nonempty valid name",
             Self::NoteProcessorXmlLimit => "Note processor chain exceeds the target's XML depth limit",
             Self::InvalidObjectPropertiesTarget => "Invalid object properties target",

@@ -48,6 +48,11 @@ pub struct NoteProcessorPreset {
     deny_unknown_fields
 )]
 pub enum NoteProcessorEdit {
+    SavePreset {
+        name: String,
+        #[serde(deserialize_with = "named_list")]
+        processors: Vec<NoteProcessor>,
+    },
     Replace {
         #[serde(deserialize_with = "named_list")]
         processors: Vec<NoteProcessor>,
@@ -58,7 +63,10 @@ pub enum NoteProcessorEdit {
 
 impl NoteProcessorEdit {
     pub fn label(&self) -> &'static str {
-        "Edit Note Processors"
+        match self {
+            Self::SavePreset { .. } => "Save Note Processor Preset",
+            Self::Replace { .. } => "Edit Note Processors",
+        }
     }
 }
 
@@ -203,12 +211,20 @@ impl ProjectDocument {
         let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
         let current = score.processor_chain(target, path.as_deref())?;
         let (chain, preset) = match action {
-            NoteProcessorAction::Edit(NoteProcessorEdit::Replace {
-                processors,
-                save_preset,
-            }) => {
+            NoteProcessorAction::Edit(op) => {
+                let (processors, save_preset, replace) = match &*op {
+                    NoteProcessorEdit::Replace {
+                        processors,
+                        save_preset,
+                    } => (processors, save_preset.as_ref(), true),
+                    NoteProcessorEdit::SavePreset { processors, name } => {
+                        if processors.is_empty() {
+                            return Err(EditError::EmptyNoteProcessorPreset);
+                        }
+                        (processors, Some(name), false)
+                    }
+                };
                 let original = snapshot(current);
-                let chain_changed = *processors != original;
                 let existing = if let Some(name) = save_preset {
                     if name.trim().is_empty() || !valid_text(name) {
                         return Err(EditError::InvalidNoteProcessorPresetName);
@@ -217,25 +233,29 @@ impl ProjectDocument {
                 } else {
                     None
                 };
-                let preset_changed = save_preset.is_some()
-                    && existing.is_none_or(|slot| snapshot(&score.presets[slot].1) != *processors);
-                if !chain_changed && !preset_changed {
-                    return Ok(None);
-                }
-                let mut retained = original;
+                let mut retained = Vec::new();
                 // Import can transfer an existing legacy SubList unchanged. No
                 // new reversed ranges are permitted.
                 if processors.iter().any(|processor| {
                     matches!(processor, NoteProcessor::SubList { start, end } if start > end)
-                        && !retained.contains(processor)
+                        && !original.contains(processor)
                 }) {
                     retained.extend(score.presets.iter().flat_map(|(_, chain)| snapshot(chain)));
                 }
                 let authored = Chain(processors.iter().enumerate().map(|(index, processor)| {
                     let preserved = matches!(processor, NoteProcessor::SubList { start, end } if start > end)
-                        && retained.contains(processor);
+                        && (original.contains(processor) || retained.contains(processor));
                     processor.prepare(preserved).ok_or(EditError::InvalidNoteProcessor { index })
                 }).collect::<Result<_, _>>()?);
+                // Different spellings of a signed seed can represent the same
+                // stored value. A no-op must leave the redo branch available.
+                let normalized = snapshot(&authored);
+                let chain_changed = replace && normalized != original;
+                let preset_changed = save_preset.is_some()
+                    && existing.is_none_or(|slot| snapshot(&score.presets[slot].1) != normalized);
+                if !chain_changed && !preset_changed {
+                    return Ok(None);
+                }
                 if chain_changed
                     && let Some((_, parent)) = path.as_deref().and_then(<[usize]>::split_last)
                     && !parent.is_empty()
@@ -243,16 +263,14 @@ impl ProjectDocument {
                 {
                     return Err(EditError::NoteProcessorXmlLimit);
                 }
-                let preset =
-                    save_preset
-                        .as_ref()
-                        .filter(|_| preset_changed)
-                        .map(|name| PresetSwap {
-                            slot: existing.unwrap_or(score.presets.len()),
-                            name: name.clone(),
-                            expected_present: existing.is_some(),
-                            value: Some(authored.clone()),
-                        });
+                let preset = save_preset
+                    .filter(|_| preset_changed)
+                    .map(|name| PresetSwap {
+                        slot: existing.unwrap_or(score.presets.len()),
+                        name: name.clone(),
+                        expected_present: existing.is_some(),
+                        value: Some(authored.clone()),
+                    });
                 (chain_changed.then_some(authored), preset)
             }
             NoteProcessorAction::Restore(restored) => {
