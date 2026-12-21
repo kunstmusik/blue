@@ -10,7 +10,12 @@ mod tests;
 
 struct Inspection {
     generation: u64,
-    path: PathBuf,
+    source: InspectionSource,
+}
+
+enum InspectionSource {
+    Native(PathBuf),
+    Listed(blue_host::file_manager::Entry),
 }
 
 pub(super) struct SoundFontViewer {
@@ -70,7 +75,7 @@ impl SoundFontViewer {
         self.preset_scroll = UniformListScrollHandle::new();
         self.queued = Some(Inspection {
             generation: self.generation,
-            path,
+            source: InspectionSource::Native(path),
         });
         self.start_worker(cx);
         cx.notify();
@@ -106,22 +111,39 @@ impl SoundFontViewer {
         if self.worker_busy {
             return;
         }
-        let Some(Inspection { generation, path }) = self.queued.take() else {
+        let Some(Inspection { generation, source }) = self.queued.take() else {
             return;
         };
         self.worker_busy = true;
-        let worker = cx
-            .background_executor()
-            .spawn(async move { soundfont::inspect(&path) });
+        let worker = cx.background_executor().spawn(async move {
+            let path = match source {
+                InspectionSource::Native(path) => Ok(path),
+                InspectionSource::Listed(entry) => {
+                    entry.revalidate().map_err(|error| error.to_string())
+                }
+            };
+            match path {
+                Ok(path) => {
+                    let result = soundfont::inspect(&path).map_err(|error| error.to_string());
+                    (Some(path), result)
+                }
+                Err(error) => (None, Err(error)),
+            }
+        });
         cx.spawn(async move |viewer, cx| {
             let result = worker.await;
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.worker_busy = false;
                 if generation == viewer.generation {
                     viewer.reading = false;
+                    let (path, result) = result;
+                    if let Some(path) = path {
+                        viewer.path = Some(path);
+                        viewer.info = None;
+                    }
                     match result {
                         Ok(info) => viewer.info = Some(Arc::new(info)),
-                        Err(error) => viewer.error = Some(error.to_string()),
+                        Err(error) => viewer.error = Some(error),
                     }
                     cx.notify();
                 }
@@ -168,6 +190,27 @@ impl SoundFontViewer {
             });
         })
         .detach();
+    }
+
+    fn drop_listed(&mut self, entry: blue_host::file_manager::Entry, cx: &mut Context<Self>) {
+        if entry.kind != blue_host::file_manager::Kind::File
+            || !soundfont::is_soundfont_path(&entry.path)
+        {
+            self.report(InspectError::Extension.to_string(), cx);
+            return;
+        }
+        self.generation += 1;
+        self.choosing = false;
+        self.reading = true;
+        self.error = None;
+        self.instrument_scroll = UniformListScrollHandle::new();
+        self.preset_scroll = UniformListScrollHandle::new();
+        self.queued = Some(Inspection {
+            generation: self.generation,
+            source: InspectionSource::Listed(entry),
+        });
+        self.start_worker(cx);
+        cx.notify();
     }
 
     fn drop_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {

@@ -284,6 +284,23 @@ impl FileManager {
                     panel.click(click_key.clone(), event, window, cx)
                 });
             });
+        if !directory
+            && super::FileTarget::for_path(&folder.entry.path) == Some(super::FileTarget::SoundFont)
+        {
+            let drag = super::FileDrag(folder.entry.clone());
+            return row
+                .on_drag(drag, |drag, _, _, cx| {
+                    let name = drag
+                        .0
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    cx.new(|_| super::FileDragPreview(name.into()))
+                })
+                .into_any_element();
+        }
         if !directory {
             return row.into_any_element();
         }

@@ -197,3 +197,40 @@ fn split_orientation_follows_panel_width(cx: &mut TestAppContext) {
     assert_eq!(instruments.top(), presets.top());
     assert!(instruments.left() < presets.left());
 }
+
+#[gpui::test]
+fn listed_drop_revalidates_and_newer_open_supersedes_it(cx: &mut TestAppContext) {
+    use blue_host::file_manager::{Entry, Kind};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let first = metadata_file(&root, "First.sf2");
+    let latest = metadata_file(&root, "Latest.sf2");
+    let entry = Entry {
+        path: first.clone(),
+        canonical: first.canonicalize().unwrap(),
+        kind: Kind::File,
+    };
+    let (viewer, view) = viewer(cx);
+    cx.update(|cx| viewer.update(cx, |panel, cx| panel.drop_listed(entry.clone(), cx)));
+    view.run_until_parked();
+    cx.read(|cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&first)));
+
+    fs::remove_file(&first).unwrap();
+    cx.update(|cx| viewer.update(cx, |panel, cx| panel.drop_listed(entry.clone(), cx)));
+    view.run_until_parked();
+    cx.read(|cx| assert!(viewer.read(cx).error.is_some()));
+
+    cx.update(|cx| {
+        viewer.update(cx, |panel, cx| {
+            panel.drop_listed(entry, cx);
+            panel.open_file(latest.clone(), cx);
+        })
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let panel = viewer.read(cx);
+        assert_eq!(panel.path.as_ref(), Some(&latest));
+        assert!(panel.error.is_none());
+        assert!(panel.info.is_some());
+    });
+}

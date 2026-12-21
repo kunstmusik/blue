@@ -100,6 +100,17 @@ impl SoundFontViewer {
             .border_b_1()
             .border_color(rgba(palette::FAINT_DIVIDER))
             .bg(rgb(palette::SURFACE).opacity(0.30))
+            .drag_over::<crate::workbench::file_manager::FileDrag>(|style, _, _, _| {
+                style
+                    .bg(rgb(palette::PRIMARY).opacity(0.1))
+                    .border_color(rgba(palette::SELECTION_EDGE))
+            })
+            .on_drop(cx.listener(
+                |viewer, drag: &crate::workbench::file_manager::FileDrag, _, cx| {
+                    viewer.drop_listed(drag.0.clone(), cx);
+                    cx.stop_propagation();
+                },
+            ))
             .drag_over::<ExternalPaths>(|style, _, _, _| {
                 style
                     .bg(rgb(palette::PRIMARY).opacity(0.1))

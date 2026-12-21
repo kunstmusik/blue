@@ -1315,3 +1315,9 @@ Desktop tests cover Apply, Cancel, a fresh settings load, an old profile without
 Electron's LiveCodeTab uses SelectedCodeEditor with Code Repository context commands. GPUI reuses the existing Csound context menu for Live Code. Capture uses the selected text. Insertion edits the originating local draft, leaves the project revision unchanged, and has one editor undo step. Scope is checked against the original project, active panel and frame, source buffer, selection and prompt.
 
 The desktop regression inserts an exact stored snippet, proves local Undo and rejects insertion after a project revision changes while the chooser is open. The shared selection-capture regressions cover exact UTF-8, tabs, duplicate titles and cancellation. A separate action-level capture test for Live Code, matched visual capture and other editor destinations remain open. No evaluation or project playback changes are part of this slice.
+
+## Phase 176 File Manager SoundFont Drag
+
+Electron's File Manager opens SF2 files and its SoundFont Viewer accepts file drops on the header. GPUI adds a typed File Manager row-to-header transfer, preserving the existing OS file drop. The bounded viewer queue revalidates the listed file immediately before inspection. A replaced or removed path is refused. Closing the inspector or starting another open supersedes an outstanding result.
+
+The desktop gesture test drags a File Manager row to the header, and the worker regression separately checks parsed metadata, a removed file and a superseding request. Track audio drops, additional audio formats, updated pane captures and keyboard-only qualification remain open.

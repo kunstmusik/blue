@@ -218,3 +218,70 @@ fn latest_file_activation_uses_validated_target_and_close_discards_the_queue(
         });
     }
 }
+
+#[gpui::test]
+fn soundfont_row_drag_reaches_viewer(cx: &mut TestAppContext) {
+    use crate::workbench::soundfont_viewer::SoundFontViewer;
+    use gpui_kit::{
+        Context, Entity, IntoElement, Modifiers, MouseButton, Render, Window, div, prelude::*,
+    };
+    struct Panels(Entity<FileManager>, Entity<SoundFontViewer>);
+    impl Render for Panels {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .child(div().w(px(450.)).child(self.0.clone()))
+                .child(div().w(px(450.)).child(self.1.clone()))
+        }
+    }
+    cx.update(gpui_kit::component::init);
+    let home = tempfile::tempdir().unwrap();
+    let bank = home.path().join("bank.sf2");
+    fs::write(&bank, b"fixture").unwrap();
+    let mut browser = None;
+    let mut inspector = None;
+    let handle = cx.open_window(size(px(900.), px(500.)), |window, cx| {
+        let panel = cx.new(|cx| {
+            FileManager::with_paths(None, Some(home.path().to_path_buf()), |_, _, _, _| {}, cx)
+        });
+        let viewer = cx.new(SoundFontViewer::new);
+        browser = Some(panel.clone());
+        inspector = Some(viewer.clone());
+        let layout = cx.new(|_| Panels(panel, viewer));
+        gpui_kit::component::Root::new(layout, window, cx)
+    });
+    let browser = browser.unwrap();
+    let inspector = inspector.unwrap();
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        browser.update(cx, |panel, cx| {
+            let root = panel
+                .roots
+                .iter()
+                .find(|root| root.kind == blue_host::file_manager::RootKind::Home)
+                .unwrap();
+            panel.select(Key::root(&root.entry.path));
+            window.focus(&panel.focus, cx);
+        })
+    });
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    let from = view
+        .debug_bounds("file-manager-row-bank.sf2")
+        .unwrap()
+        .center();
+    let to = view.debug_bounds("soundfont-drop-target").unwrap().center();
+    view.simulate_mouse_move(from, None, Modifiers::default());
+    view.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            inspector.read(cx).requested_path(),
+            Some(&bank.canonicalize().unwrap())
+        )
+    });
+}

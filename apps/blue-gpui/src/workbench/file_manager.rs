@@ -38,6 +38,17 @@ impl FileTarget {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct FileDrag(pub blue_host::file_manager::Entry);
+
+pub(super) struct FileDragPreview(SharedString);
+
+impl Render for FileDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(self.0.clone())
+    }
+}
+
 type Open = dyn Fn(FileTarget, PathBuf, &mut Window, &mut App);
 
 enum Job {
