@@ -137,6 +137,28 @@ impl Transport {
         )
     }
 
+    /// Resolve marker entry using the project clock. SMPTE is converted to
+    /// its frame start, then the marker command stores the nearest millisecond.
+    pub fn parse_marker_time(
+        &self,
+        text: &str,
+        base: super::ObjectTimeBase,
+    ) -> Result<f64, EditError> {
+        if base == super::ObjectTimeBase::Smpte {
+            let seconds = crate::time::parse_smpte(text.trim(), &self.state.smpte_rate())
+                .map_err(|_| EditError::InvalidObjectTime)?;
+            return self
+                .context
+                .resolve(
+                    TimeInput::Position(TimePosition(crate::time::TimeValue::Seconds(seconds))),
+                    None,
+                )
+                .map(|resolved| resolved.beats)
+                .map_err(|_| EditError::InvalidObjectTime);
+        }
+        self.parse_object_time(text, base, false)
+    }
+
     pub fn musical_position(&self, beat: f64) -> Option<crate::time::MusicalPosition> {
         self.context.musical_position(beat).ok()
     }

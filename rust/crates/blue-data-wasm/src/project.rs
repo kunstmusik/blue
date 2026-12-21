@@ -101,6 +101,17 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    #[wasm_bindgen(js_name=scratchPad)]
+    pub fn scratch_pad(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.scratch_pad()?)?)
+    }
+
+    #[wasm_bindgen(js_name=applyScratchPad)]
+    pub fn apply_scratch_pad(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ScratchPad(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     #[wasm_bindgen(js_name=midiInput)]
     pub fn midi_input(&self) -> Result<String, JsError> {
         Ok(serde_json::to_string(&self.0.midi_input()?)?)

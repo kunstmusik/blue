@@ -147,6 +147,8 @@ pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
 pub use operation::{
     ChangeKind, HistoryState, LiveEdit, ProjectChange, ProjectOperation, UndoRecord,
 };
+mod scratch_pad;
+pub use scratch_pad::{ScratchPadEdit, ScratchPadPatch, ScratchPadSnapshot};
 mod timing;
 mod transport;
 pub use transport::{RenderRange, Transport, TransportPatch};

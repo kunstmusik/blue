@@ -21,6 +21,9 @@ pub(crate) enum PanelKey {
     ProjectProperties,
     BlueLive,
     Clips,
+    ScratchPad,
+    Markers,
+    UndoHistory,
     MidiInput,
     VirtualKeyboard,
     Generated,
@@ -35,7 +38,7 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 20] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -47,11 +50,14 @@ impl PanelKey {
         Self::Clips,
         Self::Generated,
         Self::Source,
+        Self::ScratchPad,
         Self::Properties,
         Self::ScoreEditor,
         Self::Output,
         Self::Mixer,
         Self::Libraries,
+        Self::Markers,
+        Self::UndoHistory,
         Self::MidiInput,
         Self::VirtualKeyboard,
         Self::ProjectSounds,
@@ -81,6 +87,9 @@ impl PanelKey {
             Self::ProjectProperties => "ProjectPropertiesTopComponent",
             Self::BlueLive => "BlueLiveTopComponent",
             Self::Clips => "ClipsTopComponent",
+            Self::ScratchPad => "ScratchPadTopComponent",
+            Self::Markers => "MarkersTopComponent",
+            Self::UndoHistory => "UndoHistoryTopComponent",
             Self::MidiInput => "MidiInputPanelTopComponent",
             Self::VirtualKeyboard => "VirtualKeyboardTopComponent",
             Self::Generated => "GeneratedCsd",
@@ -106,6 +115,9 @@ impl PanelKey {
             Self::ProjectProperties => "Project Properties",
             Self::BlueLive => "Blue Live",
             Self::Clips => "Clips",
+            Self::ScratchPad => "Scratch Pad",
+            Self::Markers => "Markers",
+            Self::UndoHistory => "Undo History",
             Self::MidiInput => "MIDI Input",
             Self::VirtualKeyboard => "Virtual Keyboard",
             Self::Generated => "Generated CSD",
@@ -134,9 +146,13 @@ impl PanelKey {
             | Self::LibraryItem
             | Self::Generated
             | Self::Source => DockPlacement::Center,
-            Self::MidiInput | Self::Properties | Self::Libraries | Self::ProjectSounds => {
-                DockPlacement::Right
-            }
+            Self::ScratchPad
+            | Self::Markers
+            | Self::UndoHistory
+            | Self::MidiInput
+            | Self::Properties
+            | Self::Libraries
+            | Self::ProjectSounds => DockPlacement::Right,
             Self::VirtualKeyboard | Self::ScoreEditor | Self::Output | Self::Mixer => {
                 DockPlacement::Bottom
             }
@@ -163,6 +179,9 @@ impl PanelKey {
                 | Self::Clips
                 | Self::Properties
                 | Self::Mixer
+                | Self::ScratchPad
+                | Self::Markers
+                | Self::UndoHistory
                 | Self::MidiInput
                 | Self::VirtualKeyboard
                 | Self::Libraries
@@ -238,6 +257,8 @@ impl PanelKey {
             }
             Self::Properties => "f3",
             Self::ProjectSounds => "f4",
+            Self::Markers => "shift-f4",
+            Self::ScratchPad => "f5",
             Self::ScoreEditor => {
                 if mac {
                     "cmd-shift-e"
@@ -254,6 +275,7 @@ impl PanelKey {
                 }
             }
             Self::Clips
+            | Self::UndoHistory
             | Self::MidiInput
             | Self::VirtualKeyboard
             | Self::Generated
@@ -278,6 +300,9 @@ impl PanelKey {
             Self::ProjectProperties => Box::new(crate::ShowProjectProperties),
             Self::BlueLive => Box::new(crate::ShowBlueLive),
             Self::Clips => Box::new(crate::ShowClips),
+            Self::ScratchPad => Box::new(crate::ShowScratchPad),
+            Self::Markers => Box::new(crate::ShowMarkers),
+            Self::UndoHistory => Box::new(crate::ShowUndoHistory),
             Self::MidiInput => Box::new(crate::ShowMidiInput),
             Self::VirtualKeyboard => Box::new(crate::ShowVirtualKeyboard),
             Self::Properties => Box::new(crate::ShowProperties),

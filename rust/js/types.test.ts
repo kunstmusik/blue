@@ -41,6 +41,8 @@ import {
   type ProjectOpcodeSource,
   type ProjectOpcodeState,
   type ScheduledScore,
+  type ScratchPadPatch,
+  type ScratchPadSnapshot,
   type ScoreTiming,
   type ScoreTimingPatch,
   type SendTransfer,
@@ -86,6 +88,18 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyProjectProperties({ document, revision, edit: { sampleRate: 44100 } });
       // @ts-expect-error Machine preferences do not belong to the project.
       project.applyProjectProperties({ document, revision, edit: { audioDevice: 'default' } });
+      const scratch: ScratchPadSnapshot = project.scratchPad();
+      const scratchEdit: ScratchPadPatch = {
+        document,
+        revision,
+        edit: { text: scratch.text, wordWrapEnabled: !scratch.wordWrapEnabled },
+      };
+      const changedScratch: boolean = project.applyScratchPad(scratchEdit);
+      void changedScratch;
+      // @ts-expect-error Scratch Pad notes must be text.
+      project.applyScratchPad({ document, revision, edit: { text: null } });
+      // @ts-expect-error Wrap is a boolean.
+      project.applyScratchPad({ document, revision, edit: { wordWrapEnabled: 'false' } });
       const midi: MidiInputSnapshot = project.midiInput();
       const midiEdit: MidiInputPatch = {
         document,
@@ -1433,6 +1447,11 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       });
     }
     const { document, revision, snapValue } = project.markerState();
+    project.applyMarker({
+      document,
+      revision,
+      op: { type: 'setTime', sourceIndex: 0, beat: 4, timeBase: 'BBF' },
+    });
     const changed: boolean = project.applyMarker({
       document,
       revision,

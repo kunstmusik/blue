@@ -17,6 +17,8 @@ export interface ProjectBindings {
     applyArrangement(input: string): string;
     projectProperties(): string;
     applyProjectProperties(patch: string): boolean;
+    scratchPad(): string;
+    applyScratchPad(patch: string): boolean;
     midiInput(): string;
     applyMidiInput(patch: string): boolean;
     mapMidiInput(key: number, velocity: number): string;
@@ -239,6 +241,17 @@ export type BlueLiveNote = {
   pfields: number[];
 };
 export type BlueLiveBatch = { document: string; revision: number; notes: BlueLiveNote[] };
+
+export type ScratchPadSnapshot = {
+  text: string;
+  wordWrapEnabled: boolean;
+};
+export type ScratchPadEdit = Partial<ScratchPadSnapshot>;
+export type ScratchPadPatch = {
+  document: string;
+  revision: number;
+  edit: ScratchPadEdit;
+};
 
 export type ProjectProperties = {
   title: string;
@@ -515,6 +528,7 @@ export interface MarkerState {
 export type MarkerEdit =
   | { type: 'add'; beat: number; name?: string }
   | { type: 'move'; sourceIndex: number; beat: number }
+  | { type: 'setTime'; sourceIndex: number; beat: number; timeBase: ScoreObjectTimeBase | 'SMPTE' }
   | { type: 'rename'; sourceIndex: number; name: string }
   | { type: 'remove'; sourceIndex: number }
   | { type: 'setSnapEnabled'; enabled: boolean }
@@ -1849,6 +1863,8 @@ export class BlueProject {
   applyProjectCode(patch: ProjectCodePatch): boolean;
   projectProperties(): ProjectProperties;
   applyProjectProperties(patch: ProjectPropertiesPatch): boolean;
+  scratchPad(): ScratchPadSnapshot;
+  applyScratchPad(patch: ScratchPadPatch): boolean;
   /** Inspect authored score timing without rendering or changing the document. */
   midiInput(): MidiInputSnapshot;
   applyMidiInput(patch: MidiInputPatch): boolean;

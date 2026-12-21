@@ -177,8 +177,11 @@ fn window_menu_has_only_registered_commands() {
         (
             "Properties",
             &[
+                PanelKey::ScratchPad,
                 PanelKey::Properties,
                 PanelKey::Libraries,
+                PanelKey::Markers,
+                PanelKey::UndoHistory,
                 PanelKey::MidiInput,
                 PanelKey::ProjectSounds,
             ],

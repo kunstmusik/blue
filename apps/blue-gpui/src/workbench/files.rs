@@ -125,7 +125,7 @@ impl Workbench {
                                 && !w.read(cx).library_pending(cx)
                                 && !w.read(cx).opcode_draft(cx)
                                 && !w.read(cx).performance_dirty(cx)
-                                && !w.read(cx).project_properties_dirty(cx)
+                                && !w.read(cx).auxiliary_draft(cx)
                                 && !w.read(cx).score_editor_draft(cx)
                                 && !w.read(cx).arrangement_editing(cx)
                                 && !w.read(cx).effect_editing(cx)
@@ -365,7 +365,7 @@ impl Workbench {
                         if current
                             && !shell.opcode_draft(cx)
                             && !shell.performance_dirty(cx)
-                            && !shell.project_properties_dirty(cx)
+                            && !shell.auxiliary_draft(cx)
                             && !shell.score_editor_draft(cx)
                             && !shell.arrangement_editing(cx) =>
                     {

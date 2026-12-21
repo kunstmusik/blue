@@ -222,7 +222,7 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
     let pending = project.is_some_and(|p| p.pending(cx))
         || owner.opcode_draft(cx)
         || owner.midi_dirty(cx)
-        || owner.project_properties_dirty(cx);
+        || owner.auxiliary_draft(cx);
     let (can_undo, can_redo) = owner.history_actions(project, cx);
     let can_cue = project.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
     let area = owner.area.read(cx);
@@ -265,6 +265,7 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         ),
         (can_cue, Box::new(PreviousMarker)),
         (can_cue, Box::new(NextMarker)),
+        (can_cue, Box::new(crate::AddMarker)),
         (can_cue, Box::new(Rewind)),
         (can_cue, Box::new(ToggleLoop)),
         (area.has_dock(DockPlacement::Left), Box::new(ToggleLeftDock)),

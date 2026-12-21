@@ -1,6 +1,6 @@
 //! Revision-bound marker and snap edits. Markers retain authored list order.
 use super::{
-    ChangeKind, EditError, ProjectDocument,
+    ChangeKind, EditError, ObjectTimeBase, ProjectDocument,
     operation::{named, named_patch},
     timing::{SNAP_VALUES, time_base, time_for_beat},
     xml::valid_text,
@@ -27,6 +27,11 @@ pub enum MarkerEdit {
         source_index: usize,
         beat: f64,
     },
+    SetTime {
+        source_index: usize,
+        beat: f64,
+        time_base: ObjectTimeBase,
+    },
     Rename {
         source_index: usize,
         name: String,
@@ -50,6 +55,7 @@ impl MarkerEdit {
         match self {
             Self::Add { .. } => "Add Marker",
             Self::Move { .. } => "Move Marker",
+            Self::SetTime { .. } => "Set Marker Time",
             Self::Rename { .. } => "Rename Marker",
             Self::Remove { .. } => "Remove Marker",
             Self::SetSnapEnabled { .. } => "Toggle Snap",
@@ -87,6 +93,8 @@ pub struct MarkerSnapshot {
     pub name: String,
     /// An unresolvable historical coordinate remains available for rename or removal.
     pub beat: Option<f64>,
+    #[serde(skip)]
+    pub time_base: ObjectTimeBase,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -114,6 +122,7 @@ impl ProjectDocument {
                 source_index,
                 name: name.clone(),
                 beat: marker_beat(*time, context),
+                time_base: (*time).into(),
             })
             .collect();
         Some(MarkerState {
@@ -135,6 +144,10 @@ impl ProjectDocument {
         let markers = &mut p.markers.0;
         let context = &p.score.context;
         let state = &mut p.score.timing.state;
+        let requested_base = match action {
+            MarkerAction::Edit(SetTime { time_base, .. }) => Some(time_base.as_str()),
+            _ => None,
+        };
         let inverse = match action {
             MarkerAction::Edit(edit) => match edit {
                 Add { beat, name } => {
@@ -149,12 +162,20 @@ impl ProjectDocument {
                     markers.push((name, time));
                     MarkerAction::Edit(Remove { source_index })
                 }
-                Move { source_index, beat } => {
+                Move { source_index, beat }
+                | SetTime {
+                    source_index, beat, ..
+                } => {
                     let (_, time) = markers
                         .get_mut(*source_index)
                         .ok_or(EditError::MarkerIndex)?;
-                    let value = time_for_beat(*beat, time_base(*time), context)?;
-                    if value == *time || marker_beat(*time, context) == Some(*beat) {
+                    let current_base = time_base(*time);
+                    let value =
+                        time_for_beat(*beat, requested_base.unwrap_or(current_base), context)?;
+                    if value == *time
+                        || (time_base(value) == current_base
+                            && marker_beat(*time, context) == Some(*beat))
+                    {
                         return Ok(None);
                     }
                     let old = std::mem::replace(time, value);

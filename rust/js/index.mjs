@@ -332,6 +332,16 @@ export class BlueProject {
     return changed;
   }
 
+  scratchPad() {
+    return JSON.parse(this.#current().scratchPad());
+  }
+
+  applyScratchPad(patch) {
+    const changed = this.#current().applyScratchPad(JSON.stringify(projectEditData(patch)));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   midiInput() {
     return JSON.parse(this.#current().midiInput());
   }

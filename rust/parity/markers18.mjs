@@ -25,6 +25,9 @@ export function markerCases({ add, sparse, replace }) {
     markerEdits: [
       { type: 'move', sourceIndex: 1, beat: 3.5 },
       { type: 'move', sourceIndex: 2, beat: 1.125 },
+      { type: 'setTime', sourceIndex: 2, beat: 2.5, timeBase: 'BBST' },
+      { type: 'setTime', sourceIndex: 2, beat: 2.5, timeBase: 'BBST' },
+      { type: 'setTime', sourceIndex: 2, beat: 1 / 6, timeBase: 'SMPTE' },
       { type: 'add', beat: 1.125 },
       { type: 'rename', sourceIndex: 2, name: 'A<&" λ' },
       { type: 'rename', sourceIndex: 2, name: 'A<&" λ' },
@@ -73,6 +76,12 @@ function applyMarker(project, op) {
           list.getMarkerTimePosition(op.sourceIndex).getTimeBase(),
           score.getTimeContext(),
         ),
+      );
+      break;
+    case 'setTime':
+      list.setMarkerTimePosition(
+        op.sourceIndex,
+        beatsToTimePosition(op.beat, op.timeBase, score.getTimeContext()),
       );
       break;
     case 'rename':

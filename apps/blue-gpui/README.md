@@ -576,7 +576,22 @@ The server reports processed audio frames. The device buffer can delay
 audible output relative to the playhead. See [engine setup](#play-audio)
 if a project or its meters cannot start.
 
+### Use Scratch Pad and Undo History
+
+Open **Window → Properties → Scratch Pad** with F5 for multiline project notes.
+Word Wrap is saved in the project. Apply, Save or leaving the field commits the text.
+Escape cancels an unfinished edit. Apply or discard pending code edits before typing notes.
+
+**Window → Properties → Undo History** lists the latest edits first, with UTC times,
+the saved edit if it remains in history and a **Current** divider after Undo.
+Use **Undo** and **Redo** to move through the project’s history.
+
 ### Mark a passage and set the grid
+
+Choose **Project → Add Marker** (Cmd/Ctrl+M) at the playhead or render start.
+Shift+F4 opens **Window → Properties → Markers**. Edit a label, time or display
+format. **Start** moves the render start and **Del** removes that cue.
+SMPTE displays frames while the project stores the position in milliseconds.
 
 On the root score, use **Ruler → Markers** to show the marker row.
 Shift-click in that row to add a cue. Drag a flag to move it, double-click

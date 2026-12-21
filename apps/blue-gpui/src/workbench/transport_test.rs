@@ -405,6 +405,43 @@ fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn add_marker_uses_the_render_start_or_displayed_clock(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    menu(&mut view, "Playback", "Next Marker");
+    menu(&mut view, "Project", "Add Marker");
+    let last = || {
+        cx.read(|cx| {
+            project
+                .read(cx)
+                .marker_state()
+                .unwrap()
+                .markers
+                .last()
+                .unwrap()
+                .beat
+        })
+    };
+    assert_eq!(last(), Some(1.));
+    view.update(|_, cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |p, _| p.set_test_elapsed(Some(0.5)))
+    });
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-m"
+    } else {
+        "ctrl-m"
+    });
+    view.run_until_parked();
+    assert_eq!(last(), Some(2.));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(last(), Some(1.));
+}
+
+#[gpui::test]
 fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppContext) {
     use gpui::component::dock::DockPlacement::{Bottom, Right};
     let (_dir, shell, project, mut view) = setup(cx);

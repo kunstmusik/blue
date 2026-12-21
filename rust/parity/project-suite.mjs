@@ -12,6 +12,7 @@ import { processorCases7 } from './processors7.mjs';
 import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
+import { scratchPadCases, scratchPadReference } from './scratch-pad.mjs';
 import { blueLiveCases, blueLiveReference } from './blue-live.mjs';
 import { markerCases, markerReference } from './markers18.mjs';
 import { projectOpcodeCases, projectOpcodeReference } from './project-opcodes.mjs';
@@ -366,6 +367,16 @@ export function projectSuite(matches, prefixes = new Map()) {
       expected.push({
         report: { ok: true, diagnostics: [] },
         live: blueLiveReference(project, blueLiveCase),
+      });
+    } else if (options?.scratchPadEdits) {
+      const { scratchPadEdits } = options;
+      const prefix = prefixes.get(name) ?? randomUUID();
+      const project = load(xml);
+      if (!xml.includes('<mixer')) assignIds(project, prefix);
+      cases.push({ name, xml, edit: {}, prefix, scratchPadEdits });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        scratchPad: scratchPadReference(project, scratchPadEdits, load),
       });
     } else if (options?.midiInputSteps) {
       const { midiInputSteps } = options;
@@ -1033,7 +1044,7 @@ add(
   { nested: true, timeline: true },
 );
 for (const [category, suites] of Object.entries({
-  project: [projectCases4, markerCases, projectOpcodeCases],
+  project: [projectCases4, markerCases, projectOpcodeCases, scratchPadCases],
   score: [
     placementCases,
     structureCases,
@@ -1229,6 +1240,7 @@ function verifyProjects(host, results, cases, expected) {
       reference?.automation ||
       reference?.projectSource ||
       reference?.midiInput ||
+      reference?.scratchPad ||
       reference?.live ||
       reference?.launcher ||
       reference?.clips ||

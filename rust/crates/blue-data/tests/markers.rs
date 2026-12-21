@@ -334,3 +334,87 @@ fn marker_wire_requires_named_fields_and_rejects_history_only_operations() {
         );
     }
 }
+
+#[test]
+fn explicit_marker_time_base_keeps_history_and_round_trips() {
+    use blue_data::project::ObjectTimeBase;
+
+    let mut doc = fixture("BEATS");
+    let before = save(&doc);
+    let start = doc.marker_state().unwrap();
+    assert_eq!(start.markers[1].time_base, ObjectTimeBase::Seconds);
+    let change = doc
+        .submit(edit(
+            &start,
+            MarkerEdit::SetTime {
+                source_index: 1,
+                beat: 2.5,
+                time_base: ObjectTimeBase::Bbst,
+            },
+        ))
+        .unwrap()
+        .unwrap();
+    let after = save(&doc);
+    let state = doc.marker_state().unwrap();
+    assert_eq!(state.markers[1].beat, Some(2.5));
+    assert_eq!(state.markers[1].time_base, ObjectTimeBase::Bbst);
+    assert_eq!(state.markers[2..], start.markers[2..]);
+    assert_eq!(save(&load(&after, "formatted-marker")), after);
+    assert!(
+        doc.submit(edit(
+            &state,
+            MarkerEdit::SetTime {
+                source_index: 1,
+                beat: 2.5,
+                time_base: ObjectTimeBase::Bbst,
+            }
+        ))
+        .unwrap()
+        .is_none()
+    );
+    for beat in [-1., f64::INFINITY, f64::NAN] {
+        assert!(
+            doc.submit(edit(
+                &state,
+                MarkerEdit::SetTime {
+                    source_index: 1,
+                    beat,
+                    time_base: ObjectTimeBase::Bbst,
+                }
+            ))
+            .is_err()
+        );
+    }
+    assert_eq!(doc.marker_state().unwrap(), state);
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), after);
+}
+
+#[test]
+fn smpte_marker_text_uses_nearest_millisecond_time_storage() {
+    use blue_data::project::ObjectTimeBase;
+
+    let mut doc = fixture("BEATS");
+    let state = doc.marker_state().unwrap();
+    let beat = doc
+        .transport()
+        .unwrap()
+        .parse_marker_time("00:00:00:02", ObjectTimeBase::Smpte)
+        .unwrap();
+    doc.submit(edit(
+        &state,
+        MarkerEdit::SetTime {
+            source_index: 0,
+            beat,
+            time_base: ObjectTimeBase::Smpte,
+        },
+    ))
+    .unwrap()
+    .unwrap();
+    let marker = &doc.marker_state().unwrap().markers[0];
+    assert_eq!(marker.time_base, ObjectTimeBase::Time);
+    assert_eq!(marker.beat, Some(0.166));
+    assert!(save(&doc).contains("<milliseconds>83</milliseconds>"));
+}

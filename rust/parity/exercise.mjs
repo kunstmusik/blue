@@ -1717,6 +1717,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         projectCode,
         projectProperties,
         midiInputSteps,
+        scratchPadEdits,
         blueLiveCase,
         clipsSteps,
         scoreTimingSteps,
@@ -1829,6 +1830,24 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
           if (handle.saveXml() !== xml || JSON.stringify(state()) !== JSON.stringify(steps.at(-1)))
             throw new Error('MIDI mapping changed on reload');
           return { report, midiInput: { before, steps, xml } };
+        }
+        if (scratchPadEdits) {
+          const state = () => JSON.parse(handle.scratchPad());
+          const before = state();
+          const steps = scratchPadEdits.map((edit) => {
+            const old = state();
+            const { document, revision } = JSON.parse(handle.patch(null, '{}'));
+            const patch = JSON.stringify({ document, revision, edit });
+            const changed = Object.entries(edit).some(([key, value]) => old[key] !== value);
+            if (handle.applyScratchPad(patch) !== changed)
+              throw new Error('Unexpected Scratch Pad history change');
+            if (changed) expectError(() => handle.applyScratchPad(patch));
+            return state();
+          });
+          const xml = handle.saveXml();
+          if (!JSON.parse(handle.loadXml(xml, name, prefix)).ok || handle.saveXml() !== xml)
+            throw new Error('Scratch Pad failed canonical reload');
+          return { report, scratchPad: { before, steps, xml, reopened: state() } };
         }
         if (projectCode) {
           if (projectProperties) {

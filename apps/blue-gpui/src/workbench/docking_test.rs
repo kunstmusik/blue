@@ -420,7 +420,8 @@ fn project_reset_preserves_readonly_generated_csd_and_only_project_panels(cx: &m
     cx.update(|window, cx| {
         let shell = shell.read(cx);
         assert!(!shell.area.read(cx).has_dock(DockPlacement::Right));
-        assert!(shell.groups[1].1.is_empty());
+        assert_eq!(shell.groups[1].1.len(), 1);
+        assert_eq!(shell.groups[1].1[0].read(cx).key, super::PanelKey::Markers);
         for ((place, panes), titles) in [
             (
                 &shell.groups[0],

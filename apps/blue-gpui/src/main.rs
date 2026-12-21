@@ -49,6 +49,7 @@ gpui::actions!(
         ToggleFollow,
         PreviousMarker,
         NextMarker,
+        AddMarker,
         Rewind,
         ToggleLoop,
         ShowScore,
@@ -65,6 +66,9 @@ gpui::actions!(
         ShowBlueLive,
         ShowClips,
         ShowVirtualKeyboard,
+        ShowScratchPad,
+        ShowMarkers,
+        ShowUndoHistory,
         ShowMidiInput,
         ShowProperties,
         ShowScoreEditor,
@@ -168,6 +172,15 @@ fn bind_actions(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(render, RenderToDisk, None),
         KeyBinding::new(export, ExportGeneratedCsd, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-m"
+            } else {
+                "ctrl-m"
+            },
+            AddMarker,
+            None,
+        ),
     ]);
     menus::bind_panel_shortcuts(cx);
     cx.on_action(|_: &NewProject, cx| {

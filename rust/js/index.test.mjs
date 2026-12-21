@@ -315,6 +315,23 @@ test(
     assert.deepEqual(doc.markerState().markers, [{ sourceIndex: 0, name: 'Cue', beat: 2 }]);
     assert.equal(doc.saveXml(), saved);
     assert.throws(() => doc.applyMarker(add), /wrong document/i);
+
+    const converted = doc.markerState();
+    const setTime = {
+      document: converted.document,
+      revision: converted.revision,
+      op: { type: 'setTime', sourceIndex: 0, beat: 3.5, timeBase: 'BBST' },
+    };
+    assert.throws(() =>
+      doc.applyMarker({ ...setTime, op: { ...setTime.op, timeBase: 'invalid' } }),
+    );
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(doc.applyMarker(setTime), true);
+    assert.deepEqual(doc.markerState().markers, [{ sourceIndex: 0, name: 'Cue', beat: 3.5 }]);
+    const formatted = doc.saveXml();
+    assert.match(formatted, /<time type="BBST">/);
+    assert.ok(doc.load(formatted, 'example.blue', 'formatted-marker').ok);
+    assert.equal(doc.saveXml(), formatted);
   },
 );
 

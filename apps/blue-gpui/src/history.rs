@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use blue_data::project::{
     ChangeKind, EditError, HistoryState, InstrumentEdit, ProjectDocument, ProjectEdit,
     ProjectOperation, ProjectPatch, SelectionChange, UndoRecord,
@@ -135,6 +137,25 @@ struct Step {
     selection: Option<Box<ScoreSelection>>,
     inverse: UndoRecord,
     label: &'static str,
+    committed_at: SystemTime,
+    entry_revision: u32,
+    after: HistoryState,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct HistoryPosition {
+    pub(crate) revision: u32,
+    pub(crate) cursor: usize,
+    pub(crate) len: usize,
+    saved: Option<HistoryState>,
+}
+
+pub(crate) struct HistoryEntry {
+    pub(crate) id: u32,
+    pub(crate) label: &'static str,
+    pub(crate) committed_at: SystemTime,
+    pub(crate) applied: bool,
+    pub(crate) saved: bool,
 }
 
 pub(crate) fn freeze_number(path: &str) -> Option<u64> {
@@ -198,6 +219,33 @@ impl ProjectHistory {
     }
     pub fn redo_label(&self) -> Option<&'static str> {
         self.redo.last().map(|s| s.label)
+    }
+
+    pub(crate) fn position(&self) -> HistoryPosition {
+        HistoryPosition {
+            revision: self.document.revision(),
+            cursor: self.undo.len(),
+            len: self.undo.len() + self.redo.len(),
+            saved: self.saved.clone(),
+        }
+    }
+
+    /// Read one row in stack order (newest first). The redo stack already
+    /// has this order, while the undo stack is stored oldest first.
+    pub(crate) fn entry(&self, index: usize) -> Option<HistoryEntry> {
+        let applied = index >= self.redo.len();
+        let step = if applied {
+            self.undo.iter().rev().nth(index - self.redo.len())?
+        } else {
+            self.redo.get(index)?
+        };
+        Some(HistoryEntry {
+            id: step.entry_revision,
+            label: step.label,
+            committed_at: step.committed_at,
+            applied,
+            saved: self.saved.as_ref() == Some(&step.after),
+        })
     }
 
     pub fn commit(
@@ -277,6 +325,7 @@ impl ProjectHistory {
             },
             ChangeKind::ProjectCode(_)
             | ChangeKind::BlueLive
+            | ChangeKind::ScratchPad
             | ChangeKind::MidiInput
             | ChangeKind::ProjectProperties
             | ChangeKind::Clips
@@ -344,6 +393,9 @@ impl ProjectHistory {
             selection,
             inverse: change.inverse,
             label,
+            committed_at: SystemTime::now(),
+            entry_revision: self.document.revision(),
+            after: self.state(),
         });
         self.redo.clear();
         Ok(Some(change.kind))
@@ -519,6 +571,62 @@ mod tests {
         assert!(!h.dirty());
         h.travel(true).unwrap();
         assert_eq!(h.document().instrument_targets().remove(0), edited);
+    }
+
+    #[test]
+    fn history_entries_keep_their_identity_on_replay_and_replace_the_redo_branch() {
+        let mut h = opened();
+        let rename = |h: &mut ProjectHistory, title: &str| {
+            let patch = base(h);
+            let score = patch.edit.score_text.clone().unwrap();
+            h.commit(&patch, title.into(), score, None, None)
+                .unwrap()
+                .is_some()
+        };
+        assert_eq!((h.position().cursor, h.position().len), (0, 0));
+        assert!(rename(&mut h, "First"));
+        assert!(rename(&mut h, "Second"));
+        let second = h.entry(0).unwrap();
+        let first = h.entry(1).unwrap();
+        assert!(second.id > first.id);
+        assert_eq!(second.label, first.label);
+        assert!(first.applied && second.applied);
+        assert!(!first.saved && !second.saved);
+        assert!(h.entry(2).is_none());
+
+        let before_save = h.position();
+        h.mark_saved(h.state());
+        assert!(before_save != h.position());
+        assert_eq!(before_save.revision, h.position().revision);
+        assert!(h.entry(0).unwrap().saved);
+
+        h.travel(false).unwrap();
+        assert_eq!((h.position().cursor, h.position().len), (1, 2));
+        let undone = h.entry(0).unwrap();
+        assert_eq!(undone.id, second.id);
+        assert_eq!(undone.committed_at, second.committed_at);
+        assert!(!undone.applied && undone.saved);
+        assert_eq!(h.entry(1).unwrap().id, first.id);
+        assert!(!rename(&mut h, "First"));
+        assert_eq!(h.entry(0).unwrap().id, second.id);
+
+        h.travel(false).unwrap();
+        assert_eq!((h.position().cursor, h.position().len), (0, 2));
+        assert_eq!(h.entry(0).unwrap().id, second.id);
+        assert_eq!(h.entry(1).unwrap().id, first.id);
+        assert!(!h.entry(1).unwrap().applied);
+        h.travel(true).unwrap();
+        h.travel(true).unwrap();
+        assert!(h.entry(0).unwrap().applied && h.entry(0).unwrap().saved);
+
+        h.travel(false).unwrap();
+        assert!(rename(&mut h, "Second"));
+        let branch = h.entry(0).unwrap();
+        assert!(branch.id > second.id);
+        assert!(!branch.saved);
+        assert!(h.dirty());
+        assert_eq!((h.position().cursor, h.position().len), (2, 2));
+        assert!(h.travel(true).unwrap().is_none());
     }
 
     #[test]

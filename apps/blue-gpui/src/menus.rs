@@ -64,10 +64,10 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 8] {
             MenuItem::action("Apply Project Edits", crate::ApplyProject),
             MenuItem::action("Discard Draft", crate::DiscardProject),
         ]),
-        Menu::new("Project").items([MenuItem::action(
-            "Generate CSD to File",
-            crate::ExportGeneratedCsd,
-        )]),
+        Menu::new("Project").items([
+            MenuItem::action("Generate CSD to File", crate::ExportGeneratedCsd),
+            MenuItem::action("Add Marker", crate::AddMarker),
+        ]),
         Menu::new("View").items([
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),

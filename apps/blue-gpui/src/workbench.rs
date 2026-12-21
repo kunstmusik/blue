@@ -40,6 +40,7 @@ mod bsb;
 mod effects;
 pub(crate) mod files;
 mod keyboard;
+mod markers_panel;
 mod midi;
 mod midi_import;
 mod mixer;
@@ -47,6 +48,8 @@ pub(crate) mod offline;
 mod opcode_drafts;
 mod opcodes;
 mod orchestra;
+mod scratch_pad;
+mod undo_history;
 use crate::style::unit;
 use orchestra::Orchestra;
 mod timeline;
@@ -229,6 +232,8 @@ struct ProjectPanels {
 enum EditOwner<'a> {
     Project,
     ProjectProperties,
+    Markers,
+    ScratchPad,
     MidiInput,
     BlueLive,
     Orchestra,
@@ -253,6 +258,8 @@ pub struct Workbench {
     orchestra: Option<Entity<Orchestra>>,
     opcodes: Option<Entity<opcodes::OpcodePanel>>,
     blue_live: Option<Entity<blue_live::BlueLive>>,
+    markers: Option<Entity<markers_panel::MarkersPanel>>,
+    scratch_pad: Option<Entity<scratch_pad::ScratchPad>>,
     midi: Option<Entity<midi::Midi>>,
     keyboard: Option<Entity<keyboard::Keyboard>>,
     mixer: Option<Entity<mixer::MixerPanel>>,
@@ -349,6 +356,8 @@ impl Workbench {
         let mut orchestra = None;
         let mut opcodes = None;
         let mut keyboard = None;
+        let mut markers = None;
+        let mut scratch_pad = None;
         let mut midi = None;
         let mut blue_live = None;
         let mut mixer = None;
@@ -372,6 +381,17 @@ impl Workbench {
                 });
                 let mut timeline_pane = None;
                 let mut score_editor = None;
+                let view = cx.new(|cx| markers_panel::MarkersPanel::new(preview.clone(), cx));
+                let tab = pane(
+                    PanelKey::Markers,
+                    view.clone(),
+                    PaneFocus::TrackContainer,
+                    cx,
+                );
+                subscriptions.extend(Self::bind_markers(&view, &tab, window, cx));
+                right.push(tab);
+                markers = Some(view);
+
                 if let Some(history) = preview.read(cx).history() {
                     let groups = history.document().keyed_score_timeline();
                     let owner = cx.weak_entity();
@@ -393,6 +413,27 @@ impl Workbench {
                     ));
                     timeline_pane = Some(tab.clone());
                     center.push(tab);
+                    let owner = cx.weak_entity();
+                    let view = cx
+                        .new(|cx| scratch_pad::ScratchPad::new(preview.clone(), owner, window, cx));
+                    let tab = pane(
+                        PanelKey::ScratchPad,
+                        view.clone(),
+                        PaneFocus::TrackContainer,
+                        cx,
+                    );
+                    subscriptions.extend(Self::bind_scratch_pad(&view, &tab, window, cx));
+                    right.push(tab);
+                    scratch_pad = Some(view);
+                    let owner = cx.weak_entity();
+                    let history_view =
+                        cx.new(|cx| undo_history::UndoHistory::new(preview.clone(), owner, cx));
+                    right.push(pane(
+                        PanelKey::UndoHistory,
+                        history_view,
+                        PaneFocus::TrackContainer,
+                        cx,
+                    ));
                     let owner = cx.weak_entity();
                     let instruments = cx.new(|cx| Orchestra::new(preview.clone(), owner, cx));
                     let orchestra_tab = pane(
@@ -679,6 +720,8 @@ impl Workbench {
             orchestra,
             opcodes,
             keyboard,
+            markers,
+            scratch_pad,
             midi,
             blue_live,
             mixer,
@@ -1305,7 +1348,7 @@ impl Render for Workbench {
         let pending = p.is_some_and(|p| p.pending(cx))
             || self.opcode_draft(cx)
             || self.midi_dirty(cx)
-            || self.project_properties_dirty(cx);
+            || self.auxiliary_draft(cx);
         let editable = history.is_some();
         let can_revert = p.is_some_and(|editor| Self::can_revert(editor, cx));
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
@@ -1443,6 +1486,7 @@ impl Render for Workbench {
                 el.on_action(cx.listener(|this, _: &crate::PreviousMarker, w, cx| {
                     this.cue(Cue::Previous, w, cx)
                 }))
+                .on_action(cx.listener(|this, _: &crate::AddMarker, w, cx| this.add_marker(w, cx)))
                 .on_action(
                     cx.listener(|this, _: &crate::NextMarker, w, cx| this.cue(Cue::Next, w, cx)),
                 )

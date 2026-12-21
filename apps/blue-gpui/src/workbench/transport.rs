@@ -465,6 +465,18 @@ impl Workbench {
         )
     }
 
+    pub(super) fn playhead_clock(&self, cx: &App) -> PlayheadClock {
+        let player = self.player.read(cx);
+        player.shared_score_beat().map_or_else(
+            || {
+                player
+                    .elapsed()
+                    .map_or(PlayheadClock::Idle, PlayheadClock::Elapsed)
+            },
+            PlayheadClock::SharedBeat,
+        )
+    }
+
     pub(super) fn transport_bar(&self, layout: Layout, cx: &Context<Self>) -> Div {
         let project = match &self.playback {
             Playback::Project(preview) => Some(preview.read(cx)),
@@ -472,14 +484,7 @@ impl Workbench {
         };
         let controls = self.controls(layout, project, cx);
         let player = self.player.read(cx);
-        let clock = player.shared_score_beat().map_or_else(
-            || {
-                player
-                    .elapsed()
-                    .map_or(PlayheadClock::Idle, PlayheadClock::Elapsed)
-            },
-            PlayheadClock::SharedBeat,
-        );
+        let clock = self.playhead_clock(cx);
         let cards = display::cards(
             layout,
             project.and_then(ProjectEditor::transport),

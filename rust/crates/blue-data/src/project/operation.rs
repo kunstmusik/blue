@@ -118,6 +118,7 @@ pub enum ProjectOperation {
     Text(ProjectPatch),
     ProjectCode(ProjectCodePatch),
     ProjectProperties(super::ProjectPropertiesPatch),
+    ScratchPad(super::ScratchPadPatch),
     MidiInput(super::MidiInputPatch),
     BlueLive(super::BlueLivePatch),
     Clips(super::ClipsPatch),
@@ -154,6 +155,7 @@ pub enum ChangeKind {
     },
     ProjectCode(ProjectCodeField),
     ProjectProperties,
+    ScratchPad,
     MidiInput,
     BlueLive,
     Clips,
@@ -234,6 +236,7 @@ enum UndoOperation {
         text: String,
     },
     ProjectProperties(ProjectPropertiesChange),
+    ScratchPad(super::ScratchPadEdit),
     MidiInput(super::MidiInputEdit),
     BlueLive(BlueLiveAction),
     Clips(ClipsAction),
@@ -312,6 +315,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::ProjectProperties(ProjectPropertiesChange::new(patch.edit)),
+            ),
+            Self::ScratchPad(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ScratchPad(patch.edit),
             ),
             Self::MidiInput(patch) => (
                 patch.document,
@@ -540,6 +548,7 @@ impl ProjectDocument {
             UndoOperation::ProjectProperties(change) => {
                 self.swap_project_properties(change, travel.is_some())?
             }
+            UndoOperation::ScratchPad(edit) => self.swap_scratch_pad(edit)?,
             UndoOperation::MidiInput(edit) => self.swap_midi_input(edit, travel.is_some())?,
             UndoOperation::BlueLive(action) => self.swap_blue_live(action)?,
             UndoOperation::Clips(action) => self.swap_clips(action)?,

@@ -119,11 +119,15 @@ impl Workbench {
         self.property_draft(cx) || self.score_editor_draft(cx) || self.timeline_renaming(cx)
     }
 
+    pub(super) fn auxiliary_draft(&self, cx: &App) -> bool {
+        self.project_properties_dirty(cx) || self.scratch_pad_dirty(cx) || self.markers_dirty(cx)
+    }
+
     pub(super) fn competing_project_draft(&self, cx: &App) -> bool {
         self.mixer_editing(cx)
             || self.property_draft(cx)
             || self.performance_dirty(cx)
-            || self.project_properties_dirty(cx)
+            || self.auxiliary_draft(cx)
             || self.score_editor_draft(cx)
             || self.arrangement_dirty(cx)
             || self.effect_dirty(cx)
@@ -141,8 +145,7 @@ impl Workbench {
     ) -> (bool, bool) {
         // Kit handles undo within the focused text buffer. Project history
         // must leave both that buffer and the existing redo branch intact.
-        if self.opcode_draft(cx) || self.performance_dirty(cx) || self.project_properties_dirty(cx)
-        {
+        if self.opcode_draft(cx) || self.performance_dirty(cx) || self.auxiliary_draft(cx) {
             return (false, false);
         }
         let Some(history) = project
@@ -202,6 +205,14 @@ impl Workbench {
         {
             return self.discard_project_properties(cx);
         }
+        if matches!(cmd, Command::Discard) && !preview.read(cx).pending(cx) {
+            if self.markers_dirty(cx) {
+                return self.discard_markers(window, cx);
+            }
+            if self.scratch_pad_dirty(cx) {
+                return self.discard_scratch_pad(window, cx);
+            }
+        }
         if matches!(cmd, Command::Discard) && !preview.read(cx).pending(cx) && self.opcode_draft(cx)
         {
             return self.cancel_opcodes(window, cx);
@@ -226,7 +237,7 @@ impl Workbench {
             && (self.score_editor_draft(cx)
                 || self.property_draft(cx)
                 || self.performance_dirty(cx)
-                || self.project_properties_dirty(cx)
+                || self.auxiliary_draft(cx)
                 || self.arrangement_editing(cx)
                 || self.mixer_editing(cx)
                 || self.effect_editing(cx)
@@ -240,7 +251,7 @@ impl Workbench {
             || (matches!(cmd, Command::Undo)
                 && (self.opcode_draft(cx)
                     || self.performance_dirty(cx)
-                    || self.project_properties_dirty(cx)))
+                    || self.auxiliary_draft(cx)))
         {
             return false;
         }
@@ -341,6 +352,10 @@ impl Workbench {
             Some("Apply or discard the text in Blue Live first.")
         } else if !matches!(owner, EditOwner::MidiInput) && self.midi_dirty(cx) {
             Some("Finish the MIDI Input edit or press Escape in its field first.")
+        } else if !matches!(owner, EditOwner::Markers) && self.markers_dirty(cx) {
+            Some("Finish the edit in Markers or press Escape in its field first.")
+        } else if !matches!(owner, EditOwner::ScratchPad) && self.scratch_pad_dirty(cx) {
+            Some(super::scratch_pad::PENDING)
         } else if !matches!(owner, EditOwner::ProjectProperties)
             && self.project_properties_dirty(cx)
         {
@@ -408,8 +423,20 @@ impl Workbench {
             files::alert("Apply or discard the text in Blue Live first.", window, cx);
             return false;
         }
+        if (self.markers_dirty(cx) || self.scratch_pad_dirty(cx))
+            && matches!(&self.playback, Playback::Project(p) if p.read(cx).pending(cx))
+        {
+            files::alert(
+                "Project text and a panel field both have edits. Copy your changes or press Escape in Markers or Scratch Pad before applying the project text.",
+                window,
+                cx,
+            );
+            return false;
+        }
         !self.project_code_composing(cx)
             && self.settle_midi(window, cx)
+            && self.settle_markers(window, cx)
+            && self.settle_scratch_pad(window, cx)
             && self.settle_project_properties(window, cx)
             && self.settle_opcodes(window, cx)
             && self.settle_mixer(None, window, cx)
