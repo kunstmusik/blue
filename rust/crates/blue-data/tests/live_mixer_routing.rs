@@ -451,3 +451,162 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     assert!(startup.installed_controls(&plan, &doc).is_ok());
     assert!(startup.installed_controls(&other_plan, &doc).is_err());
 }
+
+#[test]
+fn fixed_post_send_edits_keep_their_owner_chains_and_stock_fader_control() {
+    let xml = include_str!("../../../fixtures/live-send-study.blue");
+    let mut doc = load(xml, "route-sends");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let initial = &startup.graph;
+    let [send, disabled] = initial.sends.as_slice() else {
+        panic!("expected two Sends")
+    };
+    assert!(!disabled.enabled);
+    assert!(initial.valid_fixed_layout());
+    assert_eq!(initial.chains[1], [send.token]);
+    assert_eq!(
+        (send.destination, send.enabled, send.amount, send.gate),
+        (1, true, 0.25, 1.0)
+    );
+    let (_, body) = startup.csd_text.split_once("instr BlueMixer").unwrap();
+    assert!(body.contains("blueMixerRouteSend 1024"));
+    assert!(body.contains("ga_bluemix_0_0 = ga_bluemix_0_0 * kMixGateState_1"));
+    assert!(!body.contains("ga_bluesub_Room_0\t+="));
+    let channels = doc.mixer_snapshot().channels;
+    let source = &channels[0];
+    let target = source.post[0].id.clone();
+    let binding = source.post[0].send.as_ref().unwrap();
+    let ordinary = plan.live_state(&doc).unwrap();
+    assert!(
+        ordinary
+            .manual_preview(&target, &binding.parameter_id, 0.5)
+            .is_ok()
+    );
+    let before = startup.live_state(&plan, &doc).unwrap();
+    assert!(
+        before
+            .manual_preview(&target, &binding.parameter_id, 0.5)
+            .is_err()
+    );
+    let submit = |doc: &mut ProjectDocument, edit| {
+        let op = ProjectOperation::Mixer(doc.mixer_patch(edit));
+        doc.submit(op).unwrap().unwrap()
+    };
+
+    let level = submit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: target.clone(),
+            amount: 0.5,
+        },
+    );
+    assert_eq!(level.inverse.live_edit(), Some(LiveEdit::MixerSendAmount));
+    let louder = startup.live_state(&plan, &doc).unwrap();
+    assert!(ordinary.update_to(&louder).unwrap().values.is_empty());
+    assert!(before.update_to(&louder).unwrap().values.is_empty());
+    let bypass = submit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    );
+    assert_eq!(bypass.inverse.live_edit(), Some(LiveEdit::MixerSendEnabled));
+    let disabled = doc.live_mixer_routing_candidate(&startup).unwrap();
+    assert_eq!(
+        (disabled.sends[0].enabled, disabled.sends[0].gate),
+        (false, 0.0)
+    );
+    assert_eq!(disabled.chains, initial.chains);
+    let state = startup.live_state(&plan, &doc).unwrap();
+    assert!(louder.update_to(&state).unwrap().values.is_empty());
+    let redo = doc.replay(&bypass.inverse).unwrap();
+    assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::MixerSendEnabled));
+
+    let retarget = submit(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target: target.clone(),
+            destination: channels[2].id.clone(),
+        },
+    );
+    assert_eq!(retarget.inverse.live_edit(), Some(LiveEdit::MixerRouting));
+    let graph = doc.live_mixer_routing_candidate(&startup).unwrap();
+    assert_eq!(graph.sends[0].destination, 2);
+    assert_eq!(graph.sends[0].amount, 0.5);
+    assert_eq!(graph.chains, initial.chains);
+    let state = startup.live_state(&plan, &doc).unwrap();
+    submit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source.id.clone(),
+            level: -3.0,
+        },
+    );
+    let after = startup.live_state(&plan, &doc).unwrap();
+    assert_eq!(state.update_to(&after).unwrap().values[0].value, -3.0);
+
+    submit(&mut doc, MixerEdit::RemoveEntry { target });
+    assert!(doc.live_mixer_routing_candidate(&startup).is_err());
+}
+
+#[test]
+fn fixed_routes_reject_pre_sends_and_feedback_even_when_the_send_is_off() {
+    let xml = include_str!("../../../fixtures/live-send-study.blue");
+    let pre = xml.replace(
+        "<effectsChain bin=\"pre\"/>\n        <effectsChain bin=\"post\">",
+        "<effectsChain bin=\"pre\">",
+    );
+    let doc = load(&pre, "pre-sends");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+
+    let doc = load(xml, "send-validation");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    // Make Return 1's disabled Send point to Return 2, which outputs to Return 1.
+    let mut cycle = startup.graph;
+    assert!(!cycle.sends[1].enabled);
+    cycle.sends[1].destination = 2;
+    assert!(!cycle.valid_fixed_layout());
+}
+
+#[test]
+fn independent_bsb_control_and_send_keep_ordinary_playback() {
+    let xml = include_str!("../../../fixtures/live-send-study.blue");
+    let mixer = xml
+        .split_once("<mixer>")
+        .unwrap()
+        .1
+        .split_once("</mixer>")
+        .unwrap()
+        .0;
+    let bsb = include_str!("../../../fixtures/bsb-controls.blue").replacen(
+        "<score>",
+        &format!("<mixer>{mixer}</mixer><score>"),
+        1,
+    );
+    let doc = load(&bsb, "builder-and-send");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    assert!(doc.prepare_live_mixer_routing(&plan).is_err());
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    let probe = |id: &str, value| {
+        let binding = plan
+            .controls
+            .iter()
+            .find(|binding| binding.parameter_id == id)
+            .unwrap();
+        assert_eq!(
+            plan.live_state(&doc)
+                .unwrap()
+                .manual_preview(&binding.owner, id, value)
+                .unwrap()
+                .value,
+            value
+        );
+    };
+    probe("gain-id", 0.5);
+    let send = &doc.mixer_snapshot().channels[0].post[0];
+    probe(&send.send.as_ref().unwrap().parameter_id, 0.5);
+}

@@ -99,22 +99,24 @@ impl Live {
     }
 
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
-        if matches!(kind, LiveEdit::MixerEffects | LiveEdit::MixerRouting)
-            || kind == LiveEdit::Gates && self.queue.routing().is_some()
+        let routing = self.queue.routing();
+        if matches!(
+            kind,
+            LiveEdit::MixerEffects | LiveEdit::MixerRouting | LiveEdit::MixerSendEnabled
+        ) || matches!(kind, LiveEdit::Gates | LiveEdit::MixerSendAmount) && routing.is_some()
         {
             return self.commit_mixer(doc, kind);
         }
-        let next = self
-            .plan
-            .live_state(doc)
-            .or_else(|error| {
-                // Switching the destination changes the authored gate signature.
-                // Manual and automation edits retain their compiled owners.
-                if matches!(kind, LiveEdit::Manual | LiveEdit::Automation)
-                    && let Some(layout) = self.queue.routing()
-                {
-                    return layout.installed_controls(&self.plan, doc);
-                }
+        // Unsupported routing engines use the ordinary compiled amount channel.
+        let kind = if kind == LiveEdit::MixerSendAmount {
+            LiveEdit::Manual
+        } else {
+            kind
+        };
+        let next = if let Some(layout) = routing {
+            layout.installed_controls(&self.plan, doc)
+        } else {
+            self.plan.live_state(doc).or_else(|error| {
                 if matches!(kind, LiveEdit::Manual | LiveEdit::Gates)
                     && self.queue.fixed_mixer_active()
                 {
@@ -122,7 +124,8 @@ impl Live {
                 }
                 Err(error)
             })
-            .map_err(|e| e.to_string())?;
+        }
+        .map_err(|e| e.to_string())?;
         let edit = if kind == LiveEdit::Automation {
             Pending::Automation(
                 doc.revision(),
@@ -247,6 +250,13 @@ impl Player {
             || self.position.is_none()
             || live.plan.document != document
             || live.revision != revision
+        {
+            return None;
+        }
+        if live
+            .queue
+            .routing()
+            .is_some_and(|routing| targets.iter().any(|(owner, ..)| routing.owns_send(owner)))
         {
             return None;
         }

@@ -1,7 +1,7 @@
 pub(in crate::project) mod calls;
 mod pan;
 // Fixed channel routes, using the same bus and gate ordering as @blue/data.
-use super::super::live_mixer::RoutingPositions;
+use super::super::live_mixer::{RoutingPositions, StripPositions};
 use super::super::meters::{MeterBindingMap, WINDOW, emit_taps};
 use super::processing::Processing;
 use super::{CompileError, Mixer, Orchestra, OutputLayout, instrument};
@@ -296,8 +296,9 @@ pub(super) fn generate(
             m.sources.len() + sub_slots[i - m.sources.len()]
         };
         let post_start = processing.apply_channel(o, c, &buses[i], &mut body)?;
+        let post_end = body.len();
         if i == last {
-            master_post = [post_start, body.len()];
+            master_post = [post_start, post_end];
         }
         if m.panning && count == 2 {
             let mono = i < m.sources.len() && mono_tracks.contains(&c.association);
@@ -337,7 +338,11 @@ pub(super) fn generate(
             );
         }
         if let Some(positions) = &mut routing_layout {
-            positions.strips.push((stored_slot, [start, body.len()]));
+            positions.strips.push(StripPositions {
+                slot: stored_slot,
+                gate,
+                dsp: [start, post_start, post_end, body.len()],
+            });
         }
         if i != last {
             for (dst, src) in buses[routes[i]].iter().zip(&buses[i]) {

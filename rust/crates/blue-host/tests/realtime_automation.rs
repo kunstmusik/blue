@@ -450,7 +450,7 @@ impl<'a> LivePcm<'a> {
         let authored = self.plan.live_state(doc).unwrap();
         let update = self.authored.update_to(&authored).unwrap();
         match kind {
-            LiveEdit::Manual => {
+            LiveEdit::Manual | LiveEdit::MixerSendAmount => {
                 assert!(update.gates.is_none());
                 assert!(!update.values.is_empty());
                 self.pass
@@ -487,7 +487,9 @@ impl<'a> LivePcm<'a> {
                 unreachable!("use the automation projection for definition updates")
             }
             LiveEdit::ManagedInput => panic!("Input edits require the Project Audio owner"),
-            LiveEdit::MixerRouting => panic!("Output edits require the live routing owner"),
+            LiveEdit::MixerRouting | LiveEdit::MixerSendEnabled => {
+                panic!("Route edits require the live routing owner")
+            }
             LiveEdit::MixerEffects => panic!("Effect edits require the live mixer owner"),
             LiveEdit::Clips => {
                 assert!(update.gates.is_none());
@@ -701,6 +703,25 @@ fn ordered_same_name_effects_and_bsb_instrument_change_independent_lanes() {
         }],
     };
     live.observe([0.04, 0.12]);
+    // The two processors have the same display name. A crossed identity
+    // must fail before writing either control or updating authored values.
+    let control = |id: &str| plan.controls.iter().find(|c| c.parameter_id == id).unwrap();
+    let pre_gain = control("master-pre-gain");
+    let post_gain = control("master-post-gain");
+    assert_ne!(pre_gain.owner, post_gain.owner);
+    assert!(
+        live.authored
+            .manual_preview(&post_gain.owner, &pre_gain.parameter_id, 0.375)
+            .is_err()
+    );
+    assert!(matches!(
+        live.pass.write_controls(vec![
+            (pre_gain.channel.clone(), 0.375),
+            ("uninstalled".into(), 0.)
+        ]),
+        Err(blue_host::engine::DeliveryError::InvalidInput(_))
+    ));
+    live.observe([0.04, 0.12]);
     live.preview(&[("master-pre-gain", 0.375)]);
     live.observe([0.06, 0.12]);
     let left = live.mixer(
@@ -808,9 +829,9 @@ fn ordered_pan_send_and_solo_preserve_exact_audible_routes() {
     live.mixer(&mut doc, pan(0.5), LiveEdit::Manual);
     live.preview(&[("room-send", 0.25)]);
     live.observe(stereo(1.25));
-    live.mixer(&mut doc, send("Room", 0.5), LiveEdit::Manual);
+    live.mixer(&mut doc, send("Room", 0.5), LiveEdit::MixerSendAmount);
     live.observe(stereo(1.5));
-    live.mixer(&mut doc, send("Delay", 0.25), LiveEdit::Manual);
+    live.mixer(&mut doc, send("Delay", 0.25), LiveEdit::MixerSendAmount);
     live.observe(stereo(1.75));
 
     let gates = |strip, muted, solo| MixerEdit::SetChannelGates {

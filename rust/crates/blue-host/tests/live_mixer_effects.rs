@@ -103,7 +103,7 @@ fn add_bypass_remove_and_history_change_pcm_in_one_null_performance() {
     };
     let unsupported = edit(
         &mut doc,
-        add(definition("aout1 = ain1 + ain2\naout2 = ain2")),
+        add(definition("aout1 = ain1 + ain2 * 0.5\naout2 = ain2")),
     );
     assert!(doc.live_mixer_candidate(&startup).is_err());
     assert!(run.state().unwrap().running);
@@ -122,6 +122,19 @@ fn add_bypass_remove_and_history_change_pcm_in_one_null_performance() {
         .post[0]
         .id
         .clone();
+    let mid_side = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: target.clone(),
+            edits: vec![definition(
+                "aout1 = (ain1 + ain2) * 0.5\naout2 = (ain1 - ain2) * 0.5",
+            )],
+        },
+    );
+    // The right input is an in-phase half-amplitude copy of the left.
+    record(&mut run, &doc, [0.75, 0.5]);
+    doc.replay(&mid_side.inverse).unwrap();
+    record(&mut run, &doc, [0.25, 0.5]);
     let replace = edit(
         &mut doc,
         MixerEdit::EditEffect {
@@ -270,7 +283,7 @@ fn initial_serial_chain_reorders_and_adopts_multiple_cold_processors_atomically(
         &mut doc,
         MixerEdit::EditEffect {
             target: gain.id.clone(),
-            edits: vec![definition("aout1 = ain1 + ain2\naout2 = ain2")],
+            edits: vec![definition("aout1 = ain1 + ain2 * 0.5\naout2 = ain2")],
         },
     );
     assert!(doc.live_mixer_candidate(&startup).is_err());

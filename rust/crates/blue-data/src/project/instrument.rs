@@ -268,6 +268,20 @@ impl GenericInstrument {
         )
     }
 
+    /// Reuse the exact ordered substitutions that generate the body.
+    pub(in crate::project) fn builder_replacements(
+        &self,
+        base: usize,
+    ) -> Option<Vec<(String, String)>> {
+        let builder = self.builder.as_ref()?;
+        Some(
+            builder
+                .interface
+                .root
+                .control_replacements(&builder.parameters, base),
+        )
+    }
+
     pub(super) fn expand_widgets(&mut self, base: usize) {
         if let Some(b) = &self.builder {
             self.text = b.interface.expand_controls(&self.text, &b.parameters, base);

@@ -5,7 +5,7 @@ use super::orchestra::{SHARED_VOICE_PREFIX, SHARED_VOICE_SUFFIX};
 use super::scheduled::{ScheduledScore, orchestra::statements};
 use crate::project::{
     AssignmentKey, CompileError, ProjectDocument,
-    instrument::{GENERIC, GenericInstrument},
+    instrument::{BSB, GENERIC, GenericInstrument},
 };
 use std::{ops::Range, sync::Arc};
 
@@ -26,16 +26,44 @@ pub struct LiveOrchestraPlan {
     target: u32,
     authored: String,
     authored_name: String,
+    builder: Option<BuilderDependencies>,
     source: String,
     score: ScheduledScore,
     declaration: Range<usize>,
     dependency_declaration: Range<usize>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct BuilderDependencies {
+    replacements: Vec<(String, String)>,
+    parameter_bounds: Vec<(f64, f64)>,
+    global_orc: String,
+    global_score: String,
+    always_on: String,
+}
+
 impl ProjectDocument {
     pub fn prepare_live_orchestra(&self) -> Result<LiveOrchestraPlan, CompileError> {
         let (owner, authored) = self.live_orchestra_owner()?;
         let score = self.prepare_scheduled_score()?;
+        let builder = if authored.kind == BSB {
+            Some(BuilderDependencies {
+                // A literal widget value may appear only inside the voice
+                // block excluded from the ordinary startup comparison.
+                replacements: authored.builder_replacements(0).ok_or_else(unavailable)?,
+                // Parameter order matches the exported gk_blue_auto bindings.
+                parameter_bounds: authored
+                    .parameters()
+                    .iter()
+                    .map(|parameter| parameter.control().bounds)
+                    .collect(),
+                global_orc: authored.global_orc.clone(),
+                global_score: authored.global_sco.clone(),
+                always_on: authored.always_on.clone(),
+            })
+        } else {
+            None
+        };
         let [target] = score.instrument_numbers.as_slice() else {
             return Err(unavailable());
         };
@@ -73,6 +101,7 @@ impl ProjectDocument {
             target,
             authored: authored.text.clone(),
             authored_name: authored.name.clone(),
+            builder,
             source,
             score,
             declaration,
@@ -88,7 +117,10 @@ impl ProjectDocument {
             .enumerate()
             .filter(|(_, a)| a.enabled);
         let (slot, assignment) = enabled.next().ok_or_else(unavailable)?;
-        if enabled.next().is_some() || data.mixer.enabled || assignment.instrument.kind != GENERIC {
+        if enabled.next().is_some()
+            || data.mixer.enabled
+            || !matches!(assignment.instrument.kind, GENERIC | BSB)
+        {
             return Err(unavailable());
         }
         let key = self
@@ -183,6 +215,7 @@ impl LiveOrchestraPlan {
     fn check_fixed_program(&self, candidate: &Self) -> Result<(), CompileError> {
         if self.owner != candidate.owner
             || self.target != candidate.target
+            || self.builder != candidate.builder
             || !equal_outside(
                 &self.score.startup.csd_text,
                 &self.declaration,
@@ -234,6 +267,6 @@ fn voice_block(text: &str, target: u32) -> Result<Range<usize>, CompileError> {
 fn unavailable() -> CompileError {
     CompileError::new(
         PATH,
-        "Live Orchestra requires one eligible numeric GenericInstrument with direct output.",
+        "Live Orchestra requires one eligible numeric GenericInstrument or BlueSynthBuilder with direct output.",
     )
 }

@@ -684,15 +684,23 @@ impl Widget {
         }
     }
     pub(super) fn substitute(&self, text: &mut String, parameters: &[Parameter], base: usize) {
+        if text.contains('<') {
+            apply_replacements(text, self.control_replacements(parameters, base));
+        }
+    }
+
+    pub(in crate::project) fn control_replacements(
+        &self,
+        parameters: &[Parameter],
+        base: usize,
+    ) -> Vec<(String, String)> {
         // Compilation references the first match, even in older projects
         // with multiple parameters sharing a name.
         let mut bindings = HashMap::new();
         for (i, p) in parameters.iter().enumerate() {
             bindings.entry(p.name.as_str()).or_insert(base + i);
         }
-        self.substitute_with(text, &|key| {
-            bindings.get(key).map(|i| format!("gk_blue_auto{i}"))
-        });
+        self.replacements_with(&|key| bindings.get(key).map(|i| format!("gk_blue_auto{i}")))
     }
 
     pub(in crate::project) fn substitute_with(
@@ -700,14 +708,18 @@ impl Widget {
         text: &mut String,
         binding: &impl Fn(&str) -> Option<String>,
     ) {
-        if !text.contains('<') {
-            return;
+        if text.contains('<') {
+            apply_replacements(text, self.replacements_with(binding));
         }
+    }
+
+    fn replacements_with(
+        &self,
+        binding: &impl Fn(&str) -> Option<String>,
+    ) -> Vec<(String, String)> {
         let mut replacements = Replacements::default();
         self.collect_replacements(&mut replacements, binding);
-        for (key, value) in replacements.entries {
-            *text = text.replace(&format!("<{key}>"), &value);
-        }
+        replacements.entries
     }
 
     fn collect_replacements(
@@ -894,6 +906,12 @@ fn sync_multi<'a>(
                 control.resolution.cloned().unwrap_or_default(),
             ));
         }
+    }
+}
+
+fn apply_replacements(text: &mut String, replacements: Vec<(String, String)>) {
+    for (key, value) in replacements {
+        *text = text.replace(&format!("<{key}>"), &value);
     }
 }
 

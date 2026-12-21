@@ -355,13 +355,16 @@ fn shared_score_natural_completion_of_a_bounded_paced_pass() {
 
 fn change_body(doc: &mut ProjectDocument, text: String) -> ProjectChange {
     use blue_data::project::{InstrumentEdit, ProjectEdit};
-    let target = doc.instrument_targets().remove(0).id;
+    let voice = doc.instrument_targets().remove(0);
     doc.submit(ProjectOperation::Text(doc.patch(
         None,
         ProjectEdit {
             instrument: Some(InstrumentEdit {
-                target,
+                target: voice.id,
                 text,
+                always_on: voice.always_on,
+                global_orc: voice.global_orc,
+                global_sco: voice.global_sco,
                 ..Default::default()
             }),
             ..Default::default()
@@ -486,4 +489,167 @@ fn live_orchestra_preserves_held_audio_and_recovers_from_refusal() {
     let after_undo = 391.9954359817494;
     assert!(gain(&samples, at(16.08), 0.085, after_undo) > 0.10);
     assert!(gain(&samples, at(16.08), 0.085, after_undo + 550.) < 0.005);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
+fn live_builder_body_switches_only_future_attacks_and_recovers_with_fixed_knob_pcm() {
+    use blue_data::project::{ArrangementEdit, BsbEdit};
+    use blue_host::engine::OrchestraApplied;
+
+    let xml = include_str!("../../../fixtures/scheduled-parameter-mixer.blue")
+        .replace("<enabled>true</enabled>", "<enabled>false</enabled>")
+        .replace("blueMixerOut aTone, aTone", "outs aTone, aTone")
+        .replace(
+            "<arrangement>",
+            "<globalOrcSco><globalSco>t 0 240</globalSco></globalOrcSco><arrangement>",
+        )
+        .replace(
+            "<start>16</start><duration>0.75</duration>",
+            "<start>23</start><duration>0.75</duration>",
+        );
+    let mut document = ProjectDocument::default();
+    let loaded = document.load_xml(&xml, "live-builder.blue", "live-builder-pcm");
+    assert!(loaded.ok, "{loaded:?}");
+    let original = document.instrument_targets().remove(0).text.unwrap();
+    let startup = document.prepare_live_orchestra().unwrap();
+    assert!(startup.startup_csd().contains("gk_blue_auto0 init 0.5"));
+    assert!(startup.source().contains("aEnv * p5 * gk_blue_auto0, p4"));
+
+    let root = CaptureDirectory::new();
+    let path = root.0.join("builder-body.pcm");
+    let mut session = EngineSession::start_live_orchestra(root.config(&path), &startup, 1).unwrap();
+    let before = wait_beat(&mut session, 1.);
+    let run = before.run_token;
+    assert_eq!(before.orchestra.unwrap().sounding_request, 0);
+
+    let revised = original.replace("p5 * <gain>, p4", "p5 * <gain> * 0.75, p4 + 550");
+    assert_ne!(revised, original);
+    let mut changed_control = document.clone();
+    let assignment = changed_control.instrument_targets().remove(0).id;
+    let widget = changed_control
+        .bsb_interface(&assignment)
+        .unwrap()
+        .widgets
+        .remove(0)
+        .id;
+    let control = changed_control.arrangement_patch(ArrangementEdit::Bsb {
+        target: assignment,
+        edit: BsbEdit::SetValue {
+            widget,
+            value: 0.25,
+        },
+    });
+    changed_control
+        .submit(ProjectOperation::Arrangement(control))
+        .unwrap()
+        .unwrap();
+    change_body(&mut changed_control, revised.clone());
+    let wrong_seed = changed_control.prepare_live_orchestra().unwrap();
+    assert!(wrong_seed.startup_csd().contains("gk_blue_auto0 init 0.25"));
+    assert!(matches!(
+        session.replace_orchestra(wrong_seed),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+
+    let mut foreign = ProjectDocument::default();
+    assert!(
+        foreign
+            .load_xml(&xml, "other-builder.blue", "other-builder")
+            .ok
+    );
+    change_body(&mut foreign, revised.clone());
+    assert!(matches!(
+        session.replace_orchestra(foreign.prepare_live_orchestra().unwrap()),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+
+    let malformed = original.replace("aTone poscil", "aBad linseg 0, aEnv, 1\naTone poscil");
+    assert_eq!(
+        change_body(&mut document, malformed).inverse.live_edit(),
+        Some(LiveEdit::Orchestra)
+    );
+    let rejected = session.replace_orchestra(document.prepare_live_orchestra().unwrap());
+    assert!(
+        matches!(rejected, Err(DeliveryError::Rejected(_))),
+        "{rejected:?}"
+    );
+    let ongoing = session.scheduled_state().unwrap();
+    assert_eq!(ongoing.run_token, run);
+    assert_eq!(ongoing.orchestra.unwrap().sounding_request, 0);
+
+    change_body(&mut document, original);
+    let edit = change_body(&mut document, revised);
+    assert_eq!(edit.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    let candidate = document.prepare_live_orchestra().unwrap();
+    let obsolete = Arc::new(AtomicU32::new(candidate.score().revision + 1));
+    assert!(matches!(
+        session.replace_current_orchestra(candidate.clone(), obsolete),
+        Err(DeliveryError::Fenced)
+    ));
+    let OrchestraApplied::Applied {
+        request,
+        frame: applied,
+        revision: 1,
+        ..
+    } = session.replace_orchestra(candidate).unwrap()
+    else {
+        panic!("The corrected Builder body did not apply");
+    };
+    assert!(applied < before.origin_frame + frame(9.) as u64);
+    let corrected = wait_beat(&mut session, 10.);
+    assert_eq!(corrected.run_token, run);
+    assert_eq!(corrected.origin_frame, before.origin_frame);
+    assert_eq!(corrected.orchestra.unwrap().sounding_request, request);
+
+    let undo = document.replay(&edit.inverse).unwrap();
+    assert_eq!(undo.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    assert!(matches!(
+        session
+            .replace_orchestra(document.prepare_live_orchestra().unwrap())
+            .unwrap(),
+        OrchestraApplied::Applied { revision: 2, .. }
+    ));
+    wait_beat(&mut session, 17.);
+    let redo = document.replay(&undo.inverse).unwrap();
+    assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    assert!(matches!(
+        session
+            .replace_orchestra(document.prepare_live_orchestra().unwrap())
+            .unwrap(),
+        OrchestraApplied::Applied { revision: 3, .. }
+    ));
+    let after = wait_beat(&mut session, 24.);
+    assert_eq!(after.run_token, run);
+    assert_eq!(after.origin_frame, before.origin_frame);
+    session.stop().unwrap();
+
+    let samples = read_pcm(&path);
+    let at = |beat| before.origin_frame as usize + frame(beat);
+    let pitch = |beat| {
+        startup
+            .score()
+            .events
+            .iter()
+            .find(|event| event.start_beat == beat)
+            .unwrap()
+            .pfields[3]
+    };
+    for beat in [0.2, 9.08, 16.08, 23.08] {
+        let held = gain(&samples, at(beat), 0.085, pitch(0.));
+        assert!(
+            (0.055..0.065).contains(&held),
+            "held gain at beat {beat}: {held}"
+        );
+    }
+    for beat in [9., 23.] {
+        let new = gain(&samples, at(beat + 0.08), 0.085, pitch(beat) + 550.);
+        assert!(
+            (0.040..0.050).contains(&new),
+            "replacement gain at beat {beat}: {new}"
+        );
+        assert!(gain(&samples, at(beat + 0.08), 0.085, pitch(beat)) < 0.005);
+    }
+    assert!((0.055..0.065).contains(&gain(&samples, at(16.08), 0.085, pitch(16.))));
+    assert!(gain(&samples, at(16.08), 0.085, pitch(16.) + 550.) < 0.005);
 }

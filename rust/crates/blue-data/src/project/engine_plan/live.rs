@@ -42,6 +42,7 @@ pub struct EngineLiveState {
     has_private_controls: bool,
     automation: AutomationProjection,
     gates: Option<Vec<u8>>,
+    routed_sends: Option<Arc<HashSet<String>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +199,7 @@ impl EnginePlan {
             has_private_controls,
             automation,
             gates,
+            routed_sends: None,
         })
     }
 
@@ -355,7 +357,14 @@ impl EngineLiveState {
         self.check_adjacent(after)?;
         let mut values = vec![];
         for (before, current) in self.parameters.iter().zip(&after.parameters) {
-            if before == current {
+            if before == current
+                || (before.owner == current.owner
+                    && before.id == current.id
+                    && after
+                        .routed_sends
+                        .as_ref()
+                        .is_some_and(|sends| sends.contains(&current.owner)))
+            {
                 continue;
             }
             let mut expected = before.clone();
@@ -372,12 +381,20 @@ impl EngineLiveState {
         }
         Ok(EngineLiveUpdate {
             values,
-            gates: if self.gates != after.gates {
+            gates: if after.routed_sends.is_none() && self.gates != after.gates {
                 after.gates.clone()
             } else {
                 None
             },
         })
+    }
+
+    pub(in crate::project) fn with_native_routes(mut self, sends: Arc<HashSet<String>>) -> Self {
+        self.writable.retain(|(owner, _), _| !sends.contains(owner));
+        // Keep the stock gate image for automation admission, including the
+        // first edit after native Bind. The route owner publishes gate writes.
+        self.routed_sends = Some(sends);
+        self
     }
 
     fn check_adjacent(&self, after: &Self) -> Result<(), LiveControlError> {

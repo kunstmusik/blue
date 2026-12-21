@@ -88,8 +88,13 @@ fn resolves_channel_volume_pan_and_send_and_undo_against_the_same_bindings() {
             .unwrap();
         let before = plan.live_state(&document).unwrap();
         let preview = before.manual_preview(&p.owner, &p.id, value).unwrap();
+        let kind = if matches!(edit, MixerEdit::SetSendAmount { .. }) {
+            LiveEdit::MixerSendAmount
+        } else {
+            LiveEdit::Manual
+        };
         let change = mixer(&mut document, edit);
-        assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Manual));
+        assert_eq!(change.inverse.live_edit(), Some(kind));
         let after = plan.live_state(&document).unwrap();
         let changes = before.update_to(&after).unwrap();
         assert!(changes.gates.is_none());
@@ -99,14 +104,14 @@ fn resolves_channel_volume_pan_and_send_and_undo_against_the_same_bindings() {
         assert_eq!(changed.channel, preview.channel);
         assert_eq!(changed.value, value);
         let undo = document.replay(&change.inverse).unwrap();
-        assert_eq!(undo.inverse.live_edit(), Some(LiveEdit::Manual));
+        assert_eq!(undo.inverse.live_edit(), Some(kind));
         let restored = plan.live_state(&document).unwrap();
         assert_eq!(
             after.update_to(&restored).unwrap().values[0].value,
             p.manual.unwrap_or(p.fixed)
         );
         let redo = document.replay(&undo.inverse).unwrap();
-        assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::Manual));
+        assert_eq!(redo.inverse.live_edit(), Some(kind));
         assert_eq!(
             restored
                 .update_to(&plan.live_state(&document).unwrap())

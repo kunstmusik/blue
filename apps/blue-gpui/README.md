@@ -1002,9 +1002,14 @@ aout2 = ain2 * 0.25
 ```
 
 Confirm the effect, then try bypass, Undo or Redo. Output reports the applied
-frame. This requires a Blue Engine with qualified live mixer startup. Only
-fixed per-channel gain is supported here. Replay for other processors,
-additional effects or a changed automation definition.
+frame. This requires a Blue Engine with qualified live mixer startup. Up to four ordered stereo copy, swap, gain or grouped sum and difference
+processors qualify. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
+as the two output expressions. Replay for arbitrary processors or changed automation.
+
+The [send study](../../rust/fixtures/live-send-study.blue) exercises level, bypass
+and destination changes on an existing post-fader send. Changes apply on commit.
+See the [live playback checks](../../openspec/specs/host-execution/evidence.md#phase-149-live-mixer-and-instrument-revisions)
+for the supported routing and scheduled BlueSynthBuilder profiles.
 
 Right-click an effect and choose **Edit Effect Definition** to change its name,
 input and output counts, style, interface, Csound code or comments. In

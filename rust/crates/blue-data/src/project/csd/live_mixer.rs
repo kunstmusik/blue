@@ -9,8 +9,8 @@ use crate::project::{
     xml::number,
 };
 pub use routing::{
-    LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
-    LiveMixerRoutingStartup,
+    LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate,
+    LiveMixerRoutingGraph, LiveMixerRoutingStartup,
 };
 use std::{fmt::Write, sync::Arc};
 
@@ -67,7 +67,14 @@ impl Layout {
 #[derive(Clone, Debug)]
 pub(super) struct RoutingPositions {
     pub(super) gate_start: usize,
-    pub(super) strips: Vec<(usize, [usize; 2])>,
+    pub(super) strips: Vec<StripPositions>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct StripPositions {
+    pub(super) slot: usize,
+    pub(super) gate: usize,
+    pub(super) dsp: [usize; 4],
 }
 
 impl RoutingPositions {
@@ -77,7 +84,10 @@ impl RoutingPositions {
             strips: self
                 .strips
                 .into_iter()
-                .map(|(slot, range)| (slot, range.map(|position| position + bytes)))
+                .map(|strip| StripPositions {
+                    dsp: strip.dsp.map(|position| position + bytes),
+                    ..strip
+                })
                 .collect(),
         }
     }
@@ -130,6 +140,9 @@ pub struct LiveMixerLane {
 pub enum LiveMixerInput {
     Left,
     Right,
+    Sum,
+    LeftMinusRight,
+    RightMinusLeft,
 }
 
 impl LiveMixerProcessor {
@@ -147,9 +160,13 @@ impl LiveMixerProcessor {
 
     fn emit(&self, out: &mut String, inputs: [&str; 2], outputs: [&str; 2]) {
         for (lane, output) in self.lanes.iter().zip(outputs) {
+            let [left, right] = inputs;
             let input = match lane.input {
-                LiveMixerInput::Left => inputs[0],
-                LiveMixerInput::Right => inputs[1],
+                LiveMixerInput::Left => left,
+                LiveMixerInput::Right => right,
+                LiveMixerInput::Sum => &format!("({left} + {right})"),
+                LiveMixerInput::LeftMinusRight => &format!("({left} - {right})"),
+                LiveMixerInput::RightMinusLeft => &format!("({right} - {left})"),
             };
             writeln!(out, "{output} = {input} * {}", number(lane.gain)).unwrap();
         }
@@ -188,11 +205,12 @@ impl ProjectDocument {
         validate_sample_rate(project)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().ok_or_else(|| {
-            error("Live inserts need an enabled stereo Mixer with panning off and empty chains outside Master Post.")
+            error("Live inserts need an enabled stereo Mixer with panning off and only Sends outside Master Post.")
         })?;
         if uses_reserved_names(&playback.csd_text) {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
+        validate_send_profile(self, &project.mixer)?;
         let initial = self.master_post_chain(&project.mixer)?;
         let post_site = layout.site_count - 1;
         Ok(LiveMixerStartup {
@@ -265,12 +283,34 @@ pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
         && !mixer.panning
         && sites <= MAX_SITES
         && mixer.master.chains[MixerTap::Pre.slot()].is_empty()
-        && mixer
-            .sources
-            .iter()
-            .chain(&mixer.subs)
-            .all(|channel| channel.chains.iter().all(Vec::is_empty)))
+        && mixer.sources.iter().chain(&mixer.subs).all(|channel| {
+            channel.chains[MixerTap::Pre.slot()].is_empty()
+                && channel.chains[MixerTap::Post.slot()]
+                    .iter()
+                    .all(|entry| matches!(entry, Entry::Send(_)))
+        }))
     .then_some(sites)
+}
+
+fn validate_send_profile(doc: &ProjectDocument, mixer: &Mixer) -> Result<(), CompileError> {
+    let has_send = mixer.sources.iter().chain(&mixer.subs).any(|channel| {
+        channel.chains[MixerTap::Post.slot()]
+            .iter()
+            .any(|entry| matches!(entry, Entry::Send(_)))
+    });
+    if has_send
+        && doc
+            .automation_parameters()
+            .iter()
+            .any(|parameter| parameter.kind != "mixer" && parameter.eligible && parameter.live)
+    {
+        // Send candidates authenticate project dependencies against their
+        // startup. An independent instrument control edit changes that image.
+        return Err(error(
+            "This combination of instrument controls and Sends uses ordinary Mixer playback.",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_sample_rate(project: &BlueData) -> Result<(), CompileError> {
@@ -315,22 +355,23 @@ fn stereo_lanes(fx: &Effect) -> Option<[LiveMixerLane; 2]> {
             _ => return None,
         };
         let expression = expression.trim();
-        let (input, gain) = if let Some(input) = stereo_input(expression) {
-            (input, 1.0)
-        } else {
-            let (left, right) = expression.split_once('*')?;
-            let (left, right) = (left.trim(), right.trim());
-            let (input, literal) = if let Some(input) = stereo_input(left) {
-                (input, right)
+        let (input, gain) =
+            if let Some(input) = stereo_input(expression).or_else(|| stereo_pair(expression)) {
+                (input, 1.0)
             } else {
-                (stereo_input(right)?, left)
+                let (left, right) = expression.split_once('*')?;
+                let (left, right) = (left.trim(), right.trim());
+                let (input, literal) = if let Some(input) = stereo_input(left) {
+                    (input, right)
+                } else {
+                    (stereo_input(right)?, left)
+                };
+                let gain = literal
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|gain| gain.is_finite())?;
+                (input, gain)
             };
-            let gain = literal
-                .parse::<f64>()
-                .ok()
-                .filter(|gain| gain.is_finite())?;
-            (input, gain)
-        };
         if lanes[output]
             .replace(LiveMixerLane { input, gain })
             .is_some()
@@ -341,11 +382,27 @@ fn stereo_lanes(fx: &Effect) -> Option<[LiveMixerLane; 2]> {
     Some([lanes[0]?, lanes[1]?])
 }
 
+// Only group a sum or difference before scaling if the authored
+// parentheses do so. For example, ain1 + ain2 * 0.5 is not a mono fold.
+fn stereo_pair(value: &str) -> Option<LiveMixerInput> {
+    for (op, sum) in [('+', true), ('-', false)] {
+        if let Some((a, b)) = value.split_once(op) {
+            return match (a.trim(), b.trim(), sum) {
+                ("ain1", "ain2", true) | ("ain2", "ain1", true) => Some(LiveMixerInput::Sum),
+                ("ain1", "ain2", false) => Some(LiveMixerInput::LeftMinusRight),
+                ("ain2", "ain1", false) => Some(LiveMixerInput::RightMinusLeft),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
 fn stereo_input(value: &str) -> Option<LiveMixerInput> {
     match value {
         "ain1" => Some(LiveMixerInput::Left),
         "ain2" => Some(LiveMixerInput::Right),
-        _ => None,
+        _ => stereo_pair(value.strip_prefix('(')?.strip_suffix(')')?),
     }
 }
 
@@ -367,7 +424,7 @@ fn build_startup(
     }
     let mut output = String::with_capacity(stock.len() + 20_000);
     output.push_str(stock.get(..bank)?);
-    emit_bank(&mut output, layout.site_count, post_site, initial);
+    emit_bank(&mut output, layout.site_count, post_site, initial, None);
     output.push_str(header);
     output.push_str(BIND);
     output.push_str("kBlueSmoothTopology blueMixerTopologyChanged\n");
@@ -391,7 +448,13 @@ fn initial_owners(
         .filter(|(_, processor)| processor.enabled)
 }
 
-fn emit_bank(out: &mut String, sites: usize, post_site: usize, initial: &LiveMixerCandidate) {
+fn emit_bank(
+    out: &mut String,
+    sites: usize,
+    post_site: usize,
+    initial: &LiveMixerCandidate,
+    routing: Option<&LiveMixerRoutingGraph>,
+) {
     out.push_str(
         ";@blue-live-mixer-v1\n;@blue-live-mixer-cold-bank-v1\n;@blue-live-mixer-instr-v1\n",
     );
@@ -400,6 +463,10 @@ fn emit_bank(out: &mut String, sites: usize, post_site: usize, initial: &LiveMix
         if site == post_site {
             for (slot, _) in initial_owners(initial) {
                 write!(out, " {slot}").unwrap();
+            }
+        } else if let Some(graph) = routing {
+            for token in &graph.chains[site] {
+                write!(out, " {token}").unwrap();
             }
         }
         out.push('\n');

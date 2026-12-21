@@ -5,7 +5,9 @@ use crate::engine::{
     DeliveryError, EngineError, EngineState, MixerApplied, RoutedMixerEdit,
     unix::{Peer, Request, TICK},
 };
-use blue_data::project::{LiveMixerCandidate, LiveMixerRouteStrip, LiveMixerRoutingGraph};
+use blue_data::project::{
+    LiveMixerCandidate, LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingGraph,
+};
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     thread,
@@ -66,7 +68,7 @@ pub(in crate::engine::unix) struct Session {
     quantum: u32,
     rate: u32,
     last_frame: Option<u64>,
-    strips: Vec<LiveMixerRouteStrip>,
+    audible: LiveMixerRoutingGraph,
     effect: EffectChain,
 }
 
@@ -78,10 +80,12 @@ impl Peer<'_> {
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let effect = EffectChain::startup(&startup.initial);
+        let tokens: Vec<_> = effect.owners.iter().map(super::Owner::token).collect();
         loop {
             let observed = status(self.send(Request::RouteStatus, &[], deadline)?)?;
             if observed.epoch != startup.graph.ingress_epoch
                 || observed.strips != startup.graph.strips
+                || observed.sends != startup.graph.sends
                 || observed.mixer.generation == 0
                 || observed.mixer.audible != 0
             {
@@ -90,15 +94,14 @@ impl Peer<'_> {
             if let (true, Some(snapshot)) = (observed.mixer.ready, observed.mixer.snapshot) {
                 if !observed.mixer.cold
                     || !snapshot.document.is_empty()
-                    || snapshot.chains.len() != startup.graph.chains.len()
-                    || !effect.matches_snapshot(&snapshot.chains, startup.post_site)
+                    || !matches_chains(&snapshot.chains, &startup.graph, startup.post_site, &tokens)
                     || f64::from(snapshot.rate) != state.sample_rate
                     || state.ksmps == 0
                 {
                     return Err(malformed());
                 }
                 self.routing = Some(Session {
-                    strips: startup.graph.strips.clone(),
+                    audible: startup.graph.clone(),
                     startup,
                     generation: observed.mixer.generation,
                     base: 0,
@@ -159,8 +162,9 @@ impl Session {
         if graph
             .strips
             .iter()
-            .zip(&self.strips)
+            .zip(&self.audible.strips)
             .all(|(next, current)| next.output == current.output && next.gate == current.gate)
+            && graph.sends == self.audible.sends
             && self.effect.unchanged(&effect)
         {
             self.startup.revision = revision;
@@ -204,7 +208,7 @@ impl Session {
             wire::Outcome::Cancelled => return Err(DeliveryError::Fenced),
             wire::Outcome::Unsupported | wire::Outcome::Failed | wire::Outcome::Capacity => {
                 let detail = if receipt.detail.is_empty() {
-                    "The running mixer could not prepare or adopt the output route.".into()
+                    "The running mixer could not prepare or adopt the route.".into()
                 } else {
                     receipt.detail
                 };
@@ -226,7 +230,7 @@ impl Session {
             .checked_add(1)
             .ok_or(DeliveryError::Unresolved(malformed()))?;
         self.last_frame = Some(applied.frame);
-        self.strips = graph.strips;
+        self.audible = graph;
         self.effect.adopt(effect);
         Ok(Some(MixerApplied {
             revision,
@@ -240,6 +244,15 @@ impl Session {
         let reference = &self.startup.graph;
         reference.ingress_epoch == graph.ingress_epoch
             && reference.strips.len() == graph.strips.len()
+            && reference.chains == graph.chains
+            && reference
+                .sends
+                .iter()
+                .map(|send| (send.token, send.incarnation))
+                .eq(graph
+                    .sends
+                    .iter()
+                    .map(|send| (send.token, send.incarnation)))
             && reference
                 .strips
                 .iter()
@@ -258,10 +271,9 @@ fn encode(
     post_site: usize,
     effect: &EffectProposal,
 ) -> Result<Vec<u8>, EngineError> {
-    let mixer = wire::candidate(
+    let mixer = wire::candidate_chains(
         &fence.encode(),
-        graph.chains.len(),
-        post_site,
+        chains(graph, post_site, &effect.tokens),
         &effect.tokens,
         effect.cold(),
     )?;
@@ -269,6 +281,11 @@ fn encode(
     bytes.extend_from_slice(&graph.ingress_epoch.to_le_bytes());
     bytes.extend_from_slice(&(mixer.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&mixer);
+    encode_graph(&mut bytes, graph);
+    Ok(bytes)
+}
+
+fn encode_graph(bytes: &mut Vec<u8>, graph: &LiveMixerRoutingGraph) {
     bytes.extend_from_slice(&(graph.strips.len() as u16).to_le_bytes());
     for strip in &graph.strips {
         bytes.extend_from_slice(&strip.slot.to_le_bytes());
@@ -279,14 +296,48 @@ fn encode(
             bytes.extend_from_slice(&value.to_le_bytes());
         }
     }
-    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No sends.
-    Ok(bytes)
+    bytes.extend_from_slice(&(graph.sends.len() as u16).to_le_bytes());
+    for send in &graph.sends {
+        bytes.extend_from_slice(&send.token.to_le_bytes());
+        bytes.extend_from_slice(&send.incarnation.to_le_bytes());
+        bytes.extend_from_slice(&send.destination.to_le_bytes());
+        bytes.push(u8::from(send.enabled));
+        bytes.extend_from_slice(&send.amount.to_le_bytes());
+        bytes.extend_from_slice(&send.gate.to_le_bytes());
+    }
+}
+
+fn chains<'a>(
+    graph: &'a LiveMixerRoutingGraph,
+    post_site: usize,
+    effect: &'a [u16],
+) -> impl ExactSizeIterator<Item = &'a [u16]> {
+    graph.chains.iter().enumerate().map(move |(site, chain)| {
+        if site == post_site {
+            effect
+        } else {
+            chain.as_slice()
+        }
+    })
+}
+
+fn matches_chains(
+    observed: &[Vec<u16>],
+    graph: &LiveMixerRoutingGraph,
+    post_site: usize,
+    effect: &[u16],
+) -> bool {
+    observed
+        .iter()
+        .map(Vec::as_slice)
+        .eq(chains(graph, post_site, effect))
 }
 
 struct Status<'a> {
     epoch: u64,
     mixer: wire::Status<'a>,
     strips: Vec<LiveMixerRouteStrip>,
+    sends: Vec<LiveMixerRouteSend>,
 }
 
 fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
@@ -315,14 +366,35 @@ fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
             gate: f64::from_bits(reader.u64()?),
         });
     }
-    if reader.u16()? != 0 {
+    let count = reader.u16()?;
+    if count > send_capacity {
         return Err(malformed());
+    }
+    let mut sends = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let token = reader.u16()?;
+        let incarnation = reader.u64()?;
+        let destination = reader.u16()?;
+        let enabled = match reader.byte()? {
+            0 => false,
+            1 => true,
+            _ => return Err(malformed()),
+        };
+        sends.push(LiveMixerRouteSend {
+            token,
+            incarnation,
+            destination,
+            enabled,
+            amount: f64::from_bits(reader.u64()?),
+            gate: f64::from_bits(reader.u64()?),
+        });
     }
     reader.end()?;
     Ok(Status {
         epoch,
         mixer,
         strips,
+        sends,
     })
 }
 
@@ -341,15 +413,78 @@ fn exact_snapshot(
         && status.mixer.generation == fence.generation
         && status.mixer.audible == fence.base.checked_add(1)?
         && status.strips == desired.strips
+        && status.sends == desired.sends
         && snapshot.document == fence.document
         && snapshot.rate == rate
-        && snapshot.chains.len() == desired.chains.len()
-        && snapshot
-            .chains
-            .iter()
-            .enumerate()
-            .all(|(site, chain)| chain.as_slice() == if site == post_site { tokens } else { &[] })
+        && matches_chains(&snapshot.chains, desired, post_site, tokens)
         && snapshot.applied.request == fence.request
         && snapshot.applied.desired == u64::from(fence.desired))
     .then_some(snapshot.applied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_status_reads_the_exact_fixed_send_image() {
+        let mut graph = LiveMixerRoutingGraph {
+            ingress_epoch: 1,
+            strips: vec![
+                LiveMixerRouteStrip {
+                    slot: 0,
+                    role: 0,
+                    output: 1,
+                    incarnation: 1,
+                    level_db: 0.0,
+                    pan: 0.0,
+                    gate: 1.0,
+                },
+                LiveMixerRouteStrip {
+                    slot: 1,
+                    role: 2,
+                    output: u16::MAX,
+                    incarnation: 1,
+                    level_db: -6.0,
+                    pan: 0.0,
+                    gate: 1.0,
+                },
+            ],
+            sends: vec![LiveMixerRouteSend {
+                token: 1024,
+                destination: 1,
+                incarnation: 3,
+                enabled: false,
+                amount: 0.25,
+                gate: 0.0,
+            }],
+            chains: vec![vec![]; 512],
+        };
+        graph.chains[1].push(1024);
+        assert!(graph.valid_fixed_layout());
+        let mut mixer = vec![1]; // Configured, before native Bind.
+        mixer.extend_from_slice(&1_u64.to_le_bytes());
+        mixer.extend_from_slice(&0_u64.to_le_bytes());
+        for limit in [512_u16, 2048, 128] {
+            mixer.extend_from_slice(&limit.to_le_bytes());
+        }
+        let mut reply = vec![VERSION];
+        reply.extend_from_slice(&graph.ingress_epoch.to_le_bytes());
+        reply.extend_from_slice(&256_u16.to_le_bytes());
+        reply.extend_from_slice(&1024_u16.to_le_bytes());
+        reply.extend_from_slice(&(mixer.len() as u32).to_le_bytes());
+        reply.extend_from_slice(&mixer);
+        encode_graph(&mut reply, &graph);
+        let decoded = status(&reply).unwrap();
+        assert_eq!(decoded.strips, graph.strips);
+        assert_eq!(decoded.sends, graph.sends);
+        assert_eq!(
+            &reply[reply.len() - 29..reply.len() - 16],
+            &[0, 4, 3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
+        );
+        assert!(status(&reply[..reply.len() - 1]).is_err());
+        let enabled = reply.len() - 17;
+        reply[enabled] = 2;
+        assert!(status(&reply).is_err());
+    }
 }

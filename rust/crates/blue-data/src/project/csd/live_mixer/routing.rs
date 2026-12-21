@@ -3,21 +3,27 @@
 use super::{
     BIND, COMPLETE, CompileError, Layout, LiveMixerCandidate, MAX_SITES, ProjectDocument,
     emit_bank, emit_post, error, smooth_master, uses_reserved_names, validate_sample_rate,
+    validate_send_profile,
 };
 use crate::project::{
     BlueData, EngineLiveState, EnginePlan, LiveControlError, MixerTap,
     editing::identity::NodeId,
     mixer::{
-        LEVEL_INDEX, Mixer, MixerChannelSlot, bus_alias,
+        Entry, LEVEL_INDEX, Mixer, MixerChannelSlot, bus_alias,
         gates::{compute_for_channels, resolve_routes, target_name},
     },
     xml::number,
 };
-use std::{collections::HashSet, fmt::Write, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+    sync::Arc,
+};
 
 const STEREO: u16 = 2;
 const NO_OUTPUT: u16 = u16::MAX;
 const SLOT_EPOCH: u64 = 1;
+const SEND_OFFSET: u16 = 1024;
 
 /// Companion to the ordinary pass. Native Ready must authenticate this graph
 /// and the host must keep the same compilation's host controls and score.
@@ -29,6 +35,9 @@ pub struct LiveMixerRoutingStartup {
     document: String,
     startup_outputs: Vec<String>,
     strip_keys: Vec<NodeId>,
+    send_keys: Vec<NodeId>,
+    send_owners: Arc<HashSet<String>>,
+    startup_sends: Vec<(String, bool)>,
     initial: LiveMixerCandidate,
     dependency: Arc<str>,
     binding_generation: Arc<()>,
@@ -81,11 +90,12 @@ impl LiveMixerRoutingStartup {
         let project = doc
             .compilable()
             .map_err(|_| LiveControlError::StaleDocument)?;
-        if !self.same_strips(doc, &project.mixer) {
+        if !self.same_layout(doc, &project.mixer) {
             return Err(LiveControlError::BindingChanged);
         }
         authored_graph(&project.mixer).map_err(|_| LiveControlError::BindingChanged)?;
         let mut startup_mixer = project.mixer.clone();
+        let mut original_sends = self.startup_sends.iter();
         for (channel, output) in startup_mixer
             .sources
             .iter_mut()
@@ -93,15 +103,30 @@ impl LiveMixerRoutingStartup {
             .zip(&self.startup_outputs)
         {
             channel.output.clone_from(output);
+            for entry in &mut channel.chains[MixerTap::Post.slot()] {
+                if let Entry::Send(send) = entry {
+                    let (target, enabled) = original_sends
+                        .next()
+                        .ok_or(LiveControlError::BindingChanged)?;
+                    send.target.clone_from(target);
+                    send.enabled = *enabled;
+                }
+            }
         }
         plan.project_controls(doc, Some(&startup_mixer), true)
+            .map(|state| state.with_native_routes(self.send_owners.clone()))
     }
 
-    fn same_strips(&self, doc: &ProjectDocument, mixer: &Mixer) -> bool {
+    pub fn owns_send(&self, owner: &str) -> bool {
+        self.send_owners.contains(owner)
+    }
+
+    fn same_layout(&self, doc: &ProjectDocument, mixer: &Mixer) -> bool {
         mixer
             .channels()
             .map(|(slot, _)| doc.identities.mixer_channel_key(slot))
             .eq(self.strip_keys.iter().copied())
+            && post_send_keys(doc, mixer).eq(self.send_keys.iter().copied())
     }
 
     fn qualified(
@@ -112,7 +137,7 @@ impl LiveMixerRoutingStartup {
         let graph = authored_graph(&project.mixer)?;
         let effect = doc.master_post_chain(&project.mixer)?;
         if doc.document != self.document
-            || !self.same_strips(doc, &project.mixer)
+            || !self.same_layout(doc, &project.mixer)
             || routing_dependency(project) != self.dependency.as_ref()
         {
             return Err(error(
@@ -161,12 +186,13 @@ impl LiveMixerRoutingCandidate {
     }
 }
 
-/// Fixed routing graph with empty chain rows ready for the host to populate
-/// from the performance's confirmed effect owners and pending reservation.
+/// Fixed routing graph with authored Send tokens. The host fills the Master
+/// Post row from the performance's confirmed effect owners and reservation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveMixerRoutingGraph {
     pub ingress_epoch: u64,
     pub strips: Vec<LiveMixerRouteStrip>,
+    pub sends: Vec<LiveMixerRouteSend>,
     pub chains: Vec<Vec<u16>>,
 }
 
@@ -181,7 +207,7 @@ impl LiveMixerRoutingGraph {
             || self.strips.len() > MAX_SITES / 2
             || self.ingress_epoch == 0
             || self.chains.len() != MAX_SITES
-            || self.chains.iter().any(|row| !row.is_empty())
+            || self.sends.len() > usize::from(SEND_OFFSET)
         {
             return false;
         }
@@ -206,18 +232,67 @@ impl LiveMixerRoutingGraph {
             }
             prior_role = strip.role;
         }
-        // With one output per strip, any walk that outlasts the number of
-        // nonterminal strips contains a cycle.
-        (0..master).all(|mut slot| {
-            for _ in 0..master {
-                slot = usize::from(self.strips[slot].output);
-                if slot == master {
-                    return true;
-                }
+        let mut edges = vec![Vec::new(); self.strips.len()];
+        for (slot, strip) in self.strips[..master].iter().enumerate() {
+            edges[slot].push(usize::from(strip.output));
+        }
+        let mut sends = self.sends.iter().enumerate();
+        for (site, row) in self.chains.iter().enumerate() {
+            let owner = site / 2;
+            if !row.is_empty() && (owner >= master || site % 2 == 0) {
+                return false;
             }
-            false
-        })
+            for &token in row {
+                let Some((i, send)) = sends.next() else {
+                    return false;
+                };
+                let destination = usize::from(send.destination);
+                if token != SEND_OFFSET + i as u16
+                    || token != send.token
+                    || send.incarnation == 0
+                    || !(0.0..=1.0).contains(&send.amount)
+                    || !matches!(send.gate, 0.0 | 1.0)
+                    || (!send.enabled && send.gate != 0.0)
+                    || destination > master
+                    || destination == owner
+                    || self.strips[destination].role == 0
+                {
+                    return false;
+                }
+                edges[owner].push(destination);
+            }
+        }
+        sends.next().is_none() && acyclic(&edges)
     }
+}
+
+fn acyclic(edges: &[Vec<usize>]) -> bool {
+    let mut incoming = vec![0; edges.len()];
+    for &target in edges.iter().flatten() {
+        incoming[target] += 1;
+    }
+    let mut ready: Vec<_> = (0..edges.len()).filter(|&i| incoming[i] == 0).collect();
+    let mut completed = 0;
+    while let Some(node) = ready.pop() {
+        completed += 1;
+        for &target in &edges[node] {
+            incoming[target] -= 1;
+            if incoming[target] == 0 {
+                ready.push(target);
+            }
+        }
+    }
+    completed == edges.len()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveMixerRouteSend {
+    pub token: u16,
+    pub destination: u16,
+    pub incarnation: u64,
+    pub enabled: bool,
+    pub amount: f64,
+    pub gate: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,11 +320,12 @@ impl ProjectDocument {
         }
         validate_sample_rate(project)?;
         let mixer = &project.mixer;
+        validate_send_profile(self, mixer)?;
         let graph = authored_graph(mixer)?;
         let initial = self.master_post_chain(mixer)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
-            error("Live routing needs stereo output, panning off and empty chains outside Master Post.")
+            error("Live routing needs stereo output, panning off and only fixed post-fader Sends outside Master Post.")
         })?;
         let quantum = project.properties.ksmps.trim().parse::<usize>().ok();
         // Match the engine's 128 MiB PCM scratch bound before advertising
@@ -275,6 +351,21 @@ impl ProjectDocument {
             &initial,
         )
         .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
+        let send_keys: Vec<_> = post_send_keys(self, mixer).collect();
+        let send_owners = send_keys
+            .iter()
+            .map(|key| self.mixer_entry_id(*key))
+            .collect();
+        let startup_sends = mixer
+            .sources
+            .iter()
+            .chain(&mixer.subs)
+            .flat_map(|channel| &channel.chains[MixerTap::Post.slot()])
+            .filter_map(|entry| match entry {
+                Entry::Send(send) => Some((send.target.clone(), send.enabled)),
+                Entry::Effect(_) => None,
+            })
+            .collect();
         Ok(LiveMixerRoutingStartup {
             csd_text,
             graph,
@@ -290,6 +381,9 @@ impl ProjectDocument {
                 .channels()
                 .map(|(slot, _)| self.identities.mixer_channel_key(slot))
                 .collect(),
+            send_keys,
+            send_owners: Arc::new(send_owners),
+            startup_sends,
             initial,
             dependency: routing_dependency(project).into(),
             binding_generation: plan.binding_generation.clone(),
@@ -297,8 +391,8 @@ impl ProjectDocument {
         })
     }
 
-    /// Source and return outputs can change. Ordinary faders retain their
-    /// compiled channels, independently of the route publication.
+    /// Source and return outputs and fixed Send controls can change. Ordinary
+    /// faders retain their compiled channels.
     pub fn live_mixer_routing_candidate(
         &self,
         startup: &LiveMixerRoutingStartup,
@@ -331,6 +425,21 @@ impl ProjectDocument {
     }
 }
 
+fn post_send_keys<'a>(
+    doc: &'a ProjectDocument,
+    mixer: &'a Mixer,
+) -> impl Iterator<Item = NodeId> + 'a {
+    mixer
+        .channels()
+        .filter(|(slot, _)| *slot != MixerChannelSlot::Master)
+        .flat_map(|(slot, _)| {
+            doc.identities
+                .mixer_entry_keys(slot, MixerTap::Post)
+                .iter()
+                .copied()
+        })
+}
+
 fn authored_graph(mixer: &Mixer) -> Result<LiveMixerRoutingGraph, CompileError> {
     let channels: Vec<_> = mixer.channels().collect();
     if mixer.subs.is_empty() || channels.len() > MAX_SITES / 2 {
@@ -355,11 +464,13 @@ fn authored_graph(mixer: &Mixer) -> Result<LiveMixerRoutingGraph, CompileError> 
             channel.automation[LEVEL_INDEX].enabled
                 || !channel.chains[MixerTap::Pre.slot()].is_empty()
                 || (*slot != MixerChannelSlot::Master
-                    && !channel.chains[MixerTap::Post.slot()].is_empty())
+                    && channel.chains[MixerTap::Post.slot()].iter().any(
+                        |entry| !matches!(entry, Entry::Send(send) if !send.automation.enabled),
+                    ))
         })
     {
         return Err(error(
-            "Live routing needs an enabled Mixer with empty chains outside Master Post and no panning or fader automation.",
+            "Live routing needs an enabled Mixer with fixed post-fader Sends outside Master Post and no panning or mixer automation.",
         ));
     }
     if target_name(&mixer.master.output) != mixer.master.name {
@@ -367,38 +478,69 @@ fn authored_graph(mixer: &Mixer) -> Result<LiveMixerRoutingGraph, CompileError> 
     }
     let ordered: Vec<_> = channels.iter().map(|(_, channel)| *channel).collect();
     let routes = resolve_routes(&ordered);
-    let gates = compute_for_channels(&ordered, &routes).gates;
-    let strips = channels
+    let mut gates = compute_for_channels(&ordered, &routes).gates.into_iter();
+    let names: HashMap<_, _> = ordered
         .iter()
-        .zip(routes)
-        .zip(gates)
         .enumerate()
-        .map(|(index, (((slot, channel), route), gate))| {
-            let role = match slot {
-                MixerChannelSlot::Source(_) => 0,
-                MixerChannelSlot::Submix(_) => 1,
-                MixerChannelSlot::Master => 2,
-            };
-            LiveMixerRouteStrip {
-                slot: index as u16,
-                role,
-                output: if role == 2 {
-                    NO_OUTPUT
-                } else {
-                    route.output.map_or(NO_OUTPUT, |output| output as u16)
-                },
-                incarnation: SLOT_EPOCH,
-                level_db: channel.values[LEVEL_INDEX],
-                pan: 0.0,
-                gate: f64::from(gate),
-            }
-        })
+        .map(|(index, channel)| (channel.name.as_str(), index as u16))
         .collect();
-    let graph = LiveMixerRoutingGraph {
+    let mut graph = LiveMixerRoutingGraph {
         ingress_epoch: SLOT_EPOCH,
-        strips,
+        strips: Vec::with_capacity(channels.len()),
+        sends: Vec::new(),
         chains: vec![Vec::new(); MAX_SITES],
     };
+    for (index, ((slot, channel), route)) in channels.into_iter().zip(routes).enumerate() {
+        let role = match slot {
+            MixerChannelSlot::Source(_) => 0,
+            MixerChannelSlot::Submix(_) => 1,
+            MixerChannelSlot::Master => 2,
+        };
+        if role != 2 {
+            for entry in &channel.chains[MixerTap::Post.slot()] {
+                let Entry::Send(send) = entry else {
+                    unreachable!("qualified fixed Send")
+                };
+                if graph.sends.len() == usize::from(SEND_OFFSET) {
+                    return Err(error("Live routing exceeds the engine Send capacity."));
+                }
+                let token = SEND_OFFSET + graph.sends.len() as u16;
+                graph.chains[index * 2 + MixerTap::Post.slot()].push(token);
+                graph.sends.push(LiveMixerRouteSend {
+                    token,
+                    destination: names
+                        .get(target_name(&send.target))
+                        .copied()
+                        .unwrap_or(NO_OUTPUT),
+                    incarnation: SLOT_EPOCH,
+                    enabled: send.enabled,
+                    amount: send.level,
+                    gate: if send.enabled {
+                        f64::from(gates.next().unwrap())
+                    } else {
+                        0.0
+                    },
+                });
+            }
+        } else if !route.sends.is_empty() {
+            return Err(error(
+                "Live routing requires a terminal Master without Sends.",
+            ));
+        }
+        graph.strips.push(LiveMixerRouteStrip {
+            slot: index as u16,
+            role,
+            output: if role == 2 {
+                NO_OUTPUT
+            } else {
+                route.output.map_or(NO_OUTPUT, |output| output as u16)
+            },
+            incarnation: SLOT_EPOCH,
+            level_db: channel.values[LEVEL_INDEX],
+            pan: 0.0,
+            gate: f64::from(gates.next().unwrap()),
+        });
+    }
     if !graph.valid_fixed_layout() {
         return Err(error(
             "Live routing has invalid faders, unmatched destinations or feedback.",
@@ -414,6 +556,15 @@ fn routing_dependency(project: &BlueData) -> String {
     mixer.master.chains[MixerTap::Post.slot()].clear();
     for channel in mixer.sources.iter_mut().chain(&mut mixer.subs) {
         channel.output.clone_from(&mixer.master.name);
+        for entry in &mut channel.chains[MixerTap::Post.slot()] {
+            if let Entry::Send(send) = entry {
+                send.target.clone_from(&mixer.master.name);
+                send.enabled = true;
+                send.level = 1.0;
+                send.automation.fixed = 1.0;
+                send.automation.set_color(None);
+            }
+        }
     }
     for channel in mixer
         .sources
@@ -421,6 +572,11 @@ fn routing_dependency(project: &BlueData) -> String {
         .chain(&mut mixer.subs)
         .chain([&mut mixer.master])
     {
+        // Line colors are presentation only. Keep every automation
+        // point, domain and binding in the startup comparison.
+        for control in &mut channel.automation {
+            control.set_color(None);
+        }
         channel.clear_live_level();
         channel.muted = false;
         channel.solo = false;
@@ -445,7 +601,13 @@ fn startup_csd(
     }
     let mut output = String::with_capacity(stock.len() + 20_000);
     output.push_str(stock.get(..insert)?);
-    emit_bank(&mut output, layout.site_count, post_site, initial);
+    emit_bank(
+        &mut output,
+        layout.site_count,
+        post_site,
+        initial,
+        Some(graph),
+    );
     writeln!(output, ";@blue-live-mixer-routing-v1 {STEREO}").unwrap();
     for strip in &graph.strips {
         let level = if strip.level_db == f64::NEG_INFINITY {
@@ -457,6 +619,20 @@ fn startup_csd(
             output,
             ";@blue-live-mixer-route-strip {} {} {} {} {} {} {}",
             strip.slot, strip.role, strip.output, strip.incarnation, level, strip.pan, strip.gate
+        )
+        .unwrap();
+    }
+
+    for send in &graph.sends {
+        writeln!(
+            output,
+            ";@blue-live-mixer-route-send {} {} {} {} {} {}",
+            send.token,
+            send.destination,
+            send.incarnation,
+            u8::from(send.enabled),
+            number(send.amount),
+            number(send.gate),
         )
         .unwrap();
     }
@@ -492,16 +668,19 @@ fn startup_csd(
         while kBlueRouteOrdinal < kBlueRouteCount do\n\
         kBlueRouteSlot blueMixerRouteSlot kBlueRouteOrdinal\n",
     );
-    for (ordinal, &(slot, [start, end])) in positions.strips.iter().enumerate() {
+    for (ordinal, position) in positions.strips.iter().enumerate() {
+        let slot = position.slot;
+        let [start, send_start, send_end, end] = position.dsp;
+        let gate = position.gate;
         let branch = if ordinal == 0 { "if" } else { "elseif" };
         let bus = buses.get(slot)?;
         let strip = graph.strips.get(slot)?;
         writeln!(output, "{branch} kBlueRouteSlot == {slot} then").unwrap();
-        writeln!(output, "kMixGateState_{ordinal} init {}", strip.gate).unwrap();
+        writeln!(output, "kMixGateState_{gate} init {}", strip.gate).unwrap();
         output.push_str(
             "kBlueRouteRole, kBlueRouteLevel, kBlueRoutePan, kBlueRouteGate blueMixerRouteControls kBlueRouteSlot\n",
         );
-        writeln!(output, "kMixGateState_{ordinal} += limit(kBlueRouteGate - kMixGateState_{ordinal}, -kMixGateStep, kMixGateStep)").unwrap();
+        writeln!(output, "kMixGateState_{gate} += limit(kBlueRouteGate - kMixGateState_{gate}, -kMixGateStep, kMixGateStep)").unwrap();
         for lane in 0..STEREO {
             writeln!(
                 output,
@@ -514,7 +693,26 @@ fn startup_csd(
             emit_post(&mut output, post_site, initial);
             output.push_str(stock.get(post_end..end)?);
         } else {
-            output.push_str(stock.get(start..end)?);
+            output.push_str(stock.get(start..send_start)?);
+            for &token in &graph.chains[slot * 2 + MixerTap::Post.slot()] {
+                let send = graph.sends.get(usize::from(token - SEND_OFFSET))?;
+                writeln!(
+                    output,
+                    "kBlueSendGate{token} init {}\n\
+                    kBlueSendTarget, kBlueSendAmount, kBlueSendGate blueMixerRouteSend {token}\n\
+                    kBlueSendGate{token} += limit(kBlueSendGate - kBlueSendGate{token}, -kMixGateStep, kMixGateStep)\n\
+                    if kBlueSendTarget >= 0 then",
+                    send.gate,
+                ).unwrap();
+                for lane in 0..STEREO {
+                    writeln!(
+                        output,
+                        "blueMixerRouteAdd kBlueSendTarget, {lane}, ({bus}_{lane} * kBlueSendAmount * kBlueSendGate{token})"
+                    ).unwrap();
+                }
+                output.push_str("endif\n");
+            }
+            output.push_str(stock.get(send_end..end)?);
             output.push_str("kBlueRouteDestination blueMixerRouteOutput kBlueRouteSlot\n");
             for lane in 0..STEREO {
                 writeln!(

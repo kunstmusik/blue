@@ -657,3 +657,203 @@ fn inactive_or_metadata_only_edit_cannot_publish_another_voice() {
         assert_eq!(doc.replay(&redo.inverse).unwrap().inverse.live_edit(), None);
     }
 }
+
+fn direct_builder() -> String {
+    PARAMETER_MIXER
+        .replace("<enabled>true</enabled>", "<enabled>false</enabled>")
+        .replace("blueMixerOut aTone, aTone", "outs aTone, aTone")
+}
+
+fn edit_builder_body(
+    document: &mut ProjectDocument,
+    edit: impl FnOnce(&mut blue_data::project::InstrumentEdit),
+) -> ProjectChange {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+    let voice = document.instrument_targets().remove(0);
+    let mut instrument = InstrumentEdit {
+        target: voice.id,
+        text: voice.text.unwrap(),
+        always_on: voice.always_on,
+        global_orc: voice.global_orc,
+        global_sco: voice.global_sco,
+        ..Default::default()
+    };
+    edit(&mut instrument);
+    document
+        .submit(ProjectOperation::Text(document.patch(
+            None,
+            ProjectEdit {
+                instrument: Some(instrument),
+                ..Default::default()
+            },
+        )))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn live_builder_body_commit_and_history_keep_frozen_parameter_bindings() {
+    use blue_data::project::{ArrangementEdit, BsbEdit, BsbProperty};
+    let mut document = load(&direct_builder(), "live-builder");
+    let saved = document.project().unwrap().save_xml();
+    let startup = document.prepare_live_orchestra().unwrap();
+    assert!(startup.startup_csd().contains("gk_blue_auto0 init 0.5"));
+    assert!(startup.source().contains("aEnv * p5 * gk_blue_auto0, p4"));
+    assert_eq!(document.project().unwrap().save_xml(), saved);
+
+    let edit = edit_builder_body(&mut document, |instrument| {
+        assert_eq!(instrument.always_on.as_deref(), Some(""));
+        instrument.text = instrument.text.replace("p4\n", "p4 + 13\n");
+    });
+    assert_eq!(edit.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    let candidate = document.prepare_live_orchestra().unwrap();
+    assert_eq!(startup.owner(), candidate.owner());
+    assert_ne!(startup.source(), candidate.source());
+    startup
+        .check_replacement(&candidate, startup.score())
+        .unwrap();
+    assert_eq!(
+        startup.note_move_score(&document).unwrap().startup.csd_text,
+        startup.score().startup.csd_text
+    );
+
+    let mut with_changed_gain = document.clone();
+    let assignment = with_changed_gain.instrument_targets().remove(0).id;
+    let widget = with_changed_gain
+        .bsb_interface(&assignment)
+        .unwrap()
+        .widgets
+        .remove(0)
+        .id;
+    let value = with_changed_gain.arrangement_patch(ArrangementEdit::Bsb {
+        target: assignment,
+        edit: BsbEdit::SetValue {
+            widget,
+            value: 0.25,
+        },
+    });
+    with_changed_gain
+        .submit(ProjectOperation::Arrangement(value))
+        .unwrap()
+        .unwrap();
+    let changed_gain = with_changed_gain.prepare_live_orchestra().unwrap();
+    assert_eq!(candidate.source(), changed_gain.source());
+    assert!(
+        changed_gain
+            .startup_csd()
+            .contains("gk_blue_auto0 init 0.25")
+    );
+    assert!(
+        startup
+            .check_replacement(&changed_gain, startup.score())
+            .is_err()
+    );
+
+    let mut with_changed_bounds = document.clone();
+    let assignment = with_changed_bounds.instrument_targets().remove(0).id;
+    let widget = with_changed_bounds
+        .bsb_interface(&assignment)
+        .unwrap()
+        .widgets
+        .remove(0)
+        .id;
+    let bounds = with_changed_bounds.arrangement_patch(ArrangementEdit::Bsb {
+        target: assignment,
+        edit: BsbEdit::SetProperty {
+            widget,
+            property: BsbProperty::Range {
+                minimum: -1.,
+                maximum: 2.,
+            },
+        },
+    });
+    with_changed_bounds
+        .submit(ProjectOperation::Arrangement(bounds))
+        .unwrap()
+        .unwrap();
+    let changed_bounds = with_changed_bounds.prepare_live_orchestra().unwrap();
+    assert_eq!(candidate.source(), changed_bounds.source());
+    assert_eq!(candidate.startup_csd(), changed_bounds.startup_csd());
+    assert!(
+        startup
+            .check_replacement(&changed_bounds, startup.score())
+            .is_err()
+    );
+
+    let undo = document.replay(&edit.inverse).unwrap();
+    assert_eq!(undo.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    assert_eq!(document.project().unwrap().save_xml(), saved);
+    let undone = document.prepare_live_orchestra().unwrap();
+    startup.check_replacement(&undone, startup.score()).unwrap();
+    let redo = document.replay(&undo.inverse).unwrap();
+    assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    let redone = document.prepare_live_orchestra().unwrap();
+    assert_eq!(redone.source(), candidate.source());
+    startup.check_replacement(&redone, startup.score()).unwrap();
+
+    let change = edit_builder_body(&mut document, |instrument| {
+        instrument.text = instrument.text.replace("p4 + 13", "p4 + 27");
+        instrument.always_on = Some("kKeepAlive init 1".into());
+    });
+    assert_ne!(change.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    assert!(document.prepare_live_orchestra().is_err());
+}
+
+#[test]
+fn live_builder_rejects_a_literal_widget_change_and_a_same_owner_kind_change() {
+    use blue_data::project::{ArrangementEdit, BsbEdit};
+    let xml = direct_builder()
+        .replace("<automationAllowed>true</automationAllowed>", "<automationAllowed>false</automationAllowed>")
+        .replace(
+            r#"<parameterList><parameter name="gain" uniqueId="voice-gain" min="0" max="1" value="0.5" bdresolution="-1"/></parameterList>"#,
+            "",
+        );
+    let mut document = load(&xml, "literal-builder");
+    let startup = document.prepare_live_orchestra().unwrap();
+    assert!(startup.score().startup.parameters.is_empty());
+    assert!(startup.source().contains("aEnv * p5 * 0.5, p4"));
+    let assignment = document.instrument_targets().remove(0).id;
+    let widget = document
+        .bsb_interface(&assignment)
+        .unwrap()
+        .widgets
+        .remove(0)
+        .id;
+    let value = document.arrangement_patch(ArrangementEdit::Bsb {
+        target: assignment,
+        edit: BsbEdit::SetValue {
+            widget,
+            value: 0.25,
+        },
+    });
+    document
+        .submit(ProjectOperation::Arrangement(value))
+        .unwrap()
+        .unwrap();
+    let changed = document.prepare_live_orchestra().unwrap();
+    assert!(changed.source().contains("aEnv * p5 * 0.25, p4"));
+    assert!(changed.score().startup.parameters.is_empty());
+    assert!(
+        startup
+            .check_replacement(&changed, startup.score())
+            .is_err()
+    );
+
+    let mut document = load(SCORE, "same-owner-kind");
+    let generic = document.prepare_live_orchestra().unwrap();
+    let conversion = document.arrangement_patch(ArrangementEdit::ConvertGenericToBsb {
+        target: generic.owner().to_opaque_id(),
+    });
+    document
+        .submit(ProjectOperation::Arrangement(conversion))
+        .unwrap()
+        .unwrap();
+    let builder = document.prepare_live_orchestra().unwrap();
+    assert_eq!(builder.owner(), generic.owner());
+    assert_eq!(builder.source(), generic.source());
+    assert!(
+        generic
+            .check_replacement(&builder, generic.score())
+            .is_err()
+    );
+}

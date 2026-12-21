@@ -402,3 +402,167 @@ blueMixerOut aTone * 0, aTone</instrumentText>
         prior_frame = receipt.sample_frame;
     }
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn fixed_post_send_level_bypass_and_retarget_change_pcm_in_one_pass() {
+    use blue_data::project::{EditError, LiveEdit, MixerRoutingIssue, ProjectOperation};
+
+    let dir = Scratch(env::temp_dir().join(format!(
+        "blue-live-send-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    fs::create_dir(&dir.0).unwrap();
+    let capture = dir.0.join("master.bin");
+    let path = |key| PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("Supply {key}")));
+    let mut config = EngineConfig::new(path("BLUE_ENGINE_PATH"), path("BLUE_ZMQ_LIBRARY"));
+    config.capture_path = Some(capture.clone());
+    config.paced_capture = true;
+    config.working_directory = Some(dir.0.clone());
+    config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
+
+    let fixture = include_str!("../../../fixtures/live-send-study.blue");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(fixture, "sends.blue", "routed-sends").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let foreign_startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let mut run = EngineSession::start_live_routing(config, &plan, &startup, 1).unwrap();
+    let native_pass = run.state().unwrap().pass_id.unwrap();
+    let launch = run.launch_name().to_owned();
+    let initial = master_windows(&mut run, 0);
+    let [source, room, delay, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let target = source.post[0].id.clone();
+    let send = plan.controls.iter().find(|c| c.owner == target).unwrap();
+    let master = plan
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == "study-gain")
+        .unwrap();
+    assert!(matches!(
+        run.write_controls(vec![
+            (master.channel.clone(), -36.),
+            (send.channel.clone(), 0.75)
+        ]),
+        Err(blue_host::engine::DeliveryError::InvalidInput(_))
+    ));
+    let run_frame_after_rejection = run.state().unwrap().sample_frames;
+    let rejected = master_windows(&mut run, run_frame_after_rejection);
+
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument| {
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let louder = edit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: target.clone(),
+            amount: 0.5,
+        },
+    );
+    assert_eq!(louder.inverse.live_edit(), Some(LiveEdit::MixerSendAmount));
+    let foreign = doc.live_mixer_routing_update(&foreign_startup).unwrap();
+    assert!(matches!(
+        run.publish_current_routing_and_effect(foreign, Arc::new(AtomicU32::new(doc.revision()))),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        run.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision() + 1)),
+        ),
+        Err(DeliveryError::Fenced)
+    ));
+    let louder = publish(&mut run, &doc);
+    let loud = master_windows(&mut run, louder.sample_frame);
+
+    let bypass = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    );
+    assert_eq!(bypass.inverse.live_edit(), Some(LiveEdit::MixerSendEnabled));
+    let off = publish(&mut run, &doc);
+    let dry = master_windows(&mut run, off.sample_frame);
+    let redo_bypass = doc.replay(&bypass.inverse).unwrap();
+    assert_eq!(
+        redo_bypass.inverse.live_edit(),
+        Some(LiveEdit::MixerSendEnabled)
+    );
+    let on = publish(&mut run, &doc);
+    let restored = master_windows(&mut run, on.sample_frame);
+
+    // Reject a feedback destination before anything can be published.
+    let revision = doc.revision();
+    assert_eq!(
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(
+            MixerEdit::SetSendDestination {
+                target: room.post[0].id.clone(),
+                destination: delay.id.clone(),
+            }
+        )))
+        .unwrap_err(),
+        EditError::MixerRouting(MixerRoutingIssue::Feedback),
+    );
+    assert_eq!(doc.revision(), revision);
+    assert!(run.state().unwrap().running);
+    let route = edit(
+        &mut doc,
+        MixerEdit::SetSendDestination {
+            target,
+            destination: delay.id,
+        },
+    );
+    assert_eq!(route.inverse.live_edit(), Some(LiveEdit::MixerRouting));
+    let switched = publish(&mut run, &doc);
+    let quiet = master_windows(&mut run, switched.sample_frame);
+    let redo = doc.replay(&route.inverse).unwrap();
+    let returned = publish(&mut run, &doc);
+    let warm_again = master_windows(&mut run, returned.sample_frame);
+    doc.replay(&redo.inverse).unwrap();
+    let switched_again = publish(&mut run, &doc);
+    let quiet_again = master_windows(&mut run, switched_again.sample_frame);
+
+    assert_eq!(run.state().unwrap().pass_id, Some(native_pass));
+    assert_eq!(run.launch_name(), launch);
+    run.stop().unwrap();
+
+    let pcm = fs::read(capture).unwrap();
+    assert_eq!(&pcm[..8], b"BLUEMAST");
+    let baseline = stereo_rms(&pcm, dry);
+    assert!(baseline[0] > 0.04 && (baseline[1] / baseline[0] - 0.5).abs() < 0.001);
+    let quiet_ratio = 1.0 + 0.5 * 10_f64.powf(-12.0 / 20.0);
+    for (frame, expected) in [
+        (initial, 1.25),
+        (rejected, 1.25),
+        (loud, 1.5),
+        (restored, 1.5),
+        (quiet, quiet_ratio),
+        (warm_again, 1.5),
+        (quiet_again, quiet_ratio),
+    ] {
+        let rms = stereo_rms(&pcm, frame);
+        eprintln!("Live Send frame {frame}: rms {rms:?}, expected ratio {expected}");
+        for lane in 0..2 {
+            assert!((rms[lane] / baseline[lane] - expected).abs() < 0.005);
+        }
+    }
+    let mut previous = 0;
+    for (index, receipt) in [louder, off, on, switched, returned, switched_again]
+        .into_iter()
+        .enumerate()
+    {
+        eprintln!("Live Send adoption {receipt:?}");
+        assert_eq!(receipt.audible_revision, index as u64 + 1);
+        assert_eq!(receipt.sample_frame % QUANTUM, 0);
+        assert!(receipt.sample_frame > previous);
+        previous = receipt.sample_frame;
+    }
+}

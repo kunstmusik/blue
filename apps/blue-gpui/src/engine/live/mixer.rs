@@ -62,6 +62,7 @@ pub(super) struct RoutingUpdate {
     document: Box<ProjectDocument>,
     desired: Arc<AtomicU32>,
     gate: bool,
+    barrier: bool,
 }
 
 impl Live {
@@ -77,9 +78,14 @@ impl Live {
         }
         let routing = self.queue.routing();
         let next = match (kind, &routing) {
-            (LiveEdit::MixerRouting | LiveEdit::MixerEffects | LiveEdit::Gates, Some(startup)) => {
-                startup.installed_controls(&self.plan, doc)
-            }
+            (
+                LiveEdit::MixerRouting
+                | LiveEdit::MixerEffects
+                | LiveEdit::MixerSendAmount
+                | LiveEdit::MixerSendEnabled
+                | LiveEdit::Gates,
+                Some(startup),
+            ) => startup.installed_controls(&self.plan, doc),
             (LiveEdit::MixerEffects, None) => self.plan.live_master_controls(doc),
             _ => return Err("This change requires a different mixer layout.".into()),
         };
@@ -92,8 +98,9 @@ impl Live {
             // An unconfirmed mute must never be superseded by a later insert
             // or overtaken by a gain increase. Bound the retained snapshots.
             let gate = kind == LiveEdit::Gates;
-            let replace = !gate
-                && matches!(desired.pending.back(), Some(Pending::Routing(previous)) if !previous.gate);
+            let barrier = gate || kind == LiveEdit::MixerSendEnabled;
+            let replace = !barrier
+                && matches!(desired.pending.back(), Some(Pending::Routing(previous)) if !previous.barrier);
             if !replace
                 && (desired.pending.len() >= 128
                     || desired
@@ -105,7 +112,7 @@ impl Live {
             {
                 return Err("Too many pending live controls.".into());
             }
-            if gate {
+            if barrier {
                 desired.routing_fence = None;
             }
             let fence = desired
@@ -117,9 +124,10 @@ impl Live {
                 layout,
                 document: snapshot,
                 gate,
+                barrier,
                 desired: fence,
             });
-            if gate {
+            if barrier {
                 desired.routing_fence = None;
             }
             if replace {
@@ -191,6 +199,7 @@ impl Queue {
             document,
             desired,
             gate,
+            ..
         } = update;
         let revision = document.revision();
         if desired.load(Ordering::Acquire) != revision {
@@ -375,7 +384,7 @@ mod tests {
                 inputs: 2,
                 outputs: 2,
                 modern: false,
-                code: "aout1 = ain1 + ain2\naout2 = ain2".into(),
+                code: "aout1 = ain1 + ain2 * 0.5\naout2 = ain2".into(),
                 comments: String::new(),
             }],
         };
@@ -581,5 +590,156 @@ mod tests {
         live.commit(&doc, change.inverse.live_edit().unwrap())
             .unwrap();
         assert!(live.bindings_current);
+    }
+    #[test]
+    fn ordered_send_bypass_and_fader_share_one_route_owner() {
+        use crate::engine::live::{Delivery, Write};
+
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../rust/fixtures/live-send-study.blue"),
+                "sends.blue",
+                "ordered-sends",
+            )
+            .ok
+        );
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
+        let queue = live.queue();
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        assert!(matches!(startup, MixerStartup::Routing(..)));
+        queue.activate_mixer(&startup);
+        let channels = doc.mixer_snapshot().channels;
+        let send = &channels[0].post[0];
+        let entry = send.id.clone();
+        for edit in [
+            MixerEdit::SetSendAmount {
+                target: entry.clone(),
+                amount: 0.5,
+            },
+            MixerEdit::SetEntryEnabled {
+                target: entry.clone(),
+                enabled: false,
+            },
+            MixerEdit::SetChannelLevel {
+                target: channels[0].id.clone(),
+                level: -12.0,
+            },
+            MixerEdit::SetEntryEnabled {
+                target: entry.clone(),
+                enabled: true,
+            },
+            MixerEdit::SetSendDestination {
+                target: entry,
+                destination: channels[2].id.clone(),
+            },
+        ] {
+            let change = doc
+                .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+                .unwrap()
+                .unwrap();
+            live.commit(&doc, change.inverse.live_edit().unwrap())
+                .unwrap();
+        }
+        assert!(
+            live.state
+                .manual_preview(&send.id, &send.send.as_ref().unwrap().parameter_id, 0.75)
+                .is_err()
+        );
+        let mut writes = Vec::new();
+        Delivery::default()
+            .drain(&plan, &queue, |write| {
+                match write {
+                    Write::Controls(values) => writes.push((0, values[0].1)),
+                    Write::Routing(update) => {
+                        assert_eq!(
+                            update.desired.load(Ordering::Acquire),
+                            update.document.revision()
+                        );
+                        let graph = update
+                            .document
+                            .live_mixer_routing_candidate(&update.layout)
+                            .unwrap();
+                        let send = graph.sends[0];
+                        writes.push((
+                            send.destination,
+                            if send.enabled { send.amount } else { 0.0 },
+                        ));
+                    }
+                    _ => panic!("unexpected write"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes, [(1, 0.5), (1, 0.0), (0, -12.0), (1, 0.5), (2, 0.5)]);
+    }
+    #[test]
+    fn first_automation_edit_after_route_admission_keeps_bindings() {
+        use crate::engine::live::Delivery;
+        use blue_data::project::AutomationEdit;
+
+        let xml = include_str!("../../../../../rust/fixtures/live-send-study.blue").replace(
+            r#"<soundLayer name="Layer 1">"#,
+            r#"<soundLayer name="Layer 1" automationSelectedIndex="0"><parameterId>study-gain</parameterId>"#,
+        );
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "sends.blue", "route-automation").ok);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        assert!(matches!(startup, MixerStartup::Routing(..)));
+        let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+
+        let binding = plan
+            .controls
+            .iter()
+            .find(|control| control.parameter_id == "study-gain")
+            .unwrap();
+        let patch = doc.automation_patch(
+            doc.automation_snapshot().layers[0].id.clone(),
+            AutomationEdit::Color {
+                owner: binding.owner.clone(),
+                id: binding.parameter_id.clone(),
+                color: 0x3399ff,
+            },
+        );
+        let change = doc
+            .submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Automation));
+        live.commit(&doc, LiveEdit::Automation).unwrap();
+        assert_eq!(live.revision, doc.revision());
+        Delivery::default()
+            .drain(&plan, &queue, |_| panic!("color sends no engine write"))
+            .unwrap();
+        assert!(queue.take_notice().is_none());
+        let patch = doc.mixer_patch(MixerEdit::SetSendAmount {
+            target: doc.mixer_snapshot().channels[0].post[0].id.clone(),
+            amount: 0.5,
+        });
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        live.commit(&doc, change.inverse.live_edit().unwrap())
+            .unwrap();
+        let mut sent = false;
+        Delivery::default()
+            .drain(&plan, &queue, |write| {
+                let crate::engine::live::Write::Routing(update) = write else {
+                    panic!("expected a routing revision")
+                };
+                let graph = update
+                    .document
+                    .live_mixer_routing_candidate(&update.layout)
+                    .unwrap();
+                assert_eq!(graph.sends[0].amount, 0.5);
+                sent = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(sent);
+        assert!(queue.take_notice().is_none());
+        queue.finish_pass().unwrap();
     }
 }

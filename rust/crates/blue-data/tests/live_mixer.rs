@@ -207,8 +207,41 @@ fn applying_code_after_adding_an_empty_effect_can_be_adopted_and_undone() {
 }
 
 #[test]
+fn stereo_sum_and_difference_have_the_same_startup_and_cold_lanes() {
+    use blue_data::project::LiveMixerInput;
+    let mut doc = load(PROJECT, "stereo");
+    add(
+        &mut doc,
+        MixerTap::Post,
+        "aout1 = (ain1 + ain2) * 0.5\naout2 = 0.5 * (ain1-ain2)",
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+    let processor = gain(doc.live_mixer_candidate(&startup).unwrap());
+    assert_eq!(
+        processor.lanes.map(|lane| lane.input),
+        [LiveMixerInput::Sum, LiveMixerInput::LeftMinusRight]
+    );
+    assert!(
+        startup
+            .csd_text
+            .contains("(ga_bluesub_Master_0 + ga_bluesub_Master_1) * 0.5")
+    );
+    assert!(
+        processor
+            .cold_definition()
+            .1
+            .contains("(gaBlueMixerColdIn1 - gaBlueMixerColdIn2) * 0.5")
+    );
+}
+
+#[test]
 fn unsupported_shapes_and_unrelated_dependencies_remain_deferred() {
     for code in [
+        "aout1 = ain1 + ain2 * 0.5\naout2 = ain2",
+        "aout1 = ain1 - (ain2 * 0.5)\naout2 = ain2",
+        "aout1 = (ain1 - ain2) * gkAmount\naout2 = ain2",
+        "aout1 = (ain1 + ain2 + ain2) * 0.5\naout2 = ain2",
         "aout1 = ain1 * gkVolume\naout2 = ain2",
         "aout1 = ain1\naout1 = ain2",
         "aout1 = ain1\naout2 = ain2 * 1e999",

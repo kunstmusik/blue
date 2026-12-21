@@ -304,3 +304,73 @@ Blue SHALL keep evaluation scoped to the initiating editor and active Project Au
 
 - **WHEN** an authorized evaluation reaches the intended run
 - **THEN** the controlled engine output reflects that edit
+
+### Requirement: Managed stereo effect revisions
+
+Blue SHALL extend eligible live stereo effect processing while preserving dependency checks and atomic publication.
+
+#### Scenario: Changed effect
+
+- **WHEN** a supported effect revision is accepted
+- **THEN** the intended stereo output is heard in the same run
+
+#### Scenario: Rejected effect
+
+- **WHEN** an unsupported processor is proposed
+- **THEN** the installed chain stays authoritative and a later valid revision can succeed
+
+### Requirement: Scheduled BlueSynthBuilder body replacement
+
+Blue SHALL admit a stable numeric BlueSynthBuilder with fixed scalar controls to scheduled instrument body replacement.
+
+#### Scenario: Accepted instrument
+
+- **WHEN** only the eligible body changes
+- **THEN** held voices continue and new attacks use the new body
+
+#### Scenario: Changed dependency
+
+- **WHEN** the startup control or global dependencies change
+- **THEN** body publication is refused without replacing the running voice
+
+### Requirement: Managed post-fader send controls
+
+Blue SHALL allow a supported existing post-fader send to adopt level and enablement changes in one managed performance.
+
+#### Scenario: Changed send
+
+- **WHEN** a supported send amount or enablement changes
+- **THEN** the correct destination receives the revised contribution
+
+#### Scenario: Unknown owner
+
+- **WHEN** a send no longer has the expected identity
+- **THEN** the engine cannot adopt a revision for a different entry
+
+### Requirement: Managed send routing revisions
+
+Blue SHALL retarget an eligible send between installed return destinations with graph validation.
+
+#### Scenario: Reroute
+
+- **WHEN** an installed send targets another compatible return
+- **THEN** its contribution reaches the selected destination
+
+#### Scenario: Feedback
+
+- **WHEN** a candidate would close a feedback loop
+- **THEN** the running graph stays intact and a valid retry is possible
+
+### Requirement: Parameterized performance integrity
+
+Blue SHALL verify a supported parameterized playback path across a change, refusal and recovery without mutating authored automation.
+
+#### Scenario: Valid change
+
+- **WHEN** the installed owner receives a supported control value
+- **THEN** the signal reflects that value
+
+#### Scenario: Invalid update
+
+- **WHEN** a write no longer matches the parameter or run
+- **THEN** it cannot alter another owner and valid playback can continue

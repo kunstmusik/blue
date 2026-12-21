@@ -65,10 +65,19 @@ pub(super) fn candidate<'a>(
     tokens: &[u16],
     cold: impl ExactSizeIterator<Item = Cold<'a>>,
 ) -> Result<Vec<u8>, EngineError> {
+    let chains = (0..site_count).map(|site| if site == post_site { tokens } else { &[] });
+    candidate_chains(fence, chains, tokens, cold)
+}
+
+pub(super) fn candidate_chains<'a, 'b>(
+    fence: &[u8],
+    chains: impl ExactSizeIterator<Item = &'b [u16]>,
+    tokens: &[u16],
+    cold: impl ExactSizeIterator<Item = Cold<'a>>,
+) -> Result<Vec<u8>, EngineError> {
     let mut bytes = fence.to_vec();
-    bytes.extend_from_slice(&(site_count as u16).to_le_bytes());
-    for site in 0..site_count {
-        let chain = if site == post_site { tokens } else { &[] };
+    bytes.extend_from_slice(&(chains.len() as u16).to_le_bytes());
+    for chain in chains {
         bytes.extend_from_slice(&(chain.len() as u16).to_le_bytes());
         for token in chain {
             bytes.extend_from_slice(&token.to_le_bytes());

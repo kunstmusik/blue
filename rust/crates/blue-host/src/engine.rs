@@ -605,7 +605,7 @@ impl EngineSession {
             }
             program.orchestra = orchestra.into();
             let binding = startup.binding();
-            let startup = unix::LiveRoutingPreparation::new(
+            let preparation = unix::LiveRoutingPreparation::new(
                 &plan.document,
                 plan.revision,
                 startup.graph.clone(),
@@ -621,8 +621,15 @@ impl EngineSession {
                 },
                 program,
                 None,
-                Some(Preparation::LiveRouting(startup)),
+                Some(Preparation::LiveRouting(preparation)),
             )?;
+            // Routed sends consume graph snapshots, not the ordinary Csound
+            // channels. Reject even a mixed batch before writing any fader.
+            for control in &plan.controls {
+                if startup.owns_send(&control.owner) {
+                    session.writable_controls.remove(&control.channel);
+                }
+            }
             session.routing_binding = Some(binding);
             Ok(session)
         }

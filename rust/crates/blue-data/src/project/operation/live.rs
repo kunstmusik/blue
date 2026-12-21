@@ -4,7 +4,7 @@ use crate::project::{
     ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, MixerTap,
     ProjectDocument,
     editing::target_key,
-    instrument::{GENERIC, editing::ArrangementAction},
+    instrument::{BSB, GENERIC, editing::ArrangementAction},
     mixer::{Entry, MixerAction, MixerChannelSlot},
     score::layers::LayerAction,
 };
@@ -16,6 +16,8 @@ pub enum LiveEdit {
     Gates,
     MixerEffects,
     MixerRouting,
+    MixerSendAmount,
+    MixerSendEnabled,
     Automation,
     ScheduledNoteMove,
     Orchestra,
@@ -56,11 +58,17 @@ impl UndoOperation {
         let kind = match self {
             Self::MidiInput(_) | Self::BlueLive(_) => Some(LiveEdit::ManagedInput),
             Self::Mixer(MixerAction::Edit(edit)) => match edit {
-                MixerEdit::SetChannelLevel { .. }
-                | MixerEdit::SetPanValue { .. }
-                | MixerEdit::SetSendAmount { .. } => Some(LiveEdit::Manual),
+                MixerEdit::SetChannelLevel { .. } | MixerEdit::SetPanValue { .. } => {
+                    Some(LiveEdit::Manual)
+                }
+                MixerEdit::SetSendAmount { .. } => Some(LiveEdit::MixerSendAmount),
                 MixerEdit::SetChannelGates { .. } => Some(LiveEdit::Gates),
-                MixerEdit::SetOutput { .. } => Some(LiveEdit::MixerRouting),
+                MixerEdit::SetEntryEnabled { target, .. } if mixer_send(document, target) => {
+                    Some(LiveEdit::MixerSendEnabled)
+                }
+                MixerEdit::SetOutput { .. } | MixerEdit::SetSendDestination { .. } => {
+                    Some(LiveEdit::MixerRouting)
+                }
                 MixerEdit::AddEffect { channel, tap, .. }
                 | MixerEdit::PasteEffect { channel, tap, .. }
                     if *tap == MixerTap::Post
@@ -122,10 +130,20 @@ impl UndoOperation {
                 let slot = document.identities.assignment_slot(key)?;
                 let assignment = document.project()?.assignment.iter().nth(slot)?;
                 let voice = &assignment.instrument;
+                let eligible_source = match voice.kind {
+                    GENERIC => edit.always_on.is_none(),
+                    BSB => {
+                        voice.always_on.trim().is_empty()
+                            && edit
+                                .always_on
+                                .as_ref()
+                                .is_none_or(|text| text == &voice.always_on)
+                    }
+                    _ => false,
+                };
                 (assignment.enabled
-                    && voice.kind == GENERIC
+                    && eligible_source
                     && edit.text != voice.text
-                    && edit.always_on.is_none()
                     && edit
                         .global_orc
                         .as_ref()
@@ -157,4 +175,22 @@ fn master_post_effect(document: &ProjectDocument, target: &str) -> bool {
                 Some(Entry::Effect(_))
             )
         })
+}
+
+fn mixer_send(document: &ProjectDocument, target: &str) -> bool {
+    let Ok((_, location)) = document.resolve_mixer_entry(target) else {
+        return false;
+    };
+    document.project().is_some_and(|project| {
+        project
+            .mixer
+            .channels()
+            .find(|(slot, _)| *slot == location.channel)
+            .is_some_and(|(_, channel)| {
+                matches!(
+                    channel.chains[location.tap.slot()].get(location.index),
+                    Some(Entry::Send(_))
+                )
+            })
+    })
 }

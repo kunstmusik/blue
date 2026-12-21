@@ -34,6 +34,7 @@ fn graph(output: u16) -> LiveMixerRoutingGraph {
     LiveMixerRoutingGraph {
         ingress_epoch: 1,
         strips,
+        sends: Vec::new(),
         chains: vec![vec![]; 512],
     }
 }
