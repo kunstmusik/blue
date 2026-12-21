@@ -492,6 +492,7 @@ impl Libraries {
     fn fetch_transfer(&mut self, node: &Node, copy: Option<u64>, cx: &mut Context<Self>) {
         let Some(worker) = &self.worker else { return };
         let revision = self.revision;
+        let store_identity = self.store_identity.clone();
         let id = node.id.clone();
         if copy.is_none() {
             self.organization.prefetch = Some(id.clone());
@@ -505,25 +506,60 @@ impl Libraries {
             },
             revision,
         );
-        cx.spawn(async move|panel,cx|{
-            let result=task.await;
-            _=panel.update(cx,|p,cx|{
-                if p.worker.is_none()||p.revision!=revision{return}
-                if copy.is_none(){
-                    if p.organization.prefetch.as_ref()!=Some(&id){return}
-                    p.organization.prefetch=None;
-                }else if copy!=Some(transfers::generation(cx)){return}
-                if let super::Outcome::Read{data:super::Data::Preview(preview),..}=result{
-                    p.organization.preview(&preview);
-                    if copy.is_some()&& !p.draft_pending(&id,cx)&&let Some(v)=p.organization.cached(&preview.node){
-                        transfers::copy(v.clone(),cx);
-                        cx.notify();return
-                    }
-                }
-                if copy.is_some(){p.organization.issue=Some("Cannot copy this item. Refresh and check its dependencies and pending edits.".into());}
-                cx.notify();
+        cx.spawn(async move |panel, cx| {
+            let result = task.await;
+            _ = panel.update(cx, |p, cx| {
+                p.complete_transfer(store_identity, revision, &id, copy, result, cx);
             });
-        }).detach();
+        })
+        .detach();
+    }
+
+    pub(super) fn complete_transfer(
+        &mut self,
+        store_identity: std::rc::Rc<()>,
+        revision: Option<u64>,
+        id: &str,
+        copy: Option<u64>,
+        result: super::Outcome,
+        cx: &mut Context<Self>,
+    ) {
+        if self.worker.is_none()
+            || !std::rc::Rc::ptr_eq(&self.store_identity, &store_identity)
+            || self.revision != revision
+        {
+            return;
+        }
+        if copy.is_none() {
+            if self.organization.prefetch.as_deref() != Some(id) {
+                return;
+            }
+            self.organization.prefetch = None;
+        } else if copy != Some(transfers::generation(cx)) {
+            return;
+        }
+        if let super::Outcome::Read {
+            data: super::Data::Preview(preview),
+            ..
+        } = result
+        {
+            self.organization.preview(&preview);
+            if copy.is_some()
+                && !self.draft_pending(id, cx)
+                && let Some(v) = self.organization.cached(&preview.node)
+            {
+                transfers::copy(v.clone(), cx);
+                cx.notify();
+                return;
+            }
+        }
+        if copy.is_some() {
+            self.organization.issue = Some(
+                "Cannot copy this item. Refresh and check its dependencies and pending edits."
+                    .into(),
+            );
+        }
+        cx.notify();
     }
 
     fn insert_transfer(

@@ -737,7 +737,8 @@ xout kValue * kGain</codeBody>
           <timeBehavior>0</timeBehavior>
           <repeatPoint>-1.0</repeatPoint>
           <noteProcessorChain/>
-          <score>i1 0 0.5</score>
+          <score>i2 0.25 0.5
+i3 1 0.5</score>
         </soundObject>
       </soundLayer>
     </soundObject>

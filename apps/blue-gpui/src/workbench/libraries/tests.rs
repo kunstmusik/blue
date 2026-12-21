@@ -697,6 +697,60 @@ fn library_pending_copy_and_unresolved_dependencies_never_expose_old_xml(cx: &mu
 }
 
 #[gpui::test]
+fn delayed_copy_cannot_publish_into_a_reopened_store_with_the_same_revision(
+    cx: &mut TestAppContext,
+) {
+    use crate::workbench::library_transfer;
+    let (panel, mut view) = setup(cx);
+    let temporary = tempfile::tempdir().unwrap();
+    view.update(|_, cx| {
+        panel.update(cx, |this, cx| {
+            this.use_disposable(
+                Runtime {
+                    node: temporary.path().join("missing-node"),
+                    helper: temporary.path().join("helper.cjs"),
+                },
+                Profile::at(temporary.path(), &temporary.path().join("legacy")).unwrap(),
+            );
+            this.worker = Some(super::Worker::new(
+                cx.background_executor().clone(),
+                this.source().unwrap(),
+            ));
+            this.revision = Some(3);
+            let original = this.store_identity.clone();
+            let reservation = library_transfer::reserve(cx);
+            let item = node("New", NodeKind::Item, Some("root"));
+            let result = || {
+                let Data::Preview(mut incoming) = preview(item.clone()) else {
+                    panic!()
+                };
+                incoming.payload.support_status = SupportStatus::Supported;
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: Data::Preview(incoming),
+                }
+            };
+            this.retire(cx);
+            this.worker = Some(super::Worker::new(
+                cx.background_executor().clone(),
+                this.source().unwrap(),
+            ));
+            this.revision = Some(3);
+            this.complete_transfer(original, Some(3), &item.id, Some(reservation), result(), cx);
+            assert!(library_transfer::current(cx).is_none());
+            assert!(this.organization.cached(&item).is_none());
+
+            // Navigating in the same store does not invalidate a pending copy.
+            let current = this.store_identity.clone();
+            this.running = true;
+            this.set_query("elsewhere".into(), cx);
+            this.complete_transfer(current, Some(3), &item.id, Some(reservation), result(), cx);
+            assert_eq!(library_transfer::current(cx).unwrap().xml, "<udo/>");
+        });
+    });
+}
+
+#[gpui::test]
 fn library_current_export_respects_filter_and_visible_selection(cx: &mut TestAppContext) {
     let (panel, mut view, _) = organization_fixture(cx);
     view.update(|_, cx| {

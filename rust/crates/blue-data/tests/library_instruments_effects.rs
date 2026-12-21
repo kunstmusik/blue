@@ -490,7 +490,12 @@ fn structured_bsb_library_instrument_two_copies_isolate_presets_udos_csd_and_und
     let xml = nested_bsb_library_xml();
     let clipboard = InstrumentClipboard::from_library_xml(&xml).unwrap();
     let detached_before = clipboard.xml().to_owned();
-    let mut document = load(STUDY);
+    let source = STUDY.replace(
+        "<score>i1 0 0.5</score>",
+        "<score>i2 0.25 0.5\ni3 1 0.5</score>",
+    );
+    assert_ne!(source, STUDY);
+    let mut document = load(&source);
     let anchor = document.instrument_targets()[0].id.clone();
 
     let paste = |after: &str| ArrangementEdit::Paste {

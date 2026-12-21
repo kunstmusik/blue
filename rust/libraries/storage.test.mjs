@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -1388,7 +1388,7 @@ function extractCsdBlock(csd, startPrefix, endMarker) {
   return csd.slice(start, end + endMarker.length);
 }
 
-function assertTwoCopyCsd(csd) {
+function assertTwoCopyCsd(csd, scoreDuration = 1) {
   const inits = new Map();
   for (const raw of csd.split('\n')) {
     const line = raw.trim();
@@ -1412,7 +1412,10 @@ function assertTwoCopyCsd(csd) {
       .map((l) => l.trim())
       .find((l) => l.startsWith(`aTone ${opcode} `));
     assert.ok(line, `missing call to ${opcode} in:\n${block}`);
-    const args = line.slice(`aTone ${opcode} `.length).split(',').map((s) => s.trim());
+    const args = line
+      .slice(`aTone ${opcode} `.length)
+      .split(',')
+      .map((s) => s.trim());
     assert.equal(args.length, 3, line);
     assert.equal(inits.get(args[0]), freq, line);
     assert.equal(args[1], mult, line);
@@ -1421,6 +1424,18 @@ function assertTwoCopyCsd(csd) {
   };
   checkCall(instr2, 'VoiceTone', '1.5', '300', '0.16');
   checkCall(instr3, 'uniqueUDO0', '1', '440', '0.12');
+  const score = extractCsdBlock(csd, '<CsScore>', '</CsScore>');
+  const note2 = /^i2\s+([\d.]+)\s+([\d.]+)/m.exec(score);
+  const note3 = /^i3\s+([\d.]+)\s+([\d.]+)/m.exec(score);
+  assert.ok(note2 && note3, 'both copied instruments must have score events');
+  // Scale the 1.5 authored beats to the project's GenericScore duration.
+  for (const [note, expectedStart] of [
+    [note2, 1 / 6],
+    [note3, 2 / 3],
+  ]) {
+    assert.ok(Math.abs(Number(note[1]) - expectedStart * scoreDuration) < 1e-8, note[0]);
+    assert.ok(Math.abs(Number(note[2]) - scoreDuration / 3) < 1e-8, note[0]);
+  }
 }
 
 test('structured BSB library instrument round-trips through Electron and Rust-canonical two-copy projects', async (t) => {
@@ -1526,8 +1541,8 @@ test('structured BSB library instrument round-trips through Electron and Rust-ca
   assert.equal(w2.find((w) => w.objectName === 'mult').selectedIndex, 0);
   assert.match(r1.getOpcodeList().getOpcode(0).getCode(), /kFreq \* iMult \* 2/);
   assert.doesNotMatch(r2.getOpcodeList().getOpcode(0).getCode(), /\* 2/);
-  assertTwoCopyCsd(reloaded.toCSD());
-  assertTwoCopyCsd(reloaded.toDiskCSD());
+  assertTwoCopyCsd(reloaded.toCSD(), 2);
+  assertTwoCopyCsd(reloaded.toDiskCSD(), 2);
 
   // Electron rekeys preset and dropdown item IDs on duplication.
   const electronDd1 = w1.find((w) => w.objectName === 'mult');
@@ -1620,4 +1635,54 @@ test('structured BSB library instrument round-trips through Electron and Rust-ca
   assert.deepEqual(rustResavedRead.diagnostics, []);
   assertTwoCopyCsd(rustResavedRead.value.toCSD());
   assertTwoCopyCsd(rustResavedRead.value.toDiskCSD());
+
+  // Optional native cross-host check: point BLUE_HOST_BINARY at a built blue-host.
+  // Compile the exact bytes saved by Electron, not the original Rust fixture.
+  if (process.env.BLUE_HOST_BINARY) {
+    const path = join(directory, 'electron-resaved-two-copy.blue');
+    await writeFile(path, rustResavedXml);
+    for (const args of [[], ['--disk']]) {
+      const csd = execFileSync(process.env.BLUE_HOST_BINARY, [...args, path], {
+        encoding: 'utf8',
+      });
+      assertTwoCopyCsd(csd);
+    }
+  }
+
+  // Recall different presets on the two reloaded copies, checking isolation at each step.
+  const loadedFirst = rustResavedRead.value.getArrangement().getInstrumentById('2');
+  const loadedSecond = rustResavedRead.value.getArrangement().getInstrumentById('3');
+  const snapshot = (instrument) => ({
+    parameters: instrument.getParameters().map((p) => [p.getName(), p.getFixedValue()]),
+    selected: collectBsbWidgets(instrument.getGraphicInterface().getRootGroup()).find(
+      (w) => w.objectName === 'mult',
+    ).selectedIndex,
+    preset: instrument.getPresetGroup().getCurrentPresetUniqueId(),
+  });
+  const secondBefore = snapshot(loadedSecond);
+  const firstBase = findPresetByName(loadedFirst.getPresetGroup(), 'Base');
+  assert.ok(firstBase);
+  assert.equal(loadedFirst.applyPreset(firstBase.getUniqueId()), true);
+  assert.deepEqual(snapshot(loadedSecond), secondBefore);
+  const base = {
+    parameters: [
+      ['freq', 440],
+      ['amp', 0.12],
+    ],
+    selected: 0,
+    preset: 'preset-base',
+  };
+  assert.deepEqual(snapshot(loadedFirst), base);
+  const secondHigh = findPresetByName(loadedSecond.getPresetGroup(), 'High');
+  assert.ok(secondHigh);
+  assert.equal(loadedSecond.applyPreset(secondHigh.getUniqueId()), true);
+  assert.deepEqual(snapshot(loadedFirst), base);
+  assert.deepEqual(snapshot(loadedSecond), {
+    parameters: [
+      ['freq', 300],
+      ['amp', 0.16],
+    ],
+    selected: 1,
+    preset: 'preset-high',
+  });
 });

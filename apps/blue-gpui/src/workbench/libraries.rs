@@ -110,6 +110,7 @@ pub(super) struct Libraries {
     source: Option<Source>,
     worker: Option<Worker>,
     revision: Option<u64>,
+    store_identity: std::rc::Rc<()>,
     warning: Option<String>,
     failure: Option<String>,
     generation: u64,
@@ -144,6 +145,7 @@ impl Libraries {
             source: None,
             worker: None,
             revision: None,
+            store_identity: std::rc::Rc::new(()),
             warning: None,
             failure: None,
             generation: 0,
@@ -238,6 +240,7 @@ impl Libraries {
     }
 
     fn reset_store(&mut self) {
+        self.store_identity = std::rc::Rc::new(());
         self.organization.invalidate_transfer();
         self.failure = None;
         self.warning = None;

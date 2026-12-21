@@ -33,11 +33,12 @@ a 120 BPM tempo. The clips reference the same generated media as the base study.
 original GPL-3.0-or-later Rust-canonical two-copy `BlueSynthBuilder` study
 derived from `mixer-insert-study.blue` by pasting two independent copies of
 `Nested Synth`, recalling nested preset `High` on Copy 1, and editing Copy 1's
-`VoiceTone` body to multiply frequency by `2`. The portable
+`VoiceTone` body to multiply frequency by `2`. Two score events target
+the copied instruments. The portable
 `library_instruments_effects` test asserts byte-for-byte equality with
 `blue-data`'s canonical serializer, and `rust/libraries/storage.test.mjs` loads
 and re-saves it through live Electron `@blue/data`. SHA-256
-`ea01d04e3213ad729660523649e9168d924545f7d58419f3d2e7ed943f76ea2c`.
+`3fb3422669af2a467d9bfc9d2c241a4ec8f0f87e46f736118eed5e078b8d3d50`.
 
 The portable tests, desktop tests and live differential checks use these shared
 projects. They contain Blue-authored test data under
