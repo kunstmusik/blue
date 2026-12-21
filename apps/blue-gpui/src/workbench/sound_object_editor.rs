@@ -6,6 +6,8 @@ mod sequencers;
 pub(super) mod track_clip;
 mod view;
 
+pub(super) use sequencers::TrackerColumns;
+
 use crate::{
     panels::CodeViewport,
     project::{PolyBinding, ProjectEditor, SoundObjectBinding},
@@ -98,6 +100,11 @@ pub(super) enum Request {
     Machine(machine::Scope, machine::Action),
     TrackClip(track_clip::Scope, track_clip::Action),
     CommitContent(Scope, SoundObjectContent),
+    CommitTrackerColumns {
+        scope: Scope,
+        content: SoundObjectContent,
+        form: WeakEntity<TrackerColumns>,
+    },
     Browse(Scope),
     CommitLine {
         scope: Scope,

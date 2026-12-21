@@ -2,6 +2,8 @@
 //! Menus, temporary inputs and Scala requests are bound to their presentation.
 mod devices;
 mod scale;
+
+pub(super) use scale::read as read_scala_scale;
 mod view;
 
 #[cfg(test)]

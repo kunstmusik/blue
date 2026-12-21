@@ -40,6 +40,8 @@ const cases = [
   'automated Machine tone',
   'address second assigned instrument',
   'JMask segment tones',
+  'tracker keyboard two-degree scale',
+  'tracker reordered keyboard columns',
 ].map((name) => {
   const fixture = projectCases.find((c) => c.name === name);
   assert.ok(fixture?.compile, name);
@@ -388,6 +390,7 @@ function verifyMeterAudio() {
 }
 
 try {
+  let keyboardReference;
   const peaks = cases.map(({ xml, prefix, name, nested, edit, instrumentText }, i) => {
     const model = readProjectXml(xml).value;
     const expected = model.toDiskCSD();
@@ -443,6 +446,29 @@ try {
       let peak = 0;
       for (let j = 0; j < reference.length; j += 2)
         peak = Math.max(peak, Math.abs(reference.readInt16LE(j)));
+      if (name === 'tracker keyboard two-degree scale') {
+        keyboardReference = reference;
+        for (const [row, hz] of [220, 330, 440].entries()) {
+          let rising = 0;
+          const start = row * 22050 + 4410;
+          for (let i = start; i < start + 13230; i++) {
+            if (reference.readInt16LE(i * 4) <= 0 && reference.readInt16LE((i + 1) * 4) > 0)
+              rising++;
+          }
+          assert.ok(Math.abs(rising - hz * 0.3) <= 1, 'Tracker pitch at row ' + row);
+        }
+        assert.ok(
+          reference.subarray(70560 * 4, 83790 * 4).length === (83790 - 70560) * 4 &&
+            reference.subarray(70560 * 4, 83790 * 4).every((b) => b === 0),
+          'Tracker OFF must silence the final row',
+        );
+      }
+      if (name === 'tracker reordered keyboard columns') {
+        assert.ok(
+          keyboardReference && reference.equals(keyboardReference),
+          'Tracker reorder changed note fields',
+        );
+      }
       if (name === 'JMask segment tones') {
         assert.ok(peak > 0, 'Silent JMask segment');
         assert.doesNotMatch(expected, /i1\s+0\.0\s+2\s+440\s+0\.2/);

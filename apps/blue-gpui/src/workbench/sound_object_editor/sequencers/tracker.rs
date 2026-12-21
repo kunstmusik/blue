@@ -1,27 +1,23 @@
+mod columns;
+mod keyboard;
+
+pub(in crate::workbench) use columns::TrackerColumns;
+pub(super) use keyboard::KeyboardState;
+
 use super::*;
 use blue_data::project::{TrackerContent, TrackerRow, TrackerTrack};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 
 const STEP_WIDTH: f32 = 44.;
 const STATUS_WIDTH: f32 = 32.;
 const CELL_WIDTH: f32 = 64.;
 const ROW_HEIGHT: f32 = 22.;
 
-pub(super) fn fields(grid: &TrackerContent, track: Option<usize>) -> Vec<(Field, String)> {
-    let mut fields = vec![
+pub(super) fn fields(grid: &TrackerContent) -> Vec<(Field, String)> {
+    vec![
         (Field::Steps, grid.steps.to_string()),
         (Field::StepsPerBeat, grid.steps_per_beat.to_string()),
-    ];
-    if let Some(index) = track
-        && let Some(track) = grid.tracks.get(index)
-    {
-        fields.extend([
-            (Field::TrackName(index), track.name.clone()),
-            (Field::Instrument(index), track.instrument_id.clone()),
-            (Field::Template(index), track.note_template.clone()),
-        ]);
-    }
-    fields
+    ]
 }
 
 pub(super) fn write_field(
@@ -50,9 +46,6 @@ pub(super) fn write_field(
             grid.steps = steps;
         }
         Field::StepsPerBeat => grid.steps_per_beat = bounded(64, "steps per beat")?,
-        Field::TrackName(index) => grid.tracks[index].name = value.into(),
-        Field::Instrument(index) => grid.tracks[index].instrument_id = value.into(),
-        Field::Template(index) => grid.tracks[index].note_template = value.into(),
         Field::Cell {
             track,
             step,
@@ -112,43 +105,6 @@ impl SoundObjectEditor {
                     });
                 }
             }));
-        let close_scope = scope.clone();
-        let properties = state.track_properties.map(|index| {
-            toolbar()
-                .child(control(
-                    state,
-                    Field::TrackName(index),
-                    "tracker-track-name",
-                    "Name",
-                    110.,
-                    editable,
-                ))
-                .child(control(
-                    state,
-                    Field::Instrument(index),
-                    "tracker-instrument",
-                    "Instrument ID",
-                    84.,
-                    editable,
-                ))
-                .child(control(
-                    state,
-                    Field::Template(index),
-                    "tracker-template",
-                    "Note Template",
-                    220.,
-                    editable,
-                ))
-                .child(
-                    button("tracker-close-properties", "Close")
-                        .disabled(!buttons)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if let Some(scope) = &close_scope {
-                                view.show_track_properties(None, scope, window, cx);
-                            }
-                        })),
-                )
-        });
         surface(self.notice.as_deref())
             .debug_selector(|| "tracker-editor".into())
             .child(
@@ -170,10 +126,10 @@ impl SoundObjectEditor {
                         52.,
                         editable,
                     ))
+                    .child(keyboard::toolbar_controls(state, &scope, editable, cx))
                     .child(div().flex_1())
                     .child(controls),
             )
-            .children(properties)
             .child(if grid.tracks.is_empty() {
                 div()
                     .id("tracker-empty")
@@ -192,22 +148,6 @@ impl SoundObjectEditor {
             } else {
                 tracker_grid(grid, state, scope, editable, buttons, cx)
             })
-    }
-
-    fn show_track_properties(
-        &mut self,
-        index: Option<usize>,
-        scope: &Scope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.current(scope, window, cx)
-            && !self.has_draft(cx)
-            && let Some(state) = &mut self.sequencer
-        {
-            state.track_properties = index;
-            self.reset(window, cx, None);
-        }
     }
 
     fn begin_cell(
@@ -231,16 +171,27 @@ impl SoundObjectEditor {
         let SoundObjectContent::TrackerObject { grid } = &scope.binding.content else {
             return;
         };
-        let Some(track) = grid.tracks.get(track) else {
+        let Some(track_data) = grid.tracks.get(track) else {
             return;
         };
-        let Some(row) = track.notes.get(step) else {
+        let Some(row) = track_data.notes.get(step) else {
             return;
         };
-        if row.off || column >= track.columns.len() {
+        if row.off || column >= track_data.columns.len() {
             return;
         }
         let initial = row.cells.get(column).cloned().unwrap_or_default();
+        if let Some(keyboard) = self
+            .sequencer
+            .as_mut()
+            .and_then(|state| state.tracker_keyboard.as_mut())
+        {
+            keyboard.cursor = keyboard::Cell {
+                track,
+                step,
+                column: Some(column),
+            };
+        }
         let field = Self::sequence_input(key, initial, window, cx);
         field.input.focus_handle(cx).focus(window, cx);
         if let Some(state) = &mut self.sequencer {
@@ -261,6 +212,9 @@ fn tracker_grid(
     buttons: bool,
     cx: &Context<SoundObjectEditor>,
 ) -> Stateful<Div> {
+    let keyboard = state.tracker_keyboard.as_ref().expect("Tracker keyboard");
+    let cursor = keyboard.cursor;
+    let notes = keyboard.notes_enabled();
     let width = STEP_WIDTH
         + grid
             .tracks
@@ -287,7 +241,17 @@ fn tracker_grid(
             return vec![];
         };
         range
-            .map(|step| row(grid, step, &active, &scope, editable, buttons, &owner))
+            .map(|step| {
+                row(
+                    grid,
+                    step,
+                    &active,
+                    &scope,
+                    (editable, buttons),
+                    &owner,
+                    (cursor, notes),
+                )
+            })
             .collect()
     })
     .track_scroll(&state.tracker_scroll)
@@ -295,6 +259,10 @@ fn tracker_grid(
     .min_h_0();
     div()
         .id("tracker-grid")
+        .debug_selector(|| "tracker-grid".into())
+        .track_focus(&keyboard.focus)
+        .tab_index(0)
+        .track_scroll(&keyboard.horizontal)
         .flex_1()
         .min_h_0()
         .min_w_0()
@@ -326,57 +294,98 @@ fn track_header(
     } else {
         track.name.clone()
     };
-    let action = button(("tracker-track", index), label)
-        .w_full()
-        .debug_selector(move || format!("tracker-track-{index}"))
-        .disabled(!editable)
-        .dropdown_menu(move |menu, _, _| {
+    let items = move |menu: PopupMenu| {
+        let owner = owner.clone();
+        let scope = menu_scope.clone();
+        let properties = PopupMenuItem::element(|_, _| {
+            div()
+                .debug_selector(|| "tracker-edit-properties".into())
+                .child("Edit Track Properties...")
+        })
+        .on_click({
             let owner = owner.clone();
-            let scope = menu_scope.clone();
-            let properties = PopupMenuItem::new("Track Properties").on_click({
-                let owner = owner.clone();
-                let scope = scope.clone();
-                move |_, window, cx| {
-                    if let Some(scope) = &scope {
-                        _ = owner.update(cx, |view, cx| {
-                            view.show_track_properties(Some(index), scope, window, cx)
-                        });
-                    }
+            let scope = scope.clone();
+            move |_, window, cx| {
+                if let Some(scope) = &scope {
+                    _ = owner.update(cx, |view, cx| {
+                        view.edit_tracker_columns(index, scope, window, cx)
+                    });
                 }
-            });
-            let menu = menu.item(properties).item(track_action(
-                "Remove Track",
+            }
+        });
+        let menu = menu
+            .item(track_action(
+                "Duplicate",
+                scope.clone(),
+                owner.clone(),
+                move |grid| {
+                    grid.tracks.insert(index + 1, grid.tracks[index].clone());
+                },
+            ))
+            .item(track_action(
+                "Clear",
+                scope.clone(),
+                owner.clone(),
+                move |grid| {
+                    for row in &mut grid.tracks[index].notes {
+                        row.off = false;
+                        row.tied = false;
+                        for cell in &mut row.cells {
+                            cell.clear();
+                        }
+                    }
+                },
+            ))
+            .item(track_action(
+                "Remove",
                 scope.clone(),
                 owner.clone(),
                 move |grid| {
                     grid.tracks.remove(index);
                 },
-            ));
-            let menu = if index > 0 {
-                menu.item(track_action(
-                    "Move Track Left",
-                    scope.clone(),
-                    owner.clone(),
-                    move |grid| {
-                        grid.tracks.swap(index, index - 1);
-                    },
-                ))
-            } else {
-                menu
-            };
-            if index + 1 < count {
-                menu.item(track_action(
-                    "Move Track Right",
-                    scope,
-                    owner,
-                    move |grid| {
-                        grid.tracks.swap(index, index + 1);
-                    },
-                ))
-            } else {
-                menu
-            }
-        });
+            ))
+            .separator()
+            .item(properties);
+        let menu = if index > 0 {
+            menu.item(track_action(
+                "Move Track Left",
+                scope.clone(),
+                owner.clone(),
+                move |grid| {
+                    grid.tracks.swap(index, index - 1);
+                },
+            ))
+        } else {
+            menu
+        };
+        if index + 1 < count {
+            menu.item(track_action(
+                "Move Track Right",
+                scope,
+                owner,
+                move |grid| {
+                    grid.tracks.swap(index, index + 1);
+                },
+            ))
+        } else {
+            menu
+        }
+    };
+    let dropdown = items.clone();
+    let action = div().child(
+        button(("tracker-track", index), label)
+            .w_full()
+            .debug_selector(move || format!("tracker-track-{index}"))
+            .disabled(!editable)
+            .dropdown_menu(move |menu, _, _| dropdown(menu)),
+    );
+    let action = if editable {
+        action
+            .context_menu(move |menu, _, _| items(menu))
+            .into_any_element()
+    } else {
+        action.into_any_element()
+    };
     div()
         .w(unit(STATUS_WIDTH + CELL_WIDTH * track.columns.len() as f32))
         .flex_none()
@@ -418,10 +427,12 @@ fn row(
     step: usize,
     active: &Option<(Field, Entity<TextareaState>)>,
     scope: &Option<Scope>,
-    editable: bool,
-    buttons: bool,
+    editability: (bool, bool),
     owner: &WeakEntity<SoundObjectEditor>,
+    keyboard: (keyboard::Cell, bool),
 ) -> Div {
+    let (cursor, notes) = keyboard;
+    let (editable, buttons) = editability;
     let beat = step.is_multiple_of(grid.steps_per_beat.max(1) as usize);
     div()
         .flex()
@@ -442,36 +453,47 @@ fn row(
             };
             let status_scope = scope.clone();
             let status_owner = owner.clone();
-            let status_cell = grid_cell(STATUS_WIDTH).child(
-                Button::new(SharedString::from(format!("tracker-status-{track}-{step}")))
-                    .debug_selector(move || format!("tracker-status-{track}-{step}"))
-                    .ghost()
-                    .compact()
-                    .size_full()
-                    .label(status)
-                    .accessibility_label(format!("Track {}, step {} status", track + 1, step))
-                    .tooltip("Cycle note status: normal, tied, off")
-                    .disabled(!buttons)
-                    .on_click(move |_, window, cx| {
-                        if let Some(scope) = &status_scope {
-                            _ = status_owner.update(cx, |view, cx| {
-                                view.change_sequence(scope, window, cx, |content| {
-                                    if let SoundObjectContent::TrackerObject { grid } = content {
-                                        let note = &mut grid.tracks[track].notes[step];
-                                        (note.tied, note.off) = if note.off {
-                                            (false, false)
-                                        } else if note.tied {
-                                            (false, true)
-                                        } else {
-                                            (true, false)
-                                        };
-                                    }
-                                    Ok(())
-                                })
-                            });
-                        }
-                    }),
-            );
+            let status_position = keyboard::Cell {
+                track,
+                step,
+                column: None,
+            };
+            let status_cell = grid_cell(STATUS_WIDTH)
+                .when(cursor == status_position, |cell| {
+                    cell.bg(rgb(palette::SELECTED_TAB))
+                })
+                .child(
+                    Button::new(SharedString::from(format!("tracker-status-{track}-{step}")))
+                        .debug_selector(move || format!("tracker-status-{track}-{step}"))
+                        .ghost()
+                        .compact()
+                        .size_full()
+                        .label(status)
+                        .accessibility_label(format!("Track {}, step {} status", track + 1, step))
+                        .tooltip("Cycle note status: normal, tied, off")
+                        .disabled(!buttons)
+                        .on_click(move |_, window, cx| {
+                            if let Some(scope) = &status_scope {
+                                _ = status_owner.update(cx, |view, cx| {
+                                    view.tracker_select(status_position, scope, window, cx);
+                                    view.change_sequence(scope, window, cx, |content| {
+                                        if let SoundObjectContent::TrackerObject { grid } = content
+                                        {
+                                            let note = &mut grid.tracks[track].notes[step];
+                                            (note.tied, note.off) = if note.off {
+                                                (false, false)
+                                            } else if note.tied {
+                                                (false, true)
+                                            } else {
+                                                (true, false)
+                                            };
+                                        }
+                                        Ok(())
+                                    })
+                                });
+                            }
+                        }),
+                );
             let mut cells = vec![status_cell];
             cells.extend(data.columns.iter().enumerate().map(|(column, col)| {
                 let key = Field::Cell {
@@ -481,7 +503,17 @@ fn row(
                 };
                 let id = format!("tracker-cell-{track}-{step}-{column}");
                 let debug_id = id.clone();
-                let cell = grid_cell(CELL_WIDTH).debug_selector(move || debug_id.clone());
+                let position = keyboard::Cell {
+                    track,
+                    step,
+                    column: Some(column),
+                };
+                let cell = grid_cell(CELL_WIDTH)
+                    .when(cursor == position, |cell| {
+                        cell.bg(rgb(palette::SELECTED_TAB))
+                    })
+                    .debug_selector(move || debug_id.clone());
+                let direct = notes && keyboard::is_pitch(col);
                 if let Some((_, field)) = active.as_ref().filter(|(active, _)| *active == key) {
                     return cell.child(
                         Textarea::new(field)
@@ -500,12 +532,13 @@ fn row(
                 };
                 let cell_scope = scope.clone();
                 let owner = owner.clone();
+                let note_off = note.off;
                 cell.child(
                     Button::new(SharedString::from(id))
                         .ghost()
                         .compact()
                         .size_full()
-                        .disabled(!buttons || note.off)
+                        .disabled(!buttons)
                         .accessibility_label(format!(
                             "Track {}, step {}, {}",
                             track + 1,
@@ -515,8 +548,13 @@ fn row(
                         .child(div().w_full().truncate().child(display.to_owned()))
                         .on_click(move |_, window, cx| {
                             if let Some(scope) = &cell_scope {
-                                _ = owner
-                                    .update(cx, |view, cx| view.begin_cell(key, scope, window, cx));
+                                _ = owner.update(cx, |view, cx| {
+                                    if direct || note_off {
+                                        view.tracker_select(position, scope, window, cx);
+                                    } else {
+                                        view.begin_cell(key, scope, window, cx);
+                                    }
+                                });
                             }
                         }),
                 )

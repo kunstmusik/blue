@@ -257,7 +257,7 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 ### Musical editors
 
 - **[Phase 135](specs/desktop-workbench/evidence.md#phase-135-jmask-parameters).** A. Match JMask generators and masks. B. Verify quantizers and accumulators against generated events. C. Exercise controls, persistence and undo.
-- **Phase 136.** A. Match Tracker column editing and persistence. B. Verify keyboard editing and octave shortcuts. C. Compare generated notes and playback.
+- **[Phase 136](specs/desktop-workbench/evidence.md#phase-136-tracker-columns-and-keyboard).** A. Match Tracker column editing and persistence. B. Verify keyboard editing and octave shortcuts. C. Compare generated notes and playback.
 - **Phase 137.** A. Complete Machine BSB interface and preset recall. B. Check private UDO scope. C. Verify automation gestures and cancellation. D. Compare Machine Test output.
 - **Phase 138.** A. Cover Note Processor parameters and presets by family. B. Verify execution, order and scope at each supported attachment point.
 - **Phase 139.** A. Verify cross-family Score transforms and objective duration. B. Check Machine conversion. C. Exercise replacement and clipboard operations with identity and reference restoration.

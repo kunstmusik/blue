@@ -122,6 +122,22 @@ impl TrackerContent {
 }
 
 impl TrackerTrack {
+    /// Bound a column edit before remapping or filling cells. Historical cells
+    /// beyond the former column list are retained.
+    pub fn check_column_growth(&self, columns: usize) -> Result<(), EditError> {
+        let cells_and_rows = self.notes.len().saturating_mul(columns.saturating_add(3));
+        let size = self
+            .notes
+            .iter()
+            .fold(columns.saturating_add(cells_and_rows), |size, row| {
+                size.saturating_add(row.cells.len().saturating_sub(self.columns.len()))
+            });
+        if size > MAX_NODES as usize {
+            return Err(EditError::TrackerGridLimit);
+        }
+        Ok(())
+    }
+
     fn previous_track<'a>(&self, index: usize, previous: &'a [Self]) -> Option<&'a Self> {
         let same_slot = previous.get(index);
         if same_slot == Some(self) {
@@ -188,11 +204,30 @@ impl TrackerTrack {
             return Err(EditError::InvalidProjectText);
         }
         let old_count = previous.map_or(0, |old| old.columns.len());
+        // An imported reversed range can change slots when columns are
+        // reordered or removed. Consume each historical allowance at most once.
+        let mut historical = std::collections::HashMap::new();
+        for range in previous
+            .into_iter()
+            .flat_map(|t| &t.columns)
+            .filter_map(TrackerColumn::legacy_range)
+        {
+            *historical.entry(range).or_insert(0usize) += 1;
+        }
         let columns: Vec<_> = self
             .columns
             .iter()
-            .enumerate()
-            .map(|(index, column)| column.prepare(previous.and_then(|old| old.columns.get(index))))
+            .map(|column| {
+                if let Some(range) = column.legacy_range() {
+                    let count = historical
+                        .get_mut(&range)
+                        .ok_or(EditError::InvalidTrackerColumn)?;
+                    *count = count
+                        .checked_sub(1)
+                        .ok_or(EditError::InvalidTrackerColumn)?;
+                }
+                column.prepare()
+            })
             .collect::<Result<_, _>>()?;
         let notes = self
             .notes
@@ -265,7 +300,12 @@ impl From<&Column> for TrackerColumn {
 }
 
 impl TrackerColumn {
-    fn prepare(&self, previous: Option<&Self>) -> Result<Column, EditError> {
+    fn legacy_range(&self) -> Option<(u64, u64)> {
+        (self.using_range && self.range_min > self.range_max)
+            .then_some((self.range_min.to_bits(), self.range_max.to_bits()))
+    }
+
+    fn prepare(&self) -> Result<Column, EditError> {
         if !valid_text(&self.name) || !valid_text(&self.scale.name) {
             return Err(EditError::InvalidProjectText);
         }
@@ -274,16 +314,7 @@ impl TrackerColumn {
             && positive(self.scale.octave)
             && !self.scale.ratios.is_empty()
             && self.scale.ratios.iter().copied().all(positive);
-        let range_changed = previous.is_none_or(|old| {
-            old.using_range != self.using_range
-                || old.range_min != self.range_min
-                || old.range_max != self.range_max
-        });
-        if !self.range_min.is_finite()
-            || !self.range_max.is_finite()
-            || !valid_scale
-            || (self.using_range && range_changed && self.range_min > self.range_max)
-        {
+        if !self.range_min.is_finite() || !self.range_max.is_finite() || !valid_scale {
             return Err(EditError::InvalidTrackerColumn);
         }
         Ok(Column {
@@ -392,6 +423,48 @@ mod tests {
             Err(EditError::TrackerGridLimit)
         );
     }
+    #[test]
+    fn column_growth_budgets_historical_cells_before_remapping() {
+        let mut track = TrackerTrack::authored(1).unwrap();
+        // One column definition and one cell per column, plus three row nodes.
+        let width = (MAX_NODES as usize - 3) / 2;
+        assert!(track.check_column_growth(width).is_ok());
+        assert_eq!(
+            track.check_column_growth(width + 1),
+            Err(EditError::TrackerGridLimit)
+        );
+        track.notes[0]
+            .cells
+            .extend(["old".into(), "surplus".into()]);
+        assert_eq!(
+            track.check_column_growth(width),
+            Err(EditError::TrackerGridLimit)
+        );
+        assert_eq!(
+            track.check_column_growth(usize::MAX),
+            Err(EditError::TrackerGridLimit)
+        );
+    }
+
+    #[test]
+    fn moving_a_column_carries_a_historical_range_only_once() {
+        let mut original = TrackerTrack::authored(1).unwrap();
+        original.columns[1].using_range = true;
+        original.columns[1].range_min = 10.;
+        original.columns[1].range_max = 0.;
+        let mut moved = original.clone();
+        moved.columns.swap(0, 1);
+        assert!(moved.prepare(0, 1, Some(&original)).is_ok());
+        moved.columns[1] = moved.columns[0].clone();
+        assert!(matches!(
+            moved.prepare(0, 1, Some(&original)),
+            Err(EditError::InvalidTrackerColumn)
+        ));
+        moved.columns.remove(0);
+        moved.notes[0].cells.remove(0);
+        assert!(moved.prepare(0, 1, Some(&original)).is_ok());
+    }
+
     #[test]
     fn removing_a_predecessor_keeps_a_legacy_reversed_range() {
         let a = TrackerTrack::authored(1).unwrap();

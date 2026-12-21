@@ -90,7 +90,7 @@ impl Midi {
     }
 }
 
-fn read(path: &Path) -> Result<MidiInputScale, String> {
+pub(in crate::workbench) fn read(path: &Path) -> Result<MidiInputScale, String> {
     if !path.is_absolute()
         || !path
             .extension()
@@ -115,7 +115,7 @@ fn read(path: &Path) -> Result<MidiInputScale, String> {
     parse(text)
 }
 
-/// Match Electron's MIDI Input representation. Its degree list contains the
+/// Match Electron's MIDI Input and Tracker representation. Its degree list contains the
 /// stated intervals, including the final one, and uses a fixed octave of two.
 /// Piano Roll uses a separate tuning representation with an implicit unison
 /// and derives its period from the last record.

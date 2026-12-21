@@ -131,8 +131,54 @@ impl Workbench {
             }
             return;
         }
+        if let Request::CommitTrackerColumns {
+            scope,
+            content,
+            form,
+        } = request
+        {
+            let Some(dialog) = form.upgrade() else { return };
+            let result = if self.picking
+                || !self.sound_object_is_current(view, scope, window, cx)
+                || !dialog.read(cx).ready(window, cx)
+            {
+                Err(
+                    "The selected Tracker changed. Reopen Track Properties to apply an edit."
+                        .into(),
+                )
+            } else {
+                let operation = ProjectOperation::SoundObject(scope.binding.patch(
+                    SoundObjectEdit::SetContent {
+                        content: content.clone(),
+                    },
+                ));
+                let command = crate::project::Command::Operation(
+                    Box::new(operation),
+                    "Edit Tracker Track Properties",
+                );
+                if self.run_project_command(command, window, cx) {
+                    Ok(())
+                } else {
+                    let message = match &self.playback {
+                        Playback::Project(project) => project.read(cx).message.clone(),
+                        _ => String::new(),
+                    };
+                    Err(if message.is_empty() {
+                        "The edit could not be applied. Finish any pending project edit and try again."
+                            .into()
+                    } else {
+                        message
+                    })
+                }
+            };
+            dialog.update(cx, |dialog, cx| dialog.published(result, window, cx));
+            return;
+        }
         let scope = match request {
-            Request::Machine(..) | Request::TrackClip(..) | Request::Test(_) => {
+            Request::Machine(..)
+            | Request::TrackClip(..)
+            | Request::Test(_)
+            | Request::CommitTrackerColumns { .. } => {
                 unreachable!("handled separately")
             }
             Request::Apply(scope)

@@ -2332,3 +2332,31 @@ Blue SHALL expose generator-specific settings, applicable modifiers and tables f
 
 - **WHEN** a valid draft changes a value
 - **THEN** Test samples it without committing the edit
+
+### Requirement: Tracker track and column authoring
+
+Blue SHALL provide track column creation, selection, configuration, ordering and deletion with validated history edits.
+
+#### Scenario: Column edit
+
+- **WHEN** a valid column change is applied
+- **THEN** the track and affected row cells update atomically and undo restores both
+
+#### Scenario: Invalid content
+
+- **WHEN** a change conflicts with existing data or a draft is cancelled
+- **THEN** no partial change reaches the project
+
+### Requirement: Tracker keyboard note entry
+
+Blue SHALL provide focused Tracker note entry, octave adjustment, navigation and shortcut controls using Electron behavior.
+
+#### Scenario: Keyboard notes
+
+- **WHEN** a note key is mapped in an eligible column
+- **THEN** the editor writes the expected value with the selected octave
+
+#### Scenario: Input isolation
+
+- **WHEN** an ordinary text field has focus
+- **THEN** grid commands do not consume its text

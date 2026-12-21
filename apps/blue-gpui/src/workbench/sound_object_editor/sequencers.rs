@@ -2,6 +2,8 @@
 mod jmask;
 mod tracker;
 
+pub(in crate::workbench) use tracker::TrackerColumns;
+
 use super::*;
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -20,9 +22,6 @@ enum Field {
     JMask(jmask::Key),
     Steps,
     StepsPerBeat,
-    TrackName(usize),
-    Instrument(usize),
-    Template(usize),
     Cell {
         track: usize,
         step: usize,
@@ -50,8 +49,8 @@ pub(super) struct State {
     pub(super) binding: Rc<SoundObjectBinding>,
     fields: Vec<DraftField>,
     jmask: Option<jmask::Draft>,
-    track_properties: Option<usize>,
     tracker_scroll: UniformListScrollHandle,
+    tracker_keyboard: Option<tracker::KeyboardState>,
 }
 
 impl State {
@@ -153,27 +152,35 @@ impl SoundObjectEditor {
         else {
             return false;
         };
-        let previous = previous.filter(|last| {
+        let mut previous = previous.filter(|last| {
             last.binding.document == binding.document && last.binding.target == binding.target
         });
-        let track_properties = previous.as_ref().and_then(|last| {
-            (last.binding.content == binding.content
-                || (last.changed(cx)
-                    && last.content(cx).is_ok_and(|value| value == binding.content)))
-            .then_some(last.track_properties)
-            .flatten()
-        });
-        let (fields, jmask, track_properties) = match &binding.content {
+        let (fields, jmask) = match &binding.content {
             SoundObjectContent::JMask { settings } => {
                 let mut draft = jmask::Draft::new(settings.clone(), false);
-                (draft.fields(), Some(draft), None)
+                (draft.fields(), Some(draft))
             }
-            SoundObjectContent::TrackerObject { grid } => {
-                let track = track_properties.filter(|&index| index < grid.tracks.len());
-                (tracker::fields(grid, track), None, track)
-            }
+            SoundObjectContent::TrackerObject { grid } => (tracker::fields(grid), None),
             _ => unreachable!("sequencer binding"),
         };
+        let mut tracker_keyboard = None;
+        if let SoundObjectContent::TrackerObject { grid } = &binding.content {
+            let cell_was_focused = previous.as_ref().is_some_and(|state| {
+                state.fields.iter().any(|field| {
+                    matches!(field.key, Field::Cell { .. })
+                        && field.input.focus_handle(cx).is_focused(window)
+                })
+            });
+            let mut keyboard = previous
+                .as_mut()
+                .and_then(|state| state.tracker_keyboard.take())
+                .unwrap_or_else(|| tracker::KeyboardState::new(cx));
+            keyboard.clamp(grid);
+            if cell_was_focused {
+                keyboard.focus.focus(window, cx);
+            }
+            tracker_keyboard = Some(keyboard);
+        }
         self.presentation += 1;
         self.sequencer = Some(State {
             binding,
@@ -181,8 +188,8 @@ impl SoundObjectEditor {
                 .into_iter()
                 .map(|(key, value)| Self::sequence_input(key, value, window, cx))
                 .collect(),
-            track_properties,
             jmask,
+            tracker_keyboard,
             tracker_scroll: previous
                 .map_or_else(UniformListScrollHandle::new, |last| last.tracker_scroll),
         });
