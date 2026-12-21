@@ -10,10 +10,10 @@ impl ShareDialog {
         self.request(
             Lane::Open,
             Job::Share(ShareRequest::Open),
-            |this, result, _, cx| match result {
+            |this, result, window, cx| match result {
                 Ok(Reply::Share(ShareResponse::Open(account))) => {
                     this.ready = true;
-                    this.set_account(account, cx);
+                    this.set_account(account, window, cx);
                     this.load_tab(cx);
                 }
                 result => this.open_error = Some(error(result)),
@@ -267,7 +267,11 @@ impl ShareDialog {
         self.write = Some(Write::SignIn);
         self.request(
             Lane::Write,
-            Job::Share(ShareRequest::SignIn { email, password }),
+            Job::SignIn {
+                owner: cx.entity_id(),
+                email,
+                password,
+            },
             |this, result, window, cx| {
                 this.write = None;
                 match result {
@@ -275,7 +279,7 @@ impl ShareDialog {
                         let draft = this.reauth_export.take().filter(|(owner, _, _)| {
                             account.user.as_ref().is_some_and(|user| &user.id == owner)
                         });
-                        this.set_account(account, cx);
+                        this.set_account(account, window, cx);
                         if let Some((_, draft, problem)) = draft {
                             this.tab = Tab::Export;
                             if this.kind != draft.kind {
@@ -312,22 +316,22 @@ impl ShareDialog {
         );
     }
 
-    pub(super) fn sign_out(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.signed_in() || self.write.is_some() {
             return;
         }
+        self.clear_account(window, cx);
+        self.reauth_export = None;
         self.write = Some(Write::SignOut);
         self.request(
             Lane::Write,
             Job::Share(ShareRequest::SignOut),
-            |this, result, window, cx| {
+            |this, result, _, cx| {
                 this.write = None;
                 match result {
                     Ok(Reply::Share(ShareResponse::SignedOut {
                         remote_revocation_confirmed,
                     })) => {
-                        this.clear_account(window, cx);
-                        this.reauth_export = None;
                         if !remote_revocation_confirmed {
                             this.account_notice = Some(
                                 "Signed out locally. The server did not confirm session revocation."
@@ -336,8 +340,15 @@ impl ShareDialog {
                         }
                     }
                     result => {
-                        this.account_notice = Some(error(result));
-                        this.check_account(cx);
+                        let disconnected = result.as_ref().is_err_and(Failure::disconnected);
+                        this.account_notice = Some(format!(
+                            "Signed out locally. Remote revocation could not be confirmed. {}",
+                            error(result)
+                        ));
+                        this.ready = false;
+                        if !disconnected {
+                            this.connect(cx);
+                        }
                     }
                 }
             },
@@ -345,18 +356,29 @@ impl ShareDialog {
         );
     }
 
-    fn set_account(&mut self, account: ShareAccount, cx: &App) {
-        let previous = self
-            .account
-            .as_ref()
-            .and_then(|account| account.user.as_ref());
-        if previous != account.user.as_ref() {
-            self.uncertain = account.user.as_ref().and_then(|user| {
+    pub(super) fn set_account(
+        &mut self,
+        account: ShareAccount,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.account_scope();
+        let next = AccountScope::from_snapshot(&account);
+        if previous != next {
+            if previous.is_some() {
+                if next.is_none() {
+                    self.lose_account(window, cx);
+                } else {
+                    self.clear_account(window, cx);
+                    self.reauth_export = None;
+                }
+            }
+            self.uncertain = next.as_ref().and_then(|scope| {
                 self.worker
                     .as_ref()?
                     .read(cx)
                     .uncertain
-                    .get(&user.id)
+                    .get(&scope.owner)
                     .copied()
             });
             self.mine_complete = false;
@@ -398,6 +420,9 @@ impl ShareDialog {
     }
 
     fn clear_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review.is_some() {
+            self.close_review(window, cx);
+        }
         self.account = None;
         self.account_notice = None;
         self.mine = Listing::default();
@@ -407,7 +432,7 @@ impl ShareDialog {
         self.uncertain = None;
         self.uncertain_draft = None;
         self.requests
-            .cancel(&[Lane::Mine, Lane::Library, Lane::Prepare]);
+            .cancel(&[Lane::Open, Lane::Mine, Lane::Library, Lane::Prepare]);
         self.reset_export(window, cx);
     }
 
@@ -417,10 +442,7 @@ impl ShareDialog {
             Job::Share(ShareRequest::Account),
             |this, result, window, cx| {
                 if let Ok(Reply::Share(ShareResponse::Account(account))) = result {
-                    if account.state != ShareAccountState::SignedIn && this.signed_in() {
-                        this.lose_account(window, cx);
-                    }
-                    this.set_account(account, cx);
+                    this.set_account(account, window, cx);
                 }
             },
             cx,
@@ -627,6 +649,7 @@ impl ShareDialog {
             return;
         }
         if let (Some(source), Some(category)) = (&self.export.source, self.export.destination) {
+            self.review_account = self.account_scope();
             self.review = Some(Review::Publish {
                 name: source.name.clone(),
                 token: source.source_token.clone(),
@@ -722,6 +745,7 @@ impl ShareDialog {
             .iter()
             .find(|resource| Some(resource.key()) == self.owned)
         {
+            self.review_account = self.account_scope();
             self.review = Some(Review::Remove {
                 name: resource.name.clone(),
                 key: resource.key(),
@@ -732,6 +756,10 @@ impl ShareDialog {
 
     pub(super) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.write.is_some() || !self.mutation_available() || !self.signed_in() {
+            return;
+        }
+        if self.review_account != self.account_scope() {
+            self.close_review(window, cx);
             return;
         }
         let Some(review) = self.review.take() else {

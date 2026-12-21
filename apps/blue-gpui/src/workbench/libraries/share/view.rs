@@ -37,6 +37,9 @@ impl Render for ShareDialog {
                 Tab::Export if self.signed_in() => self.export_view(constrained, cx),
                 Tab::Export => self.sign_in_required(cx),
                 Tab::Manage if self.signed_in() => self.manage_view(constrained, cx),
+                Tab::Manage if matches!(self.write, Some(Write::SignOut)) => {
+                    center(waiting("Signing Out…"))
+                }
                 Tab::Manage => self.sign_in_view(cx),
             }
         };
@@ -53,7 +56,7 @@ impl Render for ShareDialog {
             .when_some(
                 self.account_notice
                     .as_ref()
-                    .filter(|_| self.tab != Tab::Manage || self.signed_in()),
+                    .filter(|_| !self.ready || self.tab != Tab::Manage || self.signed_in()),
                 |root, notice| {
                     root.child(
                         div()
@@ -125,7 +128,7 @@ impl ShareDialog {
                     .ghost()
                     .icon(Icon::new(IconName::X).size(unit(20.)))
                     .accessibility_label("Close Blue Share")
-                    .disabled(self.write.is_some())
+                    .disabled(!self.can_dismiss())
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
             )
     }
@@ -568,7 +571,7 @@ impl ShareDialog {
                             .child(
                                 secondary("share-sign-out", if matches!(self.write, Some(Write::SignOut)) { "Signing Out…" } else { "Sign Out" })
                                     .disabled(self.write.is_some())
-                                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx))),
                             ),
                     ),
             )

@@ -18,6 +18,12 @@ const TIMEOUT: Duration = Duration::from_secs(35);
 
 pub(super) enum Job {
     Share(ShareRequest),
+    SignIn {
+        owner: EntityId,
+        email: String,
+        password: String,
+    },
+    RetireLogin,
     Root(LibraryType),
     Children(String),
 }
@@ -61,7 +67,7 @@ impl Failure {
 }
 
 pub(super) type Result = std::result::Result<Reply, Failure>;
-type Complete = Box<dyn FnOnce(Result, &mut App)>;
+pub(super) type Complete = Box<dyn FnOnce(Result, &mut App)>;
 
 struct Pending {
     job: Job,
@@ -76,6 +82,7 @@ pub(super) struct Worker {
     background: BackgroundExecutor,
     waiting: VecDeque<Pending>,
     running: bool,
+    active_sign_in: Option<EntityId>,
     pub(super) uncertain: HashMap<String, Uncertain>,
 }
 
@@ -88,6 +95,7 @@ impl Worker {
             background,
             waiting: VecDeque::new(),
             running: false,
+            active_sign_in: None,
             uncertain: HashMap::new(),
         }
     }
@@ -110,6 +118,29 @@ impl Worker {
         });
     }
 
+    pub(super) fn close_dialog(&mut self, owner: EntityId, cx: &mut Context<Self>) {
+        self.waiting.retain(|pending| {
+            !matches!(pending.job, Job::SignIn { owner: current, .. } if current == owner)
+        });
+        self.retire_sign_in(owner);
+        self.submit(Job::Share(ShareRequest::Close), |_| true, |_, _| {}, cx);
+    }
+
+    pub(super) fn retire_sign_in(&mut self, owner: EntityId) {
+        if self.active_sign_in != Some(owner) {
+            return;
+        }
+        self.active_sign_in = None;
+        // The running login may complete before teardown. Dispose of its
+        // client before the next queued Open, without a remote sign-out or
+        // loss of the worker's record of uncertain mutations.
+        self.waiting.push_front(Pending {
+            job: Job::RetireLogin,
+            current: Box::new(|_| true),
+            complete: Box::new(|_, _| {}),
+        });
+    }
+
     fn advance(&mut self, cx: &mut Context<Self>) {
         if self.running {
             return;
@@ -124,6 +155,10 @@ impl Worker {
                 continue;
             }
             self.running = true;
+            self.active_sign_in = match &job {
+                Job::SignIn { owner, .. } => Some(*owner),
+                _ => None,
+            };
             let slot = self.slot.clone();
             let source = self.source.clone();
             let cancelled = self.cancelled.clone();
@@ -131,6 +166,10 @@ impl Worker {
                 let mut slot = slot.lock().map_err(|_| Failure::Host(Error::Closed))?;
                 if cancelled.load(Ordering::Acquire) {
                     return Err(Failure::Host(Error::Cancelled));
+                }
+                if matches!(job, Job::RetireLogin) {
+                    slot.take();
+                    return Ok(Reply::Share(ShareResponse::Closed));
                 }
                 if slot.is_none() && matches!(job, Job::Share(ShareRequest::Close)) {
                     return Ok(Reply::Share(ShareResponse::Closed));
@@ -146,8 +185,12 @@ impl Worker {
                             .0,
                     );
                 }
+                let signing_out = matches!(job, Job::Share(ShareRequest::SignOut));
                 let result = run(slot.as_mut().ok_or(Failure::Host(Error::Closed))?, job);
-                if result.as_ref().is_err_and(Failure::disconnected) {
+                if result.as_ref().is_err_and(Failure::disconnected)
+                    || signing_out
+                        && !matches!(result, Ok(Reply::Share(ShareResponse::SignedOut { .. })))
+                {
                     slot.take();
                 }
                 result
@@ -158,6 +201,7 @@ impl Worker {
                     complete(result, cx);
                     _ = worker.update(cx, |worker, cx| {
                         worker.running = false;
+                        worker.active_sign_in = None;
                         worker.advance(cx);
                     });
                 });
@@ -188,6 +232,20 @@ impl Worker {
         self.running = true;
     }
 
+    pub(super) fn hold_sign_in_for_test(&mut self, owner: EntityId) {
+        self.hold_for_test();
+        self.active_sign_in = Some(owner);
+    }
+
+    pub(super) fn take_dispatched_for_test(&mut self, cx: &App) -> Option<(Job, Complete)> {
+        while let Some(pending) = self.waiting.pop_front() {
+            if (pending.current)(cx) {
+                return Some((pending.job, pending.complete));
+            }
+        }
+        None
+    }
+
     pub(super) fn take_ready_for_test(&mut self, cx: &App) -> Vec<Job> {
         self.waiting
             .drain(..)
@@ -206,21 +264,30 @@ fn profile(source: Source) -> std::result::Result<(Runtime, Profile), Error> {
 }
 
 fn run(client: &mut Client, job: Job) -> Result {
-    match job {
-        Job::Share(request) => client
-            .share(request)
-            .map_err(Failure::Host)?
-            .map(Reply::Share)
-            .map_err(Failure::Remote),
-        Job::Root(kind) => client
-            .get_root(kind)
-            .map(Reply::Root)
-            .map_err(Failure::Host),
-        Job::Children(parent) => client
-            .list_children(&parent)
-            .map(Reply::Children)
-            .map_err(Failure::Host),
-    }
+    let request = match job {
+        Job::Share(request) => request,
+        Job::SignIn {
+            email, password, ..
+        } => ShareRequest::SignIn { email, password },
+        Job::Root(kind) => {
+            return client
+                .get_root(kind)
+                .map(Reply::Root)
+                .map_err(Failure::Host);
+        }
+        Job::Children(parent) => {
+            return client
+                .list_children(&parent)
+                .map(Reply::Children)
+                .map_err(Failure::Host);
+        }
+        Job::RetireLogin => unreachable!("client retirement is handled before dispatch"),
+    };
+    client
+        .share(request)
+        .map_err(Failure::Host)?
+        .map(Reply::Share)
+        .map_err(Failure::Remote)
 }
 
 pub(super) fn same_profile(first: &Source, second: &Source) -> bool {

@@ -55,6 +55,7 @@ pub(in crate::workbench) fn open(
         {
             return;
         }
+        dialog.update(cx, |dialog, cx| dialog.close_session(cx.entity_id(), cx));
     }
     let worker = cx
         .try_global::<Session>()
@@ -169,6 +170,25 @@ impl Listing {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct AccountScope {
+    owner: String,
+    epoch: u64,
+}
+
+impl AccountScope {
+    fn from_snapshot(account: &ShareAccount) -> Option<Self> {
+        if account.state != ShareAccountState::SignedIn {
+            return None;
+        }
+        let owner = &account.user.as_ref()?.id;
+        (!owner.trim().is_empty()).then(|| Self {
+            owner: owner.clone(),
+            epoch: account.account_epoch,
+        })
+    }
+}
+
 #[derive(Clone)]
 enum Review {
     Publish {
@@ -257,6 +277,7 @@ struct ShareDialog {
     export: Export,
     write: Option<Write>,
     review: Option<Review>,
+    review_account: Option<AccountScope>,
     review_id: Option<DialogId>,
     uncertain: Option<Uncertain>,
     uncertain_draft: Option<UncertainDraft>,
@@ -287,11 +308,12 @@ impl ShareDialog {
                 "Enter a description for the community (instructions, parameters, credits)…",
             )
         });
+        let owner = cx.entity_id();
         let subscriptions = vec![
             cx.observe(&email, |_, _, cx| cx.notify()),
             crate::workbench::listeners::listen(cx, &email, window, Self::enter_sign_in),
             cx.observe(&description, |_, _, cx| cx.notify()),
-            cx.on_release(|dialog, cx| dialog.close_session(cx)),
+            cx.on_release(move |dialog, cx| dialog.close_session(owner, cx)),
         ];
         let password_subscriptions = Some(Self::watch_password(&password, window, cx));
         Self {
@@ -321,6 +343,7 @@ impl ShareDialog {
             export: Export::default(),
             write: None,
             review: None,
+            review_account: None,
             review_id: None,
             uncertain: None,
             uncertain_draft: None,
@@ -361,29 +384,34 @@ impl ShareDialog {
         self.password_subscriptions = Some(Self::watch_password(&self.password, window, cx));
     }
 
-    fn close_session(&mut self, cx: &mut App) {
+    fn close_session(&mut self, owner: EntityId, cx: &mut App) {
         self.id = None;
         if let Some(worker) = self.worker.take() {
             worker.update(cx, |worker, cx| {
-                worker.submit(Job::Share(ShareRequest::Close), |_| true, |_, _| {}, cx);
+                worker.close_dialog(owner, cx);
             });
         }
     }
 
+    fn can_dismiss(&self) -> bool {
+        matches!(self.write, None | Some(Write::SignIn))
+    }
+
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.write.is_some() || self.host != window.window_handle() {
+        if !self.can_dismiss() || self.host != window.window_handle() {
             return;
         }
         if self.review.is_some() {
             self.close_review(window, cx);
         } else if let Some(id) = self.id {
-            self.close_session(cx);
+            self.close_session(cx.entity_id(), cx);
             window.close_dialog_by_id(id, cx);
         }
     }
 
     fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review = None;
+        self.review_account = None;
         if let Some(id) = self.review_id.take() {
             window.close_dialog_by_id(id, cx);
         }
@@ -391,9 +419,11 @@ impl ShareDialog {
     }
 
     fn signed_in(&self) -> bool {
-        self.account
-            .as_ref()
-            .is_some_and(|account| account.state == ShareAccountState::SignedIn)
+        self.account_scope().is_some()
+    }
+
+    fn account_scope(&self) -> Option<AccountScope> {
+        self.account.as_ref().and_then(AccountScope::from_snapshot)
     }
 
     fn busy(&self, lane: Lane) -> bool {
@@ -410,38 +440,50 @@ impl ShareDialog {
         let Some(worker) = &self.worker else {
             return;
         };
-        let ticket = self.requests.begin(lane);
         let can_run = cx.weak_entity();
         let dialog = cx.weak_entity();
         let host = self.host;
         let local = self.library.clone();
-        let account = self
-            .account
-            .as_ref()
-            .and_then(|account| account.user.as_ref())
-            .map(|user| user.id.clone());
+        let owner = cx.entity_id();
+        let signing_in = matches!(job, Job::SignIn { .. });
+        let private_read = matches!(lane, Lane::Mine | Lane::Prepare | Lane::Library);
+        let account_bound_read = private_read || matches!(job, Job::Share(ShareRequest::Account));
+        let account = self.account_scope();
         let protected = match &job {
             Job::Share(ShareRequest::Publish { .. }) => Some(Uncertain::Publish(self.kind)),
             Job::Share(ShareRequest::Remove { key }) => Some(Uncertain::Remove(*key)),
             _ => None,
         };
+        if (private_read || protected.is_some()) && account.is_none() {
+            return;
+        }
+        let ticket = self.requests.begin(lane);
+        let dispatch_account = if account_bound_read {
+            account.clone()
+        } else {
+            None
+        };
+        let private_reply = account_bound_read || protected.is_some();
         let session = worker.downgrade();
         let importing = matches!(job, Job::Share(ShareRequest::Import { .. }));
         worker.update(cx, |worker, cx| {
             worker.submit(
                 job,
                 move |cx| {
-                    lane == Lane::Write
+                    (lane == Lane::Write && !signing_in)
                         || can_run.upgrade().is_some_and(|dialog| {
                             let dialog = dialog.read(cx);
-                            dialog.id.is_some() && dialog.requests.accepts(lane, ticket)
+                            dialog.id.is_some()
+                                && dialog.requests.accepts(lane, ticket)
+                                && (!account_bound_read
+                                    || dialog.account_scope() == dispatch_account)
                         })
                 },
                 move |result, cx| {
-                    if let (Some(account), Some(protected)) = (account, protected) {
+                    if let (Some(account), Some(protected)) = (&account, protected) {
                         _ = session.update(cx, |session, _| {
                             if actions::unknown(&result) {
-                                session.uncertain.insert(account, protected);
+                                session.uncertain.insert(account.owner.clone(), protected);
                             } else if matches!(
                                 &result,
                                 Ok(Reply::Share(
@@ -449,7 +491,7 @@ impl ShareDialog {
                                         | blue_host::libraries::ShareResponse::Removed { .. }
                                 ))
                             ) {
-                                session.uncertain.remove(&account);
+                                session.uncertain.remove(&account.owner);
                             }
                         });
                     }
@@ -469,12 +511,30 @@ impl ShareDialog {
                     if import_may_have_committed && let Some(library) = local.as_ref() {
                         _ = library.update(cx, |library, cx| library.refresh_after_save(cx));
                     }
-                    _ = host.update(cx, |_, window, cx| {
-                        _ = dialog.update(cx, |dialog, cx| {
+                    let delivered = host.update(cx, |_, window, cx| {
+                        dialog.update(cx, |dialog, cx| {
                             if dialog.id.is_none() || !dialog.requests.accepts(lane, ticket) {
-                                return;
+                                return false;
                             }
                             dialog.requests.cancel(&[lane]);
+                            if private_reply && dialog.account_scope() != account {
+                                if lane == Lane::Write {
+                                    dialog.write = None;
+                                    // The receipt belongs to the prior session. An unknown
+                                    // outcome still blocks retries by the same account.
+                                    if let (Some(prior), Some(current), Some(operation)) =
+                                        (account.as_ref(), dialog.account_scope(), protected)
+                                        && current.owner == prior.owner
+                                        && actions::unknown(&result)
+                                    {
+                                        dialog.invalidate_mine();
+                                        dialog.uncertain = Some(operation);
+                                    }
+                                }
+                                cx.notify();
+                                return false;
+                            }
+
                             let disconnected = result
                                 .as_ref()
                                 .err()
@@ -491,8 +551,12 @@ impl ShareDialog {
                                     .retain(|lane, _| *lane == Lane::Write);
                             }
                             cx.notify();
-                        });
+                            true
+                        })
                     });
+                    if signing_in && !matches!(delivered, Ok(Ok(true))) {
+                        _ = session.update(cx, |worker, _| worker.retire_sign_in(owner));
+                    }
                 },
                 cx,
             );

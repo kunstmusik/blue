@@ -1,13 +1,13 @@
 mod flow;
 
-use super::{Lane, Listing, Requests, Review, Tab, Uncertain, mount};
+use super::{Lane, Listing, Requests, Review, Tab, Uncertain, mount, worker::Worker};
 use blue_host::libraries::{
     ShareAccount, ShareAccountState, ShareCategoryRef, ShareIdentity, ShareKind, SharePage,
-    ShareResource,
+    ShareRequest, ShareResource,
 };
 use gpui_kit::{
-    self as gpui, AppContext, Context, IntoElement, Render, TestAppContext, VisualTestContext,
-    Window, component::Root, div, px, size,
+    self as gpui, App, AppContext, Context, Entity, IntoElement, Render, TestAppContext,
+    VisualTestContext, Window, component::Root, div, px, size,
 };
 
 #[test]
@@ -172,7 +172,7 @@ fn closing_the_host_keeps_confirmed_sign_out_behind_a_delayed_read(cx: &mut Test
                 expires_at: None,
             });
             this.categories(cx);
-            this.sign_out(cx);
+            this.sign_out(window, cx);
         });
         window.remove_window();
         worker
@@ -258,5 +258,314 @@ fn switching_kinds_drops_active_publication_state_and_preserves_unconfirmed_draf
             assert!(this.mutation_available());
             assert!(this.uncertain_draft.is_some());
         });
+    });
+}
+
+fn held_worker(path: &std::path::Path, cx: &mut App) -> Entity<Worker> {
+    use super::Source;
+    use blue_host::libraries::{Profile, Runtime};
+
+    let background = cx.background_executor().clone();
+    let worker = cx.new(|_| {
+        Worker::new(
+            Source::Disposable {
+                runtime: Runtime {
+                    node: path.join("unused-node"),
+                    helper: path.join("unused-helper"),
+                },
+                profile: Profile {
+                    database: path.join("fixture.sqlite"),
+                    state: path.join("state.json"),
+                    legacy: path.join("legacy"),
+                },
+            },
+            background,
+        )
+    });
+    worker.update(cx, |worker, _| worker.hold_for_test());
+    worker
+}
+
+fn signed_in_account(id: &str, epoch: u64) -> ShareAccount {
+    ShareAccount {
+        state: ShareAccountState::SignedIn,
+        user: Some(ShareIdentity {
+            id: id.into(),
+            name: format!("Fixture {id}"),
+            username: id.into(),
+        }),
+        expires_at: None,
+        account_epoch: epoch,
+    }
+}
+
+#[gpui::test]
+fn dismissing_a_queued_login_discards_the_credentials_and_leaves_the_helper_warm(
+    cx: &mut TestAppContext,
+) {
+    use super::worker::Job;
+
+    crate::test_support::init(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let body = cx.new(|_| Empty);
+        Root::new(body, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(window.into(), cx);
+    view.update(|window, cx| {
+        let worker = held_worker(folder.path(), cx);
+        let dialog = mount(Some(worker.clone()), None, window, cx);
+        dialog.update(cx, |this, cx| {
+            this.ready = true;
+            this.tab = Tab::Manage;
+            this.email.update(cx, |input, cx| {
+                input.set_value("fixture@example.test", window, cx)
+            });
+            this.password
+                .update(cx, |input, cx| input.set_value("fixture-only", window, cx));
+            this.sign_in(window, cx);
+            assert!(matches!(this.write, Some(super::Write::SignIn)));
+            assert!(this.password.read(cx).value().is_empty());
+            this.dismiss(window, cx);
+            assert!(this.id.is_none());
+        });
+        let jobs = worker.update(cx, |worker, cx| worker.take_ready_for_test(cx));
+        assert!(matches!(jobs.as_slice(), [Job::Share(ShareRequest::Close)]));
+    });
+}
+
+#[gpui::test]
+fn dismissing_dispatched_login_retires_client_before_reopen_and_keeps_uncertainty(
+    cx: &mut TestAppContext,
+) {
+    use super::worker::Job;
+
+    crate::test_support::init(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let body = cx.new(|_| Empty);
+        Root::new(body, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(window.into(), cx);
+    view.update(|window, cx| {
+        let worker = held_worker(folder.path(), cx);
+        let dialog = mount(Some(worker.clone()), None, window, cx);
+        let key = resource(18).key();
+        worker.update(cx, |worker, _| {
+            worker
+                .uncertain
+                .insert("previous-owner".into(), Uncertain::Remove(key));
+        });
+        dialog.update(cx, |this, cx| {
+            this.requests.pending.clear();
+            this.write = Some(super::Write::SignIn);
+            this.request(
+                Lane::Write,
+                Job::SignIn {
+                    owner: cx.entity_id(),
+                    email: "fixture@example.test".into(),
+                    password: "fixture-only".into(),
+                },
+                |_, _, _, _| panic!("A retired login reply reached its former dialog"),
+                cx,
+            );
+        });
+        let (job, finish) = worker
+            .update(cx, |worker, cx| worker.take_dispatched_for_test(cx))
+            .unwrap();
+        assert!(matches!(job, Job::SignIn { owner, .. } if owner == dialog.entity_id()));
+        worker.update(cx, |worker, _| {
+            worker.hold_sign_in_for_test(dialog.entity_id())
+        });
+        dialog.update(cx, |this, cx| this.dismiss(window, cx));
+
+        let replacement = mount(Some(worker.clone()), None, window, cx);
+        replacement.update(cx, |this, cx| this.connect(cx));
+        finish(
+            Ok(super::Reply::Share(
+                blue_host::libraries::ShareResponse::Account(signed_in_account("retired-owner", 1)),
+            )),
+            cx,
+        );
+        assert!(!replacement.read(cx).signed_in());
+        let jobs = worker.update(cx, |worker, cx| worker.take_ready_for_test(cx));
+        assert!(matches!(
+            jobs.as_slice(),
+            [
+                Job::RetireLogin,
+                Job::Share(ShareRequest::Close),
+                Job::Share(ShareRequest::Open)
+            ]
+        ));
+        assert!(matches!(
+            worker.read(cx).uncertain.get("previous-owner").copied(),
+            Some(Uncertain::Remove(target)) if target == key
+        ));
+    });
+}
+
+#[gpui::test]
+fn replacing_an_account_clears_only_private_state_and_fences_old_replies(cx: &mut TestAppContext) {
+    use super::{Reply, worker::Job};
+    use blue_host::libraries::{ShareOutcome, ShareResponse};
+
+    crate::test_support::init(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let body = cx.new(|_| Empty);
+        Root::new(body, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(window.into(), cx);
+    let (dialog, old_mine, old_mutation, key) = view.update(|window, cx| {
+        let worker = held_worker(folder.path(), cx);
+        let dialog = mount(Some(worker.clone()), None, window, cx);
+        let key = resource(7).key();
+        dialog.update(cx, |this, cx| {
+            this.ready = true;
+            this.set_account(signed_in_account("A", 1), window, cx);
+            this.tab = Tab::Manage;
+            this.selected = Some(key);
+            this.public.items.push(resource(7));
+            this.mine.items.push(resource(7));
+            this.owned = Some(key);
+            this.review_remove(window, cx);
+            assert!(this.review_account.is_some());
+            this.request(
+                Lane::Mine,
+                Job::Share(ShareRequest::Mine {
+                    kind: key.kind,
+                    before_id: None,
+                }),
+                |_, _, _, _| panic!("An old private reply reached the replacement account"),
+                cx,
+            );
+        });
+        let (_, old_mine) = worker
+            .update(cx, |worker, cx| worker.take_dispatched_for_test(cx))
+            .unwrap();
+        dialog.update(cx, |this, cx| {
+            // Refreshing display metadata in the same epoch keeps valid private state.
+            let mut renamed = signed_in_account("A", 1);
+            renamed.user.as_mut().unwrap().name = "Updated display name".into();
+            this.set_account(renamed, window, cx);
+            assert!(this.review.is_some());
+            assert_eq!(this.mine.items.len(), 1);
+
+            // Reauthenticating as the same identity retires owner-only views.
+            this.set_account(signed_in_account("A", 2), window, cx);
+            assert!(this.mine.items.is_empty());
+            assert!(this.owned.is_none());
+            assert!(this.review.is_none());
+            assert!(this.review_account.is_none());
+            assert_eq!(this.public.items.len(), 1);
+            assert_eq!(this.selected, Some(key));
+            this.write = Some(super::Write::Remove);
+            this.request(
+                Lane::Write,
+                Job::Share(ShareRequest::Remove { key }),
+                |_, _, _, _| panic!("An old mutation reply reached the replacement account"),
+                cx,
+            );
+        });
+        let (_, old_mutation) = worker
+            .update(cx, |worker, cx| worker.take_dispatched_for_test(cx))
+            .unwrap();
+
+        dialog.update(cx, |this, cx| {
+            this.set_account(signed_in_account("A", 3), window, cx);
+            this.mine_complete = true;
+            this.mine.cursor = Some(5);
+        });
+        (dialog, old_mine, old_mutation, key)
+    });
+    view.cx.update(|cx| {
+        old_mine(
+            Ok(Reply::Share(ShareResponse::Page(SharePage {
+                items: vec![resource(7)],
+                next_before_id: None,
+            }))),
+            cx,
+        );
+        old_mutation(
+            Err(super::worker::Failure::Remote(
+                blue_host::libraries::ShareError {
+                    code: "unconfirmed".into(),
+                    message: "Fixture operation unconfirmed".into(),
+                    outcome: Some(ShareOutcome::Unknown),
+                    status: None,
+                    retry_after_seconds: None,
+                },
+            )),
+            cx,
+        );
+    });
+    view.update(|window, cx| {
+        dialog.update(cx, |this, cx| {
+            assert!(!this.mutation_available());
+            assert!(!this.mine_complete);
+            assert!(this.mine.cursor.is_none());
+            assert!(matches!(this.uncertain, Some(Uncertain::Remove(target)) if target == key));
+            this.set_account(signed_in_account("B", 4), window, cx);
+            assert_eq!(this.account_scope().unwrap().owner, "B");
+            assert!(this.mine.items.is_empty());
+            assert!(this.uncertain.is_none());
+            assert!(this.write.is_none());
+            assert_eq!(this.public.items.len(), 1);
+            this.set_account(signed_in_account("A", 5), window, cx);
+            assert!(matches!(this.uncertain, Some(Uncertain::Remove(target)) if target == key));
+        });
+    });
+}
+
+#[gpui::test]
+fn sign_out_timeout_keeps_remote_warning_until_explicit_retry(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let body = cx.new(|_| Empty);
+        Root::new(body, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(window.into(), cx);
+    let (worker, dialog, complete) = view.update(|window, cx| {
+        let worker = held_worker(folder.path(), cx);
+        let dialog = mount(Some(worker.clone()), None, window, cx);
+        dialog.update(cx, |this, cx| {
+            this.ready = true;
+            this.set_account(signed_in_account("A", 1), window, cx);
+            this.tab = Tab::Manage;
+            this.sign_out(window, cx);
+        });
+        let (job, complete) = worker
+            .update(cx, |worker, cx| worker.take_dispatched_for_test(cx))
+            .unwrap();
+        assert!(matches!(
+            job,
+            super::worker::Job::Share(ShareRequest::SignOut)
+        ));
+        (worker, dialog, complete)
+    });
+    view.cx.update(|cx| {
+        complete(
+            Err(super::worker::Failure::Host(
+                blue_host::libraries::Error::Timeout,
+            )),
+            cx,
+        );
+        let state = dialog.read(cx);
+        assert!(!state.ready && !state.signed_in());
+        assert!(state.open_error.is_some());
+        assert!(
+            state
+                .account_notice
+                .as_ref()
+                .unwrap()
+                .contains("Remote revocation")
+        );
+        assert!(!state.busy(Lane::Open));
+        assert!(
+            worker
+                .update(cx, |worker, cx| worker.take_ready_for_test(cx))
+                .is_empty()
+        );
     });
 }
