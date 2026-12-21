@@ -65,3 +65,33 @@ test(
     assert.equal(project.saveXml(), saved);
   },
 );
+
+test('Blue Live script source survives save and rejects invalid edits', options, (t) => {
+  const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+  const project = new BlueProject(bindings);
+  t.after(() => project.close());
+  const fixture = new URL('../fixtures/scheduled-piano-roll.blue', import.meta.url);
+  assert.ok(project.load(readFileSync(fixture, 'utf8'), 'live.blue', 'live').ok);
+  const patch = (edit) => {
+    const { document, revision } = project.blueLive();
+    return { document, revision, edit };
+  };
+  for (const [row, objectType] of ['pythonObject', 'javaScriptObject'].entries()) {
+    const slot = { column: 0, row };
+    assert.ok(project.applyBlueLive(patch({ kind: 'createSoundObject', slot, objectType })));
+    const cell = project.blueLive().cells.find((cell) => cell.slot.row === row);
+    const text = 'line 1\n\tline 2 & more';
+    const stale = patch({ kind: 'setScriptText', id: cell.id, text });
+    assert.ok(project.applyBlueLive(stale));
+    assert.throws(() => project.applyBlueLive(stale), /stale/i);
+    const before = project.saveXml();
+    assert.throws(() =>
+      project.applyBlueLive(patch({ kind: 'setScriptText', id: cell.id, text: '\0' })),
+    );
+    assert.equal(project.saveXml(), before);
+    assert.equal(project.blueLive().cells.find((item) => item.id === cell.id).scriptText, text);
+  }
+  const saved = project.saveXml();
+  assert.ok(project.load(saved, 'live.blue', 'reopened').ok);
+  assert.equal(project.saveXml(), saved);
+});

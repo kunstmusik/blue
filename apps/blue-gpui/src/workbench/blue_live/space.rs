@@ -482,7 +482,7 @@ impl BlueLive {
         if self.target.as_ref() != Some(&target) {
             if self.score.as_ref().is_some_and(|draft| draft.dirty(cx)) {
                 self.report(
-                    "Apply or revert the current score before selecting another cell.",
+                    "Apply or revert the current Live source before selecting another cell.",
                     cx,
                 );
                 return false;
@@ -574,6 +574,9 @@ impl BlueLive {
                     "Edit GenericScore",
                     Some(Action::EditScore(cell.id.clone())),
                 ));
+            }
+            if cell.script_text.is_some() {
+                editor.push(("Edit Script", Some(Action::EditScore(cell.id.clone()))));
             }
             if !cell.kind.is_empty() {
                 editor.push(("Rename…", Some(Action::Rename(cell.id.clone()))));

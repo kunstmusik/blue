@@ -244,7 +244,17 @@ impl BlueLive {
         let weak = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = host.update(cx, |_, window, cx| {
-                let _ = weak.update(cx, |this, cx| this.sync_fields(window, cx));
+                let _ = weak.update(cx, |this, cx| {
+                    let current = this.owner.upgrade().is_some_and(|owner| {
+                        let owner = owner.read(cx);
+                        owner.pane_for(PanelKey::BlueLive, cx).is_some_and(|pane| {
+                            owner.panel_window(pane.entity_id().into(), cx) == host
+                        })
+                    });
+                    if current && this.host == host && window.window_handle() == host {
+                        this.sync_fields(window, cx);
+                    }
+                });
             });
         });
         cx.notify();
@@ -482,6 +492,7 @@ impl BlueLive {
             && !matches!(
                 &edit,
                 BlueLiveEdit::SetScoreText { .. }
+                    | BlueLiveEdit::SetScriptText { .. }
                     | BlueLiveEdit::SetLiveCode { .. }
                     | BlueLiveEdit::SetTempo { .. }
                     | BlueLiveEdit::SetRepeat { .. }

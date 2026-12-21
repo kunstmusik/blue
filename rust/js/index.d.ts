@@ -206,6 +206,7 @@ export type BlueLiveCell = {
   name: string;
   kind: string;
   scoreText: string | null;
+  scriptText: string | null;
 };
 export type BlueLiveSet = { name: string; ids: string[] };
 export type BlueLiveSnapshot = {
@@ -244,6 +245,7 @@ export type BlueLiveEdit =
   | { kind: 'paste'; xml: string; slot: BlueLiveSlot }
   | { kind: 'setEnabled'; id: string; enabled: boolean }
   | { kind: 'setScoreText'; id: string; text: string }
+  | { kind: 'setScriptText'; id: string; text: string }
   | { kind: 'clear'; id: string }
   | { kind: 'move' | 'copy'; id: string; slot: BlueLiveSlot }
   | { kind: 'insertRow' | 'removeRow' | 'insertColumn' | 'removeColumn'; index: number }

@@ -39,6 +39,7 @@ pub struct BlueLiveCell {
     pub name: String,
     pub kind: String,
     pub score_text: Option<String>,
+    pub script_text: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -143,6 +144,10 @@ pub enum BlueLiveEdit {
         id: String,
         text: String,
     },
+    SetScriptText {
+        id: String,
+        text: String,
+    },
     Clear {
         id: String,
     },
@@ -206,6 +211,7 @@ impl BlueLiveEdit {
             Self::Cut { .. } => "Cut Live SoundObject",
             Self::SetEnabled { .. } => "Change Live Cell Enablement",
             Self::SetScoreText { .. } => "Edit Live Score",
+            Self::SetScriptText { .. } => "Edit Live Script",
             Self::Clear { .. } => "Remove Live SoundObject",
             Self::Move { .. } => "Move Live SoundObject",
             Self::Paste { .. } => "Paste Live SoundObject",
@@ -250,6 +256,7 @@ enum Action {
     Move(BlueLiveSlot, BlueLiveSlot),
     Enabled(Vec<(BlueLiveSlot, bool)>),
     ScoreText(BlueLiveSlot, String),
+    ScriptText(BlueLiveSlot, String),
     Name(BlueLiveSlot, String),
     Row(usize, Option<Vec<Cell>>),
     Column(usize, Option<Vec<Cell>>),
@@ -292,6 +299,11 @@ impl ProjectDocument {
                         .sound
                         .as_ref()
                         .and_then(|sound| sound.clip_score_text())
+                        .map(str::to_owned),
+                    script_text: cell
+                        .sound
+                        .as_ref()
+                        .and_then(|sound| sound.live_script_text())
                         .map(str::to_owned),
                 })
                 .collect(),
@@ -478,6 +490,19 @@ impl LiveData {
                 check_text(text)?;
                 Action::ScoreText(slot, text.clone())
             }
+            SetScriptText { id, text } => {
+                let (slot, object) = self.locate(id)?;
+                let old = object
+                    .sound
+                    .as_ref()
+                    .and_then(|sound| sound.live_script_text())
+                    .ok_or(EditError::UnsupportedBlueLiveObject)?;
+                if old == text {
+                    return Ok(None);
+                }
+                check_text(text)?;
+                Action::ScriptText(slot, text.clone())
+            }
             Clear { id } | Cut { id } => Action::Cell(self.locate(id)?.0, Box::new(None)),
             Move { id, slot } => {
                 let (from, _) = self.locate(id)?;
@@ -607,6 +632,14 @@ impl LiveData {
                     .and_then(|object| object.sound.as_mut())
                     .and_then(|sound| sound.clip_score_text_mut())
                     .expect("history owns this GenericScore");
+                mem::swap(text, value);
+            }
+            Action::ScriptText(slot, value) => {
+                let text = self.bins[slot.column][slot.row]
+                    .as_mut()
+                    .and_then(|object| object.sound.as_mut())
+                    .and_then(|sound| sound.live_script_text_mut())
+                    .expect("history owns this Live script");
                 mem::swap(text, value);
             }
             Action::Name(slot, value) => {

@@ -8,6 +8,7 @@ use gpui_kit::component::{
 enum Kind {
     LiveCode,
     Score(String),
+    Script(String),
 }
 
 pub(super) struct Draft {
@@ -49,10 +50,12 @@ impl Draft {
         let owner = cx.weak_entity();
         cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
-                .language(crate::csound::LANGUAGE)
                 .line_number(true)
                 .soft_wrap(false)
                 .default_value(text.to_owned());
+            if !matches!(kind, Kind::Script(_)) {
+                editor = editor.language(crate::csound::LANGUAGE);
+            }
             if matches!(kind, Kind::LiveCode) {
                 let source = cx.entity_id();
                 let cache = Cache::default();
@@ -93,6 +96,7 @@ impl Draft {
         match &self.kind {
             Kind::LiveCode => Some(&projection.data.live_code_text),
             Kind::Score(id) => projection.by_id(id)?.score_text.as_deref(),
+            Kind::Script(id) => projection.by_id(id)?.script_text.as_deref(),
         }
     }
 
@@ -100,6 +104,10 @@ impl Draft {
         match &self.kind {
             Kind::LiveCode => BlueLiveEdit::SetLiveCode { text },
             Kind::Score(id) => BlueLiveEdit::SetScoreText {
+                id: id.clone(),
+                text,
+            },
+            Kind::Script(id) => BlueLiveEdit::SetScriptText {
                 id: id.clone(),
                 text,
             },
@@ -183,10 +191,10 @@ impl BlueLive {
             if !self
                 .score
                 .as_ref()
-                .is_some_and(|draft| matches!(&draft.kind, Kind::Score(current) if current == &id))
+                .is_some_and(|draft| matches!(&draft.kind, Kind::Score(current) | Kind::Script(current) if current == &id))
             {
                 self.report(
-                    "Apply or revert the open Live score draft before editing another cell.",
+                    "Apply or revert the open Live source draft before editing another cell.",
                     cx,
                 );
                 return;
@@ -195,16 +203,17 @@ impl BlueLive {
             let Some(view) = self.projection.as_ref() else {
                 return;
             };
-            let Some(text) = view.by_id(&id).and_then(|cell| cell.score_text.clone()) else {
+            let Some(cell) = view.by_id(&id) else {
                 return;
             };
-            self.score = Some(Draft::new(
-                Kind::Score(id),
-                &scope.document,
-                text,
-                window,
-                cx,
-            ));
+            let (kind, text) = if let Some(text) = &cell.score_text {
+                (Kind::Score(id), text.clone())
+            } else if let Some(text) = &cell.script_text {
+                (Kind::Script(id), text.clone())
+            } else {
+                return;
+            };
+            self.score = Some(Draft::new(kind, &scope.document, text, window, cx));
         }
         self.focus_score(window, cx);
         cx.notify();
@@ -290,7 +299,10 @@ impl BlueLive {
         let caption = if code {
             "Use Cmd/Ctrl+Enter to evaluate in Project Audio. Apply saves the draft."
         } else {
-            "GenericScore"
+            match &draft.kind {
+                Kind::Script(_) => "Live script source",
+                _ => "GenericScore",
+            }
         };
         div()
             .id(if code {
@@ -320,6 +332,8 @@ impl BlueLive {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .child(Editor::new(&draft.input).size_full().aria_label(if code {
                         "Blue Live code editor"
+                    } else if matches!(&draft.kind, Kind::Script(_)) {
+                        "Live script editor"
                     } else {
                         "Live score editor"
                     })),

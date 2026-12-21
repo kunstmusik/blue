@@ -473,3 +473,105 @@ fn zero_duration_live_cut_remains_local_and_cannot_reuse_a_score_copy(cx: &mut T
             .is_none()
     }));
 }
+
+#[gpui::test]
+fn live_script_draft_applies_through_history(cx: &mut TestAppContext) {
+    use blue_data::project::{BlueLiveEdit, BlueLiveSlot, BlueLiveSoundType, ProjectOperation};
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let project = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            let project = project.clone();
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            project
+        })
+    });
+    view.run_until_parked();
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let doc = document(&project, cx).unwrap();
+            let op =
+                ProjectOperation::BlueLive(doc.blue_live_patch(BlueLiveEdit::CreateSoundObject {
+                    slot: BlueLiveSlot { column: 0, row: 0 },
+                    object_type: BlueLiveSoundType::PythonObject,
+                    expected_id: None,
+                }));
+            assert!(shell.apply_project_command(Command::from(op), window, cx));
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "blue-live-cell-0-0");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert!(view.debug_bounds("blue-live-score-editor").is_some());
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    let original = cx.read(|cx| {
+        document(&project, cx).unwrap().blue_live().unwrap().cells[0]
+            .script_text
+            .clone()
+    });
+    view.simulate_input("discard this draft");
+    click(&mut view, "blue-live-revert-text");
+    assert_eq!(
+        cx.read(
+            |cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0]
+                .script_text
+                .clone()
+        ),
+        original
+    );
+    click(&mut view, "blue-live-cell-0-0");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("notes = []\n# draft");
+    click(&mut view, "blue-live-apply-text");
+    assert_eq!(
+        cx.read(
+            |cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0]
+                .script_text
+                .clone()
+        )
+        .as_deref(),
+        Some("notes = []\n# draft")
+    );
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Undo, window, cx));
+        })
+    });
+    assert_eq!(
+        cx.read(
+            |cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0]
+                .script_text
+                .clone()
+        ),
+        original
+    );
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Redo, window, cx));
+        })
+    });
+    assert_eq!(
+        cx.read(
+            |cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0]
+                .script_text
+                .clone()
+        )
+        .as_deref(),
+        Some("notes = []\n# draft")
+    );
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}

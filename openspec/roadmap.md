@@ -330,7 +330,7 @@ Use the Phase 165 findings to set priorities. Before expanding the Workbench, re
 #### Live performance and desktop workflows
 
 - **[Phase 171](specs/desktop-workbench/evidence.md#phase-171-selected-clip-playback-check). Clips.** Standalone scene or cell check against the supported native launcher. Expanded editors, media, and parameterized graphs remain open.
-- **Phase 172. Blue Live.** Expand inline editing and managed triggering. Exercise Track-owned voices, shared audition handoff and release on cancellation.
+- **[Phase 172](specs/desktop-workbench/evidence.md#phase-172-inline-live-script-source). Blue Live.** Source-only editing of scripted cells and scoped history. Broader Track-owned voices and managed triggering remain open.
 - **Phase 173. Live mixer and Orchestra.** Qualify pan, pre-fader sends, additional replacement types, parameterized effects and routing changes individually. Require measured audio, rejected updates without partial publication and recovery for each capability.
 - **Phase 174. Program Settings.** Verify audio input, driver-specific options, utility paths and persistent MIDI import preferences after restart and when devices are unavailable.
 - **Phase 175. Editor integrations.** Complete Code Repository destinations, contextual help, snippets and evaluation behavior across focused editors.

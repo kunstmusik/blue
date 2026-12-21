@@ -461,3 +461,79 @@ fn live_copy_keeps_seconds_and_normalizes_score_clipboard_in_project_tempo() {
             .contains(r#"<subjectiveDuration type="SECONDS">"#)
     );
 }
+
+#[test]
+fn live_script_sources_are_reversible_and_preserve_other_fields() {
+    use blue_data::project::BlueLiveSoundType;
+    for kind in [
+        BlueLiveSoundType::PythonObject,
+        BlueLiveSoundType::JavaScriptObject,
+    ] {
+        let mut doc = load(FIXTURE);
+        edit(
+            &mut doc,
+            BlueLiveEdit::CreateSoundObject {
+                slot: slot(0, 0),
+                object_type: kind,
+                expected_id: None,
+            },
+        );
+        let seeded =
+            save(&doc).replace("onLoadProcessable=\"false\"", "onLoadProcessable=\"true\"");
+        assert!(seeded.contains("onLoadProcessable=\"true\""));
+        let mut doc = load(&seeded);
+        let cell = doc.blue_live().unwrap().cells[0].clone();
+        let before = save(&doc);
+        let inverse = edit(
+            &mut doc,
+            BlueLiveEdit::SetScriptText {
+                id: cell.id.clone(),
+                text: "first\n\tsecond & third".into(),
+            },
+        );
+        let changed = save(&doc);
+        assert!(changed.contains("onLoadProcessable=\"true\""));
+        assert_eq!(
+            doc.blue_live().unwrap().cells[0].script_text.as_deref(),
+            Some("first\n\tsecond & third")
+        );
+        let redo = doc.replay(&inverse).unwrap().inverse;
+        assert_eq!(save(&doc), before);
+        doc.replay(&redo).unwrap();
+        assert_eq!(save(&doc), changed);
+        let reopened = load(&changed);
+        assert_eq!(
+            reopened.blue_live().unwrap().cells[0]
+                .script_text
+                .as_deref(),
+            Some("first\n\tsecond & third")
+        );
+    }
+}
+
+#[test]
+fn retained_clojure_live_source_is_editable_and_reversible() {
+    let xml = FIXTURE.replace("</blueData>", r#"<liveData><liveObjectBins columns="1" rows="1"><bin><liveObject uniqueId="clj"><enabled>false</enabled><soundObject type="blue.clojure.soundObject.ClojureObject" onLoadProcessable="true"><name>Clojure</name><clojureCode>(def score "i1 0 1")</clojureCode></soundObject></liveObject></bin></liveObjectBins></liveData></blueData>"#);
+    let mut doc = load(&xml);
+    let cell = doc.blue_live().unwrap().cells[0].clone();
+    let before = save(&doc);
+    let inverse = edit(
+        &mut doc,
+        BlueLiveEdit::SetScriptText {
+            id: cell.id,
+            text: "(def score \"i2 0 1\")".into(),
+        },
+    );
+    let after = save(&doc);
+    assert!(after.contains("onLoadProcessable=\"true\""));
+    assert_eq!(
+        load(&after).blue_live().unwrap().cells[0]
+            .script_text
+            .as_deref(),
+        Some("(def score \"i2 0 1\")")
+    );
+    let redo = doc.replay(&inverse).unwrap().inverse;
+    assert_eq!(save(&doc), before);
+    doc.replay(&redo).unwrap();
+    assert_eq!(save(&doc), after);
+}

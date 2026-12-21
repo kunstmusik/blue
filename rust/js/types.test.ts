@@ -138,6 +138,12 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyBlueLive({ ...liveEdit, edit: { kind: 'cut', id: 'cell' } });
       project.applyBlueLive({
         ...liveEdit,
+        edit: { kind: 'setScriptText', id: 'cell', text: 'notes = []' },
+      });
+      const liveScript: string | null | undefined = live.cells[0]?.scriptText;
+      void liveScript;
+      project.applyBlueLive({
+        ...liveEdit,
         // @ts-expect-error Replacing an occupied Live cell requires its captured identity.
         edit: { kind: 'createSoundObject', slot, objectType: 'pianoRoll' },
       });

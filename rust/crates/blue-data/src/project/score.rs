@@ -1213,6 +1213,20 @@ impl Object {
         Some(copy)
     }
 
+    pub(super) fn live_script_text(&self) -> Option<&str> {
+        match &self.content {
+            Content::Script { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+
+    pub(super) fn live_script_text_mut(&mut self) -> Option<&mut String> {
+        match &mut self.content {
+            Content::Script { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+
     pub(super) fn clip_score_text(&self) -> Option<&str> {
         match &self.content {
             Content::Generic(text) => Some(text),
