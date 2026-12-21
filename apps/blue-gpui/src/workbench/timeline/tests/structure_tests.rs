@@ -648,6 +648,124 @@ fn audio_clip_create_reobserves_missing_source_and_rebases_saved_text(cx: &mut T
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
 
+#[gpui::test]
+fn score_copy_on_import_keeps_relative_collisions_available_through_reopen_and_history(
+    cx: &mut TestAppContext,
+) {
+    use crate::{Input, test_support};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("study.blue");
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let first_file = first.path().join("sample.wav");
+    let second_file = second.path().join("sample.wav");
+    test_support::write_track_wave(&first_file, 1000, 2000);
+    test_support::write_track_wave(&second_file, 3000, 4000);
+    std::fs::write(
+        &path,
+        test_support::TRACK_MEDIA.replace(
+            "<projectProperties>",
+            "<projectProperties><mediaFolder>Project Media</mediaFolder><copyToMediaFileOnImport>true</copyToMediaFileOnImport>",
+        ),
+    ).unwrap();
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(
+            path.clone(),
+            true,
+            None,
+            Some(root.clone()),
+        )),
+    );
+    let project = cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        project.clone()
+    });
+    let original = view.debug_bounds("timeline-clip-0-0-0").unwrap().center();
+    let imported = |editor: &ProjectEditor| {
+        editor.history().unwrap().document().keyed_score_timeline()[0].layers[0].clips[1].clone()
+    };
+    let media = root.join("Project Media");
+    right_click(&mut view, original + point(px(200.), px(0.)));
+    click(&mut view, "score-add-audio-clip");
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+    assert!(!media.exists());
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+
+    right_click(&mut view, original + point(px(200.), px(0.)));
+    click(&mut view, "score-add-audio-clip");
+    cx.simulate_path_prompt_response(|_| Some(vec![first_file.clone()]));
+    view.run_until_parked();
+    let created = cx.read(|cx| imported(project.read(cx)));
+    assert_eq!(created.media.path, "Project Media/sample.wav");
+
+    let from = view.debug_bounds("timeline-clip-0-0-1").unwrap().center();
+    right_click(&mut view, from);
+    click(&mut view, "score-relink-audio");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![second_file.clone()]));
+    view.run_until_parked();
+    assert_eq!(std::fs::read_dir(&media).unwrap().count(), 1);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| imported(project.read(cx))), created);
+
+    right_click(&mut view, from);
+    click(&mut view, "score-relink-audio");
+    cx.simulate_path_prompt_response(|_| Some(vec![second_file.clone()]));
+    view.run_until_parked();
+    let relinked = cx.read(|cx| imported(project.read(cx)));
+    assert_eq!(relinked.key, created.key);
+    assert_eq!(relinked.media.path, "Project Media/sample-001.wav");
+    assert_eq!(
+        std::fs::read(media.join("sample.wav")).unwrap(),
+        std::fs::read(&first_file).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(media.join("sample-001.wav")).unwrap(),
+        std::fs::read(&second_file).unwrap()
+    );
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    drop(first);
+    drop(second);
+    let reopened = ProjectEditor::with_runtime(path, true, None, Some(root.clone()));
+    assert_eq!(imported(&reopened).media, relinked.media);
+    assert!(
+        blue_host::read_track_waveform(
+            &relinked.media.path,
+            &blue_host::Options {
+                audio_root: Some(root),
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        assert_eq!(imported(editor), created);
+        assert!(editor.history().unwrap().dirty());
+    });
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        assert_eq!(imported(editor), relinked);
+        assert!(!editor.history().unwrap().dirty());
+    });
+    assert_eq!(std::fs::read_dir(media).unwrap().count(), 2);
+}
+
 fn selected_content(
     project: &Entity<ProjectEditor>,
     cx: &App,

@@ -86,6 +86,8 @@ export interface ProjectBindings {
     machineSound(target: string): string;
     soundObjectContent(target: string): string;
     applySoundObject(input: string): boolean;
+    repairableAudioPaths(): string;
+    applyAudioRepair(input: string): boolean;
     applyAudioClip(input: string): boolean;
     patternGrid(target: string): string;
     patternGridTargets(): string;
@@ -1076,6 +1078,17 @@ export interface ScoreObjectPropertiesPatch {
   revision: number;
   target: string;
   op: ScoreObjectPropertyEdit;
+}
+
+export interface AudioRepairPatch {
+  document: string;
+  revision: number;
+  replacements: {
+    originalPath: string;
+    replacementPath: string;
+    channels: 1 | 2;
+    durationSeconds: number;
+  }[];
 }
 
 export interface AudioClipPatch {
@@ -2093,6 +2106,10 @@ export class BlueProject {
   machineSound(target: string): MachineSound;
   soundObjectContent(target: string): SoundObjectContent;
   applySoundObject(patch: SoundObjectPatch): boolean;
+  /** Lists distinct references without reading the filesystem. */
+  repairableAudioPaths(): string[];
+  /** The caller verifies replacement paths and audio metadata. */
+  applyAudioRepair(patch: AudioRepairPatch): boolean;
   applyAudioClip(patch: AudioClipPatch): boolean;
   patternGrid(target: string): PatternGridProjection;
   patternGridTargets(): PatternGridTarget[];

@@ -123,6 +123,7 @@ pub enum ProjectOperation {
     BlueLive(super::BlueLivePatch),
     Clips(super::ClipsPatch),
     AudioClip(super::AudioClipPatch),
+    AudioRepair(super::AudioRepairPatch),
     ClipsPlacement(super::ClipsPlacementPatch),
     ProjectOpcode(super::ProjectOpcodePatch),
     ProjectOpcodeDefinition(super::ProjectOpcodeDefinitionPatch),
@@ -160,6 +161,7 @@ pub enum ChangeKind {
     BlueLive,
     Clips,
     AudioClip,
+    AudioAssetsRelinked,
     AudioClipMedia {
         previous: String,
         current: String,
@@ -245,6 +247,7 @@ enum UndoOperation {
         action: AudioClipAction,
     },
     ClipsPlacement(ClipsPlacementAction),
+    AudioRepair(super::score::audio_repair::AudioRepairAction),
     ProjectOpcode {
         id: String,
         text: ProjectOpcodeText,
@@ -344,6 +347,10 @@ impl ProjectOperation {
                     action: AudioClipAction::Edit(patch.op),
                 },
             ),
+            Self::AudioRepair(patch) => {
+                let (document, revision, edit) = patch.into_parts();
+                (document, revision, UndoOperation::AudioRepair(edit))
+            }
             Self::ClipsPlacement(patch) => (
                 patch.document,
                 patch.revision,
@@ -553,6 +560,7 @@ impl ProjectDocument {
             UndoOperation::BlueLive(action) => self.swap_blue_live(action)?,
             UndoOperation::Clips(action) => self.swap_clips(action)?,
             UndoOperation::AudioClip { target, action } => self.swap_audio_clip(target, action)?,
+            UndoOperation::AudioRepair(action) => self.swap_audio_repair(action)?,
             UndoOperation::ClipsPlacement(action) => self.swap_clips_placement(action)?,
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,
             UndoOperation::ProjectOpcodeDefinition(action) => {

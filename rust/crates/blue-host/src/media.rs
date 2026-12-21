@@ -1,6 +1,6 @@
 //! Track previews inspect authorized WAV headers. Missing files mean an
 //! unknown layout until an actual playback request requires the asset.
-use super::{HostReply, Options, resolve};
+use super::{HostReply, Options, resolve, resolve_audio_path};
 use std::collections::HashMap;
 
 mod prepared;
@@ -8,7 +8,9 @@ mod preview;
 mod waveform;
 pub use prepared::{PreparedTrackMedia, TrackMediaPreparationError, prepare_track_media};
 pub use preview::{AUDIO_PREVIEW_WAV, AudioPreview, prepare_audio_preview};
-pub use waveform::{AudioWaveform, TrackAudioFile, read_track_waveform, select_track_audio};
+pub use waveform::{
+    AudioWaveform, TrackAudioFile, read_track_waveform, select_track_audio, select_track_audio_open,
+};
 
 /// No runtime or project code runs here. Pass the canonical directory
 /// selected on launch, including for subsequent probes.
@@ -29,6 +31,25 @@ pub fn observe_audio(paths: &[String], options: &Options) -> HashMap<String, u32
         }
     }
     channels
+}
+
+/// Report unresolved references under the current grant. No decoding or
+/// project execution occurs. A cancelled scan never returns a partial result.
+pub fn unresolved_audio_paths(paths: &[String], options: &Options) -> Result<Vec<String>, String> {
+    let root = options
+        .audio_root
+        .as_deref()
+        .filter(|root| root.is_absolute())
+        .ok_or("Audio access disabled")?;
+    let mut unresolved = Vec::new();
+    for path in paths {
+        options.check()?;
+        if resolve_audio_path(root, path).is_err() {
+            unresolved.push(path.clone());
+        }
+    }
+    options.check()?;
+    Ok(unresolved)
 }
 
 pub(super) struct Media {

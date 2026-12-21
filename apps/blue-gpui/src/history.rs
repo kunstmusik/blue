@@ -306,6 +306,7 @@ impl ProjectHistory {
             ChangeKind::Freeze { .. }
                 | ChangeKind::SoundObject
                 | ChangeKind::AudioClipMedia { .. }
+                | ChangeKind::AudioAssetsRelinked
                 | ChangeKind::Clips
                 | ChangeKind::Structure(_)
                 | ChangeKind::Selection(_)
@@ -340,6 +341,7 @@ impl ProjectHistory {
             | ChangeKind::ObjectProperties
             | ChangeKind::AudioClip
             | ChangeKind::AudioClipMedia { .. }
+            | ChangeKind::AudioAssetsRelinked
             | ChangeKind::Freeze { .. }
             | ChangeKind::PatternGrid
             | ChangeKind::PianoRoll

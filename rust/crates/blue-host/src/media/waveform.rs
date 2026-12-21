@@ -75,13 +75,23 @@ pub fn select_track_audio(
     project_file: Option<&Path>,
     options: &Options,
 ) -> io::Result<TrackAudioFile> {
+    select_track_audio_open(path, project_file, options).map(|(media, _)| media)
+}
+
+/// Retain the actual authorized file inspected by the picker for an identity
+/// comparison when the user later confirms a batch of replacements.
+pub fn select_track_audio_open(
+    path: &Path,
+    project_file: Option<&Path>,
+    options: &Options,
+) -> io::Result<(TrackAudioFile, File)> {
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Choose an absolute audio path.",
         ));
     }
-    let (path, _, header) = open_audio(path, options)?;
+    let (path, file, header) = open_audio(path, options)?;
     if !matches!(header.channels, 1 | 2) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -106,11 +116,14 @@ pub fn select_track_audio(
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid audio reference."))?;
     options.check().map_err(io::Error::other)?;
-    Ok(TrackAudioFile {
-        path: authored_audio_path(reference),
-        channels: header.channels,
-        duration_seconds: duration(&header),
-    })
+    Ok((
+        TrackAudioFile {
+            path: authored_audio_path(reference),
+            channels: header.channels,
+            duration_seconds: duration(&header),
+        },
+        file,
+    ))
 }
 
 #[cfg(windows)]

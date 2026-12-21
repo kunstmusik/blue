@@ -14,6 +14,7 @@ pub(super) mod jmask;
 mod library;
 pub(super) mod line_editing;
 pub use library::ProjectSoundObject;
+pub(super) mod audio_repair;
 pub(super) mod layers;
 pub(super) mod machine;
 pub(super) mod media;

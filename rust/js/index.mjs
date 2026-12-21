@@ -739,6 +739,16 @@ export class BlueProject {
     return changed;
   }
 
+  repairableAudioPaths() {
+    return JSON.parse(this.#current().repairableAudioPaths());
+  }
+
+  applyAudioRepair(patch) {
+    const changed = this.#current().applyAudioRepair(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   applyAudioClip(patch) {
     const changed = this.#current().applyAudioClip(JSON.stringify(patch));
     if (changed) this.#active?.abort();

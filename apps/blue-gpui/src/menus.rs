@@ -125,6 +125,7 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
         Menu::new("Tools").items([
             MenuItem::action("Code Repository Editor", crate::OpenCodeRepository),
             MenuItem::action("Effects Library", crate::OpenEffectsLibrary),
+            MenuItem::action("Missing Audio Assets…", crate::OpenMissingAudioAssets),
             MenuItem::action("Blue Share", crate::OpenBlueShare),
             MenuItem::action("FTable Converter", crate::OpenFTableConverter),
             MenuItem::action(".csound7rc Editor", crate::OpenCsoundOptions),

@@ -594,6 +594,20 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Authored paths only. The embedding host decides which assets it can inspect.
+    #[wasm_bindgen(js_name=repairableAudioPaths)]
+    pub fn repairable_audio_paths(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.repairable_audio_paths())?)
+    }
+
+    /// Atomically relink authored media using metadata verified by the host.
+    #[wasm_bindgen(js_name=applyAudioRepair)]
+    pub fn apply_audio_repair(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::AudioRepair(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Create a Track AudioClip from host-verified metadata or edit a placed clip.
     #[wasm_bindgen(js_name=applyAudioClip)]
     pub fn apply_audio_clip(&mut self, patch: &str) -> Result<bool, JsError> {

@@ -2554,3 +2554,36 @@ Blue SHALL handle explicit evaluation in Global Orchestra, Global Score and Blue
 
 - **WHEN** a session is stale or unavailable
 - **THEN** the edit remains intact and the request cannot start a session or reach another project
+
+### Requirement: Batch repair of missing project audio
+
+Blue SHALL offer an explicit review of missing project audio and apply confirmed replacements together through project history.
+
+#### Scenario: Repair
+
+- **WHEN** a user confirms replacements for some missing paths
+- **THEN** one reversible edit updates matching references without changing the others
+
+#### Scenario: Dismiss
+
+- **WHEN** a picker completes after the repair session ended
+- **THEN** the project remains unchanged
+
+### Requirement: Import media into a saved Score project
+
+Blue SHALL respect the saved project's copy preference for Score Track media selection and record the resulting project-relative path.
+
+#### Scenario: Existing destination
+
+- **WHEN** a different file occupies the intended path
+- **THEN** import preserves existing content and selects a distinct name
+
+#### Scenario: History
+
+- **WHEN** the user undoes and redoes an imported recording
+- **THEN** the media stays available for replay
+
+#### Scenario: Failure
+
+- **WHEN** preparation fails
+- **THEN** the project and unrelated files remain unchanged

@@ -130,6 +130,40 @@ test(
     assert.deepEqual(track().clips[0], clip);
     assert.ok(doc.load(relinked, 'interleaved.blue', 'relinked').ok);
     assert.equal(doc.saveXml(), relinked);
+
+    const paths = doc.repairableAudioPaths();
+    assert.deepEqual(paths, ['media/take.wav', 'mono.wav', 'take.wav', 'stereo.wav']);
+    const { document, revision } = doc.patch(null, {});
+    const replace = (originalPath, replacementPath) => ({
+      originalPath,
+      replacementPath,
+      channels: 2,
+      durationSeconds: 6,
+    });
+    const first = replace(paths[0], 'mix/a.wav');
+    const second = replace('stereo.wav', 'mix/b.wav');
+    const repair = (...replacements) => doc.applyAudioRepair({ document, revision, replacements });
+    assert.equal(repair(), false);
+    assert.throws(() => repair(first, { ...second, channels: 3 }));
+    assert.throws(() => repair(first, { ...second, unknown: true }));
+    assert.throws(() => repair(first, first));
+    assert.equal(doc.saveXml(), relinked);
+    const keys = track().clips.map((clip) => clip.key);
+    assert.equal(repair(first, second), true);
+    assert.throws(() => repair(first), /stale/i);
+    assert.deepEqual(
+      track().clips.map((clip) => clip.key),
+      keys,
+    );
+    const repaired = doc.saveXml();
+    assert.ok(doc.load(repaired, 'interleaved.blue', 'repaired').ok);
+    assert.deepEqual(doc.repairableAudioPaths(), [
+      'mix/a.wav',
+      'mono.wav',
+      'take.wav',
+      'mix/b.wav',
+    ]);
+    assert.equal(doc.saveXml(), repaired);
   },
 );
 

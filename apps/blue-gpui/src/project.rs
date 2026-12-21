@@ -42,6 +42,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::ScoreTiming(p) => p.edit.label(),
             ProjectOperation::Clips(p) => p.op.label(),
             ProjectOperation::AudioClip(p) => p.op.label(),
+            ProjectOperation::AudioRepair(_) => "Relink Missing Audio",
             ProjectOperation::ClipsPlacement(p) if p.request.clip_id.is_some() => {
                 "Place Clip in Score"
             }
@@ -532,6 +533,7 @@ impl ProjectEditor {
                         | ChangeKind::Freeze { .. }
                         | ChangeKind::AudioClip
                         | ChangeKind::AudioClipMedia { .. }
+                        | ChangeKind::AudioAssetsRelinked
                         | ChangeKind::Placement
                         | ChangeKind::AutomationRange {
                             placements: true,
@@ -575,6 +577,9 @@ impl ProjectEditor {
         // Local edits can originate in an auxiliary window.
         if retargeted {
             self.identify(window);
+        }
+        if matches!(outcome.change, Some(ChangeKind::AudioAssetsRelinked)) {
+            self.invalidate_repaired_media();
         }
         let media_paths = match &outcome.change {
             Some(ChangeKind::AudioClipMedia { previous, current }) => {

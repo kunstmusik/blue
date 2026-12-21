@@ -85,6 +85,7 @@ pub use resource::{
 };
 mod score;
 pub use score::ProjectSoundObject;
+pub use score::audio_repair::{AudioRepairPatch, AudioRepairReplacement};
 pub use score::automation_range::{
     AutomationRangeLine, AutomationRangeLinePreview, AutomationRangePatch,
     AutomationRangePlacementPreview, AutomationRangePreview, AutomationRangeRow,

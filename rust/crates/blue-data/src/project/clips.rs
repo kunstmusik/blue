@@ -142,6 +142,20 @@ impl Clips {
             })
     }
 
+    pub(super) fn owned_items(&self) -> impl Iterator<Item = &Item> {
+        self.scenes
+            .iter()
+            .flat_map(|scene| &scene.cells)
+            .filter_map(|cell| Some(&cell.clip.as_ref()?.item))
+    }
+
+    pub(super) fn owned_items_mut(&mut self) -> impl Iterator<Item = &mut Item> {
+        self.scenes
+            .iter_mut()
+            .flat_map(|scene| &mut scene.cells)
+            .filter_map(|cell| Some(&mut cell.clip.as_mut()?.item))
+    }
+
     pub(super) fn audio(&self) -> impl Iterator<Item = &AudioClip> {
         self.scenes
             .iter()

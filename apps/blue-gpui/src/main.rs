@@ -83,6 +83,7 @@ gpui::actions!(
         OpenCodeRepository,
         OpenFTableConverter,
         OpenCsoundOptions,
+        OpenMissingAudioAssets,
         ShowAudioPlayer,
         ShowSoundFontViewer,
         ShowFileManager,

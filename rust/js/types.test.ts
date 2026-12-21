@@ -1756,6 +1756,22 @@ export function checkClipTimeline(project: BlueProject): [string, number, number
   return [key, slot, durationBeats];
 }
 
+export function checkAudioRepair(project: BlueProject) {
+  const { document, revision } = project.patch(null, {});
+  const [originalPath] = project.repairableAudioPaths();
+  const replacement = { originalPath, replacementPath: 'media/take.wav', durationSeconds: 2 };
+  const changed: boolean = project.applyAudioRepair({
+    document,
+    revision,
+    replacements: [{ ...replacement, channels: 2 }],
+  });
+  // @ts-expect-error Only mono and stereo sources can be supplied.
+  project.applyAudioRepair({ document, revision, replacements: [{ ...replacement, channels: 3 }] });
+  // @ts-expect-error A repair always needs the observed revision.
+  project.applyAudioRepair({ document, replacements: [] });
+  return changed;
+}
+
 export function checkClipRelink(project: BlueProject) {
   const { document, revision } = project.patch(null, {});
   const target = project.keyedScoreTimeline()[0].layers[0].clips[0].key;

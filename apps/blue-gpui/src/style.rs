@@ -53,6 +53,8 @@ pub(crate) mod palette {
     pub(crate) const AUTOMATION_LOCAL: u32 = 0x4ade80;
     pub(crate) const AUTOMATION_ELSEWHERE: u32 = 0xfb923c;
     pub(crate) const DIALOG_SCRIM: u32 = 0x000000;
+    pub(crate) const DIALOG_BACKGROUND: u32 = 0x0d1524;
+    pub(crate) const DIALOG_DIVIDER: u32 = 0x1d2c45;
     pub(crate) const LIST_BACKGROUND: u32 = 0x000000;
     pub(crate) const BSB_NUMBER: u32 = 0x141d2d;
     pub(crate) const BSB_GROUP_FILL: u32 = 0x00000033;

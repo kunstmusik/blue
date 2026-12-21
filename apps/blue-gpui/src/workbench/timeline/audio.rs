@@ -1,6 +1,7 @@
 //! The Score owns media selection and waveform presentation. Its host, placement, selection, project
 //! revision and grant must still match after both the picker and the worker.
 mod gesture;
+mod import;
 mod stretch;
 pub(super) use gesture::{ClipGeometry, ClipGesture};
 
@@ -9,7 +10,7 @@ use crate::project::WaveformPreview;
 use blue_data::project::{AudioClipEdit, AudioClipMediaView};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -64,7 +65,22 @@ struct MediaRequest {
     prompt: Option<u64>,
     root: PathBuf,
     project_file: Option<PathBuf>,
+    copy_folder: Option<String>,
     token: Arc<AtomicBool>,
+}
+
+enum SelectedMedia {
+    Reference(blue_host::TrackAudioFile),
+    Copy(Box<import::PreparedCopy>),
+}
+
+fn clip_name(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("Audio Clip")
+        .to_owned()
 }
 
 pub(super) fn add_audio_item(
@@ -181,18 +197,10 @@ impl Timeline {
             return;
         };
         let project_file = project.path().map(PathBuf::from);
-        if project_file.is_some()
-            && project
-                .project_properties()
-                .is_some_and(|p| p.copy_to_media)
-        {
-            crate::workbench::files::alert(
-                "Turn off Copy Imported Media in Project Properties to reference an existing recording.",
-                window,
-                cx,
-            );
-            return;
-        }
+        let copy_folder = project
+            .project_properties()
+            .filter(|props| project_file.is_some() && props.copy_to_media)
+            .map(|props| props.media_folder.clone());
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -211,6 +219,7 @@ impl Timeline {
             prompt: project.prompt_epoch(),
             root,
             project_file,
+            copy_folder,
             token: self.audio_picker.begin(window.window_handle()),
         };
         owner.update(cx, |owner, _| owner.picking = true);
@@ -251,13 +260,23 @@ impl Timeline {
                         ..Default::default()
                     };
                     let project_file = request.project_file.clone();
+                    let copy_folder = request.copy_folder.clone();
                     executor
                         .spawn(async move {
-                            blue_host::select_track_audio(
-                                &paths[0],
-                                project_file.as_deref(),
-                                &options,
-                            )
+                            let path = &paths[0];
+                            if let Some((file, folder)) =
+                                project_file.as_deref().zip(copy_folder.as_deref())
+                            {
+                                import::PreparedCopy::stage(path, file, folder, &options)
+                                    .map(|copy| SelectedMedia::Copy(Box::new(copy)))
+                            } else {
+                                blue_host::select_track_audio(
+                                    path,
+                                    project_file.as_deref(),
+                                    &options,
+                                )
+                                .map(SelectedMedia::Reference)
+                            }
                             .map_err(|err| err.to_string())
                         })
                         .await
@@ -267,9 +286,9 @@ impl Timeline {
                 Err(error) => Err(error.to_string()),
             };
             let _ = host.update(cx, |_, window, cx| {
-                let _ = timeline.update(cx, |view, cx| {
-                    view.finish_media_request(request, result, window, cx)
-                });
+                if let Some(view) = timeline.upgrade() {
+                    Self::finish_media_request(&view, request, result, window, cx);
+                }
             });
         })
         .detach();
@@ -306,48 +325,65 @@ impl Timeline {
     }
 
     fn finish_media_request(
-        &mut self,
+        view: &Entity<Self>,
         request: MediaRequest,
-        result: Result<blue_host::TrackAudioFile, String>,
+        result: Result<SelectedMedia, String>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
-        if !self.media_request_current(&request, window, cx) {
+        let timeline = view.read(cx);
+        if !timeline.media_request_current(&request, window, cx) {
             return;
         }
-        self.audio_picker.cancel();
-        match result {
-            Ok(media) => {
-                let Some(history) = self.project.read(cx).history() else {
-                    return;
-                };
-                let edit = match request.choice {
-                    MediaChoice::Create { start_beat } => AudioClipEdit::Create {
-                        name: std::path::Path::new(&media.path)
-                            .file_stem()
-                            .and_then(std::ffi::OsStr::to_str)
-                            .filter(|name| !name.trim().is_empty())
-                            .unwrap_or("Audio Clip")
-                            .to_owned(),
-                        path: media.path,
-                        channels: media.channels,
-                        duration_seconds: media.duration_seconds,
-                        start_beat,
-                    },
-                    MediaChoice::Relink => AudioClipEdit::Relink {
-                        path: media.path,
-                        channels: media.channels,
-                        duration_seconds: media.duration_seconds,
-                    },
-                };
-                let patch = history.document().audio_clip_patch(request.target, edit);
-                cx.emit(ProjectOperation::AudioClip(patch));
+        let project = timeline.project.clone();
+        let owner = timeline.owner.clone();
+        view.update(cx, |timeline, _| timeline.audio_picker.cancel());
+        let operation = |media: blue_host::TrackAudioFile, name: String, cx: &App| {
+            let history = project.read(cx).history()?;
+            let edit = match request.choice {
+                MediaChoice::Create { start_beat } => AudioClipEdit::Create {
+                    name,
+                    path: media.path,
+                    channels: media.channels,
+                    duration_seconds: media.duration_seconds,
+                    start_beat,
+                },
+                MediaChoice::Relink => AudioClipEdit::Relink {
+                    path: media.path,
+                    channels: media.channels,
+                    duration_seconds: media.duration_seconds,
+                },
+            };
+            Some(ProjectOperation::AudioClip(
+                history
+                    .document()
+                    .audio_clip_patch(request.target.clone(), edit),
+            ))
+        };
+        let result = match result {
+            Ok(SelectedMedia::Reference(media)) => {
+                let name = clip_name(&media.path);
+                if let Some(op) = operation(media, name, cx) {
+                    view.update(cx, |_, cx| cx.emit(op));
+                }
+                Ok(())
             }
-            Err(error) => crate::workbench::files::alert(
-                &format!("Cannot use audio file. {error}"),
-                window,
-                cx,
-            ),
+            Ok(SelectedMedia::Copy(copy)) => copy
+                .adopt(|media, filename| {
+                    let Some(op) = operation(media, clip_name(filename), cx) else {
+                        return false;
+                    };
+                    owner
+                        .update(cx, |owner, cx| {
+                            owner.apply_project_command(op.into(), window, cx)
+                        })
+                        .unwrap_or(false)
+                })
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            crate::workbench::files::alert(&format!("Cannot use audio file. {error}"), window, cx);
         }
     }
 

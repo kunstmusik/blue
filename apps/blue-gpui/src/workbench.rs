@@ -36,6 +36,7 @@ pub(crate) mod sound_object_editor;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 mod arrangement;
+mod audio_file_version;
 mod audio_player;
 mod blue_live;
 mod bsb;
@@ -52,6 +53,7 @@ mod markers_panel;
 mod media_tools;
 mod midi;
 mod midi_import;
+mod missing_audio;
 mod mixer;
 pub(crate) mod offline;
 mod opcode_drafts;
@@ -1421,6 +1423,12 @@ impl Render for Workbench {
         let area = self.area.read(cx);
         self.window_commands(div(), cx)
             .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &crate::OpenMissingAudioAssets, window, cx| {
+                    window.activate_window();
+                    this.show_missing_audio(window, cx);
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &crate::OpenFTableConverter, window, cx| {
                     window.activate_window();

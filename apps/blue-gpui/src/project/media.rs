@@ -211,6 +211,16 @@ impl ProjectEditor {
         }
     }
 
+    pub(super) fn invalidate_repaired_media(&mut self) {
+        // A replacement can be referenced elsewhere already. Its cached peaks
+        // or channel count may still reflect an earlier file at the same path.
+        self.media.cancel();
+        self.media.cancel_waveforms();
+        self.media.waveforms.clear();
+        self.media.channels.clear();
+        self.media.paths.clear();
+    }
+
     pub(super) fn media_edited(&mut self, relink: Option<[&str; 2]>, cx: &mut Context<Self>) {
         let Some(doc) = self
             .session

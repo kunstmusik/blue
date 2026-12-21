@@ -172,10 +172,24 @@ recording on disk for other references and saved versions.
 
 Open the project with `--audio-root` pointing to the recording folder to
 see Track waveforms. Right-click a clip and choose **Relink Audio File…**
-to repair a missing or changed mono or stereo WAV. For a saved project,
-turn off **Copy Imported Media** first. This workflow references the file
-in place. Choose **Refresh Waveform** to read its peaks again. A tooltip
-identifies missing recordings and sampled previews of large files.
+to repair a missing or changed mono or stereo WAV. Choose **Refresh Waveform**
+to read its peaks again. A tooltip identifies missing recordings and sampled
+previews of large files.
+
+To keep Score Track imports with a saved project, use the project directory
+as the audio root and enable **Copy Imported Media** in Project Properties.
+**Add AudioClip…** and **Relink Audio File…** then copy the selected WAV
+into the project media directory. An identical existing file can be reused.
+Different content gets a numbered name. Undo leaves imported files available
+for redo and saved versions. Turn copying off to reference an authorized
+recording in place.
+
+For several missing files, choose **Tools → Missing Audio Assets** in a
+saved editable project. Browse for replacements within the audio root and
+choose **OK**. Blue relinks matching authored paths in the Score and owned
+Clips in one undo step. Empty rows stay unresolved. This repair references
+existing files directly. It skips project library definitions and frozen
+originals.
 
 Right-click an empty part of a Track and choose **Add AudioClip…** to link a WAV under the same media rules. Drag a clip within its Track, drag its ends to trim or use the two upper handles to set fade lengths. Hold Shift to bypass snap. Escape cancels a drag. Trimmed excerpts and fades require the project clock without competing Score sections or note processors.
 
@@ -1288,6 +1302,7 @@ The app uses the following components.
   and [GPUI 0.3.0](https://crates.io/crates/gpui/0.3.0), Apache-2.0.
   Kit's bundled icons have a [local copy](assets/LICENSE-LUCIDE) of the [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/assets/LICENSE-LUCIDE).
 - [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for CSD snapshots, staged project saves, zoom and recent file preferences, and isolated probes.
+- [same-file 1.0.6](https://crates.io/crates/same-file/1.0.6), Copyright 2017 Andrew Gallant, under the [MIT option](../../rust/licenses/same-file-MIT.txt). The desktop uses this existing transitive dependency directly to verify file and directory identity during Track media import.
 - [Blue Engine](../../native/blue-engine/README.md), built separately from
   MIT source. The local Mac bundle stages the executable under Contents/MacOS.
   See its [third-party notices](../../native/blue-engine/THIRD_PARTY_NOTICES.md)
