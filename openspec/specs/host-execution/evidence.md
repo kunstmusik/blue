@@ -163,3 +163,9 @@ Compared Electron’s [instrument publication](../../../packages/blue-app/src/ma
 - [Parameter tests](../../../rust/crates/blue-host/tests/realtime_automation.rs) reject crossed identities and mixed invalid updates, then confirm independent same-name controls and recovery in the same run. Arbitrary processors and parameterized live insertions remain open.
 
 Locked desktop suite passed 1,197 with 53 ignored, followed by focused live tests and strict Clippy after the color fix. Full portable verification passed including native, Node WASM and Chromium WASM comparisons. No dependency or licensing changes.
+
+## Phase 150 Shared Score and Clips transport
+
+The [shared launcher suite](../../../rust/crates/blue-host/tests/clips_launcher.rs) passed eight opt-in tests using the debug Blue Engine, Csound and paced null PCM. Score and Clips use one graph. Pause releases sounding clips and Resume continues at the frozen phase. Park clears pending tracks and keeps the owner available. Old native tokens fail after replay. Initial publication includes the saved nonzero range before either participant launches. Audio checks cover joining, return and loop crossings. [Model tests](../../../rust/crates/blue-data/tests/clips_playback.rs) reject another document or revision and allow Clips-only content with an empty looping Score. No engine ABI or dependency changes. This checks captured output without physical devices.
+
+The local unsigned GPUI app was rebuilt via `BLUE_ENGINE_PATH` with the qualified debug engine. The staged binary matched its source and reported `qualified-live-mixer-start-v1` on probe. The release artifact and distribution defaults were unchanged.

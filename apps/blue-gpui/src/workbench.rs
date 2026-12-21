@@ -1230,6 +1230,96 @@ impl Workbench {
             .then_some((status.run, state.run_token))
     }
 
+    fn runtime_pause_control(&self, cx: &App) -> Option<transport::RuntimePauseControl> {
+        use blue_host::engine::ScheduledTransport;
+        let player = self.player.read(cx);
+        let status = player.clips_status()?;
+        let state = status.state.as_ref()?;
+        if state.run_token == 0 {
+            return None;
+        }
+        let action = match state.transport {
+            ScheduledTransport::Playing => transport::RuntimePauseAction::Pause,
+            ScheduledTransport::Paused => transport::RuntimePauseAction::Resume,
+            _ => return None,
+        };
+        Some(transport::RuntimePauseControl {
+            run: status.run,
+            run_token: state.run_token,
+            action,
+            pending: player.transport_pending(),
+        })
+    }
+
+    fn control_runtime_pause(
+        &mut self,
+        request: transport::RuntimePauseControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::engine::LauncherCommand;
+        if request.pending || self.runtime_pause_control(cx) != Some(request) {
+            return;
+        }
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let action = match request.action {
+            transport::RuntimePauseAction::Pause => LauncherCommand::Pause,
+            transport::RuntimePauseAction::Resume => LauncherCommand::Resume,
+        };
+        let result = self.player.update(cx, |player, cx| {
+            let history = project.read(cx).history().ok_or("The project closed.")?;
+            let result = player.command_clips_for(history.document(), request.run, action);
+            cx.notify();
+            result
+        });
+        if let Err(reason) = result {
+            files::alert(&reason, window, cx);
+        }
+    }
+
+    fn stop_transport(&mut self, cx: &mut Context<Self>) {
+        use blue_host::engine::ScheduledTransport;
+        let player = self.player.read(cx);
+        if let Playback::Project(project) = &self.playback
+            && let Some(status) = player.clips_status().filter(|status| status.powered)
+            && let Some(state) = status.state.as_ref()
+        {
+            if !player.transport_pending() && state.transport == ScheduledTransport::Parked {
+                return;
+            }
+            if player.transport_pending()
+                || matches!(
+                    state.transport,
+                    ScheduledTransport::Playing
+                        | ScheduledTransport::Paused
+                        | ScheduledTransport::Draining
+                )
+            {
+                let run = status.run;
+                let project = project.clone();
+                if self.player.update(cx, |player, cx| {
+                    let Some(history) = project.read(cx).history() else {
+                        return false;
+                    };
+                    let queued = player
+                        .command_clips_for(
+                            history.document(),
+                            run,
+                            crate::engine::LauncherCommand::Park,
+                        )
+                        .is_ok();
+                    cx.notify();
+                    queued
+                }) {
+                    return;
+                }
+            }
+        }
+        self.stop_playback(cx);
+    }
+
     fn stop_playback(&mut self, cx: &mut Context<Self>) {
         self.player.update(cx, |player, cx| {
             player.stop();
@@ -1244,8 +1334,16 @@ impl Workbench {
             }
             return;
         }
-        // Project Play joins a rolling launcher or parked Project Audio. The explicit Stop control
-        // remains unconditional, including during startup or a local draft.
+        // As in Electron, Pause takes the primary slot during a Clips-first run.
+        // The Clips panel keeps its explicit Join Score action.
+        if let Some(request) = self.runtime_pause_control(cx) {
+            self.control_runtime_pause(request, window, cx);
+            return;
+        }
+        self.play_or_join(window, cx);
+    }
+
+    fn play_or_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((run, _)) = self.joinable_run(cx) {
             if let Playback::Project(project) = &self.playback {
                 if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
@@ -1259,16 +1357,6 @@ impl Workbench {
                 let project = project.clone();
                 let result = self.player.update(cx, |player, cx| {
                     let editor = project.read(cx);
-                    if editor.transport().is_some_and(|t| t.patch.range.looping)
-                        && player.clips_status().is_some_and(|s| {
-                            s.powered
-                                && s.state.as_ref().is_some_and(|state| {
-                                    state.transport == blue_host::engine::ScheduledTransport::Parked
-                                })
-                        })
-                    {
-                        return Err("Stop Project Audio first to play the saved Score loop.".into());
-                    }
                     if !editor.can_set_range(cx) {
                         return Err(
                             "Apply or discard pending edits before joining the Score.".to_owned()

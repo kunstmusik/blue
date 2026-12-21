@@ -414,7 +414,10 @@ enum Preparation {
     LiveOrchestra(Box<blue_data::project::LiveOrchestraPlan>),
     Stock(shared::StockPreparation),
     TrackMedia(Box<crate::PreparedTrackMedia>),
-    Clips(Box<blue_data::project::PreparedClipScore>),
+    Clips {
+        score: Box<blue_data::project::PreparedClipScore>,
+        loop_range: Option<(f64, f64)>,
+    },
     LiveMixer(unix::LiveMixerPreparation),
     LiveRouting(unix::LiveRoutingPreparation),
 }
@@ -851,6 +854,16 @@ impl EngineSession {
         score: &blue_data::project::PreparedClipScore,
         id: u64,
     ) -> Result<Self, EngineError> {
+        Self::prepare_clips_with_loop(config, score, id, None)
+    }
+
+    /// Install the Score loop with the graph before any launch can cross it.
+    pub fn prepare_clips_with_loop(
+        config: EngineConfig,
+        score: &blue_data::project::PreparedClipScore,
+        id: u64,
+        loop_range: Option<(f64, f64)>,
+    ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let (orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
@@ -867,12 +880,15 @@ impl EngineSession {
                     channels: Vec::new(),
                 },
                 None,
-                Some(Preparation::Clips(Box::new(score.clone()))),
+                Some(Preparation::Clips {
+                    score: Box::new(score.clone()),
+                    loop_range,
+                }),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (config, score, id);
+            let _ = (config, score, id, loop_range);
             Err(EngineError::UnsupportedPlatform)
         }
     }
@@ -1270,6 +1286,22 @@ impl EngineSession {
     /// its current position without changing its established Clip sources.
     pub fn play_shared_score(&mut self) -> Result<ClipTicket, DeliveryError> {
         self.clips(ClipAction::PlayScore)
+    }
+
+    /// Park a running Score and Clips transport while retaining its engine.
+    /// The caller supplies the native run token it observed before requesting Stop.
+    pub fn park_shared_score(&mut self, expected_run: u64) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Park(expected_run))
+    }
+
+    /// Pause sequenced Score and Clips at a shared boundary in the observed run.
+    pub fn pause_shared_score(&mut self, expected_run: u64) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Pause(expected_run))
+    }
+
+    /// Resume the paused shared transport in the same observed run.
+    pub fn resume_shared_score(&mut self, expected_run: u64) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Resume(expected_run))
     }
 
     /// Return these Tracks to the participating Score at one shared boundary.

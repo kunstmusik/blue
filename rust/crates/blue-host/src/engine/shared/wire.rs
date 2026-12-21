@@ -149,7 +149,12 @@ pub(crate) fn clip_control(
                 bytes.extend_from_slice(&end.to_le_bytes());
             }
         }
-        ClipAction::PlayScore | ClipAction::JoinScore | ClipAction::Stop => {}
+        ClipAction::PlayScore
+        | ClipAction::JoinScore
+        | ClipAction::Pause(_)
+        | ClipAction::Resume(_)
+        | ClipAction::Park(_)
+        | ClipAction::Stop => {}
     }
     bytes
 }
@@ -158,6 +163,7 @@ pub(crate) fn publish_clips(
     owner: Owner,
     revision: u64,
     score: &PreparedClipScore,
+    loop_range: Option<(f64, f64)>,
     limits: Limits,
 ) -> Result<Vec<u8>, EngineError> {
     let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
@@ -180,6 +186,13 @@ pub(crate) fn publish_clips(
         || !is_beat(score.start_beat)
         || !is_beat(score.end_beat)
         || score.end_beat < score.start_beat
+        || loop_range.is_some_and(|(start, end)| {
+            score.events.is_empty()
+                || !is_beat(start)
+                || !is_beat(end)
+                || start >= end
+                || end > score.end_beat
+        })
         || !(0. ..=60.).contains(&score.tail_seconds)
     {
         return Err(invalid());
@@ -240,8 +253,17 @@ pub(crate) fn publish_clips(
     }
     bytes.extend_from_slice(&0_u16.to_le_bytes()); // No automation.
     let has_grid = !score.grid.is_empty();
+    let flags = u8::from(loop_range.is_some())
+        | if tracks.is_empty() { 0 } else { 16 | 64 }
+        | if has_grid { 32 } else { 0 };
+    if flags != 0 {
+        bytes.push(flags);
+    }
+    if let Some((start, end)) = loop_range {
+        bytes.extend_from_slice(&start.to_le_bytes());
+        bytes.extend_from_slice(&end.to_le_bytes());
+    }
     if !tracks.is_empty() {
-        bytes.push(16 | 64 | if has_grid { 32 } else { 0 }); // Positioned Clip inventory and optional grid.
         bytes.push(0); // Default entry from start.
         bytes.extend_from_slice(&(score.clips.len() as u16).to_le_bytes());
         let mut identities = HashSet::new();
@@ -1179,8 +1201,25 @@ mod tests {
         };
         let expected = publish(owner, 2, 0, &scheduled, limits).unwrap();
         let mut graph: PreparedClipScore = scheduled.into();
-        let encode = |graph: &PreparedClipScore| publish_clips(owner, 2, graph, limits);
+        let encode = |graph: &PreparedClipScore| publish_clips(owner, 2, graph, None, limits);
         assert_eq!(encode(&graph).unwrap(), expected);
+        let range = (graph.start_beat, graph.end_beat);
+        let base_end = 4 + u32::from_le_bytes(expected[..4].try_into().unwrap()) as usize;
+        let mut expected_loop = expected[..base_end].to_vec();
+        expected_loop.push(1);
+        expected_loop.extend_from_slice(&range.0.to_le_bytes());
+        expected_loop.extend_from_slice(&range.1.to_le_bytes());
+        let base_len = (expected_loop.len() - 4) as u32;
+        expected_loop[..4].copy_from_slice(&base_len.to_le_bytes());
+        expected_loop.extend_from_slice(&expected[base_end..]);
+        assert_eq!(
+            publish_clips(owner, 2, &graph, Some(range), limits).unwrap(),
+            expected_loop
+        );
+        for invalid in [(range.1, range.1), (-1., range.1), (range.0, range.1 + 1.)] {
+            assert!(publish_clips(owner, 2, &graph, Some(invalid), limits).is_err());
+        }
+
         graph.grid.push((0., 4.));
         assert!(encode(&graph).is_err());
         graph.grid.clear();

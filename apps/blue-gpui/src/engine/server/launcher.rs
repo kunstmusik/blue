@@ -53,6 +53,9 @@ pub(crate) enum LauncherCommand {
     Cancel(u64),
     CancelTrack(u64, u32),
     PlayScore,
+    Pause,
+    Resume,
+    Park,
     Return(Vec<u32>, ClipGrid),
     Seek(f64),
     Loop(Option<(f64, f64)>),
@@ -118,6 +121,8 @@ pub(super) struct Handle {
     requests: SyncSender<Job>,
     published: Arc<Mutex<LauncherStatus>>,
     latest: LauncherStatus,
+    transport_request: Option<u64>,
+    park_after_request: bool,
 }
 
 struct Startup {
@@ -169,6 +174,17 @@ impl Handle {
         {
             return Err("The project changed. Start a new Clip performance.".into());
         }
+        self.enqueue(command)
+    }
+
+    fn enqueue(&mut self, command: LauncherCommand) -> Result<u64, String> {
+        if let Some(request) = self.transport_request
+            && self.latest.powered
+            && matches!(command, LauncherCommand::Park)
+        {
+            self.park_after_request = true;
+            return Ok(request);
+        }
         let Some(observed_run) = self
             .latest
             .state
@@ -186,6 +202,47 @@ impl Handle {
         else {
             return Err("The Clip performance is still starting.".into());
         };
+        if matches!(
+            &command,
+            LauncherCommand::Scene { .. } | LauncherCommand::Return(..)
+        ) && self
+            .latest
+            .state
+            .as_ref()
+            .is_some_and(|s| s.transport == ScheduledTransport::Paused)
+        {
+            return Err("Resume playback before reserving a Clip transition.".into());
+        }
+        let control = matches!(
+            &command,
+            LauncherCommand::Pause | LauncherCommand::Resume | LauncherCommand::Park
+        );
+        if self.transport_request.is_some() {
+            return Err("Wait for the transport command to finish.".into());
+        }
+        if control {
+            let valid = self
+                .latest
+                .state
+                .as_ref()
+                .is_some_and(|state| match command {
+                    LauncherCommand::Pause => state.transport == ScheduledTransport::Playing,
+                    LauncherCommand::Resume => state.transport == ScheduledTransport::Paused,
+                    LauncherCommand::Park => {
+                        self.latest.powered
+                            && matches!(
+                                state.transport,
+                                ScheduledTransport::Playing
+                                    | ScheduledTransport::Paused
+                                    | ScheduledTransport::Draining
+                            )
+                    }
+                    _ => false,
+                });
+            if !valid {
+                return Err("The transport changed. Try again.".into());
+            }
+        }
         let id = next_run();
         self.requests
             .try_send(Job {
@@ -199,6 +256,16 @@ impl Handle {
                 }
                 std::sync::mpsc::TrySendError::Disconnected(_) => "The Clip performance has ended.",
             })?;
+        if control
+            || (self.latest.powered
+                && self
+                    .latest
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.transport == ScheduledTransport::Parked))
+        {
+            self.transport_request = Some(id);
+        }
         Ok(id)
     }
 
@@ -217,11 +284,40 @@ impl Handle {
             let revision = self.latest.revision;
             self.latest = status.clone();
             self.latest.revision = revision;
+            if let Some(id) = self.transport_request
+                && self
+                    .latest
+                    .results
+                    .iter()
+                    .any(|r| r.request == id && finished(r.code))
+            {
+                self.transport_request = None;
+            }
+        }
+        // A start can advance the native token. Wait for its own receipt before
+        // sending Stop to this same powered session. Coalesce repeated stops.
+        if self.park_after_request
+            && self.transport_request.is_none()
+            && (self
+                .latest
+                .state
+                .as_ref()
+                .is_some_and(|s| s.transport == ScheduledTransport::Parked)
+                || self.enqueue(LauncherCommand::Park).is_ok())
+        {
+            self.park_after_request = false;
         }
     }
 }
 
 impl Player {
+    pub(crate) fn transport_pending(&self) -> bool {
+        self.server
+            .as_ref()
+            .and_then(|run| run.launcher.as_ref())
+            .is_some_and(|handle| handle.transport_request.is_some())
+    }
+
     pub(crate) fn audition_yield_fence(&self) -> Option<(u64, u64)> {
         if self.pending.is_some() {
             return None;
@@ -370,8 +466,7 @@ impl Player {
             cx.notify();
             return;
         }
-        if looping
-            || meters.is_some()
+        if meters.is_some()
             || !plan.controls.is_empty()
             || plan.playback.mixer_gate_bindings.is_some()
             || plan.playback.panner_bindings.is_some()
@@ -506,8 +601,12 @@ impl Startup {
                     config
                 };
                 if !self.document.has_launch_items() {
+                    let prepared = PreparedClipScore::from(score.clone());
+                    let saved = prepared
+                        .saved_loop(&self.document)
+                        .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
                     let attempt = perform(
-                        score.clone().into(),
+                        (prepared, saved),
                         configure(),
                         run,
                         &pending,
@@ -577,7 +676,18 @@ impl Startup {
             let config = Endpoint::open()?.configure(token.clone(), self.directory.clone(), None);
             #[cfg(test)]
             let config = capture_config(config, self.capture_path.clone());
-            perform(score, config, run, &pending, &published, &token, &self.log)
+            let saved = score
+                .saved_loop(&self.document)
+                .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
+            perform(
+                (score, saved),
+                config,
+                run,
+                &pending,
+                &published,
+                &token,
+                &self.log,
+            )
         })();
         match (attempt, self.ordinary) {
             (Ok(()), _) => Ok(()),
@@ -626,6 +736,8 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             requests,
             published: Arc::new(Mutex::new(latest.clone())),
             latest,
+            transport_request: None,
+            park_after_request: false,
         },
         worker,
         first_id,
@@ -654,7 +766,7 @@ fn powered_admission(
 }
 
 fn perform(
-    score: PreparedClipScore,
+    (score, saved_loop): (PreparedClipScore, Option<(f64, f64)>),
     config: EngineConfig,
     run: u64,
     pending: &Receiver<Job>,
@@ -684,7 +796,8 @@ fn perform(
         .first()
         .map(|point| (score.start_beat, 60. / point.bpm));
     let startup_timeout = config.request_timeout;
-    let mut session = match EngineSession::prepare_clips(config, &score, run) {
+    let mut session = match EngineSession::prepare_clips_with_loop(config, &score, run, saved_loop)
+    {
         Ok(session) => session,
         Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
         Err(EngineError::UnsupportedCapability(reason)) => {
@@ -952,6 +1065,18 @@ fn submit(
             Err(DeliveryError::Fenced)
         }
         LauncherCommand::PlayScore => session.play_shared_score(),
+        LauncherCommand::Pause | LauncherCommand::Resume | LauncherCommand::Park => {
+            let run = status
+                .state
+                .as_ref()
+                .ok_or(DeliveryError::Fenced)?
+                .run_token;
+            match command {
+                LauncherCommand::Pause => session.pause_shared_score(run),
+                LauncherCommand::Resume => session.resume_shared_score(run),
+                _ => session.park_shared_score(run),
+            }
+        }
         LauncherCommand::Return(tracks, grid) => session.return_tracks(tracks, *grid),
         LauncherCommand::Seek(beat) => session.seek_shared_score(*beat),
         LauncherCommand::Loop(range) => session.set_shared_loop(*range),
@@ -1014,6 +1139,44 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_transport_controls_are_serialized_and_fenced() {
+        let doc = document();
+        let (mut handle, rx, _) = channel(&doc, LauncherCommand::Power);
+        rx.recv().unwrap();
+        observe_run(&mut handle, 4);
+        assert!(handle.queue(&doc, LauncherCommand::Pause).is_err());
+        Arc::get_mut(handle.latest.state.as_mut().unwrap())
+            .unwrap()
+            .transport = ScheduledTransport::Playing;
+        let id = handle.queue(&doc, LauncherCommand::Pause).unwrap();
+        assert_eq!(rx.recv().unwrap().observed_run, 4);
+        assert!(handle.queue(&doc, LauncherCommand::Pause).is_err());
+        assert!(handle.queue(&doc, LauncherCommand::Resume).is_err());
+        let mut snapshot = handle.latest.clone();
+        snapshot.results.push(LauncherResult {
+            request: id,
+            native_id: Some(6),
+            code: ClipResultCode::Applied,
+            message: None,
+        });
+        let mut state = snapshot.state.take().unwrap();
+        drop(handle.latest.state.take());
+        Arc::get_mut(&mut state).unwrap().transport = ScheduledTransport::Paused;
+        snapshot.state = Some(state);
+        *handle.published.lock().unwrap() = snapshot;
+        handle.refresh();
+        assert!(handle.queue(&doc, LauncherCommand::Pause).is_err());
+        assert!(handle.queue(&doc, launch()).is_err());
+        assert!(
+            handle
+                .queue(&doc, LauncherCommand::Return(vec![1], ClipGrid::Immediate))
+                .is_err()
+        );
+        assert!(handle.queue(&doc, LauncherCommand::Resume).is_ok());
+        assert_eq!(rx.recv().unwrap().observed_run, 4);
+    }
+
+    #[test]
     fn launcher_admission_requires_a_run_and_first_rejection_is_terminal() {
         let mut report = LauncherResult {
             request: 1,
@@ -1066,8 +1229,27 @@ mod tests {
         );
         handle.queue(&doc, LauncherCommand::PlayScore).unwrap();
         assert_eq!(pending.try_recv().unwrap().observed_run, 0);
-        handle.queue(&doc, launch()).unwrap();
-        assert_eq!(pending.try_recv().unwrap().observed_run, 0);
+        assert!(handle.queue(&doc, launch()).is_err());
+        handle.queue(&doc, LauncherCommand::Park).unwrap();
+        assert!(pending.try_recv().is_err());
+        let start = handle.transport_request.unwrap();
+        observe_run(&mut handle, 1);
+        Arc::get_mut(handle.latest.state.as_mut().unwrap())
+            .unwrap()
+            .transport = ScheduledTransport::Playing;
+        handle.latest.results.push(LauncherResult {
+            request: start,
+            native_id: Some(10),
+            code: ClipResultCode::Applied,
+            message: None,
+        });
+        *handle.published.lock().unwrap() = handle.latest.clone();
+        handle.refresh();
+        let stop = pending.try_recv().unwrap();
+        assert!(matches!(stop.command, LauncherCommand::Park));
+        assert_eq!(stop.observed_run, 1);
+        handle.queue(&doc, LauncherCommand::Park).unwrap();
+        assert!(pending.try_recv().is_err());
     }
 
     #[test]
@@ -1204,7 +1386,7 @@ mod tests {
         let run = handle.latest.run;
         let worker = spawn_worker("test-clip-launcher", Arc::default(), move || {
             perform(
-                score,
+                (score, None),
                 config,
                 run,
                 &pending,

@@ -35,12 +35,12 @@ impl Workbench {
                         }
                         self.stop_playback(cx);
                     }
-                    self.toggle_csd(window, cx);
+                    self.play_or_join(window, cx);
                 }
             }
             Command::ScoreStop => {
                 if player.active() {
-                    self.stop_playback(cx);
+                    self.stop_transport(cx);
                 }
             }
             Command::ScoreRewind | Command::ScoreMarkerNext | Command::ScoreMarkerPrevious => {

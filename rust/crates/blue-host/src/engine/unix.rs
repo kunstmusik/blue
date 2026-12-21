@@ -573,7 +573,7 @@ impl<'a> Peer<'a> {
             ));
         }
         let orchestra = matches!(preparation, Some(Preparation::LiveOrchestra(_)));
-        let clips = matches!(preparation, Some(Preparation::Clips(_)));
+        let clips = matches!(preparation, Some(Preparation::Clips { .. }));
         let stock = matches!(preparation, Some(Preparation::Stock(_)));
         let track_media = matches!(preparation, Some(Preparation::TrackMedia(_)));
         let live_mixer = matches!(preparation, Some(Preparation::LiveMixer(_)));
@@ -706,8 +706,8 @@ impl<'a> Peer<'a> {
                 self.admit_track_media(*media, &program, deadline)?;
                 return self.state(deadline);
             }
-            Some(Preparation::Clips(score)) => {
-                self.admit_clips(*score, &program, deadline)?;
+            Some(Preparation::Clips { score, loop_range }) => {
+                self.admit_clips(*score, loop_range, &program, deadline)?;
                 return self.state(deadline);
             }
             ordinary => ordinary,

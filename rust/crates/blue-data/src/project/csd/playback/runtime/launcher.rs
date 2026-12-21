@@ -25,6 +25,31 @@ pub struct PreparedClipScore {
     pub grid: Vec<(f64, f64)>,
 }
 
+impl PreparedClipScore {
+    /// Project the saved loop onto the playable bounds of this exact Score.
+    pub fn saved_loop(
+        &self,
+        document: &ProjectDocument,
+    ) -> Result<Option<(f64, f64)>, CompileError> {
+        let error = |message| CompileError::new("/blueData/clips", message);
+        if self.document != document.document_id() || self.revision != document.revision() {
+            return Err(error(
+                "The prepared Score belongs to another project revision.",
+            ));
+        }
+        if !document.compilable()?.loop_rendering
+            || self.events.is_empty()
+            || self.end_beat <= self.start_beat
+        {
+            return Ok(None);
+        }
+        if !self.start_beat.is_finite() || !self.end_beat.is_finite() || self.start_beat < 0. {
+            return Err(error("The saved Score loop has no valid playable range."));
+        }
+        Ok(Some((self.start_beat, self.end_beat)))
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedClip {

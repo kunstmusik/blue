@@ -88,6 +88,44 @@ enum Glyph {
     Stop,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RuntimePauseAction {
+    Pause,
+    Resume,
+}
+
+impl RuntimePauseAction {
+    fn presentation(self) -> (&'static str, IconName, bool) {
+        match self {
+            Self::Pause => ("Pause playback", IconName::Pause, true),
+            Self::Resume => ("Resume playback", IconName::Play, false),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RuntimePauseControl {
+    pub(super) run: u64,
+    pub(super) run_token: u64,
+    pub(super) action: RuntimePauseAction,
+    pub(super) pending: bool,
+}
+
+impl RuntimePauseControl {
+    fn permits(self, current: Option<Self>) -> bool {
+        !self.pending && current == Some(self)
+    }
+}
+
+fn launcher_fence(status: Option<&LauncherStatus>) -> Option<(u64, Option<u64>)> {
+    status.map(|status| {
+        (
+            status.run,
+            status.state.as_ref().map(|state| state.run_token),
+        )
+    })
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Cue {
     Previous,
@@ -159,13 +197,16 @@ impl LiveScore {
         let end = status
             .score_end
             .filter(|end| end.is_finite() && *end > 0.)?;
-        (state.score_participating && state.transport == ScheduledTransport::Playing).then_some(
-            Self {
-                beat: state.beat,
-                end,
-                loop_range: state.loop_range,
-            },
-        )
+        (state.score_participating
+            && matches!(
+                state.transport,
+                ScheduledTransport::Playing | ScheduledTransport::Paused
+            ))
+        .then_some(Self {
+            beat: state.beat,
+            end,
+            loop_range: state.loop_range,
+        })
     }
 
     fn command(&self, cue: Cue, t: &Transport) -> Option<LauncherCommand> {
@@ -343,7 +384,7 @@ impl Workbench {
 
     fn cue_button(&self, cue: Cue, project: Option<&ProjectEditor>, cx: &Context<Self>) -> Div {
         let launcher = self.player.read(cx).clips_status();
-        let captured = launcher.map(|s| s.run);
+        let captured = launcher_fence(launcher);
         let state = launcher.and_then(|s| s.state.as_ref());
         let selected = if cue == Cue::Loop && launcher.is_some() {
             state.is_some_and(|s| s.loop_range.is_some())
@@ -374,7 +415,7 @@ impl Workbench {
         let button = button
             .tooltip(tip)
             .on_click(cx.listener(move |s, _, window, cx| {
-                if s.player.read(cx).clips_status().map(|status| status.run) == captured {
+                if launcher_fence(s.player.read(cx).clips_status()) == captured {
                     s.cue(cue, window, cx)
                 }
             }));
@@ -436,38 +477,81 @@ impl Workbench {
     }
 
     fn controls(&self, layout: Layout, project: Option<&ProjectEditor>, cx: &Context<Self>) -> Div {
-        let active = self.player.read(cx).active();
+        let player = self.player.read(cx);
+        let active = player.active();
+        let playback_fence = player.transport_fence();
+        let launcher = launcher_fence(player.clips_status());
         let joinable = self.joinable_run(cx);
+        let runtime = self.runtime_pause_control(cx);
         let blocked = !self.can_toggle_playback(cx);
-        let tip = if blocked {
+        let (label, icon, selected) = runtime.map_or_else(
+            || {
+                (
+                    if joinable.is_some() {
+                        "Join Score"
+                    } else {
+                        "Play"
+                    },
+                    IconName::Play,
+                    false,
+                )
+            },
+            |request| request.action.presentation(),
+        );
+        let tip = if let Some(request) = runtime {
+            if request.pending {
+                match request.action {
+                    RuntimePauseAction::Pause => "Pausing playback…",
+                    RuntimePauseAction::Resume => "Resuming playback…",
+                }
+            } else {
+                label
+            }
+        } else if blocked {
             "Open a playable CSD or Blue project"
         } else if joinable.is_some() {
             "Join Score"
         } else if project.is_some_and(ProjectEditor::java_enabled) {
             "Play runs Java scripts with your permissions"
         } else if cfg!(target_os = "macos") {
-            "Play or stop (⌘R)"
+            "Play (⌘R)"
         } else {
-            "Play or stop (Ctrl+R)"
+            "Play (Ctrl+R)"
         };
-        let label = if joinable.is_some() {
-            "Join Score"
-        } else {
-            "Play"
-        };
-        let play = icon_button(label, Glyph::Icon(IconName::Play), false, cx)
+        let play_enabled = !blocked
+            && !self.player.read(cx).transport_pending()
+            && runtime.map_or(!active || joinable.is_some(), |request| !request.pending);
+        // Keep one Kit button identity as the accessible label changes.
+        let play = icon_button("Play", Glyph::Icon(icon), selected, cx)
+            .accessibility_label(label)
             .tooltip(tip)
-            .on_click(cx.listener(move |s, _, w, cx| {
-                let current = match joinable {
-                    Some(run) => s.joinable_run(cx) == Some(run),
-                    None => !s.player.read(cx).active(),
-                };
-                if current {
-                    s.toggle_csd(w, cx);
+            .on_click(cx.listener(move |s, _, window, cx| {
+                if !s.can_toggle_playback(cx)
+                    || s.player.read(cx).transport_fence() != playback_fence
+                    || s.joinable_run(cx) != joinable
+                {
+                    return;
+                }
+                let current = s.runtime_pause_control(cx);
+                if let Some(request) = runtime {
+                    if request.permits(current) {
+                        s.control_runtime_pause(request, window, cx);
+                    }
+                } else if joinable.is_some() || (current.is_none() && !s.player.read(cx).active()) {
+                    s.toggle_csd(window, cx);
                 }
             }));
-        let stop = icon_button("Stop playback", Glyph::Stop, false, cx)
-            .on_click(cx.listener(|s, _, _, cx| s.stop_playback(cx)));
+        let stop = icon_button("Stop playback", Glyph::Stop, false, cx).on_click(cx.listener(
+            move |s, _, _, cx| {
+                let player = s.player.read(cx);
+                if player.active()
+                    && player.transport_fence() == playback_fence
+                    && launcher_fence(player.clips_status()) == launcher
+                {
+                    s.stop_transport(cx);
+                }
+            },
+        ));
 
         let audio = (layout.width >= 354.).then(|| {
             let status = self.player.read(cx).clips_status();
@@ -479,7 +563,13 @@ impl Workbench {
                 } else {
                     "Prepare Project Audio for live input"
                 })
-                .on_click(cx.listener(move |s, _, window, cx| s.power(run, window, cx)));
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    if launcher_fence(s.player.read(cx).clips_status()) == launcher
+                        && s.player.read(cx).transport_fence() == playback_fence
+                    {
+                        s.power(run, window, cx);
+                    }
+                }));
             control(
                 "blue-audio",
                 audio,
@@ -489,11 +579,7 @@ impl Workbench {
         control_row(
             layout,
             |cue| self.cue_button(cue, project, cx),
-            control(
-                "blue-play",
-                play,
-                !blocked && (!active || joinable.is_some()),
-            ),
+            control("blue-play", play, play_enabled),
             control("blue-stop", stop, active),
             audio,
         )
@@ -766,8 +852,54 @@ pub(super) fn details(t: &Transport, range: RenderRange, clock: PlayheadClock) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Cue, LiveScore};
+    use super::{Cue, IconName, LiveScore, RuntimePauseAction, RuntimePauseControl};
     use crate::{engine::LauncherCommand, project::ProjectEditor};
+
+    #[test]
+    fn runtime_button_uses_confirmed_state_and_rejects_stale_clicks() {
+        let pause = RuntimePauseControl {
+            run: 1,
+            run_token: 2,
+            action: RuntimePauseAction::Pause,
+            pending: false,
+        };
+        let resume = RuntimePauseControl {
+            action: RuntimePauseAction::Resume,
+            ..pause
+        };
+        assert_eq!(
+            pause.action.presentation(),
+            ("Pause playback", IconName::Pause, true)
+        );
+        assert_eq!(
+            resume.action.presentation(),
+            ("Resume playback", IconName::Play, false)
+        );
+        for confirmed in [pause, resume] {
+            assert!(confirmed.permits(Some(confirmed)));
+            let pending = RuntimePauseControl {
+                pending: true,
+                ..confirmed
+            };
+            assert_eq!(
+                pending.action.presentation(),
+                confirmed.action.presentation()
+            );
+            assert!(!confirmed.permits(Some(pending)));
+            assert!(!pending.permits(Some(pending)));
+            assert!(!confirmed.permits(None));
+            assert!(!confirmed.permits(Some(RuntimePauseControl {
+                run: 3,
+                ..confirmed
+            })));
+            assert!(!confirmed.permits(Some(RuntimePauseControl {
+                run_token: 3,
+                ..confirmed
+            })));
+        }
+        assert!(!pause.permits(Some(resume)));
+        assert!(!resume.permits(Some(pause)));
+    }
 
     #[test]
     fn shared_cues_use_compiled_end_and_skip_the_exclusive_loop_endpoint() {

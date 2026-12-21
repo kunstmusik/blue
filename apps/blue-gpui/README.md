@@ -1101,7 +1101,9 @@ Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared B
 
 Put notes on the project's root Tracks. Start with **Play**, then launch a clip on one Track. Use its **Return to Score** action for a quantized switch, or **Return to Score Now** at the next engine boundary. **Return All to Score** restores the arrangement across Tracks. A Track stop leaves that Track silent until you launch another clip or return it to Score.
 
-You can also start with a clip or scene, then choose **Join Score** or use the top Play control. Score joins the running clock and leaves overridden Tracks alone. While the shared Score is running, marker navigation, Rewind and Loop affect this performance only. Stop ends the entire performance. A project with looping already enabled at startup or requiring unsupported controls uses ordinary Score playback.
+You can also start with a clip or scene, then choose **Join Score** in Clips. Score joins the running clock and leaves overridden Tracks alone. The shared transport starts with the saved Score loop when there is a playable range. Marker navigation, Rewind and Loop affect this performance only.
+
+On the shared transport, the primary control switches to **Pause** and then **Resume**. Resume before launching another scene or returning a Track. With Project Audio powered, **Stop** parks the session for replay. Turn off Project Audio to end it. Ordinary playback and unpowered Stop still end the performance.
 
 ## Use local Track audio
 

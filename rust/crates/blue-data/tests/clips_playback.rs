@@ -38,6 +38,48 @@ fn launch_compilation_uses_track_order_and_retains_source_keys() {
 }
 
 #[test]
+fn empty_score_loop_does_not_disable_clip_launch() {
+    let doc = load(&PROJECT.replace(
+        "</blueData>",
+        "<loopRendering>true</loopRendering></blueData>",
+    ));
+    let plan = doc.prepare_clip_score().unwrap();
+    assert!(plan.events.is_empty());
+    assert_eq!(plan.saved_loop(&doc).unwrap(), None);
+}
+
+#[test]
+fn saved_shared_loop_projects_qualified_bounds_for_its_document_revision() {
+    let xml = PROJECT
+        .replace(
+            r#"<track name="Second" uniqueId="second"/>"#,
+            r#"<track name="Second" uniqueId="second">
+  <soundObject type="blue.soundObject.GenericScore">
+  <startTime>2</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+  <score>i1 0 1 330 0.2</score></soundObject></track>"#,
+        )
+        .replace(
+            "</blueData>",
+            "<renderStartTime>1</renderStartTime><renderEndTime>4</renderEndTime><loopRendering>true</loopRendering></blueData>",
+        );
+    let mut doc = load(&xml);
+    let plan = doc.prepare_clip_score().unwrap();
+    assert_eq!(plan.saved_loop(&doc).unwrap(), Some((1., 4.)));
+    let mut other = ProjectDocument::default();
+    assert!(other.load_xml(&xml, "other.blue", "other").ok);
+    assert!(plan.saved_loop(&other).is_err());
+
+    let mut transport = doc.transport().unwrap().patch;
+    transport.range.looping = false;
+    doc.apply_transport(transport).unwrap();
+    assert!(plan.saved_loop(&doc).is_err());
+    assert_eq!(
+        doc.prepare_clip_score().unwrap().saved_loop(&doc).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn unsupported_notes_or_tracks_reject_the_entire_shared_session() {
     for (from, to) in [
         ("i1 0 3.9 220", "i2 0 3.9 220"),

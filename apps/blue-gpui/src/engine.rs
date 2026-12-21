@@ -262,6 +262,7 @@ pub struct Player {
     #[cfg(test)]
     test_input: Option<input::Port>,
     run: Option<Performance>,
+    transport_epoch: u64,
     server: Option<server::Run>,
     live: Option<live::Live>,
     #[cfg(test)]
@@ -396,6 +397,9 @@ impl Player {
                 || "Preparing Clips…".into(),
                 |state| {
                     use blue_host::engine::ClipSource;
+                    if state.transport == blue_host::engine::ScheduledTransport::Paused {
+                        return "Paused".into();
+                    }
                     let clips_sound = state
                         .tracks
                         .iter()
@@ -430,7 +434,12 @@ impl Player {
         cx.notify();
     }
 
+    pub(crate) fn transport_fence(&self) -> Option<u64> {
+        self.active().then_some(self.transport_epoch)
+    }
+
     fn reset_messages(&mut self) {
+        self.transport_epoch = next_run();
         self.new_notice = false;
         self.log = Log::default();
         self.messages = SharedString::default();

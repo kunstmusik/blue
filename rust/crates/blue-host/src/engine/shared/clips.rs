@@ -169,6 +169,9 @@ pub(crate) enum ClipAction {
     PlayScore,
     StartScore { start: f64, end: Option<f64> },
     JoinScore,
+    Pause(u64),
+    Resume(u64),
+    Park(u64),
     Seek(f64),
     SetLoop(Option<(f64, f64)>),
     Stop,
@@ -184,9 +187,18 @@ impl ClipAction {
             Self::StopClip { .. } => 12,
             Self::PlayScore | Self::StartScore { .. } => 1,
             Self::JoinScore => 7,
+            Self::Pause(_) => 2,
+            Self::Resume(_) => 3,
             Self::Seek(_) => 4,
             Self::SetLoop(_) => 5,
-            Self::Stop => 6,
+            Self::Park(_) | Self::Stop => 6,
+        }
+    }
+
+    pub(crate) fn expected_run(&self) -> Option<u64> {
+        match self {
+            Self::Pause(run) | Self::Resume(run) | Self::Park(run) => Some(*run),
+            _ => None,
         }
     }
 

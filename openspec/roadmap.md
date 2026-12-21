@@ -274,7 +274,7 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 - **[Phase 147](specs/desktop-workbench/evidence.md#phase-147-midi-stream-import).** A. Match MIDI file import mapping and templates per stream. B. Check trim, grouping, resulting notes and undo.
 - **[Phase 148](specs/desktop-workbench/evidence.md#phase-148-focused-input-and-live-space).** A. Verify Virtual Keyboard focus and note release. B. Complete Blue Live editing. C. Test scene transfers. D. Check live evaluation in the intended session.
 - **[Phase 149](specs/host-execution/evidence.md#phase-149-live-mixer-and-instrument-revisions).** Separate A. live effects, B. non-Generic instrument replacement, C. sends, D. routing and E. parameterized playback. Require real audio, rejection and recovery for each [engine capability](#engine-references).
-- **Phase 150.** A. Verify shared Score/Clips transport ownership and handoff. B. Exercise visible pause and resume. C. Verify saved-loop joins and performed audio through release.
+- **[Phase 150](specs/desktop-workbench/evidence.md#phase-150-shared-score-and-clips-transport).** A. Verify shared Score/Clips transport ownership and handoff. B. Exercise visible pause and resume. C. Verify saved-loop joins and performed audio through release.
 
 ### Desktop completion
 

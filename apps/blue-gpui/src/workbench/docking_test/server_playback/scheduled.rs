@@ -291,6 +291,62 @@ fn audition_pitch_header_sounds_and_releases_over_parked_score(cx: &mut TestAppC
     check_gated_input(cx, true);
 }
 
+#[gpui::test]
+#[ignore = "requires Blue Engine shared transport and paced null PCM"]
+fn toolbar_pauses_parks_and_replays_the_same_powered_owner(cx: &mut TestAppContext) {
+    use blue_host::engine::ScheduledTransport::{Parked, Paused, Playing};
+    let (dir, _, input) = editable(FIXTURE);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("shared.pcm");
+    let player = capture(&shell, cx, &pcm);
+    cx.run_until_parked();
+    let wait =
+        |cx: &mut VisualTestContext, expected| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                drive(cx);
+                if let Some(observation) = cx.update(|_, cx| {
+                    let p = player.read(cx);
+                    assert!(
+                        p.active() && Instant::now() < deadline,
+                        "wanted {expected:?}, {}",
+                        p.messages()
+                    );
+                    let s = p.clips_status()?;
+                    let t = s.state.as_ref()?;
+                    (s.input.ready() && !p.transport_pending() && t.transport == expected)
+                        .then_some((s.run, t.run_token, t.beat))
+                }) {
+                    return observation;
+                }
+            }
+        };
+    click_transport(cx, "blue-audio");
+    let (owner, _, _) = wait(cx, Parked);
+    click_transport(cx, "blue-play");
+    let (first, token, _) = wait(cx, Playing);
+    assert_eq!(first, owner);
+    for _ in 0..10 {
+        drive(cx);
+    }
+    click_transport(cx, "blue-play");
+    let paused = wait(cx, Paused);
+    for _ in 0..15 {
+        drive(cx);
+    }
+    assert_eq!(wait(cx, Paused), paused);
+    click_transport(cx, "blue-play");
+    assert_eq!(wait(cx, Playing).1, token);
+    click_transport(cx, "blue-stop");
+    assert_eq!(wait(cx, Parked).0, owner);
+    click_transport(cx, "blue-play");
+    let replay = wait(cx, Playing);
+    assert_eq!(replay.0, owner);
+    assert_ne!(replay.1, token);
+    click_transport(cx, "blue-audio");
+    assert_eq!(&fs::read(pcm).unwrap()[..8], b"BLUEMAST");
+}
+
 fn check_gated_input(cx: &mut TestAppContext, audition: bool) {
     use gpui_kit::{Modifiers, MouseButton};
     let xml=FIXTURE.replace("aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5, p4","aTone poscil p5, p4").replace("</blueData>","<midiInputProcessor><keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping><ampConstant>0.12</ampConstant></midiInputProcessor></blueData>");

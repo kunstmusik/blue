@@ -43,6 +43,7 @@ struct ObservedClock {
     score: bool,
     launcher: bool,
     bounded: bool,
+    paused: bool,
     loop_range: Option<(f64, f64)>,
 }
 
@@ -64,6 +65,7 @@ impl Peer<'_> {
     pub(super) fn admit_clips(
         &mut self,
         score: PreparedClipScore,
+        loop_range: Option<(f64, f64)>,
         program: &EngineProgram,
         deadline: Instant,
     ) -> Result<(), EngineError> {
@@ -93,7 +95,14 @@ impl Peer<'_> {
             generation: initial.owner.generation,
         };
         let revision = wire_revision(score.revision);
-        let payload = wire::publish_clips(owner, revision, &score, initial.limits)?;
+        let payload = wire::publish_clips(owner, revision, &score, loop_range, initial.limits)?;
+        if let Some((start, end)) = loop_range
+            && (end - start) * (60. / score.tempo[0].bpm) * rate < f64::from(quantum)
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "The saved Score loop is shorter than one engine control period",
+            ));
+        }
         let reply = wire::clip_receipt(self.send(Request::SharedPublish, &payload, deadline)?)?;
         check_identity(reply.proof, 0, revision)?;
         if reply.proof.code != ResultCode::Ready {
@@ -119,7 +128,10 @@ impl Peer<'_> {
             quantum,
             record: 0,
             frame: 0,
-            clock: ObservedClock::default(),
+            clock: ObservedClock {
+                loop_range,
+                ..ObservedClock::default()
+            },
             score_range: (!score.events.is_empty()).then_some(ScoreRange {
                 start: score.start_beat,
                 end: score.end_beat,
@@ -267,7 +279,9 @@ impl Peer<'_> {
         let clock = session.verify_snapshot(&before).map_err(unresolved)?;
         // Commands belong to the last snapshot exposed to the caller. Reading
         // a newly parked clock here must not turn a late launch into a restart.
-        if clock.run != session.clock.run && !matches!(action, ClipAction::Stop) {
+        if (clock.run != session.clock.run && !matches!(action, ClipAction::Stop))
+            || action.expected_run().is_some_and(|run| run != clock.run)
+        {
             return Err(DeliveryError::Fenced);
         }
         let action = session.resolve_action(&before, action)?;
@@ -423,7 +437,7 @@ impl Session {
             let proof = packet.proof;
             let starts_run = matches!(issued.action, ClipAction::StartScore { .. })
                 || issued.parked && matches!(issued.action, ClipAction::Reserve(..));
-            let retires_run = matches!(issued.action, ClipAction::Stop);
+            let retires_run = matches!(issued.action, ClipAction::Park(_) | ClipAction::Stop);
             expect_revision(
                 proof.code == ResultCode::Applied
                     && proof.reason == 0
@@ -463,7 +477,16 @@ impl Session {
                     expect_revision(position.pass > clock.pass && same_beat(position.beat, *beat))?;
                     clock.pass = position.pass;
                 }
-                ClipAction::Stop => {
+                ClipAction::Pause(_) => {
+                    expect_revision(!clock.paused && packet.crossing.is_some())?;
+                    clock.paused = true;
+                }
+                ClipAction::Resume(_) => {
+                    expect_revision(clock.paused && packet.crossing.is_some())?;
+                    clock.paused = false;
+                }
+                ClipAction::Park(_) | ClipAction::Stop => {
+                    clock.paused = false;
                     clock.score = false;
                     clock.launcher = false;
                     clock.bounded = false;
@@ -478,6 +501,7 @@ impl Session {
             // Clips are playing. Native parks without a client command record.
             expect_revision(
                 clock.score
+                    && !clock.paused
                     && (!clock.launcher || clock.bounded)
                     && clock.loop_range.is_none()
                     && clock.run.checked_add(1) == Some(snapshot.run)
@@ -494,7 +518,11 @@ impl Session {
             clock.launcher = false;
             clock.bounded = false;
         }
-        expect_revision(snapshot.participating == clock.score && snapshot.pass >= clock.pass)?;
+        expect_revision(
+            snapshot.participating == clock.score
+                && snapshot.pass >= clock.pass
+                && (snapshot.transport == ScheduledTransport::Paused) == clock.paused,
+        )?;
         clock.pass = snapshot.pass;
         Ok(clock)
     }
@@ -547,6 +575,9 @@ impl Session {
             | ClipAction::PlayScore
             | ClipAction::StartScore { .. }
             | ClipAction::JoinScore
+            | ClipAction::Pause(_)
+            | ClipAction::Resume(_)
+            | ClipAction::Park(_)
             | ClipAction::Seek(_)
             | ClipAction::SetLoop(_)
             | ClipAction::Stop => packet.members.is_empty(),
@@ -676,6 +707,21 @@ impl Session {
                     return Err(DeliveryError::Fenced);
                 }
             }
+            ClipAction::Pause(_) if snapshot.transport != ScheduledTransport::Playing => {
+                return Err(DeliveryError::Rejected(
+                    "Shared transport is not playing".into(),
+                ));
+            }
+            ClipAction::Resume(_) if snapshot.transport != ScheduledTransport::Paused => {
+                return Err(DeliveryError::Rejected(
+                    "Shared transport is not paused".into(),
+                ));
+            }
+            ClipAction::Park(_) if snapshot.transport == ScheduledTransport::Parked => {
+                return Err(DeliveryError::Rejected(
+                    "Shared transport is already parked".into(),
+                ));
+            }
             ClipAction::Seek(beat) => {
                 let Some(range) = self.score_range.as_ref() else {
                     return Err(DeliveryError::Unsupported);
@@ -683,8 +729,10 @@ impl Session {
                 let within_loop = clock
                     .loop_range
                     .is_none_or(|(start, end)| (start..end).contains(beat));
-                if snapshot.transport != ScheduledTransport::Playing
-                    || !snapshot.participating
+                if !matches!(
+                    snapshot.transport,
+                    ScheduledTransport::Playing | ScheduledTransport::Paused
+                ) || !snapshot.participating
                     || !beat.is_finite()
                     || *beat < 0.
                     || *beat >= range.end

@@ -505,7 +505,18 @@ impl Clips {
         }
     }
 
+    pub(super) fn paused(&self) -> bool {
+        self.playback
+            .status
+            .as_ref()
+            .and_then(|s| s.state.as_ref())
+            .is_some_and(|s| s.transport == ScheduledTransport::Paused)
+    }
+
     pub(super) fn scene_available(&self, scene: &ClipsScene) -> bool {
+        if self.paused() {
+            return self.scene_pending(scene).is_some();
+        }
         scene.cells.iter().any(|cell| match &cell.content {
             ClipsCellContent::Clip { .. } => true,
             ClipsCellContent::Stop => self.rolling(),
@@ -521,6 +532,12 @@ impl Clips {
     }
 
     pub(super) fn track_stop_available(&self, key: u32) -> bool {
+        if self.paused() {
+            return self
+                .track_feedback(key)
+                .and_then(|track| track.pending)
+                .is_some_and(|p| p.source == ClipSource::Stopped);
+        }
         let participating = self
             .playback
             .status
@@ -556,10 +573,13 @@ impl Clips {
     }
 
     pub(super) fn return_track_available(&self, key: u32) -> bool {
-        self.track_feedback(key).is_some_and(can_return)
+        !self.paused() && self.track_feedback(key).is_some_and(can_return)
     }
 
     pub(super) fn return_tracks(&self) -> Vec<u32> {
+        if self.paused() {
+            return Vec::new();
+        }
         self.playback
             .status
             .as_deref()
@@ -584,6 +604,8 @@ impl Clips {
                     )
                 } else if state.playing {
                     LauncherCommand::StopClip(id.clone())
+                } else if self.paused() {
+                    return None;
                 } else {
                     LauncherCommand::Scene {
                         changes: vec![LauncherChange::Play {
@@ -711,6 +733,9 @@ impl Clips {
         let expected = fence.status.as_deref();
         let current = self.player.read(cx).clips_status();
         let actual = current.map(|status| status.run);
+        let token = |s: Option<&LauncherStatus>| {
+            s.and_then(|s| s.state.as_ref().map(|state| (s.run, state.run_token)))
+        };
         let capture = self.action_state(&action, expected);
         let latest = self.action_state(&action, current);
         let cached = self.action_state(&action, self.playback.status.as_deref());
@@ -719,6 +744,8 @@ impl Clips {
         });
         if !same_project
             || actual != expected.map(|status| status.run)
+            || token(current) != token(expected)
+            || token(current) != token(self.playback.status.as_deref())
             || capture != latest
             || cached != latest
         {

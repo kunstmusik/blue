@@ -374,3 +374,31 @@ Blue SHALL verify a supported parameterized playback path across a change, refus
 
 - **WHEN** a write no longer matches the parameter or run
 - **THEN** it cannot alter another owner and valid playback can continue
+
+### Requirement: Shared transport and powered stop
+
+Blue SHALL preserve the verified shared Score and Clips owner when stopping a supported powered performance.
+
+#### Scenario: Powered stop
+
+- **WHEN** Stop is requested in a supported powered run
+- **THEN** the same graph parks and replay has fresh run authority
+
+#### Scenario: Ownership
+
+- **WHEN** a callback refers to a previous run
+- **THEN** it cannot change the new transport
+
+### Requirement: Initial saved-loop adoption and joins
+
+Blue SHALL install a valid saved loop at initial shared publication and preserve it across eligible Score and Clip joins.
+
+#### Scenario: Saved range
+
+- **WHEN** a supported project with a saved loop starts
+- **THEN** the first crossing observes both loop endpoints
+
+#### Scenario: Ownership
+
+- **WHEN** a callback refers to a previous run
+- **THEN** it cannot change the new transport

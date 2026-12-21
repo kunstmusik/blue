@@ -1011,6 +1011,12 @@ impl Clips {
                     .w(unit(32.))
                     .h_full()
                     .p_0()
+                    .disabled(
+                        occupied
+                            && self.paused()
+                            && !feedback.playing
+                            && feedback.pending.is_none(),
+                    )
                     .accessibility_label(leading_label)
                     .label(leading)
                     .on_click(cx.listener(move |this, _, window, cx| {

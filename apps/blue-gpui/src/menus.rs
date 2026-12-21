@@ -101,7 +101,7 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
             MenuItem::action("Toggle Right Dock", crate::ToggleRightDock),
         ]),
         Menu::new(PLAYBACK_MENU).items([
-            MenuItem::action("Play or Stop", crate::ToggleCsd),
+            MenuItem::action("Play, Pause, Resume or Stop", crate::ToggleCsd),
             MenuItem::action("Audition ScoreObjects", crate::AuditionScoreObjects),
             MenuItem::separator(),
             MenuItem::action("Previous Marker", crate::PreviousMarker),
