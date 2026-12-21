@@ -372,3 +372,25 @@ The [bundled project audit](bundled-project-compatibility.md) groups all 134 pat
 The [workflow inventory](../../electron-parity.md) uses Verified for a linked observation, Partial for mixed outcomes, and specific Missing, Unverified, Deferred, Intentionally different and Not applicable dispositions. Its CI step reads the committed inventory and verifies repository-local links and anchors. Governance exercises absent or self-referential evidence links, invalid status, missing reasons and next checks, escaped examples, and malformed table rows. The 11 checker tests and 25 governance tests passed. An independent check used the CI's Node major version and verified every bundled path and digest against the current report and its source bytes.
 
 The all-UI cumulative workflow and physical platform results remain partial. Windows managed transport is a release blocker and is tracked in the platform inventory. Electron remains the release default.
+
+## Phase 179 Portable model measurements and retirement
+
+Ran [the opt-in model harness](../../../rust/model-measure.mjs) on an Apple M3 Pro (arm64, Darwin 27.0.0) using the locked optimized Rust 1.91.0 example and live TypeScript reference under Node 26.13.1. The [raw report](model-measurement.json) records fixture digests, input revision `6023eadc5`, binary and harness digests, the reference build digest, and 20 samples after three warmups for each engine and fixture. Three reviewed host-free projects produced byte-identical canonical XML and realtime CSD. All file reads and process startup sit outside the timing intervals.
+
+Median and observed range in milliseconds, from one sequential run on the same machine.
+
+| Fixture                            | Operation    | Rust median (range) | TypeScript median (range) |
+| ---------------------------------- | ------------ | ------------------: | ------------------------: |
+| Structured pattern and BSB project | XML load     | 6.782 (6.677–7.049) |    17.323 (15.641–22.178) |
+| Structured pattern and BSB project | XML save     | 1.504 (1.485–1.599) |      8.268 (6.412–10.575) |
+| Structured pattern and BSB project | Realtime CSD | 1.353 (1.323–1.441) |       3.467 (3.042–6.335) |
+| pvoc2                              | XML load     | 0.336 (0.329–0.364) |       0.943 (0.899–2.226) |
+| pvoc2                              | XML save     | 0.078 (0.078–0.091) |       0.362 (0.347–1.591) |
+| pvoc2                              | Realtime CSD | 0.076 (0.075–0.085) |       0.238 (0.200–0.341) |
+| Electron pvoc2 title variant       | XML load     | 0.335 (0.332–0.361) |       0.952 (0.895–1.236) |
+| Electron pvoc2 title variant       | XML save     | 0.078 (0.078–0.097) |       0.363 (0.346–1.944) |
+| Electron pvoc2 title variant       | Realtime CSD | 0.076 (0.075–0.098) |       0.227 (0.197–0.446) |
+
+Rust load includes `ProjectDocument` identity indexing. TypeScript load returns `BlueData` without a desktop document. The optimized native process runs separately per fixture. The Node process keeps its JIT and garbage collection across the workload. These are warm model operations. Matched cold and warm desktop startup, memory, timeline and dense editor latency, history growth, audio startup and stop/replay, live controls, render throughput and cancellation remain to be measured on the reference hardware.
+
+The ordinary [console retirement test](../../../apps/blue-gpui/src/workbench/console/tests.rs) simulates 32 resets and detach/reopen lifetimes, checks every retired token, injects stale replies while a replacement owns the console and verifies that stale results cannot change the transcript or project. It passed in `pnpm rust:ui:verify`. The optional desktop zoom probe verified first paint in two windows on eight restarts after its seed launch. These results cover lifecycle correctness. Native worker exit, long-session resource retention and elapsed responsiveness need a separate matched run.

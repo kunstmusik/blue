@@ -347,6 +347,8 @@ The timing suite uses the live TypeScript build and reviewed expectations. Compa
 
 After the parity build, run `pnpm --dir rust/parity run measure` for local startup and timing diagnostics. See [earlier WASM measurements](../openspec/specs/rust-development/evidence.md#wasm-size-and-startup) and [host boundary measurements](../openspec/specs/host-execution/evidence.md#js-boundary-measurements) for the workloads, versions and results.
 
+Run `node rust/model-measure.mjs /absolute/new-model-timings.json 20 3` from the repository root for opt-in native Rust and live TypeScript model timings. The report path must be new. The runner builds the pinned optimized Rust example, verifies reviewed inputs and exact XML and realtime CSD outputs, and records warm model intervals. See the [measurement scope and results](../openspec/specs/rust-development/evidence.md#phase-179-portable-model-measurements-and-retirement).
+
 ## Provenance
 
 Run `pnpm rust:licenses portable` from the root and follow [the Cargo review procedure](../LICENSING.md#rust-dependency-and-bundle-review) for changes to this graph.

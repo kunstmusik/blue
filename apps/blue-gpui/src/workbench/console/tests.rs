@@ -340,3 +340,57 @@ fn reopening_without_javascript_grant_clears_the_console_and_ignores_pending_res
         });
     });
 }
+
+#[gpui::test]
+fn repeated_console_retirement_rejects_every_stale_reply(cx: &mut TestAppContext) {
+    const RETIREMENTS: usize = 32;
+    let (directory, console, mut frame) = open_console(cx, Language::Python, true, false);
+    frame.update(|window, cx| {
+        console.update(cx, |view, cx| {
+            let grant = view.scope.as_ref().unwrap().grant.clone().unwrap();
+            let mut retired = Vec::new();
+            for index in 0..RETIREMENTS {
+                // An idle worker exercises ownership and cancellation without
+                // launching a helper or evaluating project scripts.
+                let worker = ConsoleWorker::start(grant.clone()).unwrap();
+                let ticket = worker.ticket().clone();
+                view.worker = Some(worker);
+                view.busy = true;
+                if index % 2 == 0 {
+                    view.reset(cx);
+                } else {
+                    view.set_host(None, cx);
+                    view.set_host(Some(window.window_handle()), cx);
+                }
+                assert!(ticket.load(Ordering::Acquire));
+                assert!(view.worker.is_none());
+                assert!(!view.busy);
+                retired.push(ticket);
+            }
+            assert_eq!(retired.len(), RETIREMENTS);
+
+            let current = ConsoleWorker::start(grant).unwrap();
+            let current_ticket = current.ticket().clone();
+            view.worker = Some(current);
+            view.busy = true;
+            let transcript_len = view.transcript.len();
+            for ticket in &retired {
+                view.complete(ticket, Err("stale response".into()), cx);
+                assert!(view.busy);
+                assert!(std::sync::Arc::ptr_eq(
+                    &current_ticket,
+                    view.worker.as_ref().unwrap().ticket()
+                ));
+                assert_eq!(view.transcript.len(), transcript_len);
+            }
+            assert!(!view.project.read(cx).history().unwrap().dirty());
+            view.reset(cx);
+            assert!(current_ticket.load(Ordering::Acquire));
+        });
+    });
+    frame.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("console.blue")).unwrap(),
+        SINE
+    );
+}
