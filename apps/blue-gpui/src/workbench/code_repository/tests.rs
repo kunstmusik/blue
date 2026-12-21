@@ -416,3 +416,63 @@ fn repository_action_rejects_insertion_after_the_orchestra_tab_changes(cx: &mut 
     });
     assert_eq!(profile.load().unwrap(), stored);
 }
+
+#[gpui::test]
+fn repository_live_code_inserts_locally_and_rejects_a_stale_project(cx: &mut TestAppContext) {
+    use super::super::{PanelKey, Playback};
+    use gpui::Focusable;
+
+    let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let stored = stored_snippet(&profile);
+    let (project, live) = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.activate_panel(PanelKey::BlueLive, window, cx);
+            let Playback::Project(project) = &owner.playback else {
+                unreachable!()
+            };
+            (project.clone(), owner.blue_live.clone().unwrap())
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "blue-live-tab-Live Code");
+    let input = cx.read(|cx| live.read(cx).live_code_input_for_test());
+    view.update(|window, cx| {
+        input.update(cx, |input, cx| input.focus_handle(cx).focus(window, cx))
+    });
+    let revision = cx.read(|cx| project.read(cx).history().unwrap().document().revision());
+    invoke_picker(&mut view, &input, &profile);
+    click(&mut view, "code-repository-row-frequency");
+    click(&mut view, "code-repository-insert");
+    cx.read(|cx| {
+        assert_eq!(input.read(cx).value().as_ref(), SNIPPET);
+        assert_eq!(
+            project.read(cx).history().unwrap().document().revision(),
+            revision
+        );
+    });
+    view.update(|window, cx| window.dispatch_action(Box::new(gpui::base::input::Undo), cx));
+    view.run_until_parked();
+    assert!(cx.read(|cx| input.read(cx).value().is_empty()));
+
+    invoke_picker(&mut view, &input, &profile);
+    click(&mut view, "code-repository-row-frequency");
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            use blue_data::project::{BlueLiveEdit, ProjectOperation};
+            let doc = project.read(cx).history().unwrap().document();
+            let command = ProjectOperation::BlueLive(
+                doc.blue_live_patch(BlueLiveEdit::SetTempo { tempo: 90 }),
+            );
+            assert!(owner.apply_project_command(command.into(), window, cx));
+        });
+    });
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().document().revision()),
+        revision + 1
+    );
+    click(&mut view, "code-repository-insert");
+    assert!(cx.read(|cx| input.read(cx).value().is_empty()));
+    assert_eq!(profile.load().unwrap(), stored);
+}

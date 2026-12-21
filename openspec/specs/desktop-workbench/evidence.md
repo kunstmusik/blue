@@ -1309,3 +1309,9 @@ Native tests cover source, history and canonical reopen, including Clojure. The 
 Electron's MIDI import uses the persistent Project Defaults layer group. GPUI adds an import-specific setting in its MIDI tab and retains the existing override in an individual dialog. Apply saves the default. Cancel and edits inside one import leave the saved value intact. Older settings files without the field default to Track. Saves with Track selected omit the field, so older versions can still read those profiles. Older strict builds cannot read a profile with the SoundObject preference enabled.
 
 Desktop tests cover Apply, Cancel, a fresh settings load, an old profile without the field, the selection in a new import dialog and independence across dialog instances. The import-specific setting differs in placement from Electron. Matched UI, physical devices, audio input and driver-specific options remain open.
+
+## Phase 175 Live Code Repository
+
+Electron's LiveCodeTab uses SelectedCodeEditor with Code Repository context commands. GPUI reuses the existing Csound context menu for Live Code. Capture uses the selected text. Insertion edits the originating local draft, leaves the project revision unchanged, and has one editor undo step. Scope is checked against the original project, active panel and frame, source buffer, selection and prompt.
+
+The desktop regression inserts an exact stored snippet, proves local Undo and rejects insertion after a project revision changes while the chooser is open. The shared selection-capture regressions cover exact UTF-8, tabs, duplicate titles and cancellation. A separate action-level capture test for Live Code, matched visual capture and other editor destinations remain open. No evaluation or project playback changes are part of this slice.

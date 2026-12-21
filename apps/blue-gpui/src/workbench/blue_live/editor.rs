@@ -330,13 +330,20 @@ impl BlueLive {
                     .flex_1()
                     .border_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
-                    .child(Editor::new(&draft.input).size_full().aria_label(if code {
-                        "Blue Live code editor"
-                    } else if matches!(&draft.kind, Kind::Script(_)) {
-                        "Live script editor"
-                    } else {
-                        "Live score editor"
-                    })),
+                    .child({
+                        let editor = Editor::new(&draft.input).size_full().aria_label(if code {
+                            "Blue Live code editor"
+                        } else if matches!(&draft.kind, Kind::Script(_)) {
+                            "Live script editor"
+                        } else {
+                            "Live score editor"
+                        });
+                        if code {
+                            crate::workbench::code_repository::offer(editor, &draft.input)
+                        } else {
+                            editor
+                        }
+                    }),
             )
             .child(
                 div()
@@ -402,6 +409,46 @@ impl BlueLive {
                     cx,
                 );
             }))
+            .on_action(cx.listener(
+                |live, action: &crate::workbench::code_repository::InsertSnippet, window, cx| {
+                    let Some(scope) = live.scope(window, cx) else {
+                        return;
+                    };
+                    let Some(draft) = live.code.as_ref() else {
+                        return;
+                    };
+                    let input = draft.input.clone();
+                    let source = input.entity_id();
+                    let owner = cx.weak_entity();
+                    let action = action.clone();
+                    window.defer(cx, move |window, cx| {
+                        crate::workbench::code_repository::choose(
+                            &action,
+                            &input,
+                            move |window, cx| {
+                                let Some(owner) = owner.upgrade() else {
+                                    return false;
+                                };
+                                let live = owner.read(cx);
+                                let Some(draft) = live.code.as_ref() else {
+                                    return false;
+                                };
+                                live.code_tab
+                                    && live.current(&scope, window, cx)
+                                    && !live.project.read(cx).prompt_active()
+                                    && draft.input.entity_id() == source
+                                    && draft.document == scope.document
+                                    && live.projection.as_ref().is_some_and(|view| {
+                                        view.data.revision == scope.revision
+                                            && draft.canonical(view) == Some(draft.base.as_str())
+                                    })
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                },
+            ))
             .children(self.code.as_ref().map(|draft| {
                 div()
                     .flex_1()
@@ -426,5 +473,12 @@ impl BlueLive {
                 .child(self.editor(draft, false, cx))
                 .into_any_element()
         })
+    }
+}
+
+#[cfg(test)]
+impl BlueLive {
+    pub(in crate::workbench) fn live_code_input_for_test(&self) -> Entity<EditorState> {
+        self.code.as_ref().unwrap().input.clone()
     }
 }
