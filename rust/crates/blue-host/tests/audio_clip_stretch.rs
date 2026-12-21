@@ -425,3 +425,102 @@ fn unsupported_stretch_clock_and_missing_grant_are_recoverable() {
             .contains("constant project tempo")
     );
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH and Csound"]
+fn cross_track_clip_renders_excerpt_fades_and_destination_gain() {
+    let dir = Scratch::new();
+    source_wav(&dir.0.join("test.wav"));
+    let options = Options {
+        audio_root: Some(dir.0.clone()),
+        ..Default::default()
+    };
+    let xml = XML
+        .replace(
+            "<score>",
+            r#"<mixer panningEnabled="false">
+               <enabled>true</enabled>
+               <channelListGroups><channelList association="audio" listName="Audio">
+                 <channel association="track"><name>Track</name><outChannel>Master</outChannel><level>0</level>
+                   <effectsChain bin="pre"/><effectsChain bin="post"/>
+                 </channel>
+                 <channel association="quiet"><name>Quiet</name><outChannel>Master</outChannel><level>-6</level>
+                   <effectsChain bin="pre"/><effectsChain bin="post"/>
+                 </channel>
+               </channelList></channelListGroups>
+               <channel><name>Master</name><outChannel>Master</outChannel><level>0</level>
+                 <effectsChain bin="pre"/><effectsChain bin="post"/>
+               </channel>
+             </mixer>
+             <renderStartTime>0</renderStartTime><renderEndTime>6</renderEndTime>
+             <score trackLayerMuteSoloMode="audio">"#,
+        )
+        .replace("</tracks>", r#"<track name="Quiet" uniqueId="quiet"/></tracks>"#);
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(&xml, "routes.blue", "cross-track-render");
+    assert!(report.ok, "{report:?}");
+
+    let before = render(&dir.0, &doc, true, &options);
+    let group = doc.keyed_score_timeline().remove(0);
+    let target = group.layers[0].clips[0].key.to_opaque_id();
+    let layer = group.layers[1].key.to_opaque_id();
+    let movement = AudioClipEdit::MoveToTrack {
+        layer,
+        start_beat: 4.,
+    };
+    assert!(
+        doc.submit(ProjectOperation::AudioClip(
+            doc.audio_clip_patch(target, movement)
+        ))
+        .unwrap()
+        .is_some()
+    );
+    let moved = render(&dir.0, &doc, true, &options);
+
+    const RATE: f64 = 44_100.;
+    let window = |from: f64, to: f64| (RATE * from) as usize..(RATE * to) as usize;
+    let rms = |samples: &[[i16; 2]], from, to, channel: usize| {
+        let frames = &samples[window(from, to)];
+        (frames
+            .iter()
+            .map(|frame| f64::from(frame[channel]).powi(2))
+            .sum::<f64>()
+            / frames.len() as f64)
+            .sqrt()
+    };
+
+    for (samples, start) in [(&before, 1.), (&moved, 2.)] {
+        for (channel, first, second) in [(0, 440., 660.), (1, 550., 770.)] {
+            let middle = rms(samples, start + 0.10, start + 0.20, channel);
+            let fade_in = rms(samples, start + 0.006, start + 0.016, channel) / middle;
+            let fade_out = rms(samples, start + 0.484, start + 0.494, channel) / middle;
+            assert!((0.08..0.40).contains(&fade_in), "fade in: {fade_in}");
+            assert!((0.08..0.40).contains(&fade_out), "fade out: {fade_out}");
+            let beginning = frequency(samples, RATE, start + 0.10, start + 0.20, channel);
+            let ending = frequency(samples, RATE, start + 0.30, start + 0.40, channel);
+            assert!((beginning - first).abs() <= 11., "{start}: {beginning}");
+            assert!((ending - second).abs() <= 11., "{start}: {ending}");
+        }
+    }
+
+    for channel in [0, 1] {
+        let routed_gain = rms(&moved, 2.10, 2.20, channel) / rms(&before, 1.10, 1.20, channel);
+        assert!(
+            (routed_gain - 10_f64.powf(-6. / 20.)).abs() < 0.02,
+            "channel {channel}: {routed_gain}"
+        );
+    }
+    // The replacement row starts later, and both passes stop reading even
+    // though the fixture's recording continues beyond the excerpt's end.
+    for (samples, from, to) in [
+        (&before, 1.55, 1.75),
+        (&moved, 1.00, 1.90),
+        (&moved, 2.55, 2.75),
+    ] {
+        assert!(
+            samples[window(from, to)]
+                .iter()
+                .all(|frame| *frame == [0, 0])
+        );
+    }
+}

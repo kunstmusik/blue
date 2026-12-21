@@ -191,7 +191,18 @@ Clips in one undo step. Empty rows stay unresolved. This repair references
 existing files directly. It skips project library definitions and frozen
 originals.
 
-Right-click an empty part of a Track and choose **Add AudioClip…** to link a WAV under the same media rules. Drag a clip within its Track, drag its ends to trim or use the two upper handles to set fade lengths. Hold Shift to bypass snap. Escape cancels a drag. Trimmed excerpts and fades require the project clock without competing Score sections or note processors.
+Right-click an empty part of a Track and choose **Add AudioClip…** to link a WAV under the same media rules. Drag a clip within or between eligible Tracks, drag its ends to trim or use the two upper handles to set fade lengths. Hold Shift to bypass snap. Escape cancels a drag. Trimmed excerpts and fades require the project clock without competing Score sections or note processors.
+
+Select a Track clip to open its **Score Object Editor**. Set **Source In**
+and **Source Out** in seconds to choose an excerpt. If the project does
+not store a recording length, enter **Source Out** first. For an Original
+excerpt, **Duration** changes its length while keeping its playback start
+fixed. **Source BPM** or **Beats** calibrates a clip for tempo sync.
+Switch to **Re-Pitch** to let pitch follow playback speed.
+
+Use the waveform zoom controls or scroll over the waveform to magnify the
+overview. Scroll horizontally or hold Shift while scrolling to pan. These
+controls do not change the Score zoom or the recording.
 
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
 UTF-8 source file opens just that file. **Play** uses the CSD buffer.

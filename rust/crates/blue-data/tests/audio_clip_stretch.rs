@@ -33,16 +33,23 @@ fn calibrated_duration_changes_preserve_source_and_replay_the_same_placement() {
         ))
     };
 
-    assert_eq!(
-        edit(
-            &mut doc,
-            AudioClipEdit::SetSpeedMode {
-                mode: AudioClipSpeedMode::Repitch
-            }
-        )
-        .unwrap_err(),
-        EditError::InvalidAudioClipSpeed
-    );
+    // Electron calibrates an unmarked bounded excerpt to the displayed
+    // project beats on first switching from Original to Re-Pitch.
+    let mut automatic = doc.clone();
+    let change = edit(
+        &mut automatic,
+        AudioClipEdit::SetSpeedMode {
+            mode: AudioClipSpeedMode::Repitch,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let calibrated = &automatic.keyed_score_timeline()[0].layers[0].clips[0];
+    assert_eq!(calibrated.duration_beats, clip.duration_beats);
+    assert_eq!(calibrated.media.source_bpm, Some(120.));
+    assert_eq!(calibrated.media.speed_mode, AudioClipSpeedMode::Repitch);
+    automatic.replay(&change.inverse).unwrap();
+    assert_eq!(xml(&automatic), original);
     assert_eq!(
         edit(&mut doc, AudioClipEdit::FitToBeats { beats: 0. }).unwrap_err(),
         EditError::InvalidAudioClipSpeed

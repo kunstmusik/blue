@@ -208,6 +208,10 @@ impl AudioClip {
     pub(super) fn file(&self) -> &str {
         &self.file
     }
+    pub(super) fn recording_duration_seconds(&self) -> Option<f64> {
+        (self.audio_duration > 0.).then_some(self.audio_duration)
+    }
+
     pub(super) fn media_view(&self) -> AudioClipMediaView {
         AudioClipMediaView {
             path: self.file.clone(),

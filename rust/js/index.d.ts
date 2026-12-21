@@ -1106,6 +1106,10 @@ export interface AudioClipPatch {
       }
     | { type: 'relink'; path: string; channels: 1 | 2; durationSeconds: number }
     | { type: 'move' | 'trimLeft'; startBeat: number }
+    | { type: 'moveToTrack'; layer: string; startBeat: number }
+    | { type: 'setSourceRange'; startSeconds: number; endSeconds?: number | null }
+    | { type: 'setDuration'; seconds: number }
+    | { type: 'setBpm'; bpm: number }
     | { type: 'trimRight'; endBeat: number }
     | { type: 'fadeIn' | 'fadeOut'; seconds: number }
     | { type: 'fitToBeats'; beats: number }

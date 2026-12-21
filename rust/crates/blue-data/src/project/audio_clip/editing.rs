@@ -1,5 +1,5 @@
 //! Revision-bound edits of a single Track AudioClip.
-use super::{AudioClip, AudioClipSpeedMode, Excerpt};
+use super::{AudioClip, AudioClipSpeedMode, Excerpt, settings::Calibration};
 use crate::{
     project::{
         ChangeKind, EditError, ProjectDocument,
@@ -41,14 +41,31 @@ pub enum AudioClipEdit {
     Move {
         start_beat: f64,
     },
+    MoveToTrack {
+        layer: String,
+        start_beat: f64,
+    },
     TrimLeft {
         start_beat: f64,
     },
     TrimRight {
         end_beat: f64,
     },
+    SetSourceRange {
+        start_seconds: f64,
+        /// Keep a bounded end, or keep a legacy looping clip unbounded.
+        /// A legacy one-shot resolves an omitted end from its recording length.
+        end_seconds: Option<f64>,
+    },
     FitToBeats {
         beats: f64,
+    },
+    SetBpm {
+        bpm: f64,
+    },
+    /// Resize a bounded Original-speed pass from its audible start.
+    SetDuration {
+        seconds: f64,
     },
     SetSpeedMode {
         #[serde(deserialize_with = "speed_mode_name")]
@@ -74,9 +91,12 @@ impl AudioClipEdit {
         match self {
             Self::Create { .. } => "Add Audio Clip",
             Self::Relink { .. } => "Replace Audio Clip File",
-            Self::Move { .. } => "Move Audio Clip",
-            Self::TrimLeft { .. } | Self::TrimRight { .. } => "Trim Audio Clip",
-            Self::FitToBeats { .. } => "Fit Audio Clip to Beats",
+            Self::Move { .. } | Self::MoveToTrack { .. } => "Move Audio Clip",
+            Self::TrimLeft { .. }
+            | Self::TrimRight { .. }
+            | Self::SetSourceRange { .. }
+            | Self::SetDuration { .. } => "Trim Audio Clip",
+            Self::FitToBeats { .. } | Self::SetBpm { .. } => "Fit Audio Clip to Beats",
             Self::SetSpeedMode { .. } => "Change Audio Clip Speed Mode",
             Self::FadeIn { .. } => "Edit Audio Clip Fade In",
             Self::FadeOut { .. } => "Edit Audio Clip Fade Out",
@@ -114,6 +134,12 @@ pub(in crate::project) enum AudioClipAction {
     Remove {
         track: NodeId,
         key: NodeId,
+    },
+    Relocate {
+        track: NodeId,
+        audio_index: usize,
+        before_objects: usize,
+        start: TimeValue,
     },
 }
 
@@ -215,7 +241,7 @@ impl AudioClip {
                 candidate.audio_duration = *duration_seconds;
                 return Ok(candidate);
             }
-            AudioClipEdit::Move { start_beat } => {
+            AudioClipEdit::Move { start_beat } | AudioClipEdit::MoveToTrack { start_beat, .. } => {
                 let (start, _) = self.edit_bounds(clock)?;
                 if *start_beat == start {
                     return Ok(candidate);
@@ -240,18 +266,17 @@ impl AudioClip {
                 }
                 candidate.trim(start, end, start, *end_beat, clock)?;
             }
+            AudioClipEdit::SetSourceRange {
+                start_seconds,
+                end_seconds,
+            } => candidate.set_source_range(*start_seconds, *end_seconds)?,
             AudioClipEdit::FitToBeats { beats } => {
-                let mode = if self
-                    .excerpt
-                    .as_ref()
-                    .is_some_and(|excerpt| excerpt.mode() == AudioClipSpeedMode::Repitch)
-                {
-                    AudioClipSpeedMode::Repitch
-                } else {
-                    AudioClipSpeedMode::Sync
-                };
-                candidate.apply_speed(mode, Some(*beats))?;
+                candidate.apply_speed(self.fit_mode(), Calibration::Beats(*beats))?;
             }
+            AudioClipEdit::SetBpm { bpm } => {
+                candidate.apply_speed(self.fit_mode(), Calibration::Bpm(*bpm))?;
+            }
+            AudioClipEdit::SetDuration { seconds } => candidate.set_duration_seconds(*seconds)?,
             AudioClipEdit::SetSpeedMode { mode } => {
                 if self
                     .excerpt
@@ -261,14 +286,29 @@ impl AudioClip {
                 {
                     return Ok(candidate);
                 }
-                candidate.apply_speed(*mode, None)?;
+                let calibration = if *mode == AudioClipSpeedMode::Original
+                    || self.excerpt.as_ref().and_then(Excerpt::bpm).is_some()
+                {
+                    Calibration::Retain
+                } else {
+                    Calibration::Beats(self.edit_bounds(clock)?.1)
+                };
+                candidate.apply_speed(*mode, calibration)?;
             }
             AudioClipEdit::FadeIn { seconds } => candidate.fade_in = *seconds,
             AudioClipEdit::FadeOut { seconds } => candidate.fade_out = *seconds,
             AudioClipEdit::Create { .. } => unreachable!("creation is handled by the score"),
         }
         let (start, duration) = candidate.edit_bounds(clock)?;
-        let output = clock.seconds_at_beat(start + duration) - clock.seconds_at_beat(start);
+        // Original excerpts save their exact source span. The XML loader
+        // checks that span with its duration tolerance.
+        let (output, fade_tolerance) = match candidate.original_excerpt_seconds() {
+            Some(seconds) => (seconds, super::settings::duration_tolerance(seconds)),
+            None => (
+                clock.seconds_at_beat(start + duration) - clock.seconds_at_beat(start),
+                1e-9,
+            ),
+        };
         if !output.is_finite() || output <= 0. {
             return Err(EditError::InvalidAudioClipGeometry);
         }
@@ -276,24 +316,117 @@ impl AudioClip {
             || !candidate.fade_out.is_finite()
             || candidate.fade_in < 0.
             || candidate.fade_out < 0.
-            || candidate.fade_in + candidate.fade_out > output + 1e-9
+            || candidate.fade_in + candidate.fade_out > output + fade_tolerance
         {
             return Err(EditError::InvalidAudioClipFades);
         }
         Ok(candidate)
     }
 
+    fn excerpt_end(&self) -> Option<f64> {
+        self.excerpt.as_ref().map(Excerpt::source_end_seconds)
+    }
+
+    fn source_limit(&self) -> Option<f64> {
+        self.recording_duration_seconds()
+            .or_else(|| self.excerpt_end())
+    }
+
+    fn set_source_range(&mut self, start: f64, end: Option<f64>) -> Result<(), EditError> {
+        let invalid = EditError::InvalidAudioClipGeometry;
+        if !start.is_finite() || start < 0. {
+            return Err(invalid);
+        }
+        let limit = self.source_limit();
+        if end.is_none() && self.excerpt.is_none() && self.looping {
+            if limit.is_some_and(|limit| start >= limit) {
+                return Err(invalid);
+            }
+            self.file_start = start;
+            return Ok(());
+        }
+        let mut end = end
+            .or_else(|| self.excerpt_end())
+            .or(limit)
+            .ok_or(invalid)?;
+        if !end.is_finite() {
+            return Err(invalid);
+        }
+        if let Some(limit) = limit {
+            // Allow a rounded editor value to name the exact recording end.
+            if end > limit + 1e-6 {
+                return Err(invalid);
+            }
+            end = end.min(limit);
+        }
+        if end <= start {
+            return Err(invalid);
+        }
+        self.file_start = start;
+        let excerpt = self.excerpt.get_or_insert_with(|| Excerpt::original(end));
+        self.duration = excerpt.set_source_end(start, end);
+        Ok(())
+    }
+
+    fn set_duration_seconds(&mut self, seconds: f64) -> Result<(), EditError> {
+        let invalid = EditError::InvalidAudioClipGeometry;
+        let Some(excerpt) = self.excerpt.as_ref() else {
+            return Err(invalid);
+        };
+        let Some(previous) = excerpt.original_length(self.file_start) else {
+            return Err(invalid);
+        };
+        if !seconds.is_finite() || seconds <= 0. {
+            return Err(invalid);
+        }
+        if seconds == previous {
+            return Ok(());
+        }
+        let end = excerpt.source_end_seconds();
+        let reverse = self.processing.reverse();
+        let available = if reverse {
+            end
+        } else {
+            self.source_limit().unwrap_or(end) - self.file_start
+        };
+        if seconds > available + 1e-6 {
+            return Err(invalid);
+        }
+        let seconds = seconds.min(available);
+        if reverse {
+            self.set_source_range(end - seconds, Some(end))
+        } else {
+            self.set_source_range(self.file_start, Some(self.file_start + seconds))
+        }
+    }
+
+    fn fit_mode(&self) -> AudioClipSpeedMode {
+        if self
+            .excerpt
+            .as_ref()
+            .is_some_and(|excerpt| excerpt.mode() == AudioClipSpeedMode::Repitch)
+        {
+            AudioClipSpeedMode::Repitch
+        } else {
+            AudioClipSpeedMode::Sync
+        }
+    }
+
     fn apply_speed(
         &mut self,
         mode: AudioClipSpeedMode,
-        beats: Option<f64>,
+        calibration: Calibration,
     ) -> Result<(), EditError> {
-        let excerpt = self
-            .excerpt
-            .as_mut()
+        let end = self
+            .excerpt_end()
+            .or_else(|| self.recording_duration_seconds())
             .ok_or(EditError::InvalidAudioClipSpeed)?;
+        if !matches!(calibration, Calibration::Retain) {
+            self.set_source_range(self.file_start, Some(end))?;
+        }
+        let excerpt = self.excerpt.get_or_insert_with(|| Excerpt::original(end));
         self.duration = excerpt
-            .set_mode(self.file_start, mode, beats)
+            .set_mode(self.file_start, mode, calibration)
             .ok_or(EditError::InvalidAudioClipSpeed)?;
         Ok(())
     }

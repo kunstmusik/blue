@@ -1,4 +1,5 @@
 //! Track layout uses authored references and host-provided counts.
+mod placement;
 use super::{
     Group, Score, SoundLayer,
     nodes::{ScoreNode, ScoreNodeKind},
@@ -22,6 +23,8 @@ pub struct TrackClipDetails {
     pub start: TimeValue,
     pub duration: TimeValue,
     pub elapsed_seconds: Option<f64>,
+    /// The persisted recording length. A legacy zero means it is unknown.
+    pub recording_duration_seconds: Option<f64>,
     pub media: AudioClipMediaView,
 }
 
@@ -39,6 +42,7 @@ impl ProjectDocument {
             start,
             duration,
             elapsed_seconds: elapsed_seconds.filter(|value| value.is_finite() && *value >= 0.),
+            recording_duration_seconds: clip.recording_duration_seconds(),
             media: clip.media_view(),
         })
     }
@@ -58,6 +62,9 @@ impl ProjectDocument {
             return Err(EditError::InvalidClipTarget);
         }
         let (_, path) = self.placed_clip_address(target)?;
+        if let AudioClipEdit::MoveToTrack { layer, .. } = edit {
+            self.audio_clip_destination(layer)?;
+        }
         let score = &self.project().ok_or(EditError::NoProject)?.score;
         let context = score.time_context();
         let clip = score
@@ -72,6 +79,13 @@ impl ProjectDocument {
         target: &str,
         action: &mut AudioClipAction,
     ) -> Result<Option<ChangeKind>, EditError> {
+        if matches!(
+            action,
+            AudioClipAction::Edit(AudioClipEdit::MoveToTrack { .. })
+                | AudioClipAction::Relocate { .. }
+        ) {
+            return self.relocate_audio_clip(target, action);
+        }
         let document = Arc::from(self.document.as_str());
         let fresh = matches!(action, AudioClipAction::Edit(AudioClipEdit::Create { .. }));
         let (track, keys, clip) = match action {

@@ -750,7 +750,13 @@ export class BlueProject {
   }
 
   applyAudioClip(patch) {
-    const changed = this.#current().applyAudioClip(JSON.stringify(patch));
+    const input = JSON.stringify(patch, (_key, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new TypeError('AudioClip edits require finite numbers');
+      }
+      return value;
+    });
+    const changed = this.#current().applyAudioClip(input);
     if (changed) this.#active?.abort();
     return changed;
   }

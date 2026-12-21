@@ -268,7 +268,7 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 ### Audio and performance
 
 - **[Phase 143](specs/desktop-workbench/evidence.md#phase-143-project-audio-repair-and-import).** A. Verify Missing Audio Assets batch repair and unresolved files. B. Exercise copy-on-import, collisions and media management across reopen.
-- **Phase 144.** A. Check AudioClip source bounds and waveform zoom. B. Verify direct BPM and seconds entry with legacy calibration. C. Test fades and cross-Track moves with undo and audio comparison.
+- **[Phase 144](specs/desktop-workbench/evidence.md#phase-144-audioclip-timing-and-placement).** A. Check AudioClip source bounds and waveform zoom. B. Verify direct BPM and seconds entry with legacy calibration. C. Test fades and cross-Track moves with undo and audio comparison.
 - **Phase 145.** A. Compare scheduled stretching to offline output. B. Verify variable tempo and ramps. C. Test concurrent readers. D. Replace sources with stale-reader and teardown checks.
 - **Phase 146.** A. Exercise batch Freeze/Unfreeze and restoration. B. Verify render failure, partial completion, cancellation and file cleanup.
 - **Phase 147.** A. Match MIDI file import mapping and templates per stream. B. Check trim, grouping, resulting notes and undo.

@@ -19,7 +19,7 @@ struct Browse {
 impl Workbench {
     pub(in crate::workbench) fn sound_object_draft(&self, cx: &App) -> bool {
         self.score_panel()
-            .is_some_and(|panel| panel.sound_object.read(cx).has_draft(cx))
+            .is_some_and(|panel| panel.sound_object.read(cx).has_pending_draft(cx))
     }
 
     pub(in crate::workbench) fn discard_sound_object(
@@ -43,9 +43,13 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(view) = self.score_panel().map(|panel| panel.sound_object.clone()) else {
+        let Some(panel) = self.score_panel() else {
             return true;
         };
+        let view = panel.sound_object.clone();
+        if view.read(cx).track_field_pending(cx) {
+            return self.settle_track_field(&view, window, cx);
+        }
         let patch = match view.read(cx).prepare(cx) {
             Ok(Some(patch)) => patch,
             Ok(None) => {
@@ -63,6 +67,35 @@ impl Workbench {
         // Canonical decimals and numeric no-ops can leave raw field text
         // different even when submission succeeded. Refresh in its own frame.
         !view.read(cx).has_draft(cx) || self.discard_sound_object(window, cx)
+    }
+
+    fn settle_track_field(
+        &mut self,
+        view: &Entity<SoundObjectEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self
+            .score_panel()
+            .is_some_and(|panel| panel.sound_object == *view)
+        {
+            return false;
+        }
+        match view.read(cx).prepare_track_field(cx) {
+            Ok(Some(patch)) => {
+                if !self.run_project_command(ProjectOperation::AudioClip(patch).into(), window, cx)
+                {
+                    return false;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                view.update(cx, |view, cx| view.track_field_error(error, cx));
+                return false;
+            }
+        }
+        view.update(cx, |view, cx| view.clear_track_field(cx));
+        true
     }
 
     pub(super) fn finish_machine_interface_field(
@@ -223,6 +256,12 @@ impl Workbench {
                             window,
                             cx,
                         );
+                    }
+                }
+                Action::FinishField(id) => {
+                    if view.read(cx).track_field_is_current(*id, cx) && !self.timeline_renaming(cx)
+                    {
+                        self.settle_track_field(view, window, cx);
                     }
                 }
             }

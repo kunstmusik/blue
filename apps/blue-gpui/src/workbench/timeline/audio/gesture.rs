@@ -1,5 +1,6 @@
 //! The waveform, drag handles and preview share the same displayed clip bounds.
 use super::*;
+use crate::workbench::timeline::selection::ScoreLayout;
 
 #[derive(Clone, Copy)]
 pub(in crate::workbench::timeline) enum Handle {
@@ -14,6 +15,8 @@ pub(in crate::workbench::timeline) struct ClipGeometry {
     pub(in crate::workbench::timeline) bounds: (f64, f64),
     pub(in crate::workbench::timeline) width: Pixels,
     pub(in crate::workbench::timeline) rem: Pixels,
+    pub(in crate::workbench::timeline) layer: LayerKey,
+    pub(in crate::workbench::timeline) layout: ScoreLayout,
 }
 
 pub(in crate::workbench::timeline) struct ClipGesture {
@@ -22,7 +25,10 @@ pub(in crate::workbench::timeline) struct ClipGesture {
     space: DragSpace,
     viewport: Bounds<Pixels>,
     offset: Point<Pixels>,
-    origin: Pixels,
+    origin: Point<Pixels>,
+    source_layer: LayerKey,
+    track_rows: Vec<(LayerKey, Bounds<Pixels>)>,
+    dragged: bool,
     target: String,
     handle: Handle,
     bounds: (f64, f64),
@@ -39,6 +45,12 @@ impl ClipGesture {
 
     pub(in crate::workbench::timeline) fn host(&self) -> AnyWindowHandle {
         self.host
+    }
+
+    fn past_threshold(&self, pointer: Point<Pixels>) -> bool {
+        let movement = pointer - self.origin;
+        self.space.past_threshold(movement.x)
+            || (matches!(self.handle, Handle::Body) && self.space.past_threshold(movement.y))
     }
 
     fn current(&self, view: &Timeline, window: &Window, cx: &App) -> bool {
@@ -71,6 +83,14 @@ impl Timeline {
             .map(|(_, bounds, media)| (*bounds, media))
     }
 
+    pub(in crate::workbench::timeline) fn audio_preview_destination(&self) -> Option<(&str, &str)> {
+        let gesture = self.audio_gesture.as_ref()?;
+        match &gesture.preview.as_ref()?.0 {
+            AudioClipEdit::MoveToTrack { layer, .. } => Some((&gesture.target, layer)),
+            _ => None,
+        }
+    }
+
     pub(in crate::workbench::timeline) fn cancel_audio_gesture(&mut self, cx: &mut Context<Self>) {
         if self.audio_gesture.take().is_some() {
             cx.notify();
@@ -99,12 +119,20 @@ impl Timeline {
         geometry: ClipGeometry,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let ClipGeometry { bounds, width, rem } = geometry;
+        let ClipGeometry {
+            bounds,
+            width,
+            rem,
+            layer,
+            layout,
+        } = geometry;
         let target = clip.key.to_opaque_id();
         let press = move |handle| {
             let target = target.clone();
             let scope = scope.clone();
             let media = clip.media.clone();
+            let source_layer = layer.clone();
+            let layout = layout.clone();
             cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -143,7 +171,19 @@ impl Timeline {
                     },
                     viewport: view.scroll.bounds(),
                     offset: view.scroll.offset(),
-                    origin: event.position.x,
+                    origin: event.position,
+                    source_layer: source_layer.clone(),
+                    track_rows: if matches!(handle, Handle::Body) {
+                        layout
+                            .rows()
+                            .into_iter()
+                            .filter(|row| row.track && row.eligible)
+                            .map(|row| (row.layer, row.bounds))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    dragged: false,
                     target,
                     handle,
                     bounds,
@@ -243,7 +283,7 @@ impl Timeline {
 
     fn update_audio_gesture(
         &mut self,
-        x: Pixels,
+        pointer: Point<Pixels>,
         shift: bool,
         window: &Window,
         cx: &mut Context<Self>,
@@ -253,9 +293,12 @@ impl Timeline {
             return;
         };
         let previous = gesture.preview.is_some();
-        let preview = self.audio_candidate(gesture, x, shift, window, cx);
+        let dragged = gesture.past_threshold(pointer);
+        let preview = self.audio_candidate(gesture, pointer, shift, window, cx);
+        let gesture = self.audio_gesture.as_mut().unwrap();
+        gesture.dragged |= dragged;
         if previous || preview.is_some() {
-            self.audio_gesture.as_mut().unwrap().preview = preview;
+            gesture.preview = preview;
             cx.notify();
         }
     }
@@ -263,19 +306,19 @@ impl Timeline {
     fn audio_candidate(
         &self,
         gesture: &ClipGesture,
-        x: Pixels,
+        pointer: Point<Pixels>,
         shift: bool,
         window: &Window,
         cx: &App,
     ) -> Option<(AudioClipEdit, (f64, f64), AudioClipMediaView)> {
-        if !gesture.space.past_threshold(x - gesture.origin) {
+        if !gesture.past_threshold(pointer) {
             return None;
         }
         let project = self.project.read(cx);
         let clock = project.transport()?;
         let axis = gesture.space.axis;
-        let delta =
-            self.pointer_beat(axis, x, window) - self.pointer_beat(axis, gesture.origin, window);
+        let delta = self.pointer_beat(axis, pointer.x, window)
+            - self.pointer_beat(axis, gesture.origin.x, window);
         let snap = |beat: f64| {
             if shift {
                 beat.max(0.)
@@ -288,9 +331,28 @@ impl Timeline {
         let seconds = |beat| clock.project_seconds_at(beat);
         let output = seconds(end) - seconds(start);
         let edit = match gesture.handle {
-            Handle::Body => AudioClipEdit::Move {
-                start_beat: snap(start + delta),
-            },
+            Handle::Body => {
+                if !gesture.viewport.contains(&pointer) {
+                    return None;
+                }
+                let (layer, _) = gesture
+                    .track_rows
+                    .iter()
+                    .find(|(_, row)| row.contains(&pointer))?;
+                let start_beat = if delta == 0. {
+                    start
+                } else {
+                    snap(start + delta)
+                };
+                if *layer == gesture.source_layer {
+                    AudioClipEdit::Move { start_beat }
+                } else {
+                    AudioClipEdit::MoveToTrack {
+                        layer: layer.to_opaque_id(),
+                        start_beat,
+                    }
+                }
+            }
             Handle::Left => AudioClipEdit::TrimLeft {
                 start_beat: snap(start + delta),
             },
@@ -335,21 +397,15 @@ impl Timeline {
             return;
         }
         if matches!(gesture.handle, Handle::Body)
-            && gesture.preview.is_none()
-            && !gesture
-                .space
-                .past_threshold(event.position.x - gesture.origin)
+            && !gesture.dragged
+            && !gesture.past_threshold(event.position)
         {
             cx.emit(InspectTrackClip(gesture.target));
             return;
         }
-        let Some((edit, _, _)) = self.audio_candidate(
-            &gesture,
-            event.position.x,
-            event.modifiers.shift,
-            window,
-            cx,
-        ) else {
+        let Some((edit, _, _)) =
+            self.audio_candidate(&gesture, event.position, event.modifiers.shift, window, cx)
+        else {
             return;
         };
         if let Some(history) = self.project.read(cx).history() {
@@ -380,7 +436,7 @@ impl Timeline {
                         let _ = weak.update(cx, |view, cx| {
                             if event.dragging() {
                                 view.update_audio_gesture(
-                                    event.position.x,
+                                    event.position,
                                     event.modifiers.shift,
                                     window,
                                     cx,

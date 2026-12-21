@@ -849,15 +849,26 @@ impl Timeline {
             axis, rem, layout, ..
         } = *paint;
         let placement_enabled = section.placement_enabled;
-        let clips: Vec<_> = layer
-            .clips
-            .iter()
-            .filter_map(|clip| {
+        let authored_clips = || {
+            layer.clips.iter().filter_map(|clip| {
                 clip.start_beat
                     .zip(clip.duration_beats)
                     .map(|bounds| (clip, bounds))
             })
-            .collect();
+        };
+        let mut clips: Vec<_> = authored_clips().collect();
+        let layer_id = layer.key.to_opaque_id();
+        if let Some((target, destination)) = self.audio_preview_destination() {
+            if destination == layer_id {
+                if let Some(clip) = self.track_clip(target)
+                    && let Some(bounds) = clip.start_beat.zip(clip.duration_beats)
+                {
+                    clips.push((clip, bounds));
+                }
+            } else {
+                clips.retain(|(clip, _)| clip.key.to_opaque_id() != target);
+            }
+        }
         let object_bounds = |item: &TimelineObject| {
             let bounds = self.placement_bounds(item);
             if self.multi.active() {
@@ -891,7 +902,7 @@ impl Timeline {
                         .objects
                         .iter()
                         .map(|item| (item.start_beat, item.duration_beats))
-                        .chain(clips.iter().map(|(_, bounds)| *bounds)),
+                        .chain(authored_clips().map(|(_, bounds)| bounds)),
                 )
                 .1
             } else {
@@ -903,7 +914,6 @@ impl Timeline {
             .max(crate::style::rem_value(minimum as f32));
         let lane_height = row_height / count as f32;
         let scope = self.structure_scope(placement_enabled, paint, cx);
-        let layer_id = layer.key.to_opaque_id();
         let bounds = |(start, duration), lane| {
             let (left, width) = axis.bounds_at(start, duration);
             Bounds {
@@ -1084,6 +1094,8 @@ impl Timeline {
                                     bounds: clip_time,
                                     width: bounds.size.width,
                                     rem: paint.rem,
+                                    layer: layer.key.clone(),
+                                    layout: layout.clone(),
                                 },
                                 cx,
                             );

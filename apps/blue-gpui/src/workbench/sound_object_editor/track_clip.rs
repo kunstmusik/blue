@@ -1,5 +1,7 @@
 //! Selected Track clip projection and its lower-editor actions.
+mod fields;
 mod waveform;
+use fields::Field;
 
 use super::{Request, SoundObjectEditor};
 use crate::{
@@ -39,6 +41,7 @@ pub(in crate::workbench) struct Scope {
 pub(in crate::workbench) enum Action {
     Preview,
     Edit(AudioClipPatch),
+    FinishField(EntityId),
 }
 
 pub(super) struct State {
@@ -46,6 +49,9 @@ pub(super) struct State {
     clip: TrackClipDetails,
     granted: bool,
     waveform: Option<WaveformPreview>,
+    viewport: waveform::Viewport,
+    field: Option<fields::Draft>,
+    field_error: Option<String>,
 }
 
 impl State {
@@ -72,6 +78,33 @@ impl State {
         self.granted
             && !self.clip.media.path.is_empty()
             && !matches!(self.waveform, Some(WaveformPreview::Missing))
+    }
+
+    fn recording_duration(&self) -> Option<f64> {
+        let authored = self.clip.recording_duration_seconds;
+        match &self.waveform {
+            Some(WaveformPreview::Ready(wave)) => {
+                Some(authored.map_or(wave.duration_seconds, |length| {
+                    length.min(wave.duration_seconds)
+                }))
+            }
+            _ => authored,
+        }
+    }
+
+    fn source_end(&self) -> Option<f64> {
+        self.clip
+            .media
+            .source_end_seconds
+            .or_else(|| self.recording_duration())
+    }
+
+    fn can_calibrate(&self) -> bool {
+        let media = &self.clip.media;
+        media
+            .source_end_seconds
+            .or(self.clip.recording_duration_seconds)
+            .is_some_and(|end| end > media.source_start_seconds)
     }
 
     fn diagnostic(&self) -> Option<&'static str> {
@@ -127,6 +160,9 @@ impl SoundObjectEditor {
                     clip,
                     granted,
                     waveform,
+                    viewport: waveform::Viewport::default(),
+                    field: None,
+                    field_error: None,
                 })
             });
         let prioritize = next.as_ref().is_some_and(|next| {
@@ -140,7 +176,15 @@ impl SoundObjectEditor {
         if unchanged || (self.track_clip.is_none() && next.is_none()) {
             return;
         }
-        self.track_clip = next;
+        let old = self.track_clip.take();
+        self.track_clip = next.map(|mut track| {
+            if let Some(old) = old.filter(|old| old.same_source(&track)) {
+                track.viewport = old.viewport;
+                track.field = old.field;
+                track.field_error = old.field_error;
+            }
+            track
+        });
         if prioritize {
             self.prioritize_track_waveform(cx);
         }
@@ -168,17 +212,10 @@ impl SoundObjectEditor {
         window: &Window,
         cx: &App,
     ) -> Option<Scope> {
-        let project = self.project.read(cx);
-        let (target, doc) = project.selected_track_clip_document()?;
         if !self.visible
             || self.host != window.window_handle()
             || self.presentation != presentation
-            || project.prompt_active()
-            || self.has_draft(cx)
-            || target != expected.target
-            || doc.document_id() != expected.document
-            || doc.revision() != expected.revision
-            || project.editor_revision() != expected.epoch
+            || !self.track_selection_current(expected, cx)
         {
             return None;
         }
@@ -188,6 +225,20 @@ impl SoundObjectEditor {
             root: crate::window_content_id(window, cx)?,
             presentation,
         })
+    }
+
+    fn track_selection_current(&self, selection: &Selection, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        !project.prompt_active()
+            && !self.has_draft(cx)
+            && project.editor_revision() == selection.epoch
+            && project
+                .selected_track_clip_document()
+                .is_some_and(|(target, doc)| {
+                    target == selection.target
+                        && doc.document_id() == selection.document
+                        && doc.revision() == selection.revision
+                })
     }
 
     pub(in crate::workbench) fn track_scope_current(
@@ -206,6 +257,10 @@ impl SoundObjectEditor {
         let presentation = self.presentation;
         let selection = state.selection.clone();
         let can_edit = self.project_editable && !self.inspector_pending;
+        let waveform = match &state.waveform {
+            Some(WaveformPreview::Ready(data)) => Some(data.clone()),
+            _ => None,
+        };
         let basename = media.path.rsplit(['/', '\\']).next().unwrap_or_default();
         let header = div()
             .flex()
@@ -260,7 +315,7 @@ impl SoundObjectEditor {
                             .with_size(Size::Small)
                             .outline()
                             .label("▶ Preview")
-                            .disabled(!state.previewable())
+                            .disabled(!state.previewable() || self.track_field_pending(cx))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 if let Some(scope) =
                                     view.track_scope(&selection, presentation, window, cx)
@@ -270,7 +325,10 @@ impl SoundObjectEditor {
                                 }
                             })),
                     ),
-            );
+            )
+            .when(waveform.is_some(), |header| {
+                header.child(self.track_zoom_controls(state, cx))
+            });
         let speed = [
             (AudioClipSpeedMode::Original, "Original"),
             (AudioClipSpeedMode::Sync, "Sync"),
@@ -285,8 +343,12 @@ impl SoundObjectEditor {
                     let selected = media.speed_mode == mode;
                     let selection = state.selection.clone();
                     let can_set = can_edit
-                        && media.source_end_seconds.is_some()
-                        && (mode == AudioClipSpeedMode::Original || media.source_bpm.is_some());
+                        && !self.track_field_pending(cx)
+                        && if mode == AudioClipSpeedMode::Original {
+                            media.source_end_seconds.is_some()
+                        } else {
+                            state.can_calibrate()
+                        };
                     let button = Button::new(label)
                         .with_size(Size::Small)
                         .label(label)
@@ -303,14 +365,18 @@ impl SoundObjectEditor {
                                 if let Some(scope) =
                                     view.track_scope(&selection, presentation, window, cx)
                                     && !view.inspector_pending
-                                    && let Some((target, doc)) =
-                                        view.project.read(cx).selected_track_clip_document()
+                                    && let Some(track) = &view.track_clip
                                 {
-                                    let patch = doc.audio_clip_patch(
-                                        target.to_owned(),
+                                    match view.checked_track_edit(
                                         AudioClipEdit::SetSpeedMode { mode },
-                                    );
-                                    cx.emit(Request::TrackClip(scope, Action::Edit(patch)));
+                                        track,
+                                        cx,
+                                    ) {
+                                        Ok(patch) => {
+                                            cx.emit(Request::TrackClip(scope, Action::Edit(patch)))
+                                        }
+                                        Err(error) => view.track_field_error(error, cx),
+                                    }
                                 }
                             },
                         )))
@@ -329,7 +395,11 @@ impl SoundObjectEditor {
             .flex_col()
             .gap(unit(4.))
             .child(field("Start Time", time(state.clip.start)))
-            .child(field("Duration", time(state.clip.duration)))
+            .child(if Field::Duration.supported(state) {
+                self.track_field(Field::Duration, state, can_edit, cx)
+            } else {
+                field("Duration", time(state.clip.duration))
+            })
             .child(
                 div()
                     .border_t_1()
@@ -337,13 +407,10 @@ impl SoundObjectEditor {
                     .my(unit(3.)),
             )
             .child(row("Speed", speed_controls))
-            .when_some(media.source_bpm, |col, bpm| {
-                col.child(field("Source BPM", bpm.to_string()))
-            })
-            .child(field("Source Start", seconds(media.source_start_seconds)))
-            .when_some(media.source_end_seconds, |col, end| {
-                col.child(field("Source End", seconds(end)))
-            })
+            .child(self.track_field(Field::Beats, state, can_edit, cx))
+            .child(self.track_field(Field::Bpm, state, can_edit, cx))
+            .child(self.track_field(Field::SourceStart, state, can_edit, cx))
+            .child(self.track_field(Field::SourceEnd, state, can_edit, cx))
             .child(field("Fade In", seconds(media.fade_in_seconds)))
             .child(field("Fade Out", seconds(media.fade_out_seconds)))
             .when(media.reverse, |col| {
@@ -357,6 +424,18 @@ impl SoundObjectEditor {
                 .flex_col()
                 .text_size(unit(13.))
                 .child(header)
+                .when_some(state.field_error.clone(), |col, error| {
+                    col.child(
+                        div()
+                            .px(unit(8.))
+                            .text_size(unit(13.))
+                            .id("track-clip-field-error")
+                            .debug_selector(|| "track-clip-field-error".into())
+                            .role(Role::Status)
+                            .text_color(rgb(palette::WARNING))
+                            .child(error),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
@@ -364,14 +443,17 @@ impl SoundObjectEditor {
                         .flex()
                         .overflow_hidden()
                         .child(details)
-                        .child(div().flex_1().min_w_0().flex().flex_col().child(
-                            match &state.waveform {
-                                Some(WaveformPreview::Ready(data)) => {
-                                    waveform::view(data.clone(), &state.clip)
-                                }
-                                _ => self.track_waveform_status(state, cx),
-                            },
-                        )),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(match waveform {
+                                    Some(data) => waveform::view(data, state, presentation, cx),
+                                    None => self.track_waveform_status(state, cx),
+                                }),
+                        ),
                 ),
         )
     }
@@ -432,7 +514,7 @@ fn row(label: &'static str, value: Div) -> Div {
         .flex()
         .items_center()
         .gap(unit(6.))
-        .child(div().flex_none().w(unit(66.)).text_right().child(label))
+        .child(div().flex_none().w(unit(80.)).text_right().child(label))
         .child(value.flex_1().min_w_0())
 }
 

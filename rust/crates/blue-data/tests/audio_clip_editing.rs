@@ -405,3 +405,478 @@ fn excerpts_reject_score_and_track_processors_that_can_change_the_pass() {
         );
     }
 }
+
+#[test]
+fn original_range_checks_fades_against_the_saved_source_span() {
+    let source = excerpt_source()
+        .replace("<startTime>1</startTime>", "<startTime>4096</startTime>")
+        .replace("<fadeOut>0.25</fadeOut>", "<fadeIn>0.100000001</fadeIn>");
+    let mut doc = load(&source, "large-start-fade");
+    let key = doc.keyed_score_timeline()[0].layers[0].clips[0]
+        .key
+        .to_opaque_id();
+    let before = xml(&doc);
+    let revision = doc.revision();
+    let invalid = AudioClipEdit::SetSourceRange {
+        start_seconds: 1.1,
+        end_seconds: Some(1.2),
+    };
+    assert_eq!(
+        doc.preview_audio_clip(&key, &invalid).unwrap_err(),
+        EditError::InvalidAudioClipFades
+    );
+    assert_eq!(
+        doc.submit(edit(&doc, &key, invalid)).unwrap_err(),
+        EditError::InvalidAudioClipFades
+    );
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(xml(&doc), before);
+
+    doc.submit(edit(
+        &doc,
+        &key,
+        AudioClipEdit::SetSourceRange {
+            start_seconds: 1.1,
+            end_seconds: Some(1.200000002),
+        },
+    ))
+    .unwrap()
+    .unwrap();
+    let saved = xml(&doc);
+    assert_eq!(xml(&load(&saved, "large-start-fade-reopened")), saved);
+}
+
+#[test]
+fn entered_source_range_and_bpm_keep_repitch_calibration_and_stable_history() {
+    use blue_data::project::AudioClipSpeedMode;
+    let mut doc = load(&excerpt_source(), "range-bpm");
+    let key = doc.keyed_score_timeline()[0].layers[0].clips[0]
+        .key
+        .to_opaque_id();
+    let saved = doc.history_state();
+    let original = xml(&doc);
+    let range = AudioClipEdit::SetSourceRange {
+        start_seconds: 0.25,
+        end_seconds: Some(1.75),
+    };
+    let range_change = doc.submit(edit(&doc, &key, range)).unwrap().unwrap();
+    let bpm = AudioClipEdit::SetBpm { bpm: 90. };
+    let (preview, source_preview) = doc.preview_audio_clip(&key, &bpm).unwrap();
+    assert_eq!(preview, (1., 2.25));
+    assert_eq!(source_preview.speed_mode, AudioClipSpeedMode::Sync);
+    assert_eq!(source_preview.source_bpm, Some(90.));
+    let active_bpm = doc.submit(edit(&doc, &key, bpm)).unwrap().unwrap();
+    let tape = doc
+        .submit(edit(
+            &doc,
+            &key,
+            AudioClipEdit::SetSpeedMode {
+                mode: AudioClipSpeedMode::Repitch,
+            },
+        ))
+        .unwrap()
+        .unwrap();
+    let adjusted_range = doc
+        .submit(edit(
+            &doc,
+            &key,
+            AudioClipEdit::SetSourceRange {
+                start_seconds: 0.5,
+                end_seconds: Some(2.5),
+            },
+        ))
+        .unwrap()
+        .unwrap();
+
+    let details = doc.track_clip_details(&key).unwrap();
+    assert_eq!(details.duration, blue_data::time::TimeValue::Beats(3.));
+    assert_eq!(details.media.speed_mode, AudioClipSpeedMode::Repitch);
+    assert_eq!(details.media.source_bpm, Some(90.));
+    assert_eq!(details.recording_duration_seconds, Some(4.));
+
+    let adjusted_bpm = doc
+        .submit(edit(&doc, &key, AudioClipEdit::SetBpm { bpm: 120. }))
+        .unwrap()
+        .unwrap();
+    let saved_bpm = xml(&doc);
+    assert_eq!(xml(&load(&saved_bpm, "range-reopened")), saved_bpm);
+    let clip = doc.track_clip_details(&key).unwrap();
+    assert_eq!(clip.duration, blue_data::time::TimeValue::Beats(4.));
+    assert_eq!(clip.media.speed_mode, AudioClipSpeedMode::Repitch);
+    assert_eq!(clip.media.source_end_seconds, Some(2.5));
+    assert_eq!(clip.media.fade_out_seconds, 0.25);
+    assert!(
+        doc.submit(edit(&doc, &key, AudioClipEdit::SetBpm { bpm: 120. }))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        doc.submit(edit(
+            &doc,
+            &key,
+            AudioClipEdit::SetSourceRange {
+                start_seconds: 0.5,
+                end_seconds: None,
+            }
+        ))
+        .unwrap()
+        .is_none()
+    );
+
+    let mut redo = Vec::new();
+    for change in [adjusted_bpm, adjusted_range, tape, active_bpm, range_change] {
+        redo.push(doc.replay(&change.inverse).unwrap().inverse);
+    }
+    assert_eq!(xml(&doc), original);
+    assert_eq!(doc.history_state(), saved);
+    assert!(doc.track_clip_details(&key).is_some());
+    for change in redo.iter().rev() {
+        doc.replay(change).unwrap();
+    }
+    assert_eq!(xml(&doc), saved_bpm);
+}
+
+#[test]
+fn seconds_entry_keeps_the_playback_start_and_resolves_through_project_tempo() {
+    use blue_data::time::TimeValue;
+    for reverse in [false, true] {
+        let mut xml_source = excerpt_source().replace(
+            "<score trackLayerMuteSoloMode=\"audio\">",
+            r#"<score trackLayerMuteSoloMode="audio"><timeContext><tempoMap>
+            <enabled>true</enabled><tempoPoint beat="0" tempo="60" curve="CONSTANT"/>
+            <tempoPoint beat="1.25" tempo="120"/>
+            </tempoMap></timeContext>"#,
+        );
+        if reverse {
+            xml_source = xml_source.replace(
+                "<fadeOut>0.25</fadeOut>",
+                r#"<fadeOut>0.25</fadeOut><audioProcessing version="1" reverse="true"/>"#,
+            );
+        }
+        let mut doc = load(&xml_source, "exact-seconds");
+        let key = doc.keyed_score_timeline()[0].layers[0].clips[0]
+            .key
+            .to_opaque_id();
+        let original = xml(&doc);
+        let changed = doc
+            .submit(edit(
+                &doc,
+                &key,
+                AudioClipEdit::SetDuration { seconds: 0.625 },
+            ))
+            .unwrap()
+            .unwrap();
+        let details = doc.track_clip_details(&key).unwrap();
+        assert_eq!(details.start, TimeValue::Beats(1.));
+        assert_eq!(details.duration, TimeValue::Seconds(0.625));
+        assert_eq!(details.elapsed_seconds, Some(0.625));
+        let (_, length) = doc
+            .preview_audio_clip(&key, &AudioClipEdit::SetDuration { seconds: 0.625 })
+            .unwrap()
+            .0;
+        assert_eq!(length, 1.);
+        assert_eq!(
+            details.media.source_start_seconds,
+            if reverse { 0.5 } else { 0.125 }
+        );
+        assert_eq!(
+            details.media.source_end_seconds,
+            Some(if reverse { 1.125 } else { 0.75 })
+        );
+        let edited = xml(&doc);
+        assert_eq!(xml(&load(&edited, "seconds-reopened")), edited);
+        let redo = doc.replay(&changed.inverse).unwrap();
+        let revision = doc.revision();
+        for (op, error) in [
+            (
+                AudioClipEdit::SetDuration { seconds: 0.125 },
+                EditError::InvalidAudioClipFades,
+            ),
+            (
+                AudioClipEdit::SetDuration { seconds: 4. },
+                EditError::InvalidAudioClipGeometry,
+            ),
+            (
+                AudioClipEdit::SetSourceRange {
+                    start_seconds: -0.001,
+                    end_seconds: Some(1.),
+                },
+                EditError::InvalidAudioClipGeometry,
+            ),
+            (
+                AudioClipEdit::SetSourceRange {
+                    start_seconds: 0.5,
+                    end_seconds: Some(4.00001),
+                },
+                EditError::InvalidAudioClipGeometry,
+            ),
+            (
+                AudioClipEdit::SetBpm { bpm: f64::INFINITY },
+                EditError::InvalidAudioClipSpeed,
+            ),
+        ] {
+            assert_eq!(doc.submit(edit(&doc, &key, op)).unwrap_err(), error);
+            assert_eq!(doc.revision(), revision);
+            assert_eq!(xml(&doc), original);
+        }
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(xml(&doc), edited);
+        let available = if reverse { 1.125 } else { 3.875 };
+        doc.submit(edit(
+            &doc,
+            &key,
+            AudioClipEdit::SetDuration {
+                seconds: available + 0.0000005,
+            },
+        ))
+        .unwrap()
+        .unwrap();
+        let fields = doc.track_clip_details(&key).unwrap();
+        assert_eq!(fields.duration, TimeValue::Seconds(available));
+        assert_eq!(
+            fields.media.source_end_seconds,
+            Some(if reverse { 1.125 } else { 4. })
+        );
+    }
+}
+
+#[test]
+fn legacy_calibration_uses_recording_end_and_the_current_project_beats() {
+    use blue_data::{project::AudioClipSpeedMode, time::TimeValue};
+    let legacy = include_str!("../../../fixtures/scheduled-track-media.blue")
+        .replace("<duration>0.75</duration>", "<duration>2</duration>");
+    let with_end = legacy.replace(
+        "<fileStart>0.125</fileStart>",
+        "<fileStart>0.125</fileStart><audioDuration>2.125</audioDuration>",
+    );
+    for (kind, expected_mode, expected_bpm) in [
+        (
+            AudioClipEdit::SetSpeedMode {
+                mode: AudioClipSpeedMode::Repitch,
+            },
+            AudioClipSpeedMode::Repitch,
+            60.,
+        ),
+        (
+            AudioClipEdit::FitToBeats { beats: 3. },
+            AudioClipSpeedMode::Sync,
+            90.,
+        ),
+        (
+            AudioClipEdit::SetBpm { bpm: 105. },
+            AudioClipSpeedMode::Sync,
+            105.,
+        ),
+    ] {
+        let mut doc = load(&with_end, "legacy-calibration");
+        let key = doc.keyed_score_timeline()[0].layers[0].clips[0]
+            .key
+            .to_opaque_id();
+        let before = xml(&doc);
+        let change = doc.submit(edit(&doc, &key, kind.clone())).unwrap().unwrap();
+        let fields = doc.track_clip_details(&key).unwrap();
+        assert_eq!(fields.media.source_start_seconds, 0.125);
+        assert_eq!(fields.media.source_end_seconds, Some(2.125));
+        assert_eq!(fields.media.speed_mode, expected_mode);
+        assert_eq!(fields.media.source_bpm, Some(expected_bpm));
+        assert_eq!(fields.duration, TimeValue::Beats(expected_bpm / 30.));
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(xml(&doc), before);
+        doc.replay(&redo.inverse).unwrap();
+
+        let mut unknown = load(&legacy, "without-recording-length");
+        let key = unknown.keyed_score_timeline()[0].layers[0].clips[0]
+            .key
+            .to_opaque_id();
+        assert_eq!(
+            unknown
+                .track_clip_details(&key)
+                .unwrap()
+                .recording_duration_seconds,
+            None
+        );
+        let original = xml(&unknown);
+        assert_eq!(
+            unknown.submit(edit(&unknown, &key, kind)).unwrap_err(),
+            EditError::InvalidAudioClipSpeed
+        );
+        assert_eq!(unknown.revision(), 0);
+        assert_eq!(xml(&unknown), original);
+    }
+    for looping in [false, true] {
+        let source = with_end.replace(
+            "<looping>false</looping>",
+            &format!("<looping>{looping}</looping>"),
+        );
+        let mut doc = load(&source, "legacy-source-start");
+        let key = doc.keyed_score_timeline()[0].layers[0].clips[0]
+            .key
+            .to_opaque_id();
+        doc.submit(edit(
+            &doc,
+            &key,
+            AudioClipEdit::SetSourceRange {
+                start_seconds: 0.5,
+                end_seconds: None,
+            },
+        ))
+        .unwrap()
+        .unwrap();
+        let fields = doc.track_clip_details(&key).unwrap();
+        assert_eq!(fields.media.source_start_seconds, 0.5);
+        assert_eq!(fields.media.looping, looping);
+        assert_eq!(fields.media.source_end_seconds, (!looping).then_some(2.125));
+        assert_eq!(
+            fields.duration,
+            if looping {
+                TimeValue::Beats(2.)
+            } else {
+                TimeValue::Seconds(1.625)
+            }
+        );
+    }
+}
+
+#[test]
+fn cross_track_move_keeps_clip_identity_excerpt_and_mixed_order_through_history() {
+    use blue_data::time::TimeValue;
+
+    let xml_source = XML
+        .replacen(
+            "<looping>false</looping>",
+            r#"<audioDuration>2</audioDuration><fileStart>0.125</fileStart>
+            <audioTiming version="1" mode="original" endSeconds="0.625"/>
+            <fadeIn>0.125</fadeIn><fadeOut>0.25</fadeOut><looping>false</looping>"#,
+            1,
+        )
+        .replace(
+            "</track>\n      </tracks>",
+            r#"<soundObject type="blue.soundObject.GenericScore"><name>Last phrase</name>
+                 <startTime>10</startTime><subjectiveDuration>1</subjectiveDuration><score/>
+               </soundObject></track>
+      </tracks>"#,
+        );
+    let mut doc = load(&xml_source, "cross-track");
+    let before = xml(&doc);
+    let saved = doc.history_state();
+    let group = doc.keyed_score_timeline().remove(0);
+    let [mono, stereo] = group.layers.as_slice() else {
+        panic!("expected two Tracks");
+    };
+    let clip = &mono.clips[0];
+    let key = clip.key.to_opaque_id();
+    let destination = stereo.key.to_opaque_id();
+    let movement = AudioClipEdit::MoveToTrack {
+        layer: destination,
+        start_beat: 5.,
+    };
+    let before_details = doc.track_clip_details(&key).unwrap();
+    assert_eq!(before_details.start, TimeValue::Seconds(1.));
+    let (preview, media) = doc.preview_audio_clip(&key, &movement).unwrap();
+    assert_eq!(preview, (5., 1.));
+    assert_eq!(media, clip.media);
+    assert_eq!(xml(&doc), before);
+
+    let render = |document: &ProjectDocument| {
+        document
+            .compile_with_host(false, &mut |request| {
+                let HostRequest::Audio { path } = request else {
+                    panic!("{request:?}")
+                };
+                let channels = if path == "mono.wav" { 1 } else { 2 };
+                Ok(HostReply::Audio {
+                    path,
+                    channels,
+                    sample_rate: 100,
+                    frames: 200,
+                })
+            })
+            .unwrap()
+    };
+    let previous_csd = render(&doc);
+    assert!(!previous_csd.contains("ga_bluemix_1_0 += aUpmix"));
+
+    let moved = doc.submit(edit(&doc, &key, movement)).unwrap().unwrap();
+    assert_eq!(moved.kind, ChangeKind::AudioClip);
+    let timeline = doc.keyed_score_timeline().remove(0);
+    let [source, target] = timeline.layers.as_slice() else {
+        panic!("expected two Tracks");
+    };
+    assert_eq!(source.objects, mono.objects);
+    assert_eq!(source.clips.len(), 1);
+    assert_eq!(source.clips[0].key, mono.clips[1].key);
+    assert_eq!(source.clips[0].slot, mono.clips[1].slot - 1);
+    assert_eq!(target.objects, stereo.objects);
+    assert_eq!(target.clips[0], stereo.clips[0]);
+    assert_eq!(target.clips[1].key, clip.key);
+    assert_eq!(target.clips[1].slot, 2);
+    assert_eq!(target.clips[1].media, clip.media);
+    let details = doc.track_clip_details(&key).unwrap();
+    assert_eq!(details.start, TimeValue::Seconds(2.5));
+    assert_eq!(details.duration, before_details.duration);
+    assert_eq!(details.media, before_details.media);
+    let moved_csd = render(&doc);
+    assert!(moved_csd.contains("ga_bluemix_1_0 += aUpmix"));
+    let after = xml(&doc);
+    let reopened = load(&after, "cross-track-reopened");
+    assert_eq!(xml(&reopened), after);
+    assert_eq!(render(&reopened), moved_csd);
+
+    let redo = doc.replay(&moved.inverse).unwrap().inverse;
+    assert_eq!(doc.history_state(), saved);
+    assert_eq!(doc.keyed_score_timeline()[0], group);
+    assert_eq!(xml(&doc), before);
+    assert_eq!(render(&doc), previous_csd);
+    doc.replay(&redo).unwrap();
+    assert_eq!(xml(&doc), after);
+    assert_eq!(doc.keyed_score_timeline()[0], timeline);
+}
+
+#[test]
+fn cross_track_preview_and_edit_reject_bad_destinations_without_a_revision() {
+    let project = XML.replace(
+        "  </score>",
+        r#"<soundObject type="blue.soundObject.PolyObject">
+            <name>Ordinary score</name><startTime>0</startTime><subjectiveDuration>8</subjectiveDuration>
+            <soundLayer name="Phrases"/>
+        </soundObject></score>"#,
+    );
+    let foreign = load(&project, "foreign");
+    let mut doc = load(&project, "move-invalid");
+    let rows = doc.keyed_score_timeline();
+    let source = &rows[0].layers[0];
+    let destination = rows[0].layers[1].key.to_opaque_id();
+    let key = source.clips[0].key.to_opaque_id();
+    let before = xml(&doc);
+    let revision = doc.revision();
+    let saved = doc.history_state();
+
+    for (layer, start_beat, error) in [
+        (
+            foreign.keyed_score_timeline()[0].layers[1]
+                .key
+                .to_opaque_id(),
+            5.,
+            EditError::InvalidLayerTarget,
+        ),
+        (
+            rows[1].layers[0].key.to_opaque_id(),
+            5.,
+            EditError::InvalidLayerTarget,
+        ),
+        (destination, f64::NAN, EditError::InvalidAudioClipGeometry),
+    ] {
+        let op = AudioClipEdit::MoveToTrack { layer, start_beat };
+        assert_eq!(doc.preview_audio_clip(&key, &op).unwrap_err(), error);
+        assert_eq!(doc.submit(edit(&doc, &key, op)).unwrap_err(), error);
+        assert_eq!(xml(&doc), before);
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.history_state(), saved);
+    }
+    let noop = AudioClipEdit::MoveToTrack {
+        layer: source.key.to_opaque_id(),
+        start_beat: source.clips[0].start_beat.unwrap(),
+    };
+    assert!(doc.submit(edit(&doc, &key, noop)).unwrap().is_none());
+    assert_eq!(doc.revision(), revision);
+}

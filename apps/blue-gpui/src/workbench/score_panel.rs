@@ -393,7 +393,7 @@ impl ScorePanel {
             &sound_object,
             window,
             move |this, view, window, cx| {
-                let dirty = view.read(cx).has_draft(cx);
+                let dirty = view.read(cx).has_pending_draft(cx);
                 if dirty != sound_object_dirty && Workbench::owns_window(window, cx) {
                     sound_object_dirty = dirty;
                     if let Some(timeline) = &this.timeline {

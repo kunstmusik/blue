@@ -93,6 +93,20 @@ export function trackAudioCases(directory) {
     );
   return [
     use('verified mono and stereo tracks', xml, true),
+    ...['sync', 'repitch'].map((mode) => ({
+      ...use(
+        'calibrated Track excerpt ' + mode,
+        xml.replace(
+          '<numChannels>1</numChannels>',
+          '<numChannels>1</numChannels><audioDuration>2</audioDuration><fileStart>0.25</fileStart>' +
+            '<audioTiming version="1" mode="' +
+            mode +
+            '" sourceBpm="120" endSeconds="0.75"/>',
+        ),
+        true,
+      ),
+      calibrated: true,
+    })),
     {
       ...use('short looping sources with file and render offsets', loopXml, true, loopPaths),
       looped: true,
@@ -144,12 +158,15 @@ function routingAndPanning(csd) {
   const [readers, mixer] = csd.split(/\binstr BlueMixer\b/);
   assert.ok(mixer);
   assert.doesNotMatch(readers, /^\s*out[s]?[c]?\s/m);
+  // Electron's stretch opcodes also contain optional input channel conversion.
+  // Only the reader instruments determine the output channel conversion.
+  const instruments = readers.replace(/^\s*opcode\b[\s\S]*?^\s*endop\b/gm, '');
   const writes = [...readers.matchAll(/^\s*(ga_bluemix_\d_\d) (?:\+=|=)/gm)].map((m) => m[1]);
   return {
     output,
     readerBuses: [...new Set(writes)].sort(),
-    upmix: readers.includes('/ sqrt(2)'),
-    downmix: /\(a\w+ \+ a\w+\) \* 0\.5/.test(readers),
+    upmix: instruments.includes('/ sqrt(2)'),
+    downmix: /\(a\w+ \+ a\w+\) \* 0\.5/.test(instruments),
     monoLaw: mixer.match(/\$BLUE_MIXER_CALC_PAN_GAINS\([^\n]+?'k_pan_l'k_pan_r'(.+?)\)/)?.[1],
     compensations: [
       ...mixer.matchAll(/^ga_bluemix_\d_\d \*= 1\.4142135623730951 \* k_pan_[lr]$/gm),
@@ -206,7 +223,7 @@ function verifyLoopPhase(reference, rust, periods, label) {
 
 export function verifyTrackAudio(
   reference,
-  { name, xml, audio, mono, extraObservation, looped },
+  { name, xml, audio, mono, extraObservation, looped, calibrated },
   disk,
   csd,
 ) {
@@ -221,7 +238,12 @@ export function verifyTrackAudio(
   if (extraObservation) observations.set(extraObservation.filePath, extraObservation);
   const compile = (manifest) =>
     disk ? report.value.toDiskCSD(undefined, manifest) : report.value.toCSD(undefined, manifest);
-  assert.throws(() => compile(), /Missing audio layout observation/);
+  assert.throws(
+    () => compile(),
+    calibrated
+      ? { code: 'MISSING_AUDIO_LAYOUT', filePath: 'mono.wav' }
+      : /Missing audio layout observation/,
+  );
   const referenceCsd = compile({ observations });
   const expected = routingAndPanning(referenceCsd);
   const label = `${name} (${disk ? 'disk' : 'realtime'})`;
@@ -231,6 +253,12 @@ export function verifyTrackAudio(
   assert.equal(expected.panEnabled, expected.output === 2, label);
   assert.equal(expected.metered, false, label);
   assert.deepEqual(routingAndPanning(csd), expected, label);
+  if (calibrated) {
+    const timing = (score) => scoreEvents(score).map((fields) => fields.slice(1, 3).map(Number));
+    const times = timing(referenceCsd);
+    assert.equal(times.length, 2, label);
+    assert.deepEqual(timing(csd), times, label);
+  }
   if (looped) {
     const periods = Object.values(audio).map(({ frames, sampleRate }) => frames / sampleRate);
     verifyLoopPhase(referenceCsd, csd, periods, label);

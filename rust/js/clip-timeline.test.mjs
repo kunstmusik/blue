@@ -213,5 +213,43 @@ test(
     assert.ok(doc.load(saved, 'stretch.blue', 'reopened').ok);
     assert.equal(clip().durationBeats, 4);
     assert.equal(doc.saveXml(), saved);
+
+    const destination = () => doc.keyedScoreTimeline()[0].layers[1];
+    const apply = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return doc.applyAudioClip({ document, revision, target: clip().key, op });
+    };
+    const key = clip().key;
+    const before = doc.patch(null, {}).revision;
+    for (const endSeconds of [NaN, Infinity, -Infinity]) {
+      assert.throws(
+        () => apply({ type: 'setSourceRange', startSeconds: 0.375, endSeconds }),
+        /finite numbers/,
+      );
+    }
+    for (const range of [{}, { endSeconds: null }]) {
+      assert.equal(apply({ type: 'setSourceRange', startSeconds: 0.25, ...range }), false);
+    }
+    assert.equal(doc.patch(null, {}).revision, before);
+    assert.throws(() => apply({ type: 'setBpm', bpm: 0 }));
+    assert.throws(() => apply({ type: 'setSourceRange', startSeconds: 1, endSeconds: 0 }));
+    assert.throws(() => apply({ type: 'setDuration', seconds: 0.125 }));
+    assert.throws(() => apply({ type: 'moveToTrack', layer: key, startBeat: 1 }));
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(apply({ type: 'setBpm', bpm: 120 }), true);
+    assert.equal(clip().durationBeats, 1);
+    assert.equal(apply({ type: 'setSourceRange', startSeconds: 0.375, endSeconds: 0.625 }), true);
+    assert.equal(clip().durationBeats, 0.5);
+    assert.equal(apply({ type: 'setSpeedMode', mode: 'original' }), true);
+    assert.equal(apply({ type: 'setDuration', seconds: 0.125 }), true);
+    assert.equal(clip().durationBeats, 0.25);
+    assert.equal(apply({ type: 'moveToTrack', layer: destination().key, startBeat: 8 }), true);
+    const moved = destination().clips.find((c) => c.key === key);
+    assert.equal(moved.startBeat, 8);
+    assert.equal(moved.durationBeats, 0.25);
+    const canonical = doc.saveXml();
+    assert.ok(doc.load(canonical, 'stretch.blue', 'moved').ok);
+    assert.equal(doc.saveXml(), canonical);
+    assert.equal(destination().clips.length, 2);
   },
 );

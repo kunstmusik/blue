@@ -2587,3 +2587,60 @@ Blue SHALL respect the saved project's copy preference for Score Track media sel
 
 - **WHEN** preparation fails
 - **THEN** the project and unrelated files remain unchanged
+
+### Requirement: AudioClip source boundaries and waveform inspection
+
+Blue SHALL expose reversible source-range changes for Score Track clips and local waveform magnification.
+
+#### Scenario: Bounded recording
+
+- **WHEN** an author selects a valid interval
+- **THEN** the source bounds and displayed timing match the selected excerpt after reload
+
+#### Scenario: Local zoom
+
+- **WHEN** a user changes waveform magnification
+- **THEN** other timelines and project history are unaffected
+
+#### Scenario: Rejected input
+
+- **WHEN** a new bound is invalid
+- **THEN** the existing excerpt survives unchanged
+
+### Requirement: AudioClip calibration and duration entry
+
+Blue SHALL allow direct BPM, beats and Original seconds entry on eligible Score Track recordings through typed document operations.
+
+#### Scenario: Calibration
+
+- **WHEN** a user supplies a positive source tempo
+- **THEN** the current excerpt supplies the duration for beat calibration
+
+#### Scenario: Reverse duration
+
+- **WHEN** a reverse Original excerpt receives a shorter duration
+- **THEN** the audible starting edge stays anchored
+
+#### Scenario: Unavailable source
+
+- **WHEN** a requested conversion needs missing recording metadata
+- **THEN** the editor reports a failure without changing the clip
+
+### Requirement: Cross-Track AudioClip placement
+
+Blue SHALL support one undoable cross-Track AudioClip placement and preserve the authored excerpt and fades.
+
+#### Scenario: Move
+
+- **WHEN** a clip moves between eligible Score Tracks
+- **THEN** the existing clip identity follows the new placement
+
+#### Scenario: Undo
+
+- **WHEN** the placement is undone
+- **THEN** the original interleaving, routing and timing are restored
+
+#### Scenario: Cancellation
+
+- **WHEN** an invalid or stale gesture finishes
+- **THEN** neither Track receives a partial edit

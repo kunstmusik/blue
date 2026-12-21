@@ -255,6 +255,7 @@ impl SoundObjectEditor {
                 if editor.cancel_line_edit(window, cx)
                     || editor.cancel_sequence_field(window, cx)
                     || editor.cancel_machine_edit(window, cx)
+                    || editor.cancel_track_field(window, cx)
                 {
                     cx.stop_propagation();
                     return;
@@ -338,6 +339,7 @@ impl SoundObjectEditor {
             self.host = host;
             self.visible = visible;
             self.presentation += 1;
+            self.resume_track_field_on_presentation(cx);
             self.suspend_machine_opcodes(cx);
             self.cancel_object_test(cx);
             self.cancel_line_drag();
@@ -450,7 +452,12 @@ impl SoundObjectEditor {
 
     pub(super) fn rehost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.inputs_host != window.window_handle() && !self.has_draft(cx) {
-            self.reset(window, cx, None);
+            if self.track_clip.is_some() {
+                self.inputs_host = window.window_handle();
+                self.rebind_track_field(window, cx);
+            } else {
+                self.reset(window, cx, None);
+            }
         }
     }
 
@@ -753,7 +760,12 @@ impl SoundObjectEditor {
     }
 
     pub(super) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_track_field(cx);
         self.reset(window, cx, None);
+    }
+
+    pub(super) fn has_pending_draft(&self, cx: &App) -> bool {
+        self.has_draft(cx) || self.track_field_pending(cx)
     }
 
     pub(crate) fn has_draft(&self, cx: &App) -> bool {

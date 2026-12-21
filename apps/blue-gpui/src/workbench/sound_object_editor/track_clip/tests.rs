@@ -5,6 +5,126 @@ use crate::{
 };
 use gpui_kit::{Modifiers, TestAppContext, gpui};
 
+fn click(view: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+    let point = view
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"))
+        .center();
+    view.simulate_click(point, Modifiers::none());
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn track_clip_drafts_validate_calibrate_and_save_exact_seconds(cx: &mut TestAppContext) {
+    use crate::{Input, project::ProjectEditor};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("track.blue");
+    std::fs::write(
+        &path,
+        TRACK_MEDIA.replace("<fileStart>", "<audioDuration>1</audioDuration><fileStart>"),
+    )
+    .unwrap();
+    test_support::write_track_wave(&root.join("source.wav"), 2000, -1000);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(
+            path.clone(),
+            true,
+            None,
+            Some(root.clone()),
+        )),
+    );
+    view.simulate_resize(gpui_kit::size(gpui_kit::px(1320.), gpui_kit::px(960.)));
+    view.run_until_parked();
+    click(&mut view, "timeline-clip-0-0-0");
+    let snapshot = |cx: &gpui_kit::App| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project")
+        };
+        let project = project.read(cx);
+        let history = project.history().unwrap();
+        let target = project.selected_track_clip().unwrap();
+        (
+            history.document().track_clip_details(target).unwrap(),
+            history.document().revision(),
+            history.dirty(),
+        )
+    };
+    let input = |view: &mut gpui_kit::VisualTestContext, selector, value| {
+        click(view, selector);
+        view.simulate_input(value);
+        view.run_until_parked();
+    };
+    // Show the full inspector to interact with the lower source fields.
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.dispatch_action(crate::ToggleGroupZoom);
+    view.run_until_parked();
+    let before = cx.read(snapshot);
+    assert_eq!(before.0.media.source_end_seconds, None);
+    input(&mut view, "track-clip-bpm", "120");
+    assert_eq!(cx.read(snapshot), before);
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    let calibrated = cx.read(snapshot);
+    assert_eq!(calibrated.0.media.source_bpm, Some(120.));
+    assert_eq!(calibrated.0.media.source_end_seconds, Some(1.));
+    assert_eq!(calibrated.0.duration, TimeValue::Beats(1.75));
+    assert_eq!(calibrated.1, before.1 + 1);
+
+    input(&mut view, "track-clip-source-out", "1.5");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert!(view.debug_bounds("track-clip-field-error").is_some());
+    assert_eq!(cx.read(snapshot), calibrated);
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(view.debug_bounds("track-clip-field-error").is_none());
+    assert_eq!(cx.read(snapshot), calibrated);
+
+    input(&mut view, "track-clip-source-in", "0.25");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    let shifted = cx.read(snapshot);
+    assert_eq!(shifted.0.media.source_start_seconds, 0.25);
+    assert_eq!(shifted.0.media.source_end_seconds, Some(1.));
+    assert_eq!(shifted.0.duration, TimeValue::Beats(1.5));
+    input(&mut view, "track-clip-source-out", "0.75");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(snapshot).0.duration, TimeValue::Beats(1.));
+    click(&mut view, "track-clip-speed-Original");
+    let original = cx.read(snapshot);
+    assert_eq!(original.0.duration, TimeValue::Seconds(0.5));
+    input(&mut view, "track-clip-duration", "0.25");
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = cx.read(snapshot);
+    assert_eq!(saved.0.start, before.0.start);
+    assert_eq!(saved.0.media.source_start_seconds, 0.25);
+    assert_eq!(saved.0.media.source_end_seconds, Some(0.5));
+    assert_eq!(saved.0.duration, TimeValue::Seconds(0.25));
+    assert_eq!(saved.1, original.1 + 1);
+    assert!(!saved.2);
+    let reopened = ProjectEditor::with_runtime(path, true, None, Some(root));
+    let doc = reopened.history().unwrap().document();
+    let target = doc.keyed_score_timeline()[0].layers[0].clips[0]
+        .key
+        .to_opaque_id();
+    assert_eq!(doc.track_clip_details(&target), Some(saved.0.clone()));
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(snapshot).0, original.0);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    let replayed = cx.read(snapshot);
+    assert_eq!(replayed.0, saved.0);
+    assert!(!replayed.2);
+}
+
 #[gpui::test]
 fn selected_track_clip_editor_uses_authorized_waveform_and_rejects_a_stale_preview(
     cx: &mut TestAppContext,
@@ -43,6 +163,12 @@ fn selected_track_clip_editor_uses_authorized_waveform_and_rejects_a_stale_previ
             view.debug_bounds("track-clip-waveform-status").is_some(),
             !granted
         );
+        if granted {
+            click(&mut view, "track-wave-zoom-in");
+            assert!(view.debug_bounds("track-wave-visible-range").is_some());
+            click(&mut view, "track-wave-pan-right");
+            assert!(view.debug_bounds("track-wave-visible-range").is_some());
+        }
         let editor = cx.read(|cx| shell.read(cx).score_panel().unwrap().sound_object.clone());
         let scope = view.update(|window, cx| {
             let editor = editor.read(cx);
@@ -64,6 +190,7 @@ fn selected_track_clip_editor_uses_authorized_waveform_and_rejects_a_stale_previ
         let other = view.debug_bounds("timeline-clip-0-0-1").unwrap().center();
         view.simulate_click(other, Modifiers::default());
         view.run_until_parked();
+        assert!(view.debug_bounds("track-wave-visible-range").is_none());
         let other_target = view.update(|window, cx| {
             let editor = editor.read(cx);
             assert!(!editor.track_scope_current(&scope, window, cx));
@@ -156,4 +283,89 @@ fn selected_track_clip_editor_uses_authorized_waveform_and_rejects_a_stale_previ
             assert_eq!(cx.read(clip_state), synced);
         }
     }
+}
+
+#[gpui::test]
+fn track_clip_draft_survives_score_editor_visibility_and_saves_while_hidden(
+    cx: &mut TestAppContext,
+) {
+    use crate::{Input, project::ProjectEditor};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("track.blue");
+    std::fs::write(
+        &path,
+        TRACK_MEDIA.replace("<fileStart>", "<audioDuration>1</audioDuration><fileStart>"),
+    )
+    .unwrap();
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(path, true, None, Some(root))),
+    );
+    view.simulate_resize(gpui_kit::size(gpui_kit::px(1320.), gpui_kit::px(960.)));
+    view.run_until_parked();
+    click(&mut view, "timeline-clip-0-0-0");
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.dispatch_action(crate::ToggleGroupZoom);
+    view.run_until_parked();
+
+    let state = |app: &gpui_kit::App| {
+        let shell = shell.read(app);
+        let Playback::Project(project) = &shell.playback else {
+            panic!("expected editable project")
+        };
+        let project = project.read(app);
+        let history = project.history().unwrap();
+        let clip = history
+            .document()
+            .track_clip_details(project.selected_track_clip().unwrap())
+            .unwrap();
+        (
+            clip.media.source_end_seconds,
+            history.document().revision(),
+            history.dirty(),
+            shell.sound_object_draft(app),
+            shell.timeline.as_ref().unwrap().read(app).roll_draft,
+        )
+    };
+    let before = cx.read(state);
+    click(&mut view, "track-clip-source-out");
+    view.simulate_input("1.5");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert!(view.debug_bounds("track-clip-field-error").is_some());
+    assert_eq!(cx.read(state), (None, before.1, false, true, true));
+
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
+    assert!(view.debug_bounds("track-clip-field-error").is_none());
+    assert_eq!(cx.read(state), (None, before.1, false, true, true));
+
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    assert!(view.debug_bounds("track-clip-field-error").is_some());
+    if !cx.read(|cx| shell.read(cx).area.read(cx).is_zoomed()) {
+        view.dispatch_action(crate::ToggleGroupZoom);
+        view.run_until_parked();
+    }
+    click(&mut view, "track-clip-source-out");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(view.debug_bounds("track-clip-field-error").is_none());
+    assert_eq!(cx.read(state), before);
+
+    click(&mut view, "track-clip-source-out");
+    view.simulate_input("0.75");
+    view.run_until_parked();
+    assert_eq!(cx.read(state), (None, before.1, false, true, true));
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(state),
+        (Some(0.75), before.1 + 1, false, false, false)
+    );
 }

@@ -29,6 +29,12 @@ impl AudioClipSpeedMode {
     }
 }
 
+pub(super) enum Calibration {
+    Retain,
+    Beats(f64),
+    Bpm(f64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Excerpt {
     mode: AudioClipSpeedMode,
@@ -156,26 +162,31 @@ impl Excerpt {
         &mut self,
         start: f64,
         mode: AudioClipSpeedMode,
-        beats: Option<f64>,
+        calibration: Calibration,
     ) -> Option<TimeValue> {
         let length = self.end - start;
-        let bpm = if let Some(beats) = beats {
-            if !beats.is_finite() || beats <= 0. {
-                return None;
+        if !length.is_finite() || length <= 0. {
+            return None;
+        }
+        let bpm = match calibration {
+            Calibration::Retain => self.bpm,
+            Calibration::Bpm(bpm) => Some(bpm),
+            Calibration::Beats(beats) => {
+                if !beats.is_finite() || beats <= 0. {
+                    return None;
+                }
+                // Reapplying the displayed duration must preserve the calibration.
+                Some(
+                    self.bpm
+                        .filter(|bpm| {
+                            let calibrated = length * (bpm / 60.);
+                            calibrated.is_finite()
+                                && calibrated > 0.
+                                && calibrated.to_bits().abs_diff(beats.to_bits()) <= 4
+                        })
+                        .unwrap_or_else(|| (beats / length) * 60.),
+                )
             }
-            // Reapplying the displayed duration must preserve the calibration.
-            Some(
-                self.bpm
-                    .filter(|bpm| {
-                        let calibrated = length * (bpm / 60.);
-                        calibrated.is_finite()
-                            && calibrated > 0.
-                            && calibrated.to_bits().abs_diff(beats.to_bits()) <= 4
-                    })
-                    .unwrap_or_else(|| (beats / length) * 60.),
-            )
-        } else {
-            self.bpm
         };
         if bpm.is_some_and(|bpm| !bpm.is_finite() || bpm <= 0.) {
             return None;
@@ -259,7 +270,7 @@ impl Excerpt {
     }
 }
 
-fn duration_tolerance(value: f64) -> f64 {
+pub(super) fn duration_tolerance(value: f64) -> f64 {
     1e-9_f64.max(8.0 * f64::EPSILON * value)
 }
 

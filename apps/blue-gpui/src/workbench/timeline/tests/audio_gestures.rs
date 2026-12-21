@@ -16,7 +16,22 @@ fn open_track(
     Entity<ProjectEditor>,
     VisualTestContext,
 ) {
+    open_track_with_rows(cx, "", "")
+}
+
+fn open_track_with_rows(
+    cx: &mut TestAppContext,
+    extra_tracks: &str,
+    extra_groups: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+) {
     let xml = test_support::TRACK_MEDIA
+        .replace("</tracks>", &format!("{extra_tracks}</tracks>"))
+        .replace("</score>", &format!("{extra_groups}</score>"))
         .replace("<fileStart>", "<audioDuration>1</audioDuration><fileStart>")
         .replace("<renderStartTime>1.25</renderStartTime><renderEndTime>1.625</renderEndTime>", "")
         .replacen(
@@ -300,4 +315,100 @@ fn playback_follow_waits_for_audio_clip_drag_to_end(cx: &mut TestAppContext) {
     assert!(scroll.offset().x < offset.x);
     assert_eq!(cx.read(|cx| clip(&project, cx)), original);
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn audio_clip_body_drag_between_tracks_previews_and_replays_without_retargeting(
+    cx: &mut TestAppContext,
+) {
+    const OTHER: &str = "timeline-clip-0-1-0";
+    let (_dir, _, project, mut view) = open_track_with_rows(
+        cx,
+        r#"<track name="Destination" uniqueId="destination-track"/>"#,
+        r#"<soundObject type="blue.soundObject.PolyObject">
+            <name>Ordinary score</name><startTime>0</startTime><subjectiveDuration>8</subjectiveDuration>
+            <soundLayer name="Phrases"/>
+        </soundObject>"#,
+    );
+    let committed = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()
+            .remove(0)
+    };
+    let revision = |cx: &App| project.read(cx).history().unwrap().document().revision();
+    let original = cx.read(committed);
+    let first_revision = cx.read(revision);
+    let key = original.layers[0].clips[0].key.to_opaque_id();
+    let origin = bar(&mut view).center();
+    let destination_row = view.debug_bounds("timeline-lane-0-1").unwrap();
+    let destination = point(origin.x, destination_row.center().y);
+    let modifiers = Modifiers::default();
+    let begin = |view: &mut VisualTestContext| {
+        view.simulate_mouse_move(origin, None, modifiers);
+        view.simulate_mouse_down(origin, Left, modifiers);
+        view.simulate_mouse_move(destination, Left, modifiers);
+        view.run_until_parked();
+        let preview = view
+            .debug_bounds(OTHER)
+            .expect("visible destination preview");
+        assert!(destination_row.contains(&preview.center()));
+        assert!(view.debug_bounds(CLIP).is_none());
+    };
+
+    begin(&mut view);
+    assert_eq!(cx.read(committed), original);
+    assert_eq!(cx.read(revision), first_revision);
+    release(&mut view, destination, modifiers);
+    let moved = cx.read(committed);
+    assert!(moved.layers[0].clips.is_empty());
+    let mut expected = original.layers[0].clips[0].clone();
+    expected.slot = 0;
+    assert_eq!(moved.layers[1].clips, [expected]);
+    assert_eq!(cx.read(revision), first_revision + 1);
+    cx.read(|cx| {
+        assert_eq!(project.read(cx).selected_track_clip(), Some(key.as_str()));
+        assert_eq!(
+            project.read(cx).history().unwrap().undo_label(),
+            Some("Move Audio Clip")
+        );
+    });
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(committed), original);
+    let undone_revision = cx.read(revision);
+    assert_eq!(
+        cx.read(|cx| project.read(cx).selected_track_clip().map(str::to_owned)),
+        Some(key.clone())
+    );
+    begin(&mut view);
+    view.simulate_keystrokes("escape");
+    release(&mut view, destination, modifiers);
+    assert!(view.debug_bounds(OTHER).is_none());
+    assert_eq!(cx.read(committed), original);
+    assert_eq!(cx.read(revision), undone_revision);
+
+    begin(&mut view);
+    let invalid = point(
+        origin.x,
+        view.debug_bounds("timeline-lane-1-0").unwrap().center().y,
+    );
+    view.simulate_mouse_move(invalid, Left, modifiers);
+    view.run_until_parked();
+    assert!(view.debug_bounds(OTHER).is_none());
+    release(&mut view, invalid, modifiers);
+    assert_eq!(cx.read(committed), original);
+    assert_eq!(cx.read(revision), undone_revision);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(committed), moved);
+    assert_eq!(
+        cx.read(|cx| project.read(cx).selected_track_clip().map(str::to_owned)),
+        Some(key)
+    );
 }

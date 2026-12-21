@@ -1806,6 +1806,22 @@ export function checkClipEditing(project: BlueProject) {
     },
   });
   project.applyAudioClip({ ...clip, op: { type: 'move', startBeat: 2 } });
+  project.applyAudioClip({ ...clip, op: { type: 'moveToTrack', layer: layer.key, startBeat: 3 } });
+  project.applyAudioClip({
+    ...clip,
+    op: { type: 'setSourceRange', startSeconds: 0.25, endSeconds: 1 },
+  });
+  project.applyAudioClip({ ...clip, op: { type: 'setSourceRange', startSeconds: 0.25 } });
+  project.applyAudioClip({ ...clip, op: { type: 'setBpm', bpm: 108 } });
+  project.applyAudioClip({ ...clip, op: { type: 'setDuration', seconds: 0.75 } });
+  // @ts-expect-error Move destination requires a layer key.
+  project.applyAudioClip({ ...clip, op: { type: 'moveToTrack', startBeat: 3 } });
+  // @ts-expect-error Source bounds use seconds.
+  project.applyAudioClip({ ...clip, op: { type: 'setSourceRange', startBeat: 0 } });
+  // @ts-expect-error Exact duration is not a beat count.
+  project.applyAudioClip({ ...clip, op: { type: 'setDuration', beats: 1 } });
+  // @ts-expect-error BPM is numeric.
+  project.applyAudioClip({ ...clip, op: { type: 'setBpm', bpm: '120' } });
   project.applyAudioClip({ ...clip, op: { type: 'trimLeft', startBeat: 1 } });
   project.applyAudioClip({ ...clip, op: { type: 'trimRight', endBeat: 2 } });
   project.applyAudioClip({ ...clip, op: { type: 'fadeIn', seconds: 0.1 } });
