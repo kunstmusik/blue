@@ -14,7 +14,7 @@ use super::{
     opcode::{ProjectOpcodeAction, ProjectOpcodeText},
     properties::ProjectPropertiesChange,
     score::{
-        automation_range::AutomationRangeAction, freeze::FreezeReplacement, layers::LayerAction,
+        automation_range::AutomationRangeAction, freeze::FreezeAction, layers::LayerAction,
         object_properties::ObjectPropertiesAction, pattern_grid::PatternGridAction,
         piano::PianoRollAction, placement::PlacementAction,
         processors::editing::NoteProcessorAction, selection::SelectionAction,
@@ -186,7 +186,7 @@ pub enum ChangeKind {
     NoteProcessors,
     SoundObject,
     Freeze {
-        text_target: Option<String>,
+        text_targets: Vec<String>,
     },
     PatternGrid,
     PianoRoll,
@@ -256,10 +256,7 @@ enum UndoOperation {
     Transport(RenderRange),
     ScoreTiming(TimingAction),
     Structure(StructureAction),
-    Freeze {
-        target: String,
-        replacement: FreezeReplacement,
-    },
+    Freeze(FreezeAction),
     Selection(SelectionAction),
     Placement {
         target: String,
@@ -471,10 +468,7 @@ impl ProjectOperation {
             Self::Freeze(patch) => (
                 patch.document,
                 patch.revision,
-                UndoOperation::Freeze {
-                    target: patch.target,
-                    replacement: patch.replacement,
-                },
+                UndoOperation::Freeze(patch.action),
             ),
             Self::Structure(patch) => (
                 patch.document,
@@ -575,10 +569,7 @@ impl ProjectDocument {
             UndoOperation::Mixer(action) => self.swap_mixer(action)?,
             UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,
             UndoOperation::Structure(action) => self.swap_structure(action)?,
-            UndoOperation::Freeze {
-                target,
-                replacement,
-            } => self.swap_freeze(target, replacement)?,
+            UndoOperation::Freeze(action) => self.swap_freeze(action)?,
             UndoOperation::Selection(action) => self.swap_selection(action)?,
             UndoOperation::Layer { target, action } => self.swap_layer(target, action)?,
             UndoOperation::NoteProcessors { target, action } => {

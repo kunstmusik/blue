@@ -398,3 +398,193 @@ fn frozen_media_overlapping_a_fractional_render_start_plays_from_zero() {
     assert!((fields[2].parse::<f64>().unwrap() - 1.3).abs() < 1e-12);
     assert!((fields[3].parse::<f64>().unwrap() - 0.7).abs() < 1e-12);
 }
+
+#[test]
+fn mixed_freeze_batch_toggles_each_slot_in_one_history_step() {
+    let mut doc = fixture();
+    let first = key(&doc, 0);
+    let second = key(&doc, 1);
+    let targets = doc.score_targets();
+    let first_target = targets[0].id.clone();
+    let second_target = targets[1].id.clone();
+    let freeze_first = doc
+        .freeze_operation(first_target.clone(), "freeze0.wav".into(), 2, 2.)
+        .unwrap();
+    doc.submit(freeze_first).unwrap().unwrap();
+    let mixed = save(&doc);
+    let mixed_state = doc.history_state();
+    let revision = doc.revision();
+
+    let freeze_second = doc
+        .freeze_operation(second_target.clone(), "freeze1.wav".into(), 2, 2.1)
+        .unwrap();
+    let restore_first = doc.unfreeze_operation(format!("placement:{first_target}"));
+    let batch = doc
+        .freeze_batch_operation(vec![freeze_second, restore_first])
+        .unwrap();
+    let ProjectOperation::Freeze(ref patch) = batch else {
+        panic!("expected a Freeze batch");
+    };
+    assert_eq!(patch.label(), "Freeze / Unfreeze SoundObjects");
+    let changed = doc.submit(batch).unwrap().unwrap();
+    assert_eq!(doc.revision(), revision + 1);
+    assert_eq!(
+        changed.kind,
+        blue_data::project::ChangeKind::Freeze {
+            text_targets: vec![second_target.clone(), first_target.clone()],
+        }
+    );
+    assert_eq!(key(&doc, 0), first);
+    assert_eq!(key(&doc, 1), second);
+    assert_eq!(doc.freeze_mode(&first_target), Ok(FreezeMode::Freeze));
+    assert_eq!(doc.freeze_mode(&second_target), Ok(FreezeMode::Unfreeze));
+    let toggled = save(&doc);
+    let toggled_state = doc.history_state();
+    assert!(toggled.contains("<frozenWaveFileName>freeze1.wav</frozenWaveFileName>"));
+    assert!(!toggled.contains("freeze0.wav"));
+    let reopened = load(&toggled);
+    assert_eq!(save(&reopened), toggled);
+    let reopened_first = key(&reopened, 0).to_opaque_id();
+    let reopened_second = key(&reopened, 1).to_opaque_id();
+    assert_eq!(
+        reopened.freeze_mode(&reopened_first),
+        Ok(FreezeMode::Freeze)
+    );
+    assert_eq!(
+        reopened.freeze_mode(&reopened_second),
+        Ok(FreezeMode::Unfreeze)
+    );
+
+    let undone = doc.replay(&changed.inverse).unwrap();
+    assert_eq!(doc.revision(), revision + 2);
+    assert_eq!(undone.kind, changed.kind);
+    assert_eq!(save(&doc), mixed);
+    assert_eq!(doc.history_state(), mixed_state);
+    assert_eq!(key(&doc, 0), first);
+    assert_eq!(key(&doc, 1), second);
+    doc.replay(&undone.inverse).unwrap();
+    assert_eq!(doc.revision(), revision + 3);
+    assert_eq!(save(&doc), toggled);
+    assert_eq!(doc.history_state(), toggled_state);
+}
+
+#[test]
+fn all_frozen_selection_can_restore_after_reopening_without_media() {
+    let mut doc = fixture();
+    let original = save(&doc);
+    let freeze_both = (0..2)
+        .map(|slot| {
+            doc.freeze_operation(
+                key(&doc, slot).to_opaque_id(),
+                format!("freeze{slot}.wav"),
+                2,
+                2.,
+            )
+            .unwrap()
+        })
+        .collect();
+    let batch = doc.freeze_batch_operation(freeze_both).unwrap();
+    doc.submit(batch).unwrap().unwrap();
+    let frozen = save(&doc);
+    let mut reopened = load(&frozen);
+    let restore_both = (0..2)
+        .map(|slot| reopened.unfreeze_operation(key(&reopened, slot).to_opaque_id()))
+        .collect();
+    let batch = reopened.freeze_batch_operation(restore_both).unwrap();
+    let result = reopened.submit(batch).unwrap().unwrap();
+    assert_eq!(save(&reopened), original);
+    let undone = reopened.replay(&result.inverse).unwrap();
+    assert_eq!(save(&reopened), frozen);
+    reopened.replay(&undone.inverse).unwrap();
+    assert_eq!(save(&reopened), original);
+}
+
+#[test]
+fn batch_rejects_aliases_duplicate_artifacts_and_invalid_members_atomically() {
+    let doc = fixture();
+    let targets = doc.score_targets();
+    let first_target = targets[0].id.clone();
+    let second_target = targets[1].id.clone();
+    let first = doc
+        .freeze_operation(first_target.clone(), "freeze0.wav".into(), 2, 2.)
+        .unwrap();
+    let duplicate_target = doc
+        .freeze_operation(
+            format!("placement:{first_target}"),
+            "freeze1.wav".into(),
+            2,
+            2.,
+        )
+        .unwrap();
+    let duplicate_artifact = doc
+        .freeze_operation(second_target.clone(), "freeze0.wav".into(), 2, 2.)
+        .unwrap();
+    let unsupported = doc.unfreeze_operation(second_target.clone());
+    let nested = doc.freeze_batch_operation(vec![first.clone()]).unwrap();
+    let plain_text = ProjectOperation::Text(doc.patch(None, ProjectEdit::default()));
+    let foreign = fixture();
+    let foreign = foreign.unfreeze_operation(key(&foreign, 1).to_opaque_id());
+    let before = save(&doc);
+    let state = doc.history_state();
+    let revision = doc.revision();
+    assert_eq!(
+        doc.freeze_batch_operation(vec![]).unwrap_err(),
+        EditError::EmptyScoreSelection
+    );
+    for (invalid, error) in [
+        (duplicate_target, EditError::DuplicateScoreTarget),
+        (duplicate_artifact, EditError::FreezeMediaReserved),
+        (unsupported, EditError::FreezeOriginal),
+        (nested, EditError::FreezePlacement),
+        (plain_text, EditError::FreezePlacement),
+        (foreign, EditError::WrongDocument),
+    ] {
+        assert_eq!(
+            doc.freeze_batch_operation(vec![first.clone(), invalid])
+                .unwrap_err(),
+            error
+        );
+        assert_eq!(save(&doc), before);
+        assert_eq!(doc.history_state(), state);
+        assert_eq!(doc.revision(), revision);
+    }
+}
+
+#[test]
+fn prepared_batches_reject_stale_and_divergent_source_snapshots() {
+    let mut doc = fixture();
+    let targets = doc.score_targets();
+    let first_target = targets[0].id.clone();
+    let second_target = targets[1].id.clone();
+    let first = doc
+        .freeze_operation(first_target.clone(), "freeze0.wav".into(), 2, 2.)
+        .unwrap();
+    let second = doc
+        .freeze_operation(second_target.clone(), "freeze1.wav".into(), 2, 2.)
+        .unwrap();
+    let prepared = doc
+        .freeze_batch_operation(vec![first.clone(), second.clone()])
+        .unwrap();
+    let mut diverged = doc.clone();
+    diverged.submit(second.clone()).unwrap().unwrap();
+    doc.submit(first).unwrap().unwrap();
+    assert_eq!(doc.revision(), diverged.revision());
+    let local = doc.unfreeze_operation(first_target);
+    let remote = diverged.unfreeze_operation(second_target);
+    assert_eq!(
+        doc.freeze_batch_operation(vec![local.clone(), remote])
+            .unwrap_err(),
+        EditError::HistoryStateMismatch
+    );
+    let before = save(&doc);
+    let state = doc.history_state();
+    let revision = doc.revision();
+    assert_eq!(
+        doc.freeze_batch_operation(vec![local, second]).unwrap_err(),
+        EditError::StaleRevision
+    );
+    assert_eq!(doc.submit(prepared).unwrap_err(), EditError::StaleRevision);
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.history_state(), state);
+    assert_eq!(save(&doc), before);
+}

@@ -25,8 +25,7 @@ pub(super) struct StructureScope {
 
 #[derive(Clone)]
 pub(in crate::workbench) struct FreezeRequest {
-    pub(in crate::workbench) target: String,
-    pub(in crate::workbench) mode: FreezeMode,
+    pub(in crate::workbench) items: Vec<(String, FreezeMode)>,
     scope: StructureScope,
 }
 
@@ -741,23 +740,33 @@ impl Timeline {
                 )
             };
             let menu = menu.min_w(window.rem_size() * 11.);
-            let freeze = |menu: PopupMenu, target: &str| {
-                let Some(mode) = timeline
-                    .upgrade()
-                    .and_then(|s| s.read(cx).freeze_mode(target, window, cx))
+            let freeze = |menu: PopupMenu, targets: &[String]| {
+                let Some(score) = timeline.upgrade() else {
+                    return menu;
+                };
+                let Some(items) = targets
+                    .iter()
+                    .map(|target| {
+                        score
+                            .read(cx)
+                            .freeze_mode(target, window, cx)
+                            .map(|mode| (target.clone(), mode))
+                    })
+                    .collect::<Option<Vec<_>>>()
                 else {
                     return menu;
                 };
+                let label = match items.as_slice() {
+                    [] => return menu,
+                    [(_, FreezeMode::Freeze)] => "Freeze SoundObject",
+                    [(_, FreezeMode::Unfreeze)] => "Unfreeze SoundObject",
+                    _ => "Freeze/Unfreeze ScoreObjects",
+                };
                 let request = FreezeRequest {
-                    target: target.to_owned(),
-                    mode,
+                    items,
                     scope: menu_scope.clone(),
                 };
                 let timeline = timeline.clone();
-                let label = match mode {
-                    FreezeMode::Freeze => "Freeze SoundObject",
-                    FreezeMode::Unfreeze => "Unfreeze SoundObject",
-                };
                 menu.item(
                     PopupMenuItem::element(move |_, _| {
                         div().debug_selector(|| "score-freeze".into()).child(label)
@@ -854,11 +863,17 @@ impl Timeline {
                                 },
                             ));
                         }
-                        menu = processors(freeze(menu, target), target);
+                        menu = processors(freeze(menu, &targets), target);
                         menu = copy_to_clips(menu, target, cx);
-                    } else if removable {
-                        menu =
-                            menu.item(clipboard("Remove", ScoreClipboardRequest::Delete, &targets));
+                    } else {
+                        menu = freeze(menu, &targets);
+                        if removable {
+                            menu = menu.item(clipboard(
+                                "Remove",
+                                ScoreClipboardRequest::Delete,
+                                &targets,
+                            ));
+                        }
                     }
                     if let Some(actions) = transforms {
                         menu = actions.items(menu, &timeline, &menu_scope, generation, window, cx);

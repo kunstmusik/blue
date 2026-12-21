@@ -1,5 +1,6 @@
 //! Prepare an isolated disk render and exchange a leaf placement with its
-//! FrozenSoundObject wrapper. The host owns the WAV and its publication.
+//! FrozenSoundObject wrapper. A selection exchanges distinct slots atomically.
+//! The host owns the WAVs and their publication.
 use super::{
     Content, Coordinate, Group, Object, Score, SoundLayer, TimeBehavior,
     library::edit::validate_placement_references,
@@ -9,7 +10,7 @@ use crate::project::{
     editing::{document_id, identity::Kind, target_key},
     properties::channel_count,
 };
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreezeMode {
@@ -22,21 +23,54 @@ pub struct FreezePatch {
     pub(in crate::project) document: String,
     pub(in crate::project) revision: u32,
     pub(in crate::project) history_state: HistoryState,
-    pub(in crate::project) target: String,
-    pub(in crate::project) replacement: FreezeReplacement,
+    pub(in crate::project) action: FreezeAction,
 }
 
 impl FreezePatch {
     pub fn label(&self) -> &'static str {
-        match self.replacement {
-            FreezeReplacement::RestoreOriginal => "Unfreeze SoundObject",
-            FreezeReplacement::Exact(_) => "Freeze SoundObject",
+        let items = self.action.items();
+        let restoring =
+            |item: &FreezeItem| matches!(item.replacement, FreezeReplacement::RestoreOriginal);
+        match items {
+            [item] if restoring(item) => "Unfreeze SoundObject",
+            [_] => "Freeze SoundObject",
+            items if items.iter().all(restoring) => "Unfreeze SoundObjects",
+            items if items.iter().any(restoring) => "Freeze / Unfreeze SoundObjects",
+            _ => "Freeze SoundObjects",
         }
     }
 }
 
 #[derive(Clone, Debug)]
-pub(in crate::project) enum FreezeReplacement {
+pub(in crate::project) enum FreezeAction {
+    Single(FreezeItem),
+    Batch(Vec<FreezeItem>),
+}
+
+impl FreezeAction {
+    fn items(&self) -> &[FreezeItem] {
+        match self {
+            Self::Single(item) => std::slice::from_ref(item),
+            Self::Batch(items) => items,
+        }
+    }
+
+    fn items_mut(&mut self) -> &mut [FreezeItem] {
+        match self {
+            Self::Single(item) => std::slice::from_mut(item),
+            Self::Batch(items) => items,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::project) struct FreezeItem {
+    target: String,
+    replacement: FreezeReplacement,
+}
+
+#[derive(Clone, Debug)]
+enum FreezeReplacement {
     RestoreOriginal,
     Exact(Arc<Object>),
 }
@@ -61,7 +95,17 @@ impl ProjectDocument {
         path.try_into().map_err(|_| EditError::FreezePlacement)
     }
 
+    /// Resolve the action and reject incompatible rendering contexts before
+    /// the caller starts any of the jobs in a selection.
     pub fn freeze_mode(&self, target: &str) -> Result<FreezeMode, EditError> {
+        let mode = self.freeze_action(target)?;
+        if mode == FreezeMode::Freeze {
+            self.freeze_range(target)?;
+        }
+        Ok(mode)
+    }
+
+    fn freeze_action(&self, target: &str) -> Result<FreezeMode, EditError> {
         let path = self.freeze_path(target)?;
         let project = self.project().ok_or(EditError::NoProject)?;
         if !matches!(project.score.groups.get(path[0]), Some(Group::Poly(_))) {
@@ -113,7 +157,7 @@ impl ProjectDocument {
     }
 
     fn freeze_range(&self, target: &str) -> Result<([usize; 3], f64, f64), EditError> {
-        if self.load_failed || self.freeze_mode(target)? != FreezeMode::Freeze {
+        if self.load_failed || self.freeze_action(target)? != FreezeMode::Freeze {
             return Err(EditError::FreezePlacement);
         }
         let path = self.freeze_path(target)?;
@@ -208,35 +252,94 @@ impl ProjectDocument {
             },
         };
         validate_placement_references(score, &path[..2], &object)?;
-        Ok(self.freeze_patch(target, FreezeReplacement::Exact(Arc::new(object))))
+        Ok(self.freeze_patch(FreezeAction::Single(FreezeItem {
+            target,
+            replacement: FreezeReplacement::Exact(Arc::new(object)),
+        })))
     }
 
     pub fn unfreeze_operation(&self, target: String) -> ProjectOperation {
-        self.freeze_patch(target, FreezeReplacement::RestoreOriginal)
+        self.freeze_patch(FreezeAction::Single(FreezeItem {
+            target,
+            replacement: FreezeReplacement::RestoreOriginal,
+        }))
     }
 
-    fn freeze_patch(&self, target: String, replacement: FreezeReplacement) -> ProjectOperation {
+    /// Combine single-object commands from the current snapshot into one
+    /// history operation. No placement or artifact is changed by preparation.
+    pub fn freeze_batch_operation(
+        &self,
+        operations: Vec<ProjectOperation>,
+    ) -> Result<ProjectOperation, EditError> {
+        if operations.is_empty() {
+            return Err(EditError::EmptyScoreSelection);
+        }
+        if self.load_failed {
+            return Err(EditError::FreezePlacement);
+        }
+        let mut items = Vec::with_capacity(operations.len());
+        let mut paths = HashSet::new();
+        let mut filenames = HashSet::new();
+        for operation in operations {
+            let ProjectOperation::Freeze(patch) = operation else {
+                return Err(EditError::FreezePlacement);
+            };
+            self.checked_revision(&patch.document, Some(patch.revision))?;
+            if patch.history_state != self.history_state {
+                return Err(EditError::HistoryStateMismatch);
+            }
+            let FreezeAction::Single(item) = patch.action else {
+                return Err(EditError::FreezePlacement);
+            };
+            if !paths.insert(self.freeze_path(&item.target)?) {
+                return Err(EditError::DuplicateScoreTarget);
+            }
+            match &item.replacement {
+                FreezeReplacement::RestoreOriginal => {
+                    if self.freeze_mode(&item.target)? != FreezeMode::Unfreeze {
+                        return Err(EditError::FreezeOriginal);
+                    }
+                }
+                FreezeReplacement::Exact(object) => {
+                    let Content::Frozen { file, .. } = &object.content else {
+                        return Err(EditError::FreezePlacement);
+                    };
+                    // Each exact replacement already checked every stored
+                    // path. Also reserve its normalized filename in this batch.
+                    if !filenames.insert(file.to_ascii_lowercase()) {
+                        return Err(EditError::FreezeMediaReserved);
+                    }
+                }
+            }
+            items.push(item);
+        }
+        Ok(self.freeze_patch(FreezeAction::Batch(items)))
+    }
+
+    fn freeze_patch(&self, action: FreezeAction) -> ProjectOperation {
         ProjectOperation::Freeze(FreezePatch {
             document: self.document.clone(),
             revision: self.revision,
             history_state: self.history_state(),
-            target,
-            replacement,
+            action,
         })
     }
 
-    pub(in crate::project) fn swap_freeze(
-        &mut self,
-        target: &str,
-        replacement: &mut FreezeReplacement,
-    ) -> Result<Option<ChangeKind>, EditError> {
+    fn prepare_freeze_swap(
+        &self,
+        item: &FreezeItem,
+    ) -> Result<([usize; 3], Object, Option<String>), EditError> {
+        let target = &item.target;
         let path = self.freeze_path(target)?;
         let project = self.project().ok_or(EditError::NoProject)?;
         let score = &project.score;
+        if !matches!(score.groups.get(path[0]), Some(Group::Poly(_))) {
+            return Err(EditError::FreezePlacement);
+        }
         let source = score
             .placed_object(&path)
             .ok_or(EditError::MissingScoreTarget)?;
-        let next = match replacement {
+        let next = match &item.replacement {
             FreezeReplacement::RestoreOriginal => {
                 if self.freeze_mode(target)? != FreezeMode::Unfreeze {
                     return Err(EditError::FreezeOriginal);
@@ -254,19 +357,40 @@ impl ProjectDocument {
             }
             FreezeReplacement::Exact(object) => object.as_ref().clone(),
         };
-        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
-        let layer = project.score.sound_layer_mut(&path[..2])?;
-        let previous = std::mem::replace(&mut layer.objects[path[2]], next);
-        let text_target = (matches!(previous.content, Content::Generic(_))
-            || matches!(layer.objects[path[2]].content, Content::Generic(_)))
+        let text_target = (matches!(source.content, Content::Generic(_))
+            || matches!(next.content, Content::Generic(_)))
         .then(|| {
             target
                 .strip_prefix("placement:")
                 .unwrap_or(target)
                 .to_owned()
         });
-        *replacement = FreezeReplacement::Exact(Arc::new(previous));
+        Ok((path, next, text_target))
+    }
+
+    pub(in crate::project) fn swap_freeze(
+        &mut self,
+        action: &mut FreezeAction,
+    ) -> Result<Option<ChangeKind>, EditError> {
+        let prepared = action
+            .items()
+            .iter()
+            .map(|item| self.prepare_freeze_swap(item))
+            .collect::<Result<Vec<_>, _>>()?;
+        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+        let mut text_targets = Vec::new();
+        for (item, (path, next, text_target)) in action.items_mut().iter_mut().zip(prepared) {
+            // The preflight resolved this placement's layer. These swaps
+            // preserve every slot, so earlier items cannot invalidate it.
+            let layer = project
+                .score
+                .sound_layer_mut(&path[..2])
+                .expect("validated Freeze placement layer");
+            let previous = std::mem::replace(&mut layer.objects[path[2]], next);
+            item.replacement = FreezeReplacement::Exact(Arc::new(previous));
+            text_targets.extend(text_target);
+        }
         self.identities.debug_validate(project);
-        Ok(Some(ChangeKind::Freeze { text_target }))
+        Ok(Some(ChangeKind::Freeze { text_targets }))
     }
 }

@@ -356,6 +356,75 @@ fn scrolling_away_from_a_menu_revokes_it_even_after_scrolling_back(cx: &mut Test
 }
 
 #[gpui::test]
+fn freeze_menu_rejects_partial_selections_and_preserves_both_on_missing_grant(
+    cx: &mut TestAppContext,
+) {
+    for eligible in [false, true] {
+        let start = TARGETS
+            .find("<soundObject type=\"blue.soundObject.GenericScore\">")
+            .unwrap();
+        let end = TARGETS[start..].find("</soundObject>").unwrap() + start + "</soundObject>".len();
+        let pair = format!(
+            "{}{}{}",
+            &TARGETS[..end],
+            TARGETS[start..end].replace("<csoundBeats>0", "<csoundBeats>2"),
+            &TARGETS[TARGETS.find("</soundLayer>\n    </soundObject>").unwrap()..]
+        );
+        let (_dir, _shell, project, mut view) = setup(cx, if eligible { &pair } else { TARGETS });
+        click(&mut view, FIRST);
+        let second = view.debug_bounds(SECOND).unwrap().center();
+        view.simulate_click(second, SHIFT);
+        view.run_until_parked();
+        let selection = cx.read(|cx| project.read(cx).score_selection().to_vec());
+        assert_eq!(selection.len(), 2);
+        let from = view.debug_bounds(FIRST).unwrap().center();
+        right_click(&mut view, from);
+        assert_eq!(view.debug_bounds("score-freeze").is_some(), eligible);
+        if eligible {
+            click(&mut view, "score-freeze");
+            view.run_until_parked();
+            assert!(cx.pending_prompt().unwrap().1.contains("--audio-root"));
+            cx.simulate_prompt_answer("OK");
+        }
+        cx.read(|cx| {
+            assert_eq!(project.read(cx).score_selection(), selection);
+            assert!(!project.read(cx).history().unwrap().dirty());
+        });
+    }
+}
+
+#[gpui::test]
+fn undo_freeze_restores_pattern_inspection(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, EMPTY);
+    insert(&mut view, "down enter down enter");
+    let key = cx.read(|cx| project.read(cx).inspected_object().unwrap().clone());
+    view.update(|window, cx| {
+        let op = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .freeze_operation(key.to_opaque_id(), "freeze0.wav".into(), 2, 2.)
+            .unwrap();
+        shell.update(cx, |shell, cx| {
+            assert!(shell.run_project_command(
+                crate::workbench::Command::Operation(Box::new(op), "Freeze SoundObject"),
+                window,
+                cx
+            ));
+        });
+    });
+    view.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).inspected_pattern().is_none()));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(project.read(cx).inspected_object(), Some(&key));
+        assert!(project.read(cx).inspected_pattern().is_some());
+    });
+}
+
+#[gpui::test]
 fn freeze_from_project_window_requires_an_explicit_audio_root(cx: &mut TestAppContext) {
     let (_dir, _shell, project, mut view) = setup(cx, crate::test_support::SINE);
     let from = view.debug_bounds(FIRST).unwrap().center();

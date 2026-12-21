@@ -1,6 +1,6 @@
 //! The picker authorizes one source. Only the saved project's granted audio
 //! directory can receive a copy. Workbench adopts the prepared result.
-use crate::workbench::audio_file_version::FileVersion;
+use crate::audio_file_version::FileVersion;
 use blue_host::{Options, TrackAudioFile, select_track_audio};
 use same_file::Handle;
 use std::{

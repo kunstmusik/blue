@@ -1,13 +1,14 @@
 //! One project-owned Freeze operation. The worker owns temporary files and
-//! the process. Only the original window can publish the completed result.
+//! each render. Only the original window can publish the completed batch.
 use super::{
     Command, EditOwner, Playback, Timeline, Workbench, files,
     offline::{Completed, Job, Run},
 };
-use crate::engine::offline::Destination;
-use blue_data::project::FreezeMode;
+use crate::engine::offline::{Cancellation, Destination, StagedWave};
+use blue_data::project::{FreezeMode, ProjectDocument, ProjectOperation};
 use gpui_kit::{Context, Entity, Window};
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -48,13 +49,27 @@ impl Workbench {
             return;
         };
         let doc = history.document();
-        if request.mode == FreezeMode::Unfreeze {
-            let op = doc.unfreeze_operation(request.target.clone());
-            self.run_project_command(
-                Command::Operation(Box::new(op), "Unfreeze SoundObject"),
+        let items = &request.items;
+        if !freeze_items_current(doc, items) {
+            files::alert(
+                "The selected SoundObjects changed. Open the Score menu again.",
                 window,
                 cx,
             );
+            return;
+        }
+        let label = freeze_label(items);
+        if items.iter().all(|(_, mode)| *mode == FreezeMode::Unfreeze) {
+            let operations = items
+                .iter()
+                .map(|(target, _)| doc.unfreeze_operation(target.clone()))
+                .collect();
+            match freeze_operation(doc, operations) {
+                Ok(op) => {
+                    self.run_project_command(Command::Operation(Box::new(op), label), window, cx);
+                }
+                Err(error) => files::alert(&error, window, cx),
+            }
             return;
         }
         let Some(path) = editor.path().map(PathBuf::from) else {
@@ -68,7 +83,7 @@ impl Workbench {
         let Some(directory) = path.parent().map(PathBuf::from) else {
             return;
         };
-        let Some((mut host, snapshot)) = editor.disk_snapshot() else {
+        let Some((host, snapshot)) = editor.disk_snapshot() else {
             return;
         };
         if host.audio_root.is_none() {
@@ -82,46 +97,14 @@ impl Workbench {
         let reserved = history.highest_freeze();
         let job = Arc::new(Job::default());
         let token = job.clone();
-        host.cancelled = token.cancellation().compilation();
         let destination = directory.clone();
-        let target = request.target.clone();
-        let worker = thread::Builder::new().name("blue-freeze".into()).spawn(
-            move || -> Result<Completed, String> {
-                token
-                    .cancellation()
-                    .check()
-                    .map_err(|error| error.to_string())?;
-                let root = freeze_root(&destination, host.audio_root.as_deref())?;
-                let name = next_name(&root, reserved).map_err(|error| error.to_string())?;
-                let prepared = snapshot
-                    .into_freeze_render_snapshot(&target)
-                    .map_err(|error| error.to_string())?;
-                let properties = prepared
-                    .project_properties()
-                    .map_err(|error| error.to_string())?;
-                if properties.disk_complete_override || !properties.disk_advanced.trim().is_empty()
-                {
-                    return Err(
-                        "Clear advanced and complete disk overrides before freezing to WAV.".into(),
-                    );
-                }
-                let output = Destination::new(&destination.join(&name))
-                    .map_err(|error| error.to_string())?;
-                let csd = blue_host::compile_observed(&prepared, true, &host)
-                    .0
-                    .map_err(|error| format!("CSD generation failed: {error}"))?;
-                if output.directory() != root {
-                    return Err("The project directory changed during Freeze.".into());
-                }
-                let staged = token
-                    .stage(&csd, &root, output, 7)
-                    .map_err(|error| error.to_string())?;
-                Ok(Completed::Freeze {
-                    filename: name,
-                    staged: Box::new(staged),
-                })
-            },
-        );
+        let items = items.to_vec();
+        let worker = thread::Builder::new()
+            .name("blue-freeze".into())
+            .spawn(move || {
+                prepare_freeze(&snapshot, &items, &destination, reserved, host, &token)
+                    .map(Completed::Freeze)
+            });
         let worker = match worker {
             Ok(worker) => worker,
             Err(error) => {
@@ -135,44 +118,37 @@ impl Workbench {
         let token = job.clone();
         self.show_offline(
             Run {
-                title: "Freeze SoundObject",
+                title: label,
                 path: directory,
                 job,
                 worker,
             },
             move |workbench, complete, window, cx| {
-                let Completed::Freeze { filename, staged } = complete else {
+                let Completed::Freeze(prepared) = complete else {
                     return Err("Unexpected disk export result.".into());
                 };
                 token.cancellation().check().map_err(|error| error.to_string())?;
-                let authority = source.upgrade().zip(project.upgrade()).filter(|(timeline, project)| {
+                let authority = source.upgrade().zip(project.upgrade()).is_some_and(|(timeline, project)| {
+                    let editor = project.read(cx);
                     workbench.timeline_host(cx) == Some(window.window_handle())
-                        && workbench.timeline.as_ref() == Some(timeline)
-                        && matches!(&workbench.playback, Playback::Project(active) if active == project)
+                        && workbench.timeline.as_ref() == Some(&timeline)
+                        && matches!(&workbench.playback, Playback::Project(active) if active == &project)
                         && timeline.read(cx).freeze_current(&request, window, cx)
-                        && project.read(cx).path() == Some(path.as_path())
+                        && editor.path() == Some(path.as_path())
+                        && editor.track_audio_root() == Some(prepared.root.as_path())
                 });
-                let Some((_, project)) = authority else {
-                    return Err("The project, selected object or Score window changed during Freeze.".into());
-                };
+                if !authority {
+                    return Err(
+                        "The project, selected objects, audio access or Score window changed during Freeze."
+                            .into(),
+                    );
+                }
                 if !workbench.freeze_drafts_ready(window, cx) {
                     return Err("Pending edits prevented Freeze from being committed.".into());
                 }
-                let editor = project.read(cx);
-                let doc = editor.history().ok_or("The project is no longer editable.")?.document();
-                let op = doc
-                    .freeze_operation(request.target, filename, staged.metadata.channels, staged.metadata.seconds())
-                    .map_err(|error| error.to_string())?;
-                let output = staged.publish(token.cancellation()).map_err(|error| error.to_string())?;
-                if !workbench.run_project_command(Command::Operation(Box::new(op), "Freeze SoundObject"), window, cx) {
-                    fs::remove_file(&output).map_err(|error| {
-                        format!("Freeze could not edit the project. Could not remove {}: {error}", output.display())
-                    })?;
-                    return Err("Freeze could not edit the project.".into());
-                }
-                // History, reopened projects and other objects can refer to the
-                // artifact after Unfreeze. Leave accepted audio on disk.
-                Ok(output)
+                prepared.commit(token.cancellation(), |operation| {
+                    workbench.run_project_command(Command::Operation(operation, label), window, cx)
+                })
             },
             window,
             cx,
@@ -193,6 +169,131 @@ impl Workbench {
     }
 }
 
+fn freeze_items_current(document: &ProjectDocument, items: &[(String, FreezeMode)]) -> bool {
+    let mut targets = HashSet::new();
+    !items.is_empty()
+        && items.iter().all(|(target, expected)| {
+            document
+                .score_selection_placement_key(target)
+                .is_some_and(|key| targets.insert(key))
+                && document.freeze_mode(target) == Ok(*expected)
+        })
+}
+
+fn freeze_label(items: &[(String, FreezeMode)]) -> &'static str {
+    match items {
+        [(_, FreezeMode::Freeze)] => "Freeze SoundObject",
+        [(_, FreezeMode::Unfreeze)] => "Unfreeze SoundObject",
+        _ => "Freeze/Unfreeze ScoreObjects",
+    }
+}
+
+fn freeze_operation(
+    document: &ProjectDocument,
+    operations: Vec<ProjectOperation>,
+) -> Result<ProjectOperation, String> {
+    if operations.len() == 1 {
+        return Ok(operations.into_iter().next().expect("one Freeze operation"));
+    }
+    document
+        .freeze_batch_operation(operations)
+        .map_err(|error| error.to_string())
+}
+
+pub(super) struct PreparedFreeze {
+    root: PathBuf,
+    operation: Box<ProjectOperation>,
+    waves: Vec<StagedWave>,
+}
+
+impl PreparedFreeze {
+    fn commit(
+        self,
+        cancellation: &Cancellation,
+        commit: impl FnOnce(Box<ProjectOperation>) -> bool,
+    ) -> Result<PathBuf, String> {
+        // Final no-clobber publication and the project edit are synchronous in
+        // their originating window. Neither yield to a stale render callback.
+        let published = StagedWave::publish_batch(self.waves, cancellation)
+            .map_err(|error| error.to_string())?;
+        if !commit(self.operation) {
+            published.rollback().map_err(|error| {
+                format!("Freeze could not edit the project. WAV rollback failed: {error}")
+            })?;
+            return Err("Freeze could not edit the project.".into());
+        }
+        // History and saved projects may still reference these WAVs after
+        // Unfreeze or Undo. Accept the complete batch together.
+        Ok(published.accept())
+    }
+}
+
+fn prepare_freeze(
+    snapshot: &ProjectDocument,
+    items: &[(String, FreezeMode)],
+    directory: &Path,
+    reserved: Option<u64>,
+    mut host: blue_host::Options,
+    job: &Job,
+) -> Result<PreparedFreeze, String> {
+    let cancellation = job.cancellation();
+    cancellation.check().map_err(|error| error.to_string())?;
+    host.cancelled = cancellation.compilation();
+    let root = freeze_root(directory, host.audio_root.as_deref())?;
+    let properties = snapshot
+        .project_properties()
+        .map_err(|error| error.to_string())?;
+    if properties.disk_complete_override || !properties.disk_advanced.trim().is_empty() {
+        return Err("Clear advanced and complete disk overrides before freezing to WAV.".into());
+    }
+
+    let mut last = highest_freeze_number(&root, reserved).map_err(|error| error.to_string())?;
+    let mut waves = Vec::new();
+    let mut operations = Vec::with_capacity(items.len());
+    for (target, mode) in items {
+        cancellation.check().map_err(|error| error.to_string())?;
+        if *mode == FreezeMode::Unfreeze {
+            operations.push(snapshot.unfreeze_operation(target.clone()));
+            continue;
+        }
+        let number = next_freeze_number(last).map_err(|error| error.to_string())?;
+        last = Some(number);
+        let name = format!("freeze{number}.wav");
+        let output = Destination::new(&directory.join(&name)).map_err(|error| error.to_string())?;
+        if output.directory() != root {
+            return Err("The project directory changed during Freeze.".into());
+        }
+        let isolated = snapshot
+            .clone()
+            .into_freeze_render_snapshot(target)
+            .map_err(|error| error.to_string())?;
+        let csd = blue_host::compile_observed(&isolated, true, &host)
+            .0
+            .map_err(|error| format!("CSD generation failed: {error}"))?;
+        let staged = job
+            .stage(&csd, &root, output, 7)
+            .map_err(|error| error.to_string())?;
+        operations.push(
+            snapshot
+                .freeze_operation(
+                    target.clone(),
+                    name,
+                    staged.metadata.channels,
+                    staged.metadata.seconds(),
+                )
+                .map_err(|error| error.to_string())?,
+        );
+        waves.push(staged);
+    }
+    cancellation.check().map_err(|error| error.to_string())?;
+    let operation = freeze_operation(snapshot, operations)?;
+    Ok(PreparedFreeze {
+        root,
+        operation: Box::new(operation),
+        waves,
+    })
+}
+
 fn freeze_root(directory: &Path, grant: Option<&Path>) -> Result<PathBuf, String> {
     let root = directory
         .canonicalize()
@@ -203,38 +304,50 @@ fn freeze_root(directory: &Path, grant: Option<&Path>) -> Result<PathBuf, String
     Ok(root)
 }
 
-fn next_name(directory: &Path, mut last: Option<u64>) -> io::Result<String> {
+fn highest_freeze_number(directory: &Path, mut last: Option<u64>) -> io::Result<Option<u64>> {
     for entry in fs::read_dir(directory)? {
         let name = entry?.file_name();
         last = last.max(name.to_str().and_then(crate::history::freeze_number));
     }
-    let next = match last {
+    Ok(last)
+}
+
+fn next_freeze_number(last: Option<u64>) -> io::Result<u64> {
+    match last {
         Some(number) => number
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("Freeze filename sequence exhausted"))?,
-        None => 0,
-    };
-    Ok(format!("freeze{next}.wav"))
+            .ok_or_else(|| io::Error::other("Freeze filename sequence exhausted")),
+        None => Ok(0),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{history::ProjectHistory, test_support::SINE};
-    use blue_data::project::ProjectDocument;
 
     #[test]
     fn freeze_names_advance_past_existing_wave_and_aiff() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
-        assert_eq!(next_name(path, None).unwrap(), "freeze0.wav");
+        assert_eq!(
+            next_freeze_number(highest_freeze_number(path, None).unwrap()).unwrap(),
+            0
+        );
         fs::write(path.join("freeze0.wav"), "first").unwrap();
         fs::write(path.join("freeze7.aif"), "historical").unwrap();
         fs::write(path.join("freeze-pattern.wav"), "unrelated").unwrap();
-        assert_eq!(next_name(path, None).unwrap(), "freeze8.wav");
         assert_eq!(
-            next_name(path, crate::history::freeze_number(r"lost\FREEZE12.WAV")).unwrap(),
-            "freeze13.wav"
+            next_freeze_number(highest_freeze_number(path, None).unwrap()).unwrap(),
+            8
+        );
+        assert_eq!(
+            next_freeze_number(
+                highest_freeze_number(path, crate::history::freeze_number(r"lost\FREEZE12.WAV"))
+                    .unwrap(),
+            )
+            .unwrap(),
+            13
         );
         assert_eq!(
             fs::read_to_string(path.join("freeze0.wav")).unwrap(),
@@ -283,11 +396,233 @@ mod tests {
         assert_eq!(history.selection_after(true).unwrap().0, &[selected]);
         let folder = tempfile::tempdir().unwrap();
         assert_eq!(
-            next_name(folder.path(), history.highest_freeze()).unwrap(),
-            "freeze1.wav"
+            next_freeze_number(
+                highest_freeze_number(folder.path(), history.highest_freeze()).unwrap()
+            )
+            .unwrap(),
+            1
         );
         history.travel(true).unwrap();
         assert!(!history.dirty());
+    }
+
+    fn two_phrases(second: &str) -> ProjectDocument {
+        let (_, rest) = SINE
+            .split_once(r#"<soundObject type="blue.soundObject.GenericScore">"#)
+            .unwrap();
+        let (object, _) = rest.split_once("</soundObject>").unwrap();
+        let duplicate = format!(
+            r#"<soundObject type="blue.soundObject.GenericScore">{}</soundObject>"#,
+            object.replace("i1 0 2 440 0.2", second)
+        );
+        let source = SINE.replace("</soundLayer>", &format!("{duplicate}</soundLayer>"));
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(&source, "freeze.blue", "test");
+        assert!(report.ok, "{report:?}");
+        doc
+    }
+
+    fn all_sources(doc: &ProjectDocument) -> Vec<(String, FreezeMode)> {
+        doc.score_targets()
+            .into_iter()
+            .map(|target| (target.id, FreezeMode::Freeze))
+            .collect()
+    }
+
+    #[test]
+    fn unfreeze_outside_selection_retargets_only_the_restored_editor() {
+        let doc = two_phrases("i1 0 2 660 0.2");
+        let [first, second]: [(String, FreezeMode); 2] = all_sources(&doc).try_into().unwrap();
+        let freeze = doc
+            .freeze_operation(second.0.clone(), "freeze0.wav".into(), 2, 2.)
+            .unwrap();
+        let mut history = ProjectHistory::new(doc);
+        history
+            .perform(freeze, "Freeze SoundObject", &[], None)
+            .unwrap();
+        let restore = history
+            .document()
+            .unfreeze_operation(format!("placement:{}", second.0));
+        history
+            .perform(
+                restore,
+                "Unfreeze SoundObject",
+                std::slice::from_ref(&first.0),
+                Some(&first.0),
+            )
+            .unwrap();
+        assert_eq!(history.selection_after(false).unwrap().0, &[second.0]);
+        history.travel(false).unwrap();
+        assert_eq!(history.selection_after(true).unwrap().0, &[first.0]);
+    }
+
+    #[test]
+    fn history_applies_a_mixed_freeze_selection_in_one_step() {
+        let doc = two_phrases("i1 0 2 660 0.2");
+        let [first, second]: [(String, FreezeMode); 2] = all_sources(&doc).try_into().unwrap();
+        let first_id = first.0;
+        let second_id = second.0;
+        let first_frozen_id = format!("placement:{first_id}");
+        let freeze_first = doc
+            .freeze_operation(first_id.clone(), "freeze0.wav".into(), 2, 2.)
+            .unwrap();
+        let mut history = ProjectHistory::new(doc);
+        history
+            .perform(
+                freeze_first,
+                "Freeze SoundObject",
+                std::slice::from_ref(&first_id),
+                None,
+            )
+            .unwrap();
+        let before = history.state();
+        history.mark_saved(before.clone());
+        let document = history.document();
+        let selection = [first_frozen_id.clone(), second_id.clone()];
+        let items = [
+            (first_frozen_id.clone(), FreezeMode::Unfreeze),
+            (second_id.clone(), FreezeMode::Freeze),
+        ];
+        assert!(freeze_items_current(document, &items));
+        assert!(!freeze_items_current(
+            document,
+            &[items[0].clone(), items[0].clone()]
+        ));
+        let next = document
+            .freeze_operation(second_id, "freeze1.wav".into(), 2, 2.)
+            .unwrap();
+        let restore = document.unfreeze_operation(first_frozen_id);
+        let op = freeze_operation(document, vec![restore, next]).unwrap();
+        let label = freeze_label(&items);
+
+        history.perform(op, label, &selection, None).unwrap();
+        assert!(history.dirty());
+        assert_eq!(history.undo_label(), Some("Freeze/Unfreeze ScoreObjects"));
+        assert_eq!(
+            history.selection_after(false).unwrap().0,
+            std::slice::from_ref(&first_id)
+        );
+        assert_eq!(history.highest_freeze(), Some(1));
+        history.travel(false).unwrap();
+        assert_eq!(history.state(), before);
+        assert!(!history.dirty());
+        assert_eq!(
+            history.selection_after(true).unwrap().0,
+            selection.as_slice()
+        );
+        history.travel(true).unwrap();
+        assert!(history.dirty());
+        assert_eq!(history.selection_after(false).unwrap().0, &[first_id]);
+    }
+
+    #[test]
+    #[ignore = "requires Blue Engine and Csound 7; writes disposable WAVs"]
+    fn managed_freeze_batch_publishes_distinct_staged_waves_and_retains_on_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let doc = two_phrases("i1 0 2 660 0.2");
+        let items = all_sources(&doc);
+        let host = blue_host::Options {
+            audio_root: Some(root.clone()),
+            ..Default::default()
+        };
+        let job = Job::default();
+        let prepared = prepare_freeze(&doc, &items, &root, None, host, &job).unwrap();
+        assert_eq!(prepared.waves.len(), 2);
+        assert!(!root.join("freeze0.wav").exists());
+        assert!(!root.join("freeze1.wav").exists());
+
+        let mut history = ProjectHistory::new(doc.clone());
+        let selected: Vec<_> = items.iter().map(|(target, _)| target.clone()).collect();
+        let label = freeze_label(&items);
+        let last = prepared
+            .commit(job.cancellation(), |operation| {
+                history
+                    .perform(*operation, label, &selected, None)
+                    .unwrap()
+                    .is_some()
+            })
+            .unwrap();
+        assert_eq!(last, root.join("freeze1.wav"));
+        for (name, expected) in [("freeze0.wav", 220_usize), ("freeze1.wav", 330)] {
+            let (rate, pcm) =
+                crate::test_support::stereo_pcm16(&fs::read(root.join(name)).unwrap());
+            assert_eq!(rate, 44_100);
+            let tone = &pcm[11_025..33_075];
+            assert!(tone.iter().any(|sample| sample.unsigned_abs() > 2_000));
+            let crossings = tone.windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count();
+            assert!(
+                crossings.abs_diff(expected) <= 1,
+                "{name}: {crossings} crossings"
+            );
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        history.travel(false).unwrap();
+        assert!(!history.dirty());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        history.travel(true).unwrap();
+        let xml = history
+            .document()
+            .project()
+            .unwrap()
+            .checked_save_xml()
+            .unwrap();
+        assert!(xml.contains("<frozenWaveFileName>freeze0.wav</frozenWaveFileName>"));
+        assert!(xml.contains("<frozenWaveFileName>freeze1.wav</frozenWaveFileName>"));
+    }
+
+    #[test]
+    #[ignore = "requires Blue Engine and Csound 7; writes disposable WAVs"]
+    fn managed_freeze_batch_cleans_partial_render_and_stale_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let host = blue_host::Options {
+            audio_root: Some(root.clone()),
+            ..Default::default()
+        };
+        // The second placement loads as text but cannot compile its note
+        // start. The first placement has already written a staged WAV.
+        let broken = two_phrases("i1 invalid-time 2 660 0.2");
+        let broken_items = all_sources(&broken);
+        let error = prepare_freeze(
+            &broken,
+            &broken_items,
+            &root,
+            None,
+            host.clone(),
+            &Job::default(),
+        )
+        .err()
+        .expect("the second ScoreObject must fail");
+        assert!(error.starts_with("CSD generation failed"), "{error}");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+        let good = two_phrases("i1 0 2 660 0.2");
+        let selected = all_sources(&good);
+        let job = Job::default();
+        let prepared = prepare_freeze(&good, &selected, &root, None, host, &job).unwrap();
+        let mut history = ProjectHistory::new(good.clone());
+        let competing = good
+            .freeze_operation(selected[0].0.clone(), "freeze7.wav".into(), 2, 2.)
+            .unwrap();
+        history
+            .perform(competing, "Freeze SoundObject", &[], None)
+            .unwrap();
+        let revision = history.document().revision();
+        let state = history.state();
+        let result = prepared.commit(job.cancellation(), |operation| {
+            assert!(matches!(
+                history.perform(*operation, freeze_label(&selected), &[], None),
+                Err(crate::history::CommandError::Edit(
+                    blue_data::project::EditError::StaleRevision
+                ))
+            ));
+            false
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        assert_eq!(history.state(), state);
+        assert_eq!(history.document().revision(), revision);
     }
 
     #[test]

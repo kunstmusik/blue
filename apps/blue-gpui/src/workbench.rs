@@ -36,7 +36,6 @@ pub(crate) mod sound_object_editor;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 mod arrangement;
-mod audio_file_version;
 mod audio_player;
 mod blue_live;
 mod bsb;

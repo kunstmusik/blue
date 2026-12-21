@@ -161,7 +161,7 @@ files untouched. The managed output is 16-bit PCM WAV. Clear advanced
 disk options and the complete override before rendering. Cancel before
 publication to discard the temporary output.
 
-To **Freeze** a single top-level GenericScore, PatternObject or supported
+To **Freeze** a top-level GenericScore, PatternObject or supported
 Instance, save the project and open it with `--audio-root` set to its
 directory. Right-click the object in the main Score and choose **Freeze
 SoundObject**. Blue writes a new mono or stereo WAV beside the project.
@@ -169,6 +169,12 @@ The initial profile excludes enabled Mixer processing, Global Score,
 always-on instruments and processed layers. **Unfreeze SoundObject** restores
 the original even if the WAV is missing. Undo and Unfreeze leave the
 recording on disk for other references and saved versions.
+
+Shift-click several supported objects, right-click the selection and choose
+**Freeze/Unfreeze ScoreObjects**. Each frozen object returns to its source
+and each unfrozen object gets a new WAV. Blue renders them one at a time.
+If a render fails or you cancel, the selection stays unchanged. One Undo
+restores the entire batch.
 
 Open the project with `--audio-root` pointing to the recording folder to
 see Track waveforms. Right-click a clip and choose **Relink Audio File…**

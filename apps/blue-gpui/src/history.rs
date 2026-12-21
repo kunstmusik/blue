@@ -364,23 +364,35 @@ impl ProjectHistory {
             ChangeKind::Selection(change) => {
                 Some(Box::new(ScoreSelection::new(selection, editor, change)))
             }
-            ChangeKind::Freeze {
-                text_target: Some(id),
-            } => {
-                let restored = self
-                    .document
-                    .score_targets()
+            ChangeKind::Freeze { text_targets } => {
+                let restored: Vec<_> = text_targets
                     .iter()
-                    .any(|target| &target.id == id);
-                let after = if restored {
-                    vec![id.clone()]
-                } else {
-                    selection
-                        .iter()
-                        .filter(|target| *target != id)
-                        .cloned()
-                        .collect()
-                };
+                    .filter(|id| self.document.score_placement_key(id).is_some())
+                    .collect();
+                let mut after: Vec<_> = selection
+                    .iter()
+                    .filter_map(|target| {
+                        let id = target.strip_prefix("placement:").unwrap_or(target);
+                        if text_targets.iter().any(|changed| changed == id) {
+                            restored
+                                .iter()
+                                .any(|restored| *restored == id)
+                                .then(|| id.to_owned())
+                        } else {
+                            Some(target.clone())
+                        }
+                    })
+                    .collect();
+                // A context click outside the selection addresses only the
+                // clicked placement. Its restored editor becomes primary.
+                if restored.len() == 1 && !after.contains(restored[0]) {
+                    after.clear();
+                }
+                for target in restored {
+                    if !after.contains(target) {
+                        after.push(target.clone());
+                    }
+                }
                 Some(Box::new(ScoreSelection {
                     before: selection.to_vec(),
                     previous_editor: editor.filter(|_| selection.is_empty()).map(str::to_owned),

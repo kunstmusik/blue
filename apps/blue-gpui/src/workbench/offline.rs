@@ -1,6 +1,6 @@
 //! Project-owned Render to Disk and CSD export. The worker owns the captured
 //! document, Csound process and unpublished files. The dialog owns presentation.
-use super::{PanelKey, Playback, Workbench, files};
+use super::{PanelKey, Playback, Workbench, files, freeze::PreparedFreeze};
 use crate::{
     engine::{
         Log,
@@ -146,6 +146,7 @@ impl Job {
         destination: Destination,
         message_level: u8,
     ) -> io::Result<StagedWave> {
+        self.micros.store(0, Ordering::Relaxed);
         self.rendering.store(true, Ordering::Release);
         stage_wave(
             csd,
@@ -229,14 +230,8 @@ impl Job {
 }
 
 pub(super) enum Completed {
-    Export {
-        path: PathBuf,
-        export: Export,
-    },
-    Freeze {
-        filename: String,
-        staged: Box<StagedWave>,
-    },
+    Export { path: PathBuf, export: Export },
+    Freeze(PreparedFreeze),
 }
 
 type WorkerResult = Result<Completed, String>;
@@ -503,7 +498,7 @@ impl Workbench {
             run,
             |_, complete, _, _| match complete {
                 Completed::Export { path, .. } => Ok(path),
-                Completed::Freeze { .. } => Err("Unexpected Freeze result.".into()),
+                Completed::Freeze(_) => Err("Unexpected Freeze result.".into()),
             },
             window,
             cx,

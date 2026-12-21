@@ -1429,3 +1429,17 @@ Blue SHALL provide additive typed setX and setY operations with one value and a 
 
 - **WHEN** a change targets the opposite axis of a manual parameter with a divergent fixed value
 - **THEN** the original parameter still has its authored value
+
+### Requirement: Atomic score selection freeze and restoration
+
+Blue SHALL apply one reversible operation for a selection of distinct eligible placements using the same document, revision and history state.
+
+#### Scenario: Mixed actions
+
+- **WHEN** the selection contains frozen and eligible unfrozen objects
+- **THEN** each object toggles once and one undo restores the selection contents
+
+#### Scenario: Invalid target
+
+- **WHEN** any target is duplicated, stale or unsupported
+- **THEN** the entire operation fails without a partial replacement

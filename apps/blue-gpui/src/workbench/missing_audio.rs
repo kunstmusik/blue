@@ -1,7 +1,8 @@
 //! Explicit project repair. A dialog owns its scope, pending work and
 //! replacements. The worker can observe authorized media but cannot edit.
-use super::{Playback, Workbench, audio_file_version::FileVersion, files};
+use super::{Playback, Workbench, files};
 use crate::{
+    audio_file_version::FileVersion,
     project::ProjectEditor,
     style::{palette, unit},
     window_content_id,

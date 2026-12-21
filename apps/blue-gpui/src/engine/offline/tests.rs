@@ -162,3 +162,149 @@ fn offline_validates_six_channel_pcm_extensible_format() {
         );
     }
 }
+
+fn staged_wave(target: &Path) -> StagedWave {
+    let destination = Destination::new(target).unwrap();
+    let directory = tempfile::tempdir_in(destination.directory()).unwrap();
+    let path = directory.path().join("render.wav");
+    crate::test_support::write_track_wave(&path, 10, 20);
+    let mut stage = WaveStage::new(directory).unwrap();
+    stage.capture().unwrap();
+    stage.finish(destination).unwrap()
+}
+
+#[test]
+fn offline_batch_rejects_another_valid_wav_after_child_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = Destination::new(&root.path().join("target.wav")).unwrap();
+    let mut stage = WaveStage::new(tempfile::tempdir_in(root.path()).unwrap()).unwrap();
+    let path = stage.path();
+    crate::test_support::write_track_wave(&path, 10, 20);
+    stage.capture().unwrap();
+    fs::rename(&path, root.path().join("moved.wav")).unwrap();
+    crate::test_support::write_track_wave(&path, 20, 10);
+    let replacement = fs::read(&path).unwrap();
+    assert!(stage.finish(destination).is_err());
+    assert_eq!(fs::read(&path).unwrap(), replacement);
+}
+
+#[test]
+fn offline_batch_keeps_replacements_in_rejected_and_cancelled_stages() {
+    for cancel in [true, false] {
+        for replace_directory in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let wave = staged_wave(&root.path().join("target.wav"));
+            let path = wave.stage.path();
+            let parent = path.parent().unwrap();
+            if replace_directory {
+                fs::rename(parent, root.path().join("moved")).unwrap();
+                fs::create_dir(parent).unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+            }
+            fs::write(&path, b"replacement").unwrap();
+            fs::write(parent.join("unrelated"), b"other").unwrap();
+            let token = Cancellation::default();
+            if cancel {
+                assert!(token.request());
+            }
+            assert!(StagedWave::publish_batch(vec![wave], &token).is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"replacement");
+            assert_eq!(fs::read(parent.join("unrelated")).unwrap(), b"other");
+        }
+    }
+}
+
+#[test]
+fn offline_batch_rolls_back_first_wave_on_second_destination_conflict() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("freeze0.wav");
+    let second = root.path().join("freeze1.wav");
+    let third = root.path().join("freeze2.wav");
+    let waves = vec![
+        staged_wave(&first),
+        staged_wave(&second),
+        staged_wave(&third),
+    ];
+    fs::write(&second, b"competing output").unwrap();
+
+    let cancellation = Cancellation::default();
+    let error = StagedWave::publish_batch(waves, &cancellation).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert!(!cancellation.request());
+    assert!(!first.exists());
+    assert!(!third.exists());
+    assert_eq!(fs::read(&second).unwrap(), b"competing output");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn offline_batch_cancellation_and_empty_input_publish_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("freeze0.wav");
+    let second = root.path().join("freeze1.wav");
+    let waves = vec![staged_wave(&first), staged_wave(&second)];
+    let cancellation = Cancellation::default();
+    assert!(cancellation.request());
+    let error = StagedWave::publish_batch(waves, &cancellation).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+
+    let empty = Cancellation::default();
+    assert_eq!(
+        StagedWave::publish_batch(vec![], &empty)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert!(empty.request());
+}
+
+#[test]
+fn offline_batch_accept_releases_both_files_and_returns_the_last_path() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("freeze0.wav");
+    let second = root.path().join("freeze1.wav");
+    let waves = vec![staged_wave(&first), staged_wave(&second)];
+    let cancellation = Cancellation::default();
+    let published = StagedWave::publish_batch(waves, &cancellation).unwrap();
+    assert!(!cancellation.request());
+    assert_eq!(published.accept(), second.canonicalize().unwrap());
+    for path in [first, second] {
+        let wave = fs::File::open(path).unwrap();
+        assert!(blue_host::validate_render_wave(&wave).is_ok());
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn offline_batch_rollback_and_drop_preserve_replaced_and_edited_outputs() {
+    for explicit in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("freeze0.wav");
+        let replaced = root.path().join("freeze1.wav");
+        let edited = root.path().join("freeze2.wav");
+        let relocated = root.path().join("saved.wav");
+        let waves = vec![
+            staged_wave(&first),
+            staged_wave(&replaced),
+            staged_wave(&edited),
+        ];
+        let published = StagedWave::publish_batch(waves, &Cancellation::default()).unwrap();
+
+        fs::rename(&replaced, &relocated).unwrap();
+        fs::write(&replaced, b"replacement").unwrap();
+        fs::write(&edited, b"updated in place").unwrap();
+        if explicit {
+            published.rollback().unwrap();
+        } else {
+            drop(published);
+        }
+
+        assert!(!first.exists());
+        assert_eq!(fs::read(&replaced).unwrap(), b"replacement");
+        assert_eq!(fs::read(&edited).unwrap(), b"updated in place");
+        assert!(blue_host::validate_render_wave(&fs::File::open(&relocated).unwrap()).is_ok());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+    }
+}

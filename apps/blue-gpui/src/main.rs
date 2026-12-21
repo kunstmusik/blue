@@ -1,5 +1,6 @@
 mod about;
 mod atomic_file;
+mod audio_file_version;
 mod color_picker;
 mod controls;
 mod csound;
