@@ -438,6 +438,7 @@ impl Player {
 
     fn refresh_messages(&mut self) {
         let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        self.new_notice |= log.take_reveal();
         if let Some(snapshot) = log.snapshot() {
             self.messages = snapshot;
         }

@@ -3,7 +3,8 @@
 //! the owned child, including any voice whose release could not be confirmed.
 use super::{EngineError, Peer, Request, scheduled::wire_revision};
 use crate::engine::{
-    DeliveryError, ManagedInputDisposition, ManagedInputNote, ManagedInputReceipt,
+    DeliveryError, EvaluationLanguage, ManagedInputDisposition, ManagedInputNote,
+    ManagedInputReceipt,
     managed_input::{
         Action, ResultValue,
         wire::{self, Disposition, Identity, Receipt},
@@ -19,6 +20,7 @@ pub(super) struct Session {
     qualified: bool,
     mutation: u64,
     read: u64,
+    evaluation: u64,
     next_token: u64,
     epoch: u64,
     voices: HashMap<u64, Voice>,
@@ -108,6 +110,7 @@ impl Peer<'_> {
                 qualified: false,
                 mutation: 0,
                 read: 0,
+                evaluation: 0,
                 next_token: 0,
                 epoch: 1,
                 voices: HashMap::new(),
@@ -120,6 +123,14 @@ impl Peer<'_> {
         action: Action,
         deadline: Instant,
     ) -> Result<ResultValue, DeliveryError> {
+        if let Action::Evaluate(_, _, guard) = &action {
+            if !guard() {
+                return Err(DeliveryError::Fenced);
+            }
+            if !self.evaluation_capable {
+                return Err(DeliveryError::Unsupported);
+            }
+        }
         let Some(mut input) = self.managed_input.take() else {
             return if matches!(action, Action::Supported) {
                 Ok(ResultValue::Supported(false))
@@ -177,6 +188,9 @@ impl Peer<'_> {
     ) -> Result<ResultValue, DeliveryError> {
         match action {
             Action::Supported => Ok(ResultValue::Supported(true)),
+            Action::Evaluate(language, text, guard) => {
+                self.evaluate_input(input, language, &text, guard.as_ref(), deadline)
+            }
             Action::Submit(owner, notes) => self.submit_input(input, owner, &notes, deadline),
             Action::Release(owner, token) => {
                 if owner == 0 || token == Some(0) {
@@ -236,6 +250,39 @@ impl Peer<'_> {
                 Ok(ResultValue::Receipts(events))
             }
         }
+    }
+
+    fn evaluate_input(
+        &mut self,
+        input: &mut Session,
+        language: EvaluationLanguage,
+        text: &str,
+        guard: &dyn Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<ResultValue, DeliveryError> {
+        // Evaluation and managed notes use independent request sequences on
+        // the same installed owner. A timed-out command must never be retried.
+        let request = input
+            .evaluation
+            .checked_add(1)
+            .ok_or(DeliveryError::Unresolved(EngineError::Protocol(
+                "evaluation identity exhausted",
+            )))?;
+        let identity = input.identity(request);
+        let bytes = wire::evaluate(identity, language, text);
+        let deadline = deadline.min(Instant::now() + self.deadline);
+        let reply =
+            match self.request_while(Request::ProjectEvaluate, &bytes, deadline, false, guard) {
+                Ok(Some(reply)) => reply,
+                Ok(None) => return Err(DeliveryError::Fenced),
+                Err(EngineError::Rejected { message, .. }) => {
+                    input.evaluation = request;
+                    return Err(DeliveryError::Rejected(message));
+                }
+                Err(error) => return Err(DeliveryError::Unresolved(error)),
+            };
+        input.evaluation = request;
+        wire::evaluation_reply(reply, identity, language).map(ResultValue::Evaluation)
     }
 
     fn submit_input(

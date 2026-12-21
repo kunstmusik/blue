@@ -6,7 +6,7 @@ use blue_data::project::EngineControl;
 use serde_json::Value;
 use std::collections::HashSet;
 
-pub(super) const MAX_REQUEST: usize = 4 * 1024 * 1024;
+pub(super) use super::MAX_REQUEST;
 pub(super) const MAX_REPLY: usize = 64 * 1024;
 pub(super) const MAX_EVENT: usize = 16 * 1024;
 pub(super) const TOPIC: &[u8] = b"engine.state";
@@ -29,6 +29,7 @@ pub(super) enum Request {
     InputBatch,
     InputRelease,
     InputPanic,
+    ProjectEvaluate,
     InputRead,
     OrchestraStatus,
     OrchestraPrepare,
@@ -81,6 +82,7 @@ impl Request {
             Self::InputBatch => 0x60,
             Self::InputRelease => 0x61,
             Self::InputPanic => 0x62,
+            Self::ProjectEvaluate => 0x63,
             Self::InputRead => 0x64,
             Self::PrepareMeters => 0x0c,
             Self::ReadMeters => 0x0d,
@@ -140,6 +142,7 @@ impl Request {
             Self::InputBatch => "PROJECT_INPUT_BATCH",
             Self::InputRelease => "PROJECT_INPUT_RELEASE",
             Self::InputPanic => "PROJECT_INPUT_PANIC",
+            Self::ProjectEvaluate => "PROJECT_EVALUATE",
             Self::InputRead => "PROJECT_INPUT_READ",
             Self::Stop => "STOP",
             Self::Destroy => "DESTROY_ENGINE",

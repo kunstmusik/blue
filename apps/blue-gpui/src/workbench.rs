@@ -2,6 +2,7 @@ mod clipboard;
 mod clips;
 mod dock_commands;
 mod drafts;
+mod evaluation;
 mod frame_actions;
 mod frames;
 mod freeze;
@@ -498,8 +499,9 @@ impl Workbench {
                     center.push(tab);
                     for key in PanelKey::PROJECT_CODE {
                         let field = key.project_code().expect("a project code pane has a field");
-                        let view =
-                            cx.new(|cx| project_code::ProjectCodePane::new(&preview, field, cx));
+                        let view = cx.new(|cx| {
+                            project_code::ProjectCodePane::new(&preview, &player, field, cx)
+                        });
                         center.push(pane(key, view, PaneFocus::TrackContainer, cx));
                     }
                     let owner = cx.weak_entity();

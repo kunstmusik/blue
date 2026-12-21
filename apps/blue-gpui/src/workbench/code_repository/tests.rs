@@ -133,3 +133,207 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
     view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
     assert_eq!(profile.load().unwrap(), stored);
 }
+
+const SNIPPET: &str = "220\n; café\tinstrument";
+
+fn stored_snippet(profile: &Profile) -> super::Snapshot {
+    let empty = profile.load().unwrap();
+    let mut root = empty.root.clone();
+    root.children_mut().unwrap().push(Node {
+        id: "stored-code".into(),
+        name: "Filters".into(),
+        content: Content::Group(vec![Node {
+            id: "frequency".into(),
+            name: "Set frequency".into(),
+            content: Content::Snippet(SNIPPET.into()),
+        }]),
+    });
+    profile.save(&empty, &root).unwrap()
+}
+
+fn orchestra_source(
+    view: &mut VisualTestContext,
+    shell: &gpui::Entity<super::super::Workbench>,
+) -> gpui::Entity<gpui::component::input::EditorState> {
+    use super::super::{PanelKey, Playback};
+    use gpui_kit::Focusable;
+
+    view.simulate_keystrokes(PanelKey::Orchestra.shortcut().unwrap());
+    view.run_until_parked();
+    let mut point = view.debug_bounds("instrument-0").unwrap().center();
+    point.x = view.debug_bounds("instrument-0").unwrap().left() + gpui::px(4.);
+    view.simulate_click(point, Modifiers::default());
+    view.run_until_parked();
+    let input = view.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let input = project
+            .read(cx)
+            .instrument_editor(crate::project::InstrumentTab::Body)
+            .unwrap()
+            .clone();
+        input.update(cx, |input, cx| {
+            input.set_selected_range(8..10, cx);
+            input.focus_handle(cx).focus(window, cx);
+        });
+        input
+    });
+    view.run_until_parked();
+    input
+}
+
+pub(super) struct SnippetProfile(pub(super) Profile);
+impl gpui::Global for SnippetProfile {}
+
+fn invoke_picker(
+    view: &mut VisualTestContext,
+    input: &gpui::Entity<gpui::component::input::EditorState>,
+    profile: &Profile,
+) {
+    view.update(|window, cx| {
+        cx.set_global(SnippetProfile(profile.clone()));
+        let action = super::InsertSnippet::new(input, window, cx);
+        window.dispatch_action(Box::new(action), cx);
+    });
+    view.run_until_parked();
+    view.update(|window, cx| assert!(window.has_active_dialog(cx)));
+}
+
+#[gpui::test]
+fn repository_snippet_inserts_exact_text_as_one_editor_undo(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let stored = stored_snippet(&profile);
+    let input = orchestra_source(&mut view, &shell);
+    let revision = |cx: &gpui::App| {
+        let super::super::Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        project.read(cx).history().unwrap().document().revision()
+    };
+    let committed_revision = view.update(|_, cx| revision(cx));
+    let original = view.update(|_, cx| input.read(cx).value().to_string());
+    invoke_picker(&mut view, &input, &profile);
+    assert_eq!(&original[8..10], "p4");
+    view.run_until_parked();
+    click(&mut view, "code-repository-row-frequency");
+    click(&mut view, "code-repository-insert");
+    view.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        let expected = format!("{}{SNIPPET}{}", &original[..8], &original[10..]);
+        assert_eq!(input.read(cx).value().as_ref(), expected);
+        assert_eq!(revision(cx), committed_revision);
+        window.dispatch_action(Box::new(gpui::base::input::Undo), cx);
+    });
+    view.run_until_parked();
+    view.update(|_, cx| {
+        assert_eq!(input.read(cx).value().as_ref(), original);
+    });
+    assert_eq!(profile.load().unwrap(), stored);
+}
+
+#[gpui::test]
+fn repository_pick_cancellation_and_stale_selection_cannot_write(cx: &mut TestAppContext) {
+    use super::{insert::Insertion, open_in_mode};
+
+    let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let stored = stored_snippet(&profile);
+    let input = orchestra_source(&mut view, &shell);
+    let original = view.update(|_, cx| input.read(cx).value().to_string());
+    let open = |view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            let target = Insertion::new(&input, |_, _| true, window, cx).unwrap();
+            open_in_mode(Some(profile.clone()), Some(target), window, cx).unwrap()
+        })
+    };
+    let cancel = open(&mut view);
+    view.run_until_parked();
+    click(&mut view, "code-repository-row-frequency");
+    view.update(|window, cx| cancel.update(cx, |editor, cx| editor.dismiss(window, cx)));
+    view.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert_eq!(input.read(cx).value().as_ref(), original);
+    });
+
+    let stale = open(&mut view);
+    view.run_until_parked();
+    click(&mut view, "code-repository-row-frequency");
+    view.update(|_, cx| {
+        input.update(cx, |input, cx| input.set_selected_range(10..10, cx));
+    });
+    click(&mut view, "code-repository-insert");
+    view.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert!(
+            stale
+                .read(cx)
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("editor changed")
+        );
+        assert_eq!(input.read(cx).value().as_ref(), original);
+        stale.update(cx, |editor, cx| editor.dismiss(window, cx));
+    });
+    let composing = open(&mut view);
+    view.run_until_parked();
+    click(&mut view, "code-repository-row-frequency");
+    view.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "試", None, window, cx);
+            assert!(input.is_composing());
+        });
+        composing.update(cx, |editor, cx| {
+            editor.insert_snippet(window, cx);
+            assert!(editor.error.is_some());
+            editor.dismiss(window, cx);
+        });
+        assert!(input.read(cx).value().contains("試"));
+        assert!(!input.read(cx).value().contains(SNIPPET));
+    });
+    assert_eq!(profile.load().unwrap(), stored);
+}
+
+#[gpui::test]
+fn repository_action_rejects_insertion_after_the_orchestra_tab_changes(cx: &mut TestAppContext) {
+    use super::super::Playback;
+    use crate::project::InstrumentTab;
+
+    let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let stored = stored_snippet(&profile);
+    let input = orchestra_source(&mut view, &shell);
+    let original = view.update(|_, cx| input.read(cx).value().to_string());
+    invoke_picker(&mut view, &input, &profile);
+    click(&mut view, "code-repository-row-frequency");
+    let (other, other_original) = view.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let project = project.clone();
+        project.update(cx, |project, cx| {
+            project.set_instrument_tab(InstrumentTab::GlobalOrc, window, cx);
+            assert_eq!(project.instrument_tab(), InstrumentTab::GlobalOrc);
+            let other = project
+                .instrument_editor(InstrumentTab::GlobalOrc)
+                .unwrap()
+                .clone();
+            let original = other.read(cx).value().to_string();
+            (other, original)
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "code-repository-insert");
+    view.update(|window, cx| {
+        assert!(
+            window.has_active_dialog(cx),
+            "a rejected insert leaves the chooser open"
+        );
+        assert_eq!(input.read(cx).selected_range(), 8..10);
+        assert_eq!(input.read(cx).value().as_ref(), original);
+        assert_eq!(other.read(cx).value().as_ref(), other_original);
+    });
+    assert_eq!(profile.load().unwrap(), stored);
+}

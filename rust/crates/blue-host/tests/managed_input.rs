@@ -242,3 +242,64 @@ fn panic_managed_input_preserves_the_authored_score() {
     assert!(gain(&pcm, stopped + 128, HIGH) < 0.01);
     assert!(gain(&pcm, stopped + 128, AUTHORED) > 0.1);
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn explicit_evaluation_performs_in_the_existing_parked_input_session() {
+    use blue_host::engine::{EvaluationDisposition, EvaluationLanguage};
+
+    let capture = Capture::new("evaluation");
+    let mut session = EngineSession::prepare_input(capture.config(), &score(), 3).unwrap();
+    let mut evidence = vec![];
+    let token = session
+        .submit_managed_input(1, vec![note(LOW, 0.)])
+        .unwrap()[0];
+    let started = wait(
+        &mut session,
+        &mut evidence,
+        token,
+        ManagedInputDisposition::Started,
+    );
+    wait_frames(&mut session, started + WINDOW * 2);
+
+    let source = r#"instr EvaluateTone
+aTone poscil 0.12, 440
+outs aTone, aTone
+endin"#;
+    assert_eq!(
+        session
+            .evaluate_project_code(EvaluationLanguage::Orchestra, source)
+            .unwrap(),
+        EvaluationDisposition::Evaluated
+    );
+    assert!(matches!(
+        session.evaluate_project_code(EvaluationLanguage::Orchestra, "invalidEvaluateOpcode\n"),
+        Err(DeliveryError::Rejected(message)) if message.contains("could not evaluate the orchestra")
+    ));
+    assert!(session.state().unwrap().running);
+    assert_eq!(
+        session
+            .evaluate_project_code(EvaluationLanguage::Score, "i \"EvaluateTone\" 0 0.35\r\n")
+            .unwrap(),
+        EvaluationDisposition::Submitted
+    );
+    let submitted = session.state().unwrap().sample_frames;
+    wait_frames(&mut session, submitted + WINDOW * 2);
+    session.release_managed_input(1, Some(token)).unwrap();
+    let released = wait(
+        &mut session,
+        &mut evidence,
+        token,
+        ManagedInputDisposition::Finished,
+    );
+    wait_frames(&mut session, submitted + WINDOW * 10);
+    session.stop().unwrap();
+
+    let pcm = read_mono(&capture.pcm());
+    assert!(gain(&pcm, started + 128, LOW) > 0.1);
+    assert!(gain(&pcm, started + 128, HIGH) < 1e-5);
+    assert!(gain(&pcm, submitted + 128, HIGH) > 0.1);
+    assert!(gain(&pcm, submitted + 128, LOW) > 0.1);
+    assert!(gain(&pcm, released + 128, LOW) < 1e-5);
+    assert!(gain(&pcm, submitted + WINDOW * 9, HIGH) < 1e-5);
+}

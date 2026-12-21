@@ -20,6 +20,7 @@ pub(crate) type Log = Arc<Mutex<LogTail>>;
 pub(crate) struct LogTail {
     bytes: VecDeque<u8>,
     notice: Option<String>,
+    reveal: bool,
     changed: bool,
 }
 
@@ -28,6 +29,15 @@ impl LogTail {
     pub(super) fn notice(&mut self, notice: String) {
         self.notice = Some(notice);
         self.changed = true;
+    }
+
+    pub(super) fn evaluation(&mut self, notice: String, failed: bool) {
+        self.notice(notice);
+        self.reveal |= failed;
+    }
+
+    pub(super) fn take_reveal(&mut self) -> bool {
+        std::mem::take(&mut self.reveal)
     }
 
     pub(crate) fn snapshot(&mut self) -> Option<SharedString> {

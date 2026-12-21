@@ -18,6 +18,12 @@ const EDITOR_SURFACE: u32 = 0x13132a;
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let choosing = self.insertion.is_some();
+        let title_text = if choosing {
+            "Insert Code Repository Snippet"
+        } else {
+            "Code Repository Editor"
+        };
         let title = div()
             .flex()
             .items_center()
@@ -28,13 +34,13 @@ impl Render for Editor {
                 div()
                     .text_size(unit(17.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Code Repository Editor"),
+                    .child(title_text),
             )
             .child(
                 Button::new("code-repository-close")
                     .ghost()
                     .icon(Icon::new(IconName::X).size(unit(16.)))
-                    .accessibility_label("Close Code Repository Editor")
+                    .accessibility_label("Close Code Repository")
                     .disabled(self.pending && self.root.is_some())
                     .on_click(cx.listener(|editor, _, window, cx| editor.dismiss(window, cx))),
             );
@@ -76,7 +82,11 @@ impl Render for Editor {
                                 div()
                                     .text_size(unit(12.))
                                     .text_color(rgb(palette::MUTED))
-                                    .child("Right-click for actions. Double-click to rename."),
+                                    .child(if choosing {
+                                        "Select a snippet to preview."
+                                    } else {
+                                        "Right-click for actions. Double-click to rename."
+                                    }),
                             )
                             .child(
                                 div()
@@ -112,16 +122,33 @@ impl Render for Editor {
                     .disabled(self.pending && self.root.is_some())
                     .on_click(cx.listener(|editor, _, window, cx| editor.dismiss(window, cx))),
             )
-            .child(
-                Button::new("code-repository-save")
-                    .label(if self.pending && self.root.is_some() {
-                        "Saving…"
-                    } else {
-                        "Save"
-                    })
-                    .primary()
-                    .disabled(self.pending || self.composing(cx) || !self.changed(cx))
-                    .on_click(cx.listener(|editor, _, window, cx| editor.save(window, cx))),
+            .when_else(
+                choosing,
+                |bar| {
+                    bar.child(
+                        Button::new("code-repository-insert")
+                            .debug_selector(|| "code-repository-insert".into())
+                            .primary()
+                            .label("Insert")
+                            .disabled(self.pending || self.selected_snippet().is_none())
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.insert_snippet(window, cx)
+                            })),
+                    )
+                },
+                |bar| {
+                    bar.child(
+                        Button::new("code-repository-save")
+                            .label(if self.pending && self.root.is_some() {
+                                "Saving…"
+                            } else {
+                                "Save"
+                            })
+                            .primary()
+                            .disabled(self.pending || self.composing(cx) || !self.changed(cx))
+                            .on_click(cx.listener(|editor, _, window, cx| editor.save(window, cx))),
+                    )
+                },
             );
         div()
             .id("code-repository-editor")
@@ -149,6 +176,7 @@ impl Render for Editor {
 
 impl Editor {
     fn detail(&self, cx: &Context<Self>) -> Div {
+        let choosing = self.insertion.is_some();
         let selected = self
             .root
             .as_ref()
@@ -192,7 +220,7 @@ impl Editor {
                     div().flex_1().min_h_0().overflow_hidden().child(
                         CodeInput::new(code)
                             .aria_label("Repository snippet code")
-                            .readonly(self.pending)
+                            .readonly(choosing || self.pending)
                             .appearance(false)
                             .bordered(false)
                             .h(relative(1.))
@@ -210,7 +238,11 @@ impl Editor {
                         .items_center()
                         .justify_center()
                         .text_color(rgb(palette::MUTED))
-                        .child("Select a snippet to edit its code."),
+                        .child(if choosing {
+                            "No snippet selected."
+                        } else {
+                            "Select a snippet to edit its code."
+                        }),
                 )
             })
             .when(!self.pending && self.name.is_some(), |view| {
@@ -242,8 +274,10 @@ impl Editor {
             (true, false) => IconName::Folder,
             _ => IconName::File,
         };
+        let selector = SharedString::from(format!("code-repository-row-{id}"));
         let row = div()
-            .id(SharedString::from(format!("code-repository-row-{id}")))
+            .id(selector.clone())
+            .debug_selector(move || selector.to_string())
             .h(unit(20.))
             .px(unit(3.))
             .pl(unit(3. + depth as f32 * 12.))
@@ -281,8 +315,11 @@ impl Editor {
             })
             .on_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
                 editor.click_row(click_id.clone(), event.click_count() == 2, window, cx);
-            }))
-            .context_menu(move |mut menu, window, cx| {
+            }));
+        let row = if self.insertion.is_some() {
+            row.into_any_element()
+        } else {
+            row.context_menu(move |mut menu, window, cx| {
                 let Some(editor) = owner.upgrade() else {
                     return menu;
                 };
@@ -329,8 +366,10 @@ impl Editor {
                     menu = menu.item(item("Remove", Action::Remove));
                 }
                 menu
-            });
-        let mut items = vec![row.into_any_element()];
+            })
+            .into_any_element()
+        };
+        let mut items = vec![row];
         if open {
             items.extend(
                 node.children()

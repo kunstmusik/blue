@@ -2,8 +2,8 @@
 //! never waits for a free request slot and never needs the current target.
 use super::{Log, next_run};
 use blue_host::engine::{
-    DeliveryError, EngineSession, ManagedInputDisposition, ManagedInputField as Field,
-    ManagedInputNote,
+    DeliveryError, EngineSession, EvaluationDisposition, EvaluationLanguage,
+    ManagedInputDisposition, ManagedInputField as Field, ManagedInputNote,
 };
 use std::{
     collections::BTreeMap,
@@ -25,6 +25,15 @@ struct Queue {
     accepting: bool,
     panic: bool,
     jobs: Vec<Job>,
+    evaluation: Option<Evaluation>,
+}
+
+#[derive(Debug)]
+struct Evaluation {
+    epoch: u64,
+    language: EvaluationLanguage,
+    source: String,
+    current: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -61,6 +70,7 @@ impl Port {
             q.document = Some((document.document_id().to_owned(), document.revision()));
             q.epoch = q.epoch.wrapping_add(1);
             q.jobs.clear();
+            q.evaluation = None;
         }
     }
 
@@ -150,9 +160,60 @@ impl Port {
             .is_ok_and(|q| self.accepts(&q) && q.epoch == job.epoch)
     }
 
+    /// A port is leased from the ready project before each editor command.
+    /// Only one pending source buffer is retained. Never replay on a new lease.
+    pub(crate) fn evaluate(
+        &self,
+        language: EvaluationLanguage,
+        source: String,
+        current: Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        if source.len() > 4 * 1024 * 1024 || source.trim().is_empty() || source.contains('\0') {
+            return Err("Invalid or oversized Csound source.".into());
+        }
+        let mut q = self.0.lock().map_err(|_| "Project Audio is unavailable.")?;
+        if self.1.is_none() || !self.accepts(&q) {
+            return Err("Project Audio changed. Evaluate again.".into());
+        }
+        if q.evaluation
+            .as_ref()
+            .is_some_and(|pending| pending.current.load(Ordering::Acquire))
+        {
+            return Err("A Csound evaluation is pending.".into());
+        }
+        q.evaluation = Some(Evaluation {
+            epoch: q.epoch,
+            language,
+            source,
+            current,
+        });
+        Ok(())
+    }
+
+    fn take_evaluation(&self) -> Option<Evaluation> {
+        let mut q = self.0.lock().ok()?;
+        let pending = q.evaluation.take()?;
+        (self.accepts(&q) && q.epoch == pending.epoch && pending.current.load(Ordering::Acquire))
+            .then_some(pending)
+    }
+
+    // Retain an epoch-bound lease through the host worker's final send attempt.
+    fn evaluation_guard(&self, job: &Evaluation) -> impl Fn() -> bool + Send + 'static + use<> {
+        let port = Self(self.0.clone(), Some(job.epoch));
+        let current = job.current.clone();
+        move || current.load(Ordering::Acquire) && port.ready()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_test_evaluation(&self) -> Option<(EvaluationLanguage, String)> {
+        self.take_evaluation()
+            .map(|pending| (pending.language, pending.source))
+    }
+
     pub(crate) fn all_notes_off(&self) {
         if let Ok(mut queue) = self.0.lock() {
             queue.jobs.clear();
+            queue.evaluation = None;
             queue.epoch = queue.epoch.wrapping_add(1);
             queue.panic = true;
         }
@@ -185,7 +246,14 @@ impl Performer {
     pub(super) fn suspend_if_idle(&self) -> bool {
         self.active == 0
             && self.port.0.lock().is_ok_and(|mut queue| {
-                if !queue.accepting || queue.panic || !queue.jobs.is_empty() {
+                if !queue.accepting
+                    || queue.panic
+                    || !queue.jobs.is_empty()
+                    || queue
+                        .evaluation
+                        .as_ref()
+                        .is_some_and(|job| job.current.load(Ordering::Acquire))
+                {
                     return false;
                 }
                 queue.accepting = false;
@@ -288,6 +356,32 @@ impl Performer {
                 }
             }
         }
+        // Service note releases and input receipts before compiling editor code.
+        // An uncertain submission retires this pass. Never resend it.
+        if let Some(job) = self.port.take_evaluation() {
+            let result = session.evaluate_project_code_if(
+                job.language,
+                &job.source,
+                self.port.evaluation_guard(&job),
+            );
+            let failed = result.is_err();
+            let notice = match result {
+                Ok(EvaluationDisposition::Evaluated) => "Orchestra code evaluated.".into(),
+                Ok(EvaluationDisposition::Submitted) => "Score submitted to Csound.".into(),
+                Err(DeliveryError::Unresolved(error)) => {
+                    return Err(format!("Csound may have received the code. {error}"));
+                }
+                Err(DeliveryError::Unsupported) => {
+                    "This engine cannot evaluate editor code.".into()
+                }
+                Err(error) => format!("Csound evaluation failed. {error}"),
+            };
+            if self.port.evaluation_guard(&job)() {
+                log.lock()
+                    .map_err(|_| "Input diagnostics failed.")?
+                    .evaluation(notice, failed);
+            }
+        }
         Ok(())
     }
 }
@@ -297,6 +391,7 @@ impl Drop for Performer {
         if let Ok(mut q) = self.port.0.lock() {
             q.accepting = false;
             q.jobs.clear();
+            q.evaluation = None;
         }
     }
 }
@@ -304,6 +399,58 @@ impl Drop for Performer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn code_input_is_bound_to_one_epoch_and_one_editor() {
+        let port = Port::default();
+        let worker = Performer::new(port.clone());
+        let current = Arc::new(AtomicBool::new(true));
+        let lease = port.lease().unwrap();
+        let submit = |port: &Port| {
+            port.evaluate(EvaluationLanguage::Score, "i1 0 1".into(), current.clone())
+        };
+        assert!(submit(&port).is_err());
+        submit(&lease).unwrap();
+        assert!(!worker.suspend_if_idle());
+        assert!(submit(&lease).is_err());
+        current.store(false, Ordering::Release);
+        assert!(port.take_evaluation().is_none());
+        current.store(true, Ordering::Release);
+        submit(&lease).unwrap();
+        port.bind(&blue_data::project::ProjectDocument::default());
+        assert!(port.take_evaluation().is_none());
+        assert!(submit(&lease).is_err());
+        let fresh = port.lease().unwrap();
+        submit(&fresh).unwrap();
+        port.all_notes_off();
+        assert!(port.take_evaluation().is_none());
+    }
+
+    #[test]
+    fn evaluation_can_be_withdrawn_after_dequeue() {
+        let port = Port::default();
+        let _worker = Performer::new(port.clone());
+        let dequeue = || {
+            let flag = Arc::new(AtomicBool::new(true));
+            port.lease()
+                .unwrap()
+                .evaluate(EvaluationLanguage::Score, "i1 0 1".into(), flag.clone())
+                .unwrap();
+            let job = port.take_evaluation().unwrap();
+            let current = port.evaluation_guard(&job);
+            assert!(current());
+            (flag, current)
+        };
+        let (flag, current) = dequeue();
+        flag.store(false, Ordering::Release);
+        assert!(!current());
+        let (_, current) = dequeue();
+        port.bind(&blue_data::project::ProjectDocument::default());
+        assert!(!current());
+        let (_, current) = dequeue();
+        port.all_notes_off();
+        assert!(!current());
+    }
+
     #[test]
     fn rebind_revokes_drained_input_as_well_as_queued_notes() {
         let port = Port::default();

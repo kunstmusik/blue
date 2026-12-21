@@ -93,6 +93,30 @@ fn blue_live_authors_score_and_code_through_project_history(cx: &mut TestAppCont
     click(&mut view, "blue-live-tab-Live Code");
     assert!(view.debug_bounds("blue-live-code-editor").is_some());
     view.simulate_input("; Live code survives a tab switch");
+    view.run_until_parked();
+    let port = crate::engine::input::Port::default();
+    let _worker = crate::engine::input::Performer::new(port.clone());
+    view.update(|_, cx| {
+        shell.read(cx).player.clone().update(cx, |player, _| {
+            player.set_test_input_port(Some(port.clone()))
+        })
+    });
+    view.simulate_keystrokes("ctrl-enter");
+    view.run_until_parked();
+    assert_eq!(
+        port.take_test_evaluation(),
+        Some((
+            blue_host::engine::EvaluationLanguage::Orchestra,
+            "; Live code survives a tab switch".into()
+        ))
+    );
+    view.update(|_, cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |player, _| player.set_test_input_port(None))
+    });
     click(&mut view, "blue-live-tab-Live Space");
     assert!(cx.read(state).live_code_text.is_empty());
     click(&mut view, "blue-live-tab-Live Code");
@@ -126,6 +150,34 @@ fn blue_live_authors_score_and_code_through_project_history(cx: &mut TestAppCont
     assert_eq!(reopened.live_code_text, committed.live_code_text);
     assert_eq!(reopened.cells[0].score_text, committed.cells[0].score_text);
     assert_eq!(reopened.sets[0].name, "Set 1");
+}
+
+#[gpui::test]
+fn live_code_completion_tracks_unrelated_project_undo(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let panel = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            shell.blue_live.clone().unwrap()
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "blue-live-set-add");
+    click(&mut view, "blue-live-tab-Live Code");
+    let input = cx.read(|cx| panel.read(cx).code.as_ref().unwrap().input.clone());
+    view.simulate_keystrokes("ctrl-space");
+    view.run_until_parked();
+    assert!(cx.read(|cx| input.read(cx).completion_menu_state().open));
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Undo, window, cx));
+        })
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(panel.read(cx).code.as_ref().unwrap().input, input);
+        assert!(!input.read(cx).completion_menu_state().open);
+    });
 }
 
 #[gpui::test]

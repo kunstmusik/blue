@@ -69,6 +69,13 @@ impl CodeDraft {
                             }
                             ProjectCodeField::GlobalScore => {
                                 editor = editor.placeholder("Enter global score code");
+                                let source = cx.entity_id();
+                                completion::install_score(&mut editor, move |_, cx| {
+                                    let owner = owner.upgrade()?;
+                                    let project = owner.read(cx);
+                                    (project.project_code_editor(field)?.entity_id() == source)
+                                        .then_some(())
+                                });
                             }
                         }
                         editor.default_value(original.to_owned())

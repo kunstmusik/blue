@@ -187,6 +187,12 @@ impl BlueLive {
             .and_then(|doc| doc.blue_live().ok())
             .map(Projection::new)
             .map(Rc::new);
+        if let Some(draft) = &self.code {
+            // A retained Live Code buffer may still display a previous UDO signature.
+            draft
+                .input
+                .update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
+        }
         let same_document = match (&self.projection, &next) {
             (Some(prior), Some(next)) => prior.data.document == next.data.document,
             _ => false,

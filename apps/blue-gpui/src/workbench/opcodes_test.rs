@@ -678,3 +678,44 @@ fn opcode_table_range_and_toggle_move_and_remove_one_history_step(cx: &mut TestA
         );
     });
 }
+
+#[gpui::test]
+fn csound_caret_help_uses_focused_project_udo_without_changing_the_draft(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Position;
+
+    let (workspace, mut view) = Workspace::open(cx);
+    click(&mut view, "opcode-row-0");
+    let before = workspace.state(cx);
+    workspace.edit(&mut view, "if kA<AdjustLevel(kA) then");
+    view.update(|window, cx| {
+        workspace
+            .panel
+            .read(cx)
+            .editor()
+            .unwrap()
+            .update(cx, |editor, cx| {
+                editor.set_cursor_position(Position::new(0, 9), window, cx);
+            });
+    });
+    view.simulate_keystrokes("f1");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let input = workspace.panel.read(cx).editor().unwrap();
+        let hover = input.read(cx).hover_popover().unwrap();
+        assert_eq!(hover.symbol_range, 6..17);
+        let lsp_types::HoverContents::Markup(help) = &hover.hover.contents else {
+            panic!("expected plain text help");
+        };
+        assert!(help.value.contains("AdjustLevel"));
+        assert!(help.value.contains("Project UDO"));
+    });
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let input = workspace.panel.read(cx).editor().unwrap();
+        assert!(input.read(cx).hover_popover().is_none());
+        assert!(workspace.panel.read(cx).dirty(cx));
+    });
+    assert_eq!(workspace.visible(cx), "if kA<AdjustLevel(kA) then");
+    assert_eq!(workspace.state(cx), before);
+}

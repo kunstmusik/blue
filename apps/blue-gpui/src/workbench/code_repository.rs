@@ -1,4 +1,5 @@
 //! One modal owns a detached profile draft. Only Save publishes it.
+mod insert;
 mod tree;
 mod view;
 
@@ -21,7 +22,10 @@ use gpui_kit::{
 };
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 
+pub(super) use insert::{InsertSnippet, choose, offer};
+
 struct Editor {
+    insertion: Option<insert::Insertion>,
     profile: Option<Profile>,
     baseline: Option<Snapshot>,
     root: Option<Node>,
@@ -44,10 +48,20 @@ pub(super) fn show(window: &mut Window, cx: &mut App) -> Option<AnyWeakEntity> {
 }
 
 fn open(profile: Option<Profile>, window: &mut Window, cx: &mut App) -> Option<Entity<Editor>> {
+    open_in_mode(profile, None, window, cx)
+}
+
+fn open_in_mode(
+    profile: Option<Profile>,
+    insertion: Option<insert::Insertion>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<Editor>> {
     if window.has_active_dialog(cx) {
         return None;
     }
     let editor = cx.new(|cx| Editor {
+        insertion,
         profile,
         baseline: None,
         root: None,
@@ -66,6 +80,7 @@ fn open(profile: Option<Profile>, window: &mut Window, cx: &mut App) -> Option<E
     });
     let body = editor.clone();
     let id = window.open_dialog(cx, move |dialog, window, _| {
+        let accept = body.downgrade();
         let cancel = body.downgrade();
         let closed = body.downgrade();
         let viewport = window.viewport_size();
@@ -86,7 +101,10 @@ fn open(profile: Option<Profile>, window: &mut Window, cx: &mut App) -> Option<E
             .border_color(rgb(palette::SURFACE_EDGE))
             .close_button(false)
             .overlay_closable(false)
-            .on_ok(|_, _, _| false)
+            .on_ok(move |_, window, cx| {
+                let _ = accept.update(cx, |editor, cx| editor.insert_snippet(window, cx));
+                false
+            })
             .on_cancel(move |_, window, cx| {
                 let _ = cancel.update(cx, |editor, cx| editor.dismiss(window, cx));
                 false
@@ -94,7 +112,10 @@ fn open(profile: Option<Profile>, window: &mut Window, cx: &mut App) -> Option<E
             .on_close(move |_, _, cx| {
                 let closed = closed.clone();
                 cx.defer(move |cx| {
-                    let _ = closed.update(cx, |editor, _| editor.dialog = None);
+                    let _ = closed.update(cx, |editor, _| {
+                        editor.dialog = None;
+                        editor.insertion = None;
+                    });
                 });
             })
             .content({
@@ -145,7 +166,7 @@ impl Editor {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || !self.settle(cx) || !self.dirty {
+        if self.insertion.is_some() || self.pending || !self.settle(cx) || !self.dirty {
             return;
         }
         let (Some(profile), Some(baseline), Some(root)) = (
@@ -199,7 +220,7 @@ impl Editor {
         {
             return;
         }
-        if !self.changed(cx) {
+        if self.insertion.is_some() || !self.changed(cx) {
             self.close(window, cx);
             return;
         }
@@ -274,6 +295,7 @@ impl Editor {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.dialog.take() {
+            self.insertion = None;
             window.close_dialog_by_id(id, cx);
         }
     }

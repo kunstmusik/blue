@@ -2516,3 +2516,41 @@ Blue SHALL verify recall through the editor and check the generated parameter va
 
 - **WHEN** a recall is undone, redone and saved
 - **THEN** the reopened project retains the resulting preset and control state
+
+### Requirement: Csound completion, help and custom insertion
+
+Blue SHALL extend scoped editor completion, show contextual help and offer saved snippet insertion without losing local undo.
+
+#### Scenario: Help
+
+- **WHEN** a focused Csound editor requests help for a visible declaration
+- **THEN** the editor can show scoped signature information without applying the draft
+
+#### Scenario: Insert
+
+- **WHEN** the user selects a saved snippet for a current selection
+- **THEN** only the active draft changes and local undo restores it
+
+#### Scenario: Changed target
+
+- **WHEN** the selected source or frame changed before insertion
+- **THEN** a delayed reply leaves the replacement editor untouched
+
+### Requirement: Explicit Csound editor evaluation
+
+Blue SHALL handle explicit evaluation in Global Orchestra, Global Score and Blue Live code with selected text, line or contextual orchestra block semantics.
+
+#### Scenario: Selection
+
+- **WHEN** the editor has a nonblank selection and the project has a ready session
+- **THEN** an explicit shortcut queues exactly that text with the correct language
+
+#### Scenario: No selection
+
+- **WHEN** the caret is in an orchestra definition or score event
+- **THEN** the editor uses the matching block or current line
+
+#### Scenario: Unavailable
+
+- **WHEN** a session is stale or unavailable
+- **THEN** the edit remains intact and the request cannot start a session or reach another project

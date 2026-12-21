@@ -354,6 +354,7 @@ struct Peer<'a> {
     clips: Option<clips::Session>,
     track_media: Option<track_media::Session>,
     input_capable: bool,
+    evaluation_capable: bool,
     managed_input: Option<managed_input::Session>,
     events: Socket<'a>,
     response: Vec<u8>,
@@ -403,6 +404,7 @@ impl<'a> Peer<'a> {
             clips: None,
             track_media: None,
             input_capable: false,
+            evaluation_capable: false,
             managed_input: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
@@ -445,12 +447,33 @@ impl<'a> Peer<'a> {
         deadline: Instant,
         cleanup: bool,
     ) -> Result<&[u8], EngineError> {
+        self.request_while(kind, payload, deadline, cleanup, &|| true)?
+            .ok_or(EngineError::Protocol(
+                "unconditional engine request withdrawn",
+            ))
+    }
+
+    fn request_while(
+        &mut self,
+        kind: Request,
+        payload: &[u8],
+        deadline: Instant,
+        cleanup: bool,
+        can_send: &dyn Fn() -> bool,
+    ) -> Result<Option<&[u8]>, EngineError> {
         let message = protocol::request(kind, payload)?;
+        let was_clean = self.clean;
         // Any unresolved request poisons the old socket. A new request is
         // never used to recover or retry a mutation.
         self.clean = false;
         loop {
             self.check(cleanup, deadline, kind.name())?;
+            if !can_send() {
+                // Nonblocking send has not accepted any bytes. Restore the
+                // previous socket state even after any would-block attempts.
+                self.clean = was_clean;
+                return Ok(None);
+            }
             if self.control.send(&message)? {
                 break;
             }
@@ -465,7 +488,7 @@ impl<'a> Peer<'a> {
                 self.check(cleanup, deadline, kind.name())?;
                 let result = protocol::reply(kind, &self.response[..n]);
                 self.clean = result.is_ok() || matches!(result, Err(EngineError::Rejected { .. }));
-                return result;
+                return result.map(Some);
             }
             thread::sleep(TICK);
         }
@@ -535,6 +558,7 @@ impl<'a> Peer<'a> {
                 .is_some_and(|features| features.iter().any(|capability| capability == name))
         };
         self.input_capable = has("project-input-v1");
+        self.evaluation_capable = has("project-evaluate-v1");
         let input_only = matches!(preparation, Some(Preparation::ManagedInput(_)));
         if input_only && !self.input_capable {
             return Err(EngineError::UnsupportedCapability(

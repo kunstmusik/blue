@@ -14,8 +14,9 @@ pub(super) struct Draft {
     kind: Kind,
     document: String,
     base: String,
-    input: Entity<EditorState>,
+    pub(super) input: Entity<EditorState>,
     _observe: Subscription,
+    evaluation: Option<crate::workbench::evaluation::Pending>,
 }
 
 impl Draft {
@@ -26,7 +27,7 @@ impl Draft {
         window: &mut Window,
         cx: &mut Context<BlueLive>,
     ) -> Self {
-        let input = Self::input(&text, window, cx);
+        let input = Self::input(&kind, &text, window, cx);
         let observe = cx.observe(&input, |_, _, cx| cx.notify());
         Self {
             kind,
@@ -34,16 +35,43 @@ impl Draft {
             base: text,
             input,
             _observe: observe,
+            evaluation: None,
         }
     }
 
-    fn input(text: &str, window: &mut Window, cx: &mut Context<BlueLive>) -> Entity<EditorState> {
+    fn input(
+        kind: &Kind,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<BlueLive>,
+    ) -> Entity<EditorState> {
+        use crate::csound::completion::{self, Cache};
+        let owner = cx.weak_entity();
         cx.new(|cx| {
-            EditorState::new(window, cx)
+            let mut editor = EditorState::new(window, cx)
                 .language(crate::csound::LANGUAGE)
                 .line_number(true)
                 .soft_wrap(false)
-                .default_value(text.to_owned())
+                .default_value(text.to_owned());
+            if matches!(kind, Kind::LiveCode) {
+                let source = cx.entity_id();
+                let cache = Cache::default();
+                completion::install(&mut editor, move |window, cx| {
+                    let panel = owner.upgrade()?;
+                    let live = panel.read(cx);
+                    let draft = live.code.as_ref()?;
+                    let doc = document(&live.project, cx)?;
+                    if !live.code_tab
+                        || draft.input.entity_id() != source
+                        || draft.document != doc.document_id()
+                        || !live.owns_frame(window, cx)
+                    {
+                        return None;
+                    }
+                    Some(cache.get(doc.revision(), || completion::project(doc)))
+                });
+            }
+            editor
         })
     }
 
@@ -53,7 +81,8 @@ impl Draft {
 
     pub(super) fn remount(&mut self, window: &mut Window, cx: &mut Context<BlueLive>) {
         let text = self.input.read(cx).text().to_string();
-        self.input = Self::input(&text, window, cx);
+        self.evaluation = None;
+        self.input = Self::input(&self.kind, &text, window, cx);
         self._observe = cx.observe(&self.input, |_, _, cx| cx.notify());
     }
 
@@ -84,6 +113,9 @@ impl BlueLive {
             return;
         }
         self.cancel(cx);
+        if let Some(draft) = self.code.as_mut() {
+            draft.evaluation = None;
+        }
         self.code_tab = code;
         self.notice = None;
         if code {
@@ -256,7 +288,7 @@ impl BlueLive {
     fn editor(&self, draft: &Draft, code: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let dirty = draft.dirty(cx);
         let caption = if code {
-            "Live Code is saved with the project. Live evaluation is unavailable."
+            "Use Cmd/Ctrl+Enter to evaluate in Project Audio. Apply saves the draft."
         } else {
             "GenericScore"
         };
@@ -327,6 +359,35 @@ impl BlueLive {
             .flex_col()
             .size_full()
             .min_h_0()
+            .key_context("CsoundEvaluation")
+            .on_action(cx.listener(|live, _: &crate::EvaluateCsound, window, cx| {
+                if !live.code_tab || !live.owns_frame(window, cx) {
+                    return;
+                }
+                let Some(draft) = live.code.as_mut() else {
+                    return;
+                };
+                let Some(scope) = document(&live.project, cx) else {
+                    return;
+                };
+                if scope.document_id() != draft.document
+                    || live.projection.as_ref().is_none_or(|view| {
+                        view.data.revision != scope.revision()
+                            || draft.canonical(view) != Some(draft.base.as_str())
+                    })
+                {
+                    return;
+                }
+                crate::workbench::evaluation::submit(
+                    &mut draft.evaluation,
+                    &draft.input,
+                    blue_host::engine::EvaluationLanguage::Orchestra,
+                    &live.project,
+                    &live.player,
+                    window,
+                    cx,
+                );
+            }))
             .children(self.code.as_ref().map(|draft| {
                 div()
                     .flex_1()

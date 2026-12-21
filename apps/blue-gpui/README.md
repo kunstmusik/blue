@@ -217,7 +217,10 @@ avoid a name conflict. Effect edits stay in the dialog until **OK**.
 Press **Ctrl+Space** in a Csound editor to see matching UDO signatures.
 Local declarations take precedence over identical project signatures.
 The editor also scans the current code buffer for definitions up to 128 KiB.
-Overloads appear separately. Escape closes suggestions first.
+Overloads appear separately. Escape closes suggestions first. Use **F1** for
+help on a known name. In a Generic or BlueSynthBuilder instrument body,
+right-click and choose **Insert Code Repository Snippet…** to replace the
+selection with saved text. Undo in the editor before applying the draft.
 
 Select by signature when two definitions share a name. The name, output,
 inputs, Code and Comments form one draft. Press Enter in a signature field,
@@ -291,6 +294,14 @@ access, start a runtime or change machine-wide preferences.
 Use **Tables**, **Global Orchestra** and **Global Score** to edit project-wide
 Csound text. Save commits each changed section as a separate undo step. Global
 Orchestra offers project UDO completion. Instrument globals stay independent.
+
+With **Project Audio** on, press **Cmd+Enter** on macOS or **Ctrl+Enter**
+in Global Orchestra, Global Score or Blue Live’s Live Code to evaluate code.
+A selection takes priority. Otherwise Blue uses an enclosing instrument or
+opcode definition in orchestra code, or the current line. Check **Output**
+for errors. Evaluation can change the running performance without changing
+the project. Undo cannot take back a submitted command. Use **Edit → Apply
+Project Edits** or save to commit the draft separately.
 
 Use **Float** or **Float Group** on a project tab to move its live view into a native window. **Dock** returns one tab and **Dock Group** returns the group. The Window menu and panel shortcuts find an existing floating tab even when another tab covers it. A floating frame’s close button or Cmd/Ctrl+W closes its panels. Reopen them from **Window**. A pending project decision or invalid field can prevent a transfer. The project window still owns playback and the save-before-close prompt. Standalone Source stays in its document window.
 

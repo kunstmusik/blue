@@ -3,7 +3,8 @@
 //! one launch and one pass. Drop cancels and joins the worker.
 mod managed_input;
 pub use managed_input::{
-    ManagedInputDisposition, ManagedInputField, ManagedInputNote, ManagedInputReceipt,
+    EvaluationDisposition, EvaluationLanguage, ManagedInputDisposition, ManagedInputField,
+    ManagedInputNote, ManagedInputReceipt,
 };
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod observation;
@@ -336,7 +337,8 @@ pub enum DeliveryError {
     InvalidInput(String),
     /// This sidecar or pass has no qualified delivery path for the edit.
     Unsupported,
-    /// The engine definitively refused the write. The pass remains usable.
+    /// An exact engine reply reported a rejected or failed operation.
+    /// Independently observe the pass lifecycle for terminal performance errors.
     Rejected(String),
     /// The engine proved the request cannot apply. The pass remains usable.
     Fenced,
@@ -363,6 +365,7 @@ impl fmt::Display for DeliveryError {
 impl std::error::Error for DeliveryError {}
 
 const MAX_WRITE_CHANNELS: usize = 256;
+const MAX_REQUEST: usize = 4 * 1024 * 1024;
 
 type DeliveryResult = Result<(), DeliveryError>;
 

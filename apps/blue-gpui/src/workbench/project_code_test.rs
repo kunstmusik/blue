@@ -276,20 +276,27 @@ fn only_global_orchestra_completes_project_udos(cx: &mut TestAppContext) {
     view.run_until_parked();
     cx.read(|cx| {
         let menu = orchestra.read(cx).completion_menu_state();
-        let [udo] = menu.items.as_slice() else {
-            panic!("expected just the project definition")
+        let udos = menu
+            .items
+            .iter()
+            .filter(|item| {
+                item.detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains(" UDO"))
+            })
+            .collect::<Vec<_>>();
+        let [udo] = udos.as_slice() else {
+            panic!("expected one project definition among the completion rows")
         };
         assert_eq!(udo.label, "ToneGain");
         assert!(udo.detail.as_deref().unwrap().ends_with("Project UDO"));
-        for field in [Tables, GlobalScore] {
-            assert!(
-                input(&project, field, cx)
-                    .read(cx)
-                    .lsp()
-                    .completion_provider
-                    .is_none()
-            );
-        }
+        assert!(
+            input(&project, Tables, cx)
+                .read(cx)
+                .lsp()
+                .completion_provider
+                .is_none()
+        );
         assert!(menu.open);
     });
     // Undo a different editor while retaining the Global Orchestra input.
@@ -299,4 +306,92 @@ fn only_global_orchestra_completes_project_udos(cx: &mut TestAppContext) {
         assert_eq!(input(&project, GlobalOrchestra, cx), orchestra);
         assert!(!orchestra.read(cx).completion_menu_state().open);
     });
+
+    view.dispatch_action(crate::ShowGlobalScore);
+    view.run_until_parked();
+    let score = enter(&mut view, &project, GlobalScore, "Tone");
+    view.update(|window, cx| {
+        score.update(cx, |editor, cx| {
+            assert!(editor.lsp().completion_provider.is_some());
+            editor.set_cursor_position(Position::new(0, 4), window, cx);
+            editor.show_completions(window, cx);
+        });
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let menu = score.read(cx).completion_menu_state();
+        assert!(!menu.open);
+        assert!(menu.items.is_empty());
+    });
+}
+
+#[gpui::test]
+fn focused_editor_evaluation_uses_the_ready_owner_and_never_applies_a_draft(
+    cx: &mut TestAppContext,
+) {
+    use crate::engine::input::{Performer, Port};
+    use blue_host::engine::EvaluationLanguage::{Orchestra, Score};
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    let project = cx.read(|cx| editor_for(&shell, cx));
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let port = Port::default();
+    let _performer = Performer::new(port.clone());
+    view.dispatch_action(crate::ShowGlobalOrchestra);
+    view.run_until_parked();
+    let draft = "; λ\ninstr 87\n kA init 1\nendin\n";
+    let editor = enter(&mut view, &project, GlobalOrchestra, draft);
+    view.update(|window, cx| {
+        editor.focus_handle(cx).focus(window, cx);
+        editor.update(cx, |state, cx| state.set_selected_range(17..17, cx));
+    });
+    let evaluate = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    view.simulate_keystrokes(evaluate);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(player.read(cx).messages().contains("Turn Project Audio on"));
+        assert!(project.read(cx).pending(cx));
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
+    view.update(|window, cx| {
+        player.update(cx, |p, _| p.set_test_input_port(Some(port.clone())));
+        editor.focus_handle(cx).focus(window, cx);
+    });
+    view.simulate_keystrokes(evaluate);
+    view.run_until_parked();
+    assert_eq!(
+        port.take_test_evaluation(),
+        Some((Orchestra, "instr 87\n kA init 1\nendin".into()))
+    );
+    view.simulate_keystrokes("ctrl-enter");
+    view.run_until_parked();
+    enter(&mut view, &project, GlobalOrchestra, "; superseded");
+    assert!(port.take_test_evaluation().is_none());
+    view.dispatch_action(crate::ShowGlobalScore);
+    view.run_until_parked();
+    let score = enter(&mut view, &project, GlobalScore, "i1 0 1\ni2 1 2");
+    view.update(|window, cx| {
+        score.focus_handle(cx).focus(window, cx);
+        score.update(cx, |s, cx| s.set_selected_range(7..13, cx));
+    });
+    view.simulate_keystrokes(evaluate);
+    view.run_until_parked();
+    assert_eq!(port.take_test_evaluation(), Some((Score, "i2 1 2".into())));
+    view.simulate_keystrokes(evaluate);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        use gpui::EntityInputHandler as _;
+        score.update(cx, |state, cx| {
+            state.replace_and_mark_text_in_range(None, "試", None, window, cx)
+        });
+    });
+    view.run_until_parked();
+    assert!(port.take_test_evaluation().is_none());
+    view.simulate_keystrokes(evaluate);
+    view.run_until_parked();
+    assert!(port.take_test_evaluation().is_none());
+    assert!(cx.read(|cx| !project.read(cx).history().unwrap().dirty()));
 }

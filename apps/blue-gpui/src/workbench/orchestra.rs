@@ -10,7 +10,7 @@ mod split;
 pub(super) use field::{FieldKind, FinishField};
 pub(super) use menu::CutInstrument;
 
-use super::opcodes::OpcodePanel;
+use super::{code_repository, opcodes::OpcodePanel};
 use crate::panels::CodeViewport;
 use crate::project::{DraftReplaced, InstrumentTab, ProjectEditor};
 use crate::style::{palette, unit};
@@ -345,7 +345,7 @@ impl Orchestra {
             InstrumentTab::Interface => panel.child(self.surface.clone()),
             InstrumentTab::Udo => panel.child(self.opcode_workspace(!builder)),
             _ => panel
-                .children(input.map(|input| self.code_view(input, active, item.kind, builder)))
+                .children(input.map(|input| self.code_view(input, active, item, builder, cx)))
                 .when(builder, |panel| {
                     panel.child(self.tabs(
                         "orchestra-code-tabs",
@@ -375,9 +375,11 @@ impl Orchestra {
         &self,
         input: &Entity<gpui_kit::component::input::EditorState>,
         active: InstrumentTab,
-        kind: &str,
+        item: &InstrumentTarget,
         builder: bool,
+        cx: &Context<Self>,
     ) -> Div {
+        let kind = item.kind;
         let (selector, label) = match active {
             InstrumentTab::AlwaysOn => ("instrument-always-on", "Always-on instrument code"),
             InstrumentTab::GlobalOrc => ("instrument-global-orc", "Global orchestra code"),
@@ -399,12 +401,25 @@ impl Orchestra {
         } else {
             EDITOR_FILL
         };
+        let snippet_menu = active == InstrumentTab::Body
+            && (builder || kind == "blue.orchestra.GenericInstrument");
+        let target = item.id.clone();
+        let source = input.clone();
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .p(unit(12.))
+            .when(snippet_menu, |view| {
+                view.on_action(cx.listener(
+                    move |this, action: &code_repository::InsertSnippet, window, cx| {
+                        if action.matches(&source, window, cx) {
+                            this.choose_snippet(&source, &target, window, cx);
+                        }
+                    },
+                ))
+            })
             .child(
                 code_frame()
                     .bg(rgb(fill))
@@ -416,11 +431,52 @@ impl Orchestra {
                                     .appearance(false)
                                     .bg(rgb(fill))
                                     .when(plain, |editor| editor.px(unit(16.)))
+                                    .when(snippet_menu, |editor| {
+                                        code_repository::offer(editor, input)
+                                    })
                                     .line_height(unit(if plain { 16. } else { 18.2 }))
                             })
                             .debug_selector(move || selector.into()),
                     ),
             )
+    }
+
+    fn choose_snippet(
+        &self,
+        source: &Entity<gpui_kit::component::input::EditorState>,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(history) = self.project.read(cx).history() else {
+            return;
+        };
+        let revision = history.document().revision();
+        let project = self.project.downgrade();
+        let owner = self.owner.clone();
+        let id = source.entity_id();
+        let target = target.to_owned();
+        code_repository::choose(
+            source,
+            move |window, cx| {
+                let (Some(project), Some(owner)) = (project.upgrade(), owner.upgrade()) else {
+                    return false;
+                };
+                let project = project.read(cx);
+                !project.prompt_active()
+                    && project.selected_instrument() == Some(target.as_str())
+                    && project.instrument_tab() == InstrumentTab::Body
+                    && project
+                        .instrument_editor(InstrumentTab::Body)
+                        .is_some_and(|editor| editor.entity_id() == id)
+                    && project
+                        .history()
+                        .is_some_and(|history| history.document().revision() == revision)
+                    && menu::Scope::owns_panel(owner.read(cx), window, cx)
+            },
+            window,
+            cx,
+        );
     }
 }
 

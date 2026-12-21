@@ -1,7 +1,7 @@
-//! project-input-v1 wire subset from the in-tree MIT
+//! project-input-v1 and project-evaluate-v1 wire from the in-tree MIT
 //! ProjectPerformanceProtocol.h and project-performance-v1.tsv.
-use super::{ManagedInputField, ManagedInputNote};
-use crate::engine::{EngineError, shared::wire::Owner};
+use super::{EvaluationDisposition, EvaluationLanguage, ManagedInputField, ManagedInputNote};
+use crate::engine::{DeliveryError, EngineError, shared::wire::Owner};
 
 pub(in crate::engine) const MAX_VOICES: usize = 64;
 const MAX_FIELDS: usize = 64;
@@ -26,6 +26,8 @@ pub(in crate::engine) enum Disposition {
     Released,
     Finished,
     RuntimeFailure,
+    Submitted,
+    Evaluated,
 }
 
 #[derive(Debug)]
@@ -43,6 +45,55 @@ pub(in crate::engine) fn fence(identity: Identity) -> Vec<u8> {
     bytes.extend_from_slice(&identity.owner.generation.to_le_bytes());
     bytes.extend_from_slice(&identity.request.to_le_bytes());
     bytes
+}
+
+pub(in crate::engine) fn evaluate(
+    identity: Identity,
+    language: EvaluationLanguage,
+    text: &str,
+) -> Vec<u8> {
+    let mut bytes = fence(identity);
+    bytes.push(match language {
+        EvaluationLanguage::Orchestra => 0,
+        EvaluationLanguage::Score => 1,
+    });
+    bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+    bytes
+}
+
+pub(in crate::engine) fn evaluation_reply(
+    bytes: &[u8],
+    identity: Identity,
+    language: EvaluationLanguage,
+) -> Result<EvaluationDisposition, DeliveryError> {
+    let receipt = reply(bytes, identity).map_err(DeliveryError::Unresolved)?;
+    let invalid =
+        || DeliveryError::Unresolved(EngineError::Protocol("unproven Project Audio evaluation"));
+    if receipt.token.is_some() {
+        return Err(invalid());
+    }
+    match (language, receipt.disposition, receipt.frame) {
+        (EvaluationLanguage::Orchestra, Disposition::Evaluated, Some(_))
+            if receipt.diagnostic.is_empty() =>
+        {
+            Ok(EvaluationDisposition::Evaluated)
+        }
+        (EvaluationLanguage::Score, Disposition::Submitted, Some(_))
+            if receipt.diagnostic.is_empty() =>
+        {
+            Ok(EvaluationDisposition::Submitted)
+        }
+        (_, Disposition::Rejected, None) | (_, Disposition::RuntimeFailure, Some(_)) => {
+            let message = if receipt.diagnostic.is_empty() {
+                "Csound did not accept the code.".into()
+            } else {
+                receipt.diagnostic
+            };
+            Err(DeliveryError::Rejected(message))
+        }
+        _ => Err(invalid()),
+    }
 }
 
 pub(in crate::engine) fn release(identity: Identity, source: u64, token: Option<u64>) -> Vec<u8> {
@@ -153,7 +204,7 @@ pub(in crate::engine) fn receipts(
 }
 
 fn malformed() -> EngineError {
-    EngineError::Protocol("malformed managed input response")
+    EngineError::Protocol("malformed project performance response")
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -195,6 +246,8 @@ impl Reader<'_> {
             4 => Disposition::Released,
             5 => Disposition::Finished,
             6 => Disposition::RuntimeFailure,
+            7 => Disposition::Submitted,
+            8 => Disposition::Evaluated,
             _ => return Err(malformed()),
         };
         if flags & !3 != 0 {
@@ -247,6 +300,102 @@ mod tests {
             .chunks_exact(2)
             .map(|digits| u8::from_str_radix(std::str::from_utf8(digits).unwrap(), 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn evaluation_wire_matches_native_fixture_and_command() {
+        let score = "  i1 0 1\r\n\té  \n";
+        assert!(super::super::validate_evaluation(score).is_ok());
+        let bytes = evaluate(IDENTITY, EvaluationLanguage::Score, score);
+        assert_eq!(bytes, fixture("evaluate"));
+        let request = super::super::super::protocol::request(
+            super::super::super::protocol::Request::ProjectEvaluate,
+            &bytes,
+        )
+        .unwrap();
+        assert_eq!(request[0], 0x63);
+        assert_eq!(&request[1..5], &(bytes.len() as u32).to_le_bytes());
+        let orchestra = evaluate(IDENTITY, EvaluationLanguage::Orchestra, score);
+        assert_eq!(orchestra[25], 0);
+        assert_eq!(&orchestra[26..], &bytes[26..]);
+    }
+
+    #[test]
+    fn evaluation_rejects_blank_nul_and_over_budget_source() {
+        use super::super::{MAX_EVALUATION_BYTES, validate_evaluation};
+        for invalid in ["", "\r\n \t", "instr 1\0endin"] {
+            assert!(matches!(
+                validate_evaluation(invalid),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
+        let limit = "a".repeat(MAX_EVALUATION_BYTES);
+        assert!(validate_evaluation(&limit).is_ok());
+        let too_large = limit + "é";
+        assert!(matches!(
+            validate_evaluation(&too_large),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+    }
+
+    fn evaluation_receipt(disposition: u8, flags: u8, message: &str) -> Vec<u8> {
+        let mut bytes = fence(IDENTITY);
+        bytes.extend([disposition, flags]);
+        if flags & 1 != 0 {
+            bytes.extend_from_slice(&0_u64.to_le_bytes());
+        }
+        if flags & 2 != 0 {
+            bytes.extend_from_slice(&1_u64.to_le_bytes());
+        }
+        bytes.extend_from_slice(&(message.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(message.as_bytes());
+        bytes
+    }
+
+    #[test]
+    fn evaluation_requires_the_exact_owner_request_and_disposition() {
+        use EvaluationDisposition::{Evaluated, Submitted};
+        use EvaluationLanguage::{Orchestra, Score};
+        for (code, correct, wrong, expected) in [
+            (7, Score, Orchestra, Submitted),
+            (8, Orchestra, Score, Evaluated),
+        ] {
+            let valid = evaluation_receipt(code, 1, "");
+            assert_eq!(
+                evaluation_reply(&valid, IDENTITY, correct).unwrap(),
+                expected
+            );
+            assert!(matches!(
+                evaluation_reply(&valid, IDENTITY, wrong),
+                Err(DeliveryError::Unresolved(_))
+            ));
+            for invalid in [
+                evaluation_receipt(code, 0, ""),
+                evaluation_receipt(code, 3, ""),
+                evaluation_receipt(code, 1, "extra diagnostic"),
+                evaluation_receipt(1, 1, ""),
+            ] {
+                assert!(matches!(
+                    evaluation_reply(&invalid, IDENTITY, correct),
+                    Err(DeliveryError::Unresolved(_))
+                ));
+            }
+            for offset in [0, 1, 9, 17] {
+                let mut foreign = valid.clone();
+                foreign[offset] ^= 1;
+                assert!(matches!(
+                    evaluation_reply(&foreign, IDENTITY, correct),
+                    Err(DeliveryError::Unresolved(_))
+                ));
+            }
+        }
+        for (code, flags) in [(0, 0), (6, 1)] {
+            let failure = evaluation_receipt(code, flags, "Csound diagnostic");
+            assert!(matches!(
+                evaluation_reply(&failure, IDENTITY, Orchestra),
+                Err(DeliveryError::Rejected(message)) if message == "Csound diagnostic"
+            ));
+        }
     }
 
     #[test]

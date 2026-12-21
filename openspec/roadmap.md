@@ -263,7 +263,7 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 - **[Phase 139](specs/desktop-workbench/evidence.md#phase-139-score-selection-and-transfer).** A. Verify cross-family Score transforms and objective duration. B. Check Machine conversion. C. Exercise replacement and clipboard operations with identity and reference restoration.
 - **[Phase 140](specs/desktop-workbench/evidence.md#phase-140-orchestra-and-udo-authoring).** A. Close Orchestra and arrangement gaps. B. Verify UDO authoring and dependencies. C. Qualify each specialized instrument editor separately. D. Test library transfer, collision and rollback.
 - **[Phase 141](specs/desktop-workbench/evidence.md#phase-141-bsb-geometry-and-performance).** A. Compare configured and rendered widget dimensions, nested BSBGroup child-derived minimums and padding. B. Check native font metrics and hit testing across platforms and zoom. C. Verify designer gestures and performance controls. D. Check preset recall and generated parameter values.
-- **Phase 142.** A. Match Csound completion and contextual help. B. Exercise snippets and keyboard behavior. C. Verify Evaluate Code within approved runtime boundaries, including errors and cancellation.
+- **[Phase 142](specs/desktop-workbench/evidence.md#phase-142-csound-editor-commands).** A. Match Csound completion and contextual help. B. Exercise snippets and keyboard behavior. C. Verify Evaluate Code within approved runtime boundaries, including errors and cancellation.
 
 ### Audio and performance
 

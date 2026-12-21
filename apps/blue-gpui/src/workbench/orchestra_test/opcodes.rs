@@ -187,8 +187,17 @@ fn instrument_completion_tracks_draft_and_rejects_detached_buffers(cx: &mut Test
     cx.read(|cx| {
         let menu = body.read(cx).completion_menu_state();
         assert!(menu.open);
-        let [item] = menu.items.as_slice() else {
-            panic!("expected the local definition")
+        let udos = menu
+            .items
+            .iter()
+            .filter(|item| {
+                item.detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains(" UDO"))
+            })
+            .collect::<Vec<_>>();
+        let [item] = udos.as_slice() else {
+            panic!("expected one local definition among the completion rows")
         };
         assert_eq!(item.label, "ToneGain");
         assert!(item.detail.as_deref().unwrap().ends_with("Instrument UDO"));

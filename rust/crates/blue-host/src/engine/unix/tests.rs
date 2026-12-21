@@ -83,6 +83,7 @@ fn scripted_peer() {
     let mut queries = 0;
     let mut batch_writes = 0;
     let mut automation_writes = 0;
+    let mut evaluations = 0;
     let mut scheduled = SharedScript::default();
     let mut mixer = mixer::Script::default();
     let mut routing = routing::Script::default();
@@ -115,6 +116,50 @@ fn scripted_peer() {
                 (0, format!(r#"{{"state":"running","stopReason":"none","engineCreated":true,"running":true,"sampleFrames":{frames},"sampleRate":48000,"ksmps":32,"sequence":4,"passId":1,"lastError":""}}"#).into_bytes())
             }
             0x0d if mode == "bad-meter" => (0,vec![1,2]),
+            9 if mode.starts_with("scheduled-evaluate-") => {
+                let mut capabilities: serde_json::Value =
+                    serde_json::from_str(protocol::CAPABILITIES).unwrap();
+                let features = capabilities["features"].as_array_mut().unwrap();
+                features.push("runtime-score-shared-v1".into());
+                features.push("project-input-v1".into());
+                if mode != "scheduled-evaluate-old" {
+                    features.push("project-evaluate-v1".into());
+                }
+                (0, serde_json::to_vec(&capabilities).unwrap())
+            }
+            0x64 if mode.starts_with("scheduled-evaluate-") => {
+                let mut receipt = bytes[5..n].to_vec();
+                assert_eq!(receipt.len(), 25);
+                assert_eq!(receipt[0], 1);
+                assert_eq!(SharedScript::integer(&receipt, 1), scheduled.owner);
+                receipt.extend_from_slice(&0_u16.to_le_bytes());
+                (0, receipt)
+            }
+            0x63 if mode.starts_with("scheduled-evaluate-") => {
+                evaluations += 1;
+                let payload = &bytes[5..n];
+                let mut receipt = payload[..25].to_vec();
+                assert_eq!(receipt[0], 1);
+                assert_eq!(SharedScript::integer(&receipt, 1), scheduled.owner);
+                assert_eq!(SharedScript::integer(&receipt, 9), 23);
+                assert_eq!(SharedScript::integer(&receipt, 17), evaluations);
+                assert_eq!(payload[25], (evaluations - 1) as u8);
+                assert_eq!(&payload[30..], b"; explicit source\r\n");
+                assert_eq!(
+                    u32::from_le_bytes(payload[26..30].try_into().unwrap()) as usize,
+                    payload.len() - 30
+                );
+                if mode == "scheduled-evaluate-stale" {
+                    receipt[17] ^= 0x04;
+                }
+                if matches!(mode.as_str(), "scheduled-evaluate-lost" | "scheduled-evaluate-cancelled") {
+                    thread::sleep(Duration::from_secs(2));
+                }
+                receipt.extend_from_slice(&[8 - payload[25], 1]);
+                receipt.extend_from_slice(&64_u64.to_le_bytes());
+                receipt.extend_from_slice(&0_u32.to_le_bytes());
+                (0, receipt)
+            }
             9 if mode.starts_with("scheduled-") || mode == "stock-old" => (
                 0,
                 protocol::CAPABILITIES.replace(
@@ -1271,5 +1316,106 @@ fn stock_score_fallback_ends_at_publication_and_lost_play_retires_the_child() {
     let address = fs::read(trace.with_extension("control")).unwrap();
     let socket = std::path::Path::new(std::ffi::OsStr::from_bytes(&address[b"ipc://".len()..]));
     assert!(!socket.parent().unwrap().exists());
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn evaluation_negotiates_once_and_retires_unproven_delivery() {
+    use crate::engine::{EvaluationDisposition, EvaluationLanguage};
+    use blue_data::project::ProjectDocument;
+
+    let private = Private::new().unwrap();
+    let mut doc = ProjectDocument::default();
+    let xml = include_str!("../../../../../fixtures/scheduled-piano-roll.blue");
+    assert!(doc.load_xml(xml, "scheduled.blue", "evaluate").ok);
+    let score = doc.prepare_scheduled_score().unwrap();
+    let source = "; explicit source\r\n";
+
+    for (mode, expected_requests) in [
+        ("scheduled-evaluate-old", 0),
+        ("scheduled-evaluate-valid", 2),
+        ("scheduled-evaluate-stale", 1),
+        ("scheduled-evaluate-lost", 1),
+        ("scheduled-evaluate-cancelled", 1),
+    ] {
+        let (mut config, trace) = scripted(&private, mode);
+        if mode == "scheduled-evaluate-cancelled" {
+            config.request_timeout = Duration::from_secs(4);
+        }
+        let cancellation = config.cancelled.clone();
+        let mut session = EngineSession::prepare_input(config, &score, 1).unwrap();
+        assert!(session.supports_managed_input().unwrap());
+        assert!(matches!(
+            session.evaluate_project_code(EvaluationLanguage::Orchestra, " "),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        if mode == "scheduled-evaluate-valid" {
+            let admission = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let guard = admission.clone();
+            assert!(matches!(
+                session.evaluate_project_code_if(
+                    EvaluationLanguage::Orchestra,
+                    source,
+                    move || { guard.fetch_add(1, Ordering::Relaxed) == 0 }
+                ),
+                Err(DeliveryError::Fenced)
+            ));
+            assert_eq!(admission.load(Ordering::Relaxed), 2);
+            assert!(!fs::read(&trace).unwrap().contains(&0x63));
+            assert!(session.state().unwrap().running);
+        }
+        let cancel_pending = (mode == "scheduled-evaluate-cancelled").then(|| {
+            let trace = trace.clone();
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !fs::read(&trace).unwrap().contains(&0x63) {
+                    assert!(Instant::now() < deadline, "evaluation was never sent");
+                    thread::sleep(TICK);
+                }
+                cancellation.store(true, Ordering::Release);
+            })
+        });
+        let result = session.evaluate_project_code(EvaluationLanguage::Orchestra, source);
+        if let Some(cancel) = cancel_pending {
+            cancel.join().unwrap();
+            assert!(matches!(
+                &result,
+                Err(DeliveryError::Unresolved(EngineError::Cancelled))
+            ));
+        }
+        match mode {
+            "scheduled-evaluate-old" => {
+                assert!(matches!(result, Err(DeliveryError::Unsupported)));
+                assert!(session.state().unwrap().running);
+                session.stop().unwrap();
+            }
+            "scheduled-evaluate-valid" => {
+                assert_eq!(result.unwrap(), EvaluationDisposition::Evaluated);
+                assert_eq!(
+                    session
+                        .evaluate_project_code(EvaluationLanguage::Score, source)
+                        .unwrap(),
+                    EvaluationDisposition::Submitted
+                );
+                session.stop().unwrap();
+            }
+            _ => {
+                assert!(
+                    matches!(result, Err(DeliveryError::Unresolved(_))),
+                    "{result:?}"
+                );
+                assert!(session.state().is_err());
+                let address = fs::read(trace.with_extension("control")).unwrap();
+                let socket = std::ffi::OsStr::from_bytes(address.strip_prefix(b"ipc://").unwrap());
+                assert!(!std::path::Path::new(socket).exists());
+            }
+        }
+        let commands = fs::read(&trace).unwrap();
+        assert_eq!(
+            commands.iter().filter(|&&code| code == 0x63).count(),
+            expected_requests
+        );
+    }
     fs::remove_dir_all(&private.dir).unwrap();
 }

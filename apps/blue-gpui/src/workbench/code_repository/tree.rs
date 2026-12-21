@@ -72,17 +72,17 @@ impl Editor {
     pub(super) fn click_row(
         &mut self,
         id: String,
-        rename: bool,
+        double_click: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending || self.dialog.is_none() || !self.settle(cx) {
+        if self.pending || self.dialog.is_none() || (self.insertion.is_none() && !self.settle(cx)) {
             return;
         }
         if self.selected != id {
             self.select(id.clone(), window, cx);
         }
-        if rename {
+        if double_click && self.insertion.is_none() {
             self.rename(window, cx);
         } else if self
             .root
@@ -94,6 +94,8 @@ impl Editor {
                 self.collapsed.insert(id);
             }
             cx.notify();
+        } else if double_click {
+            self.insert_snippet(window, cx);
         }
     }
 
@@ -104,7 +106,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending || self.dialog.is_none() || !self.settle(cx) {
+        if self.insertion.is_some() || self.pending || self.dialog.is_none() || !self.settle(cx) {
             return;
         }
         let Some(root) = &mut self.root else {

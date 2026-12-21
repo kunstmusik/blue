@@ -71,6 +71,7 @@ gpui::actions!(
         ShowSource,
         ShowProjectProperties,
         ShowBlueLive,
+        EvaluateCsound,
         ShowClips,
         ShowVirtualKeyboard,
         ShowScratchPad,
@@ -163,6 +164,11 @@ fn bind_actions(cx: &mut App) {
             gpui::base::input::ShowCompletions,
             Some("Input && mode == editor"),
         ),
+        KeyBinding::new(
+            "f1",
+            gpui::base::input::ShowHover,
+            Some("Input && mode == editor"),
+        ),
         KeyBinding::new(QUIT_KEY, Quit, None),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -199,6 +205,17 @@ fn bind_actions(cx: &mut App) {
         KeyBinding::new(save, SaveProject, None),
         KeyBinding::new(save_as, SaveAsProject, None),
         KeyBinding::new(apply, ApplyProject, None),
+        KeyBinding::new(
+            "ctrl-enter",
+            EvaluateCsound,
+            Some("CsoundEvaluation > Input"),
+        ),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(
+            "cmd-enter",
+            EvaluateCsound,
+            Some("CsoundEvaluation > Input"),
+        ),
         KeyBinding::new(undo, UndoProject, None),
         KeyBinding::new(redo, RedoProject, None),
     ]);
