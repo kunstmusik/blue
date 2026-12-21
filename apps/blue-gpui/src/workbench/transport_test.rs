@@ -551,3 +551,436 @@ fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppCont
     );
     assert!(!open(Bottom));
 }
+
+const SCHEDULED_PIANO_ROLL: &str =
+    include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue");
+
+fn setup_fixture(
+    cx: &mut TestAppContext,
+    xml: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| crate::settings::install_at(dir.path().join("settings.json"), cx));
+    let path = dir.path().join("scheduled.blue");
+    std::fs::write(&path, xml).unwrap();
+    let (shell, view) = open(cx, Input::from(ProjectEditor::open(path, true)));
+    view.run_until_parked();
+    let project = cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            panic!("expected project playback")
+        };
+        assert!(p.read(cx).csd().is_some(), "{:?}", p.read(cx).diagnostics());
+        p.clone()
+    });
+    (dir, shell, project, view)
+}
+
+fn set_app_zoom(view: &mut VisualTestContext, percent: u16) {
+    view.dispatch_action(crate::zoom::ActualSize);
+    view.run_until_parked();
+    assert_eq!(view.read(crate::zoom::percent), 100);
+    for _ in 0..(percent - 100) / 10 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(view.read(crate::zoom::percent), percent);
+}
+
+#[gpui::test]
+fn score_layout_and_transport_reflow_at_matched_viewports(cx: &mut TestAppContext) {
+    let (_dir, _shell, project, mut view) = setup_fixture(cx, SCHEDULED_PIANO_ROLL);
+    let group_id = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()[0]
+            .key
+            .to_opaque_id()
+    });
+    let group_processor_id: &'static str =
+        Box::leak(format!("group-note-processors-{group_id}").into_boxed_str());
+    view.simulate_scale_factor_change(2.);
+
+    for (width, height, zoom_percent) in [(1200., 768., 100), (900., 650., 120), (1200., 768., 150)]
+    {
+        set_app_zoom(&mut view, zoom_percent);
+        view.simulate_resize(size(px(width), px(height)));
+        view.run_until_parked();
+        let scale = f32::from(zoom_percent) / 100.;
+        let ctx = format!("{width}x{height}@{zoom_percent}%");
+
+        assert!(
+            view.debug_bounds(group_processor_id).is_none(),
+            "{ctx}: default root Score banner should be suppressed without note processors"
+        );
+        let primary = view
+            .debug_bounds("timeline-ruler")
+            .unwrap_or_else(|| panic!("{ctx}: missing timeline-ruler"));
+        let layer = view
+            .debug_bounds("timeline-layer-0-0")
+            .unwrap_or_else(|| panic!("{ctx}: missing timeline-layer-0-0"));
+        let tick0 = view
+            .debug_bounds("timeline-tick-0")
+            .unwrap_or_else(|| panic!("{ctx}: missing timeline-tick-0"));
+        let tick1 = view
+            .debug_bounds("timeline-tick-1")
+            .unwrap_or_else(|| panic!("{ctx}: missing timeline-tick-1"));
+
+        let gap = layer.top() - primary.bottom();
+        assert!(
+            gap >= px(-1.) && gap <= px(2.),
+            "{ctx}: expected layer directly below primary row, got gap={gap:?} (primary={primary:?}, layer={layer:?})"
+        );
+        assert!(
+            (layer.size.height - px(22. * scale)).abs() <= px(1.),
+            "{ctx}: expected row height ~{}, got {:?}",
+            22. * scale,
+            layer.size.height
+        );
+        let header_width = primary.left() - layer.left();
+        assert!(
+            (header_width - px(212. * scale)).abs() <= px(1.),
+            "{ctx}: expected header width ~{}, got {header_width:?}",
+            212. * scale
+        );
+        let beat_spacing = tick1.left() - tick0.left();
+        assert!(
+            (beat_spacing - px(100. * scale)).abs() <= px(1.5),
+            "{ctx}: expected beat spacing ~{}, got {beat_spacing:?}",
+            100. * scale
+        );
+
+        let bar = view.debug_bounds("blue-toolbar").unwrap();
+        let playhead = view.debug_bounds("blue-time").unwrap();
+        let selection = view.debug_bounds("blue-range").unwrap();
+        let play = view.debug_bounds("blue-play").unwrap();
+        let audio = view.debug_bounds("blue-audio").unwrap();
+        let notes_off = view.debug_bounds("blue-notes-off").unwrap();
+
+        assert!(
+            ((playhead.left() + selection.right()) - px(width)).abs() <= px(2.),
+            "{ctx}: expected centered PLAYHEAD/SELECTION cards (playhead={playhead:?}, selection={selection:?})"
+        );
+        assert!(
+            notes_off.left() >= px(0.)
+                && notes_off.right() <= px(width)
+                && notes_off.bottom() <= bar.bottom(),
+            "{ctx}: expected All Notes Off visible in viewport (notes_off={notes_off:?}, bar={bar:?})"
+        );
+        if zoom_percent == 100 {
+            assert!(
+                audio.right() < playhead.left(),
+                "{ctx}: expected single-row transport (audio={audio:?}, playhead={playhead:?})"
+            );
+            assert!(
+                selection.right() < notes_off.left(),
+                "{ctx}: expected single-row transport (selection={selection:?}, notes_off={notes_off:?})"
+            );
+            assert!(
+                (playhead.top() - bar.top() - px(10. * scale)).abs() <= px(1.5),
+                "{ctx}: expected single-row vertical alignment (playhead={playhead:?}, bar={bar:?})"
+            );
+        } else {
+            assert!(
+                playhead.bottom() < play.top(),
+                "{ctx}: expected wrapped two-row transport (playhead={playhead:?}, play={play:?})"
+            );
+            assert!(
+                play.left() < px(width / 2.) && play.bottom() <= bar.bottom(),
+                "{ctx}: expected transport buttons on left inside bar (play={play:?}, bar={bar:?})"
+            );
+            assert!(
+                (play.center().y - notes_off.center().y).abs() <= px(4.),
+                "{ctx}: expected All Notes Off aligned with wrapped buttons (play={play:?}, notes_off={notes_off:?})"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn score_group_banner_stays_visible_with_note_processors(cx: &mut TestAppContext) {
+    let xml = SCHEDULED_PIANO_ROLL.replacen(
+        "<name>Score</name><timeBehavior>2</timeBehavior>",
+        concat!(
+            "<name>Score</name><timeBehavior>2</timeBehavior>",
+            "<noteProcessorChain>",
+            "<noteProcessor type=\"blue.noteProcessor.RetrogradeProcessor\"/>",
+            "</noteProcessorChain>",
+        ),
+        1,
+    );
+    let (_dir, _shell, project, mut view) = setup_fixture(cx, &xml);
+    view.simulate_scale_factor_change(2.);
+    view.simulate_resize(size(px(1200.), px(768.)));
+    view.run_until_parked();
+
+    let group_id = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()[0]
+            .key
+            .to_opaque_id()
+    });
+    let selector: &'static str =
+        Box::leak(format!("group-note-processors-{group_id}").into_boxed_str());
+    let btn = view
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("expected {selector} when group has note processors"));
+    assert!(btn.size.width > px(0.) && btn.size.height > px(0.));
+
+    let primary = view.debug_bounds("timeline-ruler").unwrap();
+    let layer = view.debug_bounds("timeline-layer-0-0").unwrap();
+    assert!(
+        layer.top() - primary.bottom() >= px(18.),
+        "expected group banner row between ruler and first layer (primary={primary:?}, layer={layer:?})"
+    );
+
+    view.simulate_click(btn.center(), Modifiers::default());
+    view.run_until_parked();
+    assert!(
+        view.debug_bounds("score-note-processor-dialog").is_some(),
+        "expected group note processor dialog to open"
+    );
+}
+
+#[gpui::test]
+fn score_group_banner_tracks_processor_edits_and_history(cx: &mut TestAppContext) {
+    use blue_data::project::{
+        NoteProcessor, NoteProcessorEdit, NoteProcessorTarget, ProjectOperation,
+    };
+
+    let (_dir, shell, project, mut view) = setup_fixture(cx, SCHEDULED_PIANO_ROLL);
+    let target = cx.read(|cx| {
+        let project = project.read(cx);
+        NoteProcessorTarget::Group {
+            target: project.history().unwrap().document().keyed_score_timeline()[0]
+                .key
+                .to_opaque_id(),
+        }
+    });
+    let NoteProcessorTarget::Group { target: id } = &target else {
+        unreachable!()
+    };
+    let selector: &'static str = Box::leak(format!("group-note-processors-{id}").into_boxed_str());
+    assert!(view.debug_bounds(selector).is_none());
+    view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            let patch = project.history().unwrap().document().note_processor_patch(
+                target,
+                NoteProcessorEdit::Replace {
+                    processors: vec![NoteProcessor::Retrograde],
+                    save_preset: None,
+                },
+            );
+            project.command(
+                ProjectOperation::NoteProcessors(patch).into(),
+                |_| {},
+                window,
+                cx,
+            );
+        });
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds(selector).is_some());
+    for (command, visible) in [
+        (crate::project::Command::Undo, false),
+        (crate::project::Command::Redo, true),
+    ] {
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.apply_project_command(command, window, cx)
+            });
+        });
+        view.run_until_parked();
+        assert_eq!(view.debug_bounds(selector).is_some(), visible);
+    }
+}
+
+fn assert_fresh_score_defaults(
+    shell: &Entity<Workbench>,
+    view: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+) {
+    use gpui::component::dock::DockPlacement::{Bottom, Center, Right};
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let area = s.area.read(cx);
+        assert!(
+            !area.is_dock_open(Bottom),
+            "expected bottom dock collapsed by default"
+        );
+        assert!(
+            !area.is_dock_open(Right),
+            "expected right dock closed by default"
+        );
+        let center = area.layout(Center).expect("expected center layout");
+        let panel_id = |title| {
+            s.groups
+                .iter()
+                .flat_map(|(_, panels)| panels)
+                .find(|p| p.read(cx).title == title)
+                .unwrap_or_else(|| panic!("missing panel {title}"))
+                .entity_id()
+                .into()
+        };
+        let score_id = panel_id("Score");
+        let props_id = panel_id("Project Properties");
+        assert!(center.contains_panel(score_id), "expected Score in center");
+        assert!(
+            center.contains_panel(props_id),
+            "expected Project Properties in center"
+        );
+    });
+    assert!(
+        view.debug_bounds("timeline-ruler").is_some(),
+        "expected Score timeline active on open"
+    );
+    assert!(
+        view.debug_bounds("blue-rail-right").is_none(),
+        "expected no right rail by default"
+    );
+    let mixer = view
+        .debug_bounds("blue-rail-Mixer")
+        .expect("expected Mixer on bottom rail");
+    let output = view
+        .debug_bounds("blue-rail-Output")
+        .expect("expected Output on bottom rail");
+    assert!(
+        mixer.left() < output.left(),
+        "expected bottom rail order [Mixer, Output] (mixer={mixer:?}, output={output:?})"
+    );
+}
+
+#[gpui::test]
+fn score_defaults_docks_menu_and_shortcuts_phase_162(cx: &mut TestAppContext) {
+    let xml = SCHEDULED_PIANO_ROLL.replacen(
+        "<score>",
+        r#"<markersList><marker name="A" time="1"/><marker name="B" time="3"/></markersList>
+  <score>"#,
+        1,
+    );
+    let (_dir, shell, project, mut view) = setup_fixture(cx, &xml);
+    view.simulate_scale_factor_change(2.);
+    view.simulate_resize(size(px(1200.), px(768.)));
+    view.run_until_parked();
+
+    assert_fresh_score_defaults(&shell, &mut view, cx);
+
+    let cmd = |k| {
+        if cfg!(target_os = "macos") {
+            format!("cmd-{k}")
+        } else {
+            format!("ctrl-{k}")
+        }
+    };
+    let range = |cx: &App| project.read(cx).transport().unwrap().patch.range;
+
+    // Exercise navigation and panel shortcuts.
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
+    assert!(view.debug_bounds("timeline-ruler").is_none());
+
+    view.simulate_keystrokes("shift-f5");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let area = s.area.read(cx);
+        let mixer_id = s
+            .pane_for(crate::workbench::registry::PanelKey::Mixer, cx)
+            .unwrap()
+            .entity_id()
+            .into();
+        assert!(area.is_dock_open(gpui::component::dock::DockPlacement::Bottom));
+        assert!(
+            crate::workbench::locations::selected(area, mixer_id),
+            "expected Mixer selected after shift-f5"
+        );
+    });
+
+    view.simulate_keystrokes(&cmd("shift-o"));
+    view.run_until_parked();
+    assert!(view.debug_bounds("output-status").is_some());
+
+    view.simulate_keystrokes(&cmd("shift-e"));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let area = s.area.read(cx);
+        let editor_id = s
+            .pane_for(crate::workbench::registry::PanelKey::ScoreEditor, cx)
+            .unwrap()
+            .entity_id()
+            .into();
+        assert!(area.is_dock_open(gpui::component::dock::DockPlacement::Bottom));
+        assert!(
+            crate::workbench::locations::selected(area, editor_id),
+            "expected Score Object Editor selected after cmd/ctrl-shift-e"
+        );
+    });
+
+    view.simulate_keystrokes("f3");
+    view.run_until_parked();
+    assert!(cx.read(|cx| {
+        shell
+            .read(cx)
+            .area
+            .read(cx)
+            .is_dock_open(gpui::component::dock::DockPlacement::Right)
+    }));
+
+    view.simulate_keystrokes(&cmd("1"));
+    view.run_until_parked();
+    assert!(view.debug_bounds("timeline-ruler").is_some());
+
+    // Loop and marker shortcuts should work after activating Score by keyboard.
+    view.simulate_keystrokes(&cmd("l"));
+    view.run_until_parked();
+    assert!(cx.read(range).looping);
+
+    view.simulate_keystrokes("]");
+    view.run_until_parked();
+    assert_eq!(cx.read(range).start, 1.);
+    view.simulate_keystrokes("]");
+    view.run_until_parked();
+    assert_eq!(cx.read(range).start, 3.);
+    view.simulate_keystrokes("[");
+    view.run_until_parked();
+    assert_eq!(cx.read(range).start, 1.);
+
+    // ResetLayout restores fresh defaults cleanly.
+    view.dispatch_action(crate::ResetLayout);
+    view.run_until_parked();
+    assert_fresh_score_defaults(&shell, &mut view, cx);
+
+    // Check the Root menu in the constrained, zoomed viewport as well.
+    set_app_zoom(&mut view, 120);
+    view.simulate_resize(size(px(900.), px(650.)));
+    view.run_until_parked();
+    let root_menu = view
+        .debug_bounds("score-root-processors")
+        .expect("expected score-root-processors menu trigger");
+    view.simulate_click(root_menu.center(), Modifiers::default());
+    view.run_until_parked();
+    let group_item = view
+        .debug_bounds("score-edit-group-processors")
+        .expect("expected score-edit-group-processors in Root menu for default Score group");
+    assert!(group_item.left() >= px(0.) && group_item.right() <= px(900.));
+    assert!(group_item.top() >= px(0.) && group_item.bottom() <= px(650.));
+    view.simulate_click(group_item.center(), Modifiers::default());
+    view.run_until_parked();
+    assert!(
+        view.debug_bounds("score-note-processor-dialog").is_some(),
+        "expected group note processor dialog from Root menu"
+    );
+}

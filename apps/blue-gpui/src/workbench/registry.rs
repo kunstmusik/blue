@@ -156,6 +156,18 @@ impl PanelKey {
         }
     }
 
+    pub(super) fn rail_label(self) -> &'static str {
+        match self {
+            Self::Properties => "Properties",
+            Self::ScoreEditor => "Score Editor",
+            Self::ProjectSounds => "SoundObjects",
+            Self::AudioPlayer => "Audio Player",
+            Self::FileManager => "Files",
+            Self::JavaScriptConsole => "JS Console",
+            _ => self.title(),
+        }
+    }
+
     pub(super) fn placement(self) -> DockPlacement {
         match self {
             Self::Score

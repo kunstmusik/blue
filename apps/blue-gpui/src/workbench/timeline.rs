@@ -1445,7 +1445,23 @@ impl Render for Timeline {
             let show_group = sections.len() > 1
                 || match section.kind {
                     "nested" => false,
-                    "poly" => !matches!(section.name, "" | "SoundObject Layer Group"),
+                    "poly" => {
+                        let has_processors = !nested
+                            && self.groups.get(g).is_some_and(|group| {
+                                project.history().is_some_and(|history| {
+                                    history
+                                        .document()
+                                        .note_processor_count(
+                                            &blue_data::project::NoteProcessorTarget::Group {
+                                                target: group.key.to_opaque_id(),
+                                            },
+                                        )
+                                        .is_ok_and(|count| count > 0)
+                                })
+                            });
+                        has_processors
+                            || !matches!(section.name, "" | "Score" | "SoundObject Layer Group")
+                    }
                     _ => true,
                 };
             body = body.child(

@@ -176,7 +176,12 @@ impl Workbench {
             )
             .children(items.map(|&(id, _, title)| {
                 let selected = active == Some(id);
-                let label = if bottom { title } else { side_label(title) };
+                let rail_label = self.rail_label(id, cx);
+                let label = if bottom {
+                    rail_label
+                } else {
+                    side_label(title)
+                };
                 chrome_button(("blue-rail-item", id.as_u64()), title, selected, cx)
                     .debug_selector(move || format!("blue-rail-{title}"))
                     .aria_expanded(selected)
@@ -186,6 +191,7 @@ impl Workbench {
                     .when(!bottom, |button| button.w_full())
                     .child(
                         div()
+                            .debug_selector(move || format!("blue-rail-label-{label}"))
                             .min_w_0()
                             .truncate()
                             .text_size(unit(if bottom { 13. } else { 10. }))
@@ -211,6 +217,7 @@ impl Workbench {
         cx: &Context<Self>,
     ) -> Div {
         let title = pane.read(cx).title;
+        let label = self.rail_label(id, cx);
         div()
             .debug_selector(|| "blue-slideout".into())
             .absolute()
@@ -280,13 +287,16 @@ impl Workbench {
                     .border_color(rgb(palette::BORDER))
                     .child(
                         div()
+                            .id("blue-slideout-title")
+                            .debug_selector(move || format!("blue-slideout-label-{label}"))
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .aria_label(title)
                             .text_size(unit(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette::EMPHASIS))
-                            .child(title),
+                            .child(label),
                     )
                     .child(
                         icon_button("Float", IconName::SquareArrowOutUpRight, cx)
@@ -508,5 +518,83 @@ mod tests {
         }
         click(&mut view, PIN);
         assert_eq!(active(&shell, &mut view), None);
+    }
+
+    #[gpui::test]
+    fn side_rail_keeps_compact_properties_label(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
+        view.dispatch_action(crate::ShowProperties);
+        view.run_until_parked();
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let pane = shell.pane_for(PanelKey::Properties, cx).unwrap();
+                let id = PanelId::from(pane.entity_id());
+                shell.move_panels(id, false, DockPlacement::Left, window, cx);
+                shell.minimize(id, false, window, cx);
+            })
+        });
+        view.run_until_parked();
+        assert!(view.debug_bounds("blue-rail-label-Prop").is_some());
+        click(&mut view, "blue-rail-Score Object Properties");
+        assert!(
+            view.debug_bounds("blue-slideout-label-Properties")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn rail_and_slideout_use_electron_auxiliary_labels(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
+        view.dispatch_action(crate::ShowProperties);
+        view.run_until_parked();
+        let properties = view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let pane = shell.pane_for(PanelKey::Properties, cx).unwrap();
+                let id = PanelId::from(pane.entity_id());
+                shell.move_panels(id, false, DockPlacement::Bottom, window, cx);
+                id
+            })
+        });
+        view.run_until_parked();
+        view.dispatch_action(crate::ShowMixer);
+        view.run_until_parked();
+        let mixer = minimize(&shell, &mut view, PanelKey::Mixer);
+        let output = minimize(&shell, &mut view, PanelKey::Output);
+        let editor = minimize(&shell, &mut view, PanelKey::ScoreEditor);
+        let props = minimize(&shell, &mut view, PanelKey::Properties);
+        assert_eq!(props, properties);
+        cx.read(|cx| {
+            let s = shell.read(cx);
+            assert_eq!(s.rail_label(editor, cx), "Score Editor");
+            assert_eq!(s.rail_label(props, cx), "Properties");
+            assert_eq!(s.rail_label(mixer, cx), "Mixer");
+            assert_eq!(s.rail_label(output, cx), "Output");
+            assert_eq!(PanelKey::ProjectSounds.rail_label(), "SoundObjects");
+            assert_eq!(PanelKey::AudioPlayer.rail_label(), "Audio Player");
+            assert_eq!(PanelKey::FileManager.rail_label(), "Files");
+            assert_eq!(PanelKey::JavaScriptConsole.rail_label(), "JS Console");
+        });
+        for (selector, id, label) in [
+            (EDITOR, editor, "Score Editor"),
+            ("blue-rail-Score Object Properties", props, "Properties"),
+            ("blue-rail-Mixer", mixer, "Mixer"),
+            (OUTPUT, output, "Output"),
+        ] {
+            let rail_sel: &'static str =
+                Box::leak(format!("blue-rail-label-{label}").into_boxed_str());
+            let slideout_sel: &'static str =
+                Box::leak(format!("blue-slideout-label-{label}").into_boxed_str());
+            assert!(
+                view.debug_bounds(rail_sel).is_some(),
+                "expected rendered rail label selector {rail_sel}"
+            );
+            click(&mut view, selector);
+            assert_eq!(active(&shell, &mut view), Some(id));
+            assert!(view.debug_bounds(SLIDEOUT).is_some());
+            assert!(
+                view.debug_bounds(slideout_sel).is_some(),
+                "expected rendered slideout label selector {slideout_sel}"
+            );
+        }
     }
 }

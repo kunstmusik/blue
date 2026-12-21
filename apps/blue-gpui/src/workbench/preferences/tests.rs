@@ -9,8 +9,16 @@ use gpui_kit::{
     component::dock::{DockPlacement, PanelId},
 };
 
+const SCHEDULED: &str = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue");
+
 fn project(cx: &mut TestAppContext) -> (Entity<Workbench>, VisualTestContext) {
     test_support::open(cx, Input::from(ProjectEditor::untitled()))
+}
+
+fn no_phrase_project(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
+    test_support::open_score(cx, SCHEDULED, true)
 }
 
 fn id(shell: &Entity<Workbench>, key: PanelKey, cx: &App) -> PanelId {
@@ -517,5 +525,358 @@ fn closed_and_minimized_tabs_restore_to_their_remembered_edges(cx: &mut TestAppC
         let s = fresh.read(cx);
         assert_eq!(locate_edge(s, s.output, cx), DockPlacement::Left);
         assert!(s.area.read(cx).is_dock_open(DockPlacement::Left));
+    });
+}
+
+#[gpui::test]
+fn legacy_v1_layout_without_mixer_restores_surviving_state_and_show_mixer_works(
+    cx: &mut TestAppContext,
+) {
+    use serde_json::json;
+
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (shell, mut main) = project(cx);
+    let [output, properties, orchestra] = cx.read(|cx| {
+        [PanelKey::Output, PanelKey::Properties, PanelKey::Orchestra].map(|k| id(&shell, k, cx))
+    });
+    main.dispatch_action(crate::ShowOutput);
+    main.run_until_parked();
+    change(&shell, &mut main, |s, w, cx| {
+        s.move_panels(output, false, DockPlacement::Left, w, cx)
+    });
+    change(&shell, &mut main, |s, w, cx| {
+        s.resize_group(output, Some(30.), w, cx)
+    });
+    main.dispatch_action(crate::ShowProperties);
+    main.run_until_parked();
+    change(&shell, &mut main, |s, w, cx| {
+        s.minimize(properties, false, w, cx)
+    });
+    main.dispatch_action(crate::ShowOrchestra);
+    main.run_until_parked();
+    change(&shell, &mut main, |s, w, cx| {
+        s.float_panels(orchestra, false, w, cx)
+    });
+    let mut legacy = cx.read(|cx| Layout::capture(shell.read(cx), cx).unwrap());
+    let left_extent = legacy.regions[1].extent;
+    // Simulate a pre-Phase 162 v1 project layout saved when Mixer was not offered.
+    let mixer_name = PanelKey::Mixer.name();
+    let score_editor_name = PanelKey::ScoreEditor.name();
+    legacy.rails.retain(|r| r.panel != mixer_name);
+    legacy
+        .closed
+        .retain(|r| r.panel != mixer_name && r.panel != score_editor_name);
+    for region in &mut legacy.regions {
+        if let Some(Node::Tabs { panels, active }) = &mut region.tree {
+            panels.retain(|p| p != mixer_name && p != score_editor_name);
+            *active = (*active).min(panels.len().saturating_sub(1));
+        }
+        if region
+            .tree
+            .as_ref()
+            .is_some_and(|t| matches!(t, Node::Tabs { panels, .. } if panels.is_empty()))
+        {
+            region.tree = None;
+            if region.edge != DockPlacement::Center {
+                region.open = false;
+            }
+        }
+    }
+    legacy.closed.push(
+        serde_json::from_value(json!({
+            "panel": score_editor_name,
+            "edge": DockPlacement::Bottom,
+            "peers": [score_editor_name],
+            "active": score_editor_name,
+            "neighbor": null,
+        }))
+        .unwrap(),
+    );
+    let legacy_json = serde_json::to_string(&legacy).unwrap();
+    assert!(!legacy_json.contains(mixer_name));
+    main.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    cx.update(|cx| {
+        storage::save(
+            cx,
+            "project",
+            serde_json::to_vec(&Envelope {
+                version: VERSION,
+                layout: Some(legacy),
+            })
+            .unwrap(),
+        )
+    });
+
+    let (restored, mut view) = project(cx);
+    cx.read(|cx| {
+        let s = restored.read(cx);
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(
+            locate_edge(s, id(&restored, PanelKey::Output, cx), cx),
+            DockPlacement::Left
+        );
+        assert_eq!(
+            Layout::capture(s, cx).unwrap().regions[1].extent,
+            left_extent
+        );
+        assert!(
+            s.rail_origins(cx)
+                .iter()
+                .any(|(p, o)| *p == id(&restored, PanelKey::Properties, cx)
+                    && o.slot.placement == DockPlacement::Right)
+        );
+        assert!(
+            s.frames
+                .host(id(&restored, PanelKey::Orchestra, cx))
+                .is_some()
+        );
+        let Playback::Project(p) = &s.playback else {
+            unreachable!()
+        };
+        assert!(!p.read(cx).history().unwrap().dirty());
+    });
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let s = restored.read(cx);
+        assert_eq!(
+            locate_edge(s, id(&restored, PanelKey::ScoreEditor, cx), cx),
+            DockPlacement::Bottom
+        );
+    });
+    view.dispatch_action(crate::ShowMixer);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let s = restored.read(cx);
+        assert_eq!(
+            locate_edge(s, id(&restored, PanelKey::Mixer, cx), cx),
+            DockPlacement::Bottom
+        );
+        assert!(locations::selected(
+            s.area.read(cx),
+            id(&restored, PanelKey::Mixer, cx)
+        ));
+    });
+}
+
+#[gpui::test]
+fn saved_v1_layout_with_mixer_and_output_on_bottom_rail_restores_order_and_extents(
+    cx: &mut TestAppContext,
+) {
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (_dir, shell, mut main) = no_phrase_project(cx);
+    let [mixer, output] =
+        cx.read(|cx| [PanelKey::Mixer, PanelKey::Output].map(|k| id(&shell, k, cx)));
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let bottom: Vec<_> = s
+            .rail_items(cx)
+            .into_iter()
+            .filter(|&(_, edge, _)| edge == DockPlacement::Bottom)
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(bottom, vec![mixer, output]);
+        assert!(!s.area.read(cx).is_dock_open(DockPlacement::Bottom));
+    });
+    // Set a known bottom extent while docked, then park Mixer then Output back onto the rail.
+    main.dispatch_action(crate::ShowOutput);
+    main.run_until_parked();
+    change(&shell, &mut main, |s, w, cx| {
+        s.resize_group(output, Some(28.), w, cx)
+    });
+    change(&shell, &mut main, |s, w, cx| {
+        s.minimize(output, false, w, cx)
+    });
+    // The Score Object Editor remains docked after Output is minimized, so
+    // explicitly collapse that dock before capturing the intended layout.
+    change(&shell, &mut main, |s, w, cx| {
+        s.area.update(cx, |area, cx| {
+            if area.is_dock_open(DockPlacement::Bottom) {
+                area.toggle_dock(DockPlacement::Bottom, w, cx);
+            }
+        });
+    });
+    // Reorder saved rail to [Mixer, Output] explicitly via restore after saving.
+    let saved = cx.read(|cx| {
+        let mut layout = Layout::capture(shell.read(cx), cx).unwrap();
+        let mixer_pos = layout
+            .rails
+            .iter()
+            .position(|r| r.panel == PanelKey::Mixer.name())
+            .unwrap();
+        let output_pos = layout
+            .rails
+            .iter()
+            .position(|r| r.panel == PanelKey::Output.name())
+            .unwrap();
+        if mixer_pos > output_pos {
+            layout.rails.swap(mixer_pos, output_pos);
+        }
+        layout
+    });
+    let bottom_extent = saved.regions[3].extent;
+    assert!(
+        !saved.regions[3].open,
+        "expected a collapsed saved bottom dock"
+    );
+    assert_eq!(
+        saved
+            .rails
+            .iter()
+            .filter(|r| r.edge == DockPlacement::Bottom)
+            .map(|r| r.panel.as_str())
+            .collect::<Vec<_>>(),
+        vec![PanelKey::Mixer.name(), PanelKey::Output.name()]
+    );
+    cx.update(|cx| {
+        storage::save(
+            cx,
+            "project",
+            serde_json::to_vec(&Envelope {
+                version: VERSION,
+                layout: Some(saved),
+            })
+            .unwrap(),
+        )
+    });
+
+    let (_dir2, restored, _) = no_phrase_project(cx);
+    cx.read(|cx| {
+        let s = restored.read(cx);
+        let [new_mixer, new_output] =
+            [PanelKey::Mixer, PanelKey::Output].map(|k| id(&restored, k, cx));
+        let bottom: Vec<_> = s
+            .rail_items(cx)
+            .into_iter()
+            .filter(|&(_, edge, _)| edge == DockPlacement::Bottom)
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(bottom, vec![new_mixer, new_output]);
+        assert!(
+            !s.area.read(cx).is_dock_open(DockPlacement::Bottom),
+            "expected restored bottom dock collapsed"
+        );
+        assert!(
+            bottom_extent.is_some(),
+            "expected resized bottom extent to persist"
+        );
+        assert_eq!(
+            Layout::capture(s, cx).unwrap().regions[3].extent,
+            bottom_extent
+        );
+        let Playback::Project(p) = &s.playback else {
+            unreachable!()
+        };
+        assert!(!p.read(cx).history().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+fn reset_layout_restores_defaults_and_preserves_unsaved_edits_and_history(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (_dir, shell, mut view) = no_phrase_project(cx);
+    let [output, orchestra, properties] = cx.read(|cx| {
+        [PanelKey::Output, PanelKey::Orchestra, PanelKey::Properties].map(|k| id(&shell, k, cx))
+    });
+    // Customize docks and select a different center tab.
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
+    change(&shell, &mut view, |s, w, cx| {
+        s.move_panels(output, false, DockPlacement::Left, w, cx)
+    });
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
+    change(&shell, &mut view, |s, w, cx| {
+        s.minimize(properties, false, w, cx)
+    });
+    // Make a committed undoable edit (dirty history) and a pending unsaved draft edit.
+    let project_entity = view.update(|w, cx| {
+        let (p, title) = {
+            let Playback::Project(p) = &shell.read(cx).playback else {
+                unreachable!()
+            };
+            let d = p.read(cx).draft.as_ref().unwrap();
+            (p.clone(), d.title.clone())
+        };
+        title.update(cx, |e, cx| e.set_value("Renamed Project", w, cx));
+        shell.update(cx, |s, cx| {
+            s.project_command(crate::project::Command::Apply, w, cx);
+        });
+        p
+    });
+    view.run_until_parked();
+    let title_draft = view.update(|w, cx| {
+        let title = project_entity
+            .read(cx)
+            .draft
+            .as_ref()
+            .unwrap()
+            .title
+            .clone();
+        title.update(cx, |e, cx| e.set_value("Unsaved Rename", w, cx));
+        title
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(project_entity.read(cx).history().unwrap().dirty());
+        assert!(
+            project_entity
+                .read(cx)
+                .history()
+                .unwrap()
+                .undo_label()
+                .is_some()
+        );
+        assert!(project_entity.read(cx).pending(cx));
+    });
+    let undo_label = cx.read(|cx| {
+        project_entity
+            .read(cx)
+            .history()
+            .unwrap()
+            .undo_label()
+            .map(str::to_owned)
+    });
+
+    view.dispatch_action(crate::ResetLayout);
+    view.run_until_parked();
+
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let area = s.area.read(cx);
+        let [score, project_props, mixer, output] = [
+            PanelKey::Score,
+            PanelKey::ProjectProperties,
+            PanelKey::Mixer,
+            PanelKey::Output,
+        ]
+        .map(|k| id(&shell, k, cx));
+        assert!(!area.has_dock(DockPlacement::Left));
+        assert!(!area.is_dock_open(DockPlacement::Bottom));
+        assert!(locations::selected(area, score));
+        assert_eq!(locate_edge(s, project_props, cx), DockPlacement::Center);
+        assert!(locations::locate(area, orchestra).is_none());
+        let bottom: Vec<_> = s
+            .rail_items(cx)
+            .into_iter()
+            .filter(|&(_, edge, _)| edge == DockPlacement::Bottom)
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(bottom, vec![mixer, output]);
+        assert!(project_entity.read(cx).pending(cx));
+        assert_eq!(
+            project_entity.read(cx).draft.as_ref().unwrap().title,
+            title_draft
+        );
+        assert_eq!(title_draft.read(cx).value().as_ref(), "Unsaved Rename");
+        let history = project_entity.read(cx).history().unwrap();
+        assert!(history.dirty());
+        assert_eq!(history.undo_label(), undo_label.as_deref());
     });
 }

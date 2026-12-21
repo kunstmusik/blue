@@ -127,14 +127,21 @@ impl Timeline {
         let first_group = if !nested
             && self.groups.len() == 1
             && self.groups[0].kind == "poly"
-            && matches!(self.groups[0].name.as_str(), "" | "SoundObject Layer Group")
-        {
+            && matches!(
+                self.groups[0].name.as_str(),
+                "" | "Score" | "SoundObject Layer Group"
+            ) {
             let group = &self.groups[0];
+            let title = if group.name.is_empty() {
+                "SoundObject Layer Group".to_owned()
+            } else {
+                group.name.clone()
+            };
             Some((
                 NoteProcessorTarget::Group {
                     target: group.key.to_opaque_id(),
                 },
-                "SoundObject Layer Group".to_owned(),
+                title,
             ))
         } else {
             None

@@ -130,6 +130,11 @@ impl Workbench {
             .collect()
     }
 
+    pub(super) fn rail_label(&self, id: PanelId, cx: &App) -> &'static str {
+        self.pane_by_id(id)
+            .map_or("", |pane| pane.read(cx).key.rail_label())
+    }
+
     pub(super) fn slideout(
         &self,
         cx: &App,

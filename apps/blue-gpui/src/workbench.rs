@@ -913,9 +913,20 @@ impl Workbench {
             inspector.active = false;
             self.refresh_inspector(window, cx);
         }
-        // Offer the bottom slideout on mixer projects while keeping the
-        // existing score layout for projects that have no active mixer.
-        let offer_mixer = self.mixer.as_ref().is_some_and(|v| v.read(cx).enabled());
+        // Offer the bottom slideout on mixer projects and on projects that
+        // collapse the bottom dock to the rail (no auto-selected GenericScore
+        // phrase), while avoiding an extra bottom rail under an auto-opened
+        // Score Object Editor at high zoom.
+        let no_phrase_rail = matches!(
+            &self.playback,
+            Playback::Project(p)
+                if p.read(cx).history().is_some()
+                    && p.read(cx).selected_phrase().is_none()
+        ) && self.score_panel().is_some();
+        let offer_mixer = self
+            .mixer
+            .as_ref()
+            .is_some_and(|v| v.read(cx).enabled() || no_phrase_rail);
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
             area.remove_dock(DockPlacement::Left, window, cx);
