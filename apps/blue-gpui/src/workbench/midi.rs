@@ -88,7 +88,13 @@ pub(super) struct Midi {
     pick: Option<(u64, Scope)>,
     last_pick: u64,
     devices: devices::Panel,
+    physical_routing_status: Option<String>,
     _project: Subscription,
+}
+
+fn describe_physical_routing(project: &ProjectEditor) -> Option<String> {
+    let document = project.history()?.document();
+    Some(project.midi_routing.physical_status(document))
 }
 
 impl Midi {
@@ -101,9 +107,11 @@ impl Midi {
         let current = project.read(cx);
         let stamp = Stamp::read(current);
         let values = snapshot(current);
+        let physical_routing_status = describe_physical_routing(current);
         let subscription = cx.observe(&project, |view, _, cx| {
             let stamp = Stamp::read(view.project.read(cx));
             view.reconcile_physical_input(stamp.as_ref(), cx);
+            view.physical_routing_status = describe_physical_routing(view.project.read(cx));
             if stamp != view.stamp {
                 view.refresh(cx);
                 view.field = None;
@@ -122,6 +130,7 @@ impl Midi {
             pick: None,
             last_pick: 0,
             devices: devices::Panel::default(),
+            physical_routing_status,
             _project: subscription,
         }
     }

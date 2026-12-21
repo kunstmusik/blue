@@ -19,7 +19,7 @@ mod macos;
 #[cfg(test)]
 mod tests;
 
-use crate::engine::input::{Port, Press};
+use crate::engine::input::{Port, Press, routing::Routing};
 use blue_data::project::ProjectDocument;
 use gpui_kit::{BackgroundExecutor, Task};
 #[cfg(all(
@@ -36,6 +36,7 @@ use macos as backend;
 #[cfg(any(target_os = "macos", test))]
 use message::Message;
 use std::{
+    collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -97,7 +98,7 @@ pub(in crate::workbench) struct Session {
     state: Arc<Mutex<State>>,
     cancelled: Arc<AtomicBool>,
     worker: thread::Thread,
-    voices: Arc<Mutex<Voices<Press>>>,
+    voices: Arc<Mutex<Voices<Arc<Press>>>>,
 }
 
 impl Session {
@@ -107,13 +108,14 @@ impl Session {
         device: Device,
         document: ProjectDocument,
         port: Port,
+        routing: Routing,
     ) -> Result<Self, String> {
         if cfg!(test) {
             return Err("Tests use a simulated MIDI input device.".into());
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (device, document, port);
+            let _ = (device, document, port, routing);
             Err(UNSUPPORTED.into())
         }
         #[cfg(target_os = "macos")]
@@ -135,7 +137,9 @@ impl Session {
                 .spawn(move || {
                     let mut reader = None;
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let target = exact_channel(&document)?;
+                        let voice = document
+                            .midi_input_assignment()
+                            .map_err(|error| error.to_string())?;
                         if stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
@@ -146,9 +150,15 @@ impl Session {
                         if let Ok(mut state) = report.lock() {
                             *state = State::Listening;
                         }
-                        run(source, &output, &document, target, &stop, &held, || {
-                            thread::park_timeout(TICK)
-                        })
+                        run(
+                            source,
+                            &output,
+                            &document,
+                            |channel| routing.resolve(&voice, channel).ok(),
+                            &stop,
+                            &held,
+                            || thread::park_timeout(TICK),
+                        )
                     }))
                     .unwrap_or_else(|_| Err("The MIDI input worker stopped unexpectedly.".into()));
                     // Publish the terminal state before closing the native port.
@@ -207,16 +217,6 @@ fn release<Held>(held: &Mutex<Voices<Held>>) {
         .clear();
 }
 
-fn exact_channel(document: &ProjectDocument) -> Result<u8, String> {
-    let target = document
-        .midi_input_target()
-        .map_err(|error| error.to_string())?;
-    u8::try_from(target)
-        .ok()
-        .filter(|target| (1..=16).contains(target))
-        .ok_or("The input instrument must have an ID from 1 to 16 to receive physical MIDI.".into())
-}
-
 #[cfg(any(target_os = "macos", test))]
 trait Adapter {
     /// A failed read ends this source generation and releases all its notes.
@@ -227,31 +227,33 @@ trait Adapter {
 trait Sink {
     type Held;
     fn ready(&self) -> bool;
-    fn press(&self, target: u32, pitch: f64, velocity: f64) -> Result<Self::Held, String>;
+    fn press(&self, target: u32, key: u8, pitch: f64, velocity: f64) -> Result<Self::Held, String>;
 }
 
 #[cfg(target_os = "macos")]
 impl Sink for Port {
-    type Held = Press;
+    type Held = Arc<Press>;
 
     fn ready(&self) -> bool {
         Port::ready(self)
     }
 
-    fn press(&self, target: u32, pitch: f64, velocity: f64) -> Result<Press, String> {
-        Port::press(self, target, pitch, velocity)
+    fn press(&self, target: u32, key: u8, pitch: f64, velocity: f64) -> Result<Self::Held, String> {
+        self.press_midi(target, key, pitch, velocity)
     }
 }
 
 struct Voices<Held> {
-    notes: [std::collections::VecDeque<Held>; 128],
+    // An inaudible attack still owns its place in the source's FIFO. Its
+    // release must not consume a newer sounding attack of the same key.
+    notes: BTreeMap<(u8, u8), VecDeque<Option<Held>>>,
     count: usize,
 }
 
 impl<Held> Default for Voices<Held> {
     fn default() -> Self {
         Self {
-            notes: std::array::from_fn(|_| Default::default()),
+            notes: BTreeMap::new(),
             count: 0,
         }
     }
@@ -259,10 +261,28 @@ impl<Held> Default for Voices<Held> {
 
 impl<Held> Voices<Held> {
     fn clear(&mut self) {
-        for note in &mut self.notes {
-            note.clear();
-        }
+        self.notes.clear();
         self.count = 0;
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn clear_channel(&mut self, channel: u8) {
+        self.notes.retain(|(source, _), _| *source != channel);
+        self.count = self.notes.values().map(VecDeque::len).sum();
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn release_note(&mut self, channel: u8, key: u8) {
+        if let std::collections::btree_map::Entry::Occupied(mut entry) =
+            self.notes.entry((channel, key))
+        {
+            if entry.get_mut().pop_front().is_some() {
+                self.count -= 1;
+            }
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
     }
 }
 
@@ -271,7 +291,7 @@ fn run<S: Sink>(
     adapter: &mut impl Adapter,
     sink: &S,
     document: &ProjectDocument,
-    target: u8,
+    resolve: impl Fn(u8) -> Option<u32>,
     cancelled: &AtomicBool,
     held: &Mutex<Voices<S::Held>>,
     mut wait: impl FnMut(),
@@ -293,9 +313,6 @@ fn run<S: Sink>(
         }
         adapter.drain(&mut events)?;
         for message in events.drain(..) {
-            if !message.applies_to(target) {
-                continue;
-            }
             let mut bank = held
                 .lock()
                 .map_err(|_| "MIDI voice state is unavailable.")?;
@@ -303,26 +320,31 @@ fn run<S: Sink>(
                 return Ok(());
             }
             match message {
-                Message::AllNotesOff { .. } | Message::Reset => bank.clear(),
-                Message::NoteOff { key, .. } => {
-                    if bank.notes[usize::from(key)].pop_front().is_some() {
-                        bank.count -= 1;
-                    }
-                }
-                Message::NoteOn { key, velocity, .. } => {
+                Message::AllNotesOff { channel } => bank.clear_channel(channel),
+                Message::Reset => bank.clear(),
+                Message::NoteOff { channel, key } => bank.release_note(channel, key),
+                Message::NoteOn {
+                    channel,
+                    key,
+                    velocity,
+                } => {
                     if bank.count >= MAX_HELD {
                         return Err(
-                            "Too many active physical MIDI notes. Input was stopped.".into()
+                            "Too many unreleased physical MIDI presses. Input was stopped.".into(),
                         );
                     }
-                    let (pitch, velocity) = document
-                        .map_midi_input(key, velocity)
-                        .map_err(|error| error.to_string())?;
-                    bank.notes[usize::from(key)].push_back(sink.press(
-                        u32::from(target),
-                        pitch,
-                        velocity,
-                    )?);
+                    let press = if let Some(target) = resolve(channel) {
+                        let (pitch, velocity) = document
+                            .map_midi_input(key, velocity)
+                            .map_err(|error| error.to_string())?;
+                        Some(sink.press(target, key, pitch, velocity)?)
+                    } else {
+                        None
+                    };
+                    bank.notes
+                        .entry((channel, key))
+                        .or_default()
+                        .push_back(press);
                     bank.count += 1;
                 }
             }

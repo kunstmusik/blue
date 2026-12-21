@@ -390,13 +390,13 @@ impl BlueLive {
         let scope = scope.clone();
         let mouse_scope = scope.clone();
         let context_scope = scope.clone();
-        let actions = self.cell_actions(view, &slot);
         let toggle = cell.map(|cell| BlueLiveEdit::SetEnabled {
             id: cell.id.clone(),
             enabled: !enabled,
         });
         let target = cell.map_or_else(|| Target::Empty(slot), |cell| Target::Cell(cell.id.clone()));
         let right_target = target.clone();
+        let menu_target = target.clone();
         let weak = cx.weak_entity();
         div()
             .id(SharedString::from(format!("blue-live-cell-{column}-{row}")))
@@ -444,8 +444,28 @@ impl BlueLive {
                     }
                 }
             }))
-            .context_menu(move |menu, _, _| {
-                menu_entries(menu, actions.clone(), context_scope.clone(), weak.clone())
+            .context_menu(move |menu, window, cx| {
+                let Some(panel) = weak.upgrade() else {
+                    return menu;
+                };
+                let cells = {
+                    let panel = panel.read(cx);
+                    if !panel.current(&context_scope, window, cx) {
+                        return menu;
+                    }
+                    let Some(view) = &panel.projection else {
+                        return menu;
+                    };
+                    panel.cell_menu(view, slot, cx)
+                };
+                cells.render(
+                    menu,
+                    context_scope.clone(),
+                    menu_target.clone(),
+                    weak.clone(),
+                    window,
+                    cx,
+                )
             })
     }
 
@@ -475,109 +495,184 @@ impl BlueLive {
         true
     }
 
-    fn cell_actions(&self, view: &Projection, slot: &BlueLiveSlot) -> Vec<(&'static str, Action)> {
-        let edit = |edit| Action::Edit(edit);
-        let mut actions = Vec::new();
-        if let Some(cell) = view.cell(slot) {
-            let id = &cell.id;
-            if cell.score_text.is_some() {
-                actions.push(("Edit GenericScore", Action::EditScore(id.clone())));
-            }
+    fn cell_menu(&self, view: &Projection, slot: BlueLiveSlot, cx: &App) -> CellMenu {
+        let cell = view.cell(&slot);
+        let expected_id = cell.map(|cell| cell.id.clone());
+        let add = BlueLiveSoundType::ALL
+            .into_iter()
+            .map(|object_type| {
+                (
+                    object_type.label(),
+                    Action::Edit(BlueLiveEdit::CreateSoundObject {
+                        slot,
+                        object_type,
+                        expected_id: expected_id.clone(),
+                    }),
+                )
+            })
+            .collect();
+        let copyable = cell.filter(|cell| BlueLiveSoundType::from_kind(&cell.kind).is_some());
+        let mut groups = vec![
+            vec![(
+                "Remove",
+                cell.map(|cell| {
+                    Action::Edit(BlueLiveEdit::Clear {
+                        id: cell.id.clone(),
+                    })
+                }),
+            )],
+            vec![
+                ("Cut", copyable.map(|cell| Action::Cut(cell.id.clone()))),
+                ("Copy", copyable.map(|cell| Action::Copy(cell.id.clone()))),
+                ("Paste", self.paste_action(slot, cell, cx)),
+                (
+                    "Copy to Clips…",
+                    copyable.map(|cell| Action::CopyToClips(cell.id.clone())),
+                ),
+            ],
+            vec![
+                (
+                    "Insert Row Before",
+                    enabled(BlueLiveEdit::InsertRow { index: slot.row }),
+                ),
+                (
+                    "Insert Row After",
+                    enabled(BlueLiveEdit::InsertRow {
+                        index: slot.row + 1,
+                    }),
+                ),
+                (
+                    "Remove Row",
+                    (view.data.rows > 1)
+                        .then_some(Action::Edit(BlueLiveEdit::RemoveRow { index: slot.row })),
+                ),
+            ],
+            vec![
+                (
+                    "Insert Column Before",
+                    enabled(BlueLiveEdit::InsertColumn { index: slot.column }),
+                ),
+                (
+                    "Insert Column After",
+                    enabled(BlueLiveEdit::InsertColumn {
+                        index: slot.column + 1,
+                    }),
+                ),
+                (
+                    "Remove Column",
+                    (view.data.columns > 1).then_some(Action::Edit(BlueLiveEdit::RemoveColumn {
+                        index: slot.column,
+                    })),
+                ),
+            ],
+        ];
+        if let Some(cell) = cell {
             let label = if cell.enabled { "Disable" } else { "Enable" };
-            actions.push((
+            let mut editor = Vec::new();
+            if cell.score_text.is_some() {
+                editor.push((
+                    "Edit GenericScore",
+                    Some(Action::EditScore(cell.id.clone())),
+                ));
+            }
+            if !cell.kind.is_empty() {
+                editor.push(("Rename…", Some(Action::Rename(cell.id.clone()))));
+            }
+            editor.push((
                 label,
-                edit(BlueLiveEdit::SetEnabled {
-                    id: id.clone(),
+                enabled(BlueLiveEdit::SetEnabled {
+                    id: cell.id.clone(),
                     enabled: !cell.enabled,
                 }),
             ));
-            if cell.score_text.is_some() {
-                actions.push(("Copy", Action::Copy(id.clone())));
-            }
-            actions.push(("Clear Cell", edit(BlueLiveEdit::Clear { id: id.clone() })));
-        } else {
-            actions.push((
-                "Add GenericScore",
-                edit(BlueLiveEdit::Create { slot: *slot }),
-            ));
-            if let Some(xml) = self.copy.as_ref() {
-                actions.push((
-                    "Paste",
-                    edit(BlueLiveEdit::Paste {
-                        xml: xml.clone(),
-                        slot: *slot,
-                    }),
-                ));
-            }
+            groups.push(editor);
         }
-        actions.extend([
-            (
-                "Insert Row Before",
-                edit(BlueLiveEdit::InsertRow { index: slot.row }),
-            ),
-            (
-                "Insert Row After",
-                edit(BlueLiveEdit::InsertRow {
-                    index: slot.row + 1,
-                }),
-            ),
-        ]);
-        if view.data.rows > 1 {
-            actions.push((
-                "Remove Row",
-                edit(BlueLiveEdit::RemoveRow { index: slot.row }),
-            ));
-        }
-        actions.extend([
-            (
-                "Insert Column Before",
-                edit(BlueLiveEdit::InsertColumn { index: slot.column }),
-            ),
-            (
-                "Insert Column After",
-                edit(BlueLiveEdit::InsertColumn {
-                    index: slot.column + 1,
-                }),
-            ),
-        ]);
-        if view.data.columns > 1 {
-            actions.push((
-                "Remove Column",
-                edit(BlueLiveEdit::RemoveColumn { index: slot.column }),
-            ));
-        }
-        actions
+        CellMenu { add, groups }
     }
 }
 
-fn menu_entries(
-    mut menu: PopupMenu,
-    entries: Vec<(&'static str, Action)>,
-    scope: Scope,
-    view: WeakEntity<BlueLive>,
-) -> PopupMenu {
-    for (label, action) in entries {
-        let scope = scope.clone();
-        let view = view.clone();
-        menu = menu.item(
-            PopupMenuItem::element(move |_, _| {
-                div()
-                    .debug_selector(move || format!("blue-live-menu-{label}"))
-                    .child(label)
-            })
-            .accessibility_label(label)
-            .on_click(move |_, window, cx| {
-                let action = action.clone();
-                let scope = scope.clone();
-                let view = view.clone();
-                let host = window.window_handle();
-                cx.defer(move |cx| {
-                    let _ = host.update(cx, |_, window, cx| {
-                        let _ = view.update(cx, |panel, cx| panel.act(&scope, action, window, cx));
-                    });
-                });
-            }),
-        );
+fn enabled(edit: BlueLiveEdit) -> Option<Action> {
+    Some(Action::Edit(edit))
+}
+
+struct CellMenu {
+    add: Vec<(&'static str, Action)>,
+    groups: Vec<Vec<(&'static str, Option<Action>)>>,
+}
+
+impl CellMenu {
+    fn render(
+        self,
+        menu: PopupMenu,
+        scope: Scope,
+        target: Target,
+        view: WeakEntity<BlueLive>,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let add = self.add;
+        let mut menu = menu.submenu("Add SoundObject", window, cx, {
+            let scope = scope.clone();
+            let target = target.clone();
+            let view = view.clone();
+            move |mut menu, _, _| {
+                for (label, action) in &add {
+                    menu = menu.item(menu_item(
+                        label,
+                        Some(action.clone()),
+                        &scope,
+                        &target,
+                        &view,
+                    ));
+                }
+                menu
+            }
+        });
+        for (index, group) in self.groups.into_iter().enumerate() {
+            if index != 0 {
+                menu = menu.separator();
+            }
+            for (label, action) in group {
+                menu = menu.item(menu_item(label, action, &scope, &target, &view));
+            }
+        }
+        menu
     }
-    menu
+}
+
+fn menu_item(
+    label: &'static str,
+    action: Option<Action>,
+    scope: &Scope,
+    target: &Target,
+    view: &WeakEntity<BlueLive>,
+) -> PopupMenuItem {
+    let scope = scope.clone();
+    let target = target.clone();
+    let view = view.clone();
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .debug_selector(move || format!("blue-live-menu-{label}"))
+            .child(label)
+    })
+    .accessibility_label(label)
+    .disabled(action.is_none())
+    .on_click(move |_, window, cx| {
+        let Some(action) = action.clone() else {
+            return;
+        };
+        let scope = scope.clone();
+        let target = target.clone();
+        let view = view.clone();
+        let host = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = host.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |panel, cx| {
+                    if panel.target.as_ref() == Some(&target) {
+                        panel.act(&scope, action, window, cx);
+                    }
+                });
+            });
+        });
+    })
 }

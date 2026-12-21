@@ -7,8 +7,8 @@ pub(super) mod orchestra;
 use super::RuntimeScoreProfile;
 
 use crate::project::{
-    CompileError, MAX_SCHEDULED_PFIELDS, PianoNoteKey, PlacementKey, ProjectDocument,
-    RenderCsdResult,
+    AssignmentKey, CompileError, MAX_SCHEDULED_PFIELDS, PianoNoteKey, PlacementKey,
+    ProjectDocument, RenderCsdResult,
     instrument::{BSB, GENERIC},
 };
 use serde::{Serialize, Serializer};
@@ -193,6 +193,34 @@ impl ProjectDocument {
             ));
         }
         Ok(graph.target)
+    }
+
+    /// The exact authored assignment behind the current managed-input profile.
+    pub fn midi_input_assignment(&self) -> Result<(AssignmentKey, u32), CompileError> {
+        let project = self.compilable()?;
+        if project
+            .score
+            .track_instruments()
+            .any(|(_, voice)| voice.enabled())
+        {
+            return Err(CompileError::new(
+                "/blueData/score/trackLayerGroup",
+                "Track instruments are unavailable in managed Project Audio.",
+            ));
+        }
+        let target = self.midi_input_target()?;
+        let (_, &key) = project
+            .assignment
+            .iter()
+            .zip(self.identities.assignments())
+            .find(|(assignment, _)| assignment.enabled && assignment.number() == Some(target))
+            .ok_or_else(|| {
+                CompileError::new(ORCHESTRA, "The managed input assignment is unavailable.")
+            })?;
+        Ok((
+            AssignmentKey::new(&Arc::from(self.document.as_str()), key),
+            target,
+        ))
     }
 
     pub(in crate::project) fn blue_live_fixed_voice(&self) -> Result<(u32, usize), CompileError> {

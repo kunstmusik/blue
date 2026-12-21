@@ -2677,3 +2677,45 @@ Blue SHALL show stream settings for a selected MIDI file and open an independent
 
 - **WHEN** valid settings are confirmed
 - **THEN** the new project contains the selected layered notes and tempo, ready for ordinary editing and undo
+
+### Requirement: Focused performance input
+
+Blue SHALL route Virtual Keyboard and managed hardware through an explicit direct or focused destination, declining unavailable targets.
+
+#### Scenario: Focused assignment
+
+- **WHEN** the selected instrument is admitted in the current run
+- **THEN** play and release use the resolved target and original press
+
+#### Scenario: No eligible target
+
+- **WHEN** the selected target is unavailable
+- **THEN** focus mode reports the limitation without sounding another instrument
+
+### Requirement: Live Space authoring and Score clipboard
+
+Blue SHALL support shared single-object clipboard actions and typed Live Space cell edits with fresh identities and reset trigger state.
+
+#### Scenario: Paste
+
+- **WHEN** a compatible object is pasted into a live cell
+- **THEN** the copy has independent identity and starts disabled
+
+#### Scenario: Cut
+
+- **WHEN** the user cuts an occupied cell
+- **THEN** one Undo restores the source and its bindings
+
+### Requirement: Copy Live Space material to Clips
+
+Blue SHALL allow a supported Blue Live object to be copied to a chosen Track and scene with the Clips destination dialog.
+
+#### Scenario: Scene transfer
+
+- **WHEN** the user confirms a valid target
+- **THEN** an independent clip is added and the Live Space object stays intact
+
+#### Scenario: Stale selection
+
+- **WHEN** the project or slot has changed
+- **THEN** the transfer cannot overwrite the new contents

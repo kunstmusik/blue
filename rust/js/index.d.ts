@@ -220,8 +220,27 @@ export type BlueLiveSnapshot = {
   repeatEnabled: boolean;
   liveCodeText: string;
 };
+export type BlueLiveSoundType =
+  | 'external'
+  | 'genericScore'
+  | 'jMask'
+  | 'machine'
+  | 'patternObject'
+  | 'pianoRoll'
+  | 'pythonObject'
+  | 'javaScriptObject'
+  | 'trackerObject';
 export type BlueLiveEdit =
   | { kind: 'create'; slot: BlueLiveSlot }
+  | {
+      kind: 'createSoundObject';
+      slot: BlueLiveSlot;
+      objectType: BlueLiveSoundType;
+      expectedId: string | null;
+    }
+  | { kind: 'replaceFromXml'; slot: BlueLiveSlot; xml: string; expectedId: string | null }
+  | { kind: 'rename'; id: string; name: string }
+  | { kind: 'cut'; id: string }
   | { kind: 'paste'; xml: string; slot: BlueLiveSlot }
   | { kind: 'setEnabled'; id: string; enabled: boolean }
   | { kind: 'setScoreText'; id: string; text: string }

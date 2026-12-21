@@ -498,7 +498,7 @@ pub(in crate::project::score) fn has_instance(node: ScoreNode<'_>) -> bool {
     ) || node.stored_children().any(has_instance)
 }
 
-fn ensure_detached(object: &Object) -> Result<(), EditError> {
+pub(in crate::project::score) fn ensure_detached(object: &Object) -> Result<(), EditError> {
     if has_instance(ScoreNode(ScoreNodeKind::Placement(object)))
         || !automation_ids(object).is_empty()
     {

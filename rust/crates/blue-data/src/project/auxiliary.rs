@@ -8,6 +8,7 @@ mod editing;
 pub(super) use editing::BlueLiveAction;
 pub use editing::{
     BlueLiveCell, BlueLiveEdit, BlueLivePatch, BlueLiveSet, BlueLiveSlot, BlueLiveSnapshot,
+    BlueLiveSoundType,
 };
 mod trigger;
 pub use trigger::{BlueLiveBatch, BlueLiveNote, BlueLiveTrigger, BlueLiveTriggerRequest};

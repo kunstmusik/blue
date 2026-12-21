@@ -559,6 +559,17 @@ impl ProjectEditor {
         if !self.matches_target(target) {
             self.build_draft(Some(target), None, window, cx);
         }
+        if let Target::Instrument(id) = target
+            && self.selected_instrument() == Some(id.as_str())
+            && let Some(key) = self
+                .history()
+                .and_then(|history| history.document().assignment_key(id))
+            && self
+                .midi_routing
+                .focus(crate::engine::input::routing::FocusedTarget::Orchestra(key))
+        {
+            cx.notify();
+        }
         if let Target::Score(id) = target {
             self.session.selected = vec![id.clone()];
             self.focus_score(window, cx);

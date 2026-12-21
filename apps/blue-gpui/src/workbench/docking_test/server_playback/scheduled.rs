@@ -310,6 +310,16 @@ fn check_gated_input(cx: &mut TestAppContext, audition: bool) {
         cx.update(|_, cx| assert!(shell.read(cx).can_audition(cx)));
         cx.dispatch_action(crate::ShowScoreEditor);
     } else {
+        cx.update(|window, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!("expected editable project");
+            };
+            let project = project.clone();
+            let id = project.read(cx).instruments()[0].id.clone();
+            project.update(cx, |project, cx| {
+                project.accept_selection(&crate::project::Target::Instrument(id), window, cx);
+            });
+        });
         cx.dispatch_action(crate::ShowVirtualKeyboard);
     }
     cx.run_until_parked();

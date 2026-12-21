@@ -302,3 +302,162 @@ fn empty_enabled_legacy_cell_does_not_submit_notes() {
             .is_empty()
     );
 }
+
+#[test]
+fn typed_live_families_persist_without_changing_trigger_admission() {
+    use blue_data::project::BlueLiveSoundType;
+    let mut doc = load(FIXTURE);
+    let mut earlier = None;
+    for kind in BlueLiveSoundType::ALL {
+        let inverse = edit(
+            &mut doc,
+            BlueLiveEdit::CreateSoundObject {
+                slot: slot(0, 0),
+                object_type: kind,
+                expected_id: earlier.clone(),
+            },
+        );
+        let state = doc.blue_live().unwrap();
+        let cell = &state.cells[0];
+        assert_eq!(BlueLiveSoundType::from_kind(&cell.kind), Some(kind));
+        assert_ne!(Some(&cell.id), earlier.as_ref());
+        assert!(!cell.enabled);
+        let xml = save(&doc);
+        assert_eq!(save(&load(&xml)), xml);
+        let detached = doc.blue_live_object_xml(&cell.id).unwrap();
+        assert!(detached.starts_with("<soundObject"), "{detached}");
+        assert!(doc.validate_blue_live_clipboard(&detached).is_ok());
+        if kind != BlueLiveSoundType::GenericScore {
+            assert!(
+                doc.prepare_blue_live_trigger(BlueLiveTrigger::Selected(cell.id.clone()))
+                    .is_err()
+            );
+        }
+        let redo = doc.replay(&inverse).unwrap();
+        assert_eq!(
+            doc.blue_live()
+                .unwrap()
+                .cells
+                .first()
+                .map(|cell| cell.id.clone()),
+            earlier
+        );
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(save(&doc), xml);
+        earlier = Some(cell.id.clone());
+    }
+}
+
+#[test]
+fn score_live_score_exchange_uses_new_keys_and_rejects_stale_replacement() {
+    use blue_data::project::SelectionEdit;
+    let mut doc = load(FIXTURE);
+    let group = &doc.keyed_score_timeline()[0];
+    let layer = group.layers[0].key.to_opaque_id();
+    let original = group.layers[0].objects[0].key.to_opaque_id();
+    let clipboard = doc.copy_score_selection(&[original]).unwrap();
+    let xml = clipboard.entries[0].xml.clone();
+    edit(
+        &mut doc,
+        BlueLiveEdit::ReplaceFromXml {
+            xml: xml.clone(),
+            slot: slot(0, 0),
+            expected_id: None,
+        },
+    );
+    let first = doc.blue_live().unwrap().cells[0].id.clone();
+    edit(
+        &mut doc,
+        BlueLiveEdit::SetEnabled {
+            id: first.clone(),
+            enabled: true,
+        },
+    );
+    edit(
+        &mut doc,
+        BlueLiveEdit::ReplaceFromXml {
+            xml: xml.clone(),
+            slot: slot(0, 0),
+            expected_id: Some(first.clone()),
+        },
+    );
+    let second = doc.blue_live().unwrap().cells[0].clone();
+    assert_ne!(second.id, first);
+    assert!(!second.enabled);
+    let before = save(&doc);
+    let revision = doc.revision();
+    assert_eq!(
+        doc.submit(ProjectOperation::BlueLive(doc.blue_live_patch(
+            BlueLiveEdit::ReplaceFromXml {
+                xml,
+                slot: slot(0, 0),
+                expected_id: Some(first),
+            }
+        )))
+        .unwrap_err(),
+        EditError::MissingBlueLiveObject
+    );
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(save(&doc), before);
+
+    let copied = doc.copy_blue_live_selection(&second.id).unwrap();
+    let cut = edit(
+        &mut doc,
+        BlueLiveEdit::Cut {
+            id: second.id.clone(),
+        },
+    );
+    assert!(doc.blue_live().unwrap().cells.is_empty());
+    doc.replay(&cut).unwrap();
+    assert_eq!(doc.blue_live().unwrap().cells[0], second);
+    edit(
+        &mut doc,
+        BlueLiveEdit::Rename {
+            id: second.id.clone(),
+            name: "New name".into(),
+        },
+    );
+    assert_eq!(doc.blue_live().unwrap().cells[0].name, "New name");
+    let transfer = ProjectOperation::Selection(doc.selection_patch(SelectionEdit::Paste {
+        layer,
+        start: 8.,
+        clipboard: copied,
+    }));
+    let result = doc.submit(transfer).unwrap().unwrap();
+    let objects = &doc.keyed_score_timeline()[0].layers[0].objects;
+    assert_eq!(objects.len(), 2);
+    assert_ne!(objects[0].key, objects[1].key);
+    assert_eq!(objects[1].start_beat, 8.);
+    assert_ne!(objects[1].name, "New name");
+    doc.replay(&result.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline()[0].layers[0].objects.len(), 1);
+}
+
+#[test]
+fn live_copy_keeps_seconds_and_normalizes_score_clipboard_in_project_tempo() {
+    let xml=authored_xml().replacen("<score>",r#"<score><timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext>"#,1)
+        .replace(r#"<subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>"#,r#"<subjectiveDuration type="SECONDS"><totalSeconds>1.25</totalSeconds></subjectiveDuration>"#);
+    let mut doc = load(&xml);
+    let source = doc.blue_live_object_xml("selected").unwrap();
+    assert!(source.contains(r#"<subjectiveDuration type="SECONDS">"#));
+    assert_eq!(
+        doc.copy_blue_live_selection("selected").unwrap().entries[0].duration_beats,
+        2.5
+    );
+    edit(
+        &mut doc,
+        BlueLiveEdit::ReplaceFromXml {
+            slot: slot(0, 1),
+            xml: source,
+            expected_id: Some("enabled".into()),
+        },
+    );
+    let reopened = load(&save(&doc));
+    let id = &reopened.blue_live().unwrap().cells[1].id;
+    assert!(
+        reopened
+            .blue_live_object_xml(id)
+            .unwrap()
+            .contains(r#"<subjectiveDuration type="SECONDS">"#)
+    );
+}

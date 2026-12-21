@@ -26,7 +26,10 @@ mod selection;
 mod structure;
 mod timing;
 mod timing_rows;
-use crate::{engine::Player, project::ProjectEditor};
+use crate::{
+    engine::{Player, input::routing::FocusedTarget},
+    project::ProjectEditor,
+};
 use blue_data::project::{
     AutomationRangeRow, MarkerEdit, MarkerPatch, MarkerState, ProjectOperation, Transport,
     TransportPatch,
@@ -52,7 +55,7 @@ use blue_data::project::{
 };
 use gpui_kit::{
     component::{
-        Disableable,
+        Disableable, WindowExt,
         button::{Button, ButtonVariants},
         tooltip::Tooltip,
     },
@@ -954,6 +957,12 @@ impl Timeline {
         } else {
             blank.into_any_element()
         };
+        let midi_target =
+            (section.kind == "tracks").then(|| FocusedTarget::Track(layer.key.clone()));
+        let midi_focused = midi_target.as_ref().is_some_and(|target| {
+            self.project.read(cx).midi_routing.target().as_ref() == Some(target)
+        });
+        let (host, root) = (paint.host, paint.root);
         div()
             .id(SharedString::from(layer.key.to_opaque_id()))
             .debug_selector(move || format!("timeline-layer-{g}-{l}"))
@@ -961,7 +970,46 @@ impl Timeline {
             .h(rems(row_height))
             .flex_none()
             .border_b_1()
-            .border_color(rgb(palette::LAYER_EDGE))
+            .border_color(rgb(if midi_focused {
+                palette::FOCUS
+            } else {
+                palette::LAYER_EDGE
+            }))
+            .when_some(midi_target, |row, target| {
+                row.capture_any_mouse_down(cx.listener(
+                    move |timeline, event: &MouseDownEvent, window, cx| {
+                        if event.button != MouseButton::Left
+                            || host != window.window_handle()
+                            || root.is_none()
+                            || crate::window_content_id(window, cx) != root
+                            || timeline
+                                .owner
+                                .upgrade()
+                                .and_then(|owner| owner.read(cx).timeline_host(cx))
+                                != Some(host)
+                            || window.has_active_dialog(cx)
+                            || timeline.roll_draft
+                            || timeline.mixer_draft
+                        {
+                            return;
+                        }
+                        let FocusedTarget::Track(key) = &target else {
+                            return;
+                        };
+                        timeline.project.update(cx, |project, cx| {
+                            if project.can_set_range(cx)
+                                && project
+                                    .history()
+                                    .and_then(|history| history.document().midi_track_details(key))
+                                    .is_some()
+                                && project.midi_routing.focus(target.clone())
+                            {
+                                cx.notify();
+                            }
+                        });
+                    },
+                ))
+            })
             .child(self.layer_header(
                 LayerHeader {
                     position,

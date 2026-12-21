@@ -8,7 +8,10 @@ mod tests;
 use crate::{
     engine::{
         Player,
-        input::{Port, Press},
+        input::{
+            Port, Press,
+            routing::{FocusedTarget, Mode},
+        },
     },
     project::ProjectEditor,
     style::{palette, unit},
@@ -16,7 +19,7 @@ use crate::{
 use blue_data::project::ProjectDocument;
 use controls::{Controls, Field};
 use gpui_kit::*;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 const COMPUTER_KEYS: &str = "zsxdcvgbhnjmq2w3er5t6y7ui9o0p";
 
@@ -26,7 +29,7 @@ pub(super) struct Keyboard {
     focus: FocusHandle,
     host: Option<Controls>,
     port: Option<Port>,
-    route: Option<Route>,
+    routing_view: (Mode, String),
     channel: u8,
     velocity: u8,
     velocity_override: bool,
@@ -37,29 +40,9 @@ pub(super) struct Keyboard {
     _observers: [Subscription; 2],
 }
 
-struct Route {
-    document: String,
-    revision: u32,
-    target: Result<u32, String>,
-}
-
-impl Route {
-    fn new(doc: &ProjectDocument) -> Self {
-        Self {
-            document: doc.document_id().into(),
-            revision: doc.revision(),
-            target: doc.midi_input_target().map_err(|error| error.to_string()),
-        }
-    }
-
-    fn matches(&self, doc: &ProjectDocument) -> bool {
-        self.document == doc.document_id() && self.revision == doc.revision()
-    }
-}
-
 struct Held {
     note: u8,
-    _release: Press,
+    _release: Arc<Press>,
 }
 
 struct Pointer {
@@ -75,15 +58,23 @@ impl Keyboard {
         cx: &mut Context<Self>,
     ) -> Self {
         let doc = document(&project, cx);
-        let route = doc.map(Route::new);
-        let channel = route
-            .as_ref()
-            .and_then(|route| route.target.as_ref().ok().copied())
+        let channel = doc
+            .and_then(|doc| project.read(cx).midi_routing.qualified_voice(doc).ok())
+            .map(|(_, instrument)| instrument)
             .filter(|&target| (1..=16).contains(&target))
             .unwrap_or(1) as u8;
         let port = ready_port(&player, doc, cx);
+        let initial_routing = routing_view(project.read(cx));
         let observers = [
-            cx.observe(&project, |this, _, cx| this.refresh_run(cx)),
+            cx.observe(&project, |this, _, cx| {
+                let routing = routing_view(this.project.read(cx));
+                if this.routing_view != routing {
+                    this.routing_view = routing;
+                    this.notice = None;
+                    cx.notify();
+                }
+                this.refresh_run(cx);
+            }),
             cx.observe(&player, |this, _, cx| this.refresh_run(cx)),
         ];
         Self {
@@ -92,7 +83,7 @@ impl Keyboard {
             focus: cx.focus_handle().tab_stop(true),
             host: None,
             port,
-            route,
+            routing_view: initial_routing,
             channel,
             velocity: 127,
             velocity_override: false,
@@ -161,13 +152,9 @@ impl Keyboard {
             .ok_or_else(|| "Open an editable project to use the keyboard.".to_owned())?;
         let port = ready_port(&self.player, Some(doc), cx)
             .ok_or_else(|| "Turn on Project Audio and wait for it to be ready.".to_owned())?;
-        if !self.route.as_ref().is_some_and(|route| route.matches(doc)) {
-            self.route = Some(Route::new(doc));
-        }
-        let target = self.route.as_ref().unwrap().target.clone()?;
-        if target != u32::from(self.channel) {
-            return Err(format!("Channel {} has no input instrument.", self.channel));
-        }
+        let routing = &self.project.read(cx).midi_routing;
+        let voice = routing.qualified_voice(doc)?;
+        let target = routing.resolve(&voice, self.channel)?;
         let velocity = if self.velocity_override {
             self.velocity
         } else {
@@ -178,7 +165,7 @@ impl Keyboard {
             .map_err(|error| error.to_string())?;
         Ok(Held {
             note,
-            _release: port.press(target, pitch, velocity)?,
+            _release: port.press_midi(target, note, pitch, velocity)?,
         })
     }
 
@@ -207,6 +194,9 @@ impl Keyboard {
         } else if code == "up" || code == "down" {
             let change = if code == "up" { 1 } else { -1 };
             let field = if modifiers.shift {
+                if self.routing_view.0 != Mode::Direct {
+                    return;
+                }
                 Field::Channel
             } else {
                 Field::Octave
@@ -286,6 +276,44 @@ impl Keyboard {
         }
         notes
     }
+}
+
+fn routing_view(project: &ProjectEditor) -> (Mode, String) {
+    let mode = project.midi_routing.mode();
+    let label = match project.midi_routing.target() {
+        Some(FocusedTarget::Orchestra(key)) => {
+            let id = key.to_opaque_id();
+            project
+                .instruments()
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| {
+                    let disabled = if row.enabled { "" } else { " (disabled)" };
+                    format!("Orchestra: {} — {}{disabled}", row.arrangement_id, row.name)
+                })
+        }
+        Some(FocusedTarget::Track(key)) => project
+            .history()
+            .and_then(|history| history.document().midi_track_details(&key))
+            .map(|(name, enabled)| {
+                let name = if name.is_empty() {
+                    "Untitled Track"
+                } else {
+                    name
+                };
+                let reason = if enabled {
+                    "MIDI unavailable"
+                } else {
+                    "No enabled instrument"
+                };
+                format!("Track: {name} ({reason})")
+            }),
+        None => None,
+    };
+    (
+        mode,
+        label.unwrap_or_else(|| "No focused instrument".into()),
+    )
 }
 
 fn document<'a>(project: &'a Entity<ProjectEditor>, cx: &'a App) -> Option<&'a ProjectDocument> {

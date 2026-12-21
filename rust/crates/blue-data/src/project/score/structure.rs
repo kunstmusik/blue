@@ -363,6 +363,22 @@ impl Object {
         placement.object(0., -12566464)
     }
 
+    pub(in crate::project) fn new_live(kind: crate::project::BlueLiveSoundType) -> Self {
+        use crate::project::BlueLiveSoundType;
+        let placement = match kind {
+            BlueLiveSoundType::External => NewPlacement::External,
+            BlueLiveSoundType::GenericScore => NewPlacement::Generic,
+            BlueLiveSoundType::JMask => NewPlacement::JMask,
+            BlueLiveSoundType::Machine => NewPlacement::Machine,
+            BlueLiveSoundType::PatternObject => NewPlacement::PatternObject,
+            BlueLiveSoundType::PianoRoll => NewPlacement::PianoRoll,
+            BlueLiveSoundType::PythonObject => NewPlacement::PythonObject,
+            BlueLiveSoundType::JavaScriptObject => NewPlacement::JavaScriptObject,
+            BlueLiveSoundType::TrackerObject => NewPlacement::TrackerObject,
+        };
+        placement.object(0., -12566464)
+    }
+
     fn is_structure_object(&self) -> bool {
         matches!(
             self.content,

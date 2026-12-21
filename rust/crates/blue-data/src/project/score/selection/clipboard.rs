@@ -110,6 +110,33 @@ impl ProjectDocument {
 }
 
 impl ScoreClipboard {
+    pub(in crate::project) fn from_live_object(object: &Object) -> Result<Self, EditError> {
+        object.validate_blue_live_copy()?;
+        require_removable(object)?;
+        let duration_beats = object.basic.duration.beats;
+        if !duration_beats.is_finite() || duration_beats <= 0. {
+            return Err(EditError::InvalidScoreClipboard);
+        }
+        let start_time_base = object.basic.start.authoring_base().into();
+        let duration_time_base = object.basic.duration.authoring_base().into();
+        let mut detached = object.clone();
+        detached.basic.start = Coordinate::beats(0.);
+        detached.basic.duration = Coordinate::beats(duration_beats);
+        let mut writer = Writer::for_effect_transfer();
+        detached.write(&mut writer, None);
+        Ok(Self {
+            entries: vec![ScoreClipboardEntry {
+                layer_offset: 0,
+                start_offset: 0.,
+                duration_beats,
+                start_time_base,
+                duration_time_base,
+                xml: writer.finish(),
+            }],
+            linked_document: None,
+        })
+    }
+
     pub(super) fn prepare_paste(
         &self,
         score: &Score,

@@ -1,4 +1,4 @@
-use super::{Keyboard, computer_note, piano::Layout};
+use super::{Keyboard, Mode, computer_note, piano::Layout};
 use crate::{
     engine::{
         Player,
@@ -63,6 +63,9 @@ fn releases_on_key_up_mouse_up_escape_blur_and_replaced_playback(cx: &mut TestAp
     .unwrap();
     let (project, player, keyboard) = cx.update(|cx| {
         let project = cx.new(|_| ProjectEditor::open(path, true));
+        project.update(cx, |project, _| {
+            project.midi_routing.set_mode(Mode::Direct);
+        });
         let player = cx.new(|_| Player::default());
         player.update(cx, |player, cx| {
             player.set_test_input_port(Some(port));
@@ -187,4 +190,93 @@ fn releases_on_key_up_mouse_up_escape_blur_and_replaced_playback(cx: &mut TestAp
     assert!(!cx.read(any_pressed));
     assert!(!replacement.ready());
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn focused_keyboard_follows_explicit_orchestra_and_track_selection_without_guessing(
+    cx: &mut TestAppContext,
+) {
+    use super::FocusedTarget;
+    use crate::workbench::Playback;
+
+    let xml = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue").replace(
+        "</score>",
+        r#"<trackLayerGroup name="Tracks" uniqueId="midi-track-group">
+            <tracks><track name="Listening Track" uniqueId="midi-track"/></tracks>
+          </trackLayerGroup></score>"#,
+    );
+    let (_dir, shell, mut view) = test_support::open_score(cx, &xml, true);
+    let (project, player, keyboard) = cx.read(|cx| {
+        let shell = shell.read(cx);
+        let Playback::Project(project) = &shell.playback else {
+            panic!("expected editable project");
+        };
+        (
+            project.clone(),
+            shell.player.clone(),
+            shell.keyboard.clone().unwrap(),
+        )
+    });
+    let port = Port::default();
+    let _worker = Performer::new(port.clone());
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_test_input_port(Some(port));
+            cx.notify();
+        });
+    });
+    view.update(|window, _| window.activate_window());
+    view.dispatch_action(crate::ShowVirtualKeyboard);
+    view.run_until_parked();
+    let press = |cx: &mut TestAppContext| {
+        cx.update(|cx| keyboard.update(cx, |keyboard, cx| keyboard.press(60, cx).is_some()))
+    };
+    assert!(
+        view.debug_bounds("virtual-keyboard-focused-target")
+            .is_some()
+    );
+    assert!(view.debug_bounds("virtual-keyboard-channel").is_none());
+    assert!(!press(cx));
+
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
+    let row = view.debug_bounds("instrument-0").unwrap();
+    view.simulate_click(
+        point(row.left() + px(4.), row.center().y),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    assert!(matches!(
+        cx.read(|cx| project.read(cx).midi_routing.target()),
+        Some(FocusedTarget::Orchestra(_))
+    ));
+    assert!(press(cx));
+
+    view.dispatch_action(crate::ShowScore);
+    view.run_until_parked();
+    let row = view.debug_bounds("timeline-layer-name-1-0").unwrap();
+    view.simulate_click(row.center(), Modifiers::default());
+    view.run_until_parked();
+    assert!(matches!(
+        cx.read(|cx| project.read(cx).midi_routing.target()),
+        Some(FocusedTarget::Track(_))
+    ));
+    assert!(cx.read(|cx| {
+        keyboard
+            .read(cx)
+            .routing_view
+            .1
+            .starts_with("Track: Listening Track")
+    }));
+    assert!(!press(cx));
+
+    cx.update(|cx| {
+        project.update(cx, |project, cx| {
+            project.midi_routing.set_mode(Mode::Direct);
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("virtual-keyboard-channel").is_some());
+    assert!(press(cx));
 }

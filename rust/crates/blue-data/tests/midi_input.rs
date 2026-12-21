@@ -116,3 +116,58 @@ fn refuses_non_numeric_legacy_constant_and_targets_needing_extra_fields() {
         "ampdb(-12)"
     );
 }
+
+#[test]
+fn managed_input_captures_the_authored_assignment_and_rejects_uninstalled_track_voices() {
+    use blue_data::project::ArrangementEdit;
+    let mut document = load(FIXTURE);
+    let row = document.instrument_targets().remove(0);
+    let key = document.assignment_key(&row.id).unwrap();
+    assert_eq!(document.midi_input_assignment().unwrap(), (key.clone(), 1));
+    let renumber = document.arrangement_patch(ArrangementEdit::Renumber {
+        target: row.id.clone(),
+        id: "19".into(),
+    });
+    document
+        .submit(ProjectOperation::Arrangement(renumber))
+        .unwrap();
+    assert_eq!(document.midi_input_assignment().unwrap(), (key.clone(), 19));
+    let disabled = document.arrangement_patch(ArrangementEdit::SetEnabled {
+        target: row.id,
+        enabled: false,
+    });
+    let undo = document
+        .submit(ProjectOperation::Arrangement(disabled))
+        .unwrap()
+        .unwrap();
+    assert!(document.midi_input_assignment().is_err());
+    document.replay(&undo.inverse).unwrap();
+    assert_eq!(document.midi_input_assignment().unwrap(), (key, 19));
+
+    let local_voice = FIXTURE.replace(
+        "</score>",
+        r#"<trackLayerGroup name="Tracks" uniqueId="group">
+             <tracks><track name="Local" uniqueId="track">
+               <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                 <name>Track tone</name><instrumentText>out p5</instrumentText>
+               </instrument>
+             </track></tracks>
+           </trackLayerGroup></score>"#,
+    );
+    let track_project = load(&local_voice);
+    let layer = track_project.keyed_score_timeline()[1].layers[0]
+        .key
+        .clone();
+    assert_eq!(
+        track_project.midi_track_details(&layer),
+        Some(("Local", true))
+    );
+    assert_eq!(document.midi_track_details(&layer), None);
+    assert!(
+        track_project
+            .midi_input_assignment()
+            .unwrap_err()
+            .message
+            .contains("Track instruments")
+    );
+}

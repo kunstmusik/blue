@@ -100,6 +100,7 @@ pub(crate) enum MixerClipboard {
 
 pub struct ProjectEditor {
     session: ProjectSession,
+    pub(crate) midi_routing: crate::engine::input::routing::Routing,
     media: media::MediaLayout,
     clipboard: Option<blue_data::project::ScoreClipboard>,
     mixer_clipboard: Option<MixerClipboard>,
@@ -121,6 +122,7 @@ impl ProjectEditor {
     pub(crate) fn new(session: ProjectSession) -> Self {
         Self {
             session,
+            midi_routing: Default::default(),
             media: Default::default(),
             draft: None,
             instrument_tabs: InstrumentTabs::default(),
@@ -488,6 +490,11 @@ impl ProjectEditor {
             }
         };
         let retargeted = matches!(outcome.publication, Ok(Publication::Retargeted));
+        if (retargeted || outcome.change.is_some())
+            && let Some(document) = self.session.document()
+        {
+            self.midi_routing.reconcile(document);
+        }
         match outcome.publication {
             Ok(Publication::Saved | Publication::Retargeted) => {
                 if let Some(path) = self.path() {

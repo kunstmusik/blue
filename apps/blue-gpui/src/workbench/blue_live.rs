@@ -2,20 +2,22 @@
 //! A repeat captures one validated batch, revision, frame and input port.
 mod controls;
 mod editor;
+mod names;
 mod space;
 #[cfg(test)]
 mod tests;
 
-use super::{PanelKey, Workbench};
+use super::{PanelKey, Workbench, library_transfer};
 use crate::{
     engine::{Player, input::Port},
     project::ProjectEditor,
     style::{palette, unit},
 };
 use blue_data::project::{
-    BlueLiveBatch, BlueLiveCell, BlueLiveEdit, BlueLiveSlot, BlueLiveSnapshot, BlueLiveTrigger,
-    ProjectDocument, ProjectOperation,
+    BlueLiveBatch, BlueLiveCell, BlueLiveEdit, BlueLiveSlot, BlueLiveSnapshot, BlueLiveSoundType,
+    BlueLiveTrigger, ProjectDocument, ProjectOperation,
 };
+use blue_host::libraries::LibraryType;
 use gpui_kit::{prelude::FluentBuilder, *};
 use std::{
     collections::HashMap,
@@ -33,7 +35,6 @@ pub(super) struct BlueLive {
     projection: Option<Rc<Projection>>,
     target: Option<Target>,
     selected_set: Option<usize>,
-    copy: Option<String>,
     code_tab: bool,
     code: Option<editor::Draft>,
     score: Option<editor::Draft>,
@@ -105,6 +106,14 @@ enum Action {
     Edit(BlueLiveEdit),
     EditScore(String),
     Copy(String),
+    Cut(String),
+    Paste {
+        slot: BlueLiveSlot,
+        expected_id: Option<String>,
+        generation: u64,
+    },
+    Rename(String),
+    CopyToClips(String),
 }
 
 fn document<'a>(project: &'a Entity<ProjectEditor>, cx: &'a App) -> Option<&'a ProjectDocument> {
@@ -141,7 +150,6 @@ impl BlueLive {
             controls,
             target: None,
             selected_set: None,
-            copy: None,
             code_tab: false,
             code: None,
             score: None,
@@ -221,9 +229,6 @@ impl BlueLive {
                     _ => None,
                 }
             });
-        if !same_document {
-            self.copy = None;
-        }
         self.selected_set = self.selected_set.filter(|&index| {
             same_document
                 && next
@@ -297,16 +302,166 @@ impl BlueLive {
         }
         match action {
             Action::Edit(edit) => {
-                self.apply(scope, edit, window, cx);
+                let target_slot = match &edit {
+                    BlueLiveEdit::CreateSoundObject { slot, .. } => Some(*slot),
+                    BlueLiveEdit::Clear { id } => self
+                        .projection
+                        .as_ref()
+                        .and_then(|view| view.by_id(id))
+                        .map(|cell| cell.slot),
+                    _ => None,
+                };
+                self.apply_at(scope, edit, target_slot, window, cx);
                 self.focus.focus(window, cx);
             }
             Action::EditScore(id) => self.open_score(scope.clone(), id, window, cx),
-            Action::Copy(id) => {
-                self.copy =
-                    document(&self.project, cx).and_then(|doc| doc.copy_blue_live_score(&id).ok());
-                self.focus.focus(window, cx);
+            Action::Copy(id) => self.copy_object(scope, &id, false, window, cx),
+            Action::Cut(id) => self.copy_object(scope, &id, true, window, cx),
+            Action::Paste {
+                slot,
+                expected_id,
+                generation,
+            } => {
+                if generation != library_transfer::generation(cx) {
+                    return;
+                }
+                if let Some(value) = self.live_paste_value(cx) {
+                    self.apply_at(
+                        scope,
+                        BlueLiveEdit::ReplaceFromXml {
+                            slot,
+                            expected_id,
+                            xml: value.xml,
+                        },
+                        Some(slot),
+                        window,
+                        cx,
+                    );
+                    self.focus.focus(window, cx);
+                }
+            }
+            Action::Rename(id) => self.rename_object(scope, id, window, cx),
+            Action::CopyToClips(id) => {
+                if self.has_draft(cx) {
+                    self.report("Apply or revert the pending Blue Live edit first.", cx);
+                    return;
+                }
+                self.copy_to_clips(&id, window, cx);
             }
         }
+    }
+
+    fn apply_at(
+        &mut self,
+        scope: &Scope,
+        edit: BlueLiveEdit,
+        slot: Option<BlueLiveSlot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let previous = self.target.clone();
+        if let Some(slot) = slot {
+            self.target = Some(Target::Empty(slot));
+        }
+        if self.apply(scope, edit, window, cx) {
+            true
+        } else {
+            self.target = previous;
+            false
+        }
+    }
+
+    fn copy_to_clips(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use super::clips::transfer;
+        let Some(cell) = self.projection.as_ref().and_then(|view| view.by_id(id)) else {
+            return;
+        };
+        let Some(origin) = transfer::Origin::capture(
+            self.owner.clone(),
+            self.project.clone(),
+            PanelKey::BlueLive,
+            window,
+            cx,
+        ) else {
+            return;
+        };
+        transfer::live_destination(origin, id.to_owned(), cell.name.clone(), window, cx);
+    }
+
+    fn copy_object(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        cut: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_draft(cx) {
+            self.report("Apply or revert the pending Blue Live edit first.", cx);
+            return;
+        }
+        let Some(cell) = self.projection.as_ref().and_then(|view| view.by_id(id)) else {
+            return;
+        };
+        let Some(doc) = document(&self.project, cx) else {
+            return;
+        };
+        // A zero-length phrase can be copied between Live cells, even
+        // though it is not a valid placement on the Score.
+        let clipboard = doc.copy_blue_live_selection(id).ok();
+        let slot = cell.slot;
+        let xml = match doc.blue_live_object_xml(id) {
+            Ok(xml) => xml,
+            Err(error) => {
+                self.report(error.to_string(), cx);
+                return;
+            }
+        };
+        let mut value =
+            library_transfer::Transfer::detached(LibraryType::SoundObject, cell.name.clone(), xml)
+                .restrict_project_paste(scope.document.clone());
+        value.score_document = clipboard.as_ref().map(|_| scope.document.clone());
+        if cut
+            && !self.apply_at(
+                scope,
+                BlueLiveEdit::Cut { id: id.into() },
+                Some(slot),
+                window,
+                cx,
+            )
+        {
+            return;
+        }
+        if let Some(clipboard) = clipboard {
+            self.project
+                .update(cx, |project, cx| project.set_score_clipboard(clipboard, cx));
+        }
+        library_transfer::copy(value, cx);
+        self.focus.focus(window, cx);
+    }
+
+    fn live_paste_value(&self, cx: &App) -> Option<library_transfer::Transfer> {
+        let doc = document(&self.project, cx)?;
+        library_transfer::current(cx).filter(|value| {
+            value.kind == LibraryType::SoundObject && value.can_paste_into(doc.document_id())
+        })
+    }
+
+    fn paste_action(
+        &self,
+        slot: BlueLiveSlot,
+        current: Option<&BlueLiveCell>,
+        cx: &App,
+    ) -> Option<Action> {
+        let value = self.live_paste_value(cx)?;
+        document(&self.project, cx)?
+            .validate_blue_live_clipboard(&value.xml)
+            .ok()?;
+        Some(Action::Paste {
+            slot,
+            expected_id: current.map(|cell| cell.id.clone()),
+            generation: library_transfer::generation(cx),
+        })
     }
 
     fn apply(
@@ -537,6 +692,31 @@ impl BlueLive {
                 self.trigger(BlueLiveTrigger::Enabled, window, cx);
             } else if let Some(id) = self.selected_id() {
                 self.trigger(BlueLiveTrigger::Selected(id), window, cx);
+            }
+        } else if key.modifiers.secondary(cx)
+            && !key.modifiers.alt
+            && !key.modifiers.shift
+            && !event.is_held
+            && matches!(key.key.as_str(), "c" | "x" | "v")
+        {
+            let Some(scope) = self.scope(window, cx) else {
+                return;
+            };
+            let Some(view) = &self.projection else {
+                return;
+            };
+            let cell = self.selected_id().and_then(|id| view.by_id(&id));
+            let action = match key.key.as_str() {
+                "c" => cell.map(|cell| Action::Copy(cell.id.clone())),
+                "x" => cell.map(|cell| Action::Cut(cell.id.clone())),
+                _ => match (&self.target, cell) {
+                    (Some(Target::Empty(slot)), _) => self.paste_action(*slot, None, cx),
+                    (_, Some(cell)) => self.paste_action(cell.slot, Some(cell), cx),
+                    _ => None,
+                },
+            };
+            if let Some(action) = action {
+                self.act(&scope, action, window, cx);
             }
         } else if key.key == "enter" && key.modifiers == Modifiers::default() {
             let Some(scope) = self.scope(window, cx) else {

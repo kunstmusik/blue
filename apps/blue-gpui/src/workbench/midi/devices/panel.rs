@@ -233,16 +233,8 @@ impl Midi {
             return;
         };
         self.devices.notice = None;
-        let channel = match super::exact_channel(document) {
-            Ok(target) => target,
-            Err(error) => {
-                self.devices.notice = Some(error);
-                cx.notify();
-                return;
-            }
-        };
-        let device_name = format!("{label} · Channel {channel}");
-        let session = match Session::start(device, document.clone(), port) {
+        let routing = self.project.read(cx).midi_routing.clone();
+        let session = match Session::start(device, document.clone(), port, routing) {
             Ok(session) => session,
             Err(error) => {
                 self.devices.notice = Some(error);
@@ -314,7 +306,7 @@ impl Midi {
         });
         self.devices.binding = Some(Binding {
             scope: scope.clone(),
-            device: device_name,
+            device: label,
             state: State::Connecting,
             session,
             _subscriptions: subscriptions,
@@ -396,7 +388,15 @@ impl Midi {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Physical MIDI Input"),
-            );
+            )
+            .when_some(self.physical_routing_status.clone(), |panel, message| {
+                panel.child(
+                    status(message)
+                        .id("midi-physical-routing-status")
+                        .role(Role::Status)
+                        .debug_selector(|| "midi-physical-routing-status".into()),
+                )
+            });
         if !supported() {
             return panel.child(status(UNSUPPORTED));
         }

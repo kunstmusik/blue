@@ -125,6 +125,22 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         edit: { kind: 'create', slot: { column: 0, row: 0 } },
       };
       const changedLive: boolean = project.applyBlueLive(liveEdit);
+      const slot = { column: 0, row: 0 };
+      project.applyBlueLive({
+        ...liveEdit,
+        edit: { kind: 'createSoundObject', slot, objectType: 'pianoRoll', expectedId: null },
+      });
+      project.applyBlueLive({
+        ...liveEdit,
+        edit: { kind: 'replaceFromXml', slot, xml: '<soundObject/>', expectedId: 'cell' },
+      });
+      project.applyBlueLive({ ...liveEdit, edit: { kind: 'rename', id: 'cell', name: 'Phrase' } });
+      project.applyBlueLive({ ...liveEdit, edit: { kind: 'cut', id: 'cell' } });
+      project.applyBlueLive({
+        ...liveEdit,
+        // @ts-expect-error Replacing an occupied Live cell requires its captured identity.
+        edit: { kind: 'createSoundObject', slot, objectType: 'pianoRoll' },
+      });
       const liveBatch: BlueLiveBatch = project.prepareBlueLiveTrigger({ kind: 'enabled' });
       void [changedLive, liveBatch];
       // @ts-expect-error Selection is by a persistent Live object ID.

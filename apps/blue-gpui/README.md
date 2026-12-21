@@ -1186,9 +1186,9 @@ helper and discards its result.
 
 ## Perform with Blue Live
 
-Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space cell and press Enter to add a GenericScore. Press Enter again to edit it. Apply or revert text in its editor before saving. The cell menu controls whether it participates in **Trigger**. **Trigger Selected** plays one cell. Turn on Project Audio before playing. **Repeat** schedules the enabled cells according to Live tempo and beat count. All Notes Off cancels the current repeat.
+Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space cell and press Enter to add a GenericScore. Press Enter again to edit it. Right-click for the nine Add SoundObject choices, Rename, Cut, Copy, Paste and Remove. Use Cmd/Ctrl+C, X or V for a single object within the project. New or replaced cells start disabled. Copy to Clips opens the destination picker for existing Track layers and scenes. Confirming creates an independent one-shot clip and can replace the displayed occupant. Undo restores it. Apply or revert text in its editor before saving. The cell menu controls whether it participates in **Trigger**. **Trigger Selected** plays one cell. Turn on Project Audio before playing. **Repeat** schedules the enabled cells according to Live tempo and beat count. All Notes Off cancels the current repeat.
 
-The current input profile accepts batches of up to 64 numeric notes for one compatible fixed instrument. Unsupported batches fail together. Saved sets recall enabled cells. Live Code is stored with the project and is not executed.
+The current input profile accepts batches of up to 64 numeric notes for one compatible fixed instrument. Unsupported batches fail together. Saved sets recall enabled cells. Live Code is stored with the project. Use Cmd/Ctrl+Enter to explicitly evaluate Csound in the current Project Audio run. Evaluation leaves the draft uncommitted.
 
 ## Import a MIDI file
 
@@ -1196,9 +1196,9 @@ Choose **File → Import MIDI File** and select a format 0 or 1 file with PPQ ti
 
 ## Play the virtual keyboard
 
-Open **Window → MIDI Input** to set key and velocity mappings or load a Scala scale. Apply a constant with Enter or cancel with Escape. Turn on **Project Audio**, then open **Window → Virtual Keyboard**. Direct Channel must match a qualified numeric input instrument (1–16) on a supported scheduled or Clips project. All Notes Off releases managed voices. Stop or turn off Project Audio to end the performance.
+Open **Window → MIDI Input** to set key and velocity mappings or load a Scala scale. Apply a constant with Enter or cancel with Escape. Turn on **Project Audio**, then open **Window → Virtual Keyboard**. The default **Focused Target** follows a selected Orchestra assignment. Select the installed instrument before playing. A focused Track without a supported voice shows why it cannot play. Choose **Direct Channel** to route by channel instead. Its channel must match the qualified numeric input instrument (1–16) on a supported scheduled or Clips project. Both the keyboard and connected hardware use this project’s routing mode. All Notes Off releases managed voices. Stop or turn off Project Audio to end the performance.
 
-On macOS, choose **Scan MIDI Inputs** in the MIDI Input panel and explicitly connect a MIDI 1.0 source. Input follows that instrument’s channel. Hiding the panel, leaving its window, changing the project, losing the source or using All Notes Off requires reconnecting. Physical device behavior still needs hardware verification.
+On macOS, choose **Scan MIDI Inputs** in the MIDI Input panel and explicitly connect a MIDI 1.0 source. The routing status shows which target can receive notes. Hiding the panel, leaving its window, changing the project, losing the source or using All Notes Off requires reconnecting. Physical device behavior still needs hardware verification.
 
 To test the midir candidate on Apple Silicon, run `node rust/toolchain.mjs gpui run --locked --features physical-midi` from the repository root. One short-lived instance of the app receives MIDI for each connection. A device setup change can require a fresh scan. Ordinary and Intel Mac builds use the original CoreMIDI adapter. Linux and Windows device connections remain disabled pending driver loss checks. The optional Linux host build requires pkg-config and ALSA headers (`libasound2-dev` on Debian).
 

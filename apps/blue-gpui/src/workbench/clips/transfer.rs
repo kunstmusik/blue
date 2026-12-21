@@ -22,6 +22,7 @@ use std::collections::HashMap;
 #[derive(Clone)]
 pub(in crate::workbench) enum Source {
     Score(String),
+    BlueLive(String),
     Bin {
         slot: ClipsSlot,
         clip_id: String,
@@ -66,6 +67,17 @@ impl Source {
         cx: &App,
     ) -> Result<ClipsEdit, String> {
         Ok(match self {
+            Self::BlueLive(id) => ClipsEdit::PasteClip {
+                slot,
+                expected,
+                mode: ClipMode::OneShot,
+                xml: project
+                    .history()
+                    .ok_or("The project closed.")?
+                    .document()
+                    .blue_live_object_xml(id)
+                    .map_err(|err| err.to_string())?,
+            },
             Self::Score(source) => ClipsEdit::CopyScoreClip {
                 source: source.clone(),
                 slot,
@@ -160,7 +172,7 @@ impl Source {
 
     pub(super) fn verb(&self) -> &'static str {
         match self {
-            Self::Score(_) | Self::Bin { moving: false, .. } => "Copy",
+            Self::Score(_) | Self::BlueLive(_) | Self::Bin { moving: false, .. } => "Copy",
             Self::Bin { moving: true, .. } => "Move",
             Self::Clipboard { .. } | Self::Library { .. } => "Paste",
         }
@@ -423,6 +435,16 @@ pub(in crate::workbench) fn track_addresses(
         .zip(view.tracks)
         .map(|(layer, track)| (layer.key.to_opaque_id(), (track.group_id, track.track_id)))
         .collect()
+}
+
+pub(in crate::workbench) fn live_destination(
+    origin: Origin,
+    id: String,
+    name: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    destination(origin, Source::BlueLive(id), name, None, None, window, cx);
 }
 
 pub(in crate::workbench) fn score_destination(

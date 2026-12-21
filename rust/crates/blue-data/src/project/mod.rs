@@ -9,7 +9,7 @@ pub use automation::{
 };
 pub use auxiliary::{
     BlueLiveBatch, BlueLiveCell, BlueLiveEdit, BlueLiveNote, BlueLivePatch, BlueLiveSet,
-    BlueLiveSlot, BlueLiveSnapshot, BlueLiveTrigger, BlueLiveTriggerRequest,
+    BlueLiveSlot, BlueLiveSnapshot, BlueLiveSoundType, BlueLiveTrigger, BlueLiveTriggerRequest,
 };
 mod blue_x7;
 pub use blue_x7::{

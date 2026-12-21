@@ -216,3 +216,260 @@ fn tempo_blur_after_undo_preserves_the_redo_branch(cx: &mut TestAppContext) {
     view.run_until_parked();
     assert_eq!(cx.read(value), "83");
 }
+
+#[gpui::test]
+fn blue_live_copy_cut_and_replace_share_the_score_buffer(cx: &mut TestAppContext) {
+    use super::library_transfer;
+    use crate::workbench::library_transfer::Transfer;
+    use blue_data::project::{BlueLiveEdit, BlueLiveSlot, ProjectOperation, SelectionEdit};
+    use blue_host::libraries::LibraryType;
+
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let (panel, project) = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            let project = project.clone();
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            (shell.blue_live.clone().unwrap(), project)
+        })
+    });
+    view.run_until_parked();
+    let key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    view.update(|_, cx| {
+        let doc = document(&project, cx).unwrap();
+        let score_target = doc.keyed_score_timeline()[0].layers[0].objects[0]
+            .key
+            .to_opaque_id();
+        let mut value = Transfer::detached(
+            LibraryType::SoundObject,
+            "PianoRoll".into(),
+            doc.placed_sound_object_xml(&score_target).unwrap(),
+        );
+        value.score_document = Some(doc.document_id().into());
+        library_transfer::copy(value, cx);
+    });
+    click(&mut view, "blue-live-cell-0-0");
+    view.simulate_keystrokes(&format!("{key}-v"));
+    view.run_until_parked();
+    let first = cx.read(|cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0].clone());
+    assert_eq!(first.kind, "blue.soundObject.PianoRoll");
+    assert!(!first.enabled);
+
+    // Repeated paste back into the same cell must allocate a new disabled wrapper.
+    view.simulate_keystrokes(&format!("{key}-v"));
+    view.run_until_parked();
+    let second =
+        cx.read(|cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0].clone());
+    assert_ne!(second.id, first.id);
+    assert!(!second.enabled);
+    view.simulate_keystrokes(&format!("{key}-x"));
+    view.run_until_parked();
+    assert!(cx.read(|cx| {
+        document(&project, cx)
+            .unwrap()
+            .blue_live()
+            .unwrap()
+            .cells
+            .is_empty()
+    }));
+    assert!(cx.read(|cx| panel.read(cx).selected_id().is_none()));
+
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let editor = project.read(cx);
+            let doc = editor.history().unwrap().document();
+            let layer = doc.keyed_score_timeline()[0].layers[0].key.to_opaque_id();
+            let clipboard = editor.score_clipboard().unwrap().clone();
+            let operation =
+                ProjectOperation::Selection(doc.selection_patch(SelectionEdit::Paste {
+                    layer,
+                    start: 8.,
+                    clipboard,
+                }));
+            assert!(shell.run_project_command(operation.into(), window, cx));
+        })
+    });
+    view.run_until_parked();
+    let (score_objects, live_objects) = cx.read(|cx| {
+        let doc = document(&project, cx).unwrap();
+        (
+            doc.keyed_score_timeline()[0].layers[0].objects.len(),
+            doc.blue_live().unwrap().cells.len(),
+        )
+    });
+    assert_eq!((score_objects, live_objects), (2, 0));
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Undo, window, cx));
+            assert!(shell.apply_project_command(Command::Undo, window, cx));
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(
+            |cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0]
+                .id
+                .clone()
+        ),
+        second.id
+    );
+    // The former wrapper cannot be targeted by a delayed command after Undo.
+    view.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            let scope = panel.scope(window, cx).unwrap();
+            assert!(!panel.apply(&scope, BlueLiveEdit::Clear { id: first.id }, window, cx));
+        })
+    });
+    assert_eq!(
+        cx.read(|cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0].slot),
+        BlueLiveSlot { column: 0, row: 0 }
+    );
+}
+
+#[gpui::test]
+fn live_scene_copy_checks_owner_cancellation_occupancy_and_undo(cx: &mut TestAppContext) {
+    let xml = r##"<blueData><score><trackLayerGroup name="Group" uniqueId="group"><tracks><track name="Music" uniqueId="music"/></tracks></trackLayerGroup></score>
+    <clips version="1" launchQuantization="1 bar" launchMode="triggerFromStart"><scene id="a" name="Scene" color="#abcdef"><clip id="old" groupId="group" trackId="music" mode="loop">
+    <soundObject type="blue.soundObject.GenericScore"><name>Old clip</name><subjectiveDuration>2</subjectiveDuration><score>i1 0 1</score></soundObject>
+    </clip></scene></clips>
+    <liveData><liveObjectBins columns="1" rows="1"><bin><liveObject uniqueId="phrase">
+    <soundObject type="blue.soundObject.GenericScore"><name>A&#9;B&#10;C</name><subjectiveDuration>2</subjectiveDuration><score>i1 0 2</score></soundObject>
+    </liveObject></bin></liveObjectBins></liveData></blueData>"##;
+    let mut doc = blue_data::project::ProjectDocument::default();
+    let report = doc.load_xml(xml, "test.blue", "test");
+    assert!(report.ok, "{report:?}");
+    let (_dir, shell, mut view) = open_score(cx, xml, true);
+    let (project, panel) = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(editor) = &shell.playback else {
+                panic!()
+            };
+            let project = editor.clone();
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            (project, shell.blue_live.clone().unwrap())
+        })
+    });
+    view.run_until_parked();
+    let name = |cx: &App| {
+        let doc = document(&project, cx).unwrap();
+        let snapshot = doc.clips_snapshot().unwrap();
+        let blue_data::project::ClipsCellContent::Clip { name, .. } =
+            &snapshot.scenes[0].cells[0].content
+        else {
+            panic!()
+        };
+        name.clone()
+    };
+    let state = |cx: &App| document(&project, cx).unwrap().blue_live().unwrap();
+    let original = cx.read(state);
+    assert_eq!(original.cells[0].name, "A\tB\nC");
+    click(&mut view, "blue-live-cell-0-0");
+    let invoke = |view: &mut VisualTestContext, action: super::Action| {
+        view.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let scope = panel.scope(window, cx).unwrap();
+                panel.act(&scope, action, window, cx);
+            })
+        });
+        view.run_until_parked();
+    };
+    invoke(&mut view, super::Action::Rename("phrase".into()));
+    click(&mut view, "blue-live-rename-confirm");
+    assert_eq!(cx.read(state), original);
+    invoke(&mut view, super::Action::Copy("phrase".into()));
+    cx.read(|cx| {
+        let copy = super::library_transfer::current(cx).unwrap();
+        assert!(copy.can_paste_into(&original.document));
+        assert!(!copy.can_paste_into("other-document"));
+    });
+    let transfer =
+        |view: &mut VisualTestContext| invoke(view, super::Action::CopyToClips("phrase".into()));
+    transfer(&mut view);
+    click(&mut view, "clips-transfer-cancel");
+    assert_eq!(cx.read(state), original);
+    assert_eq!(cx.read(name), "Old clip");
+    transfer(&mut view);
+    click(&mut view, "clips-transfer-apply");
+    assert_eq!(cx.read(name), "A\tB\nC");
+    assert_eq!(cx.read(state).cells, original.cells);
+    let undo = |view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(shell.apply_project_command(Command::Undo, window, cx))
+            })
+        });
+        view.run_until_parked();
+    };
+    transfer(&mut view);
+    undo(&mut view);
+    assert_eq!(cx.read(name), "Old clip");
+    click(&mut view, "clips-transfer-apply");
+    assert_eq!(cx.read(name), "Old clip");
+    click(&mut view, "clips-transfer-cancel");
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Redo, window, cx))
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(name), "A\tB\nC");
+}
+
+#[gpui::test]
+fn zero_duration_live_cut_remains_local_and_cannot_reuse_a_score_copy(cx: &mut TestAppContext) {
+    use crate::test_support::open;
+    let source=PROJECT.replace("</blueData>",r#"<liveData><liveObjectBins columns="1" rows="1"><bin><liveObject uniqueId="short">
+        <soundObject type="blue.soundObject.GenericScore"><subjectiveDuration>0</subjectiveDuration><score>i1 0 2</score></soundObject>
+    </liveObject></bin></liveObjectBins></liveData></blueData>"#);
+    let (_dir, shell, mut view) = open_score(cx, &source, true);
+    view.dispatch_action(crate::ShowBlueLive);
+    view.run_until_parked();
+    click(&mut view, "blue-live-cell-0-0");
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-x"
+    } else {
+        "ctrl-x"
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let panel = shell.read(cx).blue_live.as_ref().unwrap().read(cx);
+        let doc = document(&panel.project, cx).unwrap();
+        assert!(doc.blue_live().unwrap().cells.is_empty());
+        assert!(!super::library_transfer::allows_score_clipboard(
+            doc.document_id(),
+            cx
+        ));
+        assert!(panel.live_paste_value(cx).is_some());
+    });
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let panel = shell.read(cx).blue_live.as_ref().unwrap().read(cx);
+        let live = document(&panel.project, cx).unwrap().blue_live().unwrap();
+        assert_eq!(live.cells[0].score_text.as_deref(), Some("i1 0 2"));
+    });
+    let second = cx.read(crate::project::ProjectEditor::new_project);
+    let (other, mut frame) = open(cx, second.into());
+    frame.dispatch_action(crate::ShowBlueLive);
+    frame.run_until_parked();
+    assert!(cx.read(|cx| {
+        other
+            .read(cx)
+            .blue_live
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .live_paste_value(cx)
+            .is_none()
+    }));
+}

@@ -2,7 +2,7 @@
 //! fields, cells or grid band. Saved sets keep their authored references.
 use super::{LiveData, LiveObject, LiveSet, MAX_SAFE_INTEGER};
 use crate::project::{
-    ChangeKind, ClipSoundType, EditError, ProjectDocument,
+    ChangeKind, ClipSoundType, EditError, ProjectDocument, ScoreClipboard,
     editing::identity::IdentityIndex,
     operation::{named, named_patch},
     score::Object,
@@ -62,34 +62,148 @@ pub struct BlueLiveSnapshot {
     pub live_code_text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlueLiveSoundType {
+    External,
+    GenericScore,
+    JMask,
+    Machine,
+    PatternObject,
+    PianoRoll,
+    PythonObject,
+    JavaScriptObject,
+    TrackerObject,
+}
+
+impl BlueLiveSoundType {
+    pub const ALL: [Self; 9] = [
+        Self::External,
+        Self::GenericScore,
+        Self::JMask,
+        Self::Machine,
+        Self::PatternObject,
+        Self::PianoRoll,
+        Self::PythonObject,
+        Self::JavaScriptObject,
+        Self::TrackerObject,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::External => "External",
+            Self::GenericScore => "GenericScore",
+            Self::JMask => "JMask",
+            Self::Machine => "Machine",
+            Self::PatternObject => "PatternObject",
+            Self::PianoRoll => "PianoRoll",
+            Self::PythonObject => "PythonObject",
+            Self::JavaScriptObject => "JavaScriptObject",
+            Self::TrackerObject => "TrackerObject",
+        }
+    }
+
+    pub fn from_kind(kind: &str) -> Option<Self> {
+        let name = kind.strip_prefix("blue.soundObject.").unwrap_or(kind);
+        Self::ALL.into_iter().find(|kind| kind.label() == name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum BlueLiveEdit {
-    Create { slot: BlueLiveSlot },
-    SetEnabled { id: String, enabled: bool },
-    SetScoreText { id: String, text: String },
-    Clear { id: String },
-    Move { id: String, slot: BlueLiveSlot },
-    Copy { id: String, slot: BlueLiveSlot },
-    Paste { xml: String, slot: BlueLiveSlot },
-    InsertRow { index: usize },
-    RemoveRow { index: usize },
-    InsertColumn { index: usize },
-    RemoveColumn { index: usize },
-    SetTempo { tempo: i64 },
-    SetRepeat { repeat: i64 },
-    SetRepeatEnabled { enabled: bool },
-    SetLiveCode { text: String },
-    SaveSet { name: String },
-    ApplySet { index: usize },
-    RemoveSet { index: usize },
-    MoveSet { from: usize, to: usize },
+    Create {
+        slot: BlueLiveSlot,
+    },
+    CreateSoundObject {
+        slot: BlueLiveSlot,
+        #[serde(rename = "objectType")]
+        object_type: BlueLiveSoundType,
+        #[serde(rename = "expectedId")]
+        expected_id: Option<String>,
+    },
+    ReplaceFromXml {
+        slot: BlueLiveSlot,
+        xml: String,
+        #[serde(rename = "expectedId")]
+        expected_id: Option<String>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Cut {
+        id: String,
+    },
+    SetEnabled {
+        id: String,
+        enabled: bool,
+    },
+    SetScoreText {
+        id: String,
+        text: String,
+    },
+    Clear {
+        id: String,
+    },
+    Move {
+        id: String,
+        slot: BlueLiveSlot,
+    },
+    Copy {
+        id: String,
+        slot: BlueLiveSlot,
+    },
+    Paste {
+        xml: String,
+        slot: BlueLiveSlot,
+    },
+    InsertRow {
+        index: usize,
+    },
+    RemoveRow {
+        index: usize,
+    },
+    InsertColumn {
+        index: usize,
+    },
+    RemoveColumn {
+        index: usize,
+    },
+    SetTempo {
+        tempo: i64,
+    },
+    SetRepeat {
+        repeat: i64,
+    },
+    SetRepeatEnabled {
+        enabled: bool,
+    },
+    SetLiveCode {
+        text: String,
+    },
+    SaveSet {
+        name: String,
+    },
+    ApplySet {
+        index: usize,
+    },
+    RemoveSet {
+        index: usize,
+    },
+    MoveSet {
+        from: usize,
+        to: usize,
+    },
 }
 
 impl BlueLiveEdit {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Create { .. } => "Add Live SoundObject",
+            Self::Create { .. } | Self::CreateSoundObject { .. } => "Add Live SoundObject",
+            Self::ReplaceFromXml { .. } => "Paste Live SoundObject",
+            Self::Rename { .. } => "Rename Live SoundObject",
+            Self::Cut { .. } => "Cut Live SoundObject",
             Self::SetEnabled { .. } => "Change Live Cell Enablement",
             Self::SetScoreText { .. } => "Edit Live Score",
             Self::Clear { .. } => "Remove Live SoundObject",
@@ -136,6 +250,7 @@ enum Action {
     Move(BlueLiveSlot, BlueLiveSlot),
     Enabled(Vec<(BlueLiveSlot, bool)>),
     ScoreText(BlueLiveSlot, String),
+    Name(BlueLiveSlot, String),
     Row(usize, Option<Vec<Cell>>),
     Column(usize, Option<Vec<Cell>>),
     Tempo(i64),
@@ -193,6 +308,36 @@ impl ProjectDocument {
             repeat_enabled: live.repeat_enabled,
             live_code_text: live.live_code_text.clone(),
         })
+    }
+
+    /// Read a detached cell object for another authoring surface. The live
+    /// wrapper's enablement, trigger keys and runtime identity never travel.
+    pub fn blue_live_object_xml(&self, id: &str) -> Result<String, EditError> {
+        self.blue_live_sound(id)?.blue_live_resource_xml()
+    }
+
+    pub fn copy_blue_live_selection(&self, id: &str) -> Result<ScoreClipboard, EditError> {
+        // Live cells load in their own time context. Resolve authored seconds
+        // and meter-based lengths in this Score before normalizing to beats.
+        let node = crate::project::xml::Element::parse(&self.blue_live_object_xml(id)?)
+            .map_err(|_| EditError::InvalidSoundObjectXml)?;
+        let score = &self.project().ok_or(EditError::NoProject)?.score;
+        ScoreClipboard::from_live_object(&score.clipboard_sound(node)?)
+    }
+
+    pub fn validate_blue_live_clipboard(&self, xml: &str) -> Result<(), EditError> {
+        decode_live_clipboard(xml).map(drop)
+    }
+
+    fn blue_live_sound(&self, id: &str) -> Result<&Object, EditError> {
+        self.project()
+            .ok_or(EditError::NoProject)?
+            .live
+            .locate(id)?
+            .1
+            .sound
+            .as_deref()
+            .ok_or(EditError::UnsupportedBlueLiveObject)
     }
 
     pub fn copy_blue_live_score(&self, id: &str) -> Result<String, EditError> {
@@ -256,14 +401,20 @@ impl LiveData {
     }
 
     fn verify_empty(&self, slot: BlueLiveSlot) -> Result<(), EditError> {
-        match self
+        self.verify_target(slot, None)
+    }
+
+    fn verify_target(&self, slot: BlueLiveSlot, expected: Option<&str>) -> Result<(), EditError> {
+        let cell = self
             .bins
             .get(slot.column)
             .and_then(|column| column.get(slot.row))
-        {
-            Some(None) => Ok(()),
-            Some(Some(_)) => Err(EditError::OccupiedBlueLiveSlot),
-            None => Err(EditError::InvalidBlueLiveEdit),
+            .ok_or(EditError::InvalidBlueLiveEdit)?;
+        match (cell.as_ref(), expected) {
+            (None, None) => Ok(()),
+            (Some(cell), Some(expected)) if cell.id == expected => Ok(()),
+            (Some(_), None) => Err(EditError::OccupiedBlueLiveSlot),
+            _ => Err(EditError::MissingBlueLiveObject),
         }
     }
 
@@ -277,14 +428,35 @@ impl LiveData {
         let prepared = match edit {
             Create { slot } => {
                 self.verify_empty(*slot)?;
-                let object = LiveObject {
-                    id: ids.allocate_live_object()?,
-                    key: -1,
-                    midi: -1,
-                    enabled: false,
-                    sound: Some(Box::new(Object::new_clip(ClipSoundType::GenericScore))),
-                };
-                Action::Cell(*slot, Box::new(Some(object)))
+                new_cell(*slot, Object::new_clip(ClipSoundType::GenericScore), ids)?
+            }
+            CreateSoundObject {
+                slot,
+                object_type,
+                expected_id,
+            } => {
+                self.verify_target(*slot, expected_id.as_deref())?;
+                new_cell(*slot, Object::new_live(*object_type), ids)?
+            }
+            ReplaceFromXml {
+                slot,
+                xml,
+                expected_id,
+            } => {
+                self.verify_target(*slot, expected_id.as_deref())?;
+                new_cell(*slot, decode_live_clipboard(xml)?, ids)?
+            }
+            Rename { id, name } => {
+                let (slot, cell) = self.locate(id)?;
+                let sound = cell
+                    .sound
+                    .as_deref()
+                    .ok_or(EditError::UnsupportedBlueLiveObject)?;
+                if name == sound.clip_metadata().0 {
+                    return Ok(None);
+                }
+                check_text(name)?;
+                Action::Name(slot, name.clone())
             }
             SetEnabled { id, enabled } => {
                 let (slot, object) = self.locate(id)?;
@@ -306,7 +478,7 @@ impl LiveData {
                 check_text(text)?;
                 Action::ScoreText(slot, text.clone())
             }
-            Clear { id } => Action::Cell(self.locate(id)?.0, Box::new(None)),
+            Clear { id } | Cut { id } => Action::Cell(self.locate(id)?.0, Box::new(None)),
             Move { id, slot } => {
                 let (from, _) = self.locate(id)?;
                 if from == *slot {
@@ -317,45 +489,16 @@ impl LiveData {
             }
             Paste { xml, slot } => {
                 self.verify_empty(*slot)?;
-                let invalid = EditError::InvalidBlueLiveEdit;
-                let node = crate::project::xml::Element::parse(xml)
-                    .map_err(|_| EditError::InvalidBlueLiveEdit)?;
-                let mut warnings = Vec::new();
-                let sound = Object::read_live(&node, &mut warnings)
-                    .map_err(|_| EditError::InvalidBlueLiveEdit)?;
-                if !warnings.is_empty() {
-                    return Err(invalid);
-                }
-                let sound = sound
-                    .copy_live_generic()
-                    .ok_or(EditError::UnsupportedBlueLiveObject)?;
-                Action::Cell(
-                    *slot,
-                    Box::new(Some(LiveObject {
-                        id: ids.allocate_live_object()?,
-                        key: -1,
-                        midi: -1,
-                        enabled: false,
-                        sound: Some(Box::new(sound)),
-                    })),
-                )
+                new_cell(*slot, decode_live_clipboard(xml)?, ids)?
             }
             Copy { id, slot } => {
                 self.verify_empty(*slot)?;
                 let (_, source) = self.locate(id)?;
                 let sound = source
                     .sound
-                    .as_ref()
-                    .and_then(|s| s.copy_live_generic())
+                    .as_deref()
                     .ok_or(EditError::UnsupportedBlueLiveObject)?;
-                let object = LiveObject {
-                    id: ids.allocate_live_object()?,
-                    key: -1,
-                    midi: -1,
-                    enabled: false,
-                    sound: Some(Box::new(sound)),
-                };
-                Action::Cell(*slot, Box::new(Some(object)))
+                new_cell(*slot, sound.copy_for_blue_live()?, ids)?
             }
             InsertRow { index } if *index <= rows => {
                 check_size(columns, rows + 1)?;
@@ -466,6 +609,13 @@ impl LiveData {
                     .expect("history owns this GenericScore");
                 mem::swap(text, value);
             }
+            Action::Name(slot, value) => {
+                let sound = self.bins[slot.column][slot.row]
+                    .as_mut()
+                    .and_then(|cell| cell.sound.as_mut())
+                    .expect("history owns this Live object");
+                *value = sound.swap_clip_name(mem::take(value));
+            }
             Action::Row(index, band) => {
                 if let Some(cells) = band.take() {
                     for (column, cell) in self.bins.iter_mut().zip(cells) {
@@ -493,6 +643,33 @@ impl LiveData {
             }
         }
     }
+}
+
+fn decode_live_clipboard(xml: &str) -> Result<Object, EditError> {
+    let invalid = EditError::InvalidBlueLiveEdit;
+    let node = crate::project::xml::Element::parse(xml).map_err(|_| invalid)?;
+    if node.name != "soundObject" {
+        return Err(invalid);
+    }
+    let mut warnings = Vec::new();
+    let sound = Object::read_live(&node, &mut warnings).map_err(|_| invalid)?;
+    if !warnings.is_empty() {
+        return Err(invalid);
+    }
+    sound.copy_for_blue_live()
+}
+
+fn new_cell(slot: BlueLiveSlot, sound: Object, ids: &IdentityIndex) -> Result<Action, EditError> {
+    Ok(Action::Cell(
+        slot,
+        Box::new(Some(LiveObject {
+            id: ids.allocate_live_object()?,
+            key: -1,
+            midi: -1,
+            enabled: false,
+            sound: Some(Box::new(sound)),
+        })),
+    ))
 }
 
 fn valid_interval(value: i64) -> bool {

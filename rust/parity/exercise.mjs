@@ -1862,6 +1862,36 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             throw new Error('Blue Live failed canonical reload');
           if (handle.saveXml() !== xml || JSON.stringify(state()) !== JSON.stringify(after))
             throw new Error('Blue Live changed on reload');
+          // Exercise the typed adapters on the fixture's last empty slot.
+          // Removing the replacement must restore the exact reference XML.
+          const slot = { column: 1, row: 1 };
+          const change = (edit) => {
+            const { document, revision } = JSON.parse(handle.blueLive());
+            if (!handle.applyBlueLive(JSON.stringify({ document, revision, edit })))
+              throw new Error('Missing Live edit: ' + edit.kind);
+          };
+          const cell = () =>
+            JSON.parse(handle.blueLive()).cells.find(
+              (c) => c.slot.column === 1 && c.slot.row === 1,
+            );
+          change({ kind: 'createSoundObject', slot, objectType: 'pianoRoll', expectedId: null });
+          const first = cell();
+          if (!first || first.enabled || first.kind !== 'blue.soundObject.PianoRoll')
+            throw new Error('Invalid new Live cell');
+          const replace = {
+            kind: 'replaceFromXml',
+            slot,
+            expectedId: first.id,
+            xml: '<soundObject type="blue.soundObject.GenericScore"><score>i1 0 1</score></soundObject>',
+          };
+          change(replace);
+          const { id } = cell();
+          if (id === first.id) throw new Error('Reused Live identity');
+          expectError(() => change(replace));
+          change({ kind: 'rename', id, name: 'A\tB' });
+          if (cell().name !== 'A\tB') throw new Error('Lossy Live name');
+          change({ kind: 'cut', id });
+          if (cell() || handle.saveXml() !== xml) throw new Error('Live cut changed other cells');
           return { report, live: { before, after, xml } };
         }
         if (midiInputSteps) {

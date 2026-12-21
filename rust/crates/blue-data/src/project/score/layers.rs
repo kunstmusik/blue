@@ -176,6 +176,26 @@ impl ProjectDocument {
         }
     }
 
+    /// Reconcile a focused Track against the current document and ownership.
+    pub fn midi_track_details(&self, key: &LayerKey) -> Option<(&str, bool)> {
+        let node = target_key(&self.document, key.to_opaque_id().strip_prefix("layer:")?)?;
+        let path = self.identities.score_path(node, Kind::Layer)?;
+        let [group, row] = path.as_slice() else {
+            return None;
+        };
+        let super::Group::Tracks { layers, .. } = self.project()?.score.groups.get(*group)? else {
+            return None;
+        };
+        let track = layers.get(*row)?;
+        Some((
+            &track.name,
+            track
+                .instrument
+                .as_ref()
+                .is_some_and(|voice| voice.enabled()),
+        ))
+    }
+
     pub fn score_layer_targets(&self) -> Vec<ScoreLayerTarget> {
         let Some(project) = self.project() else {
             return vec![];

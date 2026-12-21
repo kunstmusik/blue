@@ -7,15 +7,6 @@ pub(super) enum Message {
 }
 
 impl Message {
-    pub(super) fn applies_to(self, target: u8) -> bool {
-        match self {
-            Self::NoteOn { channel, .. }
-            | Self::NoteOff { channel, .. }
-            | Self::AllNotesOff { channel } => channel == target,
-            Self::Reset => true,
-        }
-    }
-
     pub(super) fn decode(status: u8, data: &[u8]) -> Option<Self> {
         if status == 0xff {
             return Some(Self::Reset);

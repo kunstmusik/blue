@@ -1,4 +1,4 @@
-use super::Keyboard;
+use super::{Keyboard, Mode};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
@@ -6,6 +6,7 @@ use gpui_kit::{
         button::Button,
         checkbox::Checkbox,
         input::{InputEvent, InputState, NumberInput},
+        menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
     *,
@@ -189,6 +190,39 @@ impl Keyboard {
             )
     }
 
+    fn routing_selector(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = self.routing_view.0;
+        let editor = cx.weak_entity();
+        label("Routing").child(
+            Button::new("virtual-keyboard-routing")
+                .debug_selector(|| "virtual-keyboard-routing".into())
+                .accessibility_label("MIDI routing mode for Virtual Keyboard and physical input")
+                .label(selected.label())
+                .compact()
+                .h(unit(26.))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    [Mode::Focused, Mode::Direct]
+                        .into_iter()
+                        .fold(menu, |menu, mode| {
+                            let editor = editor.clone();
+                            menu.item(PopupMenuItem::new(mode.label()).on_click(
+                                move |_, window, cx| {
+                                    _ = editor.update(cx, |editor, cx| {
+                                        if editor.in_host(window) {
+                                            editor.project.update(cx, |project, cx| {
+                                                if project.midi_routing.set_mode(mode) {
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    });
+                                },
+                            ))
+                        })
+                }),
+        )
+    }
+
     pub(super) fn toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let enabled = self.port.as_ref().is_some_and(super::Port::ready);
         let checked = self.velocity_override;
@@ -219,22 +253,23 @@ impl Keyboard {
             .bg(rgb(palette::SIDEBAR))
             .px(unit(12.))
             .py(unit(8.))
-            .child(
-                label("Routing").child(
+            .child(self.routing_selector(cx))
+            .when(self.routing_view.0 == Mode::Direct, |toolbar| {
+                toolbar.child(label("Channel").child(self.number(Field::Channel)))
+            })
+            .when(self.routing_view.0 == Mode::Focused, |toolbar| {
+                toolbar.child(
                     div()
-                        .h(unit(26.))
-                        .flex()
-                        .items_center()
-                        .rounded(unit(4.))
-                        .border_1()
-                        .border_color(rgb(palette::SURFACE_EDGE))
-                        .bg(rgb(palette::BACKGROUND))
-                        .px(unit(6.))
-                        .text_color(rgb(palette::FOREGROUND))
-                        .child("Direct Channel"),
-                ),
-            )
-            .child(label("Channel").child(self.number(Field::Channel)))
+                        .debug_selector(|| "virtual-keyboard-focused-target".into())
+                        .id("virtual-keyboard-focused-target")
+                        .role(Role::Status)
+                        .aria_label(format!("Focused target: {}", self.routing_view.1))
+                        .max_w(unit(275.))
+                        .truncate()
+                        .text_color(rgb(palette::MUTED))
+                        .child(self.routing_view.1.clone()),
+                )
+            })
             .child(label(velocity).child(self.number(Field::Velocity)))
             .child(label("Octave").child(self.number(Field::Octave)))
             .when_some(self.notice.clone(), |toolbar, notice| {

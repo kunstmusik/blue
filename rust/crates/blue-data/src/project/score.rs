@@ -1186,6 +1186,26 @@ impl Object {
         std::mem::replace(&mut self.basic.background_color, value)
     }
 
+    fn validate_blue_live_copy(&self) -> std::result::Result<(), super::EditError> {
+        super::BlueLiveSoundType::from_kind(self.kind())
+            .ok_or(super::EditError::UnsupportedBlueLiveClipboard)?;
+        library::edit::ensure_detached(self)
+    }
+
+    pub(super) fn blue_live_resource_xml(&self) -> std::result::Result<String, super::EditError> {
+        self.validate_blue_live_copy()?;
+        let mut writer = Writer::for_effect_transfer();
+        self.write_live(&mut writer);
+        Ok(writer.finish())
+    }
+
+    pub(super) fn copy_for_blue_live(&self) -> std::result::Result<Self, super::EditError> {
+        self.validate_blue_live_copy()?;
+        let mut copy = self.clone();
+        copy.basic.start = Coordinate::beats(0.);
+        Ok(copy)
+    }
+
     pub(super) fn copy_live_generic(&self) -> Option<Self> {
         self.clip_score_text()?;
         let mut copy = self.clone();

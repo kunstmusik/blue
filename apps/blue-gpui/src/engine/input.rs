@@ -1,5 +1,7 @@
 //! The worker is the only producer of native input. Releasing a press
 //! never waits for a free request slot and never needs the current target.
+pub(crate) mod routing;
+
 use super::{Log, next_run};
 use blue_host::engine::{
     DeliveryError, EngineSession, EvaluationDisposition, EvaluationLanguage,
@@ -8,7 +10,7 @@ use blue_host::engine::{
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -25,6 +27,7 @@ struct Queue {
     accepting: bool,
     panic: bool,
     jobs: Vec<Job>,
+    midi_presses: BTreeMap<(u32, u8), Weak<Press>>,
     evaluation: Option<Evaluation>,
 }
 
@@ -42,6 +45,32 @@ struct Job {
     owner: u64,
     held: Option<Arc<AtomicBool>>,
     notes: Vec<ManagedInputNote>,
+}
+
+impl Queue {
+    fn revoke_midi_presses(&mut self) {
+        for press in self.midi_presses.values().filter_map(Weak::upgrade) {
+            press.0.store(false, Ordering::Release);
+        }
+        self.midi_presses.clear();
+    }
+
+    fn push(
+        &mut self,
+        notes: Vec<ManagedInputNote>,
+        held: Option<Arc<AtomicBool>>,
+    ) -> Result<(), String> {
+        if self.jobs.len() >= PENDING {
+            return Err("Too many pending notes.".into());
+        }
+        self.jobs.push(Job {
+            epoch: self.epoch,
+            owner: next_run(),
+            held,
+            notes,
+        });
+        Ok(())
+    }
 }
 
 /// The input view keeps one guard for each physical or on-screen press.
@@ -70,6 +99,7 @@ impl Port {
             q.document = Some((document.document_id().to_owned(), document.revision()));
             q.epoch = q.epoch.wrapping_add(1);
             q.jobs.clear();
+            q.revoke_midi_presses();
             q.evaluation = None;
         }
     }
@@ -106,14 +136,41 @@ impl Port {
         self.0.lock().is_ok_and(|queue| self.accepts(&queue))
     }
 
+    #[cfg(test)]
     pub(crate) fn press(&self, target: u32, pitch: f64, velocity: f64) -> Result<Press, String> {
-        let note = ManagedInputNote {
-            instrument: Field::Number(f64::from(target)),
-            onset_seconds: 0.,
-            duration_seconds: -1.,
-            pfields: vec![Field::Number(pitch), Field::Number(velocity)],
-        };
-        self.press_notes(vec![note])
+        self.press_notes(vec![midi_note(target, pitch, velocity)])
+    }
+
+    /// Aggregate MIDI sources by installed instrument and original MIDI key.
+    /// The last release drops the single engine press. Piano Roll auditions
+    /// still own independent note batches through press_notes.
+    pub(crate) fn press_midi(
+        &self,
+        target: u32,
+        key: u8,
+        pitch: f64,
+        velocity: f64,
+    ) -> Result<Arc<Press>, String> {
+        let mut queue = self.0.lock().map_err(|_| "Input is unavailable.")?;
+        if !self.accepts(&queue) {
+            return Err("Turn on Project Audio and wait for it to be ready.".into());
+        }
+        let identity = (target, key);
+        if let Some(held) = queue.midi_presses.get(&identity).and_then(Weak::upgrade)
+            && held.active()
+        {
+            return Ok(held);
+        }
+        queue
+            .midi_presses
+            .retain(|_, press| press.strong_count() > 0);
+        let held = Arc::new(Press(Arc::new(AtomicBool::new(true))));
+        queue.push(
+            vec![midi_note(target, pitch, velocity)],
+            Some(held.0.clone()),
+        )?;
+        queue.midi_presses.insert(identity, Arc::downgrade(&held));
+        Ok(held)
     }
 
     pub(crate) fn press_notes(&self, notes: Vec<ManagedInputNote>) -> Result<Press, String> {
@@ -141,17 +198,7 @@ impl Port {
         if notes.is_empty() {
             return Ok(());
         }
-        if queue.jobs.len() >= PENDING {
-            return Err("Too many pending notes.".into());
-        }
-        let epoch = queue.epoch;
-        queue.jobs.push(Job {
-            epoch,
-            owner: next_run(),
-            held,
-            notes,
-        });
-        Ok(())
+        queue.push(notes, held)
     }
 
     fn current_job(&self, job: &Job) -> bool {
@@ -211,12 +258,24 @@ impl Port {
     }
 
     pub(crate) fn all_notes_off(&self) {
-        if let Ok(mut queue) = self.0.lock() {
+        if let Ok(mut queue) = self.0.lock()
+            && self.accepts(&queue)
+        {
             queue.jobs.clear();
+            queue.revoke_midi_presses();
             queue.evaluation = None;
             queue.epoch = queue.epoch.wrapping_add(1);
             queue.panic = true;
         }
+    }
+}
+
+fn midi_note(target: u32, pitch: f64, velocity: f64) -> ManagedInputNote {
+    ManagedInputNote {
+        instrument: Field::Number(f64::from(target)),
+        onset_seconds: 0.,
+        duration_seconds: -1.,
+        pfields: vec![Field::Number(pitch), Field::Number(velocity)],
     }
 }
 
@@ -391,6 +450,7 @@ impl Drop for Performer {
         if let Ok(mut q) = self.port.0.lock() {
             q.accepting = false;
             q.jobs.clear();
+            q.revoke_midi_presses();
             q.evaluation = None;
         }
     }
@@ -399,6 +459,38 @@ impl Drop for Performer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn midi_guards_share_one_attack_per_target_and_key_until_the_last_release() {
+        let port = Port::default();
+        let _worker = Performer::new(port.clone());
+        let lease = port.lease().unwrap();
+        let virtual_press = lease.press_midi(1, 60, 440., 0.2).unwrap();
+        let hardware_press = lease.press_midi(1, 60, 440., 0.7).unwrap();
+        assert!(Arc::ptr_eq(&virtual_press, &hardware_press));
+        assert_eq!(port.0.lock().unwrap().jobs.len(), 1);
+        let flag = virtual_press.0.clone();
+        let other_target = lease.press_midi(2, 60, 440., 0.2).unwrap();
+        let other_key = lease.press_midi(1, 61, 440., 0.2).unwrap();
+        assert_eq!(port.0.lock().unwrap().jobs.len(), 3);
+        drop(virtual_press);
+        assert!(flag.load(Ordering::Acquire));
+        drop(hardware_press);
+        assert!(!flag.load(Ordering::Acquire));
+        assert!(other_target.active());
+        assert!(other_key.active());
+
+        port.bind(&blue_data::project::ProjectDocument::default());
+        assert!(!other_target.active());
+        assert!(!other_key.active());
+        assert!(lease.press_midi(1, 60, 440., 0.2).is_err());
+        let fresh = port.lease().unwrap();
+        let new_voice = fresh.press_midi(1, 60, 440., 0.2).unwrap();
+        lease.all_notes_off();
+        assert!(new_voice.active());
+        fresh.all_notes_off();
+        assert!(!new_voice.active());
+    }
+
     #[test]
     fn code_input_is_bound_to_one_epoch_and_one_editor() {
         let port = Port::default();

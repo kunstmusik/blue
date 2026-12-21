@@ -1,6 +1,5 @@
 use super::{
-    Adapter, AtomicBool, Message, Ordering, ProjectDocument, Sink, Voices, exact_channel, message,
-    revoke, run,
+    Adapter, AtomicBool, Message, Ordering, ProjectDocument, Sink, Voices, message, revoke, run,
 };
 use std::{
     collections::VecDeque,
@@ -39,7 +38,7 @@ impl Sink for FakeSink {
         true
     }
 
-    fn press(&self, channel: u32, pitch: f64, velocity: f64) -> Result<Guard, String> {
+    fn press(&self, channel: u32, _key: u8, pitch: f64, velocity: f64) -> Result<Guard, String> {
         let mut received = self.0.lock().unwrap();
         let id = received.len();
         received.push(Received::Attack(id, channel, pitch, velocity));
@@ -68,6 +67,18 @@ fn document() -> ProjectDocument {
     );
     assert!(result.ok, "{:?}", result.diagnostics);
     document
+}
+
+fn direct_route(document: &ProjectDocument) -> impl Fn(u8) -> Option<u32> + use<> {
+    use crate::engine::input::routing::{Mode, Routing};
+    let routing = Routing::default();
+    routing.set_mode(Mode::Direct);
+    let voice = document.midi_input_assignment().unwrap();
+    move |channel| routing.resolve(&voice, channel).ok()
+}
+
+fn direct_channel(document: &ProjectDocument) -> u8 {
+    document.midi_input_target().unwrap().try_into().unwrap()
 }
 
 #[test]
@@ -114,7 +125,7 @@ fn packed_midi_messages_preserve_channels_and_zero_velocity_releases() {
 #[test]
 fn disconnect_releases_overlapping_presses_and_ignores_unmatched_channels() {
     let doc = document();
-    let channel = exact_channel(&doc).unwrap();
+    let channel = direct_channel(&doc);
     let other = if channel == 16 { 1 } else { channel + 1 };
     let mut reader = Fake(VecDeque::from([
         Ok(vec![
@@ -148,7 +159,7 @@ fn disconnect_releases_overlapping_presses_and_ignores_unmatched_channels() {
             &mut reader,
             &output,
             &doc,
-            channel,
+            direct_route(&doc),
             &AtomicBool::new(false),
             &held,
             || ()
@@ -172,7 +183,7 @@ fn disconnect_releases_overlapping_presses_and_ignores_unmatched_channels() {
 #[test]
 fn retirement_drops_all_voice_guards_and_stops_before_the_next_read() {
     let doc = document();
-    let channel = exact_channel(&doc).unwrap();
+    let channel = direct_channel(&doc);
     let note = Message::NoteOn {
         channel,
         key: 42,
@@ -186,7 +197,7 @@ fn retirement_drops_all_voice_guards_and_stops_before_the_next_read() {
         &mut reader,
         &output,
         &doc,
-        channel,
+        direct_route(&doc),
         &cancelled,
         &held,
         || cancelled.store(true, Ordering::Release),
@@ -203,7 +214,7 @@ fn retirement_drops_all_voice_guards_and_stops_before_the_next_read() {
 #[test]
 fn channel_reset_releases_only_this_sources_matching_channel_and_system_reset_releases_all() {
     let doc = document();
-    let channel = exact_channel(&doc).unwrap();
+    let channel = direct_channel(&doc);
     let other = if channel == 16 { 1 } else { channel + 1 };
     let note = Message::NoteOn {
         channel,
@@ -228,7 +239,7 @@ fn channel_reset_releases_only_this_sources_matching_channel_and_system_reset_re
             &mut reader,
             &output,
             &doc,
-            channel,
+            direct_route(&doc),
             &AtomicBool::new(false),
             &held,
             || ()
@@ -271,7 +282,7 @@ fn cancellation_releases_held_voice_before_a_blocked_read_returns_and_discards_l
     }
 
     let doc = document();
-    let channel = exact_channel(&doc).unwrap();
+    let channel = direct_channel(&doc);
     let note = Message::NoteOn {
         channel,
         key: 60,
@@ -299,7 +310,16 @@ fn cancellation_releases_held_voice_before_a_blocked_read_returns_and_discards_l
             ));
             resume.send(()).unwrap();
         });
-        run(&mut reader, output, &doc, channel, cancelled, held, || ()).unwrap();
+        run(
+            &mut reader,
+            output,
+            &doc,
+            direct_route(&doc),
+            cancelled,
+            held,
+            || (),
+        )
+        .unwrap();
     });
     assert_eq!(reader.reads, 2);
     assert_eq!(output.0.lock().unwrap().len(), 2);
@@ -321,7 +341,7 @@ fn failed_drain_releases_held_voices_and_never_routes_an_incomplete_batch() {
     }
 
     let doc = document();
-    let channel = exact_channel(&doc).unwrap();
+    let channel = direct_channel(&doc);
     let note = Message::NoteOn {
         channel,
         key: 60,
@@ -335,7 +355,7 @@ fn failed_drain_releases_held_voices_and_never_routes_an_incomplete_batch() {
             &mut reader,
             &output,
             &doc,
-            channel,
+            direct_route(&doc),
             &AtomicBool::new(false),
             &held,
             || ()
@@ -346,4 +366,185 @@ fn failed_drain_releases_held_voices_and_never_routes_an_incomplete_batch() {
         output.0.lock().unwrap().as_slice(),
         [Received::Attack(0, _, _, _), Received::Release(0),]
     ));
+}
+
+#[test]
+fn focused_physical_notes_use_the_same_mapping_and_release_after_focus_and_mode_changes() {
+    use crate::engine::input::routing::{FocusedTarget, Mode, Routing};
+    let doc = document();
+    let voice = doc.midi_input_assignment().unwrap();
+    let other = document().midi_input_assignment().unwrap().0;
+    assert_ne!(voice.0, other);
+    let routing = Routing::default();
+    routing.focus(FocusedTarget::Orchestra(voice.0.clone()));
+    let mut reader = Fake(VecDeque::from([
+        Ok(vec![Message::NoteOn {
+            channel: 7,
+            key: 60,
+            velocity: 64,
+        }]),
+        Ok(vec![
+            Message::NoteOff {
+                channel: 1,
+                key: 60,
+            }, // another source channel
+            Message::NoteOn {
+                channel: 7,
+                key: 62,
+                velocity: 64,
+            }, // stale focus
+            Message::NoteOff {
+                channel: 7,
+                key: 60,
+            },
+        ]),
+        Ok(vec![Message::NoteOn {
+            channel: 7,
+            key: 64,
+            velocity: 64,
+        }]), // wrong direct channel
+        Err("Synthetic endpoint disconnected."),
+    ]));
+    let sink = FakeSink::default();
+    let held = Mutex::new(Voices::default());
+    let mut blocks = 0;
+    let result = run(
+        &mut reader,
+        &sink,
+        &doc,
+        |channel| routing.resolve(&voice, channel).ok(),
+        &AtomicBool::new(false),
+        &held,
+        || {
+            blocks += 1;
+            if blocks == 1 {
+                routing.focus(FocusedTarget::Orchestra(other.clone()));
+            } else {
+                routing.set_mode(Mode::Direct);
+            }
+        },
+    );
+    assert_eq!(result.unwrap_err(), "Synthetic endpoint disconnected.");
+    let (pitch, velocity) = doc.map_midi_input(60, 64).unwrap();
+    assert_eq!(
+        *sink.0.lock().unwrap(),
+        [
+            Received::Attack(0, voice.1, pitch, velocity),
+            Received::Release(0)
+        ]
+    );
+}
+
+#[test]
+fn ignored_attack_keeps_its_fifo_slot_ahead_of_a_later_sounding_attack() {
+    use crate::engine::input::routing::{FocusedTarget, Routing};
+    let doc = document();
+    let voice = doc.midi_input_assignment().unwrap();
+    let routing = Routing::default();
+    let channel = 7;
+    let key = 60;
+    let on = Message::NoteOn {
+        channel,
+        key,
+        velocity: 64,
+    };
+    let off = Message::NoteOff { channel, key };
+    let mut reader = Fake(VecDeque::from([
+        Ok(vec![on]),  // ignored before focus
+        Ok(vec![on]),  // sounds after focus
+        Ok(vec![off]), // release of ignored note
+        Ok(vec![off]), // release of sounding note
+        Err("Synthetic endpoint disconnected."),
+    ]));
+    let sink = FakeSink::default();
+    let held = Mutex::new(Voices::default());
+    let mut block = 0;
+    let result = run(
+        &mut reader,
+        &sink,
+        &doc,
+        |channel| routing.resolve(&voice, channel).ok(),
+        &AtomicBool::new(false),
+        &held,
+        || {
+            let heard = sink.0.lock().unwrap();
+            let count = held.lock().unwrap().count;
+            match block {
+                0 => {
+                    assert_eq!(count, 1);
+                    assert!(heard.is_empty());
+                    routing.focus(FocusedTarget::Orchestra(voice.0.clone()));
+                }
+                1 => {
+                    assert_eq!(count, 2);
+                    assert_eq!(heard.len(), 1);
+                }
+                2 => {
+                    assert_eq!(count, 1);
+                    assert_eq!(
+                        heard.len(),
+                        1,
+                        "the ignored note-off released a newer attack"
+                    );
+                }
+                3 => {
+                    assert_eq!(count, 0);
+                    assert_eq!(heard.last(), Some(&Received::Release(0)));
+                }
+                _ => unreachable!(),
+            }
+            block += 1;
+        },
+    );
+    assert_eq!(result.unwrap_err(), "Synthetic endpoint disconnected.");
+    assert_eq!(block, 4);
+}
+
+#[test]
+fn ignored_fifo_slots_are_bounded_and_cleared_on_reset_or_disconnect() {
+    use super::MAX_HELD;
+    let doc = document();
+    let on = Message::NoteOn {
+        channel: 7,
+        key: 60,
+        velocity: 64,
+    };
+    let mut reader = Fake(VecDeque::from([
+        Ok(vec![on; MAX_HELD]),
+        Ok(vec![Message::AllNotesOff { channel: 7 }, on]),
+        Err("Synthetic endpoint disconnected."),
+    ]));
+    let sink = FakeSink::default();
+    let held = Mutex::new(Voices::default());
+    let mut counts = Vec::new();
+    let result = run(
+        &mut reader,
+        &sink,
+        &doc,
+        |_| None,
+        &AtomicBool::new(false),
+        &held,
+        || counts.push(held.lock().unwrap().count),
+    );
+    assert_eq!(result.unwrap_err(), "Synthetic endpoint disconnected.");
+    assert_eq!(counts, [MAX_HELD, 1]);
+    assert_eq!(held.lock().unwrap().count, 0);
+    assert!(sink.0.lock().unwrap().is_empty());
+
+    let mut reader = Fake(VecDeque::from([Ok(vec![on; MAX_HELD + 1])]));
+    let result = run(
+        &mut reader,
+        &sink,
+        &doc,
+        |_| None,
+        &AtomicBool::new(false),
+        &held,
+        || panic!("unchecked ignored-press overflow"),
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .contains("Too many unreleased physical MIDI presses")
+    );
+    assert_eq!(held.lock().unwrap().count, 0);
 }
