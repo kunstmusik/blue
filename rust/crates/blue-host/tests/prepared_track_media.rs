@@ -501,3 +501,128 @@ fn overlapping_scheduled_stretches_match_score_pcm_and_reprepare_replaced_source
         "new Re-Pitch reader did not use the replacement recording: {error}"
     );
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn overlapping_original_readers_sum_under_small_tempo_steps_and_ramps() {
+    let root = CaptureDirectory::new();
+    fs::write(root.0.join("source.wav"), wave(1)).unwrap();
+    let clip = |start: f64| {
+        format!(
+            r#"<audioClip><name>Original</name><audioFile>source.wav</audioFile><numChannels>2</numChannels>
+            <fileStart>0.125</fileStart><startTime>{start}</startTime><subjectiveDuration type="SECONDS"><totalSeconds>0.4</totalSeconds></subjectiveDuration>
+            <audioTiming version="1" mode="original" endSeconds="0.525"/>
+            </audioClip>"#
+        )
+    };
+    let (head, rest) = EXCERPT.split_once("<tracks>").unwrap();
+    let (_, tail) = rest.split_once("</tracks>").unwrap();
+    for curve in ["CONSTANT", "LINEAR"] {
+        let render = |clips: &str, name: &str| {
+            let fixture = format!(r#"{head}<tracks><track name="Signal" uniqueId="media-track">{clips}</track></tracks>{tail}"#)
+                .replace("<score trackLayerMuteSoloMode=\"audio\">", &format!(r#"<score trackLayerMuteSoloMode="audio"><timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="60" curve="{curve}"/><tempoPoint beat="0.45" tempo="60.01"/></tempoMap></timeContext>"#))
+                .replace("<renderStartTime>1.25</renderStartTime>", "<renderStartTime>0</renderStartTime>")
+                .replace("<renderEndTime>1.625</renderEndTime>", "<renderEndTime>1.2</renderEndTime>");
+            let doc = document(&fixture, false);
+            let plan = compile_playback_observed(&doc, &root.options(), CsdOptions::default())
+                .0
+                .unwrap();
+            if name == "both" {
+                let offline = compile_observed(&doc, true, &root.options()).0.unwrap();
+                let tempo: Vec<f64> = offline
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("t "))
+                    .expect("offline score must contain a tempo statement")
+                    .split_whitespace()
+                    .map(|token| token.parse().expect("numeric tempo point"))
+                    .collect();
+                // A step repeats the beat with the prior value; a ramp does not.
+                // The final point holds the last tempo through the render boundary.
+                let expected: &[f64] = if curve == "CONSTANT" {
+                    &[0., 60., 0.45, 60., 0.45, 60.01, 1.2, 60.01]
+                } else {
+                    &[0., 60., 0.45, 60.01, 1.2, 60.01]
+                };
+                assert_eq!(tempo, expected, "{curve}: emitted tempo map");
+                let input = root.0.join(format!("{curve}-offline.csd"));
+                let output = root.0.join(format!("{curve}-offline.raw"));
+                fs::write(&input, offline).unwrap();
+                let result = Command::new(root.config(None).executable)
+                    .current_dir(&root.0)
+                    .args(["--run-csound", "--", "-h", "-s", "-o"])
+                    .arg(&output)
+                    .arg(&input)
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            let path = root.0.join(format!("{curve}-{name}.pcm"));
+            let mut session =
+                EngineSession::start_plan(root.config(Some(&path)), &plan, 1).unwrap();
+            assert_eq!(
+                session
+                    .wait_for_completion(Duration::from_secs(4))
+                    .unwrap()
+                    .csound_errors,
+                Some(0)
+            );
+            session.stop().unwrap();
+            stereo(&path)
+        };
+        let first = clip(0.2);
+        let second = clip(0.4);
+        let a = render(&first, "first");
+        let b = render(&second, "second");
+        let both = render(&format!("{first}{second}"), "both");
+        let range = (RATE as f64 * 0.48) as usize..(RATE as f64 * 0.56) as usize;
+        let disk = fs::read(root.0.join(format!("{curve}-offline.raw"))).unwrap();
+        for voice in [&a, &b] {
+            let energy: f64 = voice[range.clone()]
+                .iter()
+                .flatten()
+                .map(|sample| sample * sample)
+                .sum();
+            assert!(energy > 1e-4, "{curve}: each reader must be audible");
+        }
+        for silence in [0.04..0.16, 0.9..1.0] {
+            let frames =
+                (RATE as f64 * silence.start) as usize..(RATE as f64 * silence.end) as usize;
+            assert!(
+                both[frames]
+                    .iter()
+                    .flatten()
+                    .all(|sample| sample.abs() < 1e-12),
+                "{curve}: expected silence"
+            );
+        }
+        let mut energy = 0.;
+        let mut error = 0.;
+        let mut disk_error = 0.;
+        for i in range {
+            for channel in 0..2 {
+                let expected = a[i][channel] + b[i][channel];
+                energy += expected * expected;
+                error += (both[i][channel] - expected).powi(2);
+                let offset = i * 4 + channel * 2;
+                let disk_sample = i16::from_le_bytes(disk[offset..offset + 2].try_into().unwrap());
+                disk_error += (both[i][channel] - f64::from(disk_sample) / 32768.).powi(2);
+            }
+        }
+        assert!(
+            energy > 1e-4,
+            "{curve}: expected audible overlapping samples"
+        );
+        assert!(
+            (disk_error / energy).sqrt() < 0.005,
+            "{curve}: offline PCM mismatch"
+        );
+        assert!(
+            (error / energy).sqrt() < 0.005,
+            "{curve}: overlapping readers differ from the independent sum"
+        );
+    }
+}

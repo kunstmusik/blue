@@ -121,7 +121,19 @@ that run by default. The real-client test uses explicit artifact paths.
 
 Call `read_resource_xml(xml, &source)` with a `ResourceSource`. On success, `ResourceLoad.value` holds a detached resource with `save_xml()` and optional `opcode_csd()`. WASM exports `readResourceXml(xml, JSON.stringify(source))` and returns a JSON string with the report and, on success, `xml` and optional `opcodeCsd`. For example, use `{ kind: 'udo', origin: 'blueShare', label: 'Gain', idPrefix: crypto.randomUUID() }`. Origins are `disk`, `library` and `blueShare`. Each call accepts one instrument, effect, soundObject, udo or preset payload, including a preset group. The host supplies the item and handles file or network access.
 
-### Compatibility report
+### Overlapping Track media audio comparison
+
+Build the portable CLI with `node rust/toolchain.mjs portable build --locked -p blue-host`. With Csound 7 available to Blue Engine, run the opt-in comparison from the repository root.
+
+```sh
+BLUE_HOST_BINARY="$PWD/rust/target/debug/blue-host" \
+BLUE_ENGINE_PATH=/absolute/path/to/blue-engine \
+node rust/parity/scheduled-media-audio.mjs
+```
+
+The probe renders live Electron TypeScript and native Rust disk CSD for two overlapping Original-speed clips under a small tempo step and ramp. It compares the resulting PCM in a temporary directory.
+
+## Compatibility report
 
 After `pnpm rust:verify` builds the comparison artifacts, run `node rust/parity/corpus.mjs --chromium --compatibility-out /absolute/new-report.json`. The output must be new. Results use original paths and SHA-256. Portable XML, canonical reload, the host-free disk and realtime manifest, opt-in Java and desktop evidence remain separate. The ordinary scan executes no project scripts.
 

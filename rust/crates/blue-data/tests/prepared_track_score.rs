@@ -461,18 +461,25 @@ fn independently_bound_overlaps_share_only_identical_material() {
 }
 
 #[test]
-fn stepped_and_ramped_tempo_leave_original_playable_and_crossing_sync_explicitly_unsupported() {
-    for curve in ["CONSTANT", "LINEAR"] {
+fn stepped_and_ramped_tempo_leave_original_playable_and_crossing_stretch_unsupported() {
+    for (curve, next_tempo) in [
+        ("CONSTANT", "60.01"),
+        ("LINEAR", "60.01"),
+        ("CONSTANT", "120"),
+        ("LINEAR", "120"),
+    ] {
         let tempo = format!(
-            "<timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"60\" curve=\"{curve}\"/><tempoPoint beat=\"1.25\" tempo=\"120\"/></tempoMap></timeContext><trackLayerGroup"
+            "<timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"60\" curve=\"{curve}\"/><tempoPoint beat=\"1.25\" tempo=\"{next_tempo}\"/></tempoMap></timeContext><trackLayerGroup"
         );
-        for mode in ["original", "sync"] {
+        for mode in ["original", "sync", "repitch"] {
             let xml = if mode == "original" {
                 EXCERPT.replace("<renderStartTime>1.25", "<renderStartTime>1")
             } else {
                 calibrated_mode(mode)
             }
             .replace("<trackLayerGroup", &tempo);
+            let overlap = first_media(&xml).replace("<startTime>1", "<startTime>1.125");
+            let xml = append_media(&xml, &overlap);
             let doc = document(&xml);
             let rejected = doc
                 .prepare_track_score(&mut |_| panic!("reject the clock before reading"))
@@ -484,7 +491,7 @@ fn stepped_and_ramped_tempo_leave_original_playable_and_crossing_sync_explicitly
                 assert!(csd.contains("diskin2"));
                 assert!(
                     csd.lines()
-                        .any(|line| line.starts_with("t 0") && line.contains("120")),
+                        .any(|line| line.starts_with("t 0") && line.contains(next_tempo)),
                     "{csd}"
                 );
             } else {

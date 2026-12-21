@@ -307,3 +307,44 @@ fn native_staging_reserves_every_media_id_even_when_aliases_share_captured_bytes
         Err(EngineError::UnsupportedCapability(message)) if message.contains("staging")
     ));
 }
+
+#[test]
+fn cancellation_between_readers_discards_partial_preparation_and_allows_retry() {
+    use super::super::{Budget, prepare_recordings};
+    use std::collections::BTreeMap;
+
+    let (mut events, mut source) = two_readers();
+    for event in &mut events {
+        event.stretch = None;
+        event.frames = 1;
+    }
+    events[1].authored_path = "alias.wav".into();
+    source.authored.insert("alias.wav".into());
+    let originals = BTreeMap::from([(PathBuf::from(&events[0].path), source)]);
+    let mut checks = 0;
+    let result = prepare_recordings(
+        &events,
+        &originals,
+        None,
+        &mut Budget::default(),
+        &mut || {
+            checks += 1;
+            if checks == 4 {
+                Err(EngineError::Cancelled)
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(matches!(result, Err(EngineError::Cancelled)));
+    assert_eq!(checks, 4);
+    let retry = prepare_recordings(
+        &events,
+        &originals,
+        None,
+        &mut Budget::default(),
+        &mut || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(retry.len(), 2);
+}
