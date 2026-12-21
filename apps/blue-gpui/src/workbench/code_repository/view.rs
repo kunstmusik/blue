@@ -1,4 +1,5 @@
 use super::{
+    exchange::Load,
     tree::{Action, can_move, parent_of},
     *,
 };
@@ -41,15 +42,15 @@ impl Render for Editor {
                     .ghost()
                     .icon(Icon::new(IconName::X).size(unit(16.)))
                     .accessibility_label("Close Code Repository")
-                    .disabled(self.pending && self.root.is_some())
+                    .disabled(self.publication_pending())
                     .on_click(cx.listener(|editor, _, window, cx| editor.dismiss(window, cx))),
             );
         let content = self.root.as_ref().map_or_else(
             || {
                 let message = self
-                    .error
-                    .as_deref()
-                    .unwrap_or("Loading the Code Repository…");
+                    .progress()
+                    .or(self.error.as_deref())
+                    .unwrap_or("The Code Repository is unavailable.");
                 div()
                     .flex_1()
                     .flex()
@@ -103,23 +104,61 @@ impl Render for Editor {
                     .child(self.detail(cx))
             },
         );
-        let footer = div()
+        let transfer = div()
             .flex()
-            .flex_none()
+            .flex_wrap()
             .items_center()
-            .justify_end()
             .gap(unit(8.))
+            .when(!choosing && self.baseline.is_some(), |bar| {
+                bar.child(
+                    Button::new("code-repository-import")
+                        .debug_selector(|| "code-repository-import".into())
+                        .label("Import…")
+                        .disabled(!self.can_import(cx))
+                        .on_click(cx.listener(|editor, _, window, cx| editor.import(window, cx))),
+                )
+            })
+            .when(!choosing && self.root.is_some(), |bar| {
+                bar.child(
+                    Button::new("code-repository-export")
+                        .debug_selector(|| "code-repository-export".into())
+                        .label("Export…")
+                        .tooltip("Export the saved Code Repository")
+                        .disabled(!self.can_export())
+                        .on_click(cx.listener(|editor, _, window, cx| editor.export(window, cx))),
+                )
+            })
             .when(self.root.is_none() && !self.pending, |bar| {
                 bar.child(
                     Button::new("code-repository-retry")
+                        .debug_selector(|| "code-repository-retry".into())
                         .label("Retry")
-                        .on_click(cx.listener(|editor, _, window, cx| editor.load(window, cx))),
+                        .on_click(cx.listener(move |editor, _, window, cx| {
+                            editor.load(
+                                if choosing { Load::Refresh } else { Load::Retry },
+                                window,
+                                cx,
+                            )
+                        })),
+                )
+            });
+        let commands = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(unit(8.))
+            .when(!choosing && self.changed(cx), |bar| {
+                bar.child(
+                    div()
+                        .text_color(rgb(palette::MUTED))
+                        .child("Unsaved changes"),
                 )
             })
             .child(
                 Button::new("code-repository-cancel")
                     .label("Cancel")
-                    .disabled(self.pending && self.root.is_some())
+                    .disabled(self.publication_pending())
                     .on_click(cx.listener(|editor, _, window, cx| editor.dismiss(window, cx))),
             )
             .when_else(
@@ -139,17 +178,28 @@ impl Render for Editor {
                 |bar| {
                     bar.child(
                         Button::new("code-repository-save")
-                            .label(if self.pending && self.root.is_some() {
-                                "Saving…"
-                            } else {
-                                "Save"
-                            })
+                            .debug_selector(|| "code-repository-save".into())
+                            .label(if self.saving() { "Saving…" } else { "Save" })
                             .primary()
-                            .disabled(self.pending || self.composing(cx) || !self.changed(cx))
+                            .disabled(
+                                self.pending
+                                    || self.recovery.is_some()
+                                    || self.composing(cx)
+                                    || !self.changed(cx),
+                            )
                             .on_click(cx.listener(|editor, _, window, cx| editor.save(window, cx))),
                     )
                 },
             );
+        let footer = div()
+            .flex()
+            .flex_wrap()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(unit(8.))
+            .child(transfer)
+            .child(commands);
         div()
             .id("code-repository-editor")
             .debug_selector(|| "code-repository-editor".into())
@@ -163,6 +213,9 @@ impl Render for Editor {
             .text_size(unit(13.))
             .text_color(rgb(palette::EMPHASIS))
             .child(title)
+            .when_some(self.recovery.as_ref(), |view, recovery| {
+                view.child(self.recovery_banner(recovery, cx))
+            })
             .child(content)
             .when_some(
                 self.error.as_ref().filter(|_| self.root.is_some()),
@@ -170,11 +223,63 @@ impl Render for Editor {
                     view.child(div().text_color(rgb(palette::DANGER)).child(error.clone()))
                 },
             )
+            .when_some(
+                self.progress()
+                    .filter(|_| self.root.is_some())
+                    .or(self.notice.as_deref()),
+                |view, message| {
+                    view.child(
+                        div()
+                            .id("code-repository-status")
+                            .role(accesskit::Role::Status)
+                            .text_color(rgb(palette::MUTED))
+                            .child(message.to_owned()),
+                    )
+                },
+            )
             .child(footer)
     }
 }
 
 impl Editor {
+    fn recovery_banner(&self, recovery: &Recovery, cx: &Context<Self>) -> Stateful<Div> {
+        let saved = matches!(recovery, Recovery::Saved(_));
+        let enabled = !self.pending && !self.composing(cx);
+        div()
+            .id("code-repository-conflict")
+            .role(accesskit::Role::Alert)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(unit(8.))
+            .text_color(rgb(palette::WARNING))
+            .child(if saved {
+                "Your draft is still open. Use Saved Tree discards it."
+            } else {
+                "The repository changed. Reload to see the latest saved revision."
+            })
+            .child(
+                Button::new("code-repository-reload")
+                    .debug_selector(|| "code-repository-reload".into())
+                    .label("Reload Saved Tree")
+                    .disabled(!enabled)
+                    .on_click(
+                        cx.listener(|editor, _, window, cx| editor.load(Load::Refresh, window, cx)),
+                    ),
+            )
+            .when(saved, |bar| {
+                bar.child(
+                    Button::new("code-repository-use-saved")
+                        .debug_selector(|| "code-repository-use-saved".into())
+                        .label("Use Saved Tree…")
+                        .disabled(!enabled)
+                        .on_click(
+                            cx.listener(|editor, _, window, cx| editor.use_saved(window, cx)),
+                        ),
+                )
+            })
+    }
+
     fn detail(&self, cx: &Context<Self>) -> Div {
         let choosing = self.insertion.is_some();
         let selected = self
@@ -269,6 +374,7 @@ impl Editor {
         let group = !matches!(node.content, Content::Snippet(_));
         let open = !self.collapsed.contains(&id);
         let selected = self.selected == id;
+        let generation = self.generation;
         let icon = match (group, open) {
             (true, true) => IconName::FolderOpen,
             (true, false) => IconName::Folder,
@@ -314,7 +420,9 @@ impl Editor {
                 )
             })
             .on_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
-                editor.click_row(click_id.clone(), event.click_count() == 2, window, cx);
+                if editor.generation == generation {
+                    editor.click_row(click_id.clone(), event.click_count() == 2, window, cx);
+                }
             }));
         let row = if self.insertion.is_some() {
             row.into_any_element()
@@ -326,10 +434,13 @@ impl Editor {
                 let Some(root) = editor.read(cx).root.as_ref() else {
                     return menu;
                 };
-                if editor.read(cx).pending || root.find(&id).is_none() {
+                if editor.read(cx).pending
+                    || editor.read(cx).generation != generation
+                    || root.find(&id).is_none()
+                {
                     return menu;
                 }
-                let item = |label, action| action_item(&owner, &id, label, action);
+                let item = |label, action| action_item(&owner, &id, generation, label, action);
                 if group {
                     menu = menu
                         .item(item("Add Group", Action::AddGroup))
@@ -356,6 +467,7 @@ impl Editor {
                                     menu.item(action_item(
                                         &owner,
                                         &id,
+                                        generation,
                                         label,
                                         Action::Move(destination),
                                     ))
@@ -384,6 +496,7 @@ impl Editor {
 fn action_item(
     owner: &WeakEntity<Editor>,
     id: &str,
+    generation: u64,
     label: impl Into<SharedString>,
     action: Action,
 ) -> PopupMenuItem {
@@ -391,7 +504,9 @@ fn action_item(
     let id = id.to_owned();
     PopupMenuItem::new(label.into()).on_click(move |_, window, cx| {
         let _ = owner.update(cx, |editor, cx| {
-            editor.action(&id, action.clone(), window, cx)
+            if editor.generation == generation {
+                editor.action(&id, action.clone(), window, cx);
+            }
         });
     })
 }

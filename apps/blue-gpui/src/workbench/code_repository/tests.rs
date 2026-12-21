@@ -1,3 +1,5 @@
+mod exchange;
+
 use super::{Content, Node, Profile, ROOT_ID, open, tree::Action};
 use crate::test_support;
 use gpui_kit as gpui;
@@ -198,6 +200,80 @@ fn invoke_picker(
     });
     view.run_until_parked();
     view.update(|window, cx| assert!(window.has_active_dialog(cx)));
+}
+
+#[gpui::test]
+fn selected_orchestra_text_is_a_draft_until_explicit_save(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let before = profile.load().unwrap();
+    let input = orchestra_source(&mut view, &shell);
+    let original = view.update(|window, cx| {
+        cx.set_global(SnippetProfile(profile.clone()));
+        input.update(cx, |e, cx| {
+            let code = "π🎵\t p4\n";
+            e.set_value(code, window, cx);
+            e.set_selected_range(0..code.len(), cx);
+        });
+        let mut action = super::InsertSnippet::new(&input, window, cx);
+        action.capture = true;
+        window.dispatch_action(Box::new(action), cx);
+        input.read(cx).value().to_string()
+    });
+    view.run_until_parked();
+    assert_eq!(profile.load().unwrap(), before);
+    click(&mut view, "code-repository-save");
+    let saved = profile.load().unwrap();
+    let Content::Root(rows) = saved.root.content else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].content, Content::Snippet("π🎵\t p4\n".into()));
+    assert_eq!(
+        view.update(|_, cx| input.read(cx).value().to_string()),
+        original
+    );
+}
+
+#[gpui::test]
+fn global_score_rejects_stale_menu_text_and_inserts_into_the_current_editor(
+    cx: &mut TestAppContext,
+) {
+    use super::super::{PanelKey, Playback};
+    use gpui_kit::Focusable;
+    let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let saved = stored_snippet(&profile);
+    view.simulate_keystrokes(PanelKey::GlobalScore.shortcut().unwrap());
+    view.run_until_parked();
+    let input = view.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let input = project
+            .read(cx)
+            .project_code_editor(blue_data::project::ProjectCodeField::GlobalScore)
+            .unwrap()
+            .clone();
+        input.update(cx, |e, cx| {
+            e.set_value("old", window, cx);
+            e.set_selected_range(0..3, cx);
+            e.focus_handle(cx).focus(window, cx);
+        });
+        let action = super::InsertSnippet::new(&input, window, cx);
+        input.update(cx, |e, cx| {
+            e.set_value("new", window, cx);
+            e.set_selected_range(0..3, cx);
+        });
+        assert!(!action.matches(&input, window, cx));
+        input
+    });
+    view.run_until_parked();
+    invoke_picker(&mut view, &input, &profile);
+    click(&mut view, "code-repository-row-frequency");
+    click(&mut view, "code-repository-insert");
+    view.update(|_, cx| assert_eq!(input.read(cx).value().as_ref(), SNIPPET));
+    assert_eq!(profile.load().unwrap(), saved);
 }
 
 #[gpui::test]

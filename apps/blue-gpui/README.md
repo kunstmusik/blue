@@ -642,8 +642,12 @@ if a project or its meters cannot start.
 
 **Tools → Code Repository Editor** opens the same SQLite tree as Electron.
 Right-click a group to add entries. Save publishes the tree. Keep Editing
-returns to an unsaved draft. Use Electron for legacy XML migration and
-import or export. **FTable Converter** converts score f-statements to ftgen
+returns to an unsaved draft. On first use Blue can import the legacy
+codeRepository.xml. Use Retry after repairing a failed migration. Import
+replaces the saved tree after confirmation. Export writes the saved tree
+to a new file. If another editor saves, reload and review before discarding
+your draft. Capture selected code or insert a saved snippet from instrument
+code, Global Orchestra, Global Score or Tables. **FTable Converter** converts score f-statements to ftgen
 text. **.csound7rc Editor** changes the selected user configuration file only
 on Save. An external edit blocks replacement.
 

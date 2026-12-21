@@ -10,6 +10,8 @@ use gpui_kit::{component::input::EditorState, *};
 
 pub(super) struct ProjectCodePane {
     field: ProjectCodeField,
+    panel: super::PanelKey,
+    owner: WeakEntity<super::Workbench>,
     project: Entity<ProjectEditor>,
     player: Entity<crate::engine::Player>,
     evaluation: Option<super::evaluation::Pending>,
@@ -22,7 +24,8 @@ impl ProjectCodePane {
     pub(super) fn new(
         project: &Entity<ProjectEditor>,
         player: &Entity<crate::engine::Player>,
-        field: ProjectCodeField,
+        (panel, field): (super::PanelKey, ProjectCodeField),
+        owner: WeakEntity<super::Workbench>,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = project.read(cx).project_code_editor(field).cloned();
@@ -35,7 +38,9 @@ impl ProjectCodePane {
             }
         });
         Self {
+            panel,
             field,
+            owner,
             project: project.clone(),
             player: player.clone(),
             evaluation: None,
@@ -97,9 +102,54 @@ impl Render for ProjectCodePane {
         };
         if let Some(input) = &self.input {
             layout
+                .on_action(cx.listener(
+                    |pane, action: &super::code_repository::InsertSnippet, window, cx| {
+                        let Some(input) = &pane.input else {
+                            return;
+                        };
+                        let Some(history) = pane.project.read(cx).history() else {
+                            return;
+                        };
+                        let revision = history.document().revision();
+                        let source = input.entity_id();
+                        let project = pane.project.downgrade();
+                        let owner = pane.owner.clone();
+                        let panel_key = pane.panel;
+                        let field = pane.field;
+                        super::code_repository::choose(
+                            action,
+                            input,
+                            move |window, cx| {
+                                let Some(project) = project.upgrade() else {
+                                    return false;
+                                };
+                                let Some(owner) = owner.upgrade() else {
+                                    return false;
+                                };
+                                let owner = owner.read(cx);
+                                let Some(panel) = owner.pane_for(panel_key, cx) else {
+                                    return false;
+                                };
+                                let id = panel.entity_id().into();
+                                let project = project.read(cx);
+                                owner.panel_window(id, cx) == window.window_handle()
+                                    && owner.active_panel(id, cx)
+                                    && !project.prompt_active()
+                                    && project
+                                        .history()
+                                        .is_some_and(|h| h.document().revision() == revision)
+                                    && project
+                                        .project_code_editor(field)
+                                        .is_some_and(|editor| editor.entity_id() == source)
+                            },
+                            window,
+                            cx,
+                        );
+                    },
+                ))
                 .py(unit(12.))
                 .child(self.viewport.element_with(input, label, |editor| {
-                    editor
+                    super::code_repository::offer(editor, input)
                         .appearance(false)
                         .bg(rgb(crate::style::palette::CODE_BACKGROUND))
                         .line_height(unit(18.2))

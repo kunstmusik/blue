@@ -415,7 +415,7 @@ impl Orchestra {
                 view.on_action(cx.listener(
                     move |this, action: &code_repository::InsertSnippet, window, cx| {
                         if action.matches(&source, window, cx) {
-                            this.choose_snippet(&source, &target, window, cx);
+                            this.choose_snippet(action, &source, &target, window, cx);
                         }
                     },
                 ))
@@ -443,6 +443,7 @@ impl Orchestra {
 
     fn choose_snippet(
         &self,
+        action: &code_repository::InsertSnippet,
         source: &Entity<gpui_kit::component::input::EditorState>,
         target: &str,
         window: &mut Window,
@@ -457,6 +458,7 @@ impl Orchestra {
         let id = source.entity_id();
         let target = target.to_owned();
         code_repository::choose(
+            action,
             source,
             move |window, cx| {
                 let (Some(project), Some(owner)) = (project.upgrade(), owner.upgrade()) else {

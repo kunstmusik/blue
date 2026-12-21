@@ -280,7 +280,7 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 
 - **[Phase 151](specs/desktop-workbench/evidence.md#phase-151-realtime-settings-and-device-choices).** A. Match remaining Program Settings and persistence. B. Verify audio device and driver selection. C. Check MIDI preferences and reconnect. D. Validate utility paths and missing tools.
 - **[Phase 152](specs/desktop-workbench/evidence.md#phase-152-specialized-library-editing).** A. Complete library editing per specialized resource. B. Check exchange against Electron. C. Verify recovery with concurrent users of the shared database.
-- **Phase 153.** A. Test Code Repository legacy migration. B. Compare XML exchange. C. Verify selected text and insertion. D. Exercise recovery without losing concurrent edits.
+- **[Phase 153](specs/desktop-workbench/evidence.md#phase-153-code-repository-migration-and-exchange).** A. Test Code Repository legacy migration. B. Compare XML exchange. C. Verify selected text and insertion. D. Exercise recovery without losing concurrent edits.
 - **Phase 154.** A. Verify Blue Share account lifecycle and isolation with controlled fixtures. B. Qualify production behavior separately with explicit authorization for external actions.
 - **Phase 155.** A. Compare OSC behavior. B. Verify MCP coverage and lifecycle. Keep writes and execution subject to a separate decision.
 - **Phase 156.** A. Compare matched Electron and GPUI captures at ordinary and constrained sizes and zoom. B. Check menus, shortcuts and focus across frames. C. Repeat complete workflows with the same inputs.

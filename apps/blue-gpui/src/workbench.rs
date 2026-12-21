@@ -501,10 +501,17 @@ impl Workbench {
                     ));
                     opcodes = Some(view);
                     center.push(tab);
+                    let code_owner = cx.weak_entity();
                     for key in PanelKey::PROJECT_CODE {
                         let field = key.project_code().expect("a project code pane has a field");
                         let view = cx.new(|cx| {
-                            project_code::ProjectCodePane::new(&preview, &player, field, cx)
+                            project_code::ProjectCodePane::new(
+                                &preview,
+                                &player,
+                                (key, field),
+                                code_owner.clone(),
+                                cx,
+                            )
                         });
                         center.push(pane(key, view, PaneFocus::TrackContainer, cx));
                     }

@@ -18,6 +18,8 @@ pub(in crate::workbench) struct InsertSnippet {
     source: EntityId,
     window: AnyWindowHandle,
     selection: Range<usize>,
+    text: Rope,
+    pub(super) capture: bool,
 }
 
 impl InsertSnippet {
@@ -26,6 +28,8 @@ impl InsertSnippet {
             source: input.entity_id(),
             window: window.window_handle(),
             selection: input.read(cx).selected_range(),
+            text: input.read(cx).text().clone(),
+            capture: false,
         }
     }
 
@@ -38,6 +42,7 @@ impl InsertSnippet {
         self.source == source.entity_id()
             && self.window == window.window_handle()
             && self.selection == source.read(cx).selected_range()
+            && source.read(cx).text() == &self.text
     }
 }
 
@@ -131,21 +136,43 @@ pub(in crate::workbench) fn offer(code: CodeInput, input: &Entity<EditorState>) 
         {
             menu
         } else {
-            menu.separator().menu_with_disabled(
-                "Insert Code Repository Snippet…",
-                !editable(state),
-                Box::new(InsertSnippet::new(&input, window, cx)),
-            )
+            let mut capture = InsertSnippet::new(&input, window, cx);
+            capture.capture = true;
+            menu.separator()
+                .menu_with_disabled(
+                    "Add to Code Repository",
+                    !editable(state) || capture.selection.is_empty(),
+                    Box::new(capture),
+                )
+                .menu_with_disabled(
+                    "Insert Code Repository Snippet…",
+                    !editable(state),
+                    Box::new(InsertSnippet::new(&input, window, cx)),
+                )
         }
     })
 }
 
 pub(in crate::workbench) fn choose(
+    action: &InsertSnippet,
     input: &Entity<EditorState>,
     current: impl Fn(&Window, &App) -> bool + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !action.matches(input, window, cx) {
+        return;
+    }
+    if action.capture {
+        if !action.selection.is_empty()
+            && current(window, cx)
+            && editable(input.read(cx))
+            && let Some(text) = action.text.to_string().get(action.selection.clone())
+        {
+            super::show_new_snippet(text.to_owned(), window, cx);
+        }
+        return;
+    }
     if let Some(target) = Insertion::new(input, current, window, cx) {
         #[cfg(not(test))]
         let profile = None;

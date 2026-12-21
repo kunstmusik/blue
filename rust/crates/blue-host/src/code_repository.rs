@@ -1,6 +1,10 @@
 //! Native storage for the ordered Electron Code Repository tree.
 //! Calls may block. Send a profile and owned snapshots to a host worker.
+mod exchange;
 mod schema;
+mod xml;
+
+pub use exchange::Import;
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::{
@@ -96,6 +100,8 @@ pub enum Error {
     Schema(i64),
     Invalid(&'static str),
     LegacySource,
+    MigrationReview(&'static str),
+    Xml(String),
     Conflict,
 }
 
@@ -107,7 +113,9 @@ impl fmt::Display for Error {
             Self::Storage(error) => write!(f, "Code Repository database error: {error}"),
             Self::Schema(version) => write!(f, "Unsupported Code Repository database version {version}."),
             Self::Invalid(error) => write!(f, "Invalid Code Repository: {error}"),
-            Self::LegacySource => f.write_str("Open Blue in Electron to migrate the existing codeRepository.xml before saving here."),
+            Self::LegacySource => f.write_str("Migrate the existing Code Repository XML before editing."),
+            Self::MigrationReview(reason) => f.write_str(reason),
+            Self::Xml(reason) => write!(f, "Code Repository XML: {reason}"),
             Self::Conflict => f.write_str("The Code Repository changed on disk. Copy any pending text before closing and reopening the editor."),
         }
     }
@@ -154,10 +162,23 @@ impl Profile {
         })
     }
 
+    /// The managed legacy source is never a destination for repository export.
+    pub fn legacy_source_path(&self) -> &Path {
+        &self.legacy_source
+    }
+
     /// A missing database is an empty draft source. Opening the editor creates no file.
     pub fn load(&self) -> Result<Snapshot, Error> {
+        let snapshot = self.load_for_import()?;
+        self.ensure_no_legacy(&snapshot)?;
+        Ok(snapshot)
+    }
+
+    /// Inspect the committed tree even if the first legacy migration is pending.
+    /// A storage error still blocks import.
+    pub fn load_for_import(&self) -> Result<Snapshot, Error> {
         if !self.database.try_exists()? {
-            return self.check_legacy(Snapshot::empty());
+            return Ok(Snapshot::empty());
         }
         let mut db = open(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let tx = db.transaction()?;
@@ -165,14 +186,12 @@ impl Profile {
         if check != "ok" {
             return Err(Error::Invalid("integrity check failed."));
         }
-        let snapshot = read_current(&tx)?;
-        self.check_legacy(snapshot)
+        read_current(&tx)
     }
 
     /// Revalidate the observed content inside BEGIN IMMEDIATE and commit the
     /// tree, revision and initialized flag together. Import history is preserved.
     pub fn save(&self, expected: &Snapshot, draft: &Node) -> Result<Snapshot, Error> {
-        let ids = validate(draft)?;
         if *draft == expected.root {
             let current = self.load()?;
             return if &current == expected {
@@ -182,6 +201,16 @@ impl Profile {
             };
         }
         self.ensure_no_legacy(expected)?;
+        self.publish(expected, draft, None)
+    }
+
+    fn publish(
+        &self,
+        expected: &Snapshot,
+        draft: &Node,
+        import: Option<&exchange::Prepared>,
+    ) -> Result<Snapshot, Error> {
+        let ids = validate(draft)?;
         let exists = self.database.try_exists()?;
         if !exists && expected != &Snapshot::empty() {
             return Err(Error::Conflict);
@@ -210,7 +239,9 @@ impl Profile {
         if &current != expected {
             return Err(Error::Conflict);
         }
-        self.ensure_no_legacy(&current)?;
+        if import.is_none() {
+            self.ensure_no_legacy(&current)?;
+        }
         let revision = current.revision + 1;
         if revision > MAX_REVISION {
             return Err(Error::Invalid("revision limit reached."));
@@ -222,6 +253,12 @@ impl Profile {
             .ok_or(Error::Invalid("system time is out of range."))?;
         if schema::version(&tx)? == 0 {
             schema::initialize(&tx, now)?;
+        }
+        if let Some(import) = import {
+            // An exchange replaces every non-root row even when the portable
+            // XML IDs coincide with rows from a previous import.
+            import.record(&tx, &current, now)?;
+            tx.execute("DELETE FROM code_repository_nodes WHERE kind <> 'root'", [])?;
         }
         write_tree(&tx, draft, &ids, now)?;
         if tx.execute(
@@ -236,11 +273,6 @@ impl Profile {
         }
         tx.commit()?;
         Ok(saved)
-    }
-
-    fn check_legacy(&self, snapshot: Snapshot) -> Result<Snapshot, Error> {
-        self.ensure_no_legacy(&snapshot)?;
-        Ok(snapshot)
     }
 
     fn ensure_no_legacy(&self, snapshot: &Snapshot) -> Result<(), Error> {

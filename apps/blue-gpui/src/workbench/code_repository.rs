@@ -1,4 +1,6 @@
-//! One modal owns a detached profile draft. Only Save publishes it.
+//! One modal owns a detached profile draft and scoped repository operations.
+mod exchange;
+mod files;
 mod insert;
 mod tree;
 mod view;
@@ -10,7 +12,8 @@ use crate::{
     csound,
     style::{palette, unit},
 };
-use blue_host::code_repository::{Content, Node, Profile, ROOT_ID, Snapshot};
+use blue_host::code_repository::{Content, Error, Node, Profile, ROOT_ID, Snapshot};
+use exchange::{Job, Work};
 use gpui_kit::{
     component::{
         WindowExt,
@@ -26,6 +29,8 @@ pub(super) use insert::{InsertSnippet, choose, offer};
 
 struct Editor {
     insertion: Option<insert::Insertion>,
+    new_snippet: Option<String>,
+    frame: EntityId,
     profile: Option<Profile>,
     baseline: Option<Snapshot>,
     root: Option<Node>,
@@ -37,14 +42,37 @@ struct Editor {
     dirty: bool,
     serial: u64,
     pending: bool,
+    job: Option<Job>,
+    recovery: Option<Recovery>,
+    generation: u64,
+    notice: Option<String>,
     error: Option<String>,
     dialog: Option<DialogId>,
     discard_prompt: Option<DialogId>,
     focus: FocusHandle,
 }
 
+enum Recovery {
+    NeedsReload,
+    Saved(Snapshot),
+}
+
 pub(super) fn show(window: &mut Window, cx: &mut App) -> Option<AnyWeakEntity> {
     open(None, window, cx).map(|view| view.into_any().downgrade())
+}
+
+pub(super) fn show_new_snippet(
+    code: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyWeakEntity> {
+    #[cfg(not(test))]
+    let profile = None;
+    #[cfg(test)]
+    let profile = cx
+        .try_global::<tests::SnippetProfile>()
+        .map(|test| test.0.clone());
+    open_with(profile, None, Some(code), window, cx).map(|view| view.into_any().downgrade())
 }
 
 fn open(profile: Option<Profile>, window: &mut Window, cx: &mut App) -> Option<Entity<Editor>> {
@@ -57,11 +85,24 @@ fn open_in_mode(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<Editor>> {
+    open_with(profile, insertion, None, window, cx)
+}
+
+fn open_with(
+    profile: Option<Profile>,
+    insertion: Option<insert::Insertion>,
+    new_snippet: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<Editor>> {
     if window.has_active_dialog(cx) {
         return None;
     }
+    let frame = crate::window_content_id(window, cx)?;
     let editor = cx.new(|cx| Editor {
         insertion,
+        new_snippet,
+        frame,
         profile,
         baseline: None,
         root: None,
@@ -72,7 +113,11 @@ fn open_in_mode(
         subscriptions: Vec::new(),
         dirty: false,
         serial: 0,
-        pending: true,
+        pending: false,
+        job: None,
+        recovery: None,
+        generation: 0,
+        notice: None,
         error: None,
         dialog: None,
         discard_prompt: None,
@@ -115,6 +160,7 @@ fn open_in_mode(
                     let _ = closed.update(cx, |editor, _| {
                         editor.dialog = None;
                         editor.insertion = None;
+                        editor.clear_job();
                     });
                 });
             })
@@ -126,47 +172,14 @@ fn open_in_mode(
     editor.update(cx, |editor, cx| {
         editor.dialog = Some(id);
         editor.focus.focus(window, cx);
-        editor.load(window, cx);
+        editor.load(exchange::Load::Open, window, cx);
     });
     Some(editor)
 }
 
 impl Editor {
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending = true;
-        self.error = None;
-        let configured = self.profile.clone();
-        let worker = cx.background_executor().spawn(async move {
-            let profile = configured.map_or_else(Profile::electron, Ok)?;
-            let snapshot = profile.load()?;
-            Ok::<_, blue_host::code_repository::Error>((profile, snapshot))
-        });
-        cx.spawn_in(window, async move |editor, cx| {
-            let result = worker.await;
-            let _ = cx.update(|_, cx| {
-                let _ = editor.update(cx, |editor, cx| {
-                    if editor.dialog.is_none() {
-                        return;
-                    }
-                    editor.pending = false;
-                    match result {
-                        Ok((profile, snapshot)) => {
-                            editor.profile = Some(profile);
-                            editor.root = Some(snapshot.root.clone());
-                            editor.baseline = Some(snapshot);
-                        }
-                        Err(error) => editor.error = Some(error.to_string()),
-                    }
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.insertion.is_some() || self.pending || !self.settle(cx) || !self.dirty {
+        if self.insertion.is_some() || self.recovery.is_some() || !self.settle(cx) || !self.dirty {
             return;
         }
         let (Some(profile), Some(baseline), Some(root)) = (
@@ -177,37 +190,31 @@ impl Editor {
             return;
         };
         let submitted_text = self.field_text(cx);
-        self.pending = true;
-        self.error = None;
+        let Some(ticket) = self.begin(Work::Save, window, cx) else {
+            return;
+        };
         let worker = cx
             .background_executor()
             .spawn(async move { profile.save(&baseline, &root) });
         cx.spawn_in(window, async move |editor, cx| {
             let result = worker.await;
-            let _ = cx.update(|window, cx| {
-                let _ = editor.update(cx, |editor, cx| {
-                    if editor.dialog.is_none() {
-                        return;
-                    }
-                    editor.pending = false;
-                    match result {
-                        Ok(saved) => {
-                            editor.baseline = Some(saved);
-                            editor.refresh_dirty();
-                            // A queued input may arrive before readonly is rendered. Keep
-                            // it in the editor and let the author save it separately.
-                            if editor.field_text(cx) == submitted_text && !editor.composing(cx) {
-                                editor.close(window, cx);
-                            }
+            exchange::with_job(&editor, &ticket, cx, |editor, window, cx| {
+                editor.clear_job();
+                match result {
+                    Ok(saved) => {
+                        editor.baseline = Some(saved);
+                        editor.refresh_dirty();
+                        // A queued input may arrive before readonly is rendered.
+                        if editor.field_text(cx) == submitted_text && !editor.composing(cx) {
+                            editor.close(window, cx);
                         }
-                        Err(error) => editor.error = Some(error.to_string()),
                     }
-                    cx.notify();
-                });
+                    Err(error) => editor.report_error(error),
+                }
+                cx.notify();
             });
         })
         .detach();
-        cx.notify();
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,10 +222,15 @@ impl Editor {
         // until it finishes, and active IME input belongs to the field.
         if self.dialog.is_none()
             || self.discard_prompt.is_some()
-            || (self.pending && self.baseline.is_some())
+            || self.publication_pending()
             || self.composing(cx)
         {
             return;
+        }
+        // A close request abandons a read-only refresh or picker before
+        // prompting about the draft. Its delayed reply can never publish.
+        if self.pending {
+            self.clear_job();
         }
         if self.insertion.is_some() || !self.changed(cx) {
             self.close(window, cx);
@@ -296,6 +308,7 @@ impl Editor {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.dialog.take() {
             self.insertion = None;
+            self.clear_job();
             window.close_dialog_by_id(id, cx);
         }
     }

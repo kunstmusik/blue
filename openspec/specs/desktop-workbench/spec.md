@@ -2803,3 +2803,31 @@ Blue SHALL preserve the shared Electron SQLite contract across supported resourc
 
 - **WHEN** a user exports supported resources through either client
 - **THEN** the equivalent XML contains the same payloads and can be read by the other client
+
+### Requirement: Code repository XML exchange and recovery
+
+Blue SHALL support explicit XML import and export of saved code with revision checks and recoverable conflict diagnostics.
+
+#### Scenario: Stale import
+
+- **WHEN** the repository changes during selection or confirmation
+- **THEN** the stale replacement cannot overwrite the newer tree
+
+#### Scenario: Export
+
+- **WHEN** a user chooses a new XML path
+- **THEN** saved content is exported without changing the repository
+
+### Requirement: Selected code capture and project insertion
+
+Blue SHALL capture selected code into a detached snippet draft and insert saved snippets in eligible project code editors.
+
+#### Scenario: Selected code
+
+- **WHEN** an eligible selection is captured
+- **THEN** its exact text seeds an unsaved draft and source content stays intact
+
+#### Scenario: Changed destination
+
+- **WHEN** the selected code, project or editor changes before insertion
+- **THEN** the stale operation cannot replace the new selection
