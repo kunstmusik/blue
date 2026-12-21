@@ -77,10 +77,10 @@ fn keyboard_first(cx: &mut TestAppContext) {
         assert!(window.is_action_available(&crate::PreviousMarker, cx));
         assert!(!window.is_action_available(&crate::NextMarker, cx));
     });
-    view.simulate_keystrokes("enter up up up up up up enter");
+    view.simulate_keystrokes("enter up up up up up up up enter");
     view.run_until_parked();
     assert!(zoom.get());
-    view.simulate_keystrokes("space up up up up up enter");
+    view.simulate_keystrokes("space up up up up up up enter");
     view.run_until_parked();
     view.update(|_, cx| assert!(host.read(cx).previous));
 }
@@ -98,7 +98,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         (
             "blue-view",
             if compact {
-                "up up up up up up up enter"
+                "up up up up up up up up enter"
             } else {
                 "down enter"
             },
@@ -106,7 +106,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         (
             "blue-playback",
             if compact {
-                "up up up up up enter"
+                "up up up up up up enter"
             } else {
                 "up enter"
             },
@@ -114,7 +114,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         (
             "blue-tools",
             if compact {
-                "up up up up enter"
+                "up up up up up enter"
             } else {
                 "down enter"
             },
@@ -122,7 +122,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         (
             "blue-window",
             if compact {
-                "up up up enter enter"
+                "up up up up enter enter"
             } else {
                 "down enter enter"
             },
@@ -150,7 +150,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
 
 #[gpui::test]
 fn separate_menus(cx: &mut TestAppContext) {
-    exercise(cx, 1100., false);
+    exercise(cx, 1260., false);
 }
 
 #[gpui::test]
@@ -203,6 +203,14 @@ fn window_menu_has_only_registered_commands() {
                 PanelKey::FileManager,
             ],
         ),
+        (
+            "REPL",
+            &[
+                PanelKey::JavaScriptConsole,
+                PanelKey::PythonConsole,
+                PanelKey::ClojureConsole,
+            ],
+        ),
     ];
     assert_eq!(window.items.len(), expected.len() + 2);
     for (item, (name, keys)) in window.items.iter().zip(expected) {
@@ -219,9 +227,9 @@ fn window_menu_has_only_registered_commands() {
             assert!(action.partial_eq(&*key.action()));
         }
     }
-    assert!(matches!(window.items[3], gpui::MenuItem::Separator));
+    assert!(matches!(window.items[4], gpui::MenuItem::Separator));
     assert!(matches!(
-        &window.items[4],
+        &window.items[5],
         gpui::MenuItem::Action { name, action, .. }
             if name == "Reset Windows" && action.as_any().is::<crate::ResetLayout>()
     ));

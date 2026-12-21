@@ -10,7 +10,9 @@ zoom-probe = []
 physical-midi = ["blue-host/physical-midi"]
 
 [dependencies]
-blue-host = { path = "../../rust/crates/blue-host", default-features = false }
+blue-host = { path = "../../rust/crates/blue-host", default-features = false, features = [
+  "code-repository",
+] }
 blue-data = { path = "../../rust/crates/blue-data" }
 tempfile = "3.27"
 serde = { version = "1", features = ["derive"] }

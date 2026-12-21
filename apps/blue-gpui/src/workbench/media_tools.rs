@@ -144,6 +144,9 @@ impl Workbench {
     }
 
     pub(super) fn reset_media_tools(&mut self, cx: &mut App) {
+        for (_, view) in &self.consoles {
+            view.update(cx, |view, cx| view.set_host(None, cx));
+        }
         if let Some(tools) = &mut self.media_tools {
             tools.hosts = [None; 3];
             tools.audio.update(cx, AudioFilePlayer::reset);
@@ -152,7 +155,22 @@ impl Workbench {
         }
     }
 
+    pub(super) fn open_tool_window(&self, key: PanelKey, cx: &App) -> Option<AnyWindowHandle> {
+        let id = PanelId::from(self.pane_for(key, cx)?.entity_id());
+        if let Some((host, _)) = self.frames.host(id) {
+            Some(host)
+        } else {
+            (locations::locate(self.area.read(cx), id).is_some()
+                || self.rail_origins(cx).iter().any(|(panel, _)| *panel == id))
+            .then_some(self.main_window)
+        }
+    }
+
     pub(super) fn sync_media_tools(&mut self, cx: &mut Context<Self>) {
+        for (key, view) in &self.consoles {
+            let host = self.open_tool_window(*key, cx);
+            view.update(cx, |view, cx| view.set_host(host, cx));
+        }
         if self.media_tools.is_none() {
             return;
         }
@@ -161,16 +179,7 @@ impl Workbench {
             PanelKey::SoundFontViewer,
             PanelKey::FileManager,
         ]
-        .map(|key| {
-            let id = PanelId::from(self.pane_for(key, cx)?.entity_id());
-            if let Some((host, _)) = self.frames.host(id) {
-                Some(host)
-            } else {
-                (locations::locate(self.area.read(cx), id).is_some()
-                    || self.rail_origins(cx).iter().any(|(panel, _)| *panel == id))
-                .then_some(self.main_window)
-            }
-        });
+        .map(|key| self.open_tool_window(key, cx));
         if let Some(tools) = &mut self.media_tools {
             let previous = std::mem::replace(&mut tools.hosts, hosts);
             if previous[0].is_some() && previous[0] != hosts[0] {

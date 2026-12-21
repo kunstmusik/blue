@@ -42,11 +42,11 @@ pub(crate) fn sync_native(checks: PlaybackChecks, cx: &mut App) {
     }
 }
 
-pub(crate) fn application() -> [Menu; 9] {
+pub(crate) fn application() -> [Menu; 10] {
     with_checks(PlaybackChecks::default())
 }
 
-fn with_checks(checks: PlaybackChecks) -> [Menu; 9] {
+fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
     [
         Menu::new("Blue").items([
             MenuItem::action("About Blue", crate::ShowAbout),
@@ -98,7 +98,16 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 9] {
             MenuItem::action("Edit Tempo Map…", crate::EditTempoMap),
             MenuItem::action("Edit Time Signature Map…", crate::EditMeterMap),
         ]),
-        Menu::new("Tools").items([MenuItem::action("Blue Share", crate::OpenBlueShare)]),
+        Menu::new("Script").items([MenuItem::action(
+            "Reinitialize Jython Interpreter",
+            crate::ReinitializeJython,
+        )]),
+        Menu::new("Tools").items([
+            MenuItem::action("Code Repository Editor", crate::OpenCodeRepository),
+            MenuItem::action("Blue Share", crate::OpenBlueShare),
+            MenuItem::action("FTable Converter", crate::OpenFTableConverter),
+            MenuItem::action(".csound7rc Editor", crate::OpenCsoundOptions),
+        ]),
         window_menu(),
         Menu::new("Help").items(
             std::iter::once(MenuItem::action("Blue Manual", crate::ShowManual)).chain(
@@ -110,7 +119,7 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 9] {
 }
 
 fn window_menu() -> Menu {
-    let groups = ["Editors", "Properties", "Output"].map(|group| {
+    let groups = ["Editors", "Properties", "Output", "REPL"].map(|group| {
         MenuItem::submenu(
             Menu::new(group).items(
                 PanelKey::ALL
@@ -163,7 +172,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         });
     };
     let click = capture.clone();
-    let compact = window.viewport_size().width / window.rem_size() < 34.;
+    let compact = window.viewport_size().width / window.rem_size() < 38.;
     let mut row = div()
         .capture_any_mouse_down(move |_, window, cx| click(window, cx))
         // Enter and Space are consumed by the popover before raw key handlers.
@@ -179,9 +188,10 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         (3, "blue-project", "Project"),
         (4, "blue-view", "View"),
         (5, "blue-playback", PLAYBACK_MENU),
-        (6, "blue-tools", "Tools"),
-        (7, "blue-window", "Window"),
-        (8, "blue-help", "Help"),
+        (6, "blue-script", "Script"),
+        (7, "blue-tools", "Tools"),
+        (8, "blue-window", "Window"),
+        (9, "blue-help", "Help"),
     ] {
         let title = if compact { "Menu" } else { title };
         let commands = commands.clone();

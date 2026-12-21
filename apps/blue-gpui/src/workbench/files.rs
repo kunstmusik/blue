@@ -116,7 +116,13 @@ impl Workbench {
     }
 
     pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.clips_modal.active() {
+        if self.clips_modal.active()
+            || (self
+                .utility_dialog
+                .as_ref()
+                .is_some_and(AnyWeakEntity::is_upgradable)
+                && window.has_active_dialog(cx))
+        {
             return false;
         }
         if self.library_pending(cx) {

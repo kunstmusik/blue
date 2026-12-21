@@ -233,6 +233,9 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         Box::new(crate::ImportOrcSco),
         Box::new(CloseWindow),
         Box::new(ResetLayout),
+        Box::new(crate::OpenCodeRepository),
+        Box::new(crate::OpenCsoundOptions),
+        Box::new(crate::OpenFTableConverter),
     ];
     for (available, action) in [
         (can_undo, Box::new(UndoProject) as Box<dyn Action>),
@@ -246,6 +249,10 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
             Box::new(crate::RevertProject),
         ),
         (project.is_some(), Box::new(crate::ImportMidiFile)),
+        (
+            owner.can_reset_python(cx),
+            Box::new(crate::ReinitializeJython),
+        ),
         (history.is_some(), Box::new(SaveProject)),
         (history.is_some(), Box::new(SaveAsProject)),
         (owner.can_export_project(cx), Box::new(crate::RenderToDisk)),

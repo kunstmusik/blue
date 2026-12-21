@@ -1,0 +1,496 @@
+//! A console belongs to one project and attached panel. The interpreter runs
+//! only on explicit submission. Losing the attachment invalidates replies
+//! before cancelling the worker and never writes project state.
+#[cfg(test)]
+mod tests;
+mod view;
+mod worker;
+
+use crate::project::ProjectEditor;
+use blue_host::{ConsoleLanguage, JavaConfig};
+use gpui_kit::{
+    component::{
+        WindowExt,
+        input::{InputEvent, TextareaState},
+    },
+    *,
+};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
+    },
+    time::Duration,
+};
+use worker::{Evaluation, Worker};
+
+const MAX_TEXT_BYTES: usize = 16 * 1024;
+const HISTORY_LIMIT: usize = 100;
+const TRANSCRIPT_LIMIT: usize = 256;
+const NO_JAVA: &str =
+    "Open a trusted project with --edit-project and --java-jar to enable this console.";
+const NO_JAVASCRIPT: &str = "JavaScript execution is disabled in Blue GPUI.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Language {
+    JavaScript,
+    Python,
+    Clojure,
+}
+
+impl Language {
+    pub(super) const fn title(self) -> &'static str {
+        match self {
+            Self::JavaScript => "JavaScript Console",
+            Self::Python => "Python Console",
+            Self::Clojure => "Clojure REPL",
+        }
+    }
+
+    fn native(self) -> Option<ConsoleLanguage> {
+        match self {
+            Self::JavaScript => None,
+            Self::Python => Some(ConsoleLanguage::Python),
+            Self::Clojure => Some(ConsoleLanguage::Clojure),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Scope {
+    document: String,
+    java: Option<JavaConfig>,
+}
+
+impl Scope {
+    fn capture(project: &ProjectEditor) -> Option<Self> {
+        Some(Self {
+            document: project.transport()?.patch.document.clone(),
+            java: project.java_config().cloned(),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Command,
+    Status,
+    Output,
+    Error,
+}
+
+#[derive(Default)]
+struct History {
+    commands: VecDeque<String>,
+    browsing: Option<usize>,
+    draft: String,
+}
+
+impl History {
+    fn record(&mut self, code: String) {
+        if self.commands.len() == HISTORY_LIMIT {
+            self.commands.pop_front();
+        }
+        self.commands.push_back(code);
+        self.browsing = None;
+        self.draft.clear();
+    }
+
+    fn navigate(&mut self, previous: bool, input: &str) -> Option<String> {
+        self.browsing = match (previous, self.browsing) {
+            (true, None) => {
+                let last = self.commands.len().checked_sub(1)?;
+                self.draft = input.to_owned();
+                Some(last)
+            }
+            (true, Some(index)) => Some(index.saturating_sub(1)),
+            (false, Some(index)) if index + 1 < self.commands.len() => Some(index + 1),
+            (false, Some(_)) => {
+                self.browsing = None;
+                return Some(std::mem::take(&mut self.draft));
+            }
+            (false, None) => return None,
+        };
+        self.browsing.map(|index| self.commands[index].clone())
+    }
+}
+
+pub(super) struct Console {
+    language: Language,
+    project: Entity<ProjectEditor>,
+    scope: Option<Scope>,
+    title: SharedString,
+    input: Entity<TextareaState>,
+    scroll: ScrollHandle,
+    transcript: VecDeque<(Kind, SharedString)>,
+    history: History,
+    host: Option<AnyWindowHandle>,
+    pending_clear: bool,
+    worker: Option<Worker>,
+    busy: bool,
+    failed: bool,
+    _subscriptions: [Subscription; 3],
+}
+
+impl Console {
+    pub(super) fn new(
+        language: Language,
+        project: Entity<ProjectEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder(match language {
+                    Language::JavaScript => "",
+                    Language::Python => "Try print(blueProjectDir)",
+                    Language::Clojure => "Try (+ 1 1)",
+                })
+        });
+        let submit = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+            InputEvent::Change => {
+                this.history.browsing = None;
+                this.history.draft.clear();
+            }
+            _ => {}
+        });
+        let focus = input.focus_handle(cx);
+        let console = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            if matches!(key.key.as_str(), "enter" | "up" | "down" | "escape")
+                && focus.is_focused(window)
+            {
+                let _ = console.update(cx, |this, cx| this.key_down(key, window, cx));
+            }
+        });
+        let project_changed = cx.observe(&project, |this, _, cx| this.refresh_project(cx));
+        let scope = Scope::capture(project.read(cx));
+        let title = project_title(project.read(cx));
+        Self {
+            language,
+            project,
+            scope,
+            title,
+            input,
+            scroll: ScrollHandle::new(),
+            transcript: VecDeque::new(),
+            history: History::default(),
+            host: None,
+            pending_clear: false,
+            worker: None,
+            busy: false,
+            failed: false,
+            _subscriptions: [submit, keys, project_changed],
+        }
+    }
+
+    /// Workbench tracks which frame owns this tab, including when it is hidden.
+    pub(super) fn set_host(&mut self, host: Option<AnyWindowHandle>, cx: &mut Context<Self>) {
+        if self.host == host {
+            return;
+        }
+        let was_closed = self.host.is_none();
+        self.host = host;
+        let had_worker = self.retire();
+        if host.is_none() {
+            self.clear_project_text();
+        } else if was_closed {
+            self.project_line();
+        } else if had_worker {
+            self.push(Kind::Status, "Interpreter reset after moving the panel.");
+        }
+        self.clear_input_when_attached(cx);
+        cx.notify();
+    }
+
+    pub(super) fn reset(&mut self, cx: &mut Context<Self>) {
+        if self.host.is_none() || self.unavailable().is_some() {
+            return;
+        }
+        self.retire();
+        self.push(
+            Kind::Status,
+            "Interpreter reset. Submit a command to start a fresh session.",
+        );
+        cx.notify();
+    }
+
+    fn refresh_project(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        let scope = Scope::capture(project);
+        let title = project_title(project);
+        if self.scope != scope {
+            self.retire();
+            self.scope = scope;
+            self.title = title;
+            self.clear_project_text();
+            if self.host.is_some() {
+                self.project_line();
+            }
+            self.clear_input_when_attached(cx);
+        } else if self.title == title {
+            return;
+        } else {
+            self.title = title;
+        }
+        cx.notify();
+    }
+
+    fn clear_project_text(&mut self) {
+        self.history = History::default();
+        self.transcript.clear();
+        self.pending_clear = true;
+    }
+
+    fn clear_input_when_attached(&self, cx: &mut Context<Self>) {
+        if let Some(host) = self.host.filter(|_| self.pending_clear) {
+            let view = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = host.update(cx, |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        if this.host == Some(host) && this.pending_clear {
+                            this.input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            this.pending_clear = false;
+                            cx.notify();
+                        }
+                    });
+                });
+            });
+        }
+    }
+
+    fn project_line(&mut self) {
+        if self.unavailable().is_none() {
+            self.push(Kind::Status, &format!("// project: {}", self.title));
+        }
+    }
+
+    pub(super) fn unavailable(&self) -> Option<&'static str> {
+        if self.language.native().is_none() {
+            Some(NO_JAVASCRIPT)
+        } else if self.scope.is_none() {
+            Some("No project loaded.")
+        } else if self
+            .scope
+            .as_ref()
+            .and_then(|scope| scope.java.as_ref())
+            .is_none()
+        {
+            Some(NO_JAVA)
+        } else {
+            None
+        }
+    }
+
+    fn owns_window(&self, window: &Window) -> bool {
+        self.host == Some(window.window_handle())
+    }
+
+    fn key_down(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.owns_window(window)
+            || window.has_active_dialog(cx)
+            || self.input.read(cx).is_composing()
+        {
+            return;
+        }
+        match key.key.as_str() {
+            // Consume Enter before the textarea can insert a newline by
+            // propagating its submit action back to platform text input.
+            "enter" if !key.modifiers.shift && !key.modifiers.alt => self.submit(window, cx),
+            "escape" if key.modifiers == Modifiers::default() && self.busy => self.cancel(cx),
+            "up" | "down"
+                if key.modifiers == Modifiers::default()
+                    && self.unavailable().is_none()
+                    && !self.pending_clear =>
+            {
+                let input = self.input.read(cx).text().to_string();
+                let Some(value) = self.history.navigate(key.key == "up", &input) else {
+                    return;
+                };
+                self.input.update(cx, |input, cx| {
+                    let end = value.len();
+                    input.set_value(value, window, cx);
+                    input.set_selected_range(end..end, cx);
+                });
+            }
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_project(cx);
+        if self.busy
+            || self.pending_clear
+            || !self.owns_window(window)
+            || window.has_active_dialog(cx)
+        {
+            return;
+        }
+        let Some(language) = self.language.native() else {
+            return;
+        };
+        let Some(config) = self.scope.as_ref().and_then(|scope| scope.java.clone()) else {
+            return;
+        };
+        let input = self.input.read(cx);
+        if input.is_composing() {
+            return;
+        }
+        let code = input.text().to_string();
+        if code.trim().is_empty() {
+            return;
+        }
+        if code.len() > MAX_TEXT_BYTES {
+            self.push(Kind::Error, "Console commands may use up to 16 KiB.");
+            cx.notify();
+            return;
+        }
+        let response = self.submit_to_worker(language, config, code.clone());
+        let (ticket, response) = match response {
+            Ok(request) => request,
+            Err(error) => {
+                self.retire();
+                self.failed = true;
+                self.push(Kind::Error, &error);
+                cx.notify();
+                return;
+            }
+        };
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.history.record(code.clone());
+        self.push(Kind::Command, &code);
+        self.busy = true;
+        self.failed = false;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let result = loop {
+                if ticket.load(Ordering::Acquire) {
+                    return;
+                }
+                match response.try_recv() {
+                    Ok(result) => break result,
+                    Err(TryRecvError::Disconnected) => {
+                        break Err("The console worker disconnected".into());
+                    }
+                    Err(TryRecvError::Empty) => executor.timer(Duration::from_millis(25)).await,
+                }
+            };
+            let _ = view.update(cx, |this, cx| this.complete(&ticket, result, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn submit_to_worker(
+        &mut self,
+        language: ConsoleLanguage,
+        config: JavaConfig,
+        code: String,
+    ) -> Result<(Arc<AtomicBool>, std::sync::mpsc::Receiver<Evaluation>), String> {
+        let worker = match &mut self.worker {
+            Some(worker) => worker,
+            slot @ None => slot.insert(Worker::new(language, config)?),
+        };
+        Ok((worker.cancel.clone(), worker.submit(code)?))
+    }
+
+    fn complete(&mut self, ticket: &Arc<AtomicBool>, result: Evaluation, cx: &mut Context<Self>) {
+        self.refresh_project(cx);
+        if !self.busy
+            || self.host.is_none()
+            || ticket.load(Ordering::Acquire)
+            || !self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| Arc::ptr_eq(ticket, &worker.cancel))
+        {
+            return;
+        }
+        self.busy = false;
+        match result {
+            Ok(reply) => {
+                self.push(Kind::Output, &reply.stdout);
+                self.push(Kind::Error, &reply.stderr);
+                match reply.result {
+                    Ok(value) => self.push(Kind::Output, &value),
+                    Err(error) => self.push(Kind::Error, &error),
+                }
+            }
+            Err(error) => {
+                self.retire();
+                self.failed = true;
+                self.push(Kind::Error, &error);
+            }
+        }
+        cx.notify();
+    }
+
+    fn retire(&mut self) -> bool {
+        self.busy = false;
+        self.failed = false;
+        // Take the ticket out of the public state before cancelling.
+        self.worker.take().is_some()
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.retire();
+            self.push(
+                Kind::Status,
+                "Evaluation cancelled. The interpreter was reset.",
+            );
+            cx.notify();
+        }
+    }
+
+    fn push(&mut self, kind: Kind, text: &str) {
+        let text = text.trim_end_matches(['\r', '\n']);
+        if text.is_empty() {
+            return;
+        }
+        let text = if text.len() > MAX_TEXT_BYTES {
+            format!(
+                "{}… [truncated]",
+                &text[..text.floor_char_boundary(MAX_TEXT_BYTES)]
+            )
+            .into()
+        } else {
+            SharedString::from(text.to_owned())
+        };
+        if self.transcript.len() == TRANSCRIPT_LIMIT {
+            self.transcript.pop_front();
+        }
+        self.transcript.push_back((kind, text));
+        self.scroll.scroll_to_bottom();
+    }
+}
+
+impl Focusable for Console {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+fn project_title(project: &ProjectEditor) -> SharedString {
+    if let Some(properties) = project
+        .project_properties()
+        .filter(|p| !p.title.trim().is_empty())
+    {
+        return properties.title.into();
+    }
+    project
+        .path()
+        .and_then(|path| path.file_stem())
+        .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "Untitled".into())
+}

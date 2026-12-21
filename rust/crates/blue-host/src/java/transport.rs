@@ -1,4 +1,4 @@
-//! One serial stream per trusted compilation. Blocking pipe I/O runs off the
+//! One serial stream per trusted compilation or console. Blocking pipe I/O runs off the
 //! owning thread so cancellation can always kill and reap a wedged helper.
 use super::JavaConfig;
 use serde_json::{Value, json};
@@ -21,6 +21,13 @@ const LOG_LIMIT: usize = 4096;
 const POLL: Duration = Duration::from_millis(20);
 type Log = Arc<Mutex<VecDeque<u8>>>;
 
+#[derive(Debug)]
+pub(super) struct Reply {
+    pub(super) result: Result<Value, String>,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
+}
+
 pub(super) struct Helper {
     child: Child,
     input: Option<Sender<(Vec<u8>, Instant)>>,
@@ -39,6 +46,9 @@ impl Helper {
         config: &JavaConfig,
         cancelled: Arc<AtomicBool>,
     ) -> Result<(Self, bool), String> {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Java request cancelled".into());
+        }
         let jar = config
             .jar
             .canonicalize()
@@ -65,6 +75,9 @@ impl Helper {
         // The private pipes are the transport boundary. Keep the helper's
         // existing per-session token check even though it binds no sockets.
         let token = format!("{:016x}", RandomState::new().hash_one(std::process::id()));
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Java request cancelled".into());
+        }
         let child = Command::new("java")
             .args([
                 "-Dfile.encoding=UTF-8",
@@ -159,8 +172,28 @@ impl Helper {
     }
 
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let Reply {
+            result,
+            stdout,
+            stderr,
+        } = self.call_with_output(method, params)?;
+        result.map_err(|mut details| {
+            for (field, text) in [("stdout", stdout), ("stderr", stderr)] {
+                if !text.is_empty() {
+                    details.push_str(&format!("\n{field}: {text}"));
+                }
+            }
+            details.chars().take(LOG_LIMIT).collect()
+        })
+    }
+
+    pub(super) fn call_with_output(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Reply, String> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err("Compilation cancelled".into());
+            return Err("Java request cancelled".into());
         }
         let deadline = Instant::now() + self.timeout;
         let id = self.next.to_string();
@@ -175,7 +208,7 @@ impl Helper {
         bytes.push(b'\n');
         let check = || {
             if self.cancelled.load(Ordering::Acquire) {
-                return Err("Compilation cancelled".into());
+                return Err("Java request cancelled".into());
             }
             deadline
                 .checked_duration_since(Instant::now())
@@ -198,10 +231,10 @@ impl Helper {
                 }
                 Ok(Err(e)) => return Err(self.failure(&format!("Java {method} failed: {e}"))),
                 Ok(Ok(frame)) => {
-                    let result = decode(&frame, &id);
+                    let reply = decode(&frame, &id)?;
                     check()?;
                     self.in_flight = false;
-                    return result;
+                    return Ok(reply);
                 }
             }
         }
@@ -251,17 +284,17 @@ fn read_frame(input: &mut impl BufRead) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 
-fn decode(frame: &[u8], id: &str) -> Result<Value, String> {
+fn decode(frame: &[u8], id: &str) -> Result<Reply, String> {
     let mut reply: Value =
         serde_json::from_slice(frame).map_err(|e| format!("Invalid Java reply: {e}"))?;
     if reply["id"].as_str() != Some(id) {
         return Err("Mismatched Java reply ID".into());
     }
-    match reply["ok"].as_bool() {
+    let result = match reply["ok"].as_bool() {
         Some(true) if reply["result"].is_object() && reply["error"].is_null() => {
             Ok(reply["result"].take())
         }
-        Some(false) => {
+        Some(false) if reply["error"].is_object() && reply["result"].is_null() => {
             let e = &reply["error"];
             let code = e["code"].as_str().unwrap_or("JAVA_ERROR");
             let mut details = format!(
@@ -273,15 +306,15 @@ fn decode(frame: &[u8], id: &str) -> Result<Value, String> {
                     details.push_str(&format!(" ({field} {n})"));
                 }
             }
-            for field in ["stdout", "stderr"] {
-                if let Some(s) = reply[field].as_str().filter(|s| !s.is_empty()) {
-                    details.push_str(&format!("\n{field}: {s}"));
-                }
-            }
-            Err(details.chars().take(LOG_LIMIT).collect())
+            Err(details)
         }
-        _ => Err("Invalid Java response envelope".into()),
-    }
+        _ => return Err("Invalid Java response envelope".into()),
+    };
+    Ok(Reply {
+        result,
+        stdout: reply["stdout"].as_str().unwrap_or_default().to_owned(),
+        stderr: reply["stderr"].as_str().unwrap_or_default().to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -294,8 +327,13 @@ mod tests {
         assert!(decode(br#"{"id":"1","ok":true,"result":{}}"#, "2").is_err());
         assert!(decode(br#"{"id":"1","ok":true,"result":null}"#, "1").is_err());
         assert!(decode(b"!", "1").is_err());
-        let e=decode(br#"{"id":"1","ok":false,"error":{"code":"TEST","message":"bad","line":4},"stderr":"details"}"#,"1").unwrap_err();
-        assert!(e.contains("TEST: bad (line 4)") && e.contains("details"));
+        let reply = decode(
+            br#"{"id":"1","ok":false,"error":{"code":"TEST","message":"bad","line":4},"stderr":"details"}"#,
+            "1",
+        )
+        .unwrap();
+        assert_eq!(reply.result.unwrap_err(), "TEST: bad (line 4)");
+        assert_eq!(reply.stderr, "details");
     }
 
     #[test]

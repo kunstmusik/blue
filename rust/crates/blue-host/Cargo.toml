@@ -8,11 +8,13 @@ publish.workspace = true
 [features]
 default = ["javascript"]
 javascript = ["dep:rquickjs"]
+code-repository = ["dep:rusqlite"]
 physical-midi = ["dep:midir", "dep:coremidi", "dep:core-foundation"]
 
 [dependencies]
 blue-data = { path = "../blue-data" }
 rquickjs = { version = "=0.15.0", optional = true }
+rusqlite = { version = "=0.37.0", features = ["bundled"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

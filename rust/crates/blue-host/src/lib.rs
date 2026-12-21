@@ -1,5 +1,7 @@
 //! Native opt-in project host. One compilation owns all requested runtimes.
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
+#[cfg(feature = "code-repository")]
+pub mod code_repository;
 pub mod engine;
 pub mod file_manager;
 mod java;
@@ -13,7 +15,9 @@ use blue_data::project::{
     CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest, ProjectDocument,
     RenderCsdResult,
 };
-pub use java::{JavaConfig, test_python_instrument};
+pub use java::{
+    ConsoleEvaluation, ConsoleLanguage, JavaConfig, JavaConsole, test_python_instrument,
+};
 pub use media::{
     AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedTrackMedia, TrackAudioFile,
     TrackMediaPreparationError, observe_audio, prepare_audio_preview, prepare_track_media,

@@ -576,6 +576,22 @@ The server reports processed audio frames. The device buffer can delay
 audible output relative to the playhead. See [engine setup](#play-audio)
 if a project or its meters cannot start.
 
+### Use code utilities
+
+**Tools → Code Repository Editor** opens the same SQLite tree as Electron.
+Right-click a group to add entries. Save publishes the tree. Keep Editing
+returns to an unsaved draft. Use Electron for legacy XML migration and
+import or export. **FTable Converter** converts score f-statements to ftgen
+text. **.csound7rc Editor** changes the selected user configuration file only
+on Save. An external edit blocks replacement.
+
+Use **Window → REPL** in an editable project. To execute Python or Clojure,
+open a trusted project with `--edit-project --java-jar /path/to/blue-java.jar`.
+Submitted code runs with your account's permissions. Each console has its own
+interpreter. Enter runs the command, Shift+Enter starts another line, and
+Up/Down browse history. Closing the panel or moving it to another window
+retires the interpreter. JavaScript execution is disabled.
+
 ### Set application defaults
 
 Open **Blue → Settings** on macOS or **File → Settings** elsewhere with

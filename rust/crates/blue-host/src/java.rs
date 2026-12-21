@@ -1,6 +1,9 @@
 //! Trusted projects only. The separately installed Blue helper runs with the
 //! user's permissions. Neither the project nor a saved setting can opt in.
+mod console;
 mod transport;
+
+pub use console::{ConsoleEvaluation, ConsoleLanguage, JavaConsole};
 
 use super::{HostReply, HostRequest, Options, ProjectDocument};
 use serde_json::{Value, json};
@@ -14,7 +17,7 @@ use std::{
 };
 use transport::Helper;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JavaConfig {
     /// The rebuilt Blue Java JAR. Its companion pythonLib is used for Jython.
     pub jar: PathBuf,

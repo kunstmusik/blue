@@ -122,7 +122,16 @@ switch (task) {
   case 'verify': {
     if (args.length) throw new Error('Full verification does not accept filters');
     run('cargo', 'fmt', '--manifest-path', 'rust/Cargo.toml', '--all', '--check');
-    cargo('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings');
+    cargo(
+      'clippy',
+      '--workspace',
+      '--all-targets',
+      '--features',
+      'blue-host/code-repository',
+      '--',
+      '-D',
+      'warnings',
+    );
     cargo(
       'clippy',
       '-p',
@@ -133,7 +142,7 @@ switch (task) {
       '-D',
       'warnings',
     );
-    cargo('test', '--workspace');
+    cargo('test', '--workspace', '--features', 'blue-host/code-repository');
     tests('rust/parity');
     parity();
     run(node, 'rust/parity/corpus.mjs', '--chromium');

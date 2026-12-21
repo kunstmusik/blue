@@ -11,7 +11,10 @@ use blue_data::project::{
     InstrumentEdit, ProjectCodeField, ProjectCodePatch, ProjectEdit, ProjectPatch, StructureChange,
 };
 use gpui_kit::{
-    component::input::{EditorState, InputEvent, Rope, TabSize},
+    component::{
+        WindowExt,
+        input::{EditorState, InputEvent, Rope, TabSize},
+    },
     *,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -711,6 +714,7 @@ impl ProjectEditor {
                         if p.finish_prompt(snapshot, cx)
                             && discard
                             && owner == crate::window_content_id(window, cx)
+                            && !window.has_active_dialog(cx)
                             && panels_unchanged(cx)
                         {
                             window.remove_window();

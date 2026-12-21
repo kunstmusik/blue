@@ -2,7 +2,7 @@ use crate::csound;
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
-        ActiveTheme,
+        ActiveTheme, WindowExt,
         input::{Editor, EditorState, GutterStyle, InputEvent, TabSize},
     },
     *,
@@ -93,6 +93,7 @@ impl Source {
                 source.closing = false;
                 if discard
                     && owner == crate::window_content_id(window, cx)
+                    && !window.has_active_dialog(cx)
                     && source.editor.read(cx).value() == text
                 {
                     window.remove_window();

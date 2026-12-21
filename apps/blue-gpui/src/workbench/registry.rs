@@ -37,11 +37,14 @@ pub(crate) enum PanelKey {
     Mixer,
     Libraries,
     ProjectSounds,
+    JavaScriptConsole,
+    PythonConsole,
+    ClojureConsole,
     LibraryItem,
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 26] = [
+    pub(crate) const ALL: [Self; 29] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -67,6 +70,9 @@ impl PanelKey {
         Self::VirtualKeyboard,
         Self::FileManager,
         Self::ProjectSounds,
+        Self::JavaScriptConsole,
+        Self::PythonConsole,
+        Self::ClojureConsole,
         Self::LibraryItem,
     ];
 
@@ -94,6 +100,9 @@ impl PanelKey {
             Self::BlueLive => "BlueLiveTopComponent",
             Self::Clips => "ClipsTopComponent",
             Self::ScratchPad => "ScratchPadTopComponent",
+            Self::JavaScriptConsole => "JavaScriptConsoleTopComponent",
+            Self::PythonConsole => "JythonConsoleTopComponent",
+            Self::ClojureConsole => "ClojureConsoleTopComponent",
             Self::AudioPlayer => "AudioFilePlayerTopComponent",
             Self::SoundFontViewer => "SoundFontViewerTopComponent",
             Self::FileManager => "BlueFileManagerTopComponent",
@@ -125,6 +134,9 @@ impl PanelKey {
             Self::BlueLive => "Blue Live",
             Self::Clips => "Clips",
             Self::ScratchPad => "Scratch Pad",
+            Self::JavaScriptConsole => "JavaScript Console",
+            Self::PythonConsole => "Python Console",
+            Self::ClojureConsole => "Clojure REPL",
             Self::AudioPlayer => "Audio File Player",
             Self::SoundFontViewer => "SoundFont Viewer",
             Self::FileManager => "File Manager",
@@ -168,6 +180,9 @@ impl PanelKey {
             | Self::Libraries
             | Self::ProjectSounds => DockPlacement::Right,
             Self::FileManager
+            | Self::JavaScriptConsole
+            | Self::PythonConsole
+            | Self::ClojureConsole
             | Self::VirtualKeyboard
             | Self::ScoreEditor
             | Self::Output
@@ -176,6 +191,12 @@ impl PanelKey {
     }
 
     pub(crate) fn menu_group(self) -> &'static str {
+        if matches!(
+            self,
+            Self::JavaScriptConsole | Self::PythonConsole | Self::ClojureConsole
+        ) {
+            return "REPL";
+        }
         match self.placement() {
             DockPlacement::Center => "Editors",
             DockPlacement::Left | DockPlacement::Right => "Properties",
@@ -198,6 +219,9 @@ impl PanelKey {
                 | Self::AudioPlayer
                 | Self::SoundFontViewer
                 | Self::FileManager
+                | Self::JavaScriptConsole
+                | Self::PythonConsole
+                | Self::ClojureConsole
                 | Self::ScratchPad
                 | Self::Markers
                 | Self::UndoHistory
@@ -297,6 +321,9 @@ impl PanelKey {
             | Self::AudioPlayer
             | Self::SoundFontViewer
             | Self::FileManager
+            | Self::JavaScriptConsole
+            | Self::PythonConsole
+            | Self::ClojureConsole
             | Self::UndoHistory
             | Self::MidiInput
             | Self::VirtualKeyboard
@@ -324,6 +351,9 @@ impl PanelKey {
             Self::Clips => Box::new(crate::ShowClips),
             Self::ScratchPad => Box::new(crate::ShowScratchPad),
             Self::FileManager => Box::new(crate::ShowFileManager),
+            Self::JavaScriptConsole => Box::new(crate::ShowJavaScriptConsole),
+            Self::PythonConsole => Box::new(crate::ShowPythonConsole),
+            Self::ClojureConsole => Box::new(crate::ShowClojureConsole),
             Self::AudioPlayer => Box::new(crate::ShowAudioPlayer),
             Self::SoundFontViewer => Box::new(crate::ShowSoundFontViewer),
             Self::Markers => Box::new(crate::ShowMarkers),
@@ -503,6 +533,14 @@ impl Workbench {
                 .library_panels()
                 .map(|panels| panels.focus(key, window, cx)),
             (PanelKey::BlueLive, _) => self.blue_live.as_ref().map(|view| view.focus_handle(cx)),
+            (
+                PanelKey::JavaScriptConsole | PanelKey::PythonConsole | PanelKey::ClojureConsole,
+                _,
+            ) => self
+                .consoles
+                .iter()
+                .find(|(k, view)| *k == key && view.read(cx).unavailable().is_none())
+                .map(|(_, view)| view.focus_handle(cx)),
             (PanelKey::SoundFontViewer | PanelKey::FileManager, _) => self
                 .media_tools
                 .as_ref()

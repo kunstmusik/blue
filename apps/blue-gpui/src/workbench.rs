@@ -38,6 +38,9 @@ mod arrangement;
 mod audio_player;
 mod blue_live;
 mod bsb;
+mod code_repository;
+mod console;
+mod csound_tools;
 mod effects;
 mod file_manager;
 pub(crate) mod files;
@@ -71,7 +74,7 @@ use crate::{
 };
 use blue_data::project::{EnginePlan, ProjectOperation};
 use gpui_kit::{
-    component::{ActiveTheme, Theme, dock::*},
+    component::{ActiveTheme, Theme, WindowExt, dock::*},
     prelude::FluentBuilder,
     *,
 };
@@ -250,6 +253,7 @@ enum EditOwner<'a> {
 pub struct Workbench {
     main_window: AnyWindowHandle,
     media_tools: Option<media_tools::MediaTools>,
+    consoles: Vec<(PanelKey, Entity<console::Console>)>,
     frames: frames::Frames,
     preferences: preferences::Preferences,
     extents: [DockExtent; 3],
@@ -272,6 +276,7 @@ pub struct Workbench {
     project_panels: Option<ProjectPanels>,
     project_properties: Option<Entity<project_properties::ProjectProperties>>,
     clips_modal: clips::ModalPresence,
+    utility_dialog: Option<AnyWeakEntity>,
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
@@ -667,6 +672,21 @@ impl Workbench {
                 cx,
             ));
         }
+        let mut consoles = Vec::new();
+        if let Playback::Project(project) = &playback
+            && timeline.is_some()
+        {
+            for (key, language) in [
+                (PanelKey::JavaScriptConsole, console::Language::JavaScript),
+                (PanelKey::PythonConsole, console::Language::Python),
+                (PanelKey::ClojureConsole, console::Language::Clojure),
+            ] {
+                let view =
+                    cx.new(|cx| console::Console::new(language, project.clone(), window, cx));
+                bottom.push(pane(key, view.clone(), PaneFocus::TrackContainer, cx));
+                consoles.push((key, view));
+            }
+        }
         let media_tools = timeline.is_some().then(|| {
             media_tools::MediaTools::install(&mut right, &mut bottom, window.window_handle(), cx)
         });
@@ -716,6 +736,7 @@ impl Workbench {
         let mut this = Self {
             main_window: window.window_handle(),
             media_tools,
+            consoles,
             frames: Default::default(),
             preferences: Default::default(),
             extents: Self::default_extents(&playback, cx),
@@ -738,6 +759,7 @@ impl Workbench {
             project_panels,
             project_properties,
             clips_modal,
+            utility_dialog: None,
             playback,
             player,
             output,
@@ -777,6 +799,14 @@ impl Workbench {
             }
         });
         this
+    }
+
+    fn can_reset_python(&self, cx: &App) -> bool {
+        self.consoles.iter().any(|(key, view)| {
+            *key == PanelKey::PythonConsole
+                && view.read(cx).unavailable().is_none()
+                && self.open_tool_window(*key, cx).is_some()
+        })
     }
 
     fn owns_window(window: &Window, cx: &Context<Self>) -> bool {
@@ -1366,6 +1396,44 @@ impl Render for Workbench {
         let area = self.area.read(cx);
         self.window_commands(div(), cx)
             .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &crate::OpenFTableConverter, window, cx| {
+                    window.activate_window();
+                    if !window.has_active_dialog(cx) {
+                        this.utility_dialog = csound_tools::converter(window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::OpenCsoundOptions, window, cx| {
+                    window.activate_window();
+                    if !window.has_active_dialog(cx) {
+                        this.utility_dialog = csound_tools::options(window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::OpenCodeRepository, window, cx| {
+                    window.activate_window();
+                    if !window.has_active_dialog(cx) {
+                        this.utility_dialog = code_repository::show(window, cx);
+                    }
+                }),
+            )
+            .when(self.can_reset_python(cx), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &crate::ReinitializeJython, window, cx| {
+                        if !window.has_active_dialog(cx)
+                            && let Some((_, view)) = this
+                                .consoles
+                                .iter()
+                                .find(|(key, _)| *key == PanelKey::PythonConsole)
+                        {
+                            view.update(cx, |console, cx| console.reset(cx));
+                        }
+                    }),
+                )
+            })
             .on_action(
                 cx.listener(|this, _: &crate::OpenProject, window, cx| {
                     this.open_project(window, cx)
