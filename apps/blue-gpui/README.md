@@ -662,6 +662,10 @@ new projects. Playback follow applies to new windows. Reset Panel changes
 the selected section of the draft. Cancel restores saved values. Apply writes
 the GPUI profile’s program-settings.json and leaves open documents alone.
 
+In **Realtime Render**, choose **Check Engine and Csound** to test the draft paths without starting playback. Use absolute paths to override the engine or library. Empty fields use the environment and installed defaults. Choose **Rescan Audio Devices**, select a driver, then choose its output. Apply affects the next managed project run. If a device disappears or its reported identity changes, rescan and select it again. Standalone CSD, file playback and disk output remain separate.
+
+**MIDI → Rescan** lists available inputs and retained choices. Disabling a connected source and applying releases held notes. Enabling a source does not open it. Use the project MIDI Input panel to scan and connect.
+
 **About Blue** reports the desktop crate version and platform. **Help → Blue
 Manual** opens the local book in the system browser. Run
 `quarto render docs/manual --to html` before packaging to include the book

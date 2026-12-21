@@ -17,7 +17,7 @@ const MAX_WORKER_HEADER_BYTES: u64 = 64 * 1024;
 const POLL: Duration = Duration::from_millis(10);
 
 pub(super) fn render(
-    executable: &Path,
+    (executable, library): (&Path, Option<&Path>),
     stretch: &PreparedTrackStretch,
     recording: &Recording,
     check: &mut impl FnMut() -> Result<(), EngineError>,
@@ -44,6 +44,9 @@ pub(super) fn render(
 
     let mut command = Command::new(executable);
     clear_engine_profiles(&mut command);
+    if let Some(path) = library {
+        command.env("LIBCSOUND_PATH", path);
+    }
     command
         .current_dir(&scratch.path)
         .env("CSOUND7RC", "")

@@ -137,7 +137,7 @@ pub fn prepare_track_media_with_engine(
     options: &Options,
     executable: &Path,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
-    prepare(document, options, Some(executable), None)
+    prepare(document, options, Some((executable, None)), None)
 }
 
 /// Verify each captured source against the ordinary playback plan before
@@ -148,13 +148,23 @@ pub fn prepare_track_media_for_plan(
     executable: Option<&Path>,
     plan: &blue_data::project::EnginePlan,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
-    prepare(document, options, executable, Some(plan))
+    prepare(document, options, executable.map(|p| (p, None)), Some(plan))
+}
+
+/// Use the same engine and Csound library captured by the managed playback owner.
+pub fn prepare_track_media_with_runtime(
+    document: &ProjectDocument,
+    options: &Options,
+    runtime: Option<(&Path, Option<&Path>)>,
+    plan: &blue_data::project::EnginePlan,
+) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
+    prepare(document, options, runtime, Some(plan))
 }
 
 fn prepare(
     document: &ProjectDocument,
     options: &Options,
-    executable: Option<&Path>,
+    executable: Option<(&Path, Option<&Path>)>,
     plan: Option<&blue_data::project::EnginePlan>,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
     use TrackMediaPreparationError::{Ineligible, Media as MediaError};
@@ -255,7 +265,7 @@ fn verify_preparation<T>(
 fn prepare_recordings(
     events: &[PreparedTrackEvent],
     sources: &BTreeMap<PathBuf, Source>,
-    executable: Option<&Path>,
+    executable: Option<(&Path, Option<&Path>)>,
     budget: &mut Budget,
     check: &mut impl FnMut() -> Result<(), EngineError>,
 ) -> Result<BTreeMap<u64, Arc<Recording>>, EngineError> {
@@ -497,7 +507,7 @@ impl Budget {
 }
 
 fn render_stretch(
-    executable: &Path,
+    executable: (&Path, Option<&Path>),
     stretch: &PreparedTrackStretch,
     recording: &Recording,
     check: &mut impl FnMut() -> Result<(), EngineError>,

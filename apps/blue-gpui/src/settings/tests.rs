@@ -4,7 +4,7 @@ use gpui_kit::{
     self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, component::Root,
 };
 
-fn open(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Settings>) {
+pub(super) fn open(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Settings>) {
     cx.update(show);
     cx.run_until_parked();
     let handle = cx.read(|cx| cx.global::<SettingsWindow>().0.unwrap());
@@ -208,4 +208,45 @@ fn playback_draft_preserves_a_follow_change_from_another_window(cx: &mut TestApp
     click(&mut view, "settings-apply");
     cx.update(|cx| super::store::install_at(path, cx));
     assert_eq!(cx.read(super::follow_preferences), (false, false));
+}
+
+#[gpui::test]
+fn realtime_driver_and_device_draft_only_commit_on_apply(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    click(&mut view, "settings-realtime");
+    let saved = cx.read(super::runtime_preferences);
+    let mut next = saved.clone();
+    next.engine = dir.path().join("alternate engine").display().to_string();
+    next.output.module = Some("alsa".into());
+    next.output.device = "dac:hw:1,0".into();
+    next.output.identity = Some(blue_host::engine::audio_io::OutputIdentity {
+        display_name: "Interface".into(),
+        interface_name: Some("ALSA".into()),
+        max_channels: None,
+    });
+    let draft = |view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            settings.update(cx, |settings, cx| {
+                settings.runtime.reset(&next, window, cx);
+                settings.changed(cx);
+            });
+        });
+        view.run_until_parked();
+    };
+    draft(&mut view);
+    cx.read(|cx| {
+        assert_eq!(super::runtime_preferences(cx), saved);
+        assert_eq!(settings.read(cx).draft(cx).runtime, next);
+    });
+    click(&mut view, "settings-cancel");
+    cx.read(|cx| assert_eq!(settings.read(cx).draft(cx).runtime, saved));
+    draft(&mut view);
+    click(&mut view, "settings-apply");
+    cx.read(|cx| assert_eq!(super::runtime_preferences(cx), next));
+    cx.update(|cx| super::store::install_at(path, cx));
+    cx.read(|cx| assert_eq!(super::runtime_preferences(cx), next));
 }

@@ -51,6 +51,9 @@ mod keyboard;
 mod markers_panel;
 mod media_tools;
 mod midi;
+pub(crate) use midi::{
+    MidiDeviceSummary, device_labels, discover_midi_preferences, midi_discovery_supported,
+};
 mod midi_import;
 mod missing_audio;
 mod mixer;
@@ -1401,9 +1404,12 @@ impl Workbench {
             let cancelled = token.clone();
             let jobs = self.player.read(cx).generation.clone();
             let project = preview.clone();
+            let runtime =
+                crate::engine::runtime::Runtime::capture(crate::settings::runtime_preferences(cx));
+            let preparation = runtime.clone();
             let worker = cx
                 .background_executor()
-                .spawn(async move { snapshot.compile(cancelled, jobs) });
+                .spawn(async move { snapshot.compile_with_runtime(cancelled, jobs, &preparation) });
             cx.spawn_in(window, async move |shell, cx| {
                 let mut completion = worker.await;
                 let candidate = completion.shared_score.take();
@@ -1424,7 +1430,7 @@ impl Workbench {
                                 let live = doc.and_then(|doc| plan.live_state(doc).ok());
                                 if let Some(document) = doc.filter(|doc| doc.has_launch_items()) {
                                     player.start_score_with_clips(
-                                        (document.clone(), plan),
+                                        (document.clone(), plan, runtime),
                                         (live, candidate),
                                         scope.directory(),
                                         scope.looping(),
@@ -1433,7 +1439,7 @@ impl Workbench {
                                     );
                                 } else {
                                     player.start_plan(
-                                        (mixer, plan),
+                                        (mixer, plan, runtime),
                                         (live, candidate),
                                         scope.directory(),
                                         scope.looping(),

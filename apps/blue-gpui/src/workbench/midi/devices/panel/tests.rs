@@ -55,6 +55,16 @@ fn cancelled_and_superseded_device_scans_cannot_retire_the_current_scan(cx: &mut
             assert!(panel.retire_scan(2, &scope));
             assert!(!panel.current_menu(1));
             assert!(panel.current_menu(2));
+
+            let disabled =
+                serde_json::from_str(r#"{"coremidi:12":{"name":"Piano","enabled":false}}"#)
+                    .unwrap();
+            assert!(panel.update_preferences(disabled));
+            assert!(!panel.current_menu(2));
+            assert!(panel.sources(&scope).is_empty());
+            assert!(panel.update_preferences(Default::default()));
+            assert!(!panel.current_menu(2));
+            assert!(!panel.update_preferences(Default::default()));
         });
     });
 }

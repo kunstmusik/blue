@@ -1,5 +1,8 @@
-use super::{Device, Session, State, UNSUPPORTED, discover, supported};
+use super::{
+    Device, Session, State, UNSUPPORTED, device_labels, discover, preference_key, supported,
+};
 use crate::{
+    settings::{self, MidiPreferenceKey, MidiPreferences},
     style::{palette, unit},
     workbench::{
         PaneActivity,
@@ -15,7 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use std::{collections::HashMap, time::Duration};
+use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +30,7 @@ pub(in crate::workbench::midi) struct Panel {
     sources: Option<(Scope, Vec<Device>)>,
     notice: Option<String>,
     binding: Option<Binding>,
+    preferences: MidiPreferences,
     epoch: u64,
 }
 
@@ -36,6 +40,24 @@ struct Scan {
 }
 
 impl Panel {
+    pub(in crate::workbench::midi) fn new(preferences: MidiPreferences) -> Self {
+        Self {
+            preferences,
+            ..Self::default()
+        }
+    }
+
+    fn update_preferences(&mut self, preferences: MidiPreferences) -> bool {
+        if self.preferences == preferences {
+            return false;
+        }
+        self.preferences = preferences;
+        self.scan_id = self.scan_id.wrapping_add(1);
+        self.sources = None;
+        self.scan = None;
+        true
+    }
+
     fn scan_scope(&self) -> Option<&Scope> {
         self.scan.as_ref().map(|scan| &scan.scope)
     }
@@ -63,6 +85,7 @@ impl Panel {
 struct Binding {
     scope: Scope,
     device: String,
+    key: Option<MidiPreferenceKey>,
     session: Session,
     state: State,
     _subscriptions: [Subscription; 4],
@@ -70,6 +93,27 @@ struct Binding {
 }
 
 impl Midi {
+    pub(in crate::workbench::midi) fn refresh_device_preferences(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .devices
+            .update_preferences(settings::midi_preferences(cx))
+        {
+            return;
+        }
+        if self
+            .devices
+            .binding
+            .as_ref()
+            .is_some_and(|binding| !self.devices.preferences.allows(binding.key.as_ref()))
+        {
+            self.stop_physical_input("MIDI input was disabled in Program Settings.", cx);
+        }
+        cx.notify();
+    }
+
     pub(in crate::workbench::midi) fn stop_physical_input(
         &mut self,
         message: &str,
@@ -208,6 +252,12 @@ impl Midi {
         {
             return;
         }
+        let key = preference_key(&device);
+        if !settings::midi_preferences(cx).allows(key.as_ref()) {
+            self.devices.notice = Some("MIDI input is disabled in Program Settings.".into());
+            cx.notify();
+            return;
+        }
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -307,6 +357,7 @@ impl Midi {
         self.devices.binding = Some(Binding {
             scope: scope.clone(),
             device: label,
+            key,
             state: State::Connecting,
             session,
             _subscriptions: subscriptions,
@@ -433,13 +484,27 @@ impl Midi {
                 );
         }
         let sources = self.devices.sources(scope);
+        let labels = device_labels(sources.iter().map(|device| device.name.as_str()));
+        let devices: Vec<_> = sources
+            .iter()
+            .zip(labels)
+            .filter(|(device, _)| {
+                self.devices
+                    .preferences
+                    .allows(preference_key(device).as_ref())
+            })
+            .map(|(device, label)| (device.clone(), label))
+            .collect();
         panel
-            .when(!sources.is_empty(), |panel| {
+            .when(!sources.is_empty() && devices.is_empty(), |panel| {
+                panel.child(status(
+                    "Scanned MIDI inputs are disabled in Program Settings.",
+                ))
+            })
+            .when(!devices.is_empty(), |panel| {
                 let view = cx.weak_entity();
                 let scope = scope.clone();
                 let scan_id = self.devices.scan_id;
-                let labels = device_labels(sources.iter().map(|device| device.name.as_str()));
-                let devices: Vec<_> = sources.iter().cloned().zip(labels).collect();
                 panel.child(
                     Button::new("midi-input-connect")
                         .with_size(Size::Small)
@@ -472,31 +537,6 @@ impl Midi {
                 panel.child(status(notice.clone()))
             })
     }
-}
-
-/// Ordinals describe entries in this scan only. Each menu action captures
-/// the actual backend device and scan generation separately.
-fn device_labels<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Vec<String> {
-    let mut counts = HashMap::new();
-    for name in names.clone() {
-        *counts.entry(name).or_insert(0) += 1;
-    }
-    let mut ordinals = HashMap::new();
-    names
-        .map(|name| {
-            if counts[name] == 1 {
-                return name.to_owned();
-            }
-            let ordinal = ordinals.entry(name).or_insert(0);
-            loop {
-                *ordinal += 1;
-                let label = format!("{name} ({ordinal})");
-                if !counts.contains_key(label.as_str()) {
-                    break label;
-                }
-            }
-        })
-        .collect()
 }
 
 fn status(message: impl Into<SharedString>) -> Div {

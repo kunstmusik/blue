@@ -6,6 +6,7 @@ use crate::{
         Log, MeterLayout, Player, capture,
         input::{Performer, Port},
         next_run,
+        runtime::Runtime,
     },
     project::SharedScore,
 };
@@ -126,6 +127,7 @@ pub(super) struct Handle {
 }
 
 struct Startup {
+    runtime: Runtime,
     document: ProjectDocument,
     directory: Option<PathBuf>,
     ordinary: Option<Request>,
@@ -411,6 +413,7 @@ impl Player {
         self.failed = false;
         self.reset_messages();
         let startup = Startup {
+            runtime: Runtime::capture(crate::settings::runtime_preferences(cx)),
             document,
             directory: cwd.map(Path::to_owned),
             ordinary: None,
@@ -450,7 +453,7 @@ impl Player {
     /// compilation or pre-publication capability refusal can fall back.
     pub(crate) fn start_score_with_clips(
         &mut self,
-        prepared: (ProjectDocument, Arc<EnginePlan>),
+        prepared: (ProjectDocument, Arc<EnginePlan>, Runtime),
         bindings: (Option<EngineLiveState>, Option<SharedScore>),
         cwd: Option<&Path>,
         looping: bool,
@@ -460,7 +463,7 @@ impl Player {
         if self.active() {
             return;
         }
-        let (document, plan) = prepared;
+        let (document, plan, runtime) = prepared;
         if plan.document != document.document_id() || plan.revision != document.revision() {
             self.fail("The prepared Score belongs to another project revision.".into());
             cx.notify();
@@ -475,13 +478,15 @@ impl Player {
                 .as_ref()
                 .is_some_and(EngineLiveState::requires_ordinary_writer)
         {
-            self.start_plan((None, plan), bindings, cwd, looping, meters, cx);
+            self.start_plan((None, plan, runtime), bindings, cwd, looping, meters, cx);
             return;
         }
         self.failed = false;
         self.reset_messages();
-        let (ordinary, live) = self.plan_request(plan, bindings, cwd, looping, meters);
+        let (ordinary, live) =
+            self.plan_request(plan, bindings, cwd, looping, meters, runtime.clone());
         let startup = Startup {
+            runtime,
             document,
             directory: cwd.map(Path::to_owned),
             ordinary: Some(ordinary),
@@ -577,6 +582,10 @@ impl Startup {
         if token.load(Ordering::Acquire) {
             return Ok(());
         }
+        #[cfg(test)]
+        let null_capture = self.capture_path.is_some();
+        #[cfg(not(test))]
+        let null_capture = false;
         let attempt = (|| {
             let clips = self.document.prepare_clip_score();
             if clips.is_err()
@@ -593,7 +602,7 @@ impl Startup {
                 // a launcher. Publish its qualified events without inventing a
                 // Track or Clip. A backend without Clip feedback can still
                 // power input through its original scheduled procedure.
-                let endpoint = Endpoint::open()?;
+                let endpoint = Endpoint::open(&self.runtime, &token, null_capture)?;
                 let configure = || {
                     let config = endpoint.configure(token.clone(), self.directory.clone(), None);
                     #[cfg(test)]
@@ -673,7 +682,11 @@ impl Startup {
                     ));
                 }
             }
-            let config = Endpoint::open()?.configure(token.clone(), self.directory.clone(), None);
+            let config = Endpoint::open(&self.runtime, &token, null_capture)?.configure(
+                token.clone(),
+                self.directory.clone(),
+                None,
+            );
             #[cfg(test)]
             let config = capture_config(config, self.capture_path.clone());
             let saved = score
@@ -1378,7 +1391,7 @@ mod tests {
         );
         let token = Arc::<AtomicBool>::default();
         let cancelled = token.clone();
-        let config = Endpoint::open()
+        let config = Endpoint::open(&Runtime::default(), &token, true)
             .unwrap()
             .configure(token.clone(), None, None);
         let config = capture_config(config, Some(path.clone()));
@@ -1454,6 +1467,7 @@ mod tests {
         let path = directory.path().join("ordinary.pcm");
         let log = Log::default();
         let request = Request {
+            runtime: Runtime::default(),
             shared: None,
             mixer: None,
             queue: Default::default(),
@@ -1465,6 +1479,7 @@ mod tests {
             capture_path: Some(path.clone()),
         };
         let startup = Startup {
+            runtime: Runtime::default(),
             document: doc,
             directory: Some(directory.path().into()),
             ordinary: Some(request),

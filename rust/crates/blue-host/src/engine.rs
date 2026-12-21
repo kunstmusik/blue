@@ -1,6 +1,7 @@
 //! Private Blue Engine session. The worker is the only
 //! owner of the child and its non-reconnecting IPC sockets. One handle has
 //! one launch and one pass. Drop cancels and joins the worker.
+pub mod audio_io;
 mod managed_input;
 pub use managed_input::{
     EvaluationDisposition, EvaluationLanguage, ManagedInputDisposition, ManagedInputField,
@@ -88,6 +89,7 @@ fn inherited_capture_and_profiling_are_not_launch_options() {
 pub struct EngineConfig {
     /// Explicit desktop playback. Proof sessions default to the null backend.
     pub project: Option<ProjectOutput>,
+    pub realtime_output: audio_io::RealtimeOutput,
     pub executable: PathBuf,
     /// Explicit path to the separately supplied libzmq 4.3.5 shared library.
     pub zmq_library: PathBuf,
@@ -106,6 +108,7 @@ impl EngineConfig {
     pub fn new(executable: PathBuf, zmq_library: PathBuf) -> Self {
         Self {
             project: None,
+            realtime_output: Default::default(),
             executable,
             zmq_library,
             csound_library: None,

@@ -10,7 +10,11 @@ Source baseline `7ccd58da3` (through Phase 113). This review covers Blue-owned R
 
 [Phase 113.5](../../roadmap.md#phase-1135-cross-platform-physical-midi-input) adds an [optional midir receiver and synthetic and virtual checks](../desktop-workbench/evidence.md#phase-1135-native-midi-adapter) against `53a24fc20`. On Apple Silicon `physical-midi` uses a short-lived copy of the app and a process-wide native loss observer. Default and Intel Mac builds keep the prior reader. Linux and Windows have feature-gated experimental discovery in blue-host with connections disabled. Native CI and hardware qualification remain open. Exercise identical names, lost events, unplug and rapid replug with held notes, explicit reconnect, cancellation and stale callbacks. Verify actual device behavior before retiring the current implementation. Keep native device dependencies out of unrelated builds.
 
+[Phase 151](../desktop-workbench/evidence.md#phase-151-realtime-settings-and-device-choices) persists MIDI input choices with explicit reconnect. Duplicate CoreMIDI source IDs are refused. Simulated checks cover stale connections. Qualify physical devices on both macOS adapters and other platforms separately.
+
 ### Managed Project Audio
+
+[Engine and device settings](../desktop-workbench/evidence.md#phase-151-realtime-settings-and-device-choices) passed macOS runtime and driver inventory checks. Verify named outputs, hot-plug and channel counts on each supported driver. Hardware with identical selectors, names, reported interfaces and channel counts cannot be distinguished by the current inventory.
 
 **macOS and Linux transport, Windows gap.** [Engine startup](../../../rust/crates/blue-host/src/engine.rs) uses Unix IPC for managed playback, including `prepare_input`. [GPUI discovery](../../../apps/blue-gpui/src/engine/server.rs) checks an explicit path or Homebrew and Linux library locations. The [Phase 128 checks](../desktop-workbench/evidence.md#phase-128-desktop-qualification) against `dadaee4de` cover the managed endpoint reporting unsupported transport on Windows before executable or library discovery. [Executable lookup](../../../apps/blue-gpui/src/engine.rs) and [standalone child output](../../../apps/blue-gpui/src/engine/output.rs) have Windows paths. These do not establish managed playback.
 

@@ -19,7 +19,10 @@ mod macos;
 #[cfg(test)]
 mod tests;
 
-use crate::engine::input::{Port, Press, routing::Routing};
+use crate::{
+    engine::input::{Port, Press, routing::Routing},
+    settings::MidiPreferenceKey,
+};
 use blue_data::project::ProjectDocument;
 use gpui_kit::{BackgroundExecutor, Task};
 #[cfg(all(
@@ -36,7 +39,7 @@ use macos as backend;
 #[cfg(any(target_os = "macos", test))]
 use message::Message;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -68,7 +71,7 @@ pub(in crate::workbench) enum State {
     Ended(String),
 }
 
-pub(in crate::workbench) fn supported() -> bool {
+pub(crate) fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
@@ -76,19 +79,101 @@ pub(in crate::workbench) fn supported() -> bool {
 pub(in crate::workbench) fn discover(
     executor: &BackgroundExecutor,
 ) -> Task<Result<Vec<Device>, String>> {
+    executor.spawn(async move { discover_now() })
+}
+
+fn discover_now() -> Result<Vec<Device>, String> {
+    if cfg!(test) {
+        return Err("Tests use a simulated MIDI input device.".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        backend::discover()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(UNSUPPORTED.into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MidiDeviceSummary {
+    pub key: MidiPreferenceKey,
+    pub name: String,
+}
+
+/// Settings only receives labels and durable preference keys. It cannot
+/// open a port from the results of this scan.
+pub(crate) fn discover_midi_preferences(
+    executor: &BackgroundExecutor,
+) -> Task<Result<Vec<MidiDeviceSummary>, String>> {
     executor.spawn(async move {
-        if cfg!(test) {
-            return Err("Tests use a simulated MIDI input device.".into());
-        }
-        #[cfg(target_os = "macos")]
-        {
-            backend::discover()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Err(UNSUPPORTED.into())
-        }
+        discover_now()?
+            .into_iter()
+            .map(|device| {
+                let key = preference_key(&device)
+                    .ok_or("MIDI input has no usable preference identity.")?;
+                Ok(MidiDeviceSummary {
+                    key,
+                    name: device.name,
+                })
+            })
+            .collect()
     })
+}
+
+pub(in crate::workbench::midi) fn preference_key(device: &Device) -> Option<MidiPreferenceKey> {
+    // Both qualified macOS namespaces read CoreMIDI UniqueID. Retain it only
+    // as a preference label across scans. A connect still validates Device.
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        feature = "physical-midi"
+    ))]
+    {
+        device
+            .id
+            .parse()
+            .ok()
+            .and_then(MidiPreferenceKey::core_midi)
+    }
+    #[cfg(all(
+        target_os = "macos",
+        not(all(target_arch = "aarch64", feature = "physical-midi"))
+    ))]
+    {
+        MidiPreferenceKey::core_midi(device.preference_id())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = device;
+        None
+    }
+}
+
+/// Ordinals describe entries in this scan only. Each menu action captures
+/// the actual backend device and scan generation separately.
+pub(crate) fn device_labels<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Vec<String> {
+    let mut counts = HashMap::new();
+    for name in names.clone() {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    let mut ordinals = HashMap::new();
+    names
+        .map(|name| {
+            if counts[name] == 1 {
+                return name.to_owned();
+            }
+            let ordinal = ordinals.entry(name).or_insert(0);
+            loop {
+                *ordinal += 1;
+                let label = format!("{name} ({ordinal})");
+                if !counts.contains_key(label.as_str()) {
+                    break label;
+                }
+            }
+        })
+        .collect()
 }
 
 pub(in crate::workbench) struct Session {

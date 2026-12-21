@@ -2733,3 +2733,45 @@ Blue SHALL expose Pause and Resume in the primary transport for the supported sh
 
 - **WHEN** a callback refers to a previous run
 - **THEN** it cannot change the new transport
+
+### Requirement: Realtime output selection
+
+Blue SHALL discover available drivers and output devices explicitly and persist a validated selection for future qualified project playback.
+
+#### Scenario: Driver or device selection
+
+- **WHEN** a user commits an eligible choice
+- **THEN** a new supported playback request uses the exact selection and an existing run remains unchanged
+
+#### Scenario: Unavailable device
+
+- **WHEN** a saved choice is missing
+- **THEN** the selection remains identifiable and cannot silently select a different device
+
+### Requirement: Remember MIDI device choices
+
+Blue SHALL persist MIDI input choices separately from the active connection and require explicit discovery and reconnection.
+
+#### Scenario: Disabled input
+
+- **WHEN** a user commits a disabled input
+- **THEN** the active source releases any held notes and cannot reopen until enabled
+
+#### Scenario: Reconnect
+
+- **WHEN** a saved input reappears
+- **THEN** the app requires a fresh connection decision
+
+### Requirement: Engine availability diagnostics
+
+Blue SHALL report the configured Blue Engine and Csound availability from an explicit check without starting audio.
+
+#### Scenario: Missing installation
+
+- **WHEN** the selected executable or library cannot be used
+- **THEN** the user sees a diagnostic identifying the missing prerequisite
+
+#### Scenario: Successful check
+
+- **WHEN** the configured installation reports compatible capabilities
+- **THEN** settings display the outcome without opening an audio stream

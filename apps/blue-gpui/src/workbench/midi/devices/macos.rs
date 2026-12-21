@@ -120,8 +120,14 @@ fn client() -> Result<u32, String> {
 pub(super) fn discover() -> Result<Vec<Device>, String> {
     client()?;
     let mut devices = Vec::new();
+    let mut ids = std::collections::HashSet::new();
     for endpoint in sources()? {
         if let Some(id) = connected_id(endpoint)? {
+            if !ids.insert(id) {
+                return Err(
+                    "Duplicate MIDI input identity. Reconnect the devices and scan again.".into(),
+                );
+            }
             devices.push(Device {
                 id,
                 name: display_name(endpoint).unwrap_or_else(|| "MIDI input".into()),
@@ -138,6 +144,12 @@ pub(in crate::workbench) struct Device {
     id: i32,
     pub name: String,
     endpoint: u32,
+}
+
+impl Device {
+    pub(super) fn preference_id(&self) -> u32 {
+        self.id as u32
+    }
 }
 
 fn sources() -> Result<impl Iterator<Item = u32>, String> {

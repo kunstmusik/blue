@@ -1,15 +1,19 @@
 //! The application settings frame owns the defaults draft until Apply succeeds.
 mod controls;
+mod midi;
+mod realtime;
 mod store;
 mod view;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
 #[cfg(test)]
 pub(crate) use store::install_at;
 pub(crate) use store::{
-    Defaults, current, follow_preferences, install, observe_follow, save_follow,
+    Defaults, current, follow_preferences, install, midi_preferences, observe_follow, observe_midi,
+    runtime_preferences, save_follow,
 };
 
 use controls::ControlFields;
@@ -17,6 +21,8 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
 };
+use midi::MidiFields;
+use realtime::RuntimeFields;
 use store::Audio;
 
 use crate::CloseWindow;
@@ -95,6 +101,7 @@ enum Section {
     Playback,
     Realtime,
     Disk,
+    Midi,
     Osc,
     Mcp,
 }
@@ -170,6 +177,8 @@ struct Settings {
     follow_on_start: bool,
     realtime: AudioFields,
     disk: AudioFields,
+    runtime: RuntimeFields,
+    midi: MidiFields,
     controls: ControlFields,
     error: Option<String>,
     close_prompt: bool,
@@ -182,6 +191,8 @@ impl Settings {
         let realtime = AudioFields::new(&saved.realtime, window, cx);
         let disk = AudioFields::new(&saved.disk, window, cx);
         let controls = ControlFields::new(window, cx);
+        let runtime = RuntimeFields::new(&saved.runtime, window, cx);
+        let midi = MidiFields::new(&saved.midi);
         let mut inputs: Vec<_> = std::iter::once(&author)
             .chain(realtime.inputs())
             .chain(disk.inputs())
@@ -193,6 +204,14 @@ impl Settings {
                 })
             })
             .collect();
+        inputs.extend(runtime.inputs().into_iter().map(|input| {
+            cx.subscribe_in(input, window, |settings, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    settings.runtime.invalidate();
+                    settings.changed(cx);
+                }
+            })
+        }));
         inputs.extend(controls.inputs().map(|input| {
             cx.subscribe_in(input, window, |_, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -221,6 +240,8 @@ impl Settings {
             author,
             realtime,
             disk,
+            runtime,
+            midi,
             controls,
             saved,
             error: None,
@@ -237,6 +258,8 @@ impl Settings {
             follow_on_start: self.follow_on_start,
             realtime: self.realtime.value(cx),
             disk: self.disk.value(cx),
+            runtime: self.runtime.value(cx),
+            midi: self.midi.value(),
         }
     }
 
@@ -260,6 +283,7 @@ impl Settings {
         std::iter::once(&self.author)
             .chain(self.realtime.inputs())
             .chain(self.disk.inputs())
+            .chain(self.runtime.inputs())
             .any(|input| input.read(cx).is_composing())
     }
 
@@ -279,7 +303,11 @@ impl Settings {
                 self.follow = defaults.follow;
                 self.follow_on_start = defaults.follow_on_start;
             }
-            Section::Realtime => self.realtime.reset(&defaults.realtime, window, cx),
+            Section::Realtime => {
+                self.realtime.reset(&defaults.realtime, window, cx);
+                self.runtime.reset(&defaults.runtime, window, cx);
+            }
+            Section::Midi => self.midi.reset(&defaults.midi),
             Section::Disk => self.disk.reset(&defaults.disk, window, cx),
             Section::Osc | Section::Mcp => return,
         }
@@ -293,6 +321,8 @@ impl Settings {
         self.follow_on_start = self.saved.follow_on_start;
         self.realtime.reset(&self.saved.realtime, window, cx);
         self.disk.reset(&self.saved.disk, window, cx);
+        self.runtime.reset(&self.saved.runtime, window, cx);
+        self.midi.reset(&self.saved.midi);
         self.changed(cx);
     }
 

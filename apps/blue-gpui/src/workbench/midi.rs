@@ -1,6 +1,10 @@
 //! The MIDI Input pane publishes finalized field changes through project history.
 //! Menus, temporary inputs and Scala requests are bound to their presentation.
 mod devices;
+pub(crate) use devices::{
+    MidiDeviceSummary, device_labels, discover_midi_preferences,
+    supported as midi_discovery_supported,
+};
 mod scale;
 
 pub(super) use scale::read as read_scala_scale;
@@ -90,6 +94,7 @@ pub(super) struct Midi {
     devices: devices::Panel,
     physical_routing_status: Option<String>,
     _project: Subscription,
+    _device_preferences: Subscription,
 }
 
 fn describe_physical_routing(project: &ProjectEditor) -> Option<String> {
@@ -120,6 +125,9 @@ impl Midi {
             }
             cx.notify();
         });
+        let preferences = crate::settings::midi_preferences(cx);
+        let device_preferences =
+            crate::settings::observe_midi(cx, Self::refresh_device_preferences);
         Self {
             project,
             owner,
@@ -129,9 +137,10 @@ impl Midi {
             error: None,
             pick: None,
             last_pick: 0,
-            devices: devices::Panel::default(),
+            devices: devices::Panel::new(preferences),
             physical_routing_status,
             _project: subscription,
+            _device_preferences: device_preferences,
         }
     }
 

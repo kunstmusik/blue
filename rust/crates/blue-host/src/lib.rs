@@ -30,8 +30,9 @@ pub use javascript::{JavaScriptConsole, test_javascript_instrument, test_javascr
 pub use media::{
     AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedTrackMedia, TrackAudioFile,
     TrackMediaPreparationError, observe_audio, prepare_audio_preview, prepare_track_media,
-    prepare_track_media_for_plan, prepare_track_media_with_engine, read_track_waveform,
-    select_track_audio, select_track_audio_open, unresolved_audio_paths,
+    prepare_track_media_for_plan, prepare_track_media_with_engine,
+    prepare_track_media_with_runtime, read_track_waveform, select_track_audio,
+    select_track_audio_open, unresolved_audio_paths,
 };
 use std::{
     collections::HashMap,

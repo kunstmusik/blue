@@ -72,10 +72,20 @@ impl PlaybackSnapshot {
         self.host.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn compile(
         self,
         cancelled: Arc<AtomicBool>,
         jobs: Arc<Mutex<()>>,
+    ) -> PlaybackCompletion {
+        self.compile_with_runtime(cancelled, jobs, &Default::default())
+    }
+
+    pub(crate) fn compile_with_runtime(
+        self,
+        cancelled: Arc<AtomicBool>,
+        jobs: Arc<Mutex<()>>,
+        runtime: &crate::engine::runtime::Runtime,
     ) -> PlaybackCompletion {
         let Self {
             scope,
@@ -124,7 +134,7 @@ impl PlaybackSnapshot {
                 && !host.cancelled.load(Ordering::Acquire)
             {
                 completion.shared_score =
-                    prepare_shared_score(&document, &plan, &host, host_granted)?;
+                    prepare_shared_score(&document, &plan, &host, host_granted, runtime)?;
             }
             if !completion.scope.looping()
                 && completion.shared_score.is_none()
@@ -146,6 +156,7 @@ fn prepare_shared_score(
     plan: &Arc<EnginePlan>,
     host: &Options,
     host_granted: bool,
+    runtime: &crate::engine::runtime::Runtime,
 ) -> Result<Option<SharedScore>, String> {
     if let Ok(orchestra) = document.prepare_live_orchestra() {
         return Ok(Some(SharedScore::Scheduled(
@@ -172,8 +183,11 @@ fn prepare_shared_score(
     }
     // The ordinary plan is already compiled for fallback. This separate
     // native-only snapshot reads eligible WAVs and evaluates no scripts.
-    let engine = crate::engine::executable().ok();
-    match blue_host::prepare_track_media_for_plan(document, host, engine.as_deref(), plan) {
+    let engine = runtime.resolve().ok();
+    let paths = engine
+        .as_ref()
+        .map(|(exe, library)| (exe.as_path(), library.as_deref()));
+    match blue_host::prepare_track_media_with_runtime(document, host, paths, plan) {
         Ok(media) if media.matches_plan(plan) => {
             Ok(Some(SharedScore::TrackMedia(media, plan.clone())))
         }
@@ -266,13 +280,13 @@ mod tests {
                 .unwrap(),
         );
         assert!(matches!(
-            prepare_shared_score(&doc, &plan, &options, true),
+            prepare_shared_score(&doc, &plan, &options, true, &Default::default()),
             Ok(Some(SharedScore::TrackMedia(..)))
         ));
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink("b.wav", &link).unwrap();
         assert!(
-            matches!(prepare_shared_score(&doc,&plan,&options,true),Err(message) if message.contains("changed between"))
+            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default()),Err(message) if message.contains("changed between"))
         );
         // If the new recording also violates reader eligibility, an
         // Ineligible result would play the stale ordinary plan.
@@ -287,7 +301,7 @@ mod tests {
             Err(TrackMediaPreparationError::Ineligible(_))
         ));
         assert!(
-            matches!(prepare_shared_score(&doc,&plan,&options,true),Err(message) if message.contains("changed between"))
+            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default()),Err(message) if message.contains("changed between"))
         );
     }
 

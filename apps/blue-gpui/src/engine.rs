@@ -4,6 +4,7 @@ pub(crate) use live::{MixerStartup, Preview};
 mod meter;
 pub(crate) mod offline;
 mod output;
+pub(crate) mod runtime;
 mod server;
 #[cfg(test)]
 pub(crate) use server::launcher::{LauncherBinding, LauncherResult};
@@ -36,6 +37,10 @@ pub(crate) fn executable() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("BLUE_ENGINE_PATH") {
         return PathBuf::from(path).canonicalize();
     }
+    bundled_executable()
+}
+
+fn bundled_executable() -> io::Result<PathBuf> {
     let name = format!("blue-engine{}", env::consts::EXE_SUFFIX);
     let sibling = env::current_exe()?.with_file_name(&name);
     if sibling.is_file() {

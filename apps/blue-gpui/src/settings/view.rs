@@ -14,11 +14,12 @@ use gpui_kit::{
 };
 
 impl Section {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Project,
         Self::Playback,
         Self::Realtime,
         Self::Disk,
+        Self::Midi,
         Self::Osc,
         Self::Mcp,
     ];
@@ -29,6 +30,7 @@ impl Section {
             Self::Playback => "Playback",
             Self::Realtime => "Realtime Render",
             Self::Disk => "Disk Render",
+            Self::Midi => "MIDI",
             Self::Osc => "OSC",
             Self::Mcp => "MCP",
         }
@@ -40,6 +42,7 @@ impl Section {
             Self::Playback => "settings-playback",
             Self::Realtime => "settings-realtime",
             Self::Disk => "settings-disk",
+            Self::Midi => "settings-midi",
             Self::Osc => "settings-osc",
             Self::Mcp => "settings-mcp",
         }
@@ -218,8 +221,16 @@ impl Settings {
                         audio.use_zero_dbfs = *value;
                         this.changed(cx);
                     }));
-                panel.child(audio.panel(toggle))
+                if section == Section::Realtime {
+                    panel
+                        .child(self.runtime_engine_panel(cx))
+                        .child(audio.panel(toggle))
+                        .child(self.runtime_output_panel(cx))
+                } else {
+                    panel.child(audio.panel(toggle))
+                }
             }
+            Section::Midi => panel.child(self.midi_panel(cx)),
             Section::Osc => self.control_panel(
                 Service::Osc,
                 width >= unit(440.).to_pixels(window.rem_size()),

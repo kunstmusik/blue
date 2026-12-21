@@ -9,6 +9,7 @@ mod waveform;
 pub use prepared::{
     PreparedTrackMedia, TrackMediaPreparationError, prepare_track_media,
     prepare_track_media_for_plan, prepare_track_media_with_engine,
+    prepare_track_media_with_runtime,
 };
 pub use preview::{AUDIO_PREVIEW_WAV, AudioPreview, prepare_audio_preview};
 pub use waveform::{

@@ -1,5 +1,6 @@
 //! A project run owns one cancellation token, one committed plan and one
 //! worker. A loop opens a new private engine pass from that same plan.
+use super::runtime::Runtime;
 use super::*;
 use crate::project::SharedScore;
 pub(super) mod launcher;
@@ -74,6 +75,7 @@ impl SharedRequest {
 }
 
 struct Request {
+    runtime: Runtime,
     shared: Option<SharedRequest>,
     mixer: Option<MixerStartup>,
     queue: live::Queue,
@@ -117,14 +119,23 @@ fn library() -> Result<PathBuf, String> {
 struct Endpoint {
     engine: PathBuf,
     zmq: PathBuf,
+    csound_library: Option<PathBuf>,
+    realtime_output: blue_host::engine::audio_io::RealtimeOutput,
 }
 
 impl Endpoint {
-    fn open() -> Result<Self, String> {
+    fn open(runtime: &Runtime, cancelled: &Arc<AtomicBool>, capture: bool) -> Result<Self, String> {
         Self::discover(cfg!(any(target_os = "macos", target_os = "linux")), || {
+            let (engine, csound_library) = runtime.resolve()?;
+            let zmq = library()?;
+            if !capture {
+                runtime.qualify_output(&engine, csound_library.as_deref(), cancelled)?;
+            }
             Ok(Self {
-                engine: executable().map_err(|error| error.to_string())?,
-                zmq: library()?,
+                engine,
+                zmq,
+                csound_library,
+                realtime_output: runtime.output.clone(),
             })
         })
     }
@@ -150,7 +161,8 @@ impl Endpoint {
         let mut config = EngineConfig::new(self.engine.clone(), self.zmq.clone());
         config.cancelled = cancelled;
         config.working_directory = directory;
-        config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
+        config.csound_library = self.csound_library.clone();
+        config.realtime_output = self.realtime_output.clone();
         config.project = Some(ProjectOutput { meter_manifest });
         config
     }
@@ -175,11 +187,15 @@ impl Request {
         cancelled: Arc<AtomicBool>,
         current: Arc<Mutex<Observation>>,
     ) -> Result<(), String> {
-        let endpoint = Endpoint::open()?;
+        #[cfg(test)]
+        let null_capture = self.capture_path.is_some();
+        #[cfg(not(test))]
+        let null_capture = false;
         let mut pass = 1u64;
         let mut delivery = live::Delivery::default();
         let base = self.plan.clone();
         while !cancelled.load(Ordering::Acquire) {
+            let endpoint = Endpoint::open(&self.runtime, &cancelled, null_capture)?;
             let configure = || {
                 let config = endpoint.configure(
                     cancelled.clone(),
@@ -328,7 +344,7 @@ impl Request {
                             .verify_fallback(&cancelled)
                             .map_err(|e| e.to_string())?;
                     }
-                    return self.fallback(&endpoint.engine, &cancelled, current);
+                    return self.fallback(&endpoint, &cancelled, current);
                 }
                 Err(error) => {
                     return Err(format!(
@@ -422,28 +438,38 @@ impl Request {
 
     fn fallback(
         &self,
-        engine: &Path,
+        endpoint: &Endpoint,
         cancelled: &AtomicBool,
         current: Arc<Mutex<Observation>>,
     ) -> Result<(), String> {
         if cancelled.load(Ordering::Acquire) {
             return Ok(());
         }
-        let output = "-odac";
-        #[cfg(test)]
-        let output = if self.capture_path.is_some() {
-            "-n"
-        } else {
-            output
-        };
-        let (mut command, _snapshot) = Performance::stage(
-            engine,
+        let (mut command, _snapshot) = Performance::command(
+            &endpoint.engine,
             &self.plan.playback.csd_text,
             self.directory.as_deref(),
-            output,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| error.to_string())?;
         command.env("CSOUND7RC", "");
+        if let Some(path) = &endpoint.csound_library {
+            command.env("LIBCSOUND_PATH", path);
+        }
+        #[cfg(test)]
+        let capture = self.capture_path.is_some();
+        #[cfg(not(test))]
+        let capture = false;
+        if capture {
+            command.arg("-n");
+        } else {
+            command.args(
+                endpoint
+                    .realtime_output
+                    .options()
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+        command.arg(&_snapshot);
         if cancelled.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -476,6 +502,7 @@ impl Run {
     pub(super) fn measured(plan: EnginePlan, meters: MeterPass, dir: &Path, log: Log) -> Self {
         Self::start(
             Request {
+                runtime: Runtime::default(),
                 shared: None,
                 mixer: None,
                 queue: Default::default(),
@@ -609,7 +636,18 @@ impl Player {
         if self.active() {
             return;
         }
-        self.start_plan((None, plan), (None, None), cwd, false, None, cx);
+        self.start_plan(
+            (
+                None,
+                plan,
+                Runtime::capture(crate::settings::runtime_preferences(cx)),
+            ),
+            (None, None),
+            cwd,
+            false,
+            None,
+            cx,
+        );
         if let Some(run) = self.server.as_mut() {
             run.audition = Some(AuditionClock { transport, targets });
         }
@@ -617,7 +655,7 @@ impl Player {
 
     pub(crate) fn start_plan(
         &mut self,
-        (mixer, plan): (Option<MixerStartup>, Arc<EnginePlan>),
+        (mixer, plan, runtime): (Option<MixerStartup>, Arc<EnginePlan>, Runtime),
         bindings: (Option<EngineLiveState>, Option<SharedScore>),
         cwd: Option<&Path>,
         looping: bool,
@@ -629,7 +667,7 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
-        let (mut request, live) = self.plan_request(plan, bindings, cwd, looping, meters);
+        let (mut request, live) = self.plan_request(plan, bindings, cwd, looping, meters, runtime);
         if live.is_some() && !looping {
             request.mixer = mixer;
         }
@@ -651,6 +689,7 @@ impl Player {
         cwd: Option<&Path>,
         looping: bool,
         meters: Option<MeterLayout>,
+        runtime: Runtime,
     ) -> (Request, Option<live::Live>) {
         let (state, candidate) = bindings;
         let shared = select_shared(candidate, &plan, state.as_ref(), looping, meters.is_some());
@@ -658,6 +697,7 @@ impl Player {
             .filter(|_| shared.is_none())
             .map(|state| live::Live::new(plan.clone(), state));
         let request = Request {
+            runtime,
             shared,
             mixer: None,
             queue: live.as_ref().map(live::Live::queue).unwrap_or_default(),
@@ -796,7 +836,7 @@ mod tests {
         assert_eq!(lookup.err().as_deref(), Some("missing executable"));
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         assert_eq!(
-            Endpoint::open().err(),
+            Endpoint::open(&Runtime::default(), &Arc::default(), true).err(),
             Some(EngineError::UnsupportedPlatform.to_string())
         );
     }
@@ -809,6 +849,7 @@ mod tests {
                 .0
                 .unwrap();
         Request {
+            runtime: Runtime::default(),
             shared: None,
             mixer: None,
             queue: Default::default(),
@@ -947,6 +988,7 @@ mod tests {
             let log = Log::default();
             let observation = Arc::new(Mutex::new(Observation::default()));
             let request = Request {
+                runtime: Runtime::default(),
                 shared: Some(SharedRequest::Stock(stock.clone())),
                 mixer: None,
                 queue: Default::default(),
@@ -1028,6 +1070,7 @@ mod tests {
                 let log = Log::default();
                 assert!(matches!(&shared, Some(SharedRequest::TrackMedia(_))));
                 let request = Request {
+                    runtime: Runtime::default(),
                     shared,
                     mixer: None,
                     queue: Default::default(),

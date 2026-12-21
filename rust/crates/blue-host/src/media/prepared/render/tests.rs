@@ -257,7 +257,7 @@ fn all_derived_bytes_are_reserved_before_any_render_worker_starts() {
     let scratch = Scratch::new().unwrap();
     let absent_engine = scratch.path.join("no-renderer");
     assert!(matches!(
-        prepare_recordings(&events, &originals, Some(&absent_engine), &mut budget, &mut || Ok(())),
+        prepare_recordings(&events, &originals, Some((&absent_engine,None)), &mut budget, &mut || Ok(())),
         Err(EngineError::UnsupportedCapability(message)) if message.contains("128 MiB in total")
     ));
 }

@@ -1,6 +1,7 @@
 //! Preferences are published once per Apply. The clean seed is built independently
 //! of every open document and never contributes entries to project history.
-use crate::{atomic_file, zoom::preferences::config_dir};
+use super::MidiPreferences;
+use crate::{atomic_file, engine::runtime::RuntimePreferences, zoom::preferences::config_dir};
 use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation, ProjectPropertiesEdit};
 use gpui_kit::{App, Context, Global, Subscription};
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,10 @@ pub(crate) struct Defaults {
     pub follow_on_start: bool,
     pub realtime: Audio,
     pub disk: Audio,
+    #[serde(default)]
+    pub runtime: RuntimePreferences,
+    #[serde(default)]
+    pub midi: MidiPreferences,
 }
 
 const fn follow_on_start_default() -> bool {
@@ -88,6 +93,8 @@ impl Default for Defaults {
             follow_on_start: follow_on_start_default(),
             realtime: Audio::default(),
             disk: Audio::default(),
+            runtime: RuntimePreferences::default(),
+            midi: MidiPreferences::default(),
         }
     }
 }
@@ -179,6 +186,8 @@ impl Store {
                 return Err("Unrecognized settings version.".into());
             }
             file.defaults.project_xml()?;
+            file.defaults.runtime.validate()?;
+            file.defaults.midi.validate()?;
             self.defaults = file.defaults;
             self.bytes = Some(bytes);
         }
@@ -190,6 +199,8 @@ impl Store {
             return Err(warning.clone());
         }
         defaults.project_xml()?;
+        defaults.runtime.validate()?;
+        defaults.midi.validate()?;
         let bytes = serde_json::to_vec_pretty(&File {
             version: 1,
             defaults: defaults.clone(),
@@ -241,6 +252,25 @@ pub(crate) fn follow_preferences(cx: &App) -> (bool, bool) {
 }
 
 pub(crate) fn observe_follow<T: 'static>(
+    cx: &mut Context<T>,
+    changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global::<Store>(changed)
+}
+
+pub(crate) fn runtime_preferences(cx: &App) -> RuntimePreferences {
+    cx.try_global::<Store>()
+        .map(|s| s.defaults.runtime.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn midi_preferences(cx: &App) -> MidiPreferences {
+    cx.try_global::<Store>()
+        .map(|s| s.defaults.midi.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn observe_midi<T: 'static>(
     cx: &mut Context<T>,
     changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
 ) -> Subscription {
@@ -333,6 +363,42 @@ mod tests {
             assert_eq!(Store::open(Some(path.clone())).defaults, next);
             assert_eq!(next.project_xml().unwrap(), xml);
         }
+    }
+
+    #[test]
+    fn realtime_output_prefs_upgrade_old_profiles_and_leave_project_xml_unchanged() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings");
+        let mut legacy = serde_json::to_value(File {
+            version: 1,
+            defaults: Defaults::default(),
+        })
+        .unwrap();
+        let fields = legacy["defaults"].as_object_mut().unwrap();
+        fields.remove("runtime");
+        fields.remove("midi");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut store = Store::open(Some(path.clone()));
+        assert_eq!(store.defaults.runtime.output.device, "dac");
+        let original = store.defaults.project_xml().unwrap();
+        let mut next = store.defaults.clone();
+        next.runtime.output.module = Some("alsa".into());
+        next.runtime.output.device = "dac:hw:0,1".into();
+        next.runtime.output.identity = Some(blue_host::engine::audio_io::OutputIdentity {
+            display_name: "USB".into(),
+            interface_name: None,
+            max_channels: None,
+        });
+        next.runtime.engine = home.path().join("Blue Engine").display().to_string();
+        next.runtime.library = home.path().join("Csound Library").display().to_string();
+        store.publish(&next).unwrap();
+        let reopened = Store::open(Some(path.clone()));
+        assert_eq!(reopened.defaults, next);
+        assert_eq!(reopened.defaults.project_xml().unwrap(), original);
+        let saved = fs::read(&path).unwrap();
+        next.runtime.output.device = "render.wav".into();
+        assert!(store.publish(&next).is_err());
+        assert_eq!(fs::read(path).unwrap(), saved);
     }
 
     #[test]

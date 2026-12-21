@@ -184,6 +184,53 @@ impl Drop for Private {
     }
 }
 
+fn performance_options(
+    config: &EngineConfig,
+    fast_capture: bool,
+) -> Result<Vec<String>, EngineError> {
+    let capture = config.capture_path.is_some();
+    if config.project.is_some() && !capture {
+        let mut options = vec!["-d".into(), "-+msg_color=0".into()];
+        options.extend(config.realtime_output.options()?);
+        return Ok(options);
+    }
+    let output = if capture && !config.paced_capture && fast_capture {
+        "-n"
+    } else {
+        "-odac"
+    };
+    Ok(["-+rtaudio=null", "-+rtmidi=null", "-d", output]
+        .map(str::to_owned)
+        .to_vec())
+}
+
+#[test]
+fn managed_playback_options_do_not_leak_device_preferences_into_proof_runs() {
+    let mut config = EngineConfig::new("engine".into(), "zmq".into());
+    config.realtime_output = super::audio_io::RealtimeOutput {
+        module: Some("auhal".into()),
+        device: "dac1".into(),
+        identity: Some(super::audio_io::OutputIdentity {
+            display_name: "Interface".into(),
+            interface_name: None,
+            max_channels: None,
+        }),
+    };
+    let proof = ["-+rtaudio=null", "-+rtmidi=null", "-d", "-odac"];
+    assert_eq!(performance_options(&config, true).unwrap(), proof);
+    config.project = Some(Default::default());
+    assert_eq!(
+        performance_options(&config, true).unwrap(),
+        ["-d", "-+msg_color=0", "-+rtaudio=auhal", "-odac1"]
+    );
+    config.realtime_output.device = "unexpected.wav".into();
+    assert!(performance_options(&config, true).is_err());
+    config.capture_path = Some("capture.pcm".into());
+    assert_eq!(performance_options(&config, true).unwrap()[3], "-n");
+    config.paced_capture = true;
+    assert_eq!(performance_options(&config, true).unwrap(), proof);
+}
+
 struct OwnedChild {
     child: Child,
     log: UnixStream,
@@ -645,21 +692,7 @@ impl<'a> Peer<'a> {
         create.extend_from_slice(self.private.name.as_bytes());
         protocol::ack(self.send(Request::Create, &create, deadline)?)?;
         self.created = true;
-        let capture = config.capture_path.is_some();
-        let options: &[&str] = if config.project.is_some() && !capture {
-            &["-d", "-+msg_color=0", "-odac"]
-        } else {
-            &[
-                "-+rtaudio=null",
-                "-+rtmidi=null",
-                "-d",
-                if capture && !config.paced_capture && !stock && !track_media && !clips {
-                    "-n"
-                } else {
-                    "-odac"
-                },
-            ]
-        };
+        let options = performance_options(config, !stock && !track_media && !clips)?;
         for option in options {
             protocol::ack(self.send(Request::Option, option.as_bytes(), deadline)?)?;
         }
