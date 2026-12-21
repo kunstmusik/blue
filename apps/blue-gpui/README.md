@@ -391,7 +391,7 @@ Choose **Add SoundObject** on a Score layer and select Comment, External or Audi
 
 ### Score lines
 
-Add a LineObject or ZakLineObject, then use **+** in the line list. Click to add points, Alt-click to insert on the curve, drag to move and right-click to remove an interior point. Escape cancels a drag. Enter commits a field. Scroll the options row to reach Resolution and Color in narrow docks. Zak channel and space edits save to XML. Zak generation remains unavailable.
+Add a LineObject or ZakLineObject, then use **+** in the line list. Click to add points, Alt-click to insert on the curve, drag to move and right-click to remove an interior point. Escape cancels a drag. Enter commits a field. Scroll the options row to reach Resolution and Color in narrow docks. Zak channel and space edits save to XML. Zak lines write to the authored channels during playback and rendering. Supply the matching `zakinit` in Global Orchestra and a reader instrument to hear the curve. Partially clipped transformed groups can require a timing mapping that Blue diagnoses as unsupported.
 
 ### JMask and Tracker
 

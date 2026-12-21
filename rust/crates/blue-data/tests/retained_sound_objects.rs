@@ -1,4 +1,4 @@
-//! XML-only placements retain their contents without becoming active generators.
+//! Zak lines and hidden frozen sources retain their authored XML.
 use blue_data::project::{ProjectDocument, ProjectEdit, ProjectOperation};
 
 const SINE: &str = include_str!("../../../fixtures/sine.blue");
@@ -235,21 +235,14 @@ fn post_code_inside_a_frozen_original_protects_its_udo() {
 
 #[test]
 fn active_wrappers_block_rendering_instead_of_playing_the_hidden_source() {
-    for (kind, input) in [
-        ("ZakLineObject", ZAK.to_owned()),
-        (
-            "FrozenSoundObject",
-            frozen(
-                r#"<soundObject type="PythonObject" onLoadProcessable="true"><pythonCode>unreachable</pythonCode></soundObject>"#,
-            ),
-        ),
-    ] {
-        let doc = load(&placed(&input));
-        let before = save(&doc);
-        for result in [doc.to_csd(), doc.to_disk_csd()] {
-            let error = result.unwrap_err();
-            assert!(error.message.contains(kind), "{error:?}");
-        }
-        assert_eq!(save(&doc), before);
+    let input = frozen(
+        r#"<soundObject type="PythonObject" onLoadProcessable="true"><pythonCode>unreachable</pythonCode></soundObject>"#,
+    );
+    let doc = load(&placed(&input));
+    let before = save(&doc);
+    for result in [doc.to_csd(), doc.to_disk_csd()] {
+        let error = result.unwrap_err();
+        assert!(error.message.contains("FrozenSoundObject"), "{error:?}");
     }
+    assert_eq!(save(&doc), before);
 }

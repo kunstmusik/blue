@@ -258,11 +258,63 @@ fn retain_object(
         }
     } else if matches!(object.content, Content::Comment(_)) {
         return Ok(None);
-    } else if matches!(object.content, Content::Zak { .. }) {
-        return Err("Audition of ZakLineObject is unavailable.".into());
     }
     if selection.whole && !root && end > start {
         Span::add(&mut span, Span { start, end });
     }
     Ok(span)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProjectDocument;
+
+    #[test]
+    fn selected_zak_curve_and_reader_exclude_an_unrelated_layer() {
+        let xml = include_str!("../../../../../fixtures/sine.blue")
+            .replace(
+                "aout poscil aenv * iamp, ifreq",
+                "kZak zkr 3\naout poscil aenv * iamp * kZak, ifreq",
+            )
+            .replace(
+                "    </soundObject>\n  </score>",
+                r#"<soundLayer name="Selected Zak curve">
+                    <soundObject type="ZakLineObject"><subjectiveDuration>2</subjectiveDuration>
+                    <zakline channel="3" min="0" max="1" version="2">
+                    <linePoint x="0" y="0"/><linePoint x="1" y="1"/>
+                    </zakline></soundObject></soundLayer>
+                    <soundLayer name="Unrelated">
+                    <soundObject type="GenericScore"><subjectiveDuration>2</subjectiveDuration>
+                    <score>i1 0 2 880 0.2</score></soundObject></soundLayer>
+                    </soundObject></score>"#,
+            )
+            .replace(
+                "</blueData>",
+                "<globalOrcSco><globalOrc>zakinit 1, 8</globalOrc></globalOrcSco></blueData>",
+            );
+        let mut source = ProjectDocument::default();
+        let report = source.load_xml(&xml, "zak-audition.blue", "zak-audition");
+        assert!(report.ok, "{report:?}");
+        let before = source.project().unwrap().checked_save_xml().unwrap();
+        let timeline = source.keyed_score_timeline();
+        let [reader, curve, _] = timeline[0].layers.as_slice() else {
+            panic!("expected reader, Zak curve and unrelated layers");
+        };
+        let targets = [reader, curve].map(|layer| layer.objects[0].key.to_opaque_id());
+        let audition = source.clone().into_audition_snapshot(&targets).unwrap();
+        assert_eq!(audition.keyed_score_timeline()[0].layers.len(), 2);
+        assert_ne!(audition.document_id(), source.document_id());
+        let csd = audition.to_csd().unwrap();
+        assert!(csd.contains("zakinit 1, 8"));
+        assert!(csd.contains("kZak zkr 3"));
+        assert!(csd.contains("zkw kline, 3"));
+        assert!(csd.lines().any(|line| line == "i1\t0.0\t2\t440\t0.2"));
+        assert!(csd.lines().any(|line| line == "i2\t0.0\t2\t0\t1\t1"));
+        assert!(!csd.contains("\t880\t"));
+        assert_eq!(source.revision(), 0);
+        assert_eq!(
+            source.project().unwrap().checked_save_xml().unwrap(),
+            before
+        );
+    }
 }

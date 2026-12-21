@@ -144,13 +144,9 @@ fn creates_both_types_and_round_trips_canonical_lines_with_undo() {
         .id;
     assert_eq!(reopened.sound_object_content(&target).unwrap(), content);
     assert_eq!(xml(&reopened), saved);
-    assert!(
-        reopened
-            .to_csd()
-            .unwrap_err()
-            .message
-            .contains("does not support CSD generation yet")
-    );
+    let csd = reopened.to_csd().unwrap();
+    assert!(csd.contains("zkw kline, 2"));
+    assert_eq!(doc.to_csd().unwrap(), csd);
 
     let remove = reopened.structure_patch(StructureEdit::Delete {
         target: target.clone(),
@@ -163,8 +159,10 @@ fn creates_both_types_and_round_trips_canonical_lines_with_undo() {
         reopened.sound_object_content(&target).unwrap_err(),
         EditError::MissingSoundObjectTarget
     );
+    assert!(!reopened.to_csd().unwrap().contains("zkw kline, 2"));
     reopened.replay(&removed.inverse).unwrap();
     assert_eq!(reopened.sound_object_content(&target).unwrap(), content);
+    assert_eq!(reopened.to_csd().unwrap(), csd);
 }
 
 #[test]

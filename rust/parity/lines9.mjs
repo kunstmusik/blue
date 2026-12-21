@@ -35,4 +35,52 @@ export function lineCases({ add, canonical, replace }) {
       .replace('aenv * iamp,', 'aenv * iamp * gkgain,')
       .replace('<globalOrc>', '<globalOrc>gkgain init 0'),
   );
+
+  const zakLine = (channel, value = 1) =>
+    line('unused', value)
+      .replace('<line name="unused"', `<zakline channel="${channel}"`)
+      .replace('</line>', '</zakline>');
+  const zak = (start, lines) =>
+    `<soundObject type="blue.soundObject.ZakLineObject"><startTime>${start}</startTime><subjectiveDuration>2</subjectiveDuration><zakSpace>64</zakSpace>${lines}</soundObject>`;
+  const zakProject = (xml) => replace(xml, '<globalOrc>', '<globalOrc>zakinit 1, 8\n');
+  const zakScore = zakProject(
+    place(
+      zak(0, zakLine(3) + zakLine(0) + '<zakline channel="7" min="0" max="1" version="2"/>') +
+        zak(1, zakLine(3, 0.75)),
+    ),
+  );
+  add(
+    'zak line voices and table reservations',
+    replace(zakScore, '<tables>', '<tables>f1 0 16 10 1'),
+    {
+      csdIncludes: ['zkw kline, 3', 'zkw kline, 0', 'f2 0 16384 -7 0 4096 1 0 0.5 12288 0'],
+    },
+  );
+  add(
+    'zak line phases with both ends clipped',
+    zakScore
+      .replace('<renderStartTime>0', '<renderStartTime>0.5')
+      .replace('<renderEndTime>-1', '<renderEndTime>1.5'),
+    {
+      csdIncludes: ['i2\t0.0\t1\t0.25\t0.75\t1', 'i2\t0.5\t0.5\t0\t0.25\t2'],
+    },
+  );
+  add(
+    'zak line phases with open end',
+    replace(zakScore, '<renderStartTime>0', '<renderStartTime>1.5'),
+    {
+      csdIncludes: ['i2\t0.0\t0.5\t0.75\t1\t1', 'i2\t0.0\t1.5\t0.25\t1\t2'],
+    },
+  );
+  add(
+    'zak line phases under a scaled poly object',
+    zakProject(
+      place(
+        '<soundObject type="blue.soundObject.PolyObject"><startTime>1</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>0</timeBehavior><soundLayer>' +
+          zak(0, zakLine(3)) +
+          '</soundLayer></soundObject>',
+      ),
+    ),
+    { csdIncludes: ['i2\t1.0\t4\t0\t1\t1'] },
+  );
 }

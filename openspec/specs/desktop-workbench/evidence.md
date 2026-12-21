@@ -1003,3 +1003,7 @@ Compared Electron at fbb2c1d8c in main/application-menu.ts, main/main.ts, Genera
 GPUI tests distinguished 32000 Hz disk and 44100 Hz realtime output, dismissal during compilation, failed and cancelled renders, success-only follow-up and the editable project restriction on Audio Player. Open uses Electron’s default reveal behavior. A path sink covered dispatch without starting Finder. External program configuration and audible playback remain open. Follow on start defaults on for earlier settings, persists independently from current Follow and waits for a confirmed Score run. Tools reuses Libraries with Effects selected.
 
 The ordinary desktop run passed 1076 tests, with 46 opt-in tests skipped. Focused checks covered the subsequent review changes including native menu state, read-only availability and dismissal. Actual platform menu dispatch remains to be checked.
+
+## Phase 131 Zak lines
+
+The ignored audition_zak_curve_modulates_only_the_selected_reader test ran the actual managed Blue Engine with paced null audio. The selected PolyObject contained a channel 3 curve and a 440 Hz reader. Its measured amplitudes were within 0.01 of 0.03 and 0.15 in successive sample windows. The unselected 880 Hz reader remained below 0.001. State was unchanged. A separate native test selects two placements by their runtime keys. This covers the existing audition action without changing its appearance. No physical playback or general mixed-family multi-selection claim.

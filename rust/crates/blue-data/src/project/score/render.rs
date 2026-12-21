@@ -23,8 +23,23 @@ struct AudioEnvelope {
 }
 
 #[derive(Clone)]
+enum PlacedEnvelope {
+    Audio(AudioEnvelope),
+    Zak { onset: Option<f64> },
+}
+
+impl PlacedEnvelope {
+    fn onset(&self) -> Option<f64> {
+        match self {
+            Self::Audio(envelope) => Some(envelope.onset),
+            Self::Zak { onset } => *onset,
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Note {
-    envelope: Option<AudioEnvelope>,
+    envelope: Option<PlacedEnvelope>,
     private_instrument_target: bool,
     instrument: String,
     // Java Note retains timing p-fields independently of cached timing.
@@ -54,7 +69,16 @@ impl Note {
     }
 
     fn set_start(&mut self, start: f64) {
-        if let Some(envelope) = &mut self.envelope {
+        if let Some(PlacedEnvelope::Zak { onset }) = &mut self.envelope
+            && self.start != start
+        {
+            *onset = None;
+        }
+        self.place_start(start);
+    }
+
+    fn place_start(&mut self, start: f64) {
+        if let Some(PlacedEnvelope::Audio(envelope)) = &mut self.envelope {
             // Match Note.setStartTime's operation order. Rounding here
             // affects which side of a step the next interpolation sees.
             envelope.origin = envelope.origin + start - self.start;
@@ -279,12 +303,24 @@ impl Chain {
         &self,
         notes: &mut Vec<Note>,
         generation: &mut Generation<'_, '_>,
+        track_retarget_pending: bool,
     ) -> Result<(), CompileError> {
         let session = &mut *generation.session;
         for p in &self.0 {
             let (field, op) = match p {
                 Processor::Field { field, op } => (*field, op),
                 Processor::Python(code) => {
+                    if track_retarget_pending
+                        && generation.track_instrument.is_some()
+                        && notes
+                            .iter()
+                            .any(|note| matches!(note.envelope, Some(PlacedEnvelope::Zak { .. })))
+                    {
+                        return Err(CompileError::new(
+                            PATH,
+                            "PythonProcessor cannot preserve private Zak targets before Track instrument retargeting.",
+                        ));
+                    }
                     render_host::process_notes(session, code, notes, &mut generation.fields)?;
                     continue;
                 }
@@ -388,7 +424,7 @@ impl Chain {
                 match field {
                     1 => n.instrument = text,
                     2 => {
-                        n.start = value;
+                        n.set_start(value);
                         n.p2 = Some(text);
                     }
                     3 => {
@@ -422,6 +458,7 @@ mod render_host;
 mod render_lines;
 mod stretch;
 use crate::project::{AudioClipSpeedMode, csd::track_clip_output, host::Session, mixer::Mixer};
+use render_lines::NestedResources;
 struct Generation<'a, 'h> {
     session: &'a mut Session<'h>,
     lines: render_lines::LineResources,
@@ -475,6 +512,11 @@ impl<'a, 'h> Generation<'a, 'h> {
             InstrumentSyntax::Numeric
         };
         self.fields.parse_score(text, syntax)
+    }
+
+    fn clips_placement(&self, onset: f64, duration: f64) -> Result<bool, CompileError> {
+        let (left, right) = self.window;
+        Ok(left > onset || (right > left && right < finite(onset + duration)?))
     }
 
     // Serialize one template at a time to account for all variable-size
@@ -700,7 +742,7 @@ impl Score {
                             append(&mut local, placed)?;
                         }
                     }
-                    p.chain.apply(&mut local, &mut generation)?;
+                    p.chain.apply(&mut local, &mut generation, false)?;
                     append(&mut notes, local)?;
                 }
                 Group::Poly(o) => {
@@ -726,7 +768,7 @@ impl Score {
                 }
             }
         }
-        self.chain.apply(&mut notes, &mut generation)?;
+        self.chain.apply(&mut notes, &mut generation, false)?;
         let mut output = RenderedNotes {
             generated_tables: generation.lines.tables,
             qualified_track_audio: generation.qualified_track_audio,
@@ -735,7 +777,7 @@ impl Score {
             ..Default::default()
         };
         for note in notes {
-            if let Some(envelope) = &note.envelope {
+            if let Some(PlacedEnvelope::Audio(envelope)) = &note.envelope {
                 let (_, voice, _) = &mut generation.private[envelope.voice];
                 voice.place_envelope(
                     envelope.origin + start,
@@ -783,9 +825,10 @@ impl Score {
         for child in children {
             let pos = child.basic.start.beats;
             let duration = child.basic.duration.beats;
-            let absolute_audio = generation.envelope_allowed
-                && matches!(&child.content, Content::Machine(m) if m.output == "AUDIO" && !m.template.parameters().is_empty());
-            let (at, left, right) = if absolute_audio {
+            let absolute_placement = (generation.envelope_allowed
+                && matches!(&child.content, Content::Machine(m) if m.output == "AUDIO" && !m.template.parameters().is_empty()))
+                || (generation.lines.absolute_zak && matches!(child.content, Content::Zak { .. }));
+            let (at, left, right) = if absolute_placement {
                 let (left, right) = generation.window;
                 (finite(generation.beat_origin + pos)?, left, right)
             } else {
@@ -990,7 +1033,9 @@ impl Score {
         if layer.id.is_some() {
             rebase(&mut local, start)?;
         }
-        layer.chain.apply(&mut local, generation)?;
+        layer
+            .chain
+            .apply(&mut local, generation, layer.id.is_none())?;
         if let Some(previous) = outer_track {
             generation.track = previous;
         }
@@ -1009,6 +1054,8 @@ impl Score {
         // Machine curves are in absolute beats. Do not publish a partial
         // envelope if a later transform can move or duplicate its owner.
         let previous = generation.envelope_allowed;
+        let zak_window = generation.lines.absolute_zak;
+        generation.lines.absolute_zak &= start >= 0.;
         generation.envelope_allowed &= start >= 0.
             && match &object.content {
                 Content::Instance(_) => false,
@@ -1019,6 +1066,7 @@ impl Score {
             };
         let result = self.generate_object(object, start, end, global_solo, generation);
         generation.envelope_allowed = previous;
+        generation.lines.absolute_zak = zak_window;
         result
     }
 
@@ -1140,20 +1188,20 @@ impl Score {
                 }
                 events
             }
-            Content::Zak { .. } => {
-                return Err(CompileError::new(
-                    "/blueData/score/soundObject",
-                    format!(
-                        "{} is preserved in XML but does not support CSD generation yet.",
-                        object.kind()
-                    ),
-                ));
-            }
             // Layers and pattern steps render lines in placement coordinates.
             Content::Lines(_) => {
                 return Err(CompileError::new(
                     PATH,
                     "LineObject requires a timeline placement.",
+                ));
+            }
+            Content::Zak { lines, .. } => {
+                if lines.iter().all(|(_, line)| line.points.is_empty()) {
+                    return Ok(vec![]);
+                }
+                return Err(CompileError::new(
+                    PATH,
+                    "ZakLineObject requires a timeline placement.",
                 ));
             }
             Content::Machine(m) if m.template.requires_string_channels() => {
@@ -1186,13 +1234,13 @@ impl Score {
                 }
                 let duration = finite(finish - onset)?;
                 return Ok(vec![Note {
-                    envelope: absolute.then_some(AudioEnvelope {
+                    envelope: absolute.then_some(PlacedEnvelope::Audio(AudioEnvelope {
                         voice: generation.private.len(),
                         origin: timing.start.beats,
                         length,
                         onset,
                         finish,
-                    }),
+                    })),
                     private_instrument_target: true,
                     instrument: generation.reserve_audio(&m.template)?,
                     start: placed,
@@ -1289,11 +1337,22 @@ impl Score {
                     .iter()
                     .find(|(key, _)| key == id)
                     .ok_or_else(|| CompileError::new(PATH, "Unresolved instance."))?;
+                let origin = generation.beat_origin;
                 if start > 0. || end > start {
                     let mut left = MAX_REPEAT_EVENTS;
-                    self.check_nested_resources(&target.1, &mut left)?;
+                    self.check_nested_resources(&target.1, &mut left, NestedResources::All)?;
+                } else if generation.lines.absolute_zak
+                    && generation.clips_placement(
+                        finite(origin + timing.start.beats)?,
+                        timing.duration.beats,
+                    )?
+                {
+                    // Instances normalize their source. Check the active render
+                    // range before entering the library's independent clock.
+                    let mut left = MAX_REPEAT_EVENTS;
+                    self.check_nested_resources(&target.1, &mut left, NestedResources::Zak)?;
                 }
-                let origin = generation.beat_origin;
+                generation.lines.absolute_zak = false;
                 generation.beat_origin =
                     finite(origin + timing.start.beats - target.1.basic.start.beats)?;
                 let mut notes = self.generate(&target.1, start, end, None, generation)?;
@@ -1325,14 +1384,23 @@ impl Score {
                 notes
             }
             Content::Poly(group) => {
-                if start < 0.
-                    || (timing.behavior != TimeBehavior::None && (start > 0. || end > start))
+                let transformed = timing.behavior != TimeBehavior::None;
+                let origin = generation.beat_origin;
+                let group_start = finite(origin + timing.start.beats)?;
+                if start < 0. || (transformed && (start > 0. || end > start)) {
+                    let mut left = MAX_REPEAT_EVENTS;
+                    self.check_nested_resources(object, &mut left, NestedResources::All)?;
+                } else if transformed
+                    && generation.lines.absolute_zak
+                    // An unscaled ancestor may have dropped its local end
+                    // even though this transform extends past the render window.
+                    && generation.clips_placement(group_start, timing.duration.beats)?
                 {
                     let mut left = MAX_REPEAT_EVENTS;
-                    self.check_nested_resources(object, &mut left)?;
+                    self.check_nested_resources(object, &mut left, NestedResources::Zak)?;
                 }
-                let origin = generation.beat_origin;
-                generation.beat_origin = finite(origin + timing.start.beats)?;
+                generation.beat_origin = group_start;
+                generation.lines.absolute_zak &= !transformed;
                 let solo = global_solo.unwrap_or_else(|| group.has_solo());
                 let mut notes = vec![];
                 for layer in &group.layers {
@@ -1346,7 +1414,7 @@ impl Score {
                 notes
             }
         };
-        timing.chain.apply(&mut notes, generation)?;
+        timing.chain.apply(&mut notes, generation, true)?;
         if let Some(id) = machine_id
             && timing.behavior != TimeBehavior::None
             && notes.iter().any(|n| instrument_id(&n.instrument) == id)
@@ -1359,10 +1427,16 @@ impl Score {
         }
         transform(&mut notes, timing, length_override, &mut generation.fields)?;
         if matches!(object.content, Content::Poly(_)) && end > start {
-            notes.retain(|n| n.envelope.is_some() || n.start <= end);
+            notes.retain(|n| {
+                n.envelope
+                    .as_ref()
+                    .and_then(PlacedEnvelope::onset)
+                    .is_some()
+                    || n.start <= end
+            });
         }
         for n in &mut notes {
-            n.set_start(finite(n.start + timing.start.beats)?);
+            n.place_start(finite(n.start + timing.start.beats)?);
         }
         Ok(notes)
     }
@@ -1377,11 +1451,11 @@ impl PolyObject {
 fn rebase(local: &mut Vec<Note>, start: f64) -> Result<(), CompileError> {
     for note in &mut *local {
         if start > 0. {
-            note.set_start(finite(note.start - start)?);
+            note.place_start(finite(note.start - start)?);
         }
-        if let Some(envelope) = &note.envelope {
+        if let Some(onset) = note.envelope.as_ref().and_then(PlacedEnvelope::onset) {
             // Clip independently of accumulated placement rounding.
-            note.start = finite(envelope.onset - start)?;
+            note.start = finite(onset - start)?;
         }
     }
     if start > 0. {

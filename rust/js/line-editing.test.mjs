@@ -103,6 +103,9 @@ test(
     assert.deepEqual(project.soundObjectContent(resolve('zakLineObject')), zakContent);
     assert.deepEqual(project.soundObjectContent(resolve('lineObject')), content);
     assert.equal(project.saveXml(), saved);
-    await assert.rejects(project.compile(), /ZakLineObject.*does not support CSD generation/i);
+    const csd = await project.compile();
+    assert.match(csd, /^zkw kline, 4$/m);
+    assert.equal(await project.compile(), csd);
+    assert.equal(project.saveXml(), saved);
   },
 );
