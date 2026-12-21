@@ -1,4 +1,6 @@
 mod form;
+mod graph;
+pub(super) use graph::Drag;
 #[cfg(test)]
 mod tests;
 
@@ -238,6 +240,7 @@ impl SoundObjectEditor {
                 }
             }));
         surface(self.notice.as_deref())
+            .track_focus(&state.jmask_focus)
             .debug_selector(|| "jmask-editor".into())
             .child(
                 toolbar()
@@ -575,6 +578,7 @@ impl Row<'_, '_> {
         let key = item.key;
         let label = item.label;
         match &item.kind {
+            Kind::Graph(table) => self.graph(key, table),
             Kind::Text(_) => control(
                 self.state,
                 Field::JMask(key),

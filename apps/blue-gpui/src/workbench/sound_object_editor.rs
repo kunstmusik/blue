@@ -252,6 +252,17 @@ impl SoundObjectEditor {
                 return;
             }
             _ = editor.update(cx, |editor, cx| {
+                if editor
+                    .sequencer
+                    .as_ref()
+                    .is_some_and(|state| state.jmask_gesture_active(window))
+                    && editor.scope(window, cx).is_some()
+                    && editor.cancel_jmask_drag()
+                {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if editor.cancel_line_edit(window, cx)
                     || editor.cancel_sequence_field(window, cx)
                     || editor.cancel_machine_edit(window, cx)
@@ -343,6 +354,7 @@ impl SoundObjectEditor {
             self.suspend_machine_opcodes(cx);
             self.cancel_object_test(cx);
             self.cancel_line_drag();
+            self.cancel_jmask_drag();
             self.cancel_machine_automation_drag();
             self.sync_machine_mount(cx);
             self.observe_audio(cx);

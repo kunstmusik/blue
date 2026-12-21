@@ -1,3 +1,21 @@
+// Electron uses ambient Math.random for Heap, separate from its seeded Java
+// stream. Supply Rust's reproducible shuffle stream only during the synchronous
+// reference call, without altering the host's random source after it returns.
+export function withHeapDraws(run) {
+  const original = Math.random;
+  let state = BigInt.asUintN(64, -327n) ^ 0x6a09e667f3bcn;
+  const bits = (count) => {
+    state = (state * 0x5deece66dn + 11n) & ((1n << 48n) - 1n);
+    return state >> (48n - count);
+  };
+  Math.random = () => Number((bits(26n) << 27n) + bits(27n)) / 2 ** 53;
+  try {
+    return run();
+  } finally {
+    Math.random = original;
+  }
+}
+
 // Author small fields directly so XML defaults, draw order and the complete
 // generated score are compared to live @blue/data on each target.
 export function jmaskCases({ add, place, seeded, param, rejectSubset }) {
@@ -98,6 +116,43 @@ export function jmaskCases({ add, place, seeded, param, rejectSubset }) {
       ),
     );
   }
+  // A random list and random generator share one Java stream across fields.
+  // The singleton list must consume no draw before the later random field.
+  const randomList = (items) =>
+    param(
+      'ItemList',
+      '<listType>2</listType><listItems>' +
+        items.map((item) => '<item>' + item + '</item>').join('') +
+        '</listItems>',
+    );
+  for (const [name, items] of [
+    ['multiple', [7, 3, 6]],
+    ['singleton', [7]],
+    ['empty', []],
+  ]) {
+    add(
+      'JMask shared random stream ' + name,
+      place(seeded.replace(original, randomList(items) + original)),
+    );
+  }
+  add(
+    'JMask controlled heap order',
+    place(
+      seeded
+        .replace(
+          original,
+          param(
+            'ItemList',
+            '<listType>3</listType><listItems><item>7</item><item>3</item><item>6</item></listItems>',
+          ),
+        )
+        .replace(
+          '<soundObject type="blue.soundObject.JMask">',
+          '<soundObject type="blue.soundObject.JMask"><subjectiveDuration>3</subjectiveDuration>',
+        ),
+    ),
+    { controlledHeap: true },
+  );
   const slots = [
     'Uniform',
     'Linear',

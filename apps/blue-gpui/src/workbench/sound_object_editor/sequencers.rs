@@ -49,11 +49,17 @@ pub(super) struct State {
     pub(super) binding: Rc<SoundObjectBinding>,
     fields: Vec<DraftField>,
     jmask: Option<jmask::Draft>,
+    pub(super) jmask_focus: FocusHandle,
+    jmask_drag: Option<jmask::Drag>,
     tracker_scroll: UniformListScrollHandle,
     tracker_keyboard: Option<tracker::KeyboardState>,
 }
 
 impl State {
+    pub(super) fn jmask_gesture_active(&self, window: &Window) -> bool {
+        self.jmask_focus.is_focused(window) && self.jmask_drag.is_some()
+    }
+
     pub(super) fn changed(&self, cx: &App) -> bool {
         self.jmask.as_ref().is_some_and(|draft| draft.changed)
             || self.fields.iter().any(|field| field.changed(cx))
@@ -189,6 +195,8 @@ impl SoundObjectEditor {
                 .map(|(key, value)| Self::sequence_input(key, value, window, cx))
                 .collect(),
             jmask,
+            jmask_focus: cx.focus_handle(),
+            jmask_drag: None,
             tracker_keyboard,
             tracker_scroll: previous
                 .map_or_else(UniformListScrollHandle::new, |last| last.tracker_scroll),

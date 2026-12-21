@@ -83,6 +83,7 @@ pub(super) enum Kind {
     Label(String),
     Row(Vec<Control>),
     Section(Vec<Control>),
+    Graph(JMaskTable),
 }
 
 impl Key {
@@ -487,7 +488,10 @@ fn table_control(key: Key, table: &JMaskTable, pages: &Pages) -> Control {
                 .control("Curve", Text(table.interpolation.to_string())),
         );
     }
-    let mut rows = vec![key.control("", Row(config))];
+    let mut rows = vec![
+        key.control("", Row(config)),
+        key.control("", Graph(table.clone())),
+    ];
     let page = Page::new(key, table.points.len(), pages);
     for i in page.indices() {
         let point = table.points[i];
@@ -628,6 +632,18 @@ pub(super) fn apply(settings: &mut JMaskContent, key: Key, edit: Edit<'_>) -> Re
         _ => return Err(STALE.into()),
     }
     Ok(())
+}
+
+pub(super) fn table_mut(settings: &mut JMaskContent, key: Key) -> Result<&mut JMaskTable, String> {
+    let parameter = settings.parameters.get_mut(key.index).ok_or(STALE)?;
+    let (_, member) = members(parameter, key.group)
+        .into_iter()
+        .find(|(name, _)| *name == key.name)
+        .ok_or(STALE)?;
+    match member {
+        Member::Source(_, _, table) | Member::Table(table) => Ok(table),
+        _ => Err(STALE.into()),
+    }
 }
 
 fn write_table(table: &mut JMaskTable, part: Part, edit: Edit<'_>) -> Result<(), String> {

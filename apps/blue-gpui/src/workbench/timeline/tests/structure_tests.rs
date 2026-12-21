@@ -1573,3 +1573,88 @@ fn machine_private_automation_keeps_same_parameter_id_in_sibling_untouched(
         original.1
     );
 }
+
+#[gpui::test]
+fn jmask_graph_cancels_and_commits_one_undoable_edit(cx: &mut TestAppContext) {
+    use blue_data::project::{JMaskGenerator, SoundObjectContent};
+    use gpui::MouseButton::Left;
+    let (dir, _, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down down down enter",
+    );
+    click(&mut view, "jmask-generator-0");
+    click(&mut view, "jmask-generator-0-Segment");
+    click(&mut view, "sequencer-apply");
+    let initial = cx.read(|cx| selected_content(&project, cx));
+    let plot = view.debug_bounds("jmask-generator-table-0-graph").unwrap();
+    let start = plot.center();
+    let end = start + point(px(20.), px(-12.));
+    let modifiers = Modifiers::default();
+    view.simulate_mouse_move(start, None, modifiers);
+    view.simulate_mouse_down(start, Left, modifiers);
+    view.simulate_mouse_move(end, Left, modifiers);
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(end, Left, modifiers);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    view.simulate_mouse_move(start, None, modifiers);
+    view.simulate_mouse_down(start, Left, modifiers);
+    view.simulate_mouse_move(end, Left, modifiers);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    view.simulate_mouse_up(end, Left, modifiers);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+
+    view.simulate_mouse_move(start, None, modifiers);
+    view.simulate_mouse_down(start, Left, modifiers);
+    view.simulate_mouse_move(end, Left, modifiers);
+    view.simulate_mouse_up(end, Left, modifiers);
+    view.run_until_parked();
+    let edited = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(edited.target, initial.target);
+    assert_eq!(edited.revision, initial.revision + 1);
+    let SoundObjectContent::JMask { settings } = &edited.content else {
+        panic!("JMask")
+    };
+    let JMaskGenerator::Segment { table } = &settings.parameters[0].generator else {
+        panic!("Segment")
+    };
+    assert_eq!(table.points.len(), 3);
+    assert!(table.points[1].time > 0.5 && table.points[1].value > 0.5);
+    view.simulate_mouse_move(start, None, modifiers);
+    view.simulate_mouse_down(start, Left, modifiers);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    view.simulate_mouse_up(end, Left, modifiers);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        initial.content
+    );
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        edited.content
+    );
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let doc = reopened.history().unwrap().document();
+    let key = doc.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    assert_eq!(doc.sound_object_content(&key).unwrap(), edited.content);
+    view.simulate_mouse_move(end, None, modifiers);
+    view.simulate_mouse_down(end, gpui::MouseButton::Right, modifiers);
+    view.simulate_mouse_up(end, gpui::MouseButton::Right, modifiers);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        initial.content
+    );
+}

@@ -1,3 +1,4 @@
+import { withHeapDraws } from './jmask.mjs';
 import {
   moveRangeWithAnchors,
   scaleRangeWithAnchors,
@@ -53,6 +54,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { referenceRequire } from './reference-build.mjs';
 const { appendFtgenTableNumbers } = referenceRequire('blue-data/csd-parameter-score.js');
+const { ItemList } = referenceRequire('sound-objects/jmask/generators.js');
 const {
   Tables,
   readProjectXml,
@@ -543,6 +545,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       selectionCase,
       objectPropertySteps,
       csdIncludes = [],
+      controlledHeap = false,
     } = {},
   ) {
     if (
@@ -615,16 +618,42 @@ export function projectSuite(matches, prefixes = new Map()) {
           ].includes(d.code),
           name + ' ' + d.code,
         );
+      if (controlledHeap) {
+        const list = new ItemList();
+        list.listType = 3;
+        list.listItems = [7, 3, 6];
+        list.initialize(3);
+        const actual = withHeapDraws(() => Array.from({ length: 6 }, () => list.getValue(0, null)));
+        // Independently calculated Fisher–Yates permutations for these draws.
+        assert.deepEqual(actual, [7, 6, 3, 3, 7, 6], name + ' exact heap order');
+      }
+      const referenceCompile = (project, save, invalid, referenceProfiles) => {
+        if (!controlledHeap) return compilePair(project, save, invalid, referenceProfiles);
+        const controlled = new Proxy(project, {
+          get(target, key) {
+            if (key === 'toCSD' || key === 'toDiskCSD')
+              return () => withHeapDraws(() => target[key]());
+            const value = target[key];
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        return compilePair(
+          controlled,
+          save,
+          invalid,
+          referenceProfiles && (() => withHeapDraws(() => referenceProfiles(project))),
+        );
+      };
       result.csd = [];
       if (compile) {
-        const initial = compilePair(p, () => p.saveToString(), false, profiles);
+        const initial = referenceCompile(p, () => p.saveToString(), false, profiles);
         for (const method of ['toCSD', 'toDiskCSD']) {
           for (const line of csdIncludes)
             assert.ok(initial[method].split('\n').includes(line), name + ' ' + method + ' ' + line);
         }
         const reloaded = load(result.before, result.reopen);
         assert.deepEqual(
-          compilePair(reloaded, () => reloaded.saveToString(), false, profiles),
+          referenceCompile(reloaded, () => reloaded.saveToString(), false, profiles),
           initial,
           name,
         );
@@ -650,9 +679,9 @@ export function projectSuite(matches, prefixes = new Map()) {
       assert.equal(saved.saveToString(), result.edited, name);
       if (compile) {
         const invalid = compile === 'invalidEdit';
-        const after = compilePair(p, () => p.saveToString(), invalid, profiles);
+        const after = referenceCompile(p, () => p.saveToString(), invalid, profiles);
         assert.deepEqual(
-          compilePair(saved, () => saved.saveToString(), invalid, profiles),
+          referenceCompile(saved, () => saved.saveToString(), invalid, profiles),
           after,
           name,
         );

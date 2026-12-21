@@ -47,6 +47,11 @@ impl Workbench {
             return true;
         };
         let view = panel.sound_object.clone();
+        view.update(cx, |view, cx| {
+            if view.cancel_jmask_drag() {
+                cx.notify();
+            }
+        });
         if view.read(cx).track_field_pending(cx) {
             return self.settle_track_field(&view, window, cx);
         }
