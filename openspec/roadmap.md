@@ -2,6 +2,8 @@
 
 Use [current capabilities](specs/) for behavior, [active changes](changes/) for scope and [delivery](delivery.md) for the workflow. Review this page when a capability lands or priorities change. Keep detailed plans in their changes and verification in capability evidence. The sequence below is provisional and never authorizes edits or commits by itself.
 
+For the current priorities see [After Phase 128](#after-phase-128) and [parallel platform work](#parallel-platform-work).
+
 ## Starting point
 
 Through Phase 65.5, the workbench has separate project sessions, stable placement identities, reversible operations, markers and snap, and GenericScore creation, duplication, removal, movement and resizing. [PatternObject grids](specs/project-editing/evidence.md#phase-24-patternobject-grids) support step painting, row mute, [row text](specs/project-editing/evidence.md#phase-25-pattern-row-text) and [row and grid edits](specs/project-editing/evidence.md#phase-26-pattern-rows-and-dimensions). [Object properties](specs/project-editing/evidence.md#phase-23-score-object-properties) support placed GenericScores, PolyObjects, PatternObjects and PianoRolls, including nested timelines. The piano roll supports [selecting and moving](specs/project-editing/evidence.md#phase-27-piano-roll-note-movement) a note and [resizing either edge](specs/desktop-workbench/evidence.md#phase-28-piano-roll-note-resizing). It also supports [drawing and removing notes](specs/project-editing/evidence.md#phase-29-piano-roll-note-creation-and-removal) with stable runtime keys. [Chord editing](specs/project-editing/evidence.md#phase-30-piano-roll-group-edits) adds rectangle selection, Shift-click, Select All and single-step group moves, trims and removals. The [note clipboard](specs/project-editing/evidence.md#phase-31-piano-roll-clipboard) supports copy, cut and paste across placements in the same project window. The [PianoRoll Properties tab](specs/desktop-workbench/evidence.md#phase-32-piano-roll-properties) edits the instrument, note template, base frequency, pitch method and transposition. [Scale import and reset](specs/project-editing/evidence.md#phase-33-piano-roll-scales) preserve authored note coordinates and keys. [Additional Fields](specs/project-editing/evidence.md#phase-34-piano-roll-field-definitions) supports editing definitions without losing existing values. [Note values and overrides](specs/project-editing/evidence.md#phase-35-piano-roll-note-values) support per-note templates and group field changes. [Snap and ruler controls](specs/desktop-workbench/evidence.md#phase-36-piano-roll-timing) support a per-roll grid and local or inherited ruler rows. [Text editing](specs/project-editing/evidence.md#piano-roll-text-preservation) preserves template separators and legacy field names. [Group edits](specs/project-editing/evidence.md#phase-22-group-edits) support multiple selection, cross-layer moves and a per-window score clipboard. [Layer headers](specs/project-editing/evidence.md#phase-21-layer-controls) support names, colors, mute, solo and row height. See [project editing](specs/project-editing/evidence.md#phase-20-create-duplicate-and-remove) and [desktop evidence](specs/desktop-workbench/evidence.md). Electron is still the shipped app and the visual and behavioral reference.
@@ -215,6 +217,82 @@ Track direct Score creation, editing and playback separately from library editin
 - Extend [live effects](../specs/130-live-mixer-effects/contracts/mixer-revision.md), [Orchestra replacement](../specs/131-dynamic-orchestra-crud/contracts/engine.md) and [routing](../specs/132-dynamic-mixer-routing/contracts/engine.md) beyond the initial Phase 100–102 profiles. An effect needs a qualified insertion site. Replacing an instrument needs a compatible shared session and reserved definitions. Routing needs the mixer contract and its own routing and automation capabilities. Require real audio, rejection and recovery for each.
 
 - For Windows, qualify the engine server over Electron’s loopback TCP transport. Verify startup, stop/replay, process ownership, controls, meters and scheduling. Preserve early platform diagnostics before library discovery. Qualify or distribute a reviewed libzmq build before relaxing the exact 4.3.5 requirement.
+
+## After Phase 128
+
+Start with Phase 128.5 and the everyday composition work in 129–134. Run [platform qualification](#parallel-platform-work) alongside them. At `e54ee28da`, the [Electron inventory](electron-parity.md) covers 26 matching panel IDs and 14 direct Score creation choices. Counting rows with an exact status cell gives 111 with **Partial** and 11 with **Open**. A row can describe several capabilities. Use these counts to find missing workflows, never as a completion percentage.
+
+### Feature completion standard
+
+Use Electron's entry point and behavior for each workflow. Assess creation and editing, XML persistence and migration, undo/redo and cancellation, CSD generation, playback, offline rendering, visual and keyboard behavior, and platform support independently. Record each outcome in the [inventory](electron-parity.md) and the relevant [capability evidence](specs/) as work lands.
+
+- **Verified** requires linked results with revision, input, platform and observed behavior. Use the inventory's Checked cell for the specific verified case.
+- **Intentionally different** explains the user-visible difference and rationale.
+- **Deferred** records the reason and a named follow-up.
+- **Not applicable** identifies a dimension the workflow does not use.
+
+Keep partial, unknown and open cells visible until the applicable cases have a disposition. Separate builds, simulated interaction, physical devices, captured signal and audible results. A registered panel or a committed phase establishes only the scope it actually exercises.
+
+Treat each numbered phase as a scheduling group. Each letter below calls for a separate [OpenSpec change](delivery.md) with its own scenarios, review and evidence. Deliver and verify one independently usable slice at a time. Split further by object family, host or platform when validation differs. Keep later work provisional until the preceding evidence and any required decisions are available.
+
+### Phase 128.5 — Engineering stabilization
+
+- **A.** Reuse the OSC receive buffer. Compare short, full and successive packets, malformed inputs and stop/restart with existing handling.
+- **B.** Measure MCP request and shutdown responsiveness with a stalled client and a second caller. Add concurrency only if measurements warrant it, with bounded work and cancellation tests.
+- **C.** Name remaining timeline colors by role. Check matched captures for unchanged rendering.
+- **D.** Review Workbench ownership and domain grouping of `EditError`. Preserve public APIs. Change a boundary only for a demonstrated problem, independent of file size. Leave MIDI epoch wrap low priority while zero safely ends observation.
+
+### Compatibility and everyday composition
+
+- **Phase 129.** A. Extend the per-project inventory by original digest and path, preserving the [host-free generation manifest](../rust/parity/generation-manifest.json). Record XML load and canonical reload separately from realtime and disk CSD. B. Measure explicitly authorized Java-backed generation on reviewed cases and record subsequent blockers. C. Record desktop compile and playback separately from verified offline audio. D. Run the [cumulative scenario](electron-parity.md#cumulative-desktop-acceptance) through matched Electron and GPUI interactions including undo to clean, reopen, replay, WAV analysis and cancellation.
+  - The baseline is 134 paths, 77 distinct originals loaded and 27 host-free successes. First diagnostics for the other 50 are 31 PythonObject, four Python Machine, two PythonProcessor, four ClojureObject and nine External. The 41 Python/Clojure cases are candidates for investigation. Use controlled fixtures and only specifically reviewed, authorized executions. Keep Java and local audio grants independent and scoped to the project under [Principle IV](constitution.md#iv-host-owned-external-runtimes-and-engine-isolation). Mark stages without authorization as unrun. Routine scans must never execute arbitrary bundled scripts.
+- **Phase 130.** A. Compare Generate CSD to Screen with the disk profile. B. Add Render and Play and Render and Open with successful completion, failure and cancellation checks. C. Verify an independent follow-on-start preference across sessions. D. Verify Tools → Effects Library opens and focuses the intended editor.
+- **Phase 131.** A. Compare ZakLineObject CSD, clipping and timing with Electron on native Rust and WASM. B. Verify audition against the generated events and engine output.
+- **Phase 132.** A. Verify initialization, isolation, lifecycle and reset of the authorized Python and Clojure interpreters. B. Exercise SoundObject Test separately for each language, including failures and recovery.
+- **Phase 133.** A. Decision first. [Principle IV](constitution.md#iv-host-owned-external-runtimes-and-engine-isolation) prohibits GPUI JavaScript execution. Review the embedded `rquickjs` option, isolation, explicit grants, resource limits and cancellation. This plan grants no execution permission. Only after explicit approval and a corresponding policy change consider B. JavaScriptObject, C. JavaScriptInstrument and D. console and reset. Add no Node dependency. Keep External commands deferred to a separate permissions decision.
+- **Phase 134.** A. Complete Score Object Test coverage by family and check transformed ancestors. B. Verify audition and shared playback handoff, including stop, interruption and release. Keep blocked runtimes visible.
+
+### Musical editors
+
+- **Phase 135.** A. Match JMask generators and masks. B. Verify quantizers and accumulators against generated events. C. Exercise controls, persistence and undo.
+- **Phase 136.** A. Match Tracker column editing and persistence. B. Verify keyboard editing and octave shortcuts. C. Compare generated notes and playback.
+- **Phase 137.** A. Complete Machine BSB interface and preset recall. B. Check private UDO scope. C. Verify automation gestures and cancellation. D. Compare Machine Test output.
+- **Phase 138.** A. Cover Note Processor parameters and presets by family. B. Verify execution, order and scope at each supported attachment point.
+- **Phase 139.** A. Verify cross-family Score transforms and objective duration. B. Check Machine conversion. C. Exercise replacement and clipboard operations with identity and reference restoration.
+- **Phase 140.** A. Close Orchestra and arrangement gaps. B. Verify UDO authoring and dependencies. C. Qualify each specialized instrument editor separately. D. Test library transfer, collision and rollback.
+- **Phase 141.** A. Compare configured and rendered widget dimensions, nested BSBGroup child-derived minimums and padding. B. Check native font metrics and hit testing across platforms and zoom. C. Verify designer gestures and performance controls. D. Check preset recall and generated parameter values.
+- **Phase 142.** A. Match Csound completion and contextual help. B. Exercise snippets and keyboard behavior. C. Verify Evaluate Code within approved runtime boundaries, including errors and cancellation.
+
+### Audio and performance
+
+- **Phase 143.** A. Verify Missing Audio Assets batch repair and unresolved files. B. Exercise copy-on-import, collisions and media management across reopen.
+- **Phase 144.** A. Check AudioClip source bounds and waveform zoom. B. Verify direct BPM and seconds entry with legacy calibration. C. Test fades and cross-Track moves with undo and audio comparison.
+- **Phase 145.** A. Compare scheduled stretching to offline output. B. Verify variable tempo and ramps. C. Test concurrent readers. D. Replace sources with stale-reader and teardown checks.
+- **Phase 146.** A. Exercise batch Freeze/Unfreeze and restoration. B. Verify render failure, partial completion, cancellation and file cleanup.
+- **Phase 147.** A. Match MIDI file import mapping and templates per stream. B. Check trim, grouping, resulting notes and undo.
+- **Phase 148.** A. Verify Virtual Keyboard focus and note release. B. Complete Blue Live editing. C. Test scene transfers. D. Check live evaluation in the intended session.
+- **Phase 149.** Separate A. live effects, B. non-Generic instrument replacement, C. sends, D. routing and E. parameterized playback. Require real audio, rejection and recovery for each [engine capability](#engine-references).
+- **Phase 150.** A. Verify shared Score/Clips transport ownership and handoff. B. Exercise visible pause and resume. C. Verify saved-loop joins and performed audio through release.
+
+### Desktop completion
+
+- **Phase 151.** A. Match remaining Program Settings and persistence. B. Verify audio device and driver selection. C. Check MIDI preferences and reconnect. D. Validate utility paths and missing tools.
+- **Phase 152.** A. Complete library editing per specialized resource. B. Check exchange against Electron. C. Verify recovery with concurrent users of the shared database.
+- **Phase 153.** A. Test Code Repository legacy migration. B. Compare XML exchange. C. Verify selected text and insertion. D. Exercise recovery without losing concurrent edits.
+- **Phase 154.** A. Verify Blue Share account lifecycle and isolation with controlled fixtures. B. Qualify production behavior separately with explicit authorization for external actions.
+- **Phase 155.** A. Compare OSC behavior. B. Verify MCP coverage and lifecycle. Keep writes and execution subject to a separate decision.
+- **Phase 156.** A. Compare matched Electron and GPUI captures at ordinary and constrained sizes and zoom. B. Check menus, shortcuts and focus across frames. C. Repeat complete workflows with the same inputs.
+- **Phase 157.** A. Reconcile per-project outcomes, inventory dispositions and platform evidence. B. Review migration readiness, release risks and rollback. Keep release defaults unchanged pending a separate decision. Preserve the [post-parity sequence](#post-parity--native-unified-library-storage-and-migrations) and defer broader tooling and archival decisions.
+
+### Parallel platform work
+
+Start alongside 128.5. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.
+
+1. Confirm Linux and Windows results from the [configured jobs](../.github/workflows/rust.yml), fix build failures and verify the selected tests actually run on each system.
+2. Prioritize Windows managed engine loopback TCP using the [engine references](#engine-references). Qualify startup, loss, stop/replay, child teardown, controls, meters and scheduling.
+3. Connect loss-aware Linux and Windows MIDI input in GPUI. Optional host discovery alone does not enable input. Check disconnect, rapid replug, held-note release and explicit reconnect. Compare the current macOS backend with `midir` on real hardware before retiring handwritten CoreMIDI.
+4. Qualify Linux and Windows packaging separately. Track libzmq qualification, Windows file identity, native BSB fonts and geometry, and window management independently.
+5. Record physical audio and MIDI, [zoom latency](changes/add-app-zoom/tasks.md) and multi-display checks per device and platform as hardware becomes available.
 
 ### Post-parity — Native Unified Library storage and migrations
 
