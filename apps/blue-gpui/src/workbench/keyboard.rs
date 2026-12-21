@@ -313,12 +313,11 @@ fn routing_view(project: &ProjectEditor) -> (Mode, String) {
                 } else {
                     name
                 };
-                let reason = if enabled {
-                    "MIDI unavailable"
+                if enabled {
+                    format!("Track: {name}")
                 } else {
-                    "No enabled instrument"
-                };
-                format!("Track: {name} ({reason})")
+                    format!("Track: {name} (No enabled instrument)")
+                }
             }),
         None => None,
     };

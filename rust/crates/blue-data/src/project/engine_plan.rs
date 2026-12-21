@@ -46,6 +46,8 @@ pub struct EnginePlan {
     pub(super) track_recordings: std::collections::HashMap<String, super::HostReply>,
     #[serde(skip)]
     live_channels: Arc<HashSet<String>>,
+    #[serde(skip)]
+    live_only: bool,
 }
 
 impl EnginePlan {
@@ -273,6 +275,133 @@ impl ProjectDocument {
             source_state: self.history_state.clone(),
             track_recordings: Default::default(),
             live_channels: Arc::new(live_channels),
+            live_only: false,
+        })
+    }
+
+    pub(super) fn bind_live_input_plan(
+        &self,
+        mut playback: RenderCsdResult,
+    ) -> Result<EnginePlan, CompileError> {
+        let data = self
+            .project()
+            .ok_or_else(|| CompileError::new(CONTROL_PATH, "No project loaded."))?;
+        let clock = PassClock {
+            map: TempoMap::default(),
+            jumps: vec![],
+            ramps: vec![],
+        };
+        let inventory = self.automation_parameters();
+        let mut owners = HashMap::new();
+        for parameter in inventory.into_iter().filter(|p| p.eligible) {
+            let id = parameter.id.clone();
+            if owners.insert(id.clone(), parameter).is_some() {
+                return Err(binding_error(&id, "more than one eligible owner"));
+            }
+        }
+        let mut channels = HashSet::new();
+        let mut controls = Vec::with_capacity(playback.parameters.len());
+        for compiled in &playback.parameters {
+            let id = &compiled.unique_id;
+            let channel = &compiled.compilation_var_name;
+            if channel.is_empty()
+                || channel.len() > 63
+                || channel.contains('\0')
+                || !channels.insert(channel)
+            {
+                return Err(binding_error(id, "invalid or duplicate engine channel"));
+            }
+            let control = if let Some(private) = &compiled.private {
+                if owners.contains_key(id) {
+                    return Err(binding_error(
+                        id,
+                        "private binding conflicts with an authored owner",
+                    ));
+                }
+                let invalid = |reason| binding_error(id, reason);
+                let resolution = exact_resolution(&private.resolution)
+                    .filter(|resolution| resolution.value == compiled.resolution)
+                    .ok_or_else(|| invalid("unsupported private resolution"))?;
+                EngineControl {
+                    owner: compiled.unique_id.clone(),
+                    parameter_id: compiled.unique_id.clone(),
+                    channel: compiled.compilation_var_name.clone(),
+                    min: private.bounds.0,
+                    max: private.bounds.1,
+                    policy: EngineControlPolicy::NextNote,
+                    manual_locked: true,
+                    resolution: resolution.text,
+                    value: compiled.value,
+                    automation: None,
+                }
+            } else {
+                let parameter = owners.remove(id).ok_or_else(|| {
+                    binding_error(id, "no unique authored owner for the compiled binding")
+                })?;
+                let invalid = |reason| binding_error(&parameter.id, reason);
+                let policy = EngineControlPolicy::from_name(&parameter.policy)
+                    .ok_or_else(|| invalid("unknown control policy"))?;
+                let resolution = exact_resolution(&parameter.resolution)
+                    .ok_or_else(|| invalid("unsupported resolution"))?;
+                if parameter.name != compiled.name
+                    || parameter.enabled != compiled.automation_enabled
+                    || parameter.curve != compiled.curve
+                    || resolution.value != compiled.resolution
+                    || parameter.points != compiled.points
+                {
+                    return Err(invalid(
+                        "authored control differs from its compiled binding",
+                    ));
+                }
+                if !parameter.min.is_finite()
+                    || !parameter.max.is_finite()
+                    || !compiled.value.is_finite()
+                    || !(parameter.min..=parameter.max).contains(&compiled.value)
+                {
+                    return Err(invalid("invalid bounds or initial value"));
+                }
+                EngineControl {
+                    owner: parameter.owner,
+                    parameter_id: parameter.id,
+                    channel: compiled.compilation_var_name.clone(),
+                    min: parameter.min,
+                    max: parameter.max,
+                    policy,
+                    manual_locked: parameter.enabled,
+                    resolution: parameter.resolution,
+                    value: compiled.value,
+                    automation: None,
+                }
+            };
+            controls.push(control);
+        }
+        if let Some(id) = owners.keys().min() {
+            return Err(binding_error(id, "eligible owner has no compiled binding"));
+        }
+        let mut live_channels = std::mem::take(&mut playback.manual_channels);
+        let writable: HashSet<_> = controls
+            .iter()
+            .filter(|control| !control.manual_locked)
+            .map(|control| control.channel.as_str())
+            .collect();
+        live_channels.retain(|channel| writable.contains(channel.as_str()));
+        Ok(EnginePlan {
+            playback,
+            document: self.document.clone(),
+            revision: self.revision,
+            render_start: data.render_start,
+            controls,
+            clock: Arc::new(clock),
+            render_end: data.render_end,
+            clock_source: Arc::new(ClockSource {
+                global_score: data.global_sco.clone(),
+                project_tempos: data.score.timing.active_tempos().to_vec(),
+            }),
+            binding_generation: Arc::new(()),
+            source_state: self.history_state.clone(),
+            track_recordings: Default::default(),
+            live_channels: Arc::new(live_channels),
+            live_only: true,
         })
     }
 }

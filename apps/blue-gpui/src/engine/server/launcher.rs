@@ -4,7 +4,7 @@ use super::{Endpoint, Observation, Request, Run, SharedRequest, spawn_worker};
 use crate::{
     engine::{
         Log, MeterLayout, Player, capture,
-        input::{Performer, Port},
+        input::{LiveTargets, Performer, Port},
         next_run,
         runtime::Runtime,
     },
@@ -118,9 +118,12 @@ struct Job {
     command: LauncherCommand,
 }
 
+pub(super) type LiveReady = (Arc<EnginePlan>, EngineLiveState, crate::engine::live::Queue);
+
 pub(super) struct Handle {
     requests: SyncSender<Job>,
     published: Arc<Mutex<LauncherStatus>>,
+    live_ready: Arc<Mutex<Option<LiveReady>>>,
     latest: LauncherStatus,
     transport_request: Option<u64>,
     park_after_request: bool,
@@ -279,6 +282,10 @@ impl Handle {
             .then_some((state.beat - start).max(0.) * seconds_per_beat)
     }
 
+    pub(super) fn take_live_ready(&mut self) -> Option<LiveReady> {
+        self.live_ready.lock().ok()?.take()
+    }
+
     pub(super) fn refresh(&mut self) {
         if let Ok(status) = self.published.lock() {
             // Only UI-side input configuration can advance the document
@@ -396,6 +403,17 @@ impl Player {
             true
         } else {
             false
+        }
+    }
+
+    pub(in crate::engine) fn take_live_input_ready(&mut self) -> Option<LiveReady> {
+        self.server.as_mut()?.launcher.as_mut()?.take_live_ready()
+    }
+
+    pub(in crate::engine) fn advance_live_input_revision(&mut self, document: &ProjectDocument) {
+        if let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) {
+            handle.latest.input.advance_revision(document);
+            handle.latest.revision = document.revision();
         }
     }
 
@@ -543,6 +561,7 @@ impl Startup {
         let (handle, pending, first_id) = channel(&self.document, first);
         let run = handle.latest.run;
         let published = handle.published.clone();
+        let live_ready = handle.live_ready.clone();
         let cancelled = Arc::<AtomicBool>::default();
         let token = cancelled.clone();
         let current = Arc::<Mutex<Observation>>::default();
@@ -555,7 +574,7 @@ impl Startup {
                 _ => None,
             });
         let worker = spawn_worker("blue-clip-launcher", generation, move || {
-            self.perform(run, pending, published, token, monitor)
+            self.perform(run, pending, published, live_ready, token, monitor)
         })?;
         Ok((
             Run {
@@ -576,6 +595,7 @@ impl Startup {
         run: u64,
         pending: Receiver<Job>,
         published: Arc<Mutex<LauncherStatus>>,
+        live_ready: Arc<Mutex<Option<LiveReady>>>,
         token: Arc<AtomicBool>,
         observation: Arc<Mutex<Observation>>,
     ) -> Result<(), String> {
@@ -594,21 +614,22 @@ impl Startup {
                     .map_err(|_| "Input observation failed.")?
                     .powered
             {
-                let (score, live_only) = match self.document.prepare_scheduled_score() {
-                    Ok(score) => (score, false),
+                let (score, live_plan) = match self.document.prepare_scheduled_score() {
+                    Ok(score) => (score, None),
                     Err(reason) => {
-                        let score = self
+                        let (score, plan) = self
                             .document
-                            .prepare_live_input()
+                            .prepare_live_input_plan()
                             .map_err(|error| LauncherError::Unavailable(error.to_string()))?;
                         capture(
                             format!("Score join unavailable ({reason}). Powering input only.\n")
                                 .as_bytes(),
                             self.log.clone(),
                         );
-                        (score, true)
+                        (score, Some(plan))
                     }
                 };
+                let live_only = live_plan.is_some();
                 // A Score-only project can use the same participant queue as
                 // a launcher. Publish its qualified events without inventing a
                 // Track or Clip. A backend without Clip feedback can still
@@ -643,15 +664,35 @@ impl Startup {
                         ),
                     }
                 }
-                let mut session = EngineSession::prepare_input(configure(), &score, run)
-                    .map_err(|e| e.to_string())?;
+                let live_bundle = if let Some(plan) = live_plan {
+                    let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
+                    Some((Arc::new(plan), state, crate::engine::live::Queue::default()))
+                } else {
+                    None
+                };
+                let mut session = EngineSession::prepare_input_with_plan(
+                    configure(),
+                    &score,
+                    live_bundle.as_ref().map(|(plan, ..)| plan.as_ref()),
+                    run,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut live_delivery = live_bundle.map(|(plan, state, queue)| {
+                    if let Ok(mut slot) = live_ready.lock() {
+                        *slot = Some((plan.clone(), state, queue.clone()));
+                    }
+                    (plan, queue, crate::engine::live::Delivery::default())
+                });
                 let port = published
                     .lock()
                     .map_err(|_| "Input observation failed.")?
                     .input
                     .clone();
                 let mut input = if live_only {
-                    Performer::live_only(port, score.instrument_numbers)
+                    Performer::live_only(
+                        port,
+                        LiveTargets::from_startup(&score.startup.midi_instrument_targets),
+                    )
                 } else {
                     Performer::new(port)
                 };
@@ -663,6 +704,9 @@ impl Startup {
                     if !state.running {
                         return Err("Project Audio stopped unexpectedly.".into());
                     }
+                    if let Some((plan, queue, delivery)) = live_delivery.as_mut() {
+                        delivery.flush(plan, queue, &mut session, &self.log)?;
+                    }
                     input.pump(&mut session, &self.log)?;
                     if let Ok(Job {
                         observed_run: 0,
@@ -670,7 +714,12 @@ impl Startup {
                         ..
                     }) = pending.try_recv()
                     {
-                        if !token.load(Ordering::Acquire) && input.suspend_if_idle() {
+                        if !token.load(Ordering::Acquire)
+                            && live_delivery
+                                .as_ref()
+                                .is_none_or(|(_, queue, _)| !queue.has_pending())
+                            && input.suspend_if_idle()
+                        {
                             drop(session);
                             let _ = reply.try_send(true);
                             return Ok(());
@@ -763,6 +812,7 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
         Handle {
             requests,
             published: Arc::new(Mutex::new(latest.clone())),
+            live_ready: Arc::default(),
             latest,
             transport_request: None,
             park_after_request: false,

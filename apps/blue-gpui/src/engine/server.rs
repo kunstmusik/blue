@@ -748,6 +748,9 @@ impl Player {
             .clone();
         if let Some(launcher) = &mut run.launcher {
             launcher.refresh();
+            if let Some((plan, state, queue)) = launcher.take_live_ready() {
+                self.live = Some(live::Live::new_live_input(plan, state, queue));
+            }
         }
         self.position = run
             .launcher

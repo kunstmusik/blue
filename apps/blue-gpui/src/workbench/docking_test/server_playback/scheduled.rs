@@ -634,3 +634,337 @@ fn project_audio_plays_an_enabled_live_cell_and_panics_repeat(cx: &mut TestAppCo
     );
     assert!(samples[samples.len() - 7000..].iter().any(|v| *v > 0.01));
 }
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_applies_live_bsb_and_mixer_edits_while_powered(cx: &mut TestAppContext) {
+    use blue_data::project::{ArrangementEdit, BsbEdit, MixerEdit, ProjectOperation};
+    use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, Modifiers};
+
+    let xml = include_str!("../../../../../../rust/fixtures/scheduled-parameter-mixer.blue")
+        .replace(
+            "aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5 * &lt;gain&gt;, p4",
+            "aTone poscil p5 * &lt;gain&gt;, p4",
+        )
+        .replace(
+            "</score>",
+            r#"<trackLayerGroup name="Tracks" uniqueId="tg">
+                <tracks><track name="Track Voice" uniqueId="t1">
+                    <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                        <instrumentText>aZero init 0
+blueMixerOut aZero, aZero</instrumentText>
+                    </instrument>
+                </track></tracks>
+            </trackLayerGroup></score>"#,
+        )
+        .replace(
+            "</blueData>",
+            "<midiInputProcessor><keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping><ampConstant>0.2</ampConstant></midiInputProcessor></blueData>",
+        );
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("live-controls.pcm");
+    let player = capture(&shell, cx, &pcm);
+    let (project, owner, source_channel) = cx.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let project = project.clone();
+        let owner = project.read(cx).instruments()[0].id.clone();
+        let source_channel = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .mixer_snapshot()
+            .channels
+            .into_iter()
+            .find(|c| c.name == "1")
+            .unwrap()
+            .id;
+        project.update(cx, |project, cx| {
+            project.accept_selection(
+                &crate::project::Target::Instrument(owner.clone()),
+                window,
+                cx,
+            );
+        });
+        (project, owner, source_channel)
+    });
+    cx.dispatch_action(crate::ShowVirtualKeyboard);
+    cx.run_until_parked();
+    click_transport(cx, "blue-audio");
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active(), "{}", player.messages());
+        player.clips_status().is_some_and(|s| s.input.ready())
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "Project Audio did not become ready"
+        );
+        drive(cx);
+    }
+    let run = cx.update(|_, cx| player.read(cx).clips_status().unwrap().run);
+
+    let wait_and_measure = |cx: &mut VisualTestContext| {
+        let deadline = Instant::now() + Duration::from_millis(330);
+        while Instant::now() < deadline {
+            drive(cx);
+        }
+        let bytes = fs::read(&pcm).unwrap();
+        let frames = bytes[16..].as_chunks::<16>().0;
+        let samples = &frames[frames.len() - 8192..];
+        let hz = 261.625565;
+        let (sine, cosine) = samples.iter().enumerate().fold((0., 0.), |(s, c), (i, f)| {
+            let value = f64::from_le_bytes(f[..8].try_into().unwrap());
+            let phase = std::f64::consts::TAU * hz * i as f64 / 48_000.;
+            (s + value * phase.sin(), c + value * phase.cos())
+        });
+        2. * sine.hypot(cosine) / samples.len() as f64
+    };
+    let apply = |cx: &mut VisualTestContext, op: ProjectOperation| {
+        let ok = cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.apply_project_command(Command::Operation(Box::new(op), "live edit"), window, cx)
+            })
+        });
+        assert!(ok);
+        drive(cx);
+    };
+    let piano = cx.debug_bounds("virtual-keyboard-piano").unwrap();
+    cx.simulate_click(piano.center(), Modifiers::default());
+    assert!(wait_and_measure(cx) < 0.005);
+
+    cx.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            key: "z".into(),
+            ..Default::default()
+        },
+        is_held: false,
+        prefer_character_input: false,
+    });
+    let initial = wait_and_measure(cx);
+    assert!(initial > 0.02, "initial={initial}");
+
+    let bsb_op = cx.update(|_, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Bsb {
+            target: owner,
+            edit: BsbEdit::SetValue {
+                widget: "voice-knob".into(),
+                value: 0.15,
+            },
+        }))
+    });
+    apply(cx, bsb_op);
+    let after_bsb = wait_and_measure(cx);
+    assert!(
+        after_bsb > 0.003 && after_bsb < initial * 0.5,
+        "initial={initial} after_bsb={after_bsb}"
+    );
+
+    let fader_op = cx.update(|_, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelLevel {
+            target: source_channel.clone(),
+            level: -15.0,
+        }))
+    });
+    apply(cx, fader_op);
+    let after_fader = wait_and_measure(cx);
+    assert!(
+        after_fader > 0.0005 && after_fader < after_bsb * 0.5,
+        "after_bsb={after_bsb} after_fader={after_fader}"
+    );
+
+    let mute_op = cx.update(|_, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelGates {
+            target: source_channel.clone(),
+            muted: Some(true),
+            solo: Some(false),
+        }))
+    });
+    apply(cx, mute_op);
+    let after_mute = wait_and_measure(cx);
+    assert!(after_mute < 0.0005, "after_mute={after_mute}");
+
+    let unmute_op = cx.update(|_, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelGates {
+            target: source_channel,
+            muted: Some(false),
+            solo: Some(false),
+        }))
+    });
+    apply(cx, unmute_op);
+    let after_unmute = wait_and_measure(cx);
+    assert!(after_unmute > 0.0005, "after_unmute={after_unmute}");
+
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        let status = player.clips_status().expect("Project Audio stays active");
+        assert_eq!(status.run, run);
+        assert!(status.input.ready());
+        let _ = project.read(cx);
+    });
+
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke {
+            key: "z".into(),
+            ..Default::default()
+        },
+    });
+    let released = wait_and_measure(cx);
+    assert!(released < 0.0005, "released={released}");
+    click_transport(cx, "blue-audio");
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_plays_focused_named_orchestra_and_track_instruments_when_powered(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, Modifiers};
+
+    let xml = FIXTURE
+        .replace(
+            "aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5, p4",
+            "aTone poscil p5, p4",
+        )
+        .replace(
+            "</arrangement>",
+            r#"<instrumentAssignment arrangementId="Lead" isEnabled="true">
+                <instrument type="blue.orchestra.GenericInstrument">
+                    <name>Lead</name>
+                    <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+                </instrument>
+            </instrumentAssignment></arrangement>"#,
+        )
+        .replace(
+            "</score>",
+            r#"<trackLayerGroup name="Tracks" uniqueId="tg">
+                <tracks><track name="T1" uniqueId="t1">
+                    <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                        <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+                    </instrument>
+                </track></tracks>
+            </trackLayerGroup></score>"#,
+        )
+        .replace(
+            "</blueData>",
+            "<midiInputProcessor><keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping><ampConstant>0.12</ampConstant></midiInputProcessor></blueData>",
+        );
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("named-and-track.pcm");
+    let player = capture(&shell, cx, &pcm);
+    let (project, lead_id, track_key) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let project = project.clone();
+        let lead_id = project
+            .read(cx)
+            .instruments()
+            .iter()
+            .find(|row| row.arrangement_id == "Lead")
+            .unwrap()
+            .id
+            .clone();
+        let track_key = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()
+            .into_iter()
+            .flat_map(|group| group.layers)
+            .find(|layer| layer.name == "T1")
+            .unwrap()
+            .key;
+        (project, lead_id, track_key)
+    });
+    cx.dispatch_action(crate::ShowVirtualKeyboard);
+    cx.run_until_parked();
+    click_transport(cx, "blue-audio");
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active(), "{}", player.messages());
+        player.clips_status().is_some_and(|s| s.input.ready())
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "Project Audio did not become ready"
+        );
+        drive(cx);
+    }
+    let run = cx.update(|_, cx| player.read(cx).clips_status().unwrap().run);
+
+    let wait_and_measure = |cx: &mut VisualTestContext| {
+        let deadline = Instant::now() + Duration::from_millis(330);
+        while Instant::now() < deadline {
+            drive(cx);
+        }
+        let bytes = fs::read(&pcm).unwrap();
+        let frames = bytes[16..].as_chunks::<16>().0;
+        let samples = &frames[frames.len() - 8192..];
+        let hz = 261.625565;
+        let (sine, cosine) = samples.iter().enumerate().fold((0., 0.), |(s, c), (i, f)| {
+            let value = f64::from_le_bytes(f[..8].try_into().unwrap());
+            let phase = std::f64::consts::TAU * hz * i as f64 / 48_000.;
+            (s + value * phase.sin(), c + value * phase.cos())
+        });
+        2. * sine.hypot(cosine) / samples.len() as f64
+    };
+    let piano = cx.debug_bounds("virtual-keyboard-piano").unwrap();
+    for (label, is_track) in [("Lead", false), ("T1", true)] {
+        cx.update(|window, cx| {
+            project.update(cx, |project, cx| {
+                if is_track {
+                    project.midi_routing.focus(
+                        crate::engine::input::routing::FocusedTarget::Track(track_key.clone()),
+                    );
+                    cx.notify();
+                } else {
+                    project.accept_selection(
+                        &crate::project::Target::Instrument(lead_id.clone()),
+                        window,
+                        cx,
+                    );
+                }
+            });
+        });
+        cx.simulate_click(piano.center(), Modifiers::default());
+        assert!(wait_and_measure(cx) < 0.005);
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke {
+                key: "z".into(),
+                ..Default::default()
+            },
+            is_held: false,
+            prefer_character_input: false,
+        });
+        let active = wait_and_measure(cx);
+        assert!(active > 0.04, "target={label} active={active}");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke {
+                key: "z".into(),
+                ..Default::default()
+            },
+        });
+        let released = wait_and_measure(cx);
+        assert!(released < 0.005, "target={label} released={released}");
+    }
+    cx.update(|_, cx| {
+        assert_eq!(player.read(cx).clips_status().unwrap().run, run);
+    });
+    click_transport(cx, "blue-audio");
+}

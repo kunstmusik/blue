@@ -1,6 +1,7 @@
 //! The project owns ephemeral focus. Both hardware and on-screen presses
 //! resolve against the same mode and the admitted managed input profile.
-use blue_data::project::{AssignmentKey, LayerKey, ProjectDocument};
+use super::{LiveTargets, MidiTarget};
+use blue_data::project::{AssignmentKey, LayerKey, OrchestraInputTarget, ProjectDocument};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,7 +43,7 @@ struct Profile {
     document: String,
     revision: u32,
     voice: Result<Voice, String>,
-    live_only: Option<Result<Vec<u32>, String>>,
+    live_only: Option<Result<LiveTargets, String>>,
 }
 
 impl Routing {
@@ -102,7 +103,7 @@ impl Routing {
         let live_only = voice.is_err().then(|| {
             document
                 .prepare_live_input()
-                .map(|score| score.instrument_numbers)
+                .map(|score| LiveTargets::from_startup(&score.startup.midi_instrument_targets))
                 .map_err(|error| error.to_string())
         });
         let profile = Profile {
@@ -137,7 +138,7 @@ impl Routing {
             let reason = match (mode, &state.target) {
                 (Mode::Direct, _) => {
                     let direct: Vec<String> = (1..=16)
-                        .filter(|channel| targets.contains(channel))
+                        .filter(|channel| targets.orchestra_numeric.contains(channel))
                         .map(|channel| channel.to_string())
                         .collect();
                     match direct.as_slice() {
@@ -149,17 +150,30 @@ impl Routing {
                     }
                 }
                 (Mode::Focused, Some(FocusedTarget::Orchestra(key))) => {
-                    if document
-                        .numeric_input_target(key)
-                        .is_some_and(|number| targets.contains(&number))
-                    {
+                    let available = match document.orchestra_input_target(key) {
+                        Some(OrchestraInputTarget::Number(number)) => {
+                            targets.orchestra_numeric.contains(&number)
+                        }
+                        Some(OrchestraInputTarget::Named(name)) => {
+                            targets.orchestra_named.contains(&name)
+                        }
+                        None => false,
+                    };
+                    if available {
                         "Accepts all channels for the focused Orchestra assignment.".into()
                     } else {
                         "The focused Orchestra assignment is unavailable in Project Audio.".into()
                     }
                 }
-                (Mode::Focused, Some(FocusedTarget::Track(_))) => {
-                    "Track instruments are unavailable in Project Audio.".into()
+                (Mode::Focused, Some(FocusedTarget::Track(key))) => {
+                    if document
+                        .track_input_id(key)
+                        .is_some_and(|id| targets.tracks.contains_key(id))
+                    {
+                        "Accepts all channels for the focused Track instrument.".into()
+                    } else {
+                        "The focused Track instrument is unavailable in Project Audio.".into()
+                    }
                 }
                 (Mode::Focused, None) => "No focused instrument.".into(),
             };
@@ -177,7 +191,7 @@ impl Routing {
                 Some(Ok(targets)) if !targets.is_empty() => {
                     "Power Project Audio to make available instruments playable.".into()
                 }
-                Some(Ok(_)) => "No enabled numeric instruments are available.".into(),
+                Some(Ok(_)) => "No enabled playable instruments are available.".into(),
                 Some(Err(reason)) => reason,
                 None => "Power Project Audio to make available instruments playable.".into(),
             };
@@ -203,31 +217,49 @@ impl Routing {
         document: &ProjectDocument,
         port: &super::Port,
         channel: u8,
-    ) -> Result<u32, String> {
+    ) -> Result<MidiTarget, String> {
         if !(1..=16).contains(&channel) {
             return Err("Choose a MIDI channel from 1 to 16.".into());
         }
         let Some(targets) = port.live_only_targets() else {
-            return self.resolve(&self.qualified_voice(document)?, channel);
+            return self
+                .resolve(&self.qualified_voice(document)?, channel)
+                .map(MidiTarget::Number);
         };
         let state = self.0.lock().map_err(|_| "MIDI routing is unavailable.")?;
         match (state.mode, &state.target) {
             (Mode::Direct, _) => {
                 let number = u32::from(channel);
                 targets
+                    .orchestra_numeric
                     .contains(&number)
-                    .then_some(number)
+                    .then_some(MidiTarget::Number(number))
                     .ok_or_else(|| format!("Channel {channel} has no input instrument."))
             }
-            (Mode::Focused, Some(FocusedTarget::Orchestra(key))) => document
-                .numeric_input_target(key)
-                .filter(|number| targets.contains(number))
-                .ok_or_else(|| {
-                    "The focused Orchestra assignment is unavailable in Project Audio.".into()
-                }),
-            (Mode::Focused, Some(FocusedTarget::Track(_))) => {
-                Err("Track instruments are unavailable in Project Audio.".into())
+            (Mode::Focused, Some(FocusedTarget::Orchestra(key))) => {
+                match document.orchestra_input_target(key) {
+                    Some(OrchestraInputTarget::Number(number))
+                        if targets.orchestra_numeric.contains(&number) =>
+                    {
+                        Ok(MidiTarget::Number(number))
+                    }
+                    Some(OrchestraInputTarget::Named(name))
+                        if targets.orchestra_named.contains(&name) =>
+                    {
+                        Ok(MidiTarget::Named(name))
+                    }
+                    _ => Err(
+                        "The focused Orchestra assignment is unavailable in Project Audio.".into(),
+                    ),
+                }
             }
+            (Mode::Focused, Some(FocusedTarget::Track(key))) => document
+                .track_input_id(key)
+                .and_then(|id| targets.tracks.get(id).copied())
+                .map(MidiTarget::Number)
+                .ok_or_else(|| {
+                    "The focused Track instrument is unavailable in Project Audio.".into()
+                }),
             (Mode::Focused, None) => Err("No focused instrument.".into()),
         }
     }
@@ -322,7 +354,14 @@ outs aTone, aTone</instrumentText>
         );
 
         let port = super::super::Port::default();
-        let _worker = super::super::Performer::live_only(port.clone(), vec![1, 2]);
+        let _worker = super::super::Performer::live_only(
+            port.clone(),
+            LiveTargets {
+                orchestra_numeric: vec![1, 2],
+                orchestra_named: vec![],
+                tracks: Default::default(),
+            },
+        );
         assert_eq!(
             routing.physical_status(&document, Some(&port)),
             "Routing: Focused Target. No focused instrument."
@@ -340,25 +379,97 @@ outs aTone, aTone</instrumentText>
             "Routing: Direct Channel. Accepts Channels 1, 2."
         );
 
-        let with_track = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue")
-            .replace(
-                "</score>",
-                r#"<trackLayerGroup name="Tracks" uniqueId="tg">
+        let with_track_and_named =
+            include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue")
+                .replace(
+                    "</arrangement>",
+                    r#"<instrumentAssignment arrangementId="Lead" isEnabled="true">
+                    <instrument type="blue.orchestra.GenericInstrument">
+                        <name>Lead</name>
+                        <instrumentText>outs p5, p5</instrumentText>
+                    </instrument>
+                </instrumentAssignment></arrangement>"#,
+                )
+                .replace(
+                    "</score>",
+                    r#"<trackLayerGroup name="Tracks" uniqueId="tg">
                     <tracks><track name="T1" uniqueId="t1">
                         <instrument type="blue.orchestra.GenericInstrument" enabled="true">
                             <instrumentText>outs p5, p5</instrumentText>
                         </instrument>
                     </track></tracks>
                 </trackLayerGroup></score>"#,
-            );
+                );
         let mut track_doc = ProjectDocument::default();
         assert!(
             track_doc
-                .load_xml(&with_track, "track.blue", "midi-routing")
+                .load_xml(&with_track_and_named, "track.blue", "midi-routing")
                 .ok
         );
-        let status = Routing::default().physical_status(&track_doc, None);
-        assert!(!status.contains("Power Project Audio"), "{status}");
-        assert!(status.contains("Track instruments"), "{status}");
+        let track_routing = Routing::default();
+        let status = track_routing.physical_status(&track_doc, None);
+        assert_eq!(
+            status,
+            "Routing: Focused Target. Power Project Audio to make available instruments playable."
+        );
+        let score = track_doc.prepare_live_input().unwrap();
+        let track_port = super::super::Port::default();
+        let _track_worker = super::super::Performer::live_only(
+            track_port.clone(),
+            LiveTargets::from_startup(&score.startup.midi_instrument_targets),
+        );
+        let track_key = track_doc
+            .keyed_score_timeline()
+            .into_iter()
+            .flat_map(|group| group.layers)
+            .find(|layer| layer.name == "T1")
+            .unwrap()
+            .key;
+        track_routing.focus(FocusedTarget::Track(track_key));
+        assert_eq!(
+            track_routing.physical_status(&track_doc, Some(&track_port)),
+            "Routing: Focused Target. Accepts all channels for the focused Track instrument."
+        );
+        assert_eq!(
+            track_routing.resolve_active(&track_doc, &track_port, 1),
+            Ok(MidiTarget::Number(2))
+        );
+        track_routing.set_mode(Mode::Direct);
+        assert_eq!(
+            track_routing.physical_status(&track_doc, Some(&track_port)),
+            "Routing: Direct Channel. Accepts Channel 1."
+        );
+        assert!(
+            track_routing
+                .resolve_active(&track_doc, &track_port, 2)
+                .is_err()
+        );
+
+        track_routing.set_mode(Mode::Focused);
+        let lead = track_doc
+            .instrument_targets()
+            .into_iter()
+            .find(|row| row.arrangement_id == "Lead")
+            .unwrap();
+        let lead_key = track_doc.assignment_key(&lead.id).unwrap();
+        track_routing.focus(FocusedTarget::Orchestra(lead_key));
+        assert_eq!(
+            track_routing.physical_status(&track_doc, Some(&track_port)),
+            "Routing: Focused Target. Accepts all channels for the focused Orchestra assignment."
+        );
+        assert_eq!(
+            track_routing.resolve_active(&track_doc, &track_port, 4),
+            Ok(MidiTarget::Named("Lead".into()))
+        );
+
+        let zero_id = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue")
+            .replace("arrangementId=\"1\"", "arrangementId=\"0\"");
+        let mut zero_doc = ProjectDocument::default();
+        assert!(zero_doc.load_xml(&zero_id, "zero.blue", "midi-routing").ok);
+        let zero_status = Routing::default().physical_status(&zero_doc, None);
+        assert!(
+            !zero_status.contains("Power Project Audio"),
+            "{zero_status}"
+        );
     }
 }

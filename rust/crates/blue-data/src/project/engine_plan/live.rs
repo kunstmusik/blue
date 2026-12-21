@@ -125,10 +125,11 @@ impl EnginePlan {
             .filter(|_| !document.load_failed)
             .filter(|_| document.document == self.document && document.revision >= self.revision)
             .ok_or(LiveControlError::StaleDocument)?;
-        if project.render_start != self.render_start
-            || project.render_end != self.render_end
-            || project.global_sco != self.clock_source.global_score
-            || project.score.timing.active_tempos() != self.clock_source.project_tempos
+        if !self.live_only
+            && (project.render_start != self.render_start
+                || project.render_end != self.render_end
+                || project.global_sco != self.clock_source.global_score
+                || project.score.timing.active_tempos() != self.clock_source.project_tempos)
         {
             return Err(LiveControlError::ClockChanged);
         }

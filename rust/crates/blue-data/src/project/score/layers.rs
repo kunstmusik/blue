@@ -196,6 +196,25 @@ impl ProjectDocument {
         ))
     }
 
+    /// Resolve a focused Track to its durable ID when it has an enabled playable instrument.
+    pub fn track_input_id(&self, key: &LayerKey) -> Option<&str> {
+        let node = target_key(&self.document, key.to_opaque_id().strip_prefix("layer:")?)?;
+        let path = self.identities.score_path(node, Kind::Layer)?;
+        let [group, row] = path.as_slice() else {
+            return None;
+        };
+        let super::Group::Tracks { layers, .. } = self.project()?.score.groups.get(*group)? else {
+            return None;
+        };
+        let track = layers.get(*row)?;
+        let playable = track.instrument.as_ref().is_some_and(|voice| {
+            voice.enabled() && (voice.blue_x7.is_some() || !voice.text.is_empty())
+        });
+        playable
+            .then(|| track.id.as_deref().filter(|id| !id.is_empty()))
+            .flatten()
+    }
+
     pub fn score_layer_targets(&self) -> Vec<ScoreLayerTarget> {
         let Some(project) = self.project() else {
             return vec![];

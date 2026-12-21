@@ -65,10 +65,11 @@ impl BlueData {
                 "Scheduler mixer automation is not supported.",
             ));
         }
-        if self
-            .score
-            .track_instruments()
-            .any(|(_, voice)| voice.enabled())
+        if !live_only
+            && self
+                .score
+                .track_instruments()
+                .any(|(_, voice)| voice.enabled())
         {
             return Err(CompileError::new(
                 "/blueData/score/trackLayerGroup",
@@ -84,8 +85,11 @@ impl BlueData {
                 ),
             ));
         }
-        let (arrangement, opcodes) =
-            self.compile_opcodes(std::borrow::Cow::Borrowed(&self.assignment), None)?;
+        let mut arrangement = std::borrow::Cow::Borrowed(&self.assignment);
+        if live_only {
+            self.prepare_track_instruments(&mut arrangement)?;
+        }
+        let (arrangement, opcodes) = self.compile_opcodes(arrangement, None)?;
         self.validate_automation_bindings(&arrangement)?;
         let mut instruments = orchestra::render(
             &arrangement,
@@ -204,6 +208,21 @@ impl BlueData {
                 Profile::Playback
             },
         )?;
+        if live_only {
+            let emitted_numbers: std::collections::HashSet<String> =
+                enabled_targets.iter().map(u32::to_string).collect();
+            let emitted_names: std::collections::HashSet<&str> = named.iter().copied().collect();
+            startup.midi_instrument_targets.retain(|target| {
+                emitted_numbers.contains(&target.runtime_instrument_id)
+                    || emitted_names.contains(target.runtime_instrument_id.as_str())
+            });
+            startup.manual_channels = startup
+                .parameters
+                .iter()
+                .filter(|p| p.private.is_none() && !p.automation_enabled)
+                .map(|p| p.compilation_var_name.clone())
+                .collect();
+        }
         let reserved = (!live_only
             && !named.is_empty()
             && !self.properties.disk_entire
@@ -308,6 +327,15 @@ impl ProjectDocument {
             events: vec![],
         })
     }
+
+    /// Prepare the parked live-input orchestra together with its live control plan.
+    pub fn prepare_live_input_plan(
+        &self,
+    ) -> Result<(ScheduledScore, crate::project::EnginePlan), CompileError> {
+        let score = self.prepare_live_input()?;
+        let plan = self.bind_live_input_plan(score.startup.clone())?;
+        Ok((score, plan))
+    }
 }
 
 fn append_startup_tables(destination: &mut String, source: &str) {
@@ -405,5 +433,173 @@ outs aTone, aTone</instrumentText>
         );
         let err = document.prepare_live_input().unwrap_err();
         assert!(err.message.contains("Mixer panning"), "{err:?}");
+    }
+
+    #[test]
+    fn live_input_plan_includes_tracks_and_named_targets_excluding_empty_bodies() {
+        let xml = include_str!("../../../../../../fixtures/scheduled-piano-roll.blue")
+            .replace(
+                "</arrangement>",
+                r#"<instrumentAssignment arrangementId="Lead" isEnabled="true">
+                    <instrument type="blue.orchestra.GenericInstrument">
+                        <name>Lead</name>
+                        <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+                    </instrument>
+                </instrumentAssignment>
+                <instrumentAssignment arrangementId="Empty" isEnabled="true">
+                    <instrument type="blue.orchestra.GenericInstrument">
+                        <name>Empty</name>
+                        <instrumentText></instrumentText>
+                    </instrument>
+                </instrumentAssignment></arrangement>"#,
+            )
+            .replace(
+                "</score>",
+                r#"<trackLayerGroup name="Tracks" uniqueId="tg">
+                    <tracks><track name="T1" uniqueId="t1">
+                        <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                            <instrumentText>outs p5, p5</instrumentText>
+                        </instrument>
+                    </track>
+                    <track name="T2" uniqueId="t2">
+                        <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                            <instrumentText></instrumentText>
+                        </instrument>
+                    </track></tracks>
+                </trackLayerGroup></score>"#,
+            );
+        let mut document = ProjectDocument::default();
+        let loaded = document.load_xml(&xml, "targets.blue", "live-input");
+        assert!(loaded.ok, "{loaded:?}");
+        let (score, _plan) = document.prepare_live_input_plan().unwrap();
+        let targets = &score.startup.midi_instrument_targets;
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.kind == "orchestra" && t.runtime_instrument_id == "1")
+        );
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.kind == "orchestra" && t.runtime_instrument_id == "Lead")
+        );
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.kind == "track" && t.track_id.as_deref() == Some("t1"))
+        );
+        assert!(!targets.iter().any(|t| t.runtime_instrument_id == "Empty"));
+        assert!(!targets.iter().any(|t| t.track_id.as_deref() == Some("t2")));
+        assert!(
+            score
+                .startup
+                .csd_text
+                .contains(";@blue-project-performance-targets Lead")
+        );
+        let rows = document.instrument_targets();
+        let lead_key = document
+            .assignment_key(&rows.iter().find(|r| r.arrangement_id == "Lead").unwrap().id)
+            .unwrap();
+        assert_eq!(
+            document.orchestra_input_target(&lead_key),
+            Some(crate::project::OrchestraInputTarget::Named("Lead".into()))
+        );
+        let empty_key = document
+            .assignment_key(
+                &rows
+                    .iter()
+                    .find(|r| r.arrangement_id == "Empty")
+                    .unwrap()
+                    .id,
+            )
+            .unwrap();
+        assert_eq!(document.orchestra_input_target(&empty_key), None);
+    }
+
+    #[test]
+    fn live_input_plan_supports_bsb_mixer_controls_and_gates_with_automated_isolation() {
+        use crate::project::{BsbEdit, MixerEdit, ProjectOperation};
+
+        let xml = include_str!("../../../../../../fixtures/scheduled-parameter-mixer.blue")
+            .replace(
+                "uniqueId=\"source-pan\" min=\"0\" max=\"1\" value=\"0.25\" bdresolution=\"-1\"/>",
+                "uniqueId=\"source-pan\" min=\"0\" max=\"1\" value=\"0.25\" bdresolution=\"-1\" automationEnabled=\"true\"><line version=\"2\" min=\"0\" max=\"1\" bdresolution=\"-1\" rightBound=\"false\"><linePoint x=\"0\" y=\"0.25\"/><linePoint x=\"4\" y=\"0.75\"/></line></parameter>",
+            )
+            .replace(
+                "<score>",
+                "<globalOrcSco><globalSco>t 0 120 4 60</globalSco></globalOrcSco><score>",
+            );
+        let mut document = ProjectDocument::default();
+        let loaded = document.load_xml(&xml, "controls.blue", "live-input");
+        assert!(loaded.ok, "{loaded:?}");
+        let (_score, plan) = document.prepare_live_input_plan().unwrap();
+        let pan = plan
+            .controls
+            .iter()
+            .find(|c| c.parameter_id == "source-pan")
+            .unwrap();
+        assert!(pan.manual_locked);
+        assert!(pan.automation.is_none());
+        let gain = plan
+            .controls
+            .iter()
+            .find(|c| c.parameter_id == "voice-gain")
+            .unwrap();
+        assert!(!gain.manual_locked);
+        let initial = plan.live_state(&document).unwrap();
+
+        let owner = document.instrument_targets()[0].id.clone();
+        document
+            .submit(ProjectOperation::Arrangement(document.arrangement_patch(
+                crate::project::ArrangementEdit::Bsb {
+                    target: owner,
+                    edit: BsbEdit::SetValue {
+                        widget: "voice-knob".into(),
+                        value: 0.25,
+                    },
+                },
+            )))
+            .unwrap();
+        let after_bsb = plan.live_state(&document).unwrap();
+        let delta = initial.update_to(&after_bsb).unwrap();
+        assert_eq!(delta.values.len(), 1);
+        assert_eq!(delta.values[0].parameter_id, "voice-gain");
+        assert_eq!(delta.values[0].value, 0.25);
+
+        let source_channel = document
+            .mixer_snapshot()
+            .channels
+            .into_iter()
+            .find(|c| c.name == "1")
+            .unwrap()
+            .id;
+        document
+            .submit(ProjectOperation::Mixer(document.mixer_patch(
+                MixerEdit::SetChannelLevel {
+                    target: source_channel.clone(),
+                    level: -12.0,
+                },
+            )))
+            .unwrap();
+        let after_fader = plan.live_state(&document).unwrap();
+        let delta = after_bsb.update_to(&after_fader).unwrap();
+        assert_eq!(delta.values.len(), 1);
+        assert_eq!(delta.values[0].parameter_id, "source-level");
+        assert_eq!(delta.values[0].value, -12.0);
+
+        document
+            .submit(ProjectOperation::Mixer(document.mixer_patch(
+                MixerEdit::SetChannelGates {
+                    target: source_channel,
+                    muted: Some(true),
+                    solo: Some(false),
+                },
+            )))
+            .unwrap();
+        let after_mute = plan.live_state(&document).unwrap();
+        let delta = after_fader.update_to(&after_mute).unwrap();
+        assert!(delta.values.is_empty());
+        assert!(delta.gates.is_some());
     }
 }

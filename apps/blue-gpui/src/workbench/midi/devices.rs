@@ -20,7 +20,7 @@ mod macos;
 mod tests;
 
 use crate::{
-    engine::input::{Port, Press, routing::Routing},
+    engine::input::{MidiTarget, Port, Press, routing::Routing},
     settings::MidiPreferenceKey,
 };
 use blue_data::project::ProjectDocument;
@@ -312,7 +312,13 @@ trait Adapter {
 trait Sink {
     type Held;
     fn ready(&self) -> bool;
-    fn press(&self, target: u32, key: u8, pitch: f64, velocity: f64) -> Result<Self::Held, String>;
+    fn press(
+        &self,
+        target: MidiTarget,
+        key: u8,
+        pitch: f64,
+        velocity: f64,
+    ) -> Result<Self::Held, String>;
 }
 
 #[cfg(target_os = "macos")]
@@ -323,7 +329,13 @@ impl Sink for Port {
         Port::ready(self)
     }
 
-    fn press(&self, target: u32, key: u8, pitch: f64, velocity: f64) -> Result<Self::Held, String> {
+    fn press(
+        &self,
+        target: MidiTarget,
+        key: u8,
+        pitch: f64,
+        velocity: f64,
+    ) -> Result<Self::Held, String> {
         self.press_midi(target, key, pitch, velocity)
     }
 }
@@ -376,7 +388,7 @@ fn run<S: Sink>(
     adapter: &mut impl Adapter,
     sink: &S,
     document: &ProjectDocument,
-    resolve: impl Fn(u8) -> Option<u32>,
+    resolve: impl Fn(u8) -> Option<MidiTarget>,
     cancelled: &AtomicBool,
     held: &Mutex<Voices<S::Held>>,
     mut wait: impl FnMut(),

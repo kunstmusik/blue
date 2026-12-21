@@ -1,5 +1,6 @@
 use super::{
-    Adapter, AtomicBool, Message, Ordering, ProjectDocument, Sink, Voices, message, revoke, run,
+    Adapter, AtomicBool, Message, MidiTarget, Ordering, ProjectDocument, Sink, Voices, message,
+    revoke, run,
 };
 use std::{
     collections::VecDeque,
@@ -38,7 +39,16 @@ impl Sink for FakeSink {
         true
     }
 
-    fn press(&self, channel: u32, _key: u8, pitch: f64, velocity: f64) -> Result<Guard, String> {
+    fn press(
+        &self,
+        channel: MidiTarget,
+        _key: u8,
+        pitch: f64,
+        velocity: f64,
+    ) -> Result<Guard, String> {
+        let MidiTarget::Number(channel) = channel else {
+            panic!("unexpected named target: {channel:?}");
+        };
         let mut received = self.0.lock().unwrap();
         let id = received.len();
         received.push(Received::Attack(id, channel, pitch, velocity));
@@ -69,12 +79,17 @@ fn document() -> ProjectDocument {
     document
 }
 
-fn direct_route(document: &ProjectDocument) -> impl Fn(u8) -> Option<u32> + use<> {
+fn direct_route(document: &ProjectDocument) -> impl Fn(u8) -> Option<MidiTarget> + use<> {
     use crate::engine::input::routing::{Mode, Routing};
     let routing = Routing::default();
     routing.set_mode(Mode::Direct);
     let voice = document.midi_input_assignment().unwrap();
-    move |channel| routing.resolve(&voice, channel).ok()
+    move |channel| {
+        routing
+            .resolve(&voice, channel)
+            .ok()
+            .map(MidiTarget::Number)
+    }
 }
 
 fn direct_channel(document: &ProjectDocument) -> u8 {
@@ -412,7 +427,12 @@ fn focused_physical_notes_use_the_same_mapping_and_release_after_focus_and_mode_
         &mut reader,
         &sink,
         &doc,
-        |channel| routing.resolve(&voice, channel).ok(),
+        |channel| {
+            routing
+                .resolve(&voice, channel)
+                .ok()
+                .map(MidiTarget::Number)
+        },
         &AtomicBool::new(false),
         &held,
         || {
@@ -463,7 +483,12 @@ fn ignored_attack_keeps_its_fifo_slot_ahead_of_a_later_sounding_attack() {
         &mut reader,
         &sink,
         &doc,
-        |channel| routing.resolve(&voice, channel).ok(),
+        |channel| {
+            routing
+                .resolve(&voice, channel)
+                .ok()
+                .map(MidiTarget::Number)
+        },
         &AtomicBool::new(false),
         &held,
         || {

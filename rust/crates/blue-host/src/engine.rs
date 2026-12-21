@@ -672,7 +672,7 @@ impl EngineSession {
         score: &blue_data::project::ScheduledScore,
         id: u64,
     ) -> Result<Self, EngineError> {
-        Self::start_scheduled_mode(config, score, id, true)
+        Self::start_scheduled_mode(config, score, None, id, true)
     }
 
     /// Prepare managed project input on a shared host without playing Score.
@@ -681,12 +681,24 @@ impl EngineSession {
         score: &blue_data::project::ScheduledScore,
         id: u64,
     ) -> Result<Self, EngineError> {
-        Self::start_scheduled_mode(config, score, id, false)
+        Self::prepare_input_with_plan(config, score, None, id)
+    }
+
+    /// Prepare managed project input on a shared host with an optional live-only
+    /// control and mixer-gate plan.
+    pub fn prepare_input_with_plan(
+        config: EngineConfig,
+        score: &blue_data::project::ScheduledScore,
+        plan: Option<&blue_data::project::EnginePlan>,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        Self::start_scheduled_mode(config, score, plan, id, false)
     }
 
     fn start_scheduled_mode(
         config: EngineConfig,
         score: &blue_data::project::ScheduledScore,
+        plan: Option<&blue_data::project::EnginePlan>,
         id: u64,
         play_score: bool,
     ) -> Result<Self, EngineError> {
@@ -699,6 +711,24 @@ impl EngineSession {
             } else {
                 Preparation::ManagedInput(score_profile)
             };
+            let (channels, gates) = match plan {
+                Some(plan) => (
+                    plan.controls
+                        .iter()
+                        .map(|p| Control {
+                            name: p.channel.clone(),
+                            initial: p.value,
+                            manual_locked: p.manual_locked,
+                            automation: None,
+                        })
+                        .collect(),
+                    plan.playback
+                        .mixer_gate_bindings
+                        .as_ref()
+                        .map(GateCatalog::from),
+                ),
+                None => (Vec::new(), None),
+            };
             Self::start_worker(
                 config,
                 Pass {
@@ -709,15 +739,15 @@ impl EngineSession {
                 EngineProgram {
                     orchestra: orchestra.to_owned(),
                     score: startup_score.to_owned(),
-                    channels: Vec::new(),
+                    channels,
                 },
-                None,
+                gates,
                 Some(preparation),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (config, score, id, play_score);
+            let _ = (config, score, plan, id, play_score);
             Err(EngineError::UnsupportedPlatform)
         }
     }

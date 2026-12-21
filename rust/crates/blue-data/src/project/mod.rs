@@ -147,7 +147,9 @@ use editing::identity::IdentityIndex;
 pub use editing::identity::{
     AssignmentKey, ClipKey, GroupKey, LayerKey, PianoNoteKey, PlacementKey,
 };
-pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
+pub use editing::{
+    InstrumentEdit, InstrumentTarget, OrchestraInputTarget, ProjectPatch, ScoreTarget,
+};
 pub use operation::{
     ChangeKind, HistoryState, LiveEdit, ProjectChange, ProjectOperation, UndoRecord,
 };

@@ -20,15 +20,65 @@ const PENDING: usize = 64;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Port(Arc<Mutex<Queue>>, Option<u64>);
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MidiTarget {
+    Number(u32),
+    Named(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LiveTargets {
+    pub(crate) orchestra_numeric: Vec<u32>,
+    pub(crate) orchestra_named: Vec<String>,
+    pub(crate) tracks: BTreeMap<String, u32>,
+}
+
+impl LiveTargets {
+    pub(crate) fn from_startup(targets: &[blue_data::project::MidiInstrumentTarget]) -> Self {
+        let mut result = Self::default();
+        for target in targets {
+            match target.kind {
+                "track" => {
+                    if let Some(track_id) = target.track_id.as_deref()
+                        && let Ok(number) = target.runtime_instrument_id.parse::<u32>()
+                        && number > 0
+                    {
+                        result.tracks.insert(track_id.to_owned(), number);
+                    }
+                }
+                _ => {
+                    if let Ok(number) = target.runtime_instrument_id.parse::<u32>()
+                        && number > 0
+                        && number.to_string() == target.runtime_instrument_id
+                    {
+                        result.orchestra_numeric.push(number);
+                    } else if !target.runtime_instrument_id.is_empty() {
+                        result
+                            .orchestra_named
+                            .push(target.runtime_instrument_id.clone());
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.orchestra_numeric.is_empty()
+            && self.orchestra_named.is_empty()
+            && self.tracks.is_empty()
+    }
+}
+
 #[derive(Debug, Default)]
 struct Queue {
     document: Option<(String, u32)>,
     epoch: u64,
     accepting: bool,
-    live_only_targets: Option<Arc<[u32]>>,
+    live_only_targets: Option<Arc<LiveTargets>>,
     panic: bool,
     jobs: Vec<Job>,
-    midi_presses: BTreeMap<(u32, u8), Weak<Press>>,
+    midi_presses: BTreeMap<(MidiTarget, u8), Weak<Press>>,
     evaluation: Option<Evaluation>,
 }
 
@@ -105,6 +155,14 @@ impl Port {
         }
     }
 
+    /// Update the accepted document revision without incrementing the epoch
+    /// or revoking held MIDI presses (used for live control/gate edits).
+    pub(crate) fn advance_revision(&self, document: &blue_data::project::ProjectDocument) {
+        if let Ok(mut q) = self.0.lock() {
+            q.document = Some((document.document_id().to_owned(), document.revision()));
+        }
+    }
+
     pub(crate) fn trigger(&self, batch: blue_data::project::BlueLiveBatch) -> Result<(), String> {
         let notes = batch
             .notes
@@ -133,7 +191,7 @@ impl Port {
         queue.accepting && !queue.panic && self.1.is_none_or(|epoch| epoch == queue.epoch)
     }
 
-    pub(crate) fn live_only_targets(&self) -> Option<Arc<[u32]>> {
+    pub(crate) fn live_only_targets(&self) -> Option<Arc<LiveTargets>> {
         let queue = self.0.lock().ok()?;
         self.accepts(&queue).then_some(())?;
         queue.live_only_targets.clone()
@@ -145,7 +203,12 @@ impl Port {
 
     #[cfg(test)]
     pub(crate) fn press(&self, target: u32, pitch: f64, velocity: f64) -> Result<Press, String> {
-        self.press_notes(vec![midi_note(target, 0, pitch, velocity)])
+        self.press_notes(vec![midi_note(
+            &MidiTarget::Number(target),
+            0,
+            pitch,
+            velocity,
+        )])
     }
 
     /// Aggregate MIDI sources by installed instrument and original MIDI key.
@@ -153,7 +216,7 @@ impl Port {
     /// still own independent note batches through press_notes.
     pub(crate) fn press_midi(
         &self,
-        target: u32,
+        target: MidiTarget,
         key: u8,
         pitch: f64,
         velocity: f64,
@@ -162,7 +225,7 @@ impl Port {
         if !self.accepts(&queue) {
             return Err("Turn on Project Audio and wait for it to be ready.".into());
         }
-        let identity = (target, key);
+        let identity = (target.clone(), key);
         if let Some(held) = queue.midi_presses.get(&identity).and_then(Weak::upgrade)
             && held.active()
         {
@@ -173,7 +236,7 @@ impl Port {
             .retain(|_, press| press.strong_count() > 0);
         let held = Arc::new(Press(Arc::new(AtomicBool::new(true))));
         queue.push(
-            vec![midi_note(target, key, pitch, velocity)],
+            vec![midi_note(&target, key, pitch, velocity)],
             Some(held.0.clone()),
         )?;
         queue.midi_presses.insert(identity, Arc::downgrade(&held));
@@ -277,12 +340,17 @@ impl Port {
     }
 }
 
-fn midi_note(target: u32, key: u8, pitch: f64, velocity: f64) -> ManagedInputNote {
+fn midi_note(target: &MidiTarget, key: u8, pitch: f64, velocity: f64) -> ManagedInputNote {
     // Electron's managed keyboard uses the original MIDI key in p1, so
     // Csound can distinguish held notes even if they map to the same pitch.
-    let instrument = f64::from(target) + f64::from(key.min(127)) / 1000.;
+    let instrument = match target {
+        MidiTarget::Number(number) => {
+            Field::Number(f64::from(*number) + f64::from(key.min(127)) / 1000.)
+        }
+        MidiTarget::Named(name) => Field::Text(name.clone()),
+    };
     ManagedInputNote {
-        instrument: Field::Number(instrument),
+        instrument,
         onset_seconds: 0.,
         duration_seconds: -1.,
         pfields: vec![Field::Number(pitch), Field::Number(velocity)],
@@ -305,11 +373,11 @@ impl Performer {
         Self::start(port, None)
     }
 
-    pub(super) fn live_only(port: Port, targets: Vec<u32>) -> Self {
-        Self::start(port, Some(targets.into()))
+    pub(super) fn live_only(port: Port, targets: LiveTargets) -> Self {
+        Self::start(port, Some(Arc::new(targets)))
     }
 
-    fn start(port: Port, live_only_targets: Option<Arc<[u32]>>) -> Self {
+    fn start(port: Port, live_only_targets: Option<Arc<LiveTargets>>) -> Self {
         if let Ok(mut queue) = port.0.lock() {
             queue.live_only_targets = live_only_targets;
             queue.accepting = true;
@@ -483,19 +551,34 @@ mod tests {
         let port = Port::default();
         let _worker = Performer::new(port.clone());
         let lease = port.lease().unwrap();
-        let virtual_press = lease.press_midi(1, 60, 440., 0.2).unwrap();
-        let hardware_press = lease.press_midi(1, 60, 440., 0.7).unwrap();
+        let virtual_press = lease
+            .press_midi(MidiTarget::Number(1), 60, 440., 0.2)
+            .unwrap();
+        let hardware_press = lease
+            .press_midi(MidiTarget::Number(1), 60, 440., 0.7)
+            .unwrap();
         assert!(Arc::ptr_eq(&virtual_press, &hardware_press));
         assert_eq!(port.0.lock().unwrap().jobs.len(), 1);
         let flag = virtual_press.0.clone();
-        let other_target = lease.press_midi(2, 60, 440., 0.2).unwrap();
-        let other_key = lease.press_midi(1, 61, 440., 0.2).unwrap();
+        let other_target = lease
+            .press_midi(MidiTarget::Number(2), 60, 440., 0.2)
+            .unwrap();
+        let other_key = lease
+            .press_midi(MidiTarget::Number(1), 61, 440., 0.2)
+            .unwrap();
+        let named_voice = lease
+            .press_midi(MidiTarget::Named("Lead".into()), 60, 440., 0.2)
+            .unwrap();
         {
             let queue = port.0.lock().unwrap();
-            assert_eq!(queue.jobs.len(), 3);
+            assert_eq!(queue.jobs.len(), 4);
             assert_eq!(queue.jobs[0].notes[0].instrument, Field::Number(1.060));
             assert_eq!(queue.jobs[1].notes[0].instrument, Field::Number(2.060));
             assert_eq!(queue.jobs[2].notes[0].instrument, Field::Number(1.061));
+            assert_eq!(
+                queue.jobs[3].notes[0].instrument,
+                Field::Text("Lead".into())
+            );
         }
         drop(virtual_press);
         assert!(flag.load(Ordering::Acquire));
@@ -503,13 +586,32 @@ mod tests {
         assert!(!flag.load(Ordering::Acquire));
         assert!(other_target.active());
         assert!(other_key.active());
+        assert!(named_voice.active());
 
-        port.bind(&blue_data::project::ProjectDocument::default());
+        let doc = blue_data::project::ProjectDocument::default();
+        port.advance_revision(&doc);
+        assert!(other_target.active());
+        assert!(other_key.active());
+        assert!(named_voice.active());
+        assert!(lease.ready());
+        assert_eq!(
+            port.0.lock().unwrap().document,
+            Some((doc.document_id().to_owned(), doc.revision()))
+        );
+
+        port.bind(&doc);
         assert!(!other_target.active());
         assert!(!other_key.active());
-        assert!(lease.press_midi(1, 60, 440., 0.2).is_err());
+        assert!(!named_voice.active());
+        assert!(
+            lease
+                .press_midi(MidiTarget::Number(1), 60, 440., 0.2)
+                .is_err()
+        );
         let fresh = port.lease().unwrap();
-        let new_voice = fresh.press_midi(1, 60, 440., 0.2).unwrap();
+        let new_voice = fresh
+            .press_midi(MidiTarget::Number(1), 60, 440., 0.2)
+            .unwrap();
         lease.all_notes_off();
         assert!(new_voice.active());
         fresh.all_notes_off();

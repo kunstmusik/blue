@@ -68,6 +68,10 @@ impl Queue {
         self.lock().notice.take()
     }
 
+    pub(super) fn has_pending(&self) -> bool {
+        !self.lock().pending.is_empty()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Desired> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -75,6 +79,7 @@ impl Queue {
 
 pub(super) struct Live {
     pub(super) epoch: u64,
+    pub(super) live_input: bool,
     plan: Arc<EnginePlan>,
     state: Arc<EngineLiveState>,
     revision: u32,
@@ -86,12 +91,44 @@ impl Live {
     pub(super) fn new(plan: Arc<EnginePlan>, state: EngineLiveState) -> Self {
         Self {
             epoch: 0,
+            live_input: false,
             revision: plan.revision,
             bindings_current: true,
             plan,
             state: Arc::new(state),
             queue: Queue::default(),
         }
+    }
+
+    pub(super) fn new_live_input(
+        plan: Arc<EnginePlan>,
+        state: EngineLiveState,
+        queue: Queue,
+    ) -> Self {
+        Self {
+            epoch: 0,
+            live_input: true,
+            revision: plan.revision,
+            bindings_current: true,
+            plan,
+            state: Arc::new(state),
+            queue,
+        }
+    }
+
+    pub(super) fn advance_unchanged(&mut self, doc: &ProjectDocument) -> bool {
+        let Ok(next) = self.plan.live_state(doc) else {
+            return false;
+        };
+        let Ok(delta) = self.state.update_to(&next) else {
+            return false;
+        };
+        if !delta.values.is_empty() || delta.gates.is_some() {
+            return false;
+        }
+        self.state = Arc::new(next);
+        self.revision = doc.revision();
+        true
     }
 
     pub(super) fn queue(&self) -> Queue {
@@ -242,12 +279,14 @@ impl Player {
         revision: u32,
         targets: Vec<Target>,
     ) -> Option<Preview> {
-        if self.clips_active() {
-            return None;
-        }
         let live = self.live.as_ref()?;
+        let ready = if live.live_input {
+            self.clips_status().is_some_and(|s| s.input.ready())
+        } else {
+            !self.clips_active() && self.position.is_some()
+        };
         if !live.bindings_current
-            || self.position.is_none()
+            || !ready
             || live.plan.document != document
             || live.revision != revision
         {
@@ -279,12 +318,48 @@ impl Player {
     }
 
     pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {
+        if self.live.is_none()
+            && let Some((plan, state, queue)) = self.take_live_input_ready()
+        {
+            self.live = Some(Live::new_live_input(plan, state, queue));
+        }
         if let Some((doc, LiveEdit::ManagedInput)) = edit
             && self.accept_input_revision(doc)
         {
+            if let Some(live) = self.live.as_mut()
+                && live.live_input
+                && !live.advance_unchanged(doc)
+            {
+                self.stop();
+            }
             return;
         }
         if self.clips_active() {
+            if let Some((
+                document,
+                kind @ (LiveEdit::Manual | LiveEdit::Gates | LiveEdit::MixerSendAmount),
+            )) = edit
+                && self.live.as_ref().is_some_and(|live| live.live_input)
+                && self.clips_status().is_some_and(|s| {
+                    s.input.ready()
+                        && s.document == document.document_id()
+                        && s.revision.checked_add(1) == Some(document.revision())
+                })
+            {
+                match self.live.as_mut().unwrap().commit(document, kind) {
+                    Ok(()) => {
+                        self.advance_live_input_revision(document);
+                        return;
+                    }
+                    Err(reason) => {
+                        self.stop();
+                        self.fail(format!(
+                            "{reason} Turn on Project Audio again to hear the committed project."
+                        ));
+                        return;
+                    }
+                }
+            }
             // The launcher owns one compiled graph at the captured revision.
             // A project edit invalidates queued commands and native replies.
             self.stop();

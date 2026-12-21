@@ -22,6 +22,13 @@ pub(super) fn document_id(prefix: &str) -> Result<String, EditError> {
     Ok(format!("{sequence}:{prefix}"))
 }
 
+/// Playable identity of an enabled Orchestra assignment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrchestraInputTarget {
+    Number(u32),
+    Named(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstrumentTarget {
@@ -189,6 +196,26 @@ impl ProjectDocument {
         let slot = self.identities.assignment_slot(node)?;
         let assignment = self.project()?.assignment.iter().nth(slot)?;
         assignment.enabled.then(|| assignment.number()).flatten()
+    }
+
+    /// Resolve a focused authored assignment to its playable numeric or named target.
+    pub fn orchestra_input_target(&self, key: &AssignmentKey) -> Option<OrchestraInputTarget> {
+        let target = key.to_opaque_id();
+        let node = target_key(&self.document, target.strip_prefix("instrument:")?)?;
+        let slot = self.identities.assignment_slot(node)?;
+        let assignment = self.project()?.assignment.iter().nth(slot)?;
+        if !assignment.enabled
+            || (assignment.instrument.blue_x7.is_none() && assignment.instrument.text.is_empty())
+        {
+            return None;
+        }
+        if let Some(number) = assignment.number().filter(|&id| id > 0) {
+            return Some(OrchestraInputTarget::Number(number));
+        }
+        let id = assignment.id.as_str();
+        (id.starts_with(|c: char| c.is_ascii_alphabetic())
+            && id.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()))
+        .then(|| OrchestraInputTarget::Named(id.to_owned()))
     }
 
     pub fn instrument_targets(&self) -> Vec<InstrumentTarget> {
