@@ -12,6 +12,10 @@ export function preparedTrackCases({ add }) {
     new URL('../fixtures/scheduled-track-media.blue', import.meta.url),
     'utf8',
   );
+  const excerpt = readFileSync(
+    new URL('../fixtures/scheduled-track-excerpt.blue', import.meta.url),
+    'utf8',
+  );
   const stereo = {
     kind: 'audio',
     path: '/verified/source.wav',
@@ -39,6 +43,40 @@ export function preparedTrackCases({ add }) {
       ),
     { preparedTrackMedia: { ...stereo, channels: 1 } },
   );
+  add('prepared Track excerpt with nonzero entry and bounded source end', excerpt, {
+    preparedTrackMedia: { ...stereo, frames: 32_000 },
+  });
+  add(
+    'prepared Track excerpt with fixed Score tempo and second-authored onset',
+    excerpt
+      .replace(
+        '<startTime>1</startTime>',
+        '<startTime type="SECONDS"><totalSeconds>0.5</totalSeconds></startTime>',
+      )
+      .replace(
+        '<trackLayerGroup',
+        '<timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext><trackLayerGroup',
+      )
+      .replace(
+        '<audioTiming',
+        '<fadeInType>Slow</fadeInType><fadeOutType>Fast</fadeOutType><audioTiming',
+      ),
+    { preparedTrackMedia: { ...stereo, frames: 32_000 } },
+  );
+  add(
+    'prepared Track excerpt rounds reader seconds independently of note beats',
+    excerpt
+      .replaceAll('48000', '44100')
+      .replace('<renderStartTime>1.25', '<renderStartTime>1')
+      .replace('<renderEndTime>1.625', '<renderEndTime>3')
+      .replace('<totalSeconds>0.503', '<totalSeconds>0.625')
+      .replace('endSeconds="0.628"', 'endSeconds="0.75"')
+      .replace(
+        '<trackLayerGroup',
+        '<timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="97"/></tempoMap></timeContext><trackLayerGroup',
+      ),
+    { preparedTrackMedia: { ...stereo, frames: 32_000 } },
+  );
 }
 
 export function preparedTrackReference(project, { path, channels, sampleRate, frames }) {
@@ -46,7 +84,10 @@ export function preparedTrackReference(project, { path, channels, sampleRate, fr
   const score = prepareSharedScore(project, {
     layoutManifest: {
       observations: new Map([
-        [authored, { filePath: authored, channels, sampleRate, frames, status: 'verified' }],
+        [
+          authored,
+          { filePath: authored, channels, sampleRate, frameCount: frames, status: 'verified' },
+        ],
       ]),
       playbackPaths: new Map([[authored, path]]),
     },

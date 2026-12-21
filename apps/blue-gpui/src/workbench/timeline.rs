@@ -263,6 +263,8 @@ impl Axis {
 pub(super) struct PickScore(pub String);
 impl EventEmitter<PickScore> for Timeline {}
 pub(super) struct InspectObject(pub PlacementKey);
+pub(super) struct InspectTrackClip(pub String);
+impl EventEmitter<InspectTrackClip> for Timeline {}
 impl EventEmitter<InspectObject> for Timeline {}
 
 pub(super) struct Navigate(pub Option<PlacementKey>);
@@ -1036,6 +1038,21 @@ impl Timeline {
                                 StructureMenu::TrackClip { target: id },
                                 cx,
                             )
+                        } else if self.placement_mode() && self.project.read(cx).pending(cx) {
+                            element
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        if this.placement_mode()
+                                            && !this.settle_timeline_draft_on_press(window, cx)
+                                        {
+                                            cx.emit(InspectTrackClip(id.clone()));
+                                        }
+                                    }),
+                                )
+                                .into_any_element()
                         } else {
                             element.into_any_element()
                         }

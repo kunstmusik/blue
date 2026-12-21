@@ -10,12 +10,13 @@ use super::{
 };
 use crate::project::{
     CompileHost, HostReply, HostRequest,
-    audio_clip::SimpleTrackAudio,
+    audio_clip::{AudioClipSpeedMode, BoundedTrackAudio},
+    blue_number,
     host::Session,
     instrument::{Arrangement, GenericInstrument},
     score::ScheduledTrack,
 };
-use crate::time::TimeValue;
+use crate::time::{TimeContext, TimeInput, TimePosition, TimeValue};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -112,8 +113,30 @@ impl ProjectDocument {
         }
         let global_score: Vec<_> = scheduled::orchestra::statements(&data.global_sco).collect();
         let tempo = scheduled::qualify_tempo(&global_score, data.score.timing.active_tempos())?;
+        let bounded_source = track
+            .clip
+            .bounded_source()
+            .filter(|audio| {
+                track.clip.speed_mode() == AudioClipSpeedMode::Original
+                    && audio.source.offset >= 0.
+                    && audio.fades.fade_in == 0.
+                    && audio.fades.fade_out == 0.
+            })
+            .ok_or_else(|| {
+                invalid("Prepared Track Score does not admit audio processing, fades or synchronized excerpts.")
+            })?;
+        let source_end = bounded_source.source_end;
+        let source = &bounded_source.source;
+        // The ordinary excerpt clock is the Score tempo map. A Global Score
+        // tempo statement is only supported by the legacy streaming path.
+        if source_end.is_some() && !global_score.is_empty() {
+            return Err(invalid(
+                "Prepared Track excerpts require the project tempo map.",
+            ));
+        }
         let window = Window::qualify(
             &track,
+            data.score.time_context(),
             data.render_start,
             data.render_end,
             tempo[0].bpm,
@@ -126,9 +149,6 @@ impl ProjectDocument {
                 "Prepared Track Score requires ordinary playback for a mid-clip entry with a non-60 Global Score tempo.",
             ));
         }
-        let source = track.clip.simple_source().ok_or_else(|| {
-            invalid("Prepared Track Score does not admit audio processing, fades or excerpts.")
-        })?;
         if !(0..=2).contains(&source.channels) {
             return Err(invalid(
                 "Prepared Track Score requires an authored channel count of zero, mono or stereo.",
@@ -168,6 +188,22 @@ impl ProjectDocument {
                 "Prepared Track Score requires stable mono or stereo metadata and an absolute source within the native reader budget.",
             ));
         }
+        if let Some(source_end) = source_end {
+            let rate = f64::from(sample_rate);
+            if source_end > frames as f64 / rate {
+                return Err(invalid(
+                    "Recording no longer contains the clip’s source passage.",
+                ));
+            }
+            // Electron rounds the raw excerpt start to a source frame.
+            // Ordinary Rust uses the authored seconds with diskin2. Use a
+            // prepared reader only where these two starts agree.
+            if source.offset != (source.offset * rate).round() / rate {
+                return Err(invalid(
+                    "Prepared Track excerpts require a sample-aligned source start.",
+                ));
+            }
+        }
         let native_frame_limit = f64::from(i32::MAX);
         let rate_ratio = f64::from(sample_rate) / f64::from(output_rate);
         let last_seek = source.offset + (window.rendered_end - 1) as f64 / f64::from(output_rate);
@@ -180,8 +216,15 @@ impl ProjectDocument {
                 "Prepared Track Score seek exceeds the native source cursor range.",
             ));
         }
-        let startup = startup(data, &track, header, outputs, channels)?;
-        let event = window.event(&track, source, path, channels, sample_rate, frames);
+        let startup = startup(
+            data,
+            &track,
+            header,
+            outputs,
+            channels,
+            source_end.is_some(),
+        )?;
+        let event = window.event(&track, bounded_source, path, channels, sample_rate, frames);
         // Includes the complete generated graph with authored routes and
         // initial values. Media identity is established by the host lease.
         let startup_dependency_signature = startup.csd_text.clone();
@@ -214,10 +257,20 @@ fn startup(
     header: String,
     outputs: u32,
     channels: u32,
+    excerpt: bool,
 ) -> Result<RenderCsdResult, CompileError> {
     let post = track_clip_output(Some(&data.mixer), track.id, channels, outputs);
+    // Cut at the same exclusive frame as the native reader binding, even
+    // when Csound rounds p3 to a later control boundary. Counting rounded
+    // frames also avoids accumulation error from a ramp in seconds. p6
+    // includes the native scheduler's offset at a mid-clip entry.
+    let gate = if excerpt {
+        "iClipFrames = round(p7 * sr) - round(p6 * sr)\naClipFrame line 0, 1, sr\naClipGate cmp round(aClipFrame), \"<\", iClipFrames\naChannel1 *= aClipGate\naChannel2 *= aClipGate\n"
+    } else {
+        ""
+    };
     let text = format!(
-        "iSeek = p5 + p6\niWrap = p12\niChannels blueSharedReaderInfo iSeek, iWrap\nif iChannels == {channels} then\naChannel1, aChannel2 blueSharedReader iSeek, iWrap\n{post}\nendif\n"
+        "iSeek = p5 + p6\niWrap = p12\niChannels blueSharedReaderInfo iSeek, iWrap\nif iChannels == {channels} then\naChannel1, aChannel2 blueSharedReader iSeek, iWrap\n{gate}{post}\nendif\n"
     );
     let mut arrangement = Arrangement::default();
     arrangement.append_private(
@@ -276,19 +329,43 @@ struct Window {
 impl Window {
     fn qualify(
         track: &ScheduledTrack<'_>,
+        context: &TimeContext,
         start: f64,
         render_end: f64,
         bpm: f64,
         rate: u32,
     ) -> Result<Self, CompileError> {
         let invalid = |message| CompileError::new(PATH, message);
-        let (TimeValue::Beats(clip_start), TimeValue::Beats(clip_length)) =
-            track.clip.authored_placement()
-        else {
-            return Err(invalid(
-                "Prepared Track Score requires a beat-authored clip.",
-            ));
-        };
+        let seconds_per_beat = 60. / bpm;
+        let (authored_start, authored_duration) = track.clip.authored_placement();
+        let (clip_start, clip_length, seconds) =
+            if let Some(seconds) = track.clip.original_excerpt_seconds() {
+                let start = context
+                    .resolve(TimeInput::Position(TimePosition(authored_start)), None)
+                    .map_err(invalid)?;
+                // Electron computes the reader duration in seconds from the
+                // unformatted beat span, but publishes the note's rounded p3.
+                // At half-frame boundaries the seconds round trip is audible.
+                let beats = seconds / seconds_per_beat;
+                let observed_beats = (start.beats + beats) - start.beats;
+                let invalid_duration =
+                    || invalid("Prepared Track Score requires a finite clip duration.");
+                if !observed_beats.is_finite() {
+                    return Err(invalid_duration());
+                }
+                let note_length = blue_number(observed_beats)
+                    .parse::<f64>()
+                    .map_err(|_| invalid_duration())?;
+                (start.beats, note_length, beats * seconds_per_beat)
+            } else if let (TimeValue::Beats(start), TimeValue::Beats(length)) =
+                (authored_start, authored_duration)
+            {
+                (start, length, length * seconds_per_beat)
+            } else {
+                return Err(invalid(
+                    "Prepared Track Score requires a beat-authored legacy clip.",
+                ));
+            };
         let clip_end = clip_start + clip_length;
         let bounded = render_end >= 0. && (start != 0. || render_end != 0.);
         let end = if bounded { render_end } else { clip_end };
@@ -307,8 +384,6 @@ impl Window {
                 "Prepared Track Score requires a valid render window intersecting the audio clip.",
             ));
         }
-        let seconds_per_beat = 60. / bpm;
-        let seconds = clip_length * seconds_per_beat;
         let frames_per_beat = seconds_per_beat * f64::from(rate);
         let rendered_end = (seconds * f64::from(rate)).round();
         // The native reader rounds its offset and checks it against the
@@ -347,7 +422,7 @@ impl Window {
     fn event(
         &self,
         track: &ScheduledTrack<'_>,
-        source: SimpleTrackAudio<'_>,
+        audio: BoundedTrackAudio<'_>,
         path: String,
         channels: u32,
         sample_rate: u32,
@@ -364,14 +439,14 @@ impl Window {
                 self.clip_start,
                 self.clip_length,
                 0.,
-                source.offset,
+                audio.source.offset,
                 0.,
                 self.seconds,
-                0.,
-                0.,
-                0.,
-                0.,
-                f64::from(u8::from(source.looping)),
+                fade_shape(audio.fades.in_type),
+                audio.fades.fade_in,
+                fade_shape(audio.fades.out_type),
+                audio.fades.fade_out,
+                f64::from(u8::from(audio.source.looping)),
                 0.,
                 1.,
             ],
@@ -383,5 +458,16 @@ impl Window {
             rendered_end: self.rendered_end,
             entry_frame: 0,
         }
+    }
+}
+
+// Csound blue_fade curve IDs used by the shared reader event.
+fn fade_shape(shape: &str) -> f64 {
+    match shape {
+        "Constant Power" => 1.,
+        "S-Curve" => 2.,
+        "Fast" => 3.,
+        "Slow" => 4.,
+        _ => 0.,
     }
 }

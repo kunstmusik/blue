@@ -172,7 +172,7 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 - [Phase 112](specs/desktop-workbench/evidence.md#phase-112-track-clip-editing) covers AudioClip creation, placement, trimming and fades through history with waveform-aligned hit tests.
 - [Phase 113](specs/desktop-workbench/evidence.md#phase-113-track-clip-speed-and-stretching) adds stretching and duration changes. Verify source offsets and timing on reload and compare rendered audio independently from the waveform.
 
-Before extending scheduled media in Phase 127, compare the full AudioClip editor with Electron. Cover the lower waveform editor and preview, explicit source boundaries, direct BPM and seconds entry, legacy clip calibration, fades and cross-Track moves. Evaluate tempo ramps and larger recordings with measured real output. Keep bulk relinking and copy-on-import distinct from editing a linked recording.
+Phase 127 compared Electron’s AudioClip editor and delivered a lower waveform, selected Preview and prepared original-speed excerpts. Follow up with editable source boundaries, direct BPM and seconds entry, legacy clip calibration, waveform zoom, in-panel fades and cross-Track moves. Evaluate tempo ramps and larger recordings with measured real output. Keep bulk relinking and copy-on-import distinct from editing a linked recording.
 
 ### Phase 113.5 cross-platform physical MIDI input
 
@@ -206,7 +206,7 @@ Track direct Score creation, editing and playback separately from library editin
 - [Phase 124](specs/desktop-workbench/evidence.md#phase-124-settings-and-help) covers Program Settings, About and Help.
 - [Phase 125](specs/desktop-workbench/evidence.md#phase-125-code-utilities) covers script consoles, Code Repository and Csound utilities.
 - [Phase 126](specs/desktop-workbench/evidence.md#phase-126-local-controls) covers OSC and MCP.
-- Phase 127 expands remaining live engine profiles and scheduled media after relinking, waveform editing, stretching and offline render checks.
+- [Phase 127](specs/desktop-workbench/evidence.md#phase-127-track-clip-preview-and-scheduled-excerpts) adds selected Track clip preview and scheduled original-speed excerpts. Multiple readers, scheduled stretching and live source replacement remain open.
 - Phase 128 qualifies supported platforms and cumulative desktop workflows. Run physical MIDI, audio, zoom and multi-display checks earlier as hardware permits.
 
 ### Engine references

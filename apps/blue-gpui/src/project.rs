@@ -102,6 +102,7 @@ pub struct ProjectEditor {
     mixer_clipboard: Option<MixerClipboard>,
     piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
+    track_clip: Option<String>,
     pub(crate) draft: Option<Box<Draft>>,
     instrument_tabs: InstrumentTabs,
     pub(crate) message: String,
@@ -124,6 +125,7 @@ impl ProjectEditor {
             mixer_clipboard: None,
             piano_note_clipboard: None,
             inspection: None,
+            track_clip: None,
             message: String::new(),
             prompt: None,
             prompt_epoch: None,
@@ -298,6 +300,10 @@ impl ProjectEditor {
             return None;
         };
         self.history()?.document().score_placement_key(id)
+    }
+
+    pub(crate) fn selected_track_clip(&self) -> Option<&str> {
+        self.track_clip.as_deref()
     }
 
     pub(crate) fn score_selection(&self) -> &[String] {
@@ -594,7 +600,15 @@ impl ProjectEditor {
                 )
             {
                 self.inspection = None;
+                self.track_clip = None;
             } else if changed {
+                if self.track_clip.as_ref().is_some_and(|id| {
+                    self.history()
+                        .and_then(|h| h.document().audio_clip_path(id))
+                        .is_none()
+                }) {
+                    self.track_clip = None;
+                }
                 self.refresh_inspection(outcome.change.as_ref());
             }
             match &outcome.change {

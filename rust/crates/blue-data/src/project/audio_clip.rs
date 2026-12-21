@@ -334,20 +334,6 @@ pub(super) struct BoundedTrackAudio<'a> {
 }
 
 impl AudioClip {
-    pub(super) fn simple_source(&self) -> Option<SimpleTrackAudio<'_>> {
-        (self.excerpt.is_none()
-            && self.processing == Processing::default()
-            && self.fade_in == 0.
-            && self.fade_out == 0.
-            && self.file_start >= 0.)
-            .then_some(SimpleTrackAudio {
-                name: &self.name,
-                channels: self.channels,
-                offset: self.file_start,
-                looping: self.looping,
-            })
-    }
-
     pub(super) fn speed_mode(&self) -> AudioClipSpeedMode {
         self.excerpt
             .as_ref()

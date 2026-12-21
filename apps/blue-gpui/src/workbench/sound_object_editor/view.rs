@@ -19,6 +19,11 @@ impl Render for SoundObjectEditor {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(palette::CANVAS));
+        if !self.has_draft(cx)
+            && let Some(clip) = self.render_track_clip(cx)
+        {
+            return base.child(clip);
+        }
         if self.machine.is_some() {
             return base.child(self.render_machine(window, cx));
         }

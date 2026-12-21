@@ -15,7 +15,7 @@ pub(super) mod line_editing;
 pub use library::ProjectSoundObject;
 pub(super) mod layers;
 pub(super) mod machine;
-mod media;
+pub(super) mod media;
 pub(super) mod nodes;
 mod scheduled_track;
 pub(super) use scheduled_track::ScheduledTrack;

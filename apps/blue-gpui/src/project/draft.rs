@@ -37,6 +37,7 @@ pub(crate) enum Target {
     Score(String),
     Scores(Vec<String>),
     Object(blue_data::project::PlacementKey),
+    TrackClip(String),
     Instrument(String),
 }
 
@@ -410,6 +411,7 @@ impl ProjectEditor {
         match target {
             Target::Score(id) => self.selected_score() == Some(id.as_str()),
             Target::Object(key) => self.inspected_object() == Some(key),
+            Target::TrackClip(id) => self.selected_track_clip() == Some(id.as_str()),
             Target::Scores(ids) => ids
                 .first()
                 .is_none_or(|id| self.selected_score() == Some(id.as_str())),
@@ -422,6 +424,9 @@ impl ProjectEditor {
             && !self.project_code_composing(cx)
             && self.draft.is_some()
             && match target {
+                Target::TrackClip(id) => self
+                    .history()
+                    .is_some_and(|h| h.document().audio_clip_path(id).is_some()),
                 Target::Score(id) => self.session.targets.iter().any(|score| score.id == *id),
                 Target::Object(key) => self
                     .history()
@@ -465,7 +470,10 @@ impl ProjectEditor {
         if self.prompt.is_some() {
             return false;
         }
-        if !self.score_selection().is_empty() || self.inspected_object().is_some() {
+        if !self.score_selection().is_empty()
+            || self.inspected_object().is_some()
+            || self.track_clip.is_some()
+        {
             self.accept_selection(&Target::Scores(Vec::new()), window, cx);
         }
         true
@@ -479,6 +487,23 @@ impl ProjectEditor {
     ) {
         if !self.can_select(target, cx) {
             return;
+        }
+        if let Target::TrackClip(id) = target {
+            if self.matches_target(target) {
+                return;
+            }
+            if self.pending(cx) {
+                self.reset_draft(window, cx);
+            }
+            self.inspection = None;
+            self.session.selected.clear();
+            self.track_clip = Some(id.clone());
+            self.revision += 1;
+            cx.notify();
+            return;
+        }
+        if !matches!(target, Target::Instrument(_)) {
+            self.track_clip = None;
         }
         if let Target::Object(key) = target {
             // Revealing a covered editor for the same object preserves its
@@ -583,16 +608,17 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Track clips have no GenericScore buffer. The timeline restores
-        // the clip handles when it receives the keyed Score projection.
-        if self
+        // Rebind the lower editor as well as the restored clip handles.
+        if let Some(target) = self
             .session
             .selected
             .first()
-            .is_some_and(|id| id.starts_with("clip:"))
+            .filter(|id| id.starts_with("clip:"))
+            .cloned()
         {
             self.session.selected.clear();
             self.reset_draft(window, cx);
+            cx.emit(self.selection(Target::TrackClip(target), cx));
             return;
         }
         // Non-text placements have their own inspector and no GenericScore

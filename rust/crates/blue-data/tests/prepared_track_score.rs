@@ -1,5 +1,6 @@
 use blue_data::project::{HostReply, HostRequest, PreparedTrackScore, ProjectDocument};
 
+const EXCERPT: &str = include_str!("../../../fixtures/scheduled-track-excerpt.blue");
 const TRACK: &str = include_str!("../../../fixtures/scheduled-track-media.blue");
 
 fn document(xml: &str) -> ProjectDocument {
@@ -19,6 +20,10 @@ fn source() -> HostReply {
 }
 
 fn prepare(document: &ProjectDocument) -> PreparedTrackScore {
+    prepare_from(document, source())
+}
+
+fn prepare_from(document: &ProjectDocument, recording: HostReply) -> PreparedTrackScore {
     let mut calls = 0;
     let plan = document
         .prepare_track_score(&mut |request| {
@@ -29,7 +34,7 @@ fn prepare(document: &ProjectDocument) -> PreparedTrackScore {
                     path: "source.wav".into()
                 }
             );
-            Ok(source())
+            Ok(recording.clone())
         })
         .unwrap();
     assert_eq!(calls, 1);
@@ -97,6 +102,86 @@ fn fixed_track_owns_its_half_open_span_and_resolved_source() {
 }
 
 #[test]
+fn original_excerpt_keeps_the_source_offset_and_exclusive_end() {
+    let recording = HostReply::Audio {
+        path: "/verified/source.wav".into(),
+        channels: 2,
+        sample_rate: 32_000,
+        frames: 32_000,
+    };
+    let doc = document(EXCERPT);
+    let plan = prepare_from(&doc, recording.clone());
+    assert_eq!(plan.event.start_beat, 1.);
+    assert_eq!(plan.event.end_beat, 1. + 0.503_f64);
+    assert_eq!(plan.start_beat, 1.25);
+    assert_eq!(plan.end_beat, 1.625);
+    assert_eq!(plan.event.pfields[4..8], [0.125, 0., 0.503, 0.]);
+    assert_eq!(plan.event.pfields[11], 0., "excerpts never wrap");
+    assert_eq!(plan.event.rendered_end, 24_144);
+    assert_eq!(
+        plan.event.entry_frame, 0,
+        "native adds the selected start offset"
+    );
+    assert!(
+        plan.startup
+            .csd_text
+            .contains("aClipGate cmp round(aClipFrame), \"<\", iClipFrames")
+    );
+    assert_eq!(prepare_from(&doc, recording).event.key, plan.event.key);
+}
+
+#[test]
+fn unresolved_excerpt_uses_the_existing_ordinary_path() {
+    let past_end = document(EXCERPT)
+        .prepare_track_score(&mut |_| Ok(source()))
+        .unwrap_err();
+    assert!(past_end.message.contains("source passage"), "{past_end}");
+
+    let faded = EXCERPT.replace("<audioTiming", "<fadeIn>0.1</fadeIn><audioTiming");
+    let sync = EXCERPT.replace(
+        "<subjectiveDuration type=\"SECONDS\"><totalSeconds>0.503</totalSeconds></subjectiveDuration>",
+        "<duration>0.503</duration>",
+    ).replace("mode=\"original\"", "mode=\"sync\" sourceBpm=\"60\"");
+    let processed = EXCERPT.replace(
+        "<audioTiming",
+        "<audioProcessing version=\"1\" reverse=\"true\"/><audioTiming",
+    );
+    let global_tempo = EXCERPT.replace(
+        "<arrangement/>",
+        "<arrangement/><globalOrcSco><globalSco>t 0 60</globalSco></globalOrcSco>",
+    );
+    for (xml, reason) in [
+        (faded, "fades"),
+        (sync, "synchronized"),
+        (processed, "processing"),
+        (global_tempo, "project tempo map"),
+    ] {
+        let error = document(&xml)
+            .prepare_track_score(&mut |_| panic!("must preflight before reading"))
+            .unwrap_err();
+        assert!(error.message.contains(reason), "{error}");
+    }
+
+    let fractional = EXCERPT
+        .replace("<fileStart>0.125", "<fileStart>0.125001")
+        .replace("<totalSeconds>0.503", "<totalSeconds>0.502999");
+    let error = document(&fractional)
+        .prepare_track_score(&mut |_| {
+            Ok(HostReply::Audio {
+                path: "/verified/source.wav".into(),
+                channels: 2,
+                sample_rate: 32_000,
+                frames: 32_000,
+            })
+        })
+        .unwrap_err();
+    assert!(
+        error.message.contains("sample-aligned source start"),
+        "{error}"
+    );
+}
+
+#[test]
 fn linked_dry_mixer_preserves_route_and_allows_wrapped_playback() {
     let xml = TRACK
         .replace("<enabled>false</enabled>", "<enabled>true</enabled>")
@@ -122,7 +207,7 @@ fn unsupported_project_or_window_requests_no_media() {
         (TRACK.replace("<renderStartTime>1.25", "<renderStartTime>2").replace("<renderEndTime>1.625", "<renderEndTime>3"), "render window"),
         (TRACK.replace("<renderEndTime>1.625", "<renderEndTime>1.25000001"), "audible frames"),
         (TRACK.replace("<duration>0.75", "<duration>1e20"), "output frame range"),
-        (TRACK.replace("<looping>", "<fadeIn>0.1</fadeIn><looping>"), "processing, fades or excerpts"),
+        (TRACK.replace("<looping>", "<fadeIn>0.1</fadeIn><looping>"), "processing, fades or synchronized excerpts"),
         (TRACK.replace("<track name=", "<track muted=\"true\" name="), "enabled Track"),
         (TRACK.replace("<arrangement/>", "<arrangement><instrumentAssignment arrangementId=\"1\"><instrument type=\"blue.orchestra.GenericInstrument\"/></instrumentAssignment></arrangement>"), "authored orchestra"),
         (TRACK.replace("<channels>2", "<channels>4"), "mono or stereo output"),

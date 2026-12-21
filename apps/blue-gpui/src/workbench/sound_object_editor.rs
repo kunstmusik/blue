@@ -3,6 +3,7 @@ mod lines;
 pub(super) mod machine;
 mod scripts;
 mod sequencers;
+pub(super) mod track_clip;
 mod view;
 
 use crate::{
@@ -29,6 +30,7 @@ pub(super) enum Request {
     Apply(Scope),
     Test(Scope),
     Machine(machine::Scope, machine::Action),
+    TrackClip(track_clip::Scope, track_clip::Action),
     CommitContent(Scope, SoundObjectContent),
     Browse(Scope),
     CommitLine {
@@ -134,6 +136,7 @@ pub(crate) struct SoundObjectEditor {
     lines: Option<lines::LineState>,
     sequencer: Option<sequencers::State>,
     machine: Option<machine::State>,
+    track_clip: Option<track_clip::State>,
     viewport: CodeViewport,
     host: AnyWindowHandle,
     inputs_host: AnyWindowHandle,
@@ -198,6 +201,7 @@ impl SoundObjectEditor {
             lines: None,
             sequencer: None,
             machine: None,
+            track_clip: None,
             viewport: CodeViewport::default(),
             host: window.window_handle(),
             inputs_host: window.window_handle(),
@@ -229,6 +233,7 @@ impl SoundObjectEditor {
             self.presentation += 1;
             self.cancel_line_drag();
             self.observe_audio(cx);
+            self.prioritize_track_waveform(cx);
             cx.notify();
         }
     }
@@ -256,6 +261,10 @@ impl SoundObjectEditor {
         let next = project.inspected_sound_object();
         let editable = project.can_set_range(cx);
         let editable_changed = std::mem::replace(&mut self.project_editable, editable) != editable;
+        self.sync_track_clip(cx);
+        if editable_changed && self.track_clip.is_some() {
+            cx.notify();
+        }
         if self.sync_machine(editable_changed, window, cx) {
             return;
         }

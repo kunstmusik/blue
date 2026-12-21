@@ -84,6 +84,36 @@ fn close_to(actual: Pixels, expected: Pixels) {
 }
 
 #[gpui::test]
+fn selecting_track_clip_routes_audition_and_reveals_editor_without_editing(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, project, mut view) = open_track(cx);
+    let key = cx.read(|cx| clip(&project, cx).key.to_opaque_id());
+    let pos = bar(&mut view).center();
+    view.simulate_click(pos, Modifiers::default());
+    view.run_until_parked();
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        assert_eq!(editor.selected_track_clip(), Some(key.as_str()));
+        assert!(editor.inspected_object().is_none() && editor.score_selection().is_empty());
+        assert!(!editor.history().unwrap().dirty());
+        // This session has no audio root.
+        assert!(!shell.read(cx).can_audition(cx));
+        assert!(shell.read(cx).score_panel_visible(cx));
+    });
+    let lane = view.debug_bounds("timeline-lane-0-0").unwrap();
+    view.simulate_click(
+        point(lane.left() + px(260.), lane.center().y),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(project.read(cx).selected_track_clip().is_none());
+        assert!(!shell.read(cx).can_audition(cx));
+    });
+}
+
+#[gpui::test]
 fn audio_clip_drag_previews_then_commits_release_once_and_undoes(cx: &mut TestAppContext) {
     let (_dir, _, project, mut view) = open_track(cx);
     let state = |cx: &App| clip(&project, cx);

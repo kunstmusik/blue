@@ -334,6 +334,15 @@ impl Timeline {
         if !gesture.viewport.contains(&event.position) {
             return;
         }
+        if matches!(gesture.handle, Handle::Body)
+            && gesture.preview.is_none()
+            && !gesture
+                .space
+                .past_threshold(event.position.x - gesture.origin)
+        {
+            cx.emit(InspectTrackClip(gesture.target));
+            return;
+        }
         let Some((edit, _, _)) = self.audio_candidate(
             &gesture,
             event.position.x,
@@ -345,8 +354,11 @@ impl Timeline {
         };
         if let Some(history) = self.project.read(cx).history() {
             cx.emit(ProjectOperation::AudioClip(
-                history.document().audio_clip_patch(gesture.target, edit),
+                history
+                    .document()
+                    .audio_clip_patch(gesture.target.clone(), edit),
             ));
+            cx.emit(InspectTrackClip(gesture.target));
         }
     }
 

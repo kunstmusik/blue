@@ -92,8 +92,33 @@ impl Workbench {
             }
             return;
         }
+        if let Request::TrackClip(scope, action) = request {
+            use crate::workbench::sound_object_editor::track_clip::Action;
+            if self.picking
+                || !self.score_panel_in(window, cx)
+                || !self
+                    .score_panel()
+                    .is_some_and(|panel| panel.sound_object == *view)
+                || !view.read(cx).track_scope_current(scope, window, cx)
+            {
+                return;
+            }
+            match action {
+                Action::Preview => self.audition_score_from_clip(scope.clone(), window, cx),
+                Action::Edit(patch) => {
+                    if !self.competing_project_draft(cx) && !self.timeline_renaming(cx) {
+                        self.run_project_command(
+                            ProjectOperation::AudioClip(patch.clone()).into(),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+            return;
+        }
         let scope = match request {
-            Request::Machine(..) => unreachable!("Machine request is handled separately"),
+            Request::Machine(..) | Request::TrackClip(..) => unreachable!("handled separately"),
             Request::Apply(scope)
             | Request::Browse(scope)
             | Request::Test(scope)

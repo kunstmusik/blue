@@ -1,5 +1,5 @@
-//! Isolate selected authored placements without generating any unselected
-//! content. This detached document is owned by the audition playback pass.
+//! Isolate selected Score placements in a detached playback document.
+//! The project orchestra, global score and mixer remain the playback context.
 use super::{Content, Coordinate, Group, Object, SoundLayer, TimeBehavior};
 use crate::project::{
     ProjectDocument,
@@ -55,19 +55,93 @@ impl Span {
 impl ProjectDocument {
     /// Consume a disposable copy of the current project for selected-object
     /// audition. New document authority prevents any captured editor key from
-    /// being applied to this shortened timeline.
+    /// being applied to this shortened timeline. A Track AudioClip is
+    /// previewed individually using its ordinary playback voice.
     pub fn into_audition_snapshot(mut self, targets: &[String]) -> Result<Self, String> {
         if targets.is_empty() {
             return Err("Audition requires a selected Score Object.".into());
         }
         self.compilable().map_err(|error| error.to_string())?;
+        let range = if let [target] = targets
+            && target.starts_with("clip:")
+        {
+            self.retain_audition_clip(target)?
+        } else {
+            self.retain_audition_objects(targets)?
+        };
+        if !range.start.is_finite()
+            || !range.end.is_finite()
+            || range.start < 0.
+            || range.end <= range.start
+        {
+            return Err("Selected Score Objects have no playable render range.".into());
+        }
+        let project = self.current.as_mut().ok_or("No project is loaded.")?;
+        // Electron clears only the retained Score layers. Keep Master,
+        // submix, source and shared definition gates exactly as authored.
+        project.clips = None;
+        project.render_start = range.start;
+        project.render_end = range.end
+            + if project.mixer.enabled {
+                project.mixer.extra
+            } else {
+                0.
+            };
+        if !project.render_end.is_finite() {
+            return Err("Audition range with mixer tail is too long.".into());
+        }
+        project.loop_rendering = false;
+        project.properties.disk_entire = false;
+        self.identities = IdentityIndex::build(project).map_err(|error| error.to_string())?;
+        self.document = document_id("score-audition").map_err(|error| error.to_string())?;
+        self.revision = 0;
+        self.history_state = Default::default();
+        self.next_redo = None;
+        Ok(self)
+    }
+
+    fn retain_audition_clip(&mut self, target: &str) -> Result<Span, String> {
+        let (_, path) = self
+            .placed_clip_address(target)
+            .map_err(|error| error.to_string())?;
+        let [group, layer, item] = path[..] else {
+            return Err("Select a Score Track clip to preview it.".into());
+        };
+        let project = self.current.as_mut().ok_or("No project is loaded.")?;
+        let score = &mut project.score;
+        let clip = score
+            .placed_clip(&path)
+            .ok_or("The selected AudioClip is no longer available.")?;
+        let (start, duration) = clip.bounds(score.time_context())?;
+        let Group::Tracks { layers, .. } = &mut score.groups[group] else {
+            return Err("Select a Score Track clip to preview it.".into());
+        };
+        let track = &mut layers[layer];
+        // Clip identity slots are after the object's backing slots, independent
+        // of the clip's authored interleaving. The retained clip is now first.
+        let (_, clip) = track.audio.swap_remove(item - track.objects.len());
+        track.audio = vec![(0, clip)];
+        track.objects.clear();
+        track.muted = false;
+        track.solo = false;
+        layers.swap(0, layer);
+        layers.truncate(1);
+        score.groups.swap(0, group);
+        score.groups.truncate(1);
+        Ok(Span {
+            start,
+            end: start + duration,
+        })
+    }
+
+    fn retain_audition_objects(&mut self, targets: &[String]) -> Result<Span, String> {
         let mut selected = Selection::default();
         let mut seen = HashSet::new();
         for target in targets {
             let (opaque, kind) = if let Some(group) = target.strip_prefix("group:") {
                 (group, Kind::Group)
             } else if target.starts_with("clip:") {
-                return Err("Audition of AudioClips is unavailable.".into());
+                return Err("Select one AudioClip to preview it individually.".into());
             } else {
                 (
                     target.strip_prefix("placement:").unwrap_or(target),
@@ -123,31 +197,7 @@ impl ProjectDocument {
             project.score.groups.push(group);
         }
 
-        let range = range.ok_or("Selected Score Objects have no playable render range.")?;
-        if range.start < 0. || range.end <= range.start {
-            return Err("Selected Score Objects have no playable render range.".into());
-        }
-        // Electron clears only the retained Score layers. Keep Master,
-        // submix, source and shared definition gates exactly as authored.
-        project.clips = None;
-        project.render_start = range.start;
-        project.render_end = range.end
-            + if project.mixer.enabled {
-                project.mixer.extra
-            } else {
-                0.
-            };
-        if !project.render_end.is_finite() {
-            return Err("Audition range with mixer tail is too long.".into());
-        }
-        project.loop_rendering = false;
-        project.properties.disk_entire = false;
-        self.identities = IdentityIndex::build(project).map_err(|error| error.to_string())?;
-        self.document = document_id("score-audition").map_err(|error| error.to_string())?;
-        self.revision = 0;
-        self.history_state = Default::default();
-        self.next_redo = None;
-        Ok(self)
+        range.ok_or_else(|| "Selected Score Objects have no playable render range.".into())
     }
 }
 

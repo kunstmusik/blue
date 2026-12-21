@@ -4,7 +4,8 @@ use super::ProjectEditor;
 use blue_data::project::{
     ChangeKind, MachineEdit, MachineSound, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch,
     PatternGridProjection, PatternRowChange, PianoNoteKey, PianoRollEdit, PianoRollPatch,
-    PianoRollProjection, PlacementKey, SoundObjectContent, SoundObjectEdit, SoundObjectPatch,
+    PianoRollProjection, PlacementKey, ProjectDocument, SoundObjectContent, SoundObjectEdit,
+    SoundObjectPatch,
 };
 use std::rc::Rc;
 
@@ -176,6 +177,10 @@ impl ProjectEditor {
         }
     }
 
+    pub(crate) fn selected_track_clip_document(&self) -> Option<(&str, &ProjectDocument)> {
+        Some((self.selected_track_clip()?, self.history()?.document()))
+    }
+
     pub(crate) fn inspected_pattern(&self) -> Option<Rc<PatternBinding>> {
         match &self.inspection.as_ref()?.editor {
             ObjectEditor::Pattern(binding) => Some(binding.clone()),
@@ -205,9 +210,11 @@ impl ProjectEditor {
     }
 
     pub(crate) fn has_object_editor(&self) -> bool {
-        self.inspection
-            .as_ref()
-            .is_some_and(|i| !matches!(i.editor, ObjectEditor::Group))
+        self.selected_track_clip().is_some()
+            || self
+                .inspection
+                .as_ref()
+                .is_some_and(|i| !matches!(i.editor, ObjectEditor::Group))
     }
 
     pub(crate) fn inspected_object(&self) -> Option<&PlacementKey> {

@@ -99,6 +99,7 @@ pub use score::machine::editing::{
     MachineEdit, MachineLanguage, MachineOutput, MachineParameter, MachineScoreMode, MachineSound,
     MachineTextChange, MachineTextField,
 };
+pub use score::media::TrackClipDetails;
 pub use score::object_properties::{
     ObjectProperties, ObjectPropertiesKind, ObjectPropertiesPatch, ObjectPropertyEdit, ObjectTime,
 };

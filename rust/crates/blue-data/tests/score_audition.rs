@@ -1,6 +1,9 @@
-use blue_data::project::ProjectDocument;
+use blue_data::project::{
+    CsdOptions, HostReply, HostRequest, ProjectDocument, ProjectOperation, StructureEdit,
+};
 
 const XML: &str = include_str!("../../../fixtures/targets.blue");
+const TRACK_XML: &str = include_str!("../../../fixtures/mixer-track-audio-interleaved.blue");
 
 fn load(xml: &str) -> ProjectDocument {
     let mut document = ProjectDocument::default();
@@ -168,4 +171,152 @@ fn selected_voices_keep_master_mute_and_mixer_tail() {
             .any(|n| n.has_tag_name("muted") && n.text() == Some("true"))
     );
     assert_eq!(range(&snapshot), (0., 7.5, false));
+}
+
+#[test]
+fn clip_preview_keeps_its_excerpt_clock_and_skips_other_track_items() {
+    for (timing, duration, end) in [
+        (
+            "mode=\"original\"",
+            "<subjectiveDuration type=\"SECONDS\"><totalSeconds>0.5</totalSeconds></subjectiveDuration>",
+            7.,
+        ),
+        (
+            "mode=\"sync\" sourceBpm=\"480\"",
+            "<duration>4</duration>",
+            10.,
+        ),
+        (
+            "mode=\"repitch\" sourceBpm=\"480\"",
+            "<duration>4</duration>",
+            10.,
+        ),
+    ] {
+        let xml = TRACK_XML
+            .replace(
+                "<name>Second Mono clip</name><audioFile>mono.wav</audioFile><numChannels>1</numChannels><startTime>6</startTime><duration>1</duration>",
+                &format!(
+                    "<name>Second Mono clip</name><audioFile>selected.wav</audioFile><numChannels>1</numChannels><startTime>6</startTime>{duration}<fileStart>0.25</fileStart><audioTiming version=\"1\" {timing} endSeconds=\"0.75\"/><fadeIn>0.1</fadeIn><fadeOut>0.15</fadeOut>"
+                ),
+            )
+            .replace(
+                "<startTime>4</startTime><subjectiveDuration>1</subjectiveDuration><score>i1 0 1</score>",
+                "<startTime>6</startTime><subjectiveDuration>1</subjectiveDuration><score>not-a-note</score>",
+            );
+        let source = load(&xml);
+        let original = source.project().unwrap().checked_save_xml().unwrap();
+        let timeline = source.keyed_score_timeline();
+        let selected = &timeline[0].layers[0].clips[1];
+        let key = selected.key.to_opaque_id();
+        assert_eq!(selected.slot, 2);
+        let snapshot = source
+            .clone()
+            .into_audition_snapshot(std::slice::from_ref(&key))
+            .unwrap();
+        let retained = snapshot.keyed_score_timeline();
+        let [group] = retained.as_slice() else {
+            panic!("preview should retain only the selected Track group");
+        };
+        let [track] = group.layers.as_slice() else {
+            panic!("preview should retain only the selected Track");
+        };
+        assert!(track.objects.is_empty());
+        let [clip] = track.clips.as_slice() else {
+            panic!("preview should retain only the requested AudioClip");
+        };
+        assert_eq!(clip.slot, 0);
+        assert_eq!(clip.media, selected.media);
+        assert_eq!(clip.start_beat, Some(6.));
+        assert_ne!(clip.key, selected.key);
+        assert_eq!(range(&snapshot), (6., end, false));
+        assert_eq!(source.revision(), 0);
+        assert_eq!(
+            source.project().unwrap().checked_save_xml().unwrap(),
+            original
+        );
+
+        let mut requests = vec![];
+        let plan = snapshot
+            .compile_playback_with_host(
+                false,
+                &Default::default(),
+                CsdOptions::default(),
+                &mut |request| {
+                    requests.push(request);
+                    Ok(HostReply::Audio {
+                        path: "/verified/selected.wav".into(),
+                        channels: 1,
+                        sample_rate: 44100,
+                        frames: 44100,
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            requests,
+            [HostRequest::Audio {
+                path: "selected.wav".into(),
+            }]
+        );
+        let csd = plan.playback.csd_text;
+        assert!(csd.contains("/verified/selected.wav"));
+        assert!(csd.contains("aFadeIn limit aClipTime / 0.1"));
+        assert!(csd.contains("aFadeOut limit"));
+        let event = if end == 7. {
+            "\t0.0\t1\t0.25\t0\t0.5"
+        } else {
+            assert!(csd.contains("SRecording, 0.25, 0, 1"));
+            "\t0.0\t4\t0\t2"
+        };
+        assert!(
+            csd.lines()
+                .any(|line| line.starts_with('i') && line.ends_with(event)),
+            "{csd}"
+        );
+    }
+}
+
+#[test]
+fn clip_preview_rejects_mixed_foreign_and_removed_targets() {
+    let (head, rest) = TRACK_XML.split_once("<mixer ").unwrap();
+    let (_, tail) = rest.split_once("</mixer>").unwrap();
+    let mut source = load(&format!("{head}{tail}"));
+    let timeline = source.keyed_score_timeline();
+    let track = &timeline[0].layers[0];
+    let clip = track.clips[1].key.to_opaque_id();
+    let object = track.objects[0].key.to_opaque_id();
+    assert!(
+        source
+            .clone()
+            .into_audition_snapshot(&[object, clip.clone()])
+            .unwrap_err()
+            .contains("individually")
+    );
+    assert!(
+        load(TRACK_XML)
+            .into_audition_snapshot(std::slice::from_ref(&clip))
+            .unwrap_err()
+            .contains("Invalid AudioClip target")
+    );
+    let change = source
+        .submit(ProjectOperation::Structure(source.structure_patch(
+            StructureEdit::RemoveLayer {
+                layer: track.key.to_opaque_id(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    assert!(
+        source
+            .clone()
+            .into_audition_snapshot(std::slice::from_ref(&clip))
+            .unwrap_err()
+            .contains("Missing AudioClip target")
+    );
+    source.replay(&change.inverse).unwrap();
+    let snapshot = source.into_audition_snapshot(&[clip]).unwrap();
+    assert_eq!(
+        snapshot.keyed_score_timeline()[0].layers[0].clips[0].name,
+        "Second Mono clip"
+    );
 }

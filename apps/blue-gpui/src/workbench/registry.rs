@@ -521,7 +521,7 @@ impl Workbench {
             (PanelKey::Score, _) => self.timeline.as_ref().map(|t| t.read(cx).surface_focus()),
             (PanelKey::ScoreEditor, Playback::Project(project)) => {
                 let p = project.read(cx);
-                if p.inspected_piano_roll().is_some() || p.inspected_pattern().is_some() {
+                if p.has_object_editor() {
                     None
                 } else {
                     p.selected_phrase()

@@ -448,7 +448,7 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 11] {
+    ) -> [Subscription; 12] {
         [
             Self::subscribe_main(
                 cx,
@@ -476,6 +476,20 @@ impl Workbench {
                     {
                         project.update(cx, |p, cx| {
                             p.request_switch(Target::Scores(event.0.clone()), window, cx)
+                        });
+                    }
+                },
+            ),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, _, event: &timeline::InspectTrackClip, window, cx| {
+                    if Self::owns_window(window, cx)
+                        && let Playback::Project(project) = &this.playback
+                    {
+                        project.update(cx, |p, cx| {
+                            p.request_switch(Target::TrackClip(event.0.clone()), window, cx)
                         });
                     }
                 },

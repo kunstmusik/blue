@@ -324,6 +324,9 @@ impl Timeline {
     }
 
     pub(super) fn is_track_copy_target(&self, target: &str, cx: &App) -> bool {
+        if target.starts_with("clip:") && self.audio_gesture.is_none() {
+            return self.project.read(cx).selected_track_clip() == Some(target);
+        }
         self.track_copy_target
             .as_ref()
             .is_some_and(|(key, revision)| {
@@ -350,8 +353,13 @@ impl Timeline {
                 && !modifiers.alt
                 && !modifiers.shift
                 && event.keystroke.key.as_str() == "c"
-                && let Some((target, _)) = &self.track_copy_target
-                && self.is_track_copy_target(target, cx)
+                && let Some(target) = self
+                    .project
+                    .read(cx)
+                    .selected_track_clip()
+                    .map(str::to_owned)
+                    .or_else(|| self.track_copy_target.as_ref().map(|(id, _)| id.clone()))
+                && self.is_track_copy_target(&target, cx)
             {
                 cx.stop_propagation();
                 self.clipboard_command(ScoreClipboardRequest::Copy, vec![target.clone()], cx);

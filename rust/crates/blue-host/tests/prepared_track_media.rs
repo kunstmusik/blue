@@ -3,17 +3,19 @@
 
 use blue_data::project::{CsdOptions, ProjectDocument};
 use blue_host::{
-    Options, TrackMediaPreparationError, compile_playback_observed,
+    Options, TrackMediaPreparationError, compile_observed, compile_playback_observed,
     engine::{EngineConfig, EngineError, EngineSession, ScheduledTransport},
     prepare_track_media,
 };
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const RATE: u32 = 48_000;
+const EXCERPT: &str = include_str!("../../../fixtures/scheduled-track-excerpt.blue");
 const FIXTURE: &str = include_str!("../../../fixtures/scheduled-track-media.blue");
 
 struct CaptureDirectory(PathBuf);
@@ -55,12 +57,12 @@ impl Drop for CaptureDirectory {
     }
 }
 
-fn document(mixer: bool) -> ProjectDocument {
+fn document(fixture: &str, mixer: bool) -> ProjectDocument {
     let mut doc = ProjectDocument::default();
     let xml = if mixer {
-        FIXTURE.replace("<enabled>false</enabled>", "<enabled>true</enabled>")
+        fixture.replace("<enabled>false</enabled>", "<enabled>true</enabled>")
     } else {
-        FIXTURE.into()
+        fixture.into()
     };
     let loaded = doc.load_xml(&xml, "prepared-track.blue", "prepared-track");
     assert!(loaded.ok, "{loaded:?}");
@@ -114,7 +116,7 @@ fn stereo(path: &Path) -> Vec<[f64; 2]> {
 fn prepared_track_media_requires_authorized_recording() {
     let root = CaptureDirectory::new();
     fs::write(root.0.join("source.wav"), wave(1)).unwrap();
-    let doc = document(false);
+    let doc = document(FIXTURE, false);
     let mut expired = root.options();
     expired.timeout = Duration::ZERO;
     assert!(matches!(
@@ -149,7 +151,7 @@ fn prepared_track_media_matches_linked_pcm_and_rejects_same_size_replacement() {
     let replaced = wave(-1);
     assert_eq!(replaced.len(), initial.len());
     fs::write(&source, &initial).unwrap();
-    let doc = document(true);
+    let doc = document(FIXTURE, true);
     let options = root.options();
     let prep = prepare_track_media(&doc, &options).unwrap();
 
@@ -242,4 +244,87 @@ fn prepared_track_media_matches_linked_pcm_and_rejects_same_size_replacement() {
     assert_ne!(replay.launch_name(), launch);
     replay.stop().unwrap();
     assert_eq!(fs::read(source).unwrap(), initial);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn prepared_excerpt_matches_linked_disk_pcm_and_stops_at_source_end() {
+    let root = CaptureDirectory::new();
+    let source = wave(1);
+    fs::write(root.0.join("source.wav"), &source).unwrap();
+    let doc = document(EXCERPT, true);
+    let options = root.options();
+    let prepared = prepare_track_media(&doc, &options).unwrap();
+    let ordinary = compile_playback_observed(&doc, &options, CsdOptions::default())
+        .0
+        .unwrap();
+    assert!(prepared.matches_plan(&ordinary));
+
+    let offline = compile_observed(&doc, true, &options).0.unwrap();
+    let input = root.0.join("linked.csd");
+    let output = root.0.join("linked.raw");
+    fs::write(&input, offline).unwrap();
+    let result = Command::new(root.config(None).executable)
+        .current_dir(&root.0)
+        .args(["--run-csound", "--", "-h", "-s", "-o"])
+        .arg(&output)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let disk = fs::read(output).unwrap();
+    let path = root.0.join("excerpt.pcm");
+    let mut session =
+        EngineSession::start_track_media(root.config(Some(&path)), &prepared, 1).unwrap();
+    // Let the selected range finish, including its silence after source end.
+    std::thread::sleep(Duration::from_millis(500));
+    let state = session.scheduled_state().unwrap();
+    assert_eq!(state.transport, ScheduledTransport::Completed);
+    assert_eq!(state.beat, 1.625);
+    assert_eq!(state.frame - state.origin_frame, 17_984);
+    session.stop().unwrap();
+    let blocks = stereo(&path);
+    let captured = &blocks[state.origin_frame as usize..];
+    // 0.125 s source start plus the 0.25 s timeline entry. The source
+    // is active after 0.628 s, so continued reading would be audible.
+    let start = 18_000;
+    let end = 30_144;
+    let frames = end - start;
+    assert!(captured.len() >= 17_984);
+    for (frame, channels) in captured[..frames].iter().enumerate() {
+        for (channel, actual) in channels.iter().enumerate() {
+            let source_offset = 44 + (start + frame) * 4 + channel * 2;
+            let disk_offset = frame * 4 + channel * 2;
+            let signal =
+                i16::from_le_bytes(source[source_offset..source_offset + 2].try_into().unwrap());
+            let linked = i16::from_le_bytes(disk[disk_offset..disk_offset + 2].try_into().unwrap());
+            assert_eq!(
+                *actual,
+                f64::from(signal) / 32768.,
+                "frame {frame}, channel {channel}"
+            );
+            assert_eq!(
+                linked, signal,
+                "linked disk frame {frame}, channel {channel}"
+            );
+        }
+    }
+    assert!(
+        captured[frames..]
+            .iter()
+            .flatten()
+            .all(|&sample| sample == 0.)
+    );
+    let disk_end = 17_984 * 4;
+    // The stock gate advances a ramp in seconds and can round the
+    // endpoint by one frame. Compare every common audible frame above.
+    assert!(
+        disk[(frames + 1) * 4..disk_end]
+            .iter()
+            .all(|&byte| byte == 0)
+    );
 }

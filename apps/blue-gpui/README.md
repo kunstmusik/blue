@@ -379,7 +379,7 @@ layer group sources and library references are separate.
 
 Choose **Test** in GenericScore, PianoRoll or PatternObject to inspect the generated score text without starting playback. In a GenericScore editor you can also use **Cmd/Ctrl+T**.
 
-Select SoundObjects in the Score and choose **Playback → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. Stop the launcher or Project Audio first. AudioClips, Pattern layer sources and scaled or repeated parent groups are unavailable for this command.
+Select SoundObjects in the Score and choose **Playback → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. Stop the launcher or Project Audio first. A single Track AudioClip can also be auditioned with an authorized recording. Pattern layer sources and scaled or repeated parent groups remain unavailable for this command.
 
 For individual notes, turn on **Project Audio** and press a pitch in the Piano Roll header. Release the pointer or press Escape to end the note. This requires an instrument available to Project Audio.
 
@@ -1052,6 +1052,8 @@ stereo Track clips can loop over the original source. Playback can start
 within a loop. Ordinary Score playback also supports bounded excerpts and
 fades. Missing or changed files can prevent playback. Review **Output** for
 details. Mixer panning supports one or two project outputs.
+
+Click a Track clip to open the lower Score Object Editor. With audio folder access, it shows the full recording and the portion in use. Use **Preview** to hear the selected placement with project-wide setup, and the transport Stop control to finish early. Apply or discard pending edits first. Timing and fade values are displayed here. Edit them with the Score handles. Eligible original-speed excerpts can use the prepared Track reader.
 
 To stretch a WAV added with **Add AudioClip…**, right-click the clip,
 choose **Fit to Beats…**, enter a positive beat count and choose **Fit**.

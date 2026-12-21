@@ -10,12 +10,39 @@ use crate::project::{
     editing::{identity::Kind, target_key},
     mixer::Entry,
 };
+use crate::time::TimeValue;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 
+/// The authored timing and source of one placed Track clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackClipDetails {
+    pub start: TimeValue,
+    pub duration: TimeValue,
+    pub elapsed_seconds: Option<f64>,
+    pub media: AudioClipMediaView,
+}
+
 impl ProjectDocument {
+    pub fn track_clip_details(&self, target: &str) -> Option<TrackClipDetails> {
+        let (_, path) = self.placed_clip_address(target).ok()?;
+        let score = &self.project()?.score;
+        let clip = score.placed_clip(&path)?;
+        let context = score.time_context();
+        let (start, duration) = clip.authored_placement();
+        let elapsed_seconds = clip.bounds(context).ok().map(|(beat, length)| {
+            context.seconds_at_beat(beat + length) - context.seconds_at_beat(beat)
+        });
+        Some(TrackClipDetails {
+            start,
+            duration,
+            elapsed_seconds: elapsed_seconds.filter(|value| value.is_finite() && *value >= 0.),
+            media: clip.media_view(),
+        })
+    }
+
     /// Resolve one current Track placement, including a newly restored clip.
     pub fn audio_clip_path(&self, target: &str) -> Option<&str> {
         let (_, path) = self.placed_clip_address(target).ok()?;
