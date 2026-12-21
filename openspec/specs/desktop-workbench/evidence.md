@@ -1184,6 +1184,8 @@ Compared Electron OscSettings.tsx and the local services against [the original s
 
 Four desktop control tests exercise project retirement, modal rejection and ordered UDP bundle processing, same-port queue discard, replacement bind failure, paging, receipt and body exclusion. The [host checks](../host-execution/evidence.md#phase-155-local-control-and-score-inspection) cover the wire contract. No additional write or execution capabilities.
 
+An integration rerun exposed a race between sending a UDP packet and its delivery. The restart test now reads the first of two bundled commands to establish that the second is queued. The host test separately waits for unread datagrams with `peek_from`. All four desktop control cases passed and the corrected restart case passed 20 consecutive runs. Listener behavior is unchanged.
+
 ## Phase 156 Project menus and shortcuts
 
 At d27b111ac plus this change the running Electron menu reported File → Close Project (Shift+Cmd+W), Project → Render/Stop Project (F9) and Toggle Loop Rendering (CmdOrCtrl+L). GPUI now places these commands and marker navigation in the corresponding menus. The shared native check updater follows Project. Cmd/Ctrl+R retains its separate toolbar behavior. Brackets navigate only while Score owns focus so code editors can type them. Desktop Blue still uses one native window per project and has separate audition ownership.

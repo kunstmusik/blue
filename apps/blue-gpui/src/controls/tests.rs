@@ -197,8 +197,28 @@ fn osc_restart_preserves_the_listener_on_bind_failure_and_drops_old_input(cx: &m
         assert!(status(Service::Osc, cx).error.is_some());
 
         let send = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        send.send_to(b"/score/rewind\0\0\0,\0\0\0", (Ipv4Addr::LOCALHOST, port))
-            .unwrap();
+        // A successful UDP send does not mean the listener has received it.
+        // Consume the first command so the second is provably pending at restart.
+        let mut bundle = b"#bundle\0\0\0\0\0\0\0\0\x01".to_vec();
+        let rewind = b"/score/rewind\0\0\0,\0\0\0";
+        for _ in 0..2 {
+            bundle.extend((rewind.len() as u32).to_be_bytes());
+            bundle.extend(rewind);
+        }
+        send.send_to(&bundle, (Ipv4Addr::LOCALHOST, port)).unwrap();
+        let listener = cx.global::<Services>().osc.as_ref().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if let Some(command) = listener.next_command() {
+                assert_eq!(command, blue_host::osc::Command::ScoreRewind);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "No OSC bundle received"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(restart_osc(port, cx));
         assert!(status(Service::Osc, cx).error.is_none());
         assert!(poll(&token, cx));
