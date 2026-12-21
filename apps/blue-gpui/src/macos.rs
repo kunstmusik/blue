@@ -1,7 +1,7 @@
 //! AppKit integration for native menu state and the Dock Quit guard.
 use crate::{
     Workbench,
-    menus::{FOLLOW_PLAYBACK, LOOP_RENDERING, PLAYBACK_MENU, PlaybackChecks},
+    menus::{PLAYBACK_MENU, PlaybackChecks},
 };
 use gpui_kit::AsyncApp;
 use objc2::{
@@ -26,10 +26,7 @@ pub(crate) fn sync_playback_checks(checks: PlaybackChecks) {
     };
 
     // Rebuilding the menu appends to GPUI's action table. Keep the installed items.
-    for (title, checked) in [
-        (FOLLOW_PLAYBACK, checks.follow),
-        (LOOP_RENDERING, checks.looping),
-    ] {
+    for (title, checked) in checks.native_items() {
         if let Some(item) = playback.itemWithTitle(&NSString::from_str(title)) {
             item.setState(if checked {
                 NSControlStateValueOn

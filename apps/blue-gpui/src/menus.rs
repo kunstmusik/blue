@@ -14,16 +14,29 @@ use gpui_kit::{
 use std::rc::Rc;
 
 pub(crate) const PLAYBACK_MENU: &str = "Playback";
+pub(crate) const FOLLOW_ON_START: &str = "Enable follow playback on render start";
 pub(crate) const FOLLOW_PLAYBACK: &str = "Follow Playback";
 pub(crate) const LOOP_RENDERING: &str = "Loop Rendering";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PlaybackChecks {
     pub follow: bool,
+    pub follow_on_start: bool,
     pub looping: bool,
 }
 
 impl Global for PlaybackChecks {}
+
+#[cfg(any(target_os = "macos", test))]
+impl PlaybackChecks {
+    pub(crate) fn native_items(self) -> [(&'static str, bool); 3] {
+        [
+            (FOLLOW_PLAYBACK, self.follow),
+            (FOLLOW_ON_START, self.follow_on_start),
+            (LOOP_RENDERING, self.looping),
+        ]
+    }
+}
 
 /// Only the active workbench publishes state to the shared macOS menu.
 pub(crate) fn sync_native(checks: PlaybackChecks, cx: &mut App) {
@@ -71,6 +84,8 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
             MenuItem::action("Discard Draft", crate::DiscardProject),
         ]),
         Menu::new("Project").items([
+            MenuItem::action("Generate CSD to Screen", crate::ShowDiskCsd),
+            MenuItem::action("Generate Realtime CSD to Screen", crate::ShowRealtimeCsd),
             MenuItem::action("Generate CSD to File", crate::ExportGeneratedCsd),
             MenuItem::action("Add Marker", crate::AddMarker),
         ]),
@@ -93,6 +108,8 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
             MenuItem::action("Next Marker", crate::NextMarker),
             MenuItem::action("Rewind to Start", crate::Rewind),
             MenuItem::action(FOLLOW_PLAYBACK, crate::ToggleFollow).checked(checks.follow),
+            MenuItem::action(FOLLOW_ON_START, crate::ToggleFollowOnStart)
+                .checked(checks.follow_on_start),
             MenuItem::action(LOOP_RENDERING, crate::ToggleLoop).checked(checks.looping),
             MenuItem::separator(),
             MenuItem::action("Edit Tempo Map…", crate::EditTempoMap),
@@ -104,6 +121,7 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
         )]),
         Menu::new("Tools").items([
             MenuItem::action("Code Repository Editor", crate::OpenCodeRepository),
+            MenuItem::action("Effects Library", crate::OpenEffectsLibrary),
             MenuItem::action("Blue Share", crate::OpenBlueShare),
             MenuItem::action("FTable Converter", crate::OpenFTableConverter),
             MenuItem::action(".csound7rc Editor", crate::OpenCsoundOptions),
@@ -247,6 +265,7 @@ fn popup_items(
             } => {
                 let disabled = disabled || !actions.iter().any(|a| a.partial_eq(&*action));
                 if action.as_any().is::<crate::ToggleFollow>()
+                    || action.as_any().is::<crate::ToggleFollowOnStart>()
                     || action.as_any().is::<crate::ToggleLoop>()
                 {
                     menu.menu_with_check_and_disabled(name, checked, action, disabled)

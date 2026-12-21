@@ -183,3 +183,29 @@ fn service_fields_and_disabled_actions_do_not_create_a_saved_settings_draft(
     assert!(cx.read(|cx| cx.windows().is_empty()));
     assert_eq!(cx.read(current), saved);
 }
+
+#[gpui::test]
+fn playback_draft_preserves_a_follow_change_from_another_window(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    click(&mut view, "settings-playback");
+    click(&mut view, "settings-follow-on-start");
+    cx.read(|cx| {
+        assert!(!settings.read(cx).draft(cx).follow_on_start);
+        assert!(current(cx).follow_on_start);
+    });
+    cx.update(|cx| super::save_follow(false, true, cx).unwrap());
+    view.run_until_parked();
+    cx.read(|cx| {
+        let draft = settings.read(cx).draft(cx);
+        assert!(!draft.follow);
+        assert!(!draft.follow_on_start);
+        assert_eq!(super::follow_preferences(cx), (false, true));
+    });
+    click(&mut view, "settings-apply");
+    cx.update(|cx| super::store::install_at(path, cx));
+    assert_eq!(cx.read(super::follow_preferences), (false, false));
+}

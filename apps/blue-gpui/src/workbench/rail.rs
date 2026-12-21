@@ -467,6 +467,8 @@ mod tests {
 
     #[gpui::test]
     fn outside_press_reaches_the_toolbar_and_close_removes_the_rail_item(cx: &mut TestAppContext) {
+        let profile = tempfile::tempdir().unwrap();
+        cx.update(|cx| crate::settings::install_at(profile.path().join("settings.json"), cx));
         let (_dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
         let output = minimize(&shell, &mut view, PanelKey::Output);
         click(&mut view, OUTPUT);

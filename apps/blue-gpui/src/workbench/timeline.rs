@@ -39,6 +39,7 @@ pub(super) use selection::{ClipboardCommand, LibraryPaste, ScoreClipboardRequest
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::{Arc, atomic::AtomicBool},
 };
 pub(super) use structure::FreezeRequest;
 use structure::StructureMenu;
@@ -313,6 +314,8 @@ pub(super) struct Timeline {
     pub(super) roll_draft: bool,
     pub(super) mixer_draft: bool,
     pub(super) follow_playhead: bool,
+    saved_follow: bool,
+    follow_session: Option<Arc<AtomicBool>>,
     project: Entity<ProjectEditor>,
     groups: Vec<TimelineGroup>,
     track_addresses: crate::workbench::clips::transfer::TrackAddresses,
@@ -352,7 +355,59 @@ struct Section<'a> {
     layers: &'a [TimelineLayer],
 }
 
+// A confirmed Score session can temporarily override the saved preference.
+// The same run may briefly have no clock between loop passes.
+fn score_follow_change(
+    previous: &mut Option<Arc<AtomicBool>>,
+    observed: Option<(Arc<AtomicBool>, bool)>,
+    (follow, on_start): (bool, bool),
+) -> Option<bool> {
+    if let Some((run, confirmed)) = observed {
+        if previous
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &run))
+        {
+            return None;
+        }
+        if confirmed {
+            *previous = Some(run);
+            return Some(follow || on_start);
+        }
+    }
+    previous.take().map(|_| follow)
+}
+
 impl Timeline {
+    pub(super) fn set_follow_playhead(&mut self, enabled: bool, cx: &mut Context<Self>) -> bool {
+        if self.follow_playhead == enabled {
+            return false;
+        }
+        self.follow_playhead = enabled;
+        cx.notify();
+        true
+    }
+
+    pub(super) fn observe_score_follow(
+        &mut self,
+        observed: Option<(Arc<AtomicBool>, bool)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        score_follow_change(
+            &mut self.follow_session,
+            observed,
+            crate::settings::follow_preferences(cx),
+        )
+        .is_some_and(|enabled| self.set_follow_playhead(enabled, cx))
+    }
+
+    fn sync_saved_follow(&mut self, cx: &mut Context<Self>) {
+        let (follow, _) = crate::settings::follow_preferences(cx);
+        if self.saved_follow != follow {
+            self.saved_follow = follow;
+            self.set_follow_playhead(follow, cx);
+        }
+    }
+
     fn inline_draft_blocked(&self, cx: &App) -> bool {
         self.roll_draft
             || self.mixer_draft
@@ -447,12 +502,16 @@ impl Timeline {
             cx.notify();
         })
         .detach();
+        crate::settings::observe_follow(cx, Self::sync_saved_follow).detach();
+        let (saved_follow, _) = crate::settings::follow_preferences(cx);
         Self {
             #[cfg(test)]
             work: TimelineWork::default(),
             owner,
             player,
-            follow_playhead: crate::settings::current(cx).follow,
+            follow_playhead: saved_follow,
+            saved_follow,
+            follow_session: None,
             roll_draft: false,
             mixer_draft: false,
             gesture: None,
@@ -1509,3 +1568,62 @@ impl Render for Timeline {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod follow_tests {
+    use super::{Arc, score_follow_change};
+
+    #[test]
+    fn startup_confirmation_is_once_per_score_run_and_end_restores_saved_follow() {
+        let mut current = None;
+        let run = Arc::default();
+        let attempt = |confirmed| Some((Arc::clone(&run), confirmed));
+        assert_eq!(
+            score_follow_change(&mut current, attempt(false), (false, true)),
+            None
+        );
+        assert_eq!(score_follow_change(&mut current, None, (false, true)), None);
+        assert_eq!(
+            score_follow_change(&mut current, attempt(true), (false, true)),
+            Some(true)
+        );
+        // A loop gap or another update in the same run cannot reapply the rule.
+        assert_eq!(
+            score_follow_change(&mut current, attempt(false), (false, true)),
+            None
+        );
+        assert_eq!(
+            score_follow_change(&mut current, attempt(true), (false, true)),
+            None
+        );
+        assert_eq!(
+            score_follow_change(&mut current, None, (false, true)),
+            Some(false)
+        );
+        assert_eq!(score_follow_change(&mut current, None, (false, true)), None);
+        // A Score can leave and rejoin the same parked audio session.
+        assert_eq!(
+            score_follow_change(&mut current, attempt(true), (false, false)),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn rapid_replacement_restores_saved_follow_while_new_run_is_pending() {
+        let mut current = Some(Arc::default());
+        let next = Arc::default();
+        assert_eq!(
+            score_follow_change(
+                &mut current,
+                Some((Arc::clone(&next), false)),
+                (false, true)
+            ),
+            Some(false)
+        );
+        assert!(current.is_none());
+        assert_eq!(
+            score_follow_change(&mut current, Some((next, true)), (true, false)),
+            Some(true)
+        );
+    }
+}

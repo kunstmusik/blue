@@ -562,6 +562,23 @@ fn select_shared(
 }
 
 impl Player {
+    /// A Score run is confirmed by engine observations. A missing clock
+    /// within the same ordinary run can be a loop boundary or startup.
+    pub(crate) fn score_follow_session(&self) -> Option<(Arc<AtomicBool>, bool)> {
+        let run = self.server.as_ref()?;
+        if run.audition.is_some() {
+            return None;
+        }
+        if let Some(status) = self.clips_status() {
+            return status
+                .state
+                .as_ref()?
+                .score_participating
+                .then(|| (run.cancelled.clone(), true));
+        }
+        Some((run.cancelled.clone(), self.elapsed().is_some()))
+    }
+
     pub(crate) fn start_audition(
         &mut self,
         plan: Arc<EnginePlan>,
@@ -707,6 +724,38 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn score_follow_requires_confirmed_playback_and_excludes_audition() {
+        let mut player = Player::default();
+        assert!(player.score_follow_session().is_none());
+        player.prepare();
+        assert!(player.score_follow_session().is_none());
+        player.stop();
+        let cancelled = Arc::default();
+        player.server = Some(Run {
+            audition: None,
+            schedule: None,
+            launcher: None,
+            cancelled: Arc::clone(&cancelled),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        let (identity, confirmed) = player.score_follow_session().unwrap();
+        assert!(Arc::ptr_eq(&identity, &cancelled));
+        assert!(!confirmed);
+        player.set_test_elapsed(Some(0.));
+        assert!(player.score_follow_session().unwrap().1);
+
+        player.server.as_mut().unwrap().audition = crate::project::ProjectEditor::untitled()
+            .transport()
+            .cloned();
+        assert!(player.score_follow_session().is_none());
+        player.stop();
+        assert!(player.score_follow_session().is_none());
+    }
+
     use blue_data::project::ProjectDocument;
 
     #[test]

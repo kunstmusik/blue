@@ -72,6 +72,24 @@ fn snapshot() -> Snapshot {
 }
 
 #[gpui::test]
+fn effects_library_command_reuses_the_project_library_and_updates_filter(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) =
+        crate::test_support::open_score(cx, crate::test_support::SINE, true);
+    let panel = view.update(|_, cx| shell.read(cx).library_panels().unwrap().user.clone());
+    for _ in 0..2 {
+        view.dispatch_action(crate::OpenEffectsLibrary);
+        view.run_until_parked();
+        view.update(|_, cx| {
+            assert_eq!(panel, shell.read(cx).library_panels().unwrap().user);
+            assert_eq!(
+                panel.read(cx).filter,
+                Some(blue_host::libraries::LibraryType::Effect)
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn library_store_opens_only_on_activation_and_tests_need_explicit_paths(cx: &mut TestAppContext) {
     let (panel, mut view) = setup(cx);
     view.update(|window, cx| {

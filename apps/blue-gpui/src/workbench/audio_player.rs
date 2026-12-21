@@ -133,6 +133,11 @@ impl AudioFilePlayer {
         self.load(path, true, cx);
     }
 
+    #[cfg(test)]
+    pub(super) fn requested_path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     pub(super) fn reset(&mut self, cx: &mut Context<Self>) {
         self.clear(cx);
         self.looping = false;

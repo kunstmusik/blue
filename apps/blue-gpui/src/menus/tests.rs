@@ -269,7 +269,11 @@ fn native_checks_update_without_reinstalling_menus(cx: &mut TestAppContext) {
             (true, true),
             (false, false),
         ] {
-            let checks = super::PlaybackChecks { follow, looping };
+            let checks = super::PlaybackChecks {
+                follow,
+                looping,
+                follow_on_start: !follow,
+            };
             super::sync_native(checks, cx);
             assert_eq!(
                 cx.try_global::<super::PlaybackChecks>()
@@ -297,6 +301,15 @@ fn native_checks_update_without_reinstalling_menus(cx: &mut TestAppContext) {
                     .unwrap()
             };
             assert!(!checked(super::FOLLOW_PLAYBACK));
+            assert!(!checked(super::FOLLOW_ON_START));
+            assert_eq!(
+                checks.native_items(),
+                [
+                    (super::FOLLOW_PLAYBACK, follow),
+                    (super::FOLLOW_ON_START, !follow),
+                    (super::LOOP_RENDERING, looping)
+                ]
+            );
             assert!(!checked(super::LOOP_RENDERING));
         }
     });

@@ -1,0 +1,224 @@
+//! A screen inspection owns a disposable, cancellable compile. It never
+//! writes the playback cache or the disk export destination.
+use super::{Playback, Workbench, files};
+use crate::{
+    csound,
+    style::{palette, unit},
+};
+use gpui_kit::{
+    component::{
+        WindowExt,
+        dialog::DialogEntrance,
+        input::{Editor, EditorState},
+    },
+    prelude::*,
+    *,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+struct Inspection {
+    cancel: Arc<AtomicBool>,
+    result: Option<Result<Entity<EditorState>, String>>,
+}
+
+impl Drop for Inspection {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+impl Workbench {
+    pub(super) fn inspect_csd(&mut self, disk: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_export_project(cx)
+            || !self.owns_project_window(window, cx)
+            || window.has_active_dialog(cx)
+            || !self.settle_timeline_edits(window, cx)
+        {
+            return;
+        }
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let project = project.clone();
+        let editor = project.read(cx);
+        if editor.pending(cx)
+            || self.auxiliary_draft(cx)
+            || self.midi_dirty(cx)
+            || self.opcode_draft(cx)
+        {
+            files::alert(
+                "Apply or discard pending edits before generating the project.",
+                window,
+                cx,
+            );
+            return;
+        }
+        let Some((mut options, document)) = editor.disk_snapshot() else {
+            return;
+        };
+        let scope = editor.playback_scope();
+        let cancel = Arc::new(AtomicBool::new(false));
+        options.cancelled = cancel.clone();
+        let panel = cx.new(|cx: &mut Context<Inspection>| {
+            let task = cx
+                .background_executor()
+                .spawn(async move { blue_host::compile_observed(&document, disk, &options).0 });
+            let project = project.downgrade();
+            cx.spawn_in(window, async move |view, cx| {
+                let result = task.await;
+                let _ = cx.update(|window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        if this.cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let current = project
+                            .upgrade()
+                            .is_some_and(|p| p.read(cx).playback_scope() == scope);
+                        this.result = Some(if current {
+                            result.map(|text| {
+                                cx.new(|cx| {
+                                    EditorState::new(window, cx)
+                                        .language(csound::LANGUAGE)
+                                        .line_number(true)
+                                        .soft_wrap(false)
+                                        .default_value(text)
+                                })
+                            })
+                        } else {
+                            Err("The project changed. Generate the CSD again.".into())
+                        });
+                        cx.notify();
+                    });
+                });
+            })
+            .detach();
+            Inspection {
+                cancel: cancel.clone(),
+                result: None,
+            }
+        });
+        window.open_dialog(cx, move |dialog, window, _| {
+            let size = window.viewport_size();
+            let cancel = cancel.clone();
+            let panel = panel.clone();
+            dialog
+                .title("Generated CSD")
+                .centered()
+                .entrance(DialogEntrance::None)
+                .w(size.width * 0.8)
+                .h(size.height * 0.8)
+                .min_h_0()
+                .rounded(unit(8.).to_pixels(window.rem_size()))
+                .pb_0()
+                .bg(rgb(palette::CODE_BACKGROUND))
+                .border_color(rgb(palette::SURFACE_EDGE))
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, _| cancel.store(true, Ordering::Release))
+                .content(move |content, _, _| content.p_0().min_h_0().child(panel.clone()))
+        });
+    }
+}
+
+impl Render for Inspection {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let body = div()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .text_color(rgb(palette::FOREGROUND));
+        match &self.result {
+            None => body.child("Generating CSD…"),
+            Some(Err(message)) => body.child(format!("Cannot generate CSD: {message}")),
+            Some(Ok(editor)) => body.debug_selector(|| "csd-inspection".into()).child(
+                Editor::new(editor)
+                    .aria_label("Generated CSD preview")
+                    .readonly(true)
+                    .appearance(false)
+                    .bordered(false)
+                    .h(relative(1.))
+                    .text_size(unit(13.))
+                    .line_height(unit(18.))
+                    .bg(rgb(palette::CODE_BACKGROUND)),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::{SINE, open_score};
+    use gpui_kit::{self as gpui, TestAppContext, component::WindowExt};
+
+    #[gpui::test]
+    fn dismiss_in_dispatch_before_worker_delivery_cannot_reopen(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = open_score(cx, SINE, true);
+        let observed = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = observed.clone();
+        let _subscription = cx.update(|cx| {
+            cx.observe_new::<super::Inspection>(move |panel, _, _| {
+                *capture.borrow_mut() = Some(panel.cancel.clone());
+            })
+        });
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.inspect_csd(true, window, cx));
+            window.close_dialog(cx);
+        });
+        view.run_until_parked();
+        view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert!(
+            observed
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+    }
+
+    #[gpui::test]
+    fn inspect_both_profiles_and_dismiss_without_publishing(cx: &mut TestAppContext) {
+        let xml = SINE.replace("<diskSampleRate>44100", "<diskSampleRate>32000");
+        let (_dir, _shell, mut view) = open_score(cx, &xml, true);
+        let current = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = current.clone();
+        let _observer = cx.update(|cx| {
+            cx.observe_new::<super::Inspection>(move |inspection, _, cx| {
+                *capture.borrow_mut() = Some((cx.weak_entity(), inspection.cancel.clone()));
+            })
+        });
+        for disk in [true, false] {
+            if disk {
+                view.dispatch_action(crate::ShowDiskCsd);
+            } else {
+                view.dispatch_action(crate::ShowRealtimeCsd);
+            }
+            view.run_until_parked();
+            view.update(|window, cx| assert!(window.has_active_dialog(cx)));
+            assert!(view.debug_bounds("csd-inspection").is_some());
+            let (panel, cancel) = current.borrow_mut().take().unwrap();
+            view.update(|_, cx| {
+                let panel = panel.upgrade().unwrap();
+                let text = panel
+                    .read(cx)
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value();
+                assert!(
+                    text.contains(if disk { "sr=32000" } else { "sr=44100" }),
+                    "{text}"
+                );
+            });
+            view.simulate_keystrokes("escape");
+            view.run_until_parked();
+            view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+            assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        }
+    }
+}

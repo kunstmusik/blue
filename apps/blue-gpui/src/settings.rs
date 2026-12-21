@@ -6,7 +6,11 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use store::{Defaults, current, install};
+#[cfg(test)]
+pub(crate) use store::install_at;
+pub(crate) use store::{
+    Defaults, current, follow_preferences, install, observe_follow, save_follow,
+};
 
 use controls::ControlFields;
 use gpui_kit::{
@@ -163,6 +167,7 @@ struct Settings {
     author: Entity<InputState>,
     mixer: bool,
     follow: bool,
+    follow_on_start: bool,
     realtime: AudioFields,
     disk: AudioFields,
     controls: ControlFields,
@@ -195,6 +200,7 @@ impl Settings {
                 }
             })
         }));
+        inputs.push(observe_follow(cx, Self::refresh_follow));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let owner = cx.weak_entity();
@@ -211,6 +217,7 @@ impl Settings {
             focus,
             mixer: saved.mixer,
             follow: saved.follow,
+            follow_on_start: saved.follow_on_start,
             author,
             realtime,
             disk,
@@ -227,9 +234,26 @@ impl Settings {
             author: self.author.read(cx).value().to_string(),
             mixer: self.mixer,
             follow: self.follow,
+            follow_on_start: self.follow_on_start,
             realtime: self.realtime.value(cx),
             disk: self.disk.value(cx),
         }
+    }
+
+    fn refresh_follow(&mut self, cx: &mut Context<Self>) {
+        let (follow, on_start) = follow_preferences(cx);
+        if (self.saved.follow, self.saved.follow_on_start) == (follow, on_start) {
+            return;
+        }
+        if self.follow == self.saved.follow {
+            self.follow = follow;
+        }
+        if self.follow_on_start == self.saved.follow_on_start {
+            self.follow_on_start = on_start;
+        }
+        self.saved.follow = follow;
+        self.saved.follow_on_start = on_start;
+        cx.notify();
     }
 
     fn composing(&self, cx: &App) -> bool {
@@ -251,7 +275,10 @@ impl Settings {
                 reset_input(&self.author, &defaults.author, window, cx);
                 self.mixer = defaults.mixer;
             }
-            Section::Playback => self.follow = defaults.follow,
+            Section::Playback => {
+                self.follow = defaults.follow;
+                self.follow_on_start = defaults.follow_on_start;
+            }
             Section::Realtime => self.realtime.reset(&defaults.realtime, window, cx),
             Section::Disk => self.disk.reset(&defaults.disk, window, cx),
             Section::Osc | Section::Mcp => return,
@@ -263,6 +290,7 @@ impl Settings {
         reset_input(&self.author, &self.saved.author, window, cx);
         self.mixer = self.saved.mixer;
         self.follow = self.saved.follow;
+        self.follow_on_start = self.saved.follow_on_start;
         self.realtime.reset(&self.saved.realtime, window, cx);
         self.disk.reset(&self.saved.disk, window, cx);
         self.changed(cx);

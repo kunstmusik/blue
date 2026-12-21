@@ -634,6 +634,25 @@ impl Libraries {
     }
 }
 
+impl super::Workbench {
+    pub(super) fn open_effects_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        if window.has_active_dialog(cx) || !self.owns_project_window(window, cx) {
+            return;
+        }
+        let Some(panel) = self.library_panels().map(|p| p.user.clone()) else {
+            return;
+        };
+        if !self.settle_mixer(None, window, cx) {
+            return;
+        }
+        panel.update(cx, |library, cx| {
+            library.set_filter(Some(LibraryType::Effect), cx)
+        });
+        self.activate_panel(super::PanelKey::Libraries, window, cx);
+    }
+}
+
 fn type_label(kind: LibraryType) -> &'static str {
     match kind {
         LibraryType::Instrument => "Instruments",

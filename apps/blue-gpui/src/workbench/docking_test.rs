@@ -1225,6 +1225,8 @@ fn revised_project_rejects_even_the_current_playback_token(cx: &mut TestAppConte
 fn playback_menu_observes_state_and_respects_the_active_root(cx: &mut TestAppContext) {
     use super::transport::Cue;
     use crate::menus::PlaybackChecks;
+    let profile = tempfile::tempdir().unwrap();
+    cx.update(|cx| crate::settings::install_at(profile.path().join("settings.json"), cx));
 
     let (shell, cx) = open_input(cx, crate::project::ProjectEditor::untitled().into());
     cx.update(|window, _| window.activate_window());
@@ -1234,7 +1236,7 @@ fn playback_menu_observes_state_and_respects_the_active_root(cx: &mut TestAppCon
         assert!(window.is_window_active());
         assert!(checks(cx).follow);
         shell.update(cx, |shell, cx| {
-            shell.toggle_follow(cx);
+            shell.toggle_follow(window, cx);
             shell.cue(Cue::Loop, window, cx);
         });
     });
@@ -1244,13 +1246,14 @@ fn playback_menu_observes_state_and_respects_the_active_root(cx: &mut TestAppCon
             checks(cx),
             PlaybackChecks {
                 follow: false,
+                follow_on_start: true,
                 looping: true
             }
         );
     });
 
     cx.deactivate_window();
-    cx.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_follow(cx)));
+    cx.update(|window, cx| shell.update(cx, |shell, cx| shell.toggle_follow(window, cx)));
     cx.run_until_parked();
     cx.update(|window, cx| {
         assert!(!checks(cx).follow);

@@ -2,7 +2,7 @@
 //! of every open document and never contributes entries to project history.
 use crate::{atomic_file, zoom::preferences::config_dir};
 use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation, ProjectPropertiesEdit};
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Context, Global, Subscription};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -69,8 +69,14 @@ pub(crate) struct Defaults {
     pub author: String,
     pub mixer: bool,
     pub follow: bool,
+    #[serde(default = "follow_on_start_default")]
+    pub follow_on_start: bool,
     pub realtime: Audio,
     pub disk: Audio,
+}
+
+const fn follow_on_start_default() -> bool {
+    true
 }
 
 impl Default for Defaults {
@@ -79,6 +85,7 @@ impl Default for Defaults {
             author: String::new(),
             mixer: true,
             follow: true,
+            follow_on_start: follow_on_start_default(),
             realtime: Audio::default(),
             disk: Audio::default(),
         }
@@ -217,7 +224,7 @@ pub(crate) fn install(cx: &mut App) {
     ));
 }
 #[cfg(test)]
-pub(super) fn install_at(path: PathBuf, cx: &mut App) {
+pub(crate) fn install_at(path: PathBuf, cx: &mut App) {
     cx.set_global(Store::open(Some(path)));
 }
 
@@ -226,6 +233,30 @@ pub(crate) fn current(cx: &App) -> Defaults {
         .map(|s| s.defaults.clone())
         .unwrap_or_default()
 }
+pub(crate) fn follow_preferences(cx: &App) -> (bool, bool) {
+    cx.try_global::<Store>()
+        .map_or((true, follow_on_start_default()), |store| {
+            (store.defaults.follow, store.defaults.follow_on_start)
+        })
+}
+
+pub(crate) fn observe_follow<T: 'static>(
+    cx: &mut Context<T>,
+    changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global::<Store>(changed)
+}
+
+pub(crate) fn save_follow(follow: bool, follow_on_start: bool, cx: &mut App) -> Result<(), String> {
+    if follow_preferences(cx) == (follow, follow_on_start) {
+        return Ok(());
+    }
+    let mut defaults = current(cx);
+    defaults.follow = follow;
+    defaults.follow_on_start = follow_on_start;
+    save(&defaults, cx)
+}
+
 pub(super) fn warning(cx: &App) -> Option<String> {
     cx.try_global::<Store>().and_then(|s| s.warning.clone())
 }
@@ -269,6 +300,39 @@ mod tests {
         assert!(store.publish(&changed).is_err());
         assert_eq!(store.defaults, changed);
         assert_eq!(Store::open(path).defaults, Defaults::default());
+    }
+
+    #[test]
+    fn legacy_follow_off_migrates_and_both_preferences_round_trip_independently() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("program-settings.json");
+        let mut legacy = serde_json::to_value(File {
+            version: 1,
+            defaults: Defaults {
+                follow: false,
+                ..Defaults::default()
+            },
+        })
+        .unwrap();
+        legacy["defaults"]
+            .as_object_mut()
+            .unwrap()
+            .remove("follow_on_start");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let mut store = Store::open(Some(path.clone()));
+        assert!(store.warning.is_none());
+        assert!(!store.defaults.follow);
+        assert!(store.defaults.follow_on_start);
+        let mut next = store.defaults.clone();
+        let xml = next.project_xml().unwrap();
+        for (follow, on_start) in [(false, false), (true, false), (false, true)] {
+            next.follow = follow;
+            next.follow_on_start = on_start;
+            store.publish(&next).unwrap();
+            assert_eq!(Store::open(Some(path.clone())).defaults, next);
+            assert_eq!(next.project_xml().unwrap(), xml);
+        }
     }
 
     #[test]

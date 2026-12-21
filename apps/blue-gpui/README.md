@@ -151,6 +151,8 @@ folder until the first save. Copy linked assets if you save elsewhere.
 **Revert** discards changes to a saved project after confirmation and
 reloads its current disk contents.
 
+Use **Project → Generate CSD to Screen** (Cmd/Ctrl+Shift+G) for the disk profile or **Generate Realtime CSD to Screen** for playback settings. Both open a read-only result. Resolve pending editor drafts when prompted. **Render to Disk and Play** (Shift+F9) starts the Audio Player after a successful render. **Render to Disk and Open** reveals the completed file in the system file manager.
+
 Use **Project → Generate CSD to File** (Cmd/Ctrl+G) to save the disk CSD.
 **File → Render to Disk** (Cmd/Ctrl+Shift+F9) runs Blue Engine on a snapshot
 of the project. Choose a new WAV file, or configure a new output path in

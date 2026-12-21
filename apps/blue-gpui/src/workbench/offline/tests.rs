@@ -1,4 +1,5 @@
 mod authoring;
+mod followup;
 use crate::test_support::stereo_pcm16;
 
 use super::{Export, Job, Playback, ProjectDocument, ProjectProperties};

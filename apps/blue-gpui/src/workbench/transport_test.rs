@@ -19,6 +19,7 @@ fn setup(
 ) {
     init(cx);
     let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| crate::settings::install_at(dir.path().join("settings.json"), cx));
     let path = dir.path().join("cues.blue");
     let xml = XML.replacen("<score>", r#"<markersList><marker name="A" time="1"/><marker name="B" time="3"/></markersList>
     <score><timeContext><tempoMap><enabled>true</enabled><beatTempoPair beat="0" tempo="120"/></tempoMap></timeContext>"#,1);

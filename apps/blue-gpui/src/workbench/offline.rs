@@ -1,6 +1,6 @@
 //! Project-owned Render to Disk and CSD export. The worker owns the captured
 //! document, Csound process and unpublished files. The dialog owns presentation.
-use super::{Playback, Workbench, files};
+use super::{PanelKey, Playback, Workbench, files};
 use crate::{
     engine::{
         Log,
@@ -32,6 +32,8 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Export {
     Wave,
+    WaveAndPlay,
+    WaveAndOpen,
     Csd,
 }
 
@@ -39,13 +41,15 @@ impl Export {
     fn title(self) -> &'static str {
         match self {
             Self::Wave => "Render to Disk",
+            Self::WaveAndPlay => "Render to Disk and Play",
+            Self::WaveAndOpen => "Render to Disk and Open",
             Self::Csd => "Generate CSD to File",
         }
     }
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Wave => "wav",
+            Self::Wave | Self::WaveAndPlay | Self::WaveAndOpen => "wav",
             Self::Csd => "csd",
         }
     }
@@ -72,7 +76,7 @@ impl Export {
         directory: Option<&Path>,
     ) -> Option<PathBuf> {
         let name = Path::new(properties.filename.trim());
-        if self != Self::Wave || properties.ask_on_render || name.as_os_str().is_empty() {
+        if self == Self::Csd || properties.ask_on_render || name.as_os_str().is_empty() {
             return None;
         }
         if name.is_absolute() {
@@ -83,7 +87,7 @@ impl Export {
     }
 
     fn suggested_name(self, properties: &ProjectProperties, path: Option<&Path>) -> String {
-        let name = (self == Self::Wave)
+        let name = (self != Self::Csd)
             .then(|| Path::new(properties.filename.trim()).file_name())
             .flatten()
             .and_then(|name| name.to_str())
@@ -114,6 +118,7 @@ pub(super) struct Job {
     #[cfg(test)]
     before_wave_publication: std::sync::Mutex<Option<BeforeWavePublication>>,
     cancel: Cancellation,
+    skip_followup: AtomicBool,
     rendering: AtomicBool,
     micros: AtomicU64,
     log: Log,
@@ -128,6 +133,9 @@ pub(super) struct Run {
 
 impl Job {
     pub(super) fn cancel(&self) {
+        // A published file can win the publication race while playback or
+        // reveal is still pending on the app thread.
+        self.skip_followup.store(true, Ordering::Release);
         self.cancel.request();
     }
 
@@ -174,7 +182,7 @@ impl Job {
             }
         };
         let destination = Destination::new(path).map_err(output_error)?;
-        let message_level = if export == Export::Wave {
+        let message_level = if export != Export::Csd {
             let properties = document.project_properties().map_err(|e| e.to_string())?;
             if properties.disk_complete_override || !properties.disk_advanced.trim().is_empty() {
                 return Err("Render to Disk uses managed PCM WAV output. Clear the complete override and any advanced disk options in Project Properties before rendering a WAV.".into());
@@ -221,7 +229,10 @@ impl Job {
 }
 
 pub(super) enum Completed {
-    Export(PathBuf),
+    Export {
+        path: PathBuf,
+        export: Export,
+    },
     Freeze {
         filename: String,
         staged: Box<StagedWave>,
@@ -245,6 +256,8 @@ enum WorkerStatus {
 struct Workers {
     #[cfg(test)]
     before_wave_publication: Option<BeforeWavePublication>,
+    #[cfg(test)]
+    revealed_paths: Vec<PathBuf>,
     active: Vec<Worker>,
     quit_waiting: bool,
 }
@@ -321,6 +334,20 @@ impl Workbench {
         !self.picking
             && self.offline.is_none()
             && matches!(&self.playback, Playback::Project(project) if project.read(cx).transport().is_some())
+    }
+
+    pub(super) fn can_render_and_play(&self, cx: &App) -> bool {
+        self.media_tools.is_some() && self.can_export_project(cx)
+    }
+
+    pub(super) fn render_and_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_render_and_play(cx) {
+            self.export_project(Export::WaveAndPlay, window, cx);
+        }
+    }
+
+    pub(super) fn render_and_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.export_project(Export::WaveAndOpen, window, cx);
     }
 
     pub(super) fn export_project(
@@ -451,7 +478,7 @@ impl Workbench {
                         &document,
                         host,
                     )
-                    .map(Completed::Export)
+                    .map(|path| Completed::Export { path, export })
             }) {
             Ok(worker) => worker,
             Err(error) => {
@@ -459,15 +486,23 @@ impl Workbench {
                 return;
             }
         };
-        self.show_offline(
+        self.show_export(
             Run {
                 title: export.title(),
                 job,
                 path,
                 worker,
             },
+            window,
+            cx,
+        );
+    }
+
+    fn show_export(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_offline(
+            run,
             |_, complete, _, _| match complete {
-                Completed::Export(path) => Ok(path),
+                Completed::Export { path, .. } => Ok(path),
                 Completed::Freeze { .. } => Err("Unexpected Freeze result.".into()),
             },
             window,
@@ -558,6 +593,10 @@ impl Workbench {
                                 Err("The disk render worker stopped unexpectedly.".into())
                             });
                             let _ = host_window.update(cx, |_, window, cx| {
+                                let export = match &result {
+                                    Ok(Completed::Export { export, .. }) => Some(*export),
+                                    _ => None,
+                                };
                                 let result = result.and_then(|completed| {
                                     parent
                                         .update(cx, |workbench, cx| {
@@ -575,7 +614,57 @@ impl Workbench {
                                         })
                                         .map_err(|error| error.to_string())?
                                 });
-                                dialog.update(cx, |status, cx| status.finish(result, cx));
+                                let followup = match (export, &result) {
+                                    (
+                                        Some(export @ (Export::WaveAndPlay | Export::WaveAndOpen)),
+                                        Ok(path),
+                                    ) if !job.skip_followup.load(Ordering::Acquire) => {
+                                        Some((export, path.clone()))
+                                    }
+                                    _ => None,
+                                };
+                                dialog.update(cx, |status, cx| {
+                                    status.finish(result, cx);
+                                    if matches!(followup, Some((Export::WaveAndPlay, _))) {
+                                        status.dismiss(window, cx);
+                                    }
+                                });
+                                match followup {
+                                    Some((Export::WaveAndPlay, path)) => {
+                                        // Let dismissal restore focus before the panel takes it.
+                                        // A replacement root must not inherit the completed render.
+                                        let origin = parent.clone();
+                                        let job = job.clone();
+                                        cx.defer(move |cx| {
+                                            let _ = super::frames::with_main(
+                                                &origin,
+                                                host_window,
+                                                cx,
+                                                |workbench, window, cx| {
+                                                    if workbench.offline.is_none()
+                                                        && !job
+                                                            .skip_followup
+                                                            .load(Ordering::Acquire)
+                                                    {
+                                                        workbench.activate_panel_with_file(
+                                                            PanelKey::AudioPlayer,
+                                                            Some(path),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                    Some((Export::WaveAndOpen, path)) => {
+                                        #[cfg(test)]
+                                        cx.global_mut::<Workers>().revealed_paths.push(path);
+                                        #[cfg(not(test))]
+                                        cx.reveal_path(&path);
+                                    }
+                                    _ => {}
+                                }
                             });
                             cx.update(|cx| {
                                 let workers = cx.global_mut::<Workers>();

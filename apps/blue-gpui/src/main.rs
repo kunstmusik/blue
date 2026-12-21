@@ -53,6 +53,7 @@ gpui::actions!(
         ToggleCsd,
         AuditionScoreObjects,
         ToggleFollow,
+        ToggleFollowOnStart,
         PreviousMarker,
         NextMarker,
         AddMarker,
@@ -108,7 +109,18 @@ gpui::actions!(
     ]
 );
 
-gpui::actions!(blue, [RenderToDisk, ExportGeneratedCsd]);
+gpui::actions!(
+    blue,
+    [
+        RenderToDisk,
+        RenderAndPlay,
+        RenderAndOpen,
+        ExportGeneratedCsd,
+        ShowDiskCsd,
+        ShowRealtimeCsd,
+        OpenEffectsLibrary
+    ]
+);
 
 const RUN_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-r"
@@ -196,6 +208,16 @@ fn bind_actions(cx: &mut App) {
     };
     cx.bind_keys([
         KeyBinding::new(render, RenderToDisk, None),
+        KeyBinding::new("shift-f9", RenderAndPlay, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-g"
+            } else {
+                "ctrl-shift-g"
+            },
+            ShowDiskCsd,
+            None,
+        ),
         KeyBinding::new(export, ExportGeneratedCsd, None),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

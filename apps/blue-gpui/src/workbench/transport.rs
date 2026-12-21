@@ -213,16 +213,45 @@ impl Workbench {
             })
     }
 
-    pub(super) fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn follow_on_start(&self, cx: &App) -> bool {
+        crate::settings::follow_preferences(cx).1
+    }
+
+    pub(super) fn toggle_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Playback::Project(project) = &self.playback
             && Cue::Follow.enabled(project.read(cx), cx)
             && let Some(timeline) = &self.timeline
         {
-            timeline.update(cx, |timeline, cx| {
-                timeline.follow_playhead = !timeline.follow_playhead;
-                cx.notify();
-            });
+            let enabled = !timeline.read(cx).follow_playhead;
+            let on_start = self.follow_on_start(cx);
+            if let Err(error) = crate::settings::save_follow(enabled, on_start, cx) {
+                super::files::alert(&error, window, cx);
+                return;
+            }
+            timeline.update(cx, |timeline, cx| timeline.set_follow_playhead(enabled, cx));
+            self.sync_native_menu(window, cx);
+            cx.notify();
         }
+    }
+
+    pub(super) fn toggle_follow_on_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (follow, on_start) = crate::settings::follow_preferences(cx);
+        if let Err(error) = crate::settings::save_follow(follow, !on_start, cx) {
+            super::files::alert(&error, window, cx);
+            return;
+        }
+        self.sync_native_menu(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn observe_score_follow(&self, cx: &mut Context<Self>) -> bool {
+        let Some(timeline) = &self.timeline else {
+            return false;
+        };
+        let observed = self.player.read(cx).score_follow_session();
+        timeline.update(cx, |timeline, cx| {
+            timeline.observe_score_follow(observed, cx)
+        })
     }
 
     pub(super) fn cue(&mut self, cue: Cue, window: &mut Window, cx: &mut Context<Self>) {
@@ -258,7 +287,7 @@ impl Workbench {
         }
         let mut patch = t.patch.clone();
         let label = match cue {
-            Cue::Follow => return self.toggle_follow(cx),
+            Cue::Follow => return self.toggle_follow(window, cx),
             Cue::Loop => {
                 patch.range.looping = !patch.range.looping;
                 "Toggle loop playback"

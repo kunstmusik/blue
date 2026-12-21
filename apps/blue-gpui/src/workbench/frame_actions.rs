@@ -260,10 +260,25 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         (history.is_some(), Box::new(SaveAsProject)),
         (owner.can_export_project(cx), Box::new(crate::RenderToDisk)),
         (
+            owner.can_render_and_play(cx),
+            Box::new(crate::RenderAndPlay),
+        ),
+        (owner.can_export_project(cx), Box::new(crate::RenderAndOpen)),
+        (owner.can_export_project(cx), Box::new(crate::ShowDiskCsd)),
+        (
+            owner.can_export_project(cx),
+            Box::new(crate::ShowRealtimeCsd),
+        ),
+        (
+            owner.library_panels().is_some(),
+            Box::new(crate::OpenEffectsLibrary),
+        ),
+        (
             owner.can_export_project(cx),
             Box::new(crate::ExportGeneratedCsd),
         ),
         (history.is_some(), Box::new(ToggleFollow)),
+        (history.is_some(), Box::new(crate::ToggleFollowOnStart)),
         (history.is_some(), Box::new(crate::EditTempoMap)),
         (history.is_some(), Box::new(crate::EditMeterMap)),
         (pending, Box::new(ApplyProject)),

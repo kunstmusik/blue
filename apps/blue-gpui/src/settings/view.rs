@@ -182,17 +182,26 @@ impl Settings {
                         },
                     )),
                 ),
-            Section::Playback => panel.child(
-                checkbox(
-                    "settings-follow",
-                    "Score Follows Playback in New Windows",
-                    self.follow,
+            Section::Playback => panel
+                .child(
+                    checkbox("settings-follow", "Follow Playback", self.follow).on_click(
+                        cx.listener(|this, value, _, cx| {
+                            this.follow = *value;
+                            this.changed(cx);
+                        }),
+                    ),
                 )
-                .on_click(cx.listener(|this, value, _, cx| {
-                    this.follow = *value;
-                    this.changed(cx);
-                })),
-            ),
+                .child(
+                    checkbox(
+                        "settings-follow-on-start",
+                        "Follow Playback on Start",
+                        self.follow_on_start,
+                    )
+                    .on_click(cx.listener(|this, value, _, cx| {
+                        this.follow_on_start = *value;
+                        this.changed(cx);
+                    })),
+                ),
             section @ (Section::Realtime | Section::Disk) => {
                 let audio = if section == Section::Realtime {
                     &self.realtime

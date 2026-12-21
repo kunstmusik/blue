@@ -2188,3 +2188,54 @@ Blue SHALL compare the same authoring workflow against Electron with per-step re
 
 - **WHEN** playback and rendering are measured
 - **THEN** the evidence distinguishes output bytes from audible or physical checks
+
+### Requirement: Profile-specific CSD inspection
+
+Blue SHALL display the requested disk or realtime CSD in a read-only dialog from the current project.
+
+#### Scenario: Distinct profiles
+
+- **WHEN** the project has distinct sample rates
+- **THEN** each action shows its own generated text without starting playback or writing a file
+
+#### Scenario: Dismiss
+
+- **WHEN** the user closes the dialog during compilation
+- **THEN** work is cancelled and cannot reopen the dialog
+
+### Requirement: Render completion actions
+
+Blue SHALL offer Render to Disk and Play and Render to Disk and Open beside Render to Disk.
+
+#### Scenario: Completion
+
+- **WHEN** the selected destination is published
+- **THEN** the requested action uses that completed file once
+
+#### Scenario: Cancellation
+
+- **WHEN** publication fails or is cancelled
+- **THEN** no playback or reveal occurs
+
+### Requirement: Independent playback start preference
+
+Blue SHALL persist both follow preferences and apply the start rule to a confirmed new performance.
+
+#### Scenario: Preferred start
+
+- **WHEN** follow-on-start is enabled and follow was saved off
+- **THEN** a confirmed performance starts following without overwriting the saved choice
+
+#### Scenario: Disabled
+
+- **WHEN** follow-on-start is off
+- **THEN** a new performance uses the saved follow choice
+
+### Requirement: Effects library command
+
+Blue SHALL route Tools → Effects Library through the existing project library panel with the Effect filter.
+
+#### Scenario: Repeat
+
+- **WHEN** the user opens Effects Library twice
+- **THEN** one editor is focused with the effect filter active

@@ -45,6 +45,7 @@ mod csound_tools;
 mod effects;
 mod file_manager;
 pub(crate) mod files;
+mod inspect_csd;
 mod keyboard;
 mod markers_panel;
 mod media_tools;
@@ -325,6 +326,9 @@ impl Workbench {
             window,
             |this, player, window, cx| {
                 if Self::owns_window(window, cx) {
+                    if this.observe_score_follow(cx) {
+                        this.sync_native_menu(window, cx);
+                    }
                     // Keep one clock for all meter holds, even while a tab is
                     // hidden. Only a visible Mixer can request a repaint.
                     if let Some(mixer) = &this.mixer {
@@ -836,6 +840,7 @@ impl Workbench {
     fn playback_checks(&self, cx: &App) -> crate::menus::PlaybackChecks {
         crate::menus::PlaybackChecks {
             follow: self.follow(cx),
+            follow_on_start: self.follow_on_start(cx),
             looping: match &self.playback {
                 Playback::Project(project) => project
                     .read(cx)
@@ -1489,9 +1494,30 @@ impl Render for Workbench {
                     |this, _: &crate::SaveAsProject, window, cx| this.save_as(window, cx),
                 ))
             })
+            .when(self.library_panels().is_some(), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &crate::OpenEffectsLibrary, window, cx| {
+                        this.open_effects_library(window, cx)
+                    }),
+                )
+            })
             .when(self.can_export_project(cx), |el| {
                 el.on_action(cx.listener(|this, _: &crate::RenderToDisk, window, cx| {
                     this.export_project(offline::Export::Wave, window, cx)
+                }))
+                .when(self.can_render_and_play(cx), |el| {
+                    el.on_action(cx.listener(|this, _: &crate::RenderAndPlay, window, cx| {
+                        this.render_and_play(window, cx)
+                    }))
+                })
+                .on_action(cx.listener(|this, _: &crate::RenderAndOpen, window, cx| {
+                    this.render_and_open(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &crate::ShowDiskCsd, window, cx| {
+                    this.inspect_csd(true, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &crate::ShowRealtimeCsd, window, cx| {
+                    this.inspect_csd(false, window, cx)
                 }))
                 .on_action(cx.listener(
                     |this, _: &crate::ExportGeneratedCsd, window, cx| {
@@ -1556,8 +1582,13 @@ impl Render for Workbench {
                 )
             })
             .when(editable, |el| {
-                el.on_action(
-                    cx.listener(|this, _: &crate::ToggleFollow, _, cx| this.toggle_follow(cx)),
+                el.on_action(cx.listener(|this, _: &crate::ToggleFollow, window, cx| {
+                    this.toggle_follow(window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &crate::ToggleFollowOnStart, window, cx| {
+                        this.toggle_follow_on_start(window, cx)
+                    }),
                 )
                 .on_action(cx.listener(|this, _: &crate::EditTempoMap, window, cx| {
                     this.open_score_timing(timeline::TimingMap::Tempo, window, cx)

@@ -6,7 +6,7 @@ use gpui_kit::{component::WindowExt, *};
 pub(crate) use sources::{Prepared, Request, open_source, show_examples};
 use std::{future::Future, path::PathBuf};
 
-fn items() -> [MenuItem; 15] {
+fn items() -> [MenuItem; 17] {
     [
         MenuItem::action("New Project", crate::NewProject),
         MenuItem::action("Open for Editing…", crate::OpenProject),
@@ -21,6 +21,8 @@ fn items() -> [MenuItem; 15] {
         MenuItem::action("Save As…", crate::SaveAsProject),
         MenuItem::separator(),
         MenuItem::action("Render to Disk", crate::RenderToDisk),
+        MenuItem::action("Render to Disk and Play", crate::RenderAndPlay),
+        MenuItem::action("Render to Disk and Open", crate::RenderAndOpen),
         MenuItem::separator(),
         MenuItem::action("Close Window", crate::CloseWindow),
     ]
@@ -30,7 +32,7 @@ pub(crate) fn menu() -> Menu {
     let mut entries = Vec::from(items());
     if !cfg!(target_os = "macos") {
         entries.splice(
-            14..14,
+            16..16,
             [
                 MenuItem::action("Settings...", crate::ShowSettings),
                 MenuItem::separator(),
