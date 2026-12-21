@@ -2160,3 +2160,31 @@ Blue SHALL name fixed timeline colors by role without changing displayed values.
 
 - **WHEN** the timeline displays the same project and zoom before and after the refactor
 - **THEN** the fixed colors and authored colors render identically
+
+### Requirement: Desktop outcome attribution
+
+Blue SHALL record compile, playback and offline audio evidence independently by exact original path and digest.
+
+#### Scenario: No inherited playback
+
+- **WHEN** two paths share bytes but only one has evidence
+- **THEN** the other path has no inferred desktop outcome
+
+#### Scenario: Missing evidence
+
+- **WHEN** a verified result lacks an evidence reference
+- **THEN** the import fails
+
+### Requirement: Cumulative authoring comparison
+
+Blue SHALL compare the same authoring workflow against Electron with per-step results.
+
+#### Scenario: Evidence boundaries
+
+- **WHEN** a typed action substitutes for an interaction
+- **THEN** the result records that limitation and keeps the unmatched step open
+
+#### Scenario: Render
+
+- **WHEN** playback and rendering are measured
+- **THEN** the evidence distinguishes output bytes from audible or physical checks

@@ -9,9 +9,13 @@ const unavailable = [
   'PythonProcessor requires a Python host.',
 ];
 
-function digest(csd) {
+export function csdDigest(csd) {
   assert.ok(csd.includes('<CsScore>'), 'Missing Csound score');
   return createHash('sha256').update(csd, 'utf8').digest('hex');
+}
+
+export function requiresUnavailableRuntime(message) {
+  return unavailable.some((reason) => message?.endsWith(': ' + reason));
 }
 
 export function generationResult(doc) {
@@ -19,11 +23,11 @@ export function generationResult(doc) {
   try {
     realtime = doc.toCSD();
   } catch (error) {
-    if (!unavailable.some((reason) => error.message?.endsWith(': ' + reason))) throw error;
+    if (!requiresUnavailableRuntime(error.message)) throw error;
     return { diagnostic: error.message };
   }
   // Once realtime succeeds, a disk failure is never an expected host limitation.
-  return { realtime: digest(realtime), disk: digest(doc.toDiskCSD()) };
+  return { realtime: csdDigest(realtime), disk: csdDigest(doc.toDiskCSD()) };
 }
 
 // visitExamples returns the same result for every alias of a source digest.

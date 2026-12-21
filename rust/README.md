@@ -121,6 +121,14 @@ that run by default. The real-client test uses explicit artifact paths.
 
 Call `read_resource_xml(xml, &source)` with a `ResourceSource`. On success, `ResourceLoad.value` holds a detached resource with `save_xml()` and optional `opcode_csd()`. WASM exports `readResourceXml(xml, JSON.stringify(source))` and returns a JSON string with the report and, on success, `xml` and optional `opcodeCsd`. For example, use `{ kind: 'udo', origin: 'blueShare', label: 'Gain', idPrefix: crypto.randomUUID() }`. Origins are `disk`, `library` and `blueShare`. Each call accepts one instrument, effect, soundObject, udo or preset payload, including a preset group. The host supplies the item and handles file or network access.
 
+### Compatibility report
+
+After `pnpm rust:verify` builds the comparison artifacts, run `node rust/parity/corpus.mjs --chromium --compatibility-out /absolute/new-report.json`. The output must be new. Results use original paths and SHA-256. Portable XML, canonical reload, the host-free disk and realtime manifest, opt-in Java and desktop evidence remain separate. The ordinary scan executes no project scripts.
+
+For authorized Java measurements, first run `node rust/toolchain.mjs portable build --locked -p blue-host` to refresh the CLI. Supply `--java-jar /absolute/path/to/blue-java.jar` and one `--java-case` per explicitly authorized [reviewed input](parity/compatibility-java.mjs). A digest match identifies the reviewed bytes. It does not grant permission to run a script. The existing profile must include the adjacent Python library. [Measurements](../openspec/specs/host-execution/evidence.md#phase-129-project-compatibility) record the limited baseline.
+
+To join desktop results, pass `--desktop-evidence observations.json` with `schemaVersion` 1 and a `projects` array. Each entry requires `path` and `sha256`. Optional `compile`, `playback` and `offlineAudio` objects each need a nonempty `evidence` reference and a `status` of `verified`, `failed` or `unavailable`. Supply a diagnostic for failed or unavailable steps. Omitted stages remain `not-run`. See the [report tests](parity/compatibility.test.mjs).
+
 ## CSD generation
 
 Use `ProjectDocument::to_csd()` or `to_disk_csd()` for a loaded document. WASM exposes `Project.toCSD()` and `Project.toDiskCSD()`. Both profiles return complete CSD strings. They perform no file I/O, script evaluation or playback. Rust returns a `CompileError` with a project path and message. A WASM call throws an error with the same information. After a failed replacement, the previous XML remains available for recovery but both document methods refuse to compile until the next successful load.

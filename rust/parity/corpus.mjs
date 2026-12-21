@@ -1,4 +1,4 @@
-// Read-only compatibility inventory. Never compile a project or invoke scripts.
+// Read-only XML inventory with optional host-free CSD and explicitly reviewed Java generation.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -9,11 +9,37 @@ import { referenceRequire } from './reference-build.mjs';
 import { withChromium } from './chromium.mjs';
 import { visitExamples } from './examples.mjs';
 import { equivalentSave } from './corpus-policy.mjs';
+import { checkManifest, makeManifest } from './generation-policy.mjs';
+import {
+  sha256,
+  desktopObservations,
+  manifestRows,
+  notRun,
+  probePortable,
+  xmlOutcome,
+} from './compatibility-policy.mjs';
 import { Project } from '../target/node/blue_data_wasm.js';
 
 const { values } = parseArgs({
-  options: { out: { type: 'string' }, chromium: { type: 'boolean' } },
+  options: {
+    out: { type: 'string' },
+    chromium: { type: 'boolean' },
+    'compatibility-out': { type: 'string' },
+    'desktop-evidence': { type: 'string' },
+    'java-case': { type: 'string', multiple: true },
+    'java-jar': { type: 'string' },
+  },
 });
+const compatibility = values['compatibility-out'];
+const javaIds = values['java-case'];
+const javaJar = values['java-jar'];
+assert.ok(
+  compatibility || !(values['desktop-evidence'] || javaIds || javaJar),
+  'Desktop evidence and Java cases require --compatibility-out',
+);
+assert.equal(Boolean(javaIds), Boolean(javaJar), 'Supply both --java-case and --java-jar');
+const java = javaIds ? await import('./compatibility-java.mjs') : null;
+const javaInputs = java?.approvedJavaInputs(javaIds) ?? [];
 const { readProjectXml } = referenceRequire('index.js');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const native = join(
@@ -22,7 +48,7 @@ const native = join(
   process.platform === 'win32' ? 'corpus.exe' : 'corpus',
 );
 
-async function rust(input, reference, page) {
+async function rust(input, reference, page, observeGeneration) {
   const { report, saved } = JSON.parse(
     execFileSync(native, [], {
       input,
@@ -68,27 +94,42 @@ async function rust(input, reference, page) {
           'TypeScript cannot reopen the Rust save unchanged',
         );
       }
-      assert.ok(JSON.parse(wasm.loadXml(saved, 'saved', 'reload')).ok, 'WASM reopen failed');
+      const original = observeGeneration ? probePortable(wasm) : undefined;
+      if (observeGeneration) assert.ok(wasm.saveXml() === saved, 'generation changed the project');
+      const reload = JSON.parse(wasm.loadXml(saved, 'saved', 'reload'));
+      assert.ok(reload.ok, 'WASM reopen failed');
       assert.ok(wasm.saveXml() === saved, 'unstable WASM save');
+      if (observeGeneration) {
+        const canonicalReload = probePortable(wasm);
+        assert.ok(wasm.saveXml() === saved, 'generation changed the reloaded project');
+        return {
+          report,
+          canonicalReload: { ...xmlOutcome(reload.ok, reload.diagnostics), sha256: sha256(saved) },
+          portableGeneration: { original, canonicalReload },
+        };
+      }
     }
-    return report;
+    return { report };
   } finally {
     wasm.free();
   }
 }
 
-async function inspect(xml, page) {
+async function inspect(xml, page, observeGeneration = false) {
   const ts = readProjectXml(xml);
   assert.ok(ts.ok, JSON.stringify(ts.diagnostics));
   const saved = ts.value.saveToString();
   assert.ok(ts.value.historyCopy().saveToString() === saved, 'unstable TypeScript history copy');
   const reopened = readProjectXml(saved);
   assert.ok(reopened.ok && reopened.value.saveToString() === saved, 'unstable TypeScript save');
-  return {
-    typescript: ts.diagnostics,
-    original: await rust(xml, saved, page),
-    canonical: await rust(saved, undefined, page),
-  };
+  const {
+    report: original,
+    canonicalReload,
+    portableGeneration,
+  } = await rust(xml, saved, page, observeGeneration);
+  const { report: canonical } = await rust(saved, undefined, page);
+  const reports = { typescript: ts.diagnostics, original, canonical };
+  return observeGeneration ? { ...reports, canonicalReload, portableGeneration } : reports;
 }
 
 async function inventory(page) {
@@ -107,7 +148,7 @@ async function inventory(page) {
     ['SL-H10'],
   );
   assert.deepEqual(smoke.canonical.diagnostics, []);
-  const { rows, unique } = await visitExamples((xml) => inspect(xml, page));
+  const { rows, unique } = await visitExamples((xml) => inspect(xml, page, Boolean(compatibility)));
   for (const row of rows) {
     for (const key of ['original', 'canonical']) {
       if (!row[key].ok) {
@@ -142,8 +183,75 @@ async function inventory(page) {
       Object.fromEntries(counts),
     );
   }
-  if (values.out) writeFileSync(values.out, JSON.stringify(rows, null, 2) + '\n', { flag: 'wx' });
+  if (values.out) {
+    const xmlRows = rows.map(({ path, sha256, typescript, original, canonical }) => ({
+      path,
+      sha256,
+      typescript,
+      original,
+      canonical,
+    }));
+    writeFileSync(values.out, JSON.stringify(xmlRows, null, 2) + '\n', { flag: 'wx' });
+  }
   assert.ok(rows.length >= 134 && unique.size >= 77, 'example coverage decreased');
+  if (compatibility) await reportCompatibility(rows, page);
 }
+async function reportCompatibility(rows, page) {
+  const baseline = JSON.parse(
+    readFileSync(new URL('./generation-manifest.json', import.meta.url), 'utf8'),
+  );
+  checkManifest(baseline, makeManifest(manifestRows(rows)));
+  const byPath = new Map(rows.map((row) => [row.path, row]));
+  const controlled = [];
+  const caseIds = new Map();
+  for (const { id, path, sha256, bytes } of javaInputs) {
+    caseIds.set(path, id);
+    if (byPath.has(path)) {
+      assert.equal(byPath.get(path).sha256, sha256, path + ': source changed during scan');
+    } else {
+      const result = await inspect(bytes.toString('utf8'), page, true);
+      assert.ok(result.original.ok && result.canonical.ok, path + ': approved XML must load');
+      controlled.push({ path, sha256, ...result });
+    }
+  }
+  const input = values['desktop-evidence']
+    ? JSON.parse(readFileSync(values['desktop-evidence'], 'utf8'))
+    : undefined;
+  const desktop = desktopObservations([...rows, ...controlled], input);
+  const measurement = java?.measureJava(javaIds, javaJar);
+  const project = (row) => {
+    const { path, sha256, typescript, original, canonical, canonicalReload, portableGeneration } =
+      row;
+    return {
+      path,
+      sha256,
+      xml: {
+        typescript: {
+          original: xmlOutcome(true, typescript),
+          canonicalReload: { status: 'verified' },
+        },
+        rust: {
+          original: xmlOutcome(original.ok, original.diagnostics),
+          fromTypescriptSave: xmlOutcome(canonical.ok, canonical.diagnostics),
+          canonicalReload,
+        },
+      },
+      portableGeneration,
+      ...(caseIds.has(path) && { javaCase: caseIds.get(path) }),
+      javaGeneration: measurement?.results.get(path) ?? { realtime: notRun, disk: notRun },
+      desktop: desktop.get(path),
+    };
+  };
+  const report = {
+    schemaVersion: 1,
+    xmlTargets: ['typescript', 'native-rust', 'node-wasm', ...(page ? ['chromium-wasm'] : [])],
+    portableGenerationTarget: 'node-wasm',
+    javaHost: measurement?.runtime ?? null,
+    projects: rows.map(project),
+    controlledProjects: controlled.map(project),
+  };
+  writeFileSync(compatibility, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+}
+
 if (values.chromium) await withChromium(inventory);
 else await inventory();
