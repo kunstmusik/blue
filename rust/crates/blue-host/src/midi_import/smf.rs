@@ -1,6 +1,8 @@
 use super::MAX_NOTES;
 use std::collections::{BTreeMap, VecDeque};
 
+const MAX_TRACK_NAME_BYTES: usize = 1024;
+
 pub(super) struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -74,14 +76,17 @@ pub(super) struct Note {
 
 pub(super) struct Stream {
     pub(super) channel: u8,
+    pub(super) first_tick: u64,
     pub(super) notes: Vec<Note>,
+    pub(super) unmatched: usize,
+    pub(super) dangling: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Track {
     pub(super) streams: Vec<Stream>,
-    pub(super) unmatched: usize,
-    pub(super) dangling: usize,
+    pub(super) name: Option<String>,
+    pub(super) last_tick: u64,
 }
 
 pub(super) fn track(
@@ -119,7 +124,10 @@ pub(super) fn track(
                 let stream = *channels[usize::from(channel)].get_or_insert_with(|| {
                     track.streams.push(Stream {
                         channel,
+                        first_tick: tick,
                         notes: Vec::new(),
+                        unmatched: 0,
+                        dangling: 0,
                     });
                     track.streams.len() - 1
                 });
@@ -143,7 +151,7 @@ pub(super) fn track(
                         velocity,
                     });
                 } else {
-                    track.unmatched += 1;
+                    track.streams[stream].unmatched += 1;
                 }
             }
             0xff => {
@@ -161,6 +169,12 @@ pub(super) fn track(
                         }
                     }
                     (0x51, _) => return Err("Invalid MIDI tempo event.".into()),
+                    (0x03, _) if track.name.is_none() => {
+                        // Meta names are display-only. Bound copies in the
+                        // preview and preserve valid UTF-8 where supplied.
+                        let name = &data[..data.len().min(MAX_TRACK_NAME_BYTES)];
+                        track.name = Some(String::from_utf8_lossy(name).into_owned());
+                    }
                     _ => {}
                 }
             }
@@ -172,9 +186,10 @@ pub(super) fn track(
             _ => return Err(format!("Unsupported MIDI event status 0x{status:02X}.")),
         }
     }
+    track.last_tick = tick;
     for ((stream, key), remaining) in pending {
         for (start, velocity) in remaining {
-            track.dangling += 1;
+            track.streams[stream].dangling += 1;
             track.streams[stream].notes.push(Note {
                 start,
                 end: tick,

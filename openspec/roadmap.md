@@ -271,7 +271,7 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 - **[Phase 144](specs/desktop-workbench/evidence.md#phase-144-audioclip-timing-and-placement).** A. Check AudioClip source bounds and waveform zoom. B. Verify direct BPM and seconds entry with legacy calibration. C. Test fades and cross-Track moves with undo and audio comparison.
 - **[Phase 145](specs/host-execution/evidence.md#phase-145-scheduled-track-media).** A. Compare scheduled stretching to offline output. B. Verify variable tempo and ramps. C. Test concurrent readers. D. Replace sources with stale-reader and teardown checks.
 - **[Phase 146](specs/desktop-workbench/evidence.md#phase-146-batch-freeze-and-unfreeze).** A. Exercise batch Freeze/Unfreeze and restoration. B. Verify render failure, partial completion, cancellation and file cleanup.
-- **Phase 147.** A. Match MIDI file import mapping and templates per stream. B. Check trim, grouping, resulting notes and undo.
+- **[Phase 147](specs/desktop-workbench/evidence.md#phase-147-midi-stream-import).** A. Match MIDI file import mapping and templates per stream. B. Check trim, grouping, resulting notes and undo.
 - **Phase 148.** A. Verify Virtual Keyboard focus and note release. B. Complete Blue Live editing. C. Test scene transfers. D. Check live evaluation in the intended session.
 - **Phase 149.** Separate A. live effects, B. non-Generic instrument replacement, C. sends, D. routing and E. parameterized playback. Require real audio, rejection and recovery for each [engine capability](#engine-references).
 - **Phase 150.** A. Verify shared Score/Clips transport ownership and handoff. B. Exercise visible pause and resume. C. Verify saved-loop joins and performed audio through release.

@@ -1190,6 +1190,10 @@ Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space 
 
 The current input profile accepts batches of up to 64 numeric notes for one compatible fixed instrument. Unsupported batches fail together. Saved sets recall enabled cells. Live Code is stored with the project and is not executed.
 
+## Import a MIDI file
+
+Choose **File → Import MIDI File** and select a format 0 or 1 file with PPQ timing. Include the streams you want and set each instrument ID and note template. **Trim** moves leading silence to the object's start without moving the notes in the piece. Choose Track or SoundObject layers, then **Import** to open a separate unsaved project. Assign matching instruments before playing it. Cancel leaves the open project untouched.
+
 ## Play the virtual keyboard
 
 Open **Window → MIDI Input** to set key and velocity mappings or load a Scala scale. Apply a constant with Enter or cancel with Escape. Turn on **Project Audio**, then open **Window → Virtual Keyboard**. Direct Channel must match a qualified numeric input instrument (1–16) on a supported scheduled or Clips project. All Notes Off releases managed voices. Stop or turn off Project Audio to end the performance.

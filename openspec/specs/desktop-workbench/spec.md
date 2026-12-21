@@ -2663,3 +2663,17 @@ Blue SHALL toggle eligible ScoreObjects together through the Score menu, staging
 
 - **WHEN** a user undoes a completed operation
 - **THEN** published recordings remain available for redo or a saved version
+
+### Requirement: Configure MIDI import streams
+
+Blue SHALL show stream settings for a selected MIDI file and open an independent unsaved project after validation and confirmation.
+
+#### Scenario: Cancel
+
+- **WHEN** the user cancels the dialog
+- **THEN** no new project opens and no current project changes
+
+#### Scenario: Confirm
+
+- **WHEN** valid settings are confirmed
+- **THEN** the new project contains the selected layered notes and tempo, ready for ordinary editing and undo
