@@ -222,9 +222,9 @@ impl Session {
                 .spawn(move || {
                     let mut reader = None;
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let voice = document
-                            .midi_input_assignment()
-                            .map_err(|error| error.to_string())?;
+                        if output.live_only_targets().is_none() {
+                            routing.qualified_voice(&document)?;
+                        }
                         if stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
@@ -239,7 +239,7 @@ impl Session {
                             source,
                             &output,
                             &document,
-                            |channel| routing.resolve(&voice, channel).ok(),
+                            |channel| routing.resolve_active(&document, &output, channel).ok(),
                             &stop,
                             &held,
                             || thread::park_timeout(TICK),

@@ -45,14 +45,9 @@ impl Orchestra {
             schedule(&literal, numeric);
         }
     }
-    pub(super) fn finish_always(
-        &mut self,
-        lines: &mut Vec<String>,
-        duration: f64,
-    ) -> Result<(), CompileError> {
-        let length = blue_number(duration + self.extra);
+    pub(super) fn finish_always(&mut self, lines: &mut Vec<String>, duration: f64) {
+        let length = blue_number(duration);
         self.emit_helpers(|id, _| lines.push(format!("i{id}\t0.0\t{length}")));
-        Ok(())
     }
     pub(super) fn live_always(&mut self, score: &mut String) -> Result<(), CompileError> {
         self.emit_helpers(|id, numeric| {

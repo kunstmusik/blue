@@ -594,10 +594,21 @@ impl Startup {
                     .map_err(|_| "Input observation failed.")?
                     .powered
             {
-                let score = self
-                    .document
-                    .prepare_scheduled_score()
-                    .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
+                let (score, live_only) = match self.document.prepare_scheduled_score() {
+                    Ok(score) => (score, false),
+                    Err(reason) => {
+                        let score = self
+                            .document
+                            .prepare_live_input()
+                            .map_err(|error| LauncherError::Unavailable(error.to_string()))?;
+                        capture(
+                            format!("Score join unavailable ({reason}). Powering input only.\n")
+                                .as_bytes(),
+                            self.log.clone(),
+                        );
+                        (score, true)
+                    }
+                };
                 // A Score-only project can use the same participant queue as
                 // a launcher. Publish its qualified events without inventing a
                 // Track or Clip. A backend without Clip feedback can still
@@ -609,7 +620,7 @@ impl Startup {
                     let config = capture_config(config, self.capture_path.clone());
                     config
                 };
-                if !self.document.has_launch_items() {
+                if !live_only && !self.document.has_launch_items() {
                     let prepared = PreparedClipScore::from(score.clone());
                     let saved = prepared
                         .saved_loop(&self.document)
@@ -639,7 +650,11 @@ impl Startup {
                     .map_err(|_| "Input observation failed.")?
                     .input
                     .clone();
-                let mut input = Performer::new(port);
+                let mut input = if live_only {
+                    Performer::live_only(port, score.instrument_numbers)
+                } else {
+                    Performer::new(port)
+                };
                 while !token.load(Ordering::Acquire) {
                     let state = session.state().map_err(|e| e.to_string())?;
                     if !state.output.is_empty() {

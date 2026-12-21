@@ -137,7 +137,8 @@ fn cancelled_or_stale_scale_completion_cannot_modify_the_project(cx: &mut TestAp
     view.run_until_parked();
 
     view.update(|window, cx| {
-        let midi = cx.new(|cx| Midi::new(project.clone(), owner.downgrade(), window, cx));
+        let player = owner.read(cx).player.clone();
+        let midi = cx.new(|cx| Midi::new(project.clone(), owner.downgrade(), player, window, cx));
         let original = snapshot(&project, cx);
         let scope = midi.read(cx).scope(window, cx).unwrap();
         midi.update(cx, |midi, cx| {

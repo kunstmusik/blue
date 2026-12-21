@@ -94,35 +94,54 @@ pub(super) struct Midi {
     devices: devices::Panel,
     physical_routing_status: Option<String>,
     _project: Subscription,
+    _player: Subscription,
     _device_preferences: Subscription,
 }
 
-fn describe_physical_routing(project: &ProjectEditor) -> Option<String> {
+fn describe_physical_routing(
+    project: &ProjectEditor,
+    player: &crate::engine::Player,
+) -> Option<String> {
     let document = project.history()?.document();
-    Some(project.midi_routing.physical_status(document))
+    let port = player.input_port(document);
+    Some(
+        project
+            .midi_routing
+            .physical_status(document, port.as_ref()),
+    )
 }
 
 impl Midi {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
         owner: WeakEntity<Workbench>,
+        player: Entity<crate::engine::Player>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let current = project.read(cx);
         let stamp = Stamp::read(current);
         let values = snapshot(current);
-        let physical_routing_status = describe_physical_routing(current);
-        let subscription = cx.observe(&project, |view, _, cx| {
-            let stamp = Stamp::read(view.project.read(cx));
-            view.reconcile_physical_input(stamp.as_ref(), cx);
-            view.physical_routing_status = describe_physical_routing(view.project.read(cx));
-            if stamp != view.stamp {
-                view.refresh(cx);
-                view.field = None;
-                view.error = None;
-                view.pick = None;
+        let physical_routing_status = describe_physical_routing(current, player.read(cx));
+        let subscription = cx.observe(&project, {
+            let player = player.clone();
+            move |view, _, cx| {
+                let stamp = Stamp::read(view.project.read(cx));
+                view.reconcile_physical_input(stamp.as_ref(), cx);
+                view.physical_routing_status =
+                    describe_physical_routing(view.project.read(cx), player.read(cx));
+                if stamp != view.stamp {
+                    view.refresh(cx);
+                    view.field = None;
+                    view.error = None;
+                    view.pick = None;
+                }
+                cx.notify();
             }
+        });
+        let player_subscription = cx.observe(&player, |view, player, cx| {
+            view.physical_routing_status =
+                describe_physical_routing(view.project.read(cx), player.read(cx));
             cx.notify();
         });
         let preferences = crate::settings::midi_preferences(cx);
@@ -140,6 +159,7 @@ impl Midi {
             devices: devices::Panel::new(preferences),
             physical_routing_status,
             _project: subscription,
+            _player: player_subscription,
             _device_preferences: device_preferences,
         }
     }

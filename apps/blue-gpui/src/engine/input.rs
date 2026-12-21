@@ -25,6 +25,7 @@ struct Queue {
     document: Option<(String, u32)>,
     epoch: u64,
     accepting: bool,
+    live_only_targets: Option<Arc<[u32]>>,
     panic: bool,
     jobs: Vec<Job>,
     midi_presses: BTreeMap<(u32, u8), Weak<Press>>,
@@ -132,13 +133,19 @@ impl Port {
         queue.accepting && !queue.panic && self.1.is_none_or(|epoch| epoch == queue.epoch)
     }
 
+    pub(crate) fn live_only_targets(&self) -> Option<Arc<[u32]>> {
+        let queue = self.0.lock().ok()?;
+        self.accepts(&queue).then_some(())?;
+        queue.live_only_targets.clone()
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.0.lock().is_ok_and(|queue| self.accepts(&queue))
     }
 
     #[cfg(test)]
     pub(crate) fn press(&self, target: u32, pitch: f64, velocity: f64) -> Result<Press, String> {
-        self.press_notes(vec![midi_note(target, pitch, velocity)])
+        self.press_notes(vec![midi_note(target, 0, pitch, velocity)])
     }
 
     /// Aggregate MIDI sources by installed instrument and original MIDI key.
@@ -166,7 +173,7 @@ impl Port {
             .retain(|_, press| press.strong_count() > 0);
         let held = Arc::new(Press(Arc::new(AtomicBool::new(true))));
         queue.push(
-            vec![midi_note(target, pitch, velocity)],
+            vec![midi_note(target, key, pitch, velocity)],
             Some(held.0.clone()),
         )?;
         queue.midi_presses.insert(identity, Arc::downgrade(&held));
@@ -270,9 +277,12 @@ impl Port {
     }
 }
 
-fn midi_note(target: u32, pitch: f64, velocity: f64) -> ManagedInputNote {
+fn midi_note(target: u32, key: u8, pitch: f64, velocity: f64) -> ManagedInputNote {
+    // Electron's managed keyboard uses the original MIDI key in p1, so
+    // Csound can distinguish held notes even if they map to the same pitch.
+    let instrument = f64::from(target) + f64::from(key.min(127)) / 1000.;
     ManagedInputNote {
-        instrument: Field::Number(f64::from(target)),
+        instrument: Field::Number(instrument),
         onset_seconds: 0.,
         duration_seconds: -1.,
         pfields: vec![Field::Number(pitch), Field::Number(velocity)],
@@ -292,7 +302,16 @@ struct HeldBatch {
 
 impl Performer {
     pub(crate) fn new(port: Port) -> Self {
+        Self::start(port, None)
+    }
+
+    pub(super) fn live_only(port: Port, targets: Vec<u32>) -> Self {
+        Self::start(port, Some(targets.into()))
+    }
+
+    fn start(port: Port, live_only_targets: Option<Arc<[u32]>>) -> Self {
         if let Ok(mut queue) = port.0.lock() {
+            queue.live_only_targets = live_only_targets;
             queue.accepting = true;
         }
         Self {
@@ -471,7 +490,13 @@ mod tests {
         let flag = virtual_press.0.clone();
         let other_target = lease.press_midi(2, 60, 440., 0.2).unwrap();
         let other_key = lease.press_midi(1, 61, 440., 0.2).unwrap();
-        assert_eq!(port.0.lock().unwrap().jobs.len(), 3);
+        {
+            let queue = port.0.lock().unwrap();
+            assert_eq!(queue.jobs.len(), 3);
+            assert_eq!(queue.jobs[0].notes[0].instrument, Field::Number(1.060));
+            assert_eq!(queue.jobs[1].notes[0].instrument, Field::Number(2.060));
+            assert_eq!(queue.jobs[2].notes[0].instrument, Field::Number(1.061));
+        }
         drop(virtual_press);
         assert!(flag.load(Ordering::Acquire));
         drop(hardware_press);

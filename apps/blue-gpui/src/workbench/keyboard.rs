@@ -62,6 +62,19 @@ impl Keyboard {
             .and_then(|doc| project.read(cx).midi_routing.qualified_voice(doc).ok())
             .map(|(_, instrument)| instrument)
             .filter(|&target| (1..=16).contains(&target))
+            .or_else(|| {
+                project
+                    .read(cx)
+                    .instruments()
+                    .iter()
+                    .filter(|row| row.enabled)
+                    .find_map(|row| {
+                        row.arrangement_id
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|target| (1..=16).contains(target))
+                    })
+            })
             .unwrap_or(1) as u8;
         let port = ready_port(&player, doc, cx);
         let initial_routing = routing_view(project.read(cx));
@@ -153,8 +166,7 @@ impl Keyboard {
         let port = ready_port(&self.player, Some(doc), cx)
             .ok_or_else(|| "Turn on Project Audio and wait for it to be ready.".to_owned())?;
         let routing = &self.project.read(cx).midi_routing;
-        let voice = routing.qualified_voice(doc)?;
-        let target = routing.resolve(&voice, self.channel)?;
+        let target = routing.resolve_active(doc, &port, self.channel)?;
         let velocity = if self.velocity_override {
             self.velocity
         } else {

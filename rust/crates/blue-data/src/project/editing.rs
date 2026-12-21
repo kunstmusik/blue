@@ -182,6 +182,15 @@ impl ProjectDocument {
         Some(AssignmentKey::new(&Arc::from(self.document.as_str()), key))
     }
 
+    /// Resolve a focused authored assignment to its numeric input destination.
+    pub fn numeric_input_target(&self, key: &AssignmentKey) -> Option<u32> {
+        let target = key.to_opaque_id();
+        let node = target_key(&self.document, target.strip_prefix("instrument:")?)?;
+        let slot = self.identities.assignment_slot(node)?;
+        let assignment = self.project()?.assignment.iter().nth(slot)?;
+        assignment.enabled.then(|| assignment.number()).flatten()
+    }
+
     pub fn instrument_targets(&self) -> Vec<InstrumentTarget> {
         let Some(project) = &self.current else {
             return vec![];

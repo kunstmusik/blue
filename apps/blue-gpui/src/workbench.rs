@@ -547,7 +547,9 @@ impl Workbench {
                         cx.new(|cx| keyboard::Keyboard::new(preview.clone(), player.clone(), cx));
                     keyboard = Some(keys);
                     let owner = cx.weak_entity();
-                    let mapping = cx.new(|cx| midi::Midi::new(preview.clone(), owner, window, cx));
+                    let mapping = cx.new(|cx| {
+                        midi::Midi::new(preview.clone(), owner, player.clone(), window, cx)
+                    });
                     midi = Some(mapping);
                     score_editor = Some(ScorePanel::install(
                         (&preview, &player),

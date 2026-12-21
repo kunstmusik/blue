@@ -282,13 +282,13 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn project_audio_parks_score_and_plays_only_virtual_keys(cx: &mut TestAppContext) {
-    check_gated_input(cx, false);
+    check_gated_input(cx, FIXTURE, Some(0));
 }
 
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn audition_pitch_header_sounds_and_releases_over_parked_score(cx: &mut TestAppContext) {
-    check_gated_input(cx, true);
+    check_gated_input(cx, FIXTURE, None);
 }
 
 #[gpui::test]
@@ -357,9 +357,130 @@ fn toolbar_pauses_parks_and_replays_the_same_powered_owner(cx: &mut TestAppConte
     assert_eq!(&fs::read(pcm).unwrap()[..8], b"BLUEMAST");
 }
 
-fn check_gated_input(cx: &mut TestAppContext, audition: bool) {
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_keyboard_plays_overlapping_notes_after_the_mixer_tail(cx: &mut TestAppContext) {
+    use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, Modifiers};
+
+    let mixer = include_str!("../../../../../../rust/fixtures/automation-gain.blue")
+        .split_once("<mixer>")
+        .unwrap()
+        .1
+        .split_once("</mixer>")
+        .unwrap()
+        .0
+        .replace("<name>1</name>", "<name>2</name>")
+        .replace(
+            "<extraRenderTime>0</extraRenderTime>",
+            "<extraRenderTime>1.125</extraRenderTime>",
+        );
+    let xml = FIXTURE
+        .replace(
+            "</arrangement>",
+            r#"<instrumentAssignment arrangementId="2" isEnabled="true">
+              <instrument type="blue.orchestra.GenericInstrument">
+                <name>Second voice</name>
+                <instrumentText>#ifdef BLUE_LIVE
+aTone poscil p5, p4
+#else
+aTone = 0
+#endif
+blueMixerOut aTone, aTone</instrumentText>
+              </instrument>
+            </instrumentAssignment></arrangement>"#,
+        )
+        .replace("<score>", &format!("<mixer>{mixer}</mixer><score>"))
+        .replace("</blueData>", "<midiInputProcessor><keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping><ampConstant>0.12</ampConstant></midiInputProcessor></blueData>");
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("live-keyboard.pcm");
+    let player = capture(&shell, cx, &pcm);
+    cx.update(|window, cx| {
+        window.activate_window();
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let project = project.clone();
+        let id = project.read(cx).instruments()[1].id.clone();
+        project.update(cx, |project, cx| {
+            project.accept_selection(&crate::project::Target::Instrument(id), window, cx);
+        });
+    });
+    cx.dispatch_action(crate::ShowVirtualKeyboard);
+    cx.run_until_parked();
+    click_transport(cx, "blue-audio");
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active(), "{}", player.messages());
+        player.clips_status().is_some_and(|s| s.input.ready())
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "Project Audio did not become ready"
+        );
+        drive(cx);
+    }
+
+    let wait_and_measure = |cx: &mut VisualTestContext| {
+        let deadline = Instant::now() + Duration::from_millis(330);
+        while Instant::now() < deadline {
+            drive(cx);
+        }
+        let bytes = fs::read(&pcm).unwrap();
+        let frames = bytes[16..].as_chunks::<16>().0;
+        let samples = &frames[frames.len() - 8192..];
+        [261.625565, 293.664768].map(|hz| {
+            let (sine, cosine) = samples.iter().enumerate().fold((0., 0.), |(s, c), (i, f)| {
+                let value = f64::from_le_bytes(f[..8].try_into().unwrap());
+                let phase = std::f64::consts::TAU * hz * i as f64 / 48_000.;
+                (s + value * phase.sin(), c + value * phase.cos())
+            });
+            2. * sine.hypot(cosine) / samples.len() as f64
+        })
+    };
+    let key = |name: &str| Keystroke {
+        key: name.into(),
+        ..Default::default()
+    };
+    // Focus the piano with a click. Idle for longer than the old .125 s
+    // helper lifetime before starting the measured computer-key presses.
+    let piano = cx.debug_bounds("virtual-keyboard-piano").unwrap();
+    cx.simulate_click(piano.center(), Modifiers::default());
+    assert!(wait_and_measure(cx).iter().all(|&level| level < 0.005));
+    let press = |cx: &mut VisualTestContext, name| {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: key(name),
+            is_held: false,
+            prefer_character_input: false,
+        })
+    };
+    let release = |cx: &mut VisualTestContext, name| {
+        cx.simulate_event(KeyUpEvent {
+            keystroke: key(name),
+        });
+    };
+    press(cx, "z");
+    let first = wait_and_measure(cx);
+    press(cx, "x");
+    let both = wait_and_measure(cx);
+    release(cx, "z");
+    let second = wait_and_measure(cx);
+    release(cx, "x");
+    let released = wait_and_measure(cx);
+    click_transport(cx, "blue-audio");
+
+    assert!(first[0] > 0.04 && first[1] < 0.005, "{first:?}");
+    assert!(both.iter().all(|&level| level > 0.04), "{both:?}");
+    assert!(second[0] < 0.005 && second[1] > 0.04, "{second:?}");
+    assert!(released.iter().all(|&level| level < 0.005), "{released:?}");
+}
+
+fn check_gated_input(cx: &mut TestAppContext, fixture: &str, focus: Option<usize>) {
+    let audition = focus.is_none();
     use gpui_kit::{Modifiers, MouseButton};
-    let xml=FIXTURE.replace("aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5, p4","aTone poscil p5, p4").replace("</blueData>","<midiInputProcessor><keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping><ampConstant>0.12</ampConstant></midiInputProcessor></blueData>");
+    let xml=fixture.replace("aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5, p4","aTone poscil p5, p4").replace("</blueData>","<midiInputProcessor><keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping><ampConstant>0.12</ampConstant></midiInputProcessor></blueData>");
     let (dir, _, input) = editable(&xml);
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("input.pcm");
@@ -381,7 +502,7 @@ fn check_gated_input(cx: &mut TestAppContext, audition: bool) {
                 panic!("expected editable project");
             };
             let project = project.clone();
-            let id = project.read(cx).instruments()[0].id.clone();
+            let id = project.read(cx).instruments()[focus.unwrap()].id.clone();
             project.update(cx, |project, cx| {
                 project.accept_selection(&crate::project::Target::Instrument(id), window, cx);
             });

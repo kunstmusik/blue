@@ -37,10 +37,12 @@ struct State {
 
 pub(crate) type Voice = (AssignmentKey, u32);
 
+#[derive(Clone)]
 struct Profile {
     document: String,
     revision: u32,
     voice: Result<Voice, String>,
+    live_only: Option<Result<Vec<u32>, String>>,
 }
 
 impl Routing {
@@ -81,38 +83,106 @@ impl Routing {
         }
     }
 
-    /// Qualify the current document once for both input panels. The engine
-    /// still owns run admission and validates the lease on every attack.
-    pub(crate) fn qualified_voice(&self, document: &ProjectDocument) -> Result<Voice, String> {
+    fn cached_profile(&self, document: &ProjectDocument) -> Result<Profile, String> {
         let id = document.document_id();
         let revision = document.revision();
-        if let Some(profile) = self
-            .0
-            .lock()
-            .map_err(|_| "MIDI routing is unavailable.")?
-            .profile
-            .as_ref()
-            .filter(|profile| profile.document == id && profile.revision == revision)
         {
-            return profile.voice.clone();
+            let guard = self.0.lock().map_err(|_| "MIDI routing is unavailable.")?;
+            if let Some(profile) = guard
+                .profile
+                .as_ref()
+                .filter(|profile| profile.document == id && profile.revision == revision)
+            {
+                return Ok(profile.clone());
+            }
         }
         let voice = document
             .midi_input_assignment()
             .map_err(|error| error.to_string());
+        let live_only = voice.is_err().then(|| {
+            document
+                .prepare_live_input()
+                .map(|score| score.instrument_numbers)
+                .map_err(|error| error.to_string())
+        });
+        let profile = Profile {
+            document: id.to_owned(),
+            revision,
+            voice,
+            live_only,
+        };
         self.0
             .lock()
             .map_err(|_| "MIDI routing is unavailable.")?
-            .profile = Some(Profile {
-            document: id.to_owned(),
-            revision,
-            voice: voice.clone(),
-        });
-        voice
+            .profile = Some(profile.clone());
+        Ok(profile)
     }
 
-    pub(crate) fn physical_status(&self, document: &ProjectDocument) -> String {
+    /// Qualify the current document once for both input panels. The engine
+    /// still owns run admission and validates the lease on every attack.
+    pub(crate) fn qualified_voice(&self, document: &ProjectDocument) -> Result<Voice, String> {
+        self.cached_profile(document)?.voice
+    }
+
+    pub(crate) fn physical_status(
+        &self,
+        document: &ProjectDocument,
+        port: Option<&super::Port>,
+    ) -> String {
+        if let Some(targets) = port.and_then(super::Port::live_only_targets) {
+            let Ok(state) = self.0.lock() else {
+                return "MIDI routing is unavailable.".into();
+            };
+            let mode = state.mode;
+            let reason = match (mode, &state.target) {
+                (Mode::Direct, _) => {
+                    let direct: Vec<String> = (1..=16)
+                        .filter(|channel| targets.contains(channel))
+                        .map(|channel| channel.to_string())
+                        .collect();
+                    match direct.as_slice() {
+                        [] => {
+                            "No direct MIDI channel (1–16) is available. Use Focused Target.".into()
+                        }
+                        [channel] => format!("Accepts Channel {channel}."),
+                        channels => format!("Accepts Channels {}.", channels.join(", ")),
+                    }
+                }
+                (Mode::Focused, Some(FocusedTarget::Orchestra(key))) => {
+                    if document
+                        .numeric_input_target(key)
+                        .is_some_and(|number| targets.contains(&number))
+                    {
+                        "Accepts all channels for the focused Orchestra assignment.".into()
+                    } else {
+                        "The focused Orchestra assignment is unavailable in Project Audio.".into()
+                    }
+                }
+                (Mode::Focused, Some(FocusedTarget::Track(_))) => {
+                    "Track instruments are unavailable in Project Audio.".into()
+                }
+                (Mode::Focused, None) => "No focused instrument.".into(),
+            };
+            return format!("Routing: {}. {reason}", mode.label());
+        }
         let mode = self.mode();
-        let voice = self.qualified_voice(document);
+        let Profile {
+            voice, live_only, ..
+        } = match self.cached_profile(document) {
+            Ok(profile) => profile,
+            Err(reason) => return format!("Routing: {}. {reason}", mode.label()),
+        };
+        if voice.is_err() {
+            let reason = match live_only {
+                Some(Ok(targets)) if !targets.is_empty() => {
+                    "Power Project Audio to make available instruments playable.".into()
+                }
+                Some(Ok(_)) => "No enabled numeric instruments are available.".into(),
+                Some(Err(reason)) => reason,
+                None => "Power Project Audio to make available instruments playable.".into(),
+            };
+            return format!("Routing: {}. {reason}", mode.label());
+        }
         let reason = match self.resolve_voice(voice.as_ref().map_err(String::as_str), None) {
             Ok(channel) if mode == Mode::Direct => format!("Accepts Channel {channel}."),
             Ok(_) => "Accepts all channels for the focused Orchestra assignment.".into(),
@@ -126,6 +196,40 @@ impl Routing {
             return Err("MIDI channel is out of range.".into());
         }
         self.resolve_voice(Ok(voice), Some(channel))
+    }
+
+    pub(crate) fn resolve_active(
+        &self,
+        document: &ProjectDocument,
+        port: &super::Port,
+        channel: u8,
+    ) -> Result<u32, String> {
+        if !(1..=16).contains(&channel) {
+            return Err("Choose a MIDI channel from 1 to 16.".into());
+        }
+        let Some(targets) = port.live_only_targets() else {
+            return self.resolve(&self.qualified_voice(document)?, channel);
+        };
+        let state = self.0.lock().map_err(|_| "MIDI routing is unavailable.")?;
+        match (state.mode, &state.target) {
+            (Mode::Direct, _) => {
+                let number = u32::from(channel);
+                targets
+                    .contains(&number)
+                    .then_some(number)
+                    .ok_or_else(|| format!("Channel {channel} has no input instrument."))
+            }
+            (Mode::Focused, Some(FocusedTarget::Orchestra(key))) => document
+                .numeric_input_target(key)
+                .filter(|number| targets.contains(number))
+                .ok_or_else(|| {
+                    "The focused Orchestra assignment is unavailable in Project Audio.".into()
+                }),
+            (Mode::Focused, Some(FocusedTarget::Track(_))) => {
+                Err("Track instruments are unavailable in Project Audio.".into())
+            }
+            (Mode::Focused, None) => Err("No focused instrument.".into()),
+        }
     }
 
     fn resolve_voice(
@@ -177,13 +281,13 @@ mod tests {
         assert!(document.load_xml(&xml, "midi.blue", "midi-routing").ok);
         let routing = Routing::default();
         assert_eq!(
-            routing.physical_status(&document),
+            routing.physical_status(&document, None),
             "Routing: Focused Target. No focused instrument."
         );
 
         routing.set_mode(Mode::Direct);
         assert_eq!(
-            routing.physical_status(&document),
+            routing.physical_status(&document, None),
             "Routing: Direct Channel. Instrument 19 has no direct MIDI channel. Use Focused Target."
         );
         let voice = routing.qualified_voice(&document).unwrap();
@@ -193,8 +297,68 @@ mod tests {
         routing.set_mode(Mode::Focused);
         assert_eq!(routing.resolve(&voice, 7), Ok(19));
         assert_eq!(
-            routing.physical_status(&document),
+            routing.physical_status(&document, None),
             "Routing: Focused Target. Accepts all channels for the focused Orchestra assignment."
         );
+    }
+
+    #[test]
+    fn physical_status_reflects_live_only_targets_and_real_errors() {
+        let two = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue").replace(
+            "</arrangement>",
+            r#"<instrumentAssignment arrangementId="2" isEnabled="true">
+                <instrument type="blue.orchestra.GenericInstrument">
+                    <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+                </instrument>
+            </instrumentAssignment></arrangement>"#,
+        );
+        let mut document = ProjectDocument::default();
+        assert!(document.load_xml(&two, "two.blue", "midi-routing").ok);
+        let routing = Routing::default();
+        assert_eq!(
+            routing.physical_status(&document, None),
+            "Routing: Focused Target. Power Project Audio to make available instruments playable."
+        );
+
+        let port = super::super::Port::default();
+        let _worker = super::super::Performer::live_only(port.clone(), vec![1, 2]);
+        assert_eq!(
+            routing.physical_status(&document, Some(&port)),
+            "Routing: Focused Target. No focused instrument."
+        );
+        let second = document.instrument_targets()[1].id.clone();
+        let key = document.assignment_key(&second).unwrap();
+        routing.focus(FocusedTarget::Orchestra(key));
+        assert_eq!(
+            routing.physical_status(&document, Some(&port)),
+            "Routing: Focused Target. Accepts all channels for the focused Orchestra assignment."
+        );
+        routing.set_mode(Mode::Direct);
+        assert_eq!(
+            routing.physical_status(&document, Some(&port)),
+            "Routing: Direct Channel. Accepts Channels 1, 2."
+        );
+
+        let with_track = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue")
+            .replace(
+                "</score>",
+                r#"<trackLayerGroup name="Tracks" uniqueId="tg">
+                    <tracks><track name="T1" uniqueId="t1">
+                        <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                            <instrumentText>outs p5, p5</instrumentText>
+                        </instrument>
+                    </track></tracks>
+                </trackLayerGroup></score>"#,
+            );
+        let mut track_doc = ProjectDocument::default();
+        assert!(
+            track_doc
+                .load_xml(&with_track, "track.blue", "midi-routing")
+                .ok
+        );
+        let status = Routing::default().physical_status(&track_doc, None);
+        assert!(!status.contains("Power Project Audio"), "{status}");
+        assert!(status.contains("Track instruments"), "{status}");
     }
 }

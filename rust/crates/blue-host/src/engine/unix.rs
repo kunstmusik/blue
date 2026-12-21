@@ -692,7 +692,10 @@ impl<'a> Peer<'a> {
         create.extend_from_slice(self.private.name.as_bytes());
         protocol::ack(self.send(Request::Create, &create, deadline)?)?;
         self.created = true;
-        let options = performance_options(config, !stock && !track_media && !clips)?;
+        let mut options = performance_options(config, !stock && !track_media && !clips)?;
+        if input_only {
+            options.extend(["--omacro:BLUE_LIVE=1".into(), "--smacro:BLUE_LIVE=1".into()]);
+        }
         for option in options {
             protocol::ack(self.send(Request::Option, option.as_bytes(), deadline)?)?;
         }

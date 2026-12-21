@@ -96,12 +96,19 @@ impl Orchestra {
         lines: &mut Vec<String>,
         duration: &mut f64,
     ) -> Result<(), CompileError> {
-        self.finish_always(lines, *duration)?;
+        // Shared playback uses a negative p3 to keep helpers alive until
+        // the engine stops. Only a finite render has a tail to extend.
+        let helper_duration = if *duration < 0. {
+            *duration
+        } else {
+            *duration + self.extra
+        };
+        if !helper_duration.is_finite() {
+            return Err(CompileError::new(PATH, "Invalid mixer duration."));
+        }
+        self.finish_always(lines, helper_duration);
         if !self.mixer_body.is_empty() {
-            *duration += self.extra;
-            if !duration.is_finite() {
-                return Err(CompileError::new(PATH, "Invalid mixer duration."));
-            }
+            *duration = helper_duration;
             lines.push(format!("i\"BlueMixer\"\t0.0\t{}", blue_number(*duration)));
         }
         self.emit_automation(lines, *duration)?;

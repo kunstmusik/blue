@@ -37,6 +37,7 @@ enum RuntimeScoreProfile {
     Stock,
     Shared,
     QualifiedScheduled,
+    LiveOnly,
 }
 
 impl BlueData {
@@ -56,7 +57,8 @@ impl BlueData {
         profile: RuntimeScoreProfile,
     ) -> Result<RuntimeScoreCsd, CompileError> {
         let shared = profile != RuntimeScoreProfile::Stock;
-        let qualified = profile == RuntimeScoreProfile::QualifiedScheduled;
+        let live_only = profile == RuntimeScoreProfile::LiveOnly;
+        let qualified = profile == RuntimeScoreProfile::QualifiedScheduled || live_only;
         if self.mixer.enabled && !qualified {
             return Err(CompileError::new(
                 "/blueData/mixer",
@@ -74,6 +76,14 @@ impl BlueData {
             ));
         }
         let (header, count) = audio_header(&self.properties, Profile::Realtime)?;
+        if self.mixer.enabled && self.mixer.panning && count > 2 {
+            return Err(CompileError::new(
+                "/blueData/projectProperties",
+                format!(
+                    "Unsupported project output channel count ({count}). Mixer panning requires mono or stereo output."
+                ),
+            ));
+        }
         let (arrangement, opcodes) =
             self.compile_opcodes(std::borrow::Cow::Borrowed(&self.assignment), None)?;
         self.validate_automation_bindings(&arrangement)?;
@@ -90,7 +100,12 @@ impl BlueData {
             0.,
             shared,
         )?;
-        let opcodes = super::super::opcode_section(&instruments.opcodes.render(), "");
+        let effect_opcodes = if live_only {
+            &instruments.effect_opcodes
+        } else {
+            ""
+        };
+        let opcodes = super::super::opcode_section(&instruments.opcodes.render(), effect_opcodes);
         let mut enabled_targets = vec![];
         let mut named = vec![];
         let mut markers = String::from("\n;@blue-score-host-v1");
@@ -105,6 +120,9 @@ impl BlueData {
                 ));
             }
             if a.instrument.blue_x7.is_none() && a.instrument.text.is_empty() {
+                if live_only {
+                    continue;
+                }
                 return Err(CompileError::new(
                     "/blueData/arrangement",
                     "Scheduler targets need a nonempty body.",
@@ -118,7 +136,7 @@ impl BlueData {
                 .id
                 .parse::<u32>()
                 .ok()
-                .filter(|id| id.to_string() == a.id)
+                .filter(|&id| id > 0 && id.to_string() == a.id)
                 .ok_or_else(|| {
                     CompileError::new(
                         "/blueData/arrangement",
@@ -141,7 +159,11 @@ impl BlueData {
                 .unwrap();
             }
         }
-        let events = self.score.render_notes(0., -1.)?.lines;
+        let events = if live_only {
+            vec![]
+        } else {
+            self.score.render_notes(0., -1.)?.lines
+        };
         // Scheduled-only startup has no Global Score. Reject authored material
         // with independent events instead of silently omitting music.
         if !shared
@@ -160,7 +182,11 @@ impl BlueData {
             ));
         }
         let mut score = String::new();
-        if shared {
+        if live_only {
+            append_startup_tables(&mut score, &self.tables);
+            append_startup_tables(&mut score, &self.global_sco);
+            append_startup_tables(&mut score, &instruments.global_sco);
+        } else if shared {
             score =
                 tempo::global_score(&self.global_sco, &instruments.global_sco, &[], 0., -1., 0.)?;
             if !score.is_empty() {
@@ -178,7 +204,8 @@ impl BlueData {
                 Profile::Playback
             },
         )?;
-        let reserved = (!named.is_empty()
+        let reserved = (!live_only
+            && !named.is_empty()
             && !self.properties.disk_entire
             && self.render_end > self.render_start)
             .then(|| instruments.reserve_id());
@@ -213,9 +240,10 @@ impl BlueData {
         if !global.is_empty() && !global.ends_with('\n') && !structural.is_empty() {
             global.push('\n');
         }
+        let tables = if live_only { "" } else { &self.tables };
         let sections = format!(
             "\n\n{}\n\n{opcodes}\n\n{}\n\n</CsInstruments>\n\n<CsScore>\n\n{}\n\n{score}\n\n</CsScore>",
-            instruments.global_orc, instruments.body, self.tables
+            instruments.global_orc, instruments.body, tables
         );
         let mut startup_dependency_signature = format!(
             "<StartupDependencies>\n<ParameterBindings>\n{}\n</ParameterBindings>\n<CsInstruments>\n{header}\n\n{global}{structural}{sections}\n</StartupDependencies>",
@@ -251,5 +279,131 @@ impl BlueData {
             enabled_targets,
             startup_dependency_signature,
         })
+    }
+}
+
+impl ProjectDocument {
+    /// An empty, parked transport publication with the project's live orchestra.
+    pub fn prepare_live_input(&self) -> Result<ScheduledScore, CompileError> {
+        let prepared = self
+            .compilable()?
+            .runtime_score_csd(RuntimeScoreProfile::LiveOnly)?;
+        Ok(ScheduledScore {
+            document: self.document_id().into(),
+            revision: self.revision(),
+            startup: prepared.startup,
+            startup_dependency_signature: prepared.startup_dependency_signature,
+            instrument_numbers: prepared.enabled_targets,
+            start_beat: 0.,
+            // The parked shared wire requires a nonempty nominal beat range.
+            // No Play command is issued for this publication.
+            end_beat: 1.,
+            bounded: false,
+            tail_seconds: 0.,
+            tempo: vec![ScheduledTempoPoint {
+                beat: 0.,
+                bpm: 60.,
+                linear: false,
+            }],
+            events: vec![],
+        })
+    }
+}
+
+fn append_startup_tables(destination: &mut String, source: &str) {
+    use crate::project::opcode::{InactiveSpan, active_code_with_spans};
+
+    let mut uncommented = source.as_bytes().to_vec();
+    let active = active_code_with_spans(source, |range, kind| {
+        if matches!(kind, InactiveSpan::BlockComment) {
+            for byte in &mut uncommented[range] {
+                if !matches!(*byte, b'\r' | b'\n') {
+                    *byte = b' ';
+                }
+            }
+        }
+    });
+    let uncommented = String::from_utf8(uncommented).expect("comment masking preserves UTF-8");
+    for (active, original) in active.lines().zip(uncommented.lines()) {
+        let active = active.trim_start();
+        let Some(opcode) = active.chars().next() else {
+            continue;
+        };
+        let fields = &active[opcode.len_utf8()..];
+        if fields.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            continue;
+        }
+        if matches!(opcode, 's' | 'S' | 'e' | 'E') {
+            break;
+        }
+        if matches!(opcode, 'f' | 'F') && !active.contains(['#', '$', '\\']) {
+            let mut fields = fields.split_ascii_whitespace();
+            if fields
+                .next()
+                .and_then(|id| id.parse::<i32>().ok())
+                .is_some_and(|id| id > 0)
+                && fields.next().and_then(|time| time.parse::<f64>().ok()) == Some(0.)
+                && fields.next().is_some()
+            {
+                writeln!(destination, "{}", original.trim()).unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_input_tests {
+    use super::*;
+
+    #[test]
+    fn parked_graph_keeps_startup_tables_but_never_compiles_timeline_events() {
+        let xml = include_str!("../../../../../../fixtures/scheduled-piano-roll.blue")
+            .replace("</arrangement>", r#"<instrumentAssignment arrangementId="2" isEnabled="true">
+                <instrument type="blue.orchestra.GenericInstrument">
+                    <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+                </instrument>
+            </instrumentAssignment></arrangement>"#)
+            .replace("<score>", "<mixer><enabled>true</enabled><extraRenderTime>8.01</extraRenderTime></mixer><tables>f1 0 1024 10 1\nf6 0\nf7 0 1024 \\\n10 1\nf8 0 $MACRO</tables><globalOrcSco><globalSco>/*\nf2 0 1024 10 1\n*/\nf3 0 1024 10 1\ni 2 0 1 440 0.8\nf4 1 1024 10 1\ns\nf5 0 1024 10 1</globalSco></globalOrcSco><score>");
+        let mut document = ProjectDocument::default();
+        let loaded = document.load_xml(&xml, "two-voices.blue", "live-input");
+        assert!(loaded.ok, "{loaded:?}");
+        assert!(document.prepare_scheduled_score().is_err());
+        assert!(document.prepare_clip_score().is_err());
+        let live = document.prepare_live_input().unwrap();
+        assert!(live.events.is_empty());
+        assert_eq!(live.instrument_numbers, [1, 2]);
+        let (_, startup) = live.startup.csd_text.split_once("<CsScore>").unwrap();
+        assert!(startup.contains("f1 0 1024 10 1"));
+        assert!(startup.contains("f3 0 1024 10 1"));
+        assert!(startup.contains("i\"BlueMixer\"\t0.0\t-1\n"));
+        for excluded in ["f2 ", "f4 ", "f5 ", "f6 ", "f7 ", "f8 ", "i 2 ", "i1"] {
+            assert!(!startup.contains(excluded), "{startup}");
+        }
+    }
+
+    #[test]
+    fn live_input_rejects_zero_instrument_id_and_multichannel_panning() {
+        let base = include_str!("../../../../../../fixtures/scheduled-piano-roll.blue");
+
+        let zero_id = base.replace("arrangementId=\"1\"", "arrangementId=\"0\"");
+        let mut document = ProjectDocument::default();
+        assert!(document.load_xml(&zero_id, "zero.blue", "live-input").ok);
+        assert!(document.prepare_live_input().is_err());
+
+        let multichannel = base
+            .replace("<channels>2</channels>", "<channels>4</channels>")
+            .replace(
+                "<score>",
+                "<mixer panningEnabled=\"true\"><enabled>true</enabled></mixer><score>",
+            );
+        let mut document = ProjectDocument::default();
+        assert!(
+            document
+                .load_xml(&multichannel, "quad.blue", "live-input")
+                .ok
+        );
+        let err = document.prepare_live_input().unwrap_err();
+        assert!(err.message.contains("Mixer panning"), "{err:?}");
     }
 }
