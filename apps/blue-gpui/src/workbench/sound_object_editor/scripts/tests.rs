@@ -5,7 +5,8 @@ use crate::{
     workbench::Playback,
 };
 use gpui_kit::{
-    self as gpui, App, Entity, Modifiers, TestAppContext, VisualTestContext, component::WindowExt,
+    self as gpui, App, Entity, EntityInputHandler, Modifiers, TestAppContext, VisualTestContext,
+    component::WindowExt,
 };
 use std::sync::atomic::Ordering;
 
@@ -157,6 +158,35 @@ fn script_draft_and_on_load_flag_apply_together_without_retargeting(cx: &mut Tes
             ..
         }
     ));
+}
+
+#[gpui::test]
+fn script_test_leaves_marked_text_uncommitted(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, &fixture(), true);
+    view.update(|window, _| window.activate_window());
+    click(&mut view, "timeline-block-0-0-2");
+    click(&mut view, "sound-object-script");
+    let editor = cx.read(|cx| shell.read(cx).score_panel().unwrap().sound_object.clone());
+    let input = cx.read(|cx| editor.read(cx).draft.as_ref().unwrap().code.clone());
+    view.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "五", None, window, cx);
+        });
+    });
+    view.run_until_parked();
+    click(&mut view, "score-script-test");
+    view.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert!(input.read(cx).is_composing());
+        assert!(
+            editor
+                .read(cx)
+                .prepare(cx)
+                .unwrap_err()
+                .contains("Finish composing")
+        );
+        assert!(!editor.read(cx).score_test.script_running());
+    });
 }
 
 #[gpui::test]

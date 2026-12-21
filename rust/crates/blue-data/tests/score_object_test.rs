@@ -56,6 +56,103 @@ fn pattern_and_piano_tests_generate_their_placed_notes() {
 }
 
 #[test]
+fn java_test_dispatches_only_the_selected_object_and_its_flagged_initializer() {
+    use blue_data::project::{HostReply, HostRequest};
+
+    for (kind, field, language, on_load, expected) in [
+        (
+            "PythonObject",
+            "pythonCode",
+            "python",
+            true,
+            &["onLoad", "score"][..],
+        ),
+        (
+            "ClojureObject",
+            "clojureCode",
+            "clojure",
+            false,
+            &["score"][..],
+        ),
+    ] {
+        let source = SINE
+            .replace(
+                "GenericScore\"",
+                &format!("{kind}\" onLoadProcessable=\"{on_load}\""),
+            )
+            .replace(
+                "<score>i1 0 2 440 0.2</score>",
+                &format!("<{field}>selected</{field}>"),
+            )
+            .replace(
+                "</soundLayer>",
+                r#"<soundObject type="blue.soundObject.PythonObject" onLoadProcessable="true">
+                    <name>Another script</name><pythonCode>unrelated</pythonCode>
+                    </soundObject></soundLayer>"#,
+            );
+        let doc = load(&source);
+        let before = doc.project().unwrap().save_xml();
+        let id = doc.keyed_score_timeline()[0].layers[0].objects[0]
+            .key
+            .to_opaque_id();
+        assert!(doc.test_score_object(&id).is_err());
+        let mut phases = Vec::new();
+        let result = doc.test_score_object_with_host(&id, &mut |request| {
+            let HostRequest::Script {
+                language: requested,
+                phase,
+                code,
+                duration,
+                command,
+            } = request
+            else {
+                panic!("unexpected request: {request:?}");
+            };
+            assert_eq!(requested, language);
+            assert_eq!(code, "selected");
+            assert_eq!(duration, 2.);
+            assert!(command.is_none());
+            phases.push(phase);
+            Ok(HostReply::Text {
+                text: "i1 0 2 450".into(),
+            })
+        });
+        assert_eq!(result.unwrap(), "i1\t0.0\t2\t450");
+        assert_eq!(phases, expected);
+        assert_eq!(doc.project().unwrap().save_xml(), before);
+        assert_eq!(doc.revision(), 0);
+        assert!(
+            load(&source)
+                .test_score_object_with_host(&id, &mut |_| panic!("stale target"))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn java_test_refuses_other_runtime_families_before_dispatch() {
+    let source = SINE
+        .replace(
+            "GenericScore\"",
+            "JavaScriptObject\" onLoadProcessable=\"true\"",
+        )
+        .replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<javaScriptCode>unavailable</javaScriptCode>",
+        );
+    let doc = load(&source);
+    let id = doc.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    assert!(
+        doc.test_score_object_with_host(&id, &mut |_| panic!("unexpected host callback"))
+            .unwrap_err()
+            .message
+            .contains("requires an external score runtime")
+    );
+}
+
+#[test]
 fn empty_output_and_invalid_score_are_different_results() {
     for (source, success) in [("; no score", true), ("i1 0 1 440\ni1 0", false)] {
         let xml = SINE.replace(

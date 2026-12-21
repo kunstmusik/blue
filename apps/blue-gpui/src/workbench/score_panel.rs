@@ -165,7 +165,9 @@ impl ScorePanel {
         };
         let piano_roll =
             cx.new(|cx| PianoRollEditor::new(project.clone(), player.clone(), dock, window, cx));
-        let sound_object = cx.new(|cx| SoundObjectEditor::new(project.clone(), window, cx));
+        let score_test = Rc::new(score_preview::State::default());
+        let sound_object =
+            cx.new(|cx| SoundObjectEditor::new(project.clone(), score_test.clone(), window, cx));
         let editor = cx.new(|cx| {
             ScoreEditor::new(
                 project.clone(),
@@ -423,7 +425,7 @@ impl ScorePanel {
             pattern,
             piano_roll,
             sound_object,
-            score_test: Rc::default(),
+            score_test,
         }
     }
 

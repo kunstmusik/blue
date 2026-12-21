@@ -608,14 +608,7 @@ impl crate::project::ProjectDocument {
     /// and processors, without enclosing layer gates or project render settings.
     /// Available for the native score object editors without an external runtime.
     pub fn test_score_object(&self, target: &str) -> Result<String, CompileError> {
-        use crate::project::editing::{identity::Kind, target_key};
-
-        let score = &self.compilable()?.score;
-        let object = target.strip_prefix("placement:").unwrap_or(target);
-        let object = target_key(&self.document, object)
-            .and_then(|key| self.identities.score_path(key, Kind::Placement))
-            .and_then(|path| score.placed_object(&path))
-            .ok_or_else(|| CompileError::new(PATH, "Selected score object not found."))?;
+        let (score, object) = self.score_object_for_test(target)?;
         if let Content::Script { .. } = object.content {
             return Err(external_runtime_required(object));
         }
@@ -633,15 +626,78 @@ impl crate::project::ProjectDocument {
                 format!("Test is unavailable for {}.", object.kind()),
             ));
         }
-        let mut session = Session::default();
-        let mut generation = Generation::standalone(&mut session);
-        let notes = score.generate(object, 0., -1., None, &mut generation)?;
-        Ok(notes
-            .iter()
-            .map(Note::score_text)
-            .collect::<Vec<_>>()
-            .join("\n"))
+        score_object_test_notes(score, object, &mut Session::default())
     }
+
+    /// Generate note text for an explicitly selected Python or Clojure placement.
+    /// The host owns the interpreter. Run only this object's marked On Load
+    /// invocation before its score and local processors.
+    pub fn test_score_object_with_host<'a>(
+        &self,
+        target: &str,
+        host: &'a mut crate::project::CompileHost<'a>,
+    ) -> Result<String, CompileError> {
+        let (score, object) = self.score_object_for_test(target)?;
+        let Content::Script {
+            field,
+            code,
+            on_load,
+            ..
+        } = &object.content
+        else {
+            return Err(CompileError::new(
+                PATH,
+                format!("Java Test is unavailable for {}.", object.kind()),
+            ));
+        };
+        let language = render_host::language(field);
+        if !matches!(language, "python" | "clojure") {
+            return Err(external_runtime_required(object));
+        }
+        let mut session = Session {
+            callback: Some(host),
+            python_processor: true,
+            ..Session::default()
+        };
+        if *on_load {
+            object.basic.chain.check_dependencies(&session)?;
+            session.script(
+                PATH,
+                language,
+                "onLoad",
+                code,
+                object.basic.duration.beats,
+                None,
+            )?;
+        }
+        score_object_test_notes(score, object, &mut session)
+    }
+
+    fn score_object_for_test(&self, target: &str) -> Result<(&Score, &Object), CompileError> {
+        use crate::project::editing::{identity::Kind, target_key};
+
+        let score = &self.compilable()?.score;
+        let object = target.strip_prefix("placement:").unwrap_or(target);
+        let object = target_key(&self.document, object)
+            .and_then(|key| self.identities.score_path(key, Kind::Placement))
+            .and_then(|path| score.placed_object(&path))
+            .ok_or_else(|| CompileError::new(PATH, "Selected score object not found."))?;
+        Ok((score, object))
+    }
+}
+
+fn score_object_test_notes(
+    score: &Score,
+    object: &Object,
+    session: &mut Session<'_>,
+) -> Result<String, CompileError> {
+    let mut generation = Generation::standalone(session);
+    let notes = score.generate(object, 0., -1., None, &mut generation)?;
+    Ok(notes
+        .iter()
+        .map(Note::score_text)
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 impl Score {

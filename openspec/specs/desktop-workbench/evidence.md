@@ -1007,3 +1007,9 @@ The ordinary desktop run passed 1076 tests, with 46 opt-in tests skipped. Focuse
 ## Phase 131 Zak lines
 
 The ignored audition_zak_curve_modulates_only_the_selected_reader test ran the actual managed Blue Engine with paced null audio. The selected PolyObject contained a channel 3 curve and a 440 Hz reader. Its measured amplitudes were within 0.01 of 0.03 and 0.15 in successive sample windows. The unselected 880 Hz reader remained below 0.001. State was unchanged. A separate native test selects two placements by their runtime keys. This covers the existing audition action without changing its appearance. No physical playback or general mixed-family multi-selection claim.
+
+## Phase 132 Java score preview
+
+Compared Electron’s CodeBackedScoreObjectEditor.tsx, score-object-test.ts and script panel captures against GPUI on macOS at 2×. At 1200×768 and 100% the selected Clojure placement generated i1 at beat 2. At 900×650 and 120% Python generated i1 at beat 0. Both produced one beat in the numbered read-only Generated Score dialog. The dark editor and Process on Load precede Test. GPUI retains a visible properties dock in these captures, uses a fresh helper instead of the persistent interpreter’s Reinitialize button, and replaces Test with Cancel during execution.
+
+The detached draft stays outside history. The panel owns the pending ticket. Replacement, editing, closing and presentation changes invalidate it. Completion validates the project, revision, editor, grant and frame. The 12 targeted checks include IME, pending edits, competing dialogs, Escape focus ownership, immediate retry and retained old Workbench cancellation before a delayed response. Desktop verification passed 1083 tests with 47 opt-in cases skipped and both Clippy configurations. No audible playback is part of Test.

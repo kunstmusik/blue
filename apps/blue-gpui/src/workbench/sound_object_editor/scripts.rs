@@ -1,5 +1,5 @@
-//! Script authoring uses the same draft and read-only preview as the other
-//! score editors. The toolbar never opens or reinitializes an interpreter.
+//! Script authoring and Test use the same detached draft snapshot as other
+//! score editors. The Workbench owns the request and the native host runs it.
 use super::*;
 use crate::{style::unit, workbench::score_preview};
 use blue_data::project::ScoreScriptLanguage;
@@ -54,16 +54,31 @@ impl SoundObjectEditor {
                 // Keep Escape and typing in the shared editor's focus scope.
                 draft.code.focus_handle(cx).focus(window, cx);
                 view.notice = None;
+                view.cancel_script_test(cx);
                 cx.notify();
             }));
+        let running = self.score_test.script_ticket();
         let test = score_preview::button(
             "score-script-test",
             &test_binding.target,
             test_binding.revision,
         )
+        .when(running.is_some(), |button| {
+            button.label("Cancel Test").tooltip("Cancel score test")
+        })
         .disabled(readonly)
         .on_click(cx.listener(move |view, _, window, cx| {
-            view.test_script(&test_binding, presentation, window, cx);
+            if let Some(ticket) = &running {
+                if view
+                    .rendered_scope(&test_binding, presentation, window, cx)
+                    .is_some_and(|scope| view.current(&scope, window, cx))
+                    && view.score_test.cancel_script_ticket(ticket)
+                {
+                    cx.notify();
+                }
+            } else {
+                view.test_script(&test_binding, presentation, window, cx);
+            }
         }));
         header
             .flex_wrap()
@@ -85,7 +100,8 @@ impl SoundObjectEditor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(scope) = self.rendered_scope(binding, presentation, window, cx)
+        if !self.score_test.script_running()
+            && let Some(scope) = self.rendered_scope(binding, presentation, window, cx)
             && self.current(&scope, window, cx)
         {
             cx.emit(Request::Test(scope));

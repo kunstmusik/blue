@@ -1,7 +1,15 @@
-use super::{EditorKind, Playback, Request};
-use crate::test_support::{TARGETS, open_score};
-use gpui_kit::{self as gpui, Modifiers, TestAppContext, VisualTestContext, component::WindowExt};
-use std::sync::atomic::Ordering;
+use super::{Completion, Draft, EditorKind, Job, Playback, Request, Workbench};
+use crate::{
+    Input,
+    project::ProjectEditor,
+    test_support::{SINE, TARGETS, init, open, open_score},
+};
+use blue_data::project::{ScoreScriptLanguage, SoundObjectContent, SoundObjectEdit};
+use gpui_kit::{
+    self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, component::WindowExt, px,
+    size,
+};
+use std::{fs, sync::atomic::Ordering};
 
 fn click(view: &mut VisualTestContext, id: &'static str) {
     let bounds = view
@@ -88,6 +96,7 @@ fn delayed_preview_is_discarded_after_the_panel_is_hidden(cx: &mut TestAppContex
                 revision: project.history().unwrap().document().revision(),
                 host: window.window_handle(),
                 root: crate::window_content_id(window, cx),
+                scope: None,
             }
         };
         shell.update(cx, |shell, cx| {
@@ -113,6 +122,232 @@ fn preview_opens_only_in_the_detached_editors_window(cx: &mut TestAppContext) {
     click(&mut child, "generic-score-test");
     assert!(child.update(|window, cx| window.has_active_dialog(cx)));
     assert!(!main.update(|window, cx| window.has_active_dialog(cx)));
+}
+
+fn scripts() -> String {
+    let with_python = SINE
+        .replace(
+            "blue.soundObject.GenericScore",
+            r#"blue.soundObject.PythonObject" onLoadProcessable="false"#,
+        )
+        .replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<pythonCode>score = 'i1 0 2 440'</pythonCode>",
+        );
+    with_python.replace(
+        "</soundLayer>",
+        r#"<soundObject type="blue.clojure.soundObject.ClojureObject" onLoadProcessable="false">
+          <name>Sine Phrase</name>
+          <startTime type="BEATS"><csoundBeats>2</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+          <clojureCode>(def score "i1 0 1 550")</clojureCode>
+        </soundObject></soundLayer>"#,
+    )
+}
+
+fn open_script_score(
+    cx: &mut TestAppContext,
+    java: bool,
+) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scripts.blue");
+    fs::write(&path, scripts()).unwrap();
+    // The state-machine tests replace only the worker's response.
+    let jar = java.then(|| dir.path().join("unused.jar"));
+    let (shell, mut view) = open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(path, true, jar, None)),
+    );
+    view.simulate_resize(size(px(1300.), px(920.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "timeline-block-0-0-0");
+    (dir, shell, view)
+}
+
+fn begin_script_test(view: &mut VisualTestContext, shell: &Entity<Workbench>) -> (Job, Completion) {
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let scope = owner
+                .score_panel()
+                .unwrap()
+                .sound_object
+                .read(cx)
+                .scope(window, cx)
+                .unwrap();
+            let request = Request::sound_object(&scope, window, cx);
+            owner.begin_score_test(&request, window, cx).unwrap()
+        })
+    })
+}
+
+#[gpui::test]
+fn java_disabled_score_test_reports_the_grant_and_keeps_the_project_clean(cx: &mut TestAppContext) {
+    let (_, shell, mut view) = open_script_score(cx, false);
+    click(&mut view, "score-script-test");
+    view.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        let owner = shell.read(cx);
+        let preview = &owner.score_panel().unwrap().score_test;
+        let text = preview.editor.borrow().as_ref().unwrap().upgrade().unwrap();
+        assert_eq!(text.read(cx).value().as_ref(), super::JAVA_DISABLED);
+        assert!(!preview.script_running());
+        let Playback::Project(project) = &owner.playback else {
+            panic!("expected a project");
+        };
+        assert!(!project.read(cx).history().unwrap().dirty());
+        assert!(!owner.player.read(cx).active());
+    });
+}
+
+#[gpui::test]
+fn script_test_retires_previous_draft_and_does_not_commit_current_draft(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = open_script_score(cx, true);
+    let (old_job, old) = begin_script_test(&mut view, &shell);
+    assert!(old_job.draft.is_none());
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let run = view.update(|_, cx| player.update(cx, |player, _| player.prepare()));
+
+    click(&mut view, "sound-object-script");
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    let source = "score = 'i1 0 2 777'";
+    view.simulate_input(source);
+    view.run_until_parked();
+    assert!(old.ticket.load(Ordering::Acquire));
+    click(&mut view, "score-script-process-on-load");
+    let (job, current) = begin_script_test(&mut view, &shell);
+    assert_eq!(job.java.as_ref().unwrap().project_dir, dir.path());
+    let Some(Draft::SoundObject(patch)) = &job.draft else {
+        panic!("expected the script draft");
+    };
+    assert_eq!(
+        patch.op,
+        SoundObjectEdit::SetContent {
+            content: SoundObjectContent::Script {
+                language: ScoreScriptLanguage::Python,
+                text: source.into(),
+                on_load_processable: true,
+            },
+        },
+    );
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.complete_score_test(&old, Ok("stale".into()), window, cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(owner.score_panel().unwrap().score_test.script_running());
+            owner.complete_score_test(&current, Ok("i1\t0.0\t2\t777".into()), window, cx);
+            assert!(window.has_active_dialog(cx));
+            let Playback::Project(project) = &owner.playback else {
+                panic!("expected a project");
+            };
+            let history = project.read(cx).history().unwrap();
+            assert!(!history.dirty());
+            assert_eq!(history.document().revision(), 0);
+            assert!(owner.sound_object_draft(cx));
+            assert!(!run.load(Ordering::Acquire));
+        });
+    });
+}
+
+#[gpui::test]
+fn script_test_cancels_on_selection_docking_and_window_close(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_script_score(cx, true);
+    let (_, python) = begin_script_test(&mut main, &shell);
+    click(&mut main, "timeline-block-0-0-1");
+    assert!(python.ticket.load(Ordering::Acquire));
+    let (job, main_test) = begin_script_test(&mut main, &shell);
+    let panel = cx.read(|cx| shell.read(cx).score_panel().unwrap().id);
+    assert!(matches!(
+        job.snapshot.sound_object_content(&job.target).unwrap(),
+        SoundObjectContent::Script {
+            language: ScoreScriptLanguage::Clojure,
+            ..
+        }
+    ));
+    main.update(|window, cx| {
+        shell.update(cx, |owner, cx| owner.float_panels(panel, false, window, cx))
+    });
+    main.run_until_parked();
+    assert!(main_test.ticket.load(Ordering::Acquire));
+    let host = cx.read(|cx| shell.read(cx).frames.host(panel).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    child.update(|window, _| window.activate_window());
+    child.run_until_parked();
+    let (_, child_test) = begin_script_test(&mut child, &shell);
+    child.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.complete_score_test(&main_test, Ok("wrong window".into()), window, cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(owner.score_panel().unwrap().score_test.script_running());
+        });
+        window.remove_window();
+    });
+    child.run_until_parked();
+    assert!(child_test.ticket.load(Ordering::Acquire));
+    assert!(!main.update(|window, cx| window.has_active_dialog(cx)));
+}
+
+#[gpui::test]
+fn script_test_cancel_and_replaced_workbench_ignore_delayed_result(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = open_script_score(cx, true);
+    let (_, cancelled) = begin_script_test(&mut view, &shell);
+    view.run_until_parked();
+    click(&mut view, "score-script-test");
+    assert!(cancelled.ticket.load(Ordering::Acquire));
+    let (_, replaced) = begin_script_test(&mut view, &shell);
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.complete_score_test(&cancelled, Ok("cancelled".into()), window, cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(owner.score_panel().unwrap().score_test.script_running());
+        });
+        crate::replace_project(
+            ProjectEditor::open(dir.path().join("scripts.blue"), true),
+            window,
+            cx,
+        );
+    });
+    view.run_until_parked();
+    assert!(replaced.ticket.load(Ordering::Acquire));
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.complete_score_test(&replaced, Ok("replaced".into()), window, cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(!owner.score_panel().unwrap().score_test.script_running());
+        });
+    });
+}
+
+#[gpui::test]
+fn escape_only_cancels_script_test_from_its_focused_editor_without_a_dialog(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, mut view) = open_script_score(cx, true);
+    click(&mut view, "sound-object-script");
+    let (_, running) = begin_script_test(&mut view, &shell);
+    view.update(|window, cx| window.blur(cx));
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(!running.ticket.load(Ordering::Acquire));
+
+    click(&mut view, "sound-object-script");
+    let competing = super::State::default();
+    view.update(|window, cx| super::show(Ok("Competing dialog".into()), &competing, window, cx));
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(!view.update(|window, cx| window.has_active_dialog(cx)));
+    assert!(!running.ticket.load(Ordering::Acquire));
+
+    click(&mut view, "sound-object-script");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(running.ticket.load(Ordering::Acquire));
 }
 
 #[gpui::test]

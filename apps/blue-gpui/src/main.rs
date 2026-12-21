@@ -397,10 +397,15 @@ fn replace_project(project: project::ProjectEditor, window: &mut Window, cx: &mu
         })
         .expect("document windows own a persistent content host");
     let next = cx.new(|cx| Workbench::new(Input::from(project), window, cx));
-    host.update(cx, |host, cx| {
-        host.0 = next.into();
+    let retired = host.update(cx, |host, cx| {
+        let retired = std::mem::replace(&mut host.0, next.into());
         cx.notify();
+        retired
     });
+    if let Ok(retired) = retired.downcast::<Workbench>() {
+        // Revert can replace the content from inside an update of the old Workbench.
+        cx.defer(move |cx| retired.read(cx).cancel_pending_score_test());
+    }
 }
 fn window_content_id(window: &Window, cx: &App) -> Option<EntityId> {
     window

@@ -1,12 +1,12 @@
 //! A score test reads an isolated snapshot and never starts a playback run.
-use super::{Playback, Workbench};
+use super::{Playback, Workbench, sound_object_editor::Scope};
 use crate::{
     csound,
     style::{palette, unit},
 };
 use blue_data::project::{
     PatternGridPatch, PianoRollPatch, ProjectDocument, ProjectEdit, ProjectOperation,
-    SoundObjectPatch,
+    ScoreScriptLanguage, SoundObjectContent, SoundObjectPatch,
 };
 use gpui_kit::{
     component::{
@@ -18,9 +18,15 @@ use gpui_kit::{
     *,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+const JAVA_DISABLED: &str = "Java is disabled for this project. Open a trusted project with --java-jar to test this SoundObject.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditorKind {
@@ -37,20 +43,18 @@ pub(crate) struct Request {
     revision: u32,
     host: AnyWindowHandle,
     root: Option<EntityId>,
+    scope: Option<Scope>,
 }
 
 impl Request {
-    pub(super) fn sound_object(
-        binding: &crate::project::SoundObjectBinding,
-        window: &Window,
-        cx: &App,
-    ) -> Self {
+    pub(super) fn sound_object(scope: &Scope, window: &Window, cx: &App) -> Self {
         Self {
             kind: EditorKind::SoundObject,
-            target: binding.target.clone(),
-            revision: binding.revision,
+            target: scope.binding.target.clone(),
+            revision: scope.binding.revision,
             host: window.window_handle(),
             root: crate::window_content_id(window, cx),
+            scope: Some(scope.clone()),
         }
     }
 
@@ -67,6 +71,7 @@ impl Request {
             revision,
             host: window.window_handle(),
             root: crate::window_content_id(window, cx),
+            scope: None,
         });
     }
 }
@@ -110,9 +115,62 @@ impl Draft {
     }
 }
 
+struct JavaTest {
+    scope: Scope,
+    config: blue_host::JavaConfig,
+}
+
+struct Run {
+    ticket: Arc<AtomicBool>,
+    java: Option<JavaTest>,
+    _closed: Subscription,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.ticket.store(true, Ordering::Release);
+    }
+}
+
+struct Completion {
+    request: Request,
+    epoch: u64,
+    draft: Option<Draft>,
+    ticket: Arc<AtomicBool>,
+}
+
+struct Job {
+    snapshot: ProjectDocument,
+    target: String,
+    draft: Option<Draft>,
+    java: Option<blue_host::JavaConfig>,
+    ticket: Arc<AtomicBool>,
+}
+
+impl Job {
+    fn run(mut self) -> Result<String, String> {
+        if self.ticket.load(Ordering::Acquire) {
+            return Err("SoundObject test cancelled".into());
+        }
+        if let Some(draft) = self.draft {
+            let operation = draft.operation(&self.target, &self.snapshot);
+            self.snapshot
+                .submit(operation)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(config) = self.java {
+            blue_host::test_score_object(&self.snapshot, &self.target, &config, self.ticket)
+        } else {
+            self.snapshot
+                .test_score_object(&self.target)
+                .map_err(|error| error.to_string())
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
-    running: Cell<bool>,
+    running: RefCell<Option<Run>>,
     // The window owns the dialog. Removing its root drops this marker even
     // when the window closes without dispatching the dialog's Close action.
     modal: RefCell<Weak<()>>,
@@ -124,9 +182,63 @@ impl State {
     pub(super) fn visible(&self) -> bool {
         self.modal.borrow().strong_count() > 0
     }
+
+    pub(super) fn script_running(&self) -> bool {
+        self.running
+            .borrow()
+            .as_ref()
+            .is_some_and(|run| run.java.is_some())
+    }
+
+    pub(super) fn script_ticket(&self) -> Option<Arc<AtomicBool>> {
+        self.running
+            .borrow()
+            .as_ref()
+            .filter(|run| run.java.is_some())
+            .map(|run| run.ticket.clone())
+    }
+
+    pub(super) fn cancel_script_ticket(&self, ticket: &Arc<AtomicBool>) -> bool {
+        self.retire(ticket).is_some()
+    }
+
+    pub(super) fn cancel_script_unless(
+        &self,
+        keep: impl FnOnce(&Scope, &blue_host::JavaConfig) -> bool,
+    ) -> bool {
+        let mut running = self.running.borrow_mut();
+        if running
+            .as_ref()
+            .and_then(|run| run.java.as_ref())
+            .is_some_and(|java| !keep(&java.scope, &java.config))
+        {
+            running.take();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn retire(&self, ticket: &Arc<AtomicBool>) -> Option<Run> {
+        let mut running = self.running.borrow_mut();
+        if running
+            .as_ref()
+            .is_some_and(|run| Arc::ptr_eq(&run.ticket, ticket))
+        {
+            running.take()
+        } else {
+            None
+        }
+    }
 }
 
 impl Workbench {
+    pub(crate) fn cancel_pending_score_test(&self) {
+        if let Some(panel) = self.score_panel() {
+            panel.score_test.running.borrow_mut().take();
+        }
+    }
+
     fn preview_source<'a>(
         &'a self,
         request: &Request,
@@ -155,9 +267,13 @@ impl Workbench {
             EditorKind::PianoRoll => project
                 .inspected_piano_roll()
                 .is_some_and(|binding| binding.roll.id == request.target),
-            EditorKind::SoundObject => project
-                .inspected_sound_object()
-                .is_some_and(|binding| binding.target == request.target),
+            EditorKind::SoundObject => {
+                self.score_panel()
+                    .zip(request.scope.as_ref())
+                    .is_some_and(|(panel, scope)| {
+                        panel.sound_object.read(cx).current(scope, window, cx)
+                    })
+            }
         };
         let document = project.history()?.document();
         (selected && document.revision() == request.revision)
@@ -200,62 +316,149 @@ impl Workbench {
         }
     }
 
+    fn begin_score_test(
+        &self,
+        request: &Request,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(Job, Completion)> {
+        if window.has_active_dialog(cx) {
+            return None;
+        }
+        let panel = self.score_panel()?;
+        let (document, epoch) = self.preview_source(request, window, cx)?;
+        let state = &panel.score_test;
+        if state.running.borrow().is_some() {
+            return None;
+        }
+        let draft = match self.preview_draft(request, cx) {
+            Ok(draft) => draft,
+            Err(error) => {
+                show(Err(error), state, window, cx);
+                return None;
+            }
+        };
+        let java = if let Some(scope) = request.scope.as_ref().filter(|scope| {
+            matches!(
+                scope.binding.content,
+                SoundObjectContent::Script {
+                    language: ScoreScriptLanguage::Python | ScoreScriptLanguage::Clojure,
+                    ..
+                }
+            )
+        }) {
+            let Playback::Project(project) = &self.playback else {
+                return None;
+            };
+            let Some(config) = project.read(cx).java_config().cloned() else {
+                show(Err(JAVA_DISABLED.into()), state, window, cx);
+                return None;
+            };
+            Some(JavaTest {
+                scope: scope.clone(),
+                config,
+            })
+        } else {
+            None
+        };
+        let snapshot = document.clone();
+        let ticket = Arc::new(AtomicBool::new(false));
+        let job = Job {
+            snapshot,
+            target: request.target.clone(),
+            draft: draft.clone(),
+            java: java.as_ref().map(|java| java.config.clone()),
+            ticket: ticket.clone(),
+        };
+        let completion = Completion {
+            request: request.clone(),
+            epoch,
+            draft,
+            ticket: ticket.clone(),
+        };
+        let weak = Rc::downgrade(state);
+        let host_id = request.host.window_id();
+        let on_close = ticket.clone();
+        let closed = cx.on_window_closed(move |_, id| {
+            if id == host_id
+                && let Some(state) = weak.upgrade()
+            {
+                state.retire(&on_close);
+            }
+        });
+        state.running.replace(Some(Run {
+            ticket,
+            java,
+            _closed: closed,
+        }));
+        if state.script_running() {
+            panel.sound_object.update(cx, |_, cx| cx.notify());
+        }
+        Some((job, completion))
+    }
+
+    fn complete_score_test(
+        &self,
+        completion: &Completion,
+        result: Result<String, String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(panel) = self.score_panel() else {
+            return;
+        };
+        let state = &panel.score_test;
+        let Some(run) = state.retire(&completion.ticket) else {
+            return;
+        };
+        if run.java.is_some() {
+            panel.sound_object.update(cx, |_, cx| cx.notify());
+        }
+        let same_grant = run.java.as_ref().is_none_or(|java| {
+            matches!(&self.playback, Playback::Project(project)
+                if project.read(cx).java_config() == Some(&java.config))
+        });
+        if !run.ticket.load(Ordering::Acquire)
+            && same_grant
+            && !window.has_active_dialog(cx)
+            && self
+                .preview_source(&completion.request, window, cx)
+                .is_some_and(|(_, current)| current == completion.epoch)
+            && self.preview_draft(&completion.request, cx).as_ref() == Ok(&completion.draft)
+        {
+            show(result, state, window, cx);
+        }
+    }
+
     pub(super) fn test_score_object(
         &mut self,
         request: &Request,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
+        let Some((job, completion)) = self.begin_score_test(request, window, cx) else {
             return;
-        }
-        let (Some(panel), Some((document, epoch))) =
-            (self.score_panel(), self.preview_source(request, window, cx))
+        };
+        let Some(state) = self
+            .score_panel()
+            .map(|panel| Rc::downgrade(&panel.score_test))
         else {
             return;
         };
-        let state = panel.score_test.clone();
-        if state.running.get() {
-            return;
-        }
-        let draft = match self.preview_draft(request, cx) {
-            Ok(draft) => draft,
-            Err(error) => {
-                show(Err(error), &state, window, cx);
-                return;
-            }
-        };
-        let mut snapshot = document.clone();
-        let request = request.clone();
-        let pending = draft.clone();
-        let target = request.target.clone();
-        let task = cx.background_executor().spawn(async move {
-            if let Some(draft) = pending {
-                let operation = draft.operation(&target, &snapshot);
-                snapshot
-                    .submit(operation)
-                    .map_err(|error| error.to_string())?;
-            }
-            snapshot
-                .test_score_object(&target)
-                .map_err(|error| error.to_string())
-        });
-        state.running.set(true);
+        let task = cx.background_executor().spawn(async move { job.run() });
         cx.spawn_in(window, async move |shell, cx| {
             let result = task.await;
-            state.running.set(false);
-            let _ = cx.update(|window, cx| {
-                let _ = shell.update(cx, |shell, cx| {
-                    if !window.has_active_dialog(cx)
-                        && shell
-                            .preview_source(&request, window, cx)
-                            .is_some_and(|(_, current)| current == epoch)
-                        && shell.preview_draft(&request, cx).as_ref() == Ok(&draft)
-                    {
-                        show(result, &state, window, cx);
-                    }
-                });
-            });
+            if cx
+                .update(|window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.complete_score_test(&completion, result, window, cx);
+                    });
+                })
+                .is_err()
+                && let Some(state) = state.upgrade()
+            {
+                state.retire(&completion.ticket);
+            }
         })
         .detach();
     }

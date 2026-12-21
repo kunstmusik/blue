@@ -1,6 +1,9 @@
 //! Opt-in tests for the local shaded helper. All guest programs are synthetic.
 use blue_data::project::{CsdOptions, ProjectDocument};
-use blue_host::{JavaConfig, Options, compile, compile_playback_observed, test_python_instrument};
+use blue_host::{
+    JavaConfig, Options, compile, compile_playback_observed, test_python_instrument,
+    test_score_object,
+};
 use std::{
     env, fs,
     path::PathBuf,
@@ -70,6 +73,136 @@ fn instrument_test_returns_only_generated_body_from_a_fresh_jython_helper() {
     let error =
         test_python_instrument("if :".into(), config, options.cancelled.clone()).unwrap_err();
     assert!(error.contains("JYTHON_SYNTAX_ERROR"), "{error}");
+}
+
+fn clojure(code: &str) -> String {
+    SINE.replace(
+        "GenericScore\"",
+        "ClojureObject\" onLoadProcessable=\"true\"",
+    )
+    .replace(SCORE, &format!("<clojureCode>{code}</clojureCode>"))
+}
+
+fn score_test_target(doc: &ProjectDocument) -> String {
+    doc.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id()
+}
+
+#[test]
+#[ignore = "requires BLUE_JAVA_JAR"]
+fn soundobject_test_initializes_and_resets_each_java_language() {
+    let options = enabled(env::temp_dir());
+    let config = options.java.as_ref().unwrap();
+    for (xml, failing, diagnostic) in [
+        (
+            python(
+                "counter = globals().get('counter', 0) + 1\nscore = 'i1 0 %d %d' % (blueDuration, counter)",
+            ),
+            python("if :"),
+            "JYTHON_SYNTAX_ERROR",
+        ),
+        (
+            clojure(
+                r#"(defonce passes (atom 0))
+(swap! passes inc)
+(if (= 1 @passes)
+    (assert (nil? (resolve 'blueDuration)))
+    (def score (str "i1 0 " (int (var-get (resolve 'blueDuration))) " " @passes)))"#,
+            ),
+            clojure(r#"(throw (Exception. "controlled score test error"))"#),
+            "controlled score test error",
+        ),
+    ] {
+        let doc = load(&xml);
+        let id = score_test_target(&doc);
+        let before = doc.project().unwrap().save_xml();
+        assert_eq!(
+            test_score_object(&doc, &id, config, options.cancelled.clone()).unwrap(),
+            "i1\t0.0\t2\t2",
+        );
+        let failure = load(&failing);
+        let error = test_score_object(
+            &failure,
+            &score_test_target(&failure),
+            config,
+            options.cancelled.clone(),
+        )
+        .unwrap_err();
+        assert!(error.contains(diagnostic), "{error}");
+        assert_eq!(
+            test_score_object(&doc, &id, config, options.cancelled.clone()).unwrap(),
+            "i1\t0.0\t2\t2",
+        );
+        assert_eq!(doc.project().unwrap().save_xml(), before);
+        assert_eq!(doc.revision(), 0);
+    }
+}
+
+#[test]
+fn cancelled_soundobject_test_does_not_initialize_a_helper() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let doc = load(&python("score = 'i1 0 2 220'"));
+    let config = JavaConfig::new(env::temp_dir(), env::temp_dir());
+    let error = test_score_object(
+        &doc,
+        &score_test_target(&doc),
+        &config,
+        Arc::new(AtomicBool::new(true)),
+    )
+    .unwrap_err();
+    assert_eq!(error, "SoundObject test cancelled");
+}
+
+#[test]
+#[ignore = "requires BLUE_JAVA_JAR"]
+fn cancels_active_soundobject_test_in_each_java_language() {
+    for (language, xml) in [
+        (
+            "python",
+            python("import time\nopen('started', 'w').close()\ntime.sleep(60)"),
+        ),
+        (
+            "clojure",
+            clojure(r#"(spit "started" "") (Thread/sleep 60000)"#),
+        ),
+    ] {
+        let dir = env::temp_dir().join(format!(
+            "blue score test cancel {language} {}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let marker = dir.join("started");
+        let options = enabled(dir.clone());
+        let cancelled = options.cancelled.clone();
+        let signal = thread::spawn(move || {
+            let started = Instant::now();
+            while !marker.is_file() {
+                if started.elapsed() > Duration::from_secs(30) {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            cancelled.store(true, Ordering::Release);
+            true
+        });
+        let doc = load(&xml);
+        let result = test_score_object(
+            &doc,
+            &score_test_target(&doc),
+            options.java.as_ref().unwrap(),
+            options.cancelled,
+        );
+        let started = signal.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(started, "{language}: {result:?}");
+        assert_eq!(
+            result.unwrap_err(),
+            "SoundObject test cancelled",
+            "{language}"
+        );
+    }
 }
 
 #[test]

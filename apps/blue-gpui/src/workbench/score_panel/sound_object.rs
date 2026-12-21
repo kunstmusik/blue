@@ -165,7 +165,7 @@ impl Workbench {
         }
         if matches!(request, Request::Test(_)) {
             self.test_score_object(
-                &super::super::score_preview::Request::sound_object(&scope.binding, window, cx),
+                &super::super::score_preview::Request::sound_object(scope, window, cx),
                 window,
                 cx,
             );

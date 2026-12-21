@@ -12,7 +12,10 @@ use crate::{
 };
 use blue_data::project::{SoundObjectContent, SoundObjectEdit, SoundObjectPatch};
 use gpui_kit::{
-    component::input::{EditorState, InputEvent, TextareaState},
+    component::{
+        WindowExt,
+        input::{EditorState, InputEvent, TextareaState},
+    },
     *,
 };
 use std::rc::Rc;
@@ -132,6 +135,7 @@ impl Draft {
 
 pub(crate) struct SoundObjectEditor {
     project: Entity<ProjectEditor>,
+    score_test: Rc<super::score_preview::State>,
     draft: Option<Draft>,
     lines: Option<lines::LineState>,
     sequencer: Option<sequencers::State>,
@@ -156,6 +160,7 @@ pub(crate) struct SoundObjectEditor {
 impl SoundObjectEditor {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
+        score_test: Rc<super::score_preview::State>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -167,7 +172,9 @@ impl SoundObjectEditor {
                 _ = editor.update(cx, |editor, cx| editor.submit_sequence_field(window, cx));
                 return;
             }
-            if event.keystroke.key != "escape" || event.keystroke.modifiers != Modifiers::default()
+            if event.keystroke.key != "escape"
+                || event.keystroke.modifiers != Modifiers::default()
+                || window.has_active_dialog(cx)
             {
                 return;
             }
@@ -176,6 +183,16 @@ impl SoundObjectEditor {
                     || editor.cancel_sequence_field(window, cx)
                     || editor.cancel_machine_edit(window, cx)
                 {
+                    cx.stop_propagation();
+                    return;
+                }
+                if editor.scope(window, cx).is_some()
+                    && editor.score_test.script_running()
+                    && editor.draft.as_ref().is_some_and(|draft| {
+                        !draft.composing(cx) && draft.code.focus_handle(cx).is_focused(window)
+                    })
+                {
+                    editor.cancel_script_test(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -197,6 +214,7 @@ impl SoundObjectEditor {
         });
         let mut view = Self {
             project,
+            score_test,
             draft: None,
             lines: None,
             sequencer: None,
@@ -231,6 +249,7 @@ impl SoundObjectEditor {
             self.host = host;
             self.visible = visible;
             self.presentation += 1;
+            self.cancel_script_test(cx);
             self.cancel_line_drag();
             self.observe_audio(cx);
             self.prioritize_track_waveform(cx);
@@ -241,6 +260,9 @@ impl SoundObjectEditor {
     pub(super) fn set_inspector_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
         if self.inspector_pending != pending {
             self.inspector_pending = pending;
+            if pending {
+                self.cancel_script_test(cx);
+            }
             cx.notify();
         }
     }
@@ -260,6 +282,11 @@ impl SoundObjectEditor {
         let project = self.project.read(cx);
         let next = project.inspected_sound_object();
         let editable = project.can_set_range(cx);
+        if self.score_test.cancel_script_unless(|scope, config| {
+            project.java_config() == Some(config) && self.current(scope, window, cx)
+        }) {
+            cx.notify();
+        }
         let editable_changed = std::mem::replace(&mut self.project_editable, editable) != editable;
         self.sync_track_clip(cx);
         if editable_changed && self.track_clip.is_some() {
@@ -329,6 +356,7 @@ impl SoundObjectEditor {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>, focus_command: Option<bool>) {
         // Replacing inputs invalidates their requests even on the same placement.
         self.presentation += 1;
+        self.cancel_script_test(cx);
         self.notice = None;
         self.inputs_host = window.window_handle();
         if self.reset_machine(window, cx) {
@@ -407,7 +435,25 @@ impl SoundObjectEditor {
                     })),
                     _ => None,
                 };
-                let mut events = vec![cx.observe(&code, |_, _, cx| cx.notify())];
+                let mut events = vec![cx.observe(&code, |view, editor, cx| {
+                    if editor.read(cx).is_composing() {
+                        view.cancel_script_test(cx);
+                    }
+                    cx.notify();
+                })];
+                if matches!(binding.content, SoundObjectContent::Script { .. }) {
+                    let id = code.entity_id();
+                    events.push(cx.subscribe(&code, move |view, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change)
+                            && view
+                                .draft
+                                .as_ref()
+                                .is_some_and(|draft| draft.code.entity_id() == id)
+                        {
+                            view.cancel_script_test(cx);
+                        }
+                    }));
+                }
                 if let Some(input) = &command {
                     events.push(cx.observe(input, |_, _, cx| cx.notify()));
                     let id = input.entity_id();
@@ -516,6 +562,12 @@ impl SoundObjectEditor {
                 cx.notify();
             });
         }));
+    }
+
+    fn cancel_script_test(&self, cx: &mut Context<Self>) {
+        if self.score_test.cancel_script_unless(|_, _| false) {
+            cx.notify();
+        }
     }
 
     pub(super) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {

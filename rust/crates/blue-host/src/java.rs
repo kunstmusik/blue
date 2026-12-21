@@ -5,7 +5,7 @@ mod transport;
 
 pub use console::{ConsoleEvaluation, ConsoleLanguage, JavaConsole};
 
-use super::{HostReply, HostRequest, Options, ProjectDocument};
+use super::{HostReply, HostRequest, ProjectDocument};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -52,6 +52,29 @@ pub fn test_python_instrument(
     run_script(helper, "python", "instrument", code, 0., None)
 }
 
+/// Test one Python or Clojure placement from the captured project snapshot.
+/// The caller must supply an explicit grant. The helper belongs to this Test,
+/// including its selected On Load and score phases, and is reaped before return.
+pub fn test_score_object(
+    doc: &ProjectDocument,
+    target: &str,
+    config: &JavaConfig,
+    cancelled: Arc<AtomicBool>,
+) -> Result<String, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("SoundObject test cancelled".into());
+    }
+    let mut session = Session::default();
+    let result = doc.test_score_object_with_host(target, &mut |request| {
+        session.resolve(doc, request, Some(config), &cancelled)
+    });
+    drop(session);
+    if cancelled.load(Ordering::Acquire) {
+        return Err("SoundObject test cancelled".into());
+    }
+    result.map_err(|error| error.to_string())
+}
+
 // Lazy by design. An ordinary project never needs a Java installation.
 #[derive(Default)]
 pub(super) struct Session {
@@ -64,7 +87,8 @@ impl Session {
         &mut self,
         doc: &ProjectDocument,
         request: HostRequest,
-        options: &Options,
+        config: Option<&JavaConfig>,
+        cancelled: &Arc<AtomicBool>,
     ) -> Result<HostReply, String> {
         let python = match &request {
             HostRequest::PythonProcessor { .. } => true,
@@ -75,14 +99,12 @@ impl Session {
             },
             HostRequest::Audio { .. } => return Err("Expected a Java request".into()),
         };
-        let config = options
-            .java
-            .as_ref()
+        let config = config
             .ok_or("Java execution disabled. For a trusted project supply --java-jar PATH.")?;
         if !python && doc.project().is_some_and(|p| p.has_clojure_dependencies()) {
             return Err("Project Clojure dependencies require a resolver. Automatic downloads are disabled.".into());
         }
-        let helper = self.helper(config, &options.cancelled, python)?;
+        let helper = self.helper(config, cancelled, python)?;
         match request {
             HostRequest::PythonProcessor { code, notes } => {
                 let mut result = helper.call(

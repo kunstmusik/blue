@@ -21,6 +21,7 @@ use blue_data::project::{
 };
 pub use java::{
     ConsoleEvaluation, ConsoleLanguage, JavaConfig, JavaConsole, test_python_instrument,
+    test_score_object,
 };
 pub use media::{
     AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedTrackMedia, TrackAudioFile,
@@ -196,7 +197,7 @@ fn generate<T>(
                         .map(|text| HostReply::Text { text })
                 }
                 HostRequest::Audio { path } => media.audio(&path, options),
-                request => java.resolve(doc, request, options),
+                request => java.resolve(doc, request, options.java.as_ref(), &options.cancelled),
             }
         },
     );

@@ -403,7 +403,7 @@ Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the v
 
 ### Scripted SoundObjects
 
-Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load together. Apply commits both values. Escape discards the draft. Test reports that an external runtime is required. It does not execute the script or change runtime permissions.
+Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load together. Apply commits both values. Escape discards the draft. For trusted projects opened with `--java-jar`, **Test** (Cmd/Ctrl+T) evaluates the current Python or Clojure draft in a fresh helper. Only the selected script’s enabled Process on Load runs before its score. Cancel stops the request. Test leaves project history and playback unchanged. Without a grant, Test reports the missing runtime.
 
 ### Note processors
 
