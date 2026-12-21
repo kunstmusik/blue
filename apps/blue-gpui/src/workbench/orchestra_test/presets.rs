@@ -8,6 +8,7 @@ const NAME: &str = "bsb-preset-name";
 const CANCEL: &str = "bsb-preset-cancel";
 const ADD: &str = "Add BlueSynthBuilder preset";
 const UPDATE: &str = "Update BlueSynthBuilder preset";
+const RECALL: &str = "Recall BlueSynthBuilder preset";
 const RENAME: &str = "Rename BlueSynthBuilder preset entry";
 
 fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<ProjectEditor>, VisualTestContext) {
@@ -178,6 +179,70 @@ fn updating_modified_soft_saves_new_gain_and_undo_restores_its_old_capture(
         let project = project.read(cx);
         assert_history(project, &updated, Some(UPDATE), false);
         assert_eq!(soft_settings(project), new_capture);
+    });
+}
+
+#[gpui::test]
+fn recalling_nested_preset_updates_realtime_and_disk_values_through_save_and_history(
+    cx: &mut TestAppContext,
+) {
+    let (dir, project, mut view) = setup(cx);
+    let generated = |project: &ProjectEditor| {
+        let realtime = project.csd().unwrap();
+        let disk = project.history().unwrap().document().to_disk_csd().unwrap();
+        (realtime, disk)
+    };
+    let assert_gain = |csd: &str, initializer: &str| {
+        assert!(csd.lines().any(|line| line.trim() == initializer));
+        assert!(
+            csd.lines()
+                .any(|line| line.trim() == "aTone poscil 0.16 * gk_blue_auto0, 440")
+        );
+    };
+    let (before, original) = cx.read(|cx| {
+        let project = project.read(cx);
+        (interface(project), generated(project))
+    });
+    for csd in [original.0.as_ref(), original.1.as_str()] {
+        assert_gain(csd, "gk_blue_auto0 init 0.25");
+    }
+
+    preset_menu(&mut view, "bsb-preset-manage");
+    click(&mut view, "bsb-preset-row-0-1");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    click(&mut view, "bsb-presets-manager-close");
+    let (recalled, after) = cx.read(|cx| {
+        let project = project.read(cx);
+        let recalled = interface(project);
+        assert_eq!(recalled.selected_preset_id.as_deref(), Some("loud"));
+        assert!(!recalled.preset_modified);
+        assert_history(project, &recalled, Some(RECALL), true);
+        (recalled, generated(project))
+    });
+    for csd in [after.0.as_ref(), after.1.as_str()] {
+        assert_gain(csd, "gk_blue_auto0 init 0.5");
+        assert!(csd.contains("; other controls 0.75 0.75 0.75 0.25 2 "));
+    }
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(interface(&reopened), recalled);
+    assert_eq!(generated(&reopened), after);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert_history(project, &before, None, true);
+        assert_eq!(generated(project), original);
+    });
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert_history(project, &recalled, Some(RECALL), false);
+        assert_eq!(generated(project), after);
     });
 }
 

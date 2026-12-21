@@ -51,6 +51,8 @@ impl Widget {
                 index,
                 value,
             } => (widget, Value::Slider(*index, *value)),
+            BsbEdit::SetX { widget, value } => (widget, Value::X(*value)),
+            BsbEdit::SetY { widget, value } => (widget, Value::Y(*value)),
             BsbEdit::SetXy { widget, x, y } => (widget, Value::Xy(*x, *y)),
             BsbEdit::SetLine {
                 widget,
@@ -160,6 +162,8 @@ enum Value<'a> {
     Text(&'a str),
     Channel(&'a str),
     Slider(usize, f64),
+    X(f64),
+    Y(f64),
     Xy(f64, f64),
     Line(usize, Cow<'a, [(f64, f64)]>),
 }
@@ -227,6 +231,14 @@ impl Settings {
                 let value = &mut bank.sliders.get_mut(index).ok_or(invalid)?.value;
                 let next = slider(next, bank.min, bank.max, &bank.resolution)?;
                 set_number(context, name, &format!("_{index}"), value, next)
+            }
+            (Self::XyController(xy), Value::X(x)) => {
+                let next = bounded(x, xy.x.min, xy.x.max)?;
+                set_number(context, name, "X", &mut xy.x.value, next)
+            }
+            (Self::XyController(xy), Value::Y(y)) => {
+                let next = bounded(y, xy.y.min, xy.y.max)?;
+                set_number(context, name, "Y", &mut xy.y.value, next)
             }
             (Self::XyController(xy), Value::Xy(x, y)) => {
                 let x = bounded(x, xy.x.min, xy.x.max)?;

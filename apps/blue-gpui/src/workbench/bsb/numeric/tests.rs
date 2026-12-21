@@ -272,6 +272,18 @@ fn bank_regions_leave_locked_members_out_without_renumbering() {
 
 #[test]
 fn pad_uses_screen_axes_and_refuses_partially_locked_pairs() {
+    let x = |value| {
+        Some(BsbEdit::SetX {
+            widget: "control".into(),
+            value,
+        })
+    };
+    let y = |value| {
+        Some(BsbEdit::SetY {
+            widget: "control".into(),
+            value,
+        })
+    };
     let mut item = placed(BsbKind::XyController {
         x_axis: BsbAxis {
             min: -1.,
@@ -291,19 +303,28 @@ fn pad_uses_screen_axes_and_refuses_partially_locked_pairs() {
         value_display_enabled: true,
         parameter_name: String::new(),
     });
-    assert_eq!(regions(&item), vec![(0, BODY)]);
+    item.widget.name = "control".into();
+    assert_eq!(regions(&item), vec![(0, BODY), (1, BODY)]);
     assert_eq!(xy(pointer(&mut item, 0, (-30., 250.))), (-1., 30.));
     assert_eq!(xy(pointer(&mut item, 0, (57., 67.))), (0., 20.));
-    assert_eq!(xy(key(&item, 0, "right", false)), (0.02, 20.));
-    assert_eq!(xy(key(&item, 0, "up", false)), (0., 20.2));
-    assert_eq!(xy(key(&item, 0, "down", true)), (0., 18.));
-    assert_eq!(xy(key(&item, 0, "home", false)), (-1., 20.));
+    assert_eq!(focus_label(&item, 0), "control X");
+    assert_eq!(focus_label(&item, 1), "control Y");
+    assert_eq!(key(&item, 0, "right", false), x(0.02));
+    assert_eq!(key(&item, 0, "home", false), x(-1.));
+    assert_eq!(key(&item, 0, "pageup", false), x(0.2));
+    assert_eq!(key(&item, 1, "up", false), y(20.2));
+    assert_eq!(key(&item, 1, "down", true), y(18.));
+    assert_eq!(key(&item, 1, "end", false), y(30.));
+    assert_eq!(key(&item, 1, "pagedown", false), y(18.));
+    assert!(key(&item, 0, "up", false).is_none());
+    assert!(key(&item, 1, "left", false).is_none());
 
     let BsbKind::XyController { y_axis, .. } = &mut item.widget.kind else {
         panic!("expected a pad");
     };
     y_axis.binding.lock = Some(BsbBindingLock::Ambiguous);
-    assert!(regions(&item).is_empty());
+    assert_eq!(regions(&item), vec![(0, BODY)]);
     assert!(pointer(&mut item, 0, (10., 20.)).is_none());
-    assert!(key(&item, 0, "right", false).is_none());
+    assert_eq!(key(&item, 0, "right", false), x(0.02));
+    assert!(key(&item, 1, "up", false).is_none());
 }

@@ -1,4 +1,4 @@
-use super::{Playback, rows::tone_peak, show};
+use super::{Playback, click, rows::tone_peak, show};
 use crate::{project::ProjectEditor, test_support::open_score};
 use gpui_kit::{self as gpui, App, Modifiers, MouseButton, TestAppContext, point, px};
 
@@ -84,6 +84,87 @@ fn keyboard_control_focus_does_not_follow_a_click_on_a_label(cx: &mut TestAppCon
     view.simulate_keystrokes("end");
     view.run_until_parked();
     assert_eq!(cx.read(result), changed);
+}
+
+#[gpui::test]
+fn xy_controller_keyboard_focus_moves_between_independent_axes(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, STUDY, true);
+    show(&mut view, &shell);
+    let values = |cx: &App| xy_values(&shell.read(cx).playback, cx);
+
+    // A pad click still edits both axes and focuses X. Each keyboard focus
+    // indicator follows its axis guide, and Tab moves focus to Y.
+    let x_guide = view.debug_bounds("bsb-stop-3").unwrap();
+    let y_guide = view.debug_bounds("bsb-stop-4").unwrap();
+    assert!(x_guide.size.width < x_guide.size.height);
+    assert!(y_guide.size.width > y_guide.size.height);
+    let center = point(y_guide.center().x, x_guide.center().y);
+    view.simulate_click(center, Modifiers::none());
+    view.run_until_parked();
+    let (initial_x, initial_y, revision) = cx.read(values);
+    assert_eq!((initial_x, initial_y), (0.5, 0.5));
+
+    view.simulate_keystrokes("up");
+    view.run_until_parked();
+    assert_eq!(cx.read(values), (initial_x, initial_y, revision));
+    view.simulate_keystrokes("home");
+    view.run_until_parked();
+    assert_eq!(cx.read(values), (0., initial_y, revision + 1));
+    let x_at_min = view.debug_bounds("bsb-stop-3").unwrap();
+    let previous_y = view.debug_bounds("bsb-stop-4").unwrap();
+    assert_eq!(x_at_min.origin.x, previous_y.origin.x);
+    view.simulate_keystrokes("tab left");
+    view.run_until_parked();
+    assert_eq!(cx.read(values), (0., initial_y, revision + 1));
+    view.simulate_keystrokes("end");
+    view.run_until_parked();
+    assert_eq!(cx.read(values), (0., 1., revision + 2));
+    assert_eq!(view.debug_bounds("bsb-stop-3"), Some(x_at_min));
+    assert!(view.debug_bounds("bsb-stop-4").unwrap().origin.y > previous_y.origin.y);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(values), (0., initial_y, revision + 3));
+}
+
+fn xy_values(playback: &Playback, cx: &App) -> (f64, f64, u32) {
+    let Playback::Project(project) = playback else {
+        panic!("expected editable project");
+    };
+    let project = project.read(cx);
+    let history = project.history().unwrap();
+    let interface = history
+        .document()
+        .bsb_interface(&project.instruments()[0].id)
+        .unwrap();
+    let pad = interface.widgets.iter().find(|w| w.id == "pad").unwrap();
+    let blue_data::project::BsbKind::XyController { x_axis, y_axis, .. } = &pad.kind else {
+        panic!("expected an XY control");
+    };
+    (x_axis.value, y_axis.value, history.document().revision())
+}
+
+#[gpui::test]
+fn xy_controller_keeps_unlocked_keyboard_axis_and_blocks_paired_pointer(cx: &mut TestAppContext) {
+    let locked = STUDY.replace(
+        "</parameterList>",
+        r#"<parameter name="padX" uniqueId="locked-x" min="0" max="1" value="0.3" automationEnabled="true"/></parameterList>"#,
+    );
+    let (_dir, shell, mut view) = open_score(cx, &locked, true);
+    show(&mut view, &shell);
+    let values = |cx: &App| xy_values(&shell.read(cx).playback, cx);
+    let y_guide = view.debug_bounds("bsb-stop-3").unwrap();
+    assert!(y_guide.size.width > y_guide.size.height);
+    let before = cx.read(values);
+    click(&mut view, "bsb-stop-3");
+    assert_eq!(cx.read(values), before);
+
+    // Tab from the previous control reaches only the unlocked Y guide.
+    click(&mut view, "bsb-stop-2");
+    let (x, y, revision) = cx.read(values);
+    assert!(y < 1.);
+    view.simulate_keystrokes("tab end");
+    view.run_until_parked();
+    assert_eq!(cx.read(values), (x, 1., revision + 1));
 }
 
 #[gpui::test]

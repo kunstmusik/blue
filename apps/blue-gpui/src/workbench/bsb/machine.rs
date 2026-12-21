@@ -214,6 +214,8 @@ pub(super) fn supports_phase(edit: &BsbEdit) -> bool {
             | BsbEdit::SetChecked { .. }
             | BsbEdit::SelectItem { .. }
             | BsbEdit::SetSlider { .. }
+            | BsbEdit::SetX { .. }
+            | BsbEdit::SetY { .. }
             | BsbEdit::SetXy { .. }
     )
 }

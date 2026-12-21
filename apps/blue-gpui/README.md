@@ -799,8 +799,10 @@ cancels an active drag. Choose **Presets → Dynamics → Loud** to change sever
 values at once. One Undo restores the previous settings. Press Play again
 to hear committed changes. Automated controls keep their automation.
 
-Drag sliders, individual bank members or the XY pad. On the pad, the
-horizontal arrows adjust X and the vertical arrows adjust Y. Double-click a
+Drag sliders, individual bank members or the XY pad. Tab through the pad’s
+available axes. The highlighted guide shows which axis has focus. Horizontal
+arrows adjust X and vertical arrows adjust Y. Home, End, Page Up and Page
+Down affect only the focused axis. Dragging requires both axes to be writable. Double-click a
 slider readout to type a value. Click text or a path to edit it. Press Enter
 to accept, or Escape to cancel. The file button opens a native picker.
 For an unlocked line, click to insert a point, drag to move it and right-click

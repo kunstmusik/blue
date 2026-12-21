@@ -92,6 +92,15 @@ pub enum BsbEdit {
         index: usize,
         value: f64,
     },
+    /// A keyboard or numeric edit must leave the other axis untouched.
+    SetX {
+        widget: String,
+        value: f64,
+    },
+    SetY {
+        widget: String,
+        value: f64,
+    },
     SetXy {
         widget: String,
         x: f64,

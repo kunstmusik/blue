@@ -79,6 +79,8 @@ project.applyArrangement({
 });
 ```
 
+Use `{ type: 'setX', widget, value }` or `{ type: 'setY', widget, value }` for a single XY axis. A paired `{ type: 'setXy', widget, x, y }` edit writes both bindings. Use the single-axis form when the other coordinate must retain an independent fixed value or automation curve.
+
 Use `{ type: 'recall', preset }` as the edit to recall a preset in one operation. Reads and no-ops leave pending compilation intact. A successful edit returns `{ target, action: 'bsb' }`, invalidates pending compilation and is reflected in the next compile or save. A new load requires a fresh assignment target and revision.
 
 Design operations use the same `bsb` envelope. Read `grid` and `widgets` from `bsbInterface(target)`. Use `addWidget` with an unused ID and an optional parent group, `moveWidgets` with one sibling list, `resize` for stored dimensions or `resizeFrom` to move the origin in the same edit. `setGrid`, `setProperty`, `renameWidget` and `removeWidgets` validate their typed payloads before publication. Keep the authored dimensions separate from the visual bounds of controls, labels and nested groups. Resolve references before removing or renaming a linked control.

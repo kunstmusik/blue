@@ -144,7 +144,14 @@ fn group_growth_uses_each_childs_complete_display_extent_once(cx: &mut TestAppCo
             );
             // Rightmost is the slider plus its readout. Lowest is the
             // dial with both a label and a readout. Include the child title.
-            assert_eq!(layout.items[1].outer, Rect::new(21., origin, 245., 132.));
+            let child_bounds = layout.items[1].outer;
+            assert_eq!(child_bounds, Rect::new(21., origin, 245., 132.));
+            let corner = (child_bounds.right(), child_bounds.bottom());
+            let group_body = layout.items[0].body;
+            assert!(!child_bounds.contains(corner));
+            assert!(group_body.contains(corner));
+            assert!(group_body.right() - corner.0 >= GROUP_PADDING - GROUP_BORDER);
+            assert!(group_body.bottom() - corner.1 >= GROUP_PADDING - GROUP_BORDER);
             assert_eq!(
                 by_name(&layout, "gain").body,
                 Rect::new(32., origin + 47., 60., 60.)
@@ -289,9 +296,8 @@ fn nested_groups_use_each_border_and_title_with_optional_controls(cx: &mut TestA
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-fn real_font_metrics_match_reference_projects_and_fallback_keeps_style() {
-    use gpui::{FontStyle, FontWeight, TextSystem};
+fn native_measure() -> Measure {
+    use gpui::TextSystem;
     use std::{borrow::Cow, sync::Arc};
 
     let backend = Arc::new(gpui_platform_apple::AppleTextSystem::new());
@@ -304,8 +310,15 @@ fn real_font_metrics_match_reference_projects_and_fallback_keeps_style() {
     ];
     text.add_fonts(fonts.iter().copied().map(Cow::Borrowed).collect())
         .unwrap();
-    let measure = Measure::new(WindowTextSystem::new(text), "Roboto");
+    Measure::new(WindowTextSystem::new(text), "Roboto")
+}
 
+#[cfg(target_os = "macos")]
+#[test]
+fn real_font_metrics_match_reference_projects_and_fallback_keeps_style() {
+    use gpui::{FontStyle, FontWeight};
+
+    let measure = native_measure();
     let hidden = Layout::measure(&fixture(HIDDEN), &measure);
     // System Regular falls back to different text shapers. Allow two
     // pixels of caption variance, but require exact group propagation.
@@ -352,4 +365,47 @@ fn real_font_metrics_match_reference_projects_and_fallback_keeps_style() {
     assert_eq!(run.font.style, FontStyle::Italic);
     assert!(lines.iter().all(|line| line.centered && line.width > 0.));
     assert_eq!(lines[1].runs[0].size, 18.);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn fallback_width_only_reserves_space_for_missing_faces() {
+    let measure = native_measure();
+    let caption = "%%%%%%%%";
+    for style in 0..=3 {
+        let mut roboto_font = roboto(12.);
+        roboto_font.style = style;
+        let roboto = measure.label(caption, &roboto_font);
+        assert_eq!(text_size(&roboto).0, roboto[0].width.ceil());
+
+        let mut arial_font = roboto_font.clone();
+        arial_font.name = "Arial".into();
+        let arial = measure.label(caption, &arial_font);
+        assert_eq!(arial[0].runs[0].font.family.as_ref(), "Arial");
+        assert!(arial[0].width > roboto[0].width);
+
+        // A comma in the authored family is literal, as in Electron's
+        // quoted CSS font family. This missing face paints in Roboto.
+        let mut missing = roboto_font.clone();
+        missing.name = "Arial, Roboto".into();
+        let fallback = measure.label(caption, &missing);
+        assert_eq!(fallback[0].runs[0].font, roboto[0].runs[0].font);
+        assert_eq!(fallback[0].runs[0].width, roboto[0].runs[0].width);
+        assert_eq!(text_size(&fallback).0, text_size(&arial).0);
+
+        // Inline Swing overrides can list fallback families. The run in
+        // Arial belongs between two Roboto runs, with no reservation gaps.
+        let mixed = measure.label(
+            "<html><center>%%<font face='Blue Missing, Arial'>%%</font>%%</center></html>",
+            &missing,
+        );
+        let line = &mixed[0];
+        assert!(line.centered);
+        assert_eq!(line.runs.len(), 3);
+        assert_eq!(line.runs[1].font, arial[0].runs[0].font);
+        let expected_advance = measure.label("%%", &roboto_font)[0].width * 2.
+            + measure.label("%%", &arial_font)[0].width;
+        assert!((line.width - expected_advance).abs() < 0.01);
+        assert!(text_size(&mixed).0 > line.width.ceil());
+    }
 }

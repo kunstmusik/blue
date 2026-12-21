@@ -1657,6 +1657,7 @@ export type BsbEdit =
   | { type: 'setText'; widget: string; value: string }
   | { type: 'setChannel'; widget: string; channel: string }
   | { type: 'setSlider'; widget: string; index: number; value: number }
+  | { type: 'setX' | 'setY'; widget: string; value: number }
   | { type: 'setXy'; widget: string; x: number; y: number }
   | { type: 'setLine'; widget: string; index: number; points: [number, number][] }
   | { type: 'recall'; preset: string };

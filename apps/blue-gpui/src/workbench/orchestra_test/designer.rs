@@ -203,6 +203,44 @@ fn nested_move_commits_once_and_ignores_cancelled_or_stale_releases(cx: &mut Tes
 }
 
 #[gpui::test]
+fn preview_can_extend_the_design_canvas_without_invalidating_the_drag(cx: &mut TestAppContext) {
+    let (_dir, project, mut view) = setup(cx, STUDY);
+    enter_oscillator(&mut view);
+    let before = cx.read(|cx| interface(project.read(cx)));
+    let original = view.debug_bounds(CANVAS).unwrap();
+    let delta_y = f32::from(original.size.height).floor() - 64.;
+
+    let to = drag(&mut view, (40., 56.), (0., delta_y));
+    assert!(view.debug_bounds(CANVAS).unwrap().size.height > original.size.height);
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds(CANVAS), Some(original));
+    release(&mut view, to);
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+
+    let stale = drag(&mut view, (40., 56.), (0., delta_y));
+    view.simulate_resize(gpui::size(px(1260.), px(870.)));
+    view.run_until_parked();
+    release(&mut view, stale);
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+
+    let to = drag(&mut view, (40., 56.), (0., delta_y - 50.));
+    let preview = view.debug_bounds(CANVAS).unwrap();
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+    release(&mut view, to);
+    release(&mut view, to);
+    let mut moved = before.clone();
+    gain_mut(&mut moved).y += (delta_y - 50.) as i64;
+    cx.read(|cx| assert_history(project.read(cx), &moved, Some(MOVE), true));
+    assert_eq!(view.debug_bounds(CANVAS), Some(preview));
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+}
+
+#[gpui::test]
 fn nested_resize_preserves_binding_and_tracks_the_saved_revision(cx: &mut TestAppContext) {
     let (dir, project, mut view) = setup(cx, STUDY);
     let before = cx.read(|cx| interface(project.read(cx)));

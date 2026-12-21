@@ -682,6 +682,8 @@ impl BsbInterface {
             | BsbEdit::SetChecked { widget, .. }
             | BsbEdit::SelectItem { widget, .. }
             | BsbEdit::SetSlider { widget, .. }
+            | BsbEdit::SetX { widget, .. }
+            | BsbEdit::SetY { widget, .. }
             | BsbEdit::SetXy { widget, .. } => widget,
             _ => return None,
         };
@@ -696,6 +698,8 @@ impl BsbInterface {
             (SliderBank { sliders, .. }, BsbEdit::SetSlider { index, .. }) => {
                 vec![&sliders.get(*index)?.binding]
             }
+            (XyController { x_axis, .. }, BsbEdit::SetX { .. }) => vec![&x_axis.binding],
+            (XyController { y_axis, .. }, BsbEdit::SetY { .. }) => vec![&y_axis.binding],
             (XyController { x_axis, y_axis, .. }, BsbEdit::SetXy { .. }) => {
                 vec![&x_axis.binding, &y_axis.binding]
             }

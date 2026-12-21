@@ -7,6 +7,7 @@ use std::borrow::Cow;
 pub(in super::super) struct TextLine {
     pub(in super::super) runs: Vec<LabelRun>,
     pub(in super::super) width: f32,
+    layout_width: f32,
     pub(in super::super) height: f32,
     pub(in super::super) centered: bool,
 }
@@ -35,26 +36,17 @@ impl Measure {
         }
     }
 
-    fn font(&self, style: &Style<'_>, fallback: &str) -> Font {
-        let family = style.face.split(',').map(str::trim).find_map(|requested| {
-            self.fonts
-                .iter()
-                .find(|font| font.eq_ignore_ascii_case(requested))
-        });
-        let family = family.map_or(fallback, String::as_str);
-        let mut font = font(family.to_owned());
-        if style.bits & 1 != 0 {
-            font = font.bold();
-        }
-        if style.bits & 2 != 0 {
-            font = font.italic();
-        }
-        font
+    fn available_family(&self, requested: &str) -> Option<&str> {
+        self.fonts
+            .iter()
+            .find(|font| font.eq_ignore_ascii_case(requested))
+            .map(String::as_str)
     }
 
     pub(super) fn label(&self, source: &str, authored: &BsbFont) -> Vec<TextLine> {
         let base = Style {
             face: authored.name.as_str(),
+            markup_faces: None,
             size: (authored.size as f32).max(1.),
             bits: authored.style,
             color: None,
@@ -122,7 +114,7 @@ impl Measure {
                     next.size = attribute(attrs, "size")
                         .and_then(swing_size)
                         .unwrap_or(next.size);
-                    next.face = attribute(attrs, "face").unwrap_or(next.face);
+                    next.markup_faces = attribute(attrs, "face").or(next.markup_faces);
                     next.color = attribute(attrs, "color").or(next.color);
                 }
                 _ => continue,
@@ -138,8 +130,16 @@ impl Measure {
             return;
         }
         let text = text.replace(['\r', '\n'], " ");
-        let font = self.font(&style, &self.fallback);
-        let measure = |font: Font| {
+        // An authored font is one family. Swing markup can override it
+        // with a comma-separated list, as in the Electron label renderer.
+        let family = match style.markup_faces {
+            Some(faces) => faces
+                .split(',')
+                .find_map(|face| self.available_family(face.trim().trim_matches(['"', '\'']))),
+            None => self.available_family(style.face),
+        };
+        let font = styled_font(family.unwrap_or(&self.fallback), style.bits);
+        let measure = |font: &Font| {
             let run = TextRun {
                 len: text.len(),
                 font: font.clone(),
@@ -151,18 +151,19 @@ impl Measure {
                     .width,
             )
         };
-        let mut width = measure(font.clone());
-        // Electron measures a missing face using Canvas sans-serif (Arial
-        // on macOS) but renders via Roboto. Reserve space for both so the
-        // fallback glyphs never shrink the parent or clip the caption.
-        if font.family.as_ref() == self.fallback && self.fonts.iter().any(|name| name == "Arial") {
-            let canvas = self.font(&style, "Arial");
-            if canvas.family != font.family {
-                width = width.max(measure(canvas));
-            }
+        let width = measure(&font);
+        let mut layout_width = width;
+        // Keep a missing face's Canvas reservation (Arial on macOS)
+        // out of the actual painted advances and centering.
+        if family.is_none()
+            && let Some(canvas) = self.available_family("Arial")
+            && canvas != self.fallback
+        {
+            layout_width = layout_width.max(measure(&styled_font(canvas, style.bits)));
         }
         line.height = line.height.max(line_height(style.size));
         line.width += width;
+        line.layout_width += layout_width;
         line.centered |= style.centered;
         line.runs.push(LabelRun {
             text,
@@ -179,6 +180,7 @@ impl TextLine {
         Self {
             runs: Vec::new(),
             width: 0.,
+            layout_width: 0.,
             height: line_height(size),
             centered: false,
         }
@@ -188,10 +190,22 @@ impl TextLine {
 #[derive(Clone, Copy)]
 struct Style<'a> {
     face: &'a str,
+    markup_faces: Option<&'a str>,
     size: f32,
     bits: i64,
     color: Option<&'a str>,
     centered: bool,
+}
+
+fn styled_font(family: &str, bits: i64) -> Font {
+    let mut resolved = font(family.to_owned());
+    if bits & 1 != 0 {
+        resolved = resolved.bold();
+    }
+    if bits & 2 != 0 {
+        resolved = resolved.italic();
+    }
+    resolved
 }
 
 fn line_height(size: f32) -> f32 {
@@ -209,7 +223,7 @@ pub(super) fn roboto(size: f32) -> BsbFont {
 pub(super) fn text_size(lines: &[TextLine]) -> (f32, f32) {
     let width = lines
         .iter()
-        .fold(0_f32, |width, line| width.max(line.width));
+        .fold(0_f32, |width, line| width.max(line.layout_width));
     (width.ceil(), lines.iter().map(|line| line.height).sum())
 }
 

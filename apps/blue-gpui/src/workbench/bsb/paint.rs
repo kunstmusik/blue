@@ -3,7 +3,7 @@ mod controls;
 
 use super::layout::{Layout, Placed, Rect, TextLine};
 use crate::style::palette;
-use blue_data::project::{BsbKind, BsbOrientation};
+use blue_data::project::{BsbAxis, BsbKind, BsbOrientation};
 use gpui_kit::{component::ActiveTheme, *};
 
 const CONTROL: u32 = 0x111a2d;
@@ -546,6 +546,30 @@ fn authored_color(text: &str, fallback: Rgba) -> Rgba {
         6 => rgb(bits),
         8 => rgba(bits),
         _ => fallback,
+    }
+}
+
+fn xy_position(plane: Rect, x_axis: &BsbAxis, y_axis: &BsbAxis) -> (f32, f32) {
+    (
+        plane.x + plane.w * normalized(x_axis.value, x_axis.min, x_axis.max),
+        plane.y + plane.h * normalized(y_axis.value, y_axis.min, y_axis.max),
+    )
+}
+
+pub(super) fn xy_focus_rect(item: &Placed, part: usize) -> Rect {
+    let plane = item.body;
+    let BsbKind::XyController { x_axis, y_axis, .. } = &item.widget.kind else {
+        return plane;
+    };
+    let (x, y) = xy_position(plane, x_axis, y_axis);
+    if part == super::numeric::X_AXIS {
+        let w = plane.w.min(3.);
+        let x = (x - w / 2.).clamp(plane.x, plane.x + (plane.w - w));
+        Rect { x, w, ..plane }
+    } else {
+        let h = plane.h.min(3.);
+        let y = (y - h / 2.).clamp(plane.y, plane.y + (plane.h - h));
+        Rect { y, h, ..plane }
     }
 }
 

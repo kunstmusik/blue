@@ -250,6 +250,8 @@ impl Effect {
                             | BsbEdit::SetText { .. }
                             | BsbEdit::SetChannel { .. }
                             | BsbEdit::SetSlider { .. }
+                            | BsbEdit::SetX { .. }
+                            | BsbEdit::SetY { .. }
                             | BsbEdit::SetXy { .. }
                             | BsbEdit::SetLine { .. }
                     ) {

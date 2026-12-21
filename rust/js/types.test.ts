@@ -730,6 +730,13 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         const surface: BsbInterface = project.bsbInterface(id);
         const { document, revision } = project.patch(null, {});
         const widget = surface.widgets[0];
+        for (const type of ['setX', 'setY'] as const) {
+          const edit: BsbEdit = { type, widget: widget.id, value: 0.5 };
+          project.applyArrangement({ document, revision, op: { type: 'bsb', target: id, edit } });
+          // @ts-expect-error Single-axis edits take a numeric value.
+          const invalidAxis: BsbEdit = { type, widget: widget.id, value: '0.5' };
+          void invalidAxis;
+        }
         if (widget?.kind.type === 'knob') {
           const edit: BsbEdit = {
             type: 'setValue',

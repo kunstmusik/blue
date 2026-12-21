@@ -2469,3 +2469,50 @@ Blue SHALL allow conversion between Classic and Modern syntax in the library dra
 
 - **WHEN** a project also contains declarations
 - **THEN** only the detached library declaration supplies the local UDO context
+
+### Requirement: BSB group and text bounds
+
+Blue SHALL compare rendered and configured bounds for nested groups including padding, title, controls, banks, zoom and hit testing.
+
+#### Scenario: Nested groups
+
+- **WHEN** a control exceeds its configured group
+- **THEN** all ancestors reserve the child extent with padding and preserve the control hit boundary
+
+#### Scenario: Mixed caption
+
+- **WHEN** a native or missing family occurs beside another styled run
+- **THEN** the next run starts at the previous run's actual advance
+
+### Requirement: BSB designer and performance gestures
+
+Blue SHALL allow a live design preview to extend the canvas without losing its drag or changing the document early.
+
+#### Scenario: Expand preview
+
+- **WHEN** a designer drags beyond the committed edge
+- **THEN** the preview is visible and a release publishes one edit while Escape restores the original extent
+
+#### Scenario: Stale gesture
+
+- **WHEN** the owner or projection changes during a gesture
+- **THEN** a late reply cannot publish against the new state
+
+#### Scenario: Focused axis
+
+- **WHEN** a keyboard gesture targets one axis
+- **THEN** its supported keys affect only the intended value
+
+### Requirement: BSB preset generation and persistence
+
+Blue SHALL verify recall through the editor and check the generated parameter value in the next render.
+
+#### Scenario: Recall
+
+- **WHEN** a performer selects a preset with a different bound value
+- **THEN** the generated instrument uses the recalled value
+
+#### Scenario: Persistence
+
+- **WHEN** a recall is undone, redone and saved
+- **THEN** the reopened project retains the resulting preset and control state

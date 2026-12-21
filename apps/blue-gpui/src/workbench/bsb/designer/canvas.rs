@@ -41,6 +41,14 @@ impl BsbSurface {
             .as_ref()
             .and_then(|p| p.preview.clone())
             .unwrap_or_else(|| layout.clone());
+        // Keep the dimensions that were scrollable at press, and expand for
+        // transient content beyond them. Release or cancellation retires this extent.
+        let content_width = layout.width.max(preview.width).max(600.).max(canvas_width);
+        let content_height = layout
+            .height
+            .max(preview.height)
+            .max(400.)
+            .max(canvas_height);
         let selection = d.selection.clone();
         let marquee = d.drag.as_ref().and_then(|p| p.marquee);
         let count = selection.len();
@@ -51,8 +59,8 @@ impl BsbSurface {
             .track_focus(&self.focus)
             .relative()
             .flex_none()
-            .w(unit(layout.width.max(600.).max(canvas_width)))
-            .h(unit(layout.height.max(400.).max(canvas_height)))
+            .w(unit(content_width))
+            .h(unit(content_height))
             .min_w_full()
             .min_h_full()
             .on_mouse_down(MouseButton::Left, self.press_handler(cx))
@@ -101,10 +109,11 @@ impl BsbSurface {
                             let pending = view.clone();
                             cx.defer(move |cx| {
                                 let _ = pending.update(cx, |s, cx| {
-                                    if s.designer.drag.as_ref().is_some_and(|p| {
-                                        !matches!(p.action, Action::Split(_))
-                                            && Some(p.frame) != s.frame.get()
-                                    }) {
+                                    if s.designer
+                                        .drag
+                                        .as_ref()
+                                        .is_some_and(|p| p.canvas_changed(s.frame.get()))
+                                    {
                                         s.cancel(cx);
                                     }
                                 });

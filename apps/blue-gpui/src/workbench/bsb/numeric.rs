@@ -6,6 +6,8 @@ use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbOrientation, BsbReso
 mod tests;
 
 pub(super) const SLIDER_THUMB_RADIUS: f32 = 7.;
+pub(super) const X_AXIS: usize = 0;
+const Y_AXIS: usize = 1;
 
 pub(super) fn preview_targets(
     interface: &BsbInterface,
@@ -13,7 +15,10 @@ pub(super) fn preview_targets(
     edit: &BsbEdit,
 ) -> Option<Vec<(String, String, f64)>> {
     let (values, count) = match *edit {
-        BsbEdit::SetValue { value, .. } | BsbEdit::SetSlider { value, .. } => ([value, 0.], 1),
+        BsbEdit::SetValue { value, .. }
+        | BsbEdit::SetSlider { value, .. }
+        | BsbEdit::SetX { value, .. }
+        | BsbEdit::SetY { value, .. } => ([value, 0.], 1),
         BsbEdit::SetXy { x, y, .. } => ([x, y], 2),
         _ => return None,
     };
@@ -33,11 +38,25 @@ pub(super) fn preview_targets(
 pub(super) fn regions(item: &Placed) -> Vec<(usize, Rect)> {
     let count = match &item.widget.kind {
         BsbKind::SliderBank { sliders, .. } => sliders.len(),
+        BsbKind::XyController { .. } => 2,
         _ => 1,
     };
     (0..count)
         .filter_map(|part| region(item, part).map(|(_, hit)| (part, hit)))
         .collect()
+}
+
+pub(super) fn focus_label(item: &Placed, part: usize) -> String {
+    let name = &item.widget.name;
+    if !matches!(item.widget.kind, BsbKind::XyController { .. }) {
+        return name.clone();
+    }
+    let axis = if part == X_AXIS { "X" } else { "Y" };
+    if name.is_empty() {
+        axis.into()
+    } else {
+        format!("{name} {axis}")
+    }
 }
 
 fn region(item: &Placed, part: usize) -> Option<(Rect, Rect)> {
@@ -47,9 +66,15 @@ fn region(item: &Placed, part: usize) -> Option<(Rect, Rect)> {
         {
             (item.body, item.body)
         }
-        BsbKind::XyController { x_axis, y_axis, .. }
-            if part == 0 && x_axis.binding.lock.is_none() && y_axis.binding.lock.is_none() =>
-        {
+        BsbKind::XyController { x_axis, y_axis, .. } => {
+            let axis = match part {
+                X_AXIS => x_axis,
+                Y_AXIS => y_axis,
+                _ => return None,
+            };
+            if axis.binding.lock.is_some() {
+                return None;
+            }
             (item.body, item.body)
         }
         BsbKind::SliderBank { sliders, .. } if sliders.get(part)?.binding.lock.is_none() => {
@@ -113,7 +138,9 @@ pub(super) fn pointer(item: &mut Placed, part: usize, pos: (f32, f32)) -> Option
                 value,
             })
         }
-        BsbKind::XyController { x_axis, y_axis, .. } => {
+        BsbKind::XyController { x_axis, y_axis, .. }
+            if x_axis.binding.lock.is_none() && y_axis.binding.lock.is_none() =>
+        {
             x_axis.value = interpolate(x_axis.min, x_axis.max, fraction(pos.0 - rect.x, rect.w));
             y_axis.value = interpolate(y_axis.min, y_axis.max, fraction(pos.1 - rect.y, rect.h));
             Some(BsbEdit::SetXy {
@@ -241,24 +268,18 @@ pub(super) fn key(item: &Placed, part: usize, key: &str, shift: bool) -> Option<
                 shift,
             )?,
         }),
-        BsbKind::XyController { x_axis, y_axis, .. } => {
-            // The pad has one focus stop. Vertical arrows address Y, and
-            // horizontal arrows, bounds, and page keys address X.
-            let (x, y) = if matches!(key, "up" | "down") {
-                (
-                    x_axis.value,
-                    step(y_axis.value, y_axis.min, y_axis.max, None, key, shift)?,
-                )
-            } else {
-                (
-                    step(x_axis.value, x_axis.min, x_axis.max, None, key, shift)?,
-                    y_axis.value,
-                )
-            };
-            Some(BsbEdit::SetXy {
+        BsbKind::XyController { x_axis, .. } if part == X_AXIS && !matches!(key, "up" | "down") => {
+            Some(BsbEdit::SetX {
                 widget: widget.clone(),
-                x,
-                y,
+                value: step(x_axis.value, x_axis.min, x_axis.max, None, key, shift)?,
+            })
+        }
+        BsbKind::XyController { y_axis, .. }
+            if part == Y_AXIS && !matches!(key, "left" | "right") =>
+        {
+            Some(BsbEdit::SetY {
+                widget: widget.clone(),
+                value: step(y_axis.value, y_axis.min, y_axis.max, None, key, shift)?,
             })
         }
         _ => None,

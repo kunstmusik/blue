@@ -136,6 +136,8 @@ impl GenericInstrument {
                         | BsbEdit::SetChecked { .. }
                         | BsbEdit::SelectItem { .. }
                         | BsbEdit::SetSlider { .. }
+                        | BsbEdit::SetX { .. }
+                        | BsbEdit::SetY { .. }
                         | BsbEdit::SetXy { .. }
                 )
             {

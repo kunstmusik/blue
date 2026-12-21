@@ -345,3 +345,40 @@ test(
     }
   },
 );
+
+test(
+  'single-axis BSB edits keep the other coordinate intact after reload',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const doc = new BlueProject(createRequire(import.meta.url)('../target/node/blue_data_wasm.js'));
+    t.after(() => doc.close());
+    const xml = readFileSync(new URL('../fixtures/bsb-controls.blue', import.meta.url), 'utf8');
+    assert.ok(doc.load(xml, 'xy.blue', 'xy').ok);
+    const target = doc.instrumentTargets()[0].id;
+    const submit = (edit) => {
+      const { document, revision } = doc.patch(null, {});
+      return doc.applyArrangement({ document, revision, op: { type: 'bsb', target, edit } });
+    };
+    const widget = 'pad';
+    const axes = () => {
+      const pad = doc
+        .bsbInterface(doc.instrumentTargets()[0].id)
+        .widgets.find((w) => w.id === widget);
+      return [pad.kind.xAxis.value, pad.kind.yAxis.value];
+    };
+    assert.deepEqual(axes(), [0.3, 0.7]);
+    assert.throws(() => submit({ type: 'setY', widget, value: 0.5, x: 0.9 }));
+    assert.throws(() => submit({ type: 'setX', widget, value: NaN }));
+    assert.ok(submit({ type: 'setX', widget, value: 0.6 }));
+    assert.deepEqual(axes(), [0.6, 0.7]);
+    assert.ok(submit({ type: 'setY', widget, value: 0.8 }));
+    assert.deepEqual(axes(), [0.6, 0.8]);
+    assert.ok(doc.load(doc.saveXml(), 'xy.blue', 'again').ok);
+    assert.deepEqual(axes(), [0.6, 0.8]);
+  },
+);

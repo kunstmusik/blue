@@ -50,6 +50,13 @@ struct Drag {
     _guards: [Subscription; 3],
 }
 
+impl Drag {
+    fn canvas_changed(&self, frame: Option<Frame>) -> bool {
+        !matches!(self.action, Action::Split(_))
+            && frame.is_none_or(|frame| !self.frame.same_canvas_coordinates(frame))
+    }
+}
+
 fn group<'a>(siblings: &'a [BsbWidget], id: &str) -> Option<(&'a str, &'a [BsbWidget])> {
     let w = siblings.iter().find(|w| w.id == id)?;
     match &w.kind {
@@ -360,7 +367,7 @@ impl BsbSurface {
         if !self.focus.is_focused(window)
             || !self.current(&drag.binding, window, cx)
             || !drag.frame.current(window, cx)
-            || (!matches!(drag.action, Action::Split(_)) && self.frame.get() != Some(drag.frame))
+            || drag.canvas_changed(self.frame.get())
         {
             return;
         }

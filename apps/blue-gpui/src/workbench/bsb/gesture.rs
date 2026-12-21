@@ -14,6 +14,7 @@ pub(super) struct Frame {
     bounds: Bounds<Pixels>,
     clip: Bounds<Pixels>,
     rem: Pixels,
+    viewport: Size<Pixels>,
 }
 impl Frame {
     pub(super) fn new(bounds: Bounds<Pixels>, window: &Window, cx: &App) -> Self {
@@ -23,12 +24,23 @@ impl Frame {
             bounds,
             clip: window.content_mask().bounds,
             rem: window.rem_size(),
+            viewport: window.viewport_size(),
         }
     }
     pub(super) fn current(self, window: &Window, cx: &App) -> bool {
         self.rem == window.rem_size()
             && self.host == window.window_handle()
             && self.root == crate::window_content_id(window, cx)
+            && self.viewport == window.viewport_size()
+    }
+
+    /// A design preview can grow the scroll content while its coordinate
+    /// origin and viewport stay in place. Scrolling or reflow still cancels.
+    pub(super) fn same_canvas_coordinates(self, other: Self) -> bool {
+        self == Self {
+            bounds: Bounds::new(other.bounds.origin, self.bounds.size),
+            ..other
+        }
     }
     pub(super) fn point(self, p: Point<Pixels>) -> (f32, f32) {
         let origin = self.bounds.origin;
@@ -292,6 +304,11 @@ impl BsbSurface {
                 }
             }
             _ if right => return,
+            BsbKind::XyController { x_axis, y_axis, .. }
+                if x_axis.binding.lock.is_some() || y_axis.binding.lock.is_some() =>
+            {
+                return;
+            }
             _ => {
                 let Some(stop) = self
                     .stops

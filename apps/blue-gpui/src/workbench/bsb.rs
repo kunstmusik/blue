@@ -706,82 +706,107 @@ impl Render for BsbSurface {
         let view = cx.weak_entity();
         let lines = self.lines.clone();
         let menus = self.choice_buttons(layout.clone(), cx);
-        let controls = layout.clone();
         let readonly = self.machine_readonly(cx);
         let preview = self.drag.as_ref().map(|d| (d.index, d.preview.clone()));
         let automation = self.machine_display_preview(cx);
         self.machine_painted_phase = automation.as_ref().map(|preview| preview.phase);
-        let content =
-            div()
-                .id("bsb-performance")
-                .debug_selector(|| "bsb-performance".into())
-                .relative()
-                .flex_none()
-                .w(unit(layout.width))
-                .h(unit(layout.height))
-                .track_focus(&self.focus)
-                .on_mouse_down(MouseButton::Left, self.press_handler(cx))
-                .on_mouse_down(MouseButton::Right, self.press_handler(cx))
-                .on_key_down(cx.listener(Self::key))
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, (), window, cx| {
-                            let space = Frame::new(bounds, window, cx);
-                            if frame.replace(Some(space)) != Some(space) && preview.is_some() {
-                                let pending = view.clone();
-                                cx.defer(move |cx| {
-                                    let _ = pending.update(cx, |this, cx| {
-                                        if this
-                                            .drag
-                                            .as_ref()
-                                            .is_some_and(|d| Some(d.frame) != this.frame.get())
-                                        {
-                                            this.cancel(cx);
-                                        }
-                                    });
-                                });
-                            }
-                            paint::paint(
-                                &layout,
-                                bounds.origin,
-                                scale(window.rem_size()),
-                                paint::Overlay {
-                                    drag: preview
+        let stops = self
+            .stops
+            .iter()
+            .enumerate()
+            .filter(|_| !readonly)
+            .map(|(slot, stop)| {
+                let item = &layout.items[stop.index];
+                let xy = matches!(
+                    item.widget.kind,
+                    blue_data::project::BsbKind::XyController { .. }
+                );
+                let r = if xy {
+                    if let Some((_, preview)) =
+                        preview.as_ref().filter(|(index, _)| *index == stop.index)
+                    {
+                        paint::xy_focus_rect(preview, stop.part)
+                    } else if let Some(automation) = &automation {
+                        paint::xy_focus_rect(&automation.item(item), stop.part)
+                    } else {
+                        paint::xy_focus_rect(item, stop.part)
+                    }
+                } else {
+                    stop.rect
+                };
+                div()
+                    .id(("bsb-stop", slot))
+                    .debug_selector(move || format!("bsb-stop-{slot}"))
+                    .absolute()
+                    .left(unit(r.x))
+                    .top(unit(r.y))
+                    .w(unit(r.w))
+                    .h(unit(r.h))
+                    .track_focus(&stop.handle)
+                    .tab_index(0)
+                    .aria_label(numeric::focus_label(item, stop.part))
+                    .cursor_pointer()
+                    .focus_visible(move |s| {
+                        if xy {
+                            s.bg(rgb(palette::FOCUS))
+                        } else {
+                            s.border_1().border_color(rgb(palette::FOCUS))
+                        }
+                    })
+            })
+            .collect::<Vec<_>>();
+        let content = div()
+            .id("bsb-performance")
+            .debug_selector(|| "bsb-performance".into())
+            .relative()
+            .flex_none()
+            .w(unit(layout.width))
+            .h(unit(layout.height))
+            .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, self.press_handler(cx))
+            .on_mouse_down(MouseButton::Right, self.press_handler(cx))
+            .on_key_down(cx.listener(Self::key))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| {
+                        let space = Frame::new(bounds, window, cx);
+                        if frame.replace(Some(space)) != Some(space) && preview.is_some() {
+                            let pending = view.clone();
+                            cx.defer(move |cx| {
+                                let _ = pending.update(cx, |this, cx| {
+                                    if this
+                                        .drag
                                         .as_ref()
-                                        .map(|(index, item)| (*index, item.as_ref())),
-                                    lines: Some(&lines),
-                                    automation: automation.as_ref(),
-                                },
-                                window,
-                                cx,
-                            );
-                            Self::capture(view, window);
-                        },
-                    )
-                    .size_full(),
-                )
-                .children(self.stops.iter().enumerate().filter(|_| !readonly).map(
-                    |(slot, stop)| {
-                        let r = stop.rect;
-                        let name = controls.items[stop.index].widget.name.clone();
-                        div()
-                            .id(("bsb-stop", slot))
-                            .debug_selector(move || format!("bsb-stop-{slot}"))
-                            .absolute()
-                            .left(unit(r.x))
-                            .top(unit(r.y))
-                            .w(unit(r.w))
-                            .h(unit(r.h))
-                            .track_focus(&stop.handle)
-                            .tab_index(0)
-                            .aria_label(name)
-                            .cursor_pointer()
-                            .focus_visible(|s| s.border_1().border_color(rgb(palette::FOCUS)))
+                                        .is_some_and(|d| Some(d.frame) != this.frame.get())
+                                    {
+                                        this.cancel(cx);
+                                    }
+                                });
+                            });
+                        }
+                        paint::paint(
+                            &layout,
+                            bounds.origin,
+                            scale(window.rem_size()),
+                            paint::Overlay {
+                                drag: preview
+                                    .as_ref()
+                                    .map(|(index, item)| (*index, item.as_ref())),
+                                lines: Some(&lines),
+                                automation: automation.as_ref(),
+                            },
+                            window,
+                            cx,
+                        );
+                        Self::capture(view, window);
                     },
-                ))
-                .children(menus)
-                .children(self.render_field(cx));
+                )
+                .size_full(),
+            )
+            .children(stops)
+            .children(menus)
+            .children(self.render_field(cx));
         panel.child(
             div()
                 .flex_1()

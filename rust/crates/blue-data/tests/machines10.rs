@@ -742,3 +742,59 @@ fn machine_interface_edit_mode_is_independent_and_reversible() {
         sibling
     );
 }
+
+#[test]
+fn xy_keyboard_gesture_never_samples_the_opposite_lane() {
+    use blue_data::project::{BsbEdit, MachineEdit};
+    let voice = machine("0")
+        .replace("BSBHSlider", "BSBXYController")
+        .replace(r#"uniqueId="slider""#, r#"uniqueId="pad" version="2""#)
+        .replace("<value>0.25</value>", "<xValue>0.25</xValue><yValue>0.5</yValue>")
+        .replace(r#"name="gain""#, r#"name="gainX""#)
+        .replace("&lt;gain&gt;", "&lt;gainX&gt;")
+        .replace("</parameterList>", r#"<parameter uniqueId="other" name="gainY" min="0" max="1" value="0.75" automationEnabled="false"/></parameterList>"#);
+    let mut doc = load(&layer(&voice));
+    let key = &targets(&doc)[0];
+    let original = doc.machine_sound(key).unwrap();
+    let initial = doc.project().unwrap().save_xml();
+    for axis in [
+        BsbEdit::SetY {
+            widget: "pad".into(),
+            value: 1.0,
+        },
+        BsbEdit::SetX {
+            widget: "pad".into(),
+            value: 0.9,
+        },
+    ] {
+        let change = edit(
+            &mut doc,
+            key,
+            MachineEdit::Bsb {
+                edit: Box::new(axis.clone()),
+                phase: Some(0.25),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let after = doc.machine_sound(key).unwrap();
+        if matches!(axis, BsbEdit::SetY { .. }) {
+            assert_eq!(after.parameters[0], original.parameters[0]);
+            assert_eq!(after.parameters[1].value, 1.);
+        } else {
+            assert_eq!(after.parameters[1], original.parameters[1]);
+            assert_eq!(after.parameters[0].points.len(), 4);
+        }
+        let xml = doc.project().unwrap().checked_save_xml().unwrap();
+        let reopened = load(&xml);
+        assert_eq!(
+            reopened.machine_sound(&targets(&reopened)[0]).unwrap(),
+            after
+        );
+        let undo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(doc.project().unwrap().save_xml(), initial);
+        let redo = doc.replay(&undo.inverse).unwrap();
+        assert_eq!(doc.project().unwrap().save_xml(), xml);
+        doc.replay(&redo.inverse).unwrap();
+    }
+}

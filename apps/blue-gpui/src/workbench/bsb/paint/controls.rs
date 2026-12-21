@@ -1,7 +1,7 @@
 use super::super::{line, numeric::SLIDER_THUMB_RADIUS as THUMB_RADIUS};
 use super::*;
 
-use blue_data::project::{BsbAxis, BsbLine};
+use blue_data::project::BsbLine;
 use std::f32::consts::PI;
 
 const SLIDER_FILL: u32 = 0x66b1fd;
@@ -141,8 +141,7 @@ impl Canvas<'_> {
 
     pub(super) fn xy(&mut self, item: &Placed, x_axis: &BsbAxis, y_axis: &BsbAxis) {
         let plane = item.body;
-        let x = plane.x + plane.w * normalized(x_axis.value, x_axis.min, x_axis.max);
-        let y = plane.y + plane.h * normalized(y_axis.value, y_axis.min, y_axis.max);
+        let (x, y) = xy_position(plane, x_axis, y_axis);
         self.boxed(
             item.outer,
             4.,
