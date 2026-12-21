@@ -22,6 +22,19 @@ pub(super) struct MediaLayout {
     revision: u64,
     wave_request: Option<Arc<AtomicBool>>,
     waveforms: HashMap<String, WaveformPreview>,
+    detail: Option<Detail>,
+}
+
+struct Detail {
+    path: String,
+    token: Arc<AtomicBool>,
+    preview: Option<WaveformPreview>,
+}
+
+impl Drop for Detail {
+    fn drop(&mut self) {
+        self.token.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Clone)]
@@ -82,6 +95,14 @@ impl ProjectEditor {
     pub(crate) fn cancel_media_observation(&mut self) {
         self.media.cancel();
         self.media.cancel_waveforms();
+        if self
+            .media
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.preview.is_none())
+        {
+            self.media.detail = None;
+        }
     }
 
     pub(crate) fn track_audio_root(&self) -> Option<&Path> {
@@ -90,6 +111,89 @@ impl ProjectEditor {
 
     pub(crate) fn waveform(&self, path: &str) -> Option<&WaveformPreview> {
         self.media.waveforms.get(path)
+    }
+
+    pub(crate) fn waveform_detail(&self, path: &str) -> Option<&WaveformPreview> {
+        self.media
+            .detail
+            .as_ref()
+            .filter(|detail| detail.path == path)?
+            .preview
+            .as_ref()
+    }
+
+    pub(crate) fn refresh_waveform_detail(
+        &mut self,
+        path: &str,
+        reload: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !reload
+            && self
+                .media
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.path == path)
+        {
+            return;
+        }
+        let Some((window, owner)) = self.media.owner else {
+            return;
+        };
+        let Some(root) = self.session.audio_root.clone() else {
+            return;
+        };
+        if !self.media.paths.iter().any(|source| source == path) {
+            return;
+        }
+        let path = path.to_owned();
+        let token = Arc::new(AtomicBool::new(false));
+        self.media.detail = Some(Detail {
+            path: path.clone(),
+            token: token.clone(),
+            preview: None,
+        });
+        let options = blue_host::Options {
+            audio_root: Some(root),
+            cancelled: token.clone(),
+            timeout: std::time::Duration::from_secs(2),
+            ..Default::default()
+        };
+        let worker = cx.background_executor().spawn(async move {
+            waveform_result(blue_host::read_track_waveform_detail(&path, &options))
+        });
+        cx.spawn(async move |editor, cx| {
+            let preview = worker.await;
+            let _ = window.update(cx, |_, window, cx| {
+                if crate::window_content_id(window, cx) == Some(owner) {
+                    let _ = editor.update(cx, |editor, cx| {
+                        if let Some(detail) = &mut editor.media.detail
+                            && Arc::ptr_eq(&detail.token, &token)
+                            && !token.load(Ordering::Acquire)
+                        {
+                            detail.preview = Some(preview);
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        })
+        .detach();
+        if reload {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reload_waveform(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self
+            .media
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.path == path)
+        {
+            self.refresh_waveform_detail(path, true, cx);
+        }
+        self.refresh_waveforms(Some(path), cx);
     }
 
     pub(crate) fn refresh_waveforms(&mut self, priority: Option<&str>, cx: &mut Context<Self>) {
@@ -133,13 +237,7 @@ impl ProjectEditor {
                 if options.cancelled.load(Ordering::Acquire) {
                     break;
                 }
-                let result = match blue_host::read_track_waveform(&path, &options) {
-                    Ok(waveform) => WaveformPreview::Ready(Arc::new(waveform)),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        WaveformPreview::Missing
-                    }
-                    Err(_) => WaveformPreview::Unavailable,
-                };
+                let result = waveform_result(blue_host::read_track_waveform(&path, &options));
                 waveforms.push((path, result));
             }
             waveforms
@@ -217,6 +315,7 @@ impl ProjectEditor {
         self.media.cancel();
         self.media.cancel_waveforms();
         self.media.waveforms.clear();
+        self.media.detail = None;
         self.media.channels.clear();
         self.media.paths.clear();
     }
@@ -230,6 +329,7 @@ impl ProjectEditor {
             self.media.cancel();
             self.media.cancel_waveforms();
             self.media.waveforms.clear();
+            self.media.detail = None;
             self.media.channels.clear();
             self.media.paths.clear();
             if !self.media.mono.is_empty() {
@@ -244,6 +344,12 @@ impl ProjectEditor {
         let inputs_changed = paths != self.media.paths;
         if inputs_changed {
             self.media.channels.clear();
+        }
+        if let Some(detail) = &self.media.detail
+            && (!paths.contains(&detail.path)
+                || relink.is_some_and(|changed| changed.contains(&detail.path.as_str())))
+        {
+            self.media.detail = None;
         }
         if let Some(paths) = relink {
             for path in paths {
@@ -296,5 +402,13 @@ impl ProjectEditor {
             });
         })
         .detach();
+    }
+}
+
+fn waveform_result(result: std::io::Result<blue_host::AudioWaveform>) -> WaveformPreview {
+    match result {
+        Ok(waveform) => WaveformPreview::Ready(Arc::new(waveform)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => WaveformPreview::Missing,
+        Err(_) => WaveformPreview::Unavailable,
     }
 }

@@ -2,13 +2,14 @@
 use crate::{Options, WavHeader, resolve_audio_path, wav_header};
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, BufReader, Read, Seek, SeekFrom},
     ops::Range,
     path::{Path, PathBuf},
     time::Instant,
 };
 
-const BINS: u64 = 256;
+const SAMPLED_BINS: u64 = 256;
+const DENSE_BINS: u64 = 32_768;
 const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
 const READ_BYTES: usize = 64 * 1024;
 
@@ -146,6 +147,16 @@ fn authored_audio_path(reference: &str) -> String {
 }
 
 pub fn read_track_waveform(path: &str, options: &Options) -> io::Result<AudioWaveform> {
+    read_waveform(path, options, false)
+}
+
+/// Detailed source bins for the selected editor only. The arrangement keeps
+/// the smaller overview representation so opening a project stays bounded.
+pub fn read_track_waveform_detail(path: &str, options: &Options) -> io::Result<AudioWaveform> {
+    read_waveform(path, options, true)
+}
+
+fn read_waveform(path: &str, options: &Options, detailed: bool) -> io::Result<AudioWaveform> {
     let deadline = Instant::now()
         .checked_add(options.timeout)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid waveform timeout"))?;
@@ -157,34 +168,42 @@ pub fn read_track_waveform(path: &str, options: &Options) -> io::Result<AudioWav
         ));
     }
 
-    // Long recordings sample a centered window per bin. Both bytes read and
-    // seek count are bounded independently of the duration in the file.
-    let bins = header.frames.min(BINS);
+    let exact = header.frames <= (MAX_SCAN_BYTES / header.align) as u64;
+    let bins = header.frames.min(if detailed && exact {
+        DENSE_BINS
+    } else {
+        SAMPLED_BINS
+    });
     let frames_per_bin = (MAX_SCAN_BYTES / bins as usize / header.align) as u64;
     let mut channels = vec![Vec::with_capacity(bins as usize); header.channels as usize];
     let mut buffer = vec![0; READ_BYTES / header.align * header.align];
-    let mut sampled = false;
+    // Dense short sources need enough points for a zoomed-in excerpt.
+    // Read their bins sequentially through one buffer. Long sources keep
+    // the previous independent bounds on seeks, allocations and scan bytes.
+    let mut source = BufReader::with_capacity(if exact { READ_BYTES } else { 0 }, &mut file);
+    let mut next_frame = None;
     for bin in 0..bins {
         let start = bin * header.frames / bins;
         let end = (bin + 1) * header.frames / bins;
-        let frames = (end - start).min(frames_per_bin);
-        sampled |= frames < end - start;
+        let frames = if exact {
+            end - start
+        } else {
+            (end - start).min(frames_per_bin)
+        };
         let first = start + (end - start - frames) / 2;
-        file.seek(SeekFrom::Start(
-            header.data_offset + first * header.align as u64,
-        ))?;
+        if next_frame != Some(first) {
+            check_waveform_scan(options, deadline)?;
+            source.seek(SeekFrom::Start(
+                header.data_offset + first * header.align as u64,
+            ))?;
+        }
+        next_frame = Some(first + frames);
         let mut peaks = [(f32::INFINITY, f32::NEG_INFINITY); 2];
         let mut remaining = frames as usize * header.align;
         while remaining != 0 {
-            options.check().map_err(io::Error::other)?;
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Waveform read timed out",
-                ));
-            }
+            check_waveform_scan(options, deadline)?;
             let count = remaining.min(buffer.len());
-            file.read_exact(&mut buffer[..count])?;
+            source.read_exact(&mut buffer[..count])?;
             let word = header.bits as usize / 8;
             for frame in buffer[..count].chunks_exact(header.align) {
                 for (bytes, (low, high)) in frame.chunks_exact(word).zip(&mut peaks) {
@@ -209,8 +228,19 @@ pub fn read_track_waveform(path: &str, options: &Options) -> io::Result<AudioWav
         duration_seconds: duration(&header),
         sample_rate: header.rate,
         channels,
-        sampled,
+        sampled: !exact,
     })
+}
+
+fn check_waveform_scan(options: &Options, deadline: Instant) -> io::Result<()> {
+    options.check().map_err(io::Error::other)?;
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Waveform read timed out",
+        ));
+    }
+    Ok(())
 }
 
 fn duration(header: &WavHeader) -> f64 {
@@ -460,6 +490,45 @@ mod tests {
     }
 
     #[test]
+    fn retains_dense_transients_in_a_short_waveform() {
+        let root = Directory::new();
+        let path = root.0.join("dense.wav");
+        let frames = 65_536_usize;
+        let mut wav = stereo_wav();
+        wav.resize(44 + frames * 4, 0);
+        wav[4..8].copy_from_slice(&((frames * 4 + 36) as u32).to_le_bytes());
+        wav[40..44].copy_from_slice(&((frames * 4) as u32).to_le_bytes());
+        let spike = 44 + 13_371 * 4;
+        wav[spike..spike + 2].copy_from_slice(&i16::MIN.to_le_bytes());
+        wav[spike + 2..spike + 4].copy_from_slice(&16_384_i16.to_le_bytes());
+        fs::write(&path, wav).unwrap();
+        let waveform = read_track_waveform_detail(
+            "dense.wav",
+            &Options {
+                audio_root: Some(root.0.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!waveform.sampled);
+        assert_eq!(waveform.channels[0].len(), DENSE_BINS as usize);
+        assert_eq!(waveform.channels[0][6684], (0., 0.));
+        assert_eq!(waveform.channels[0][6685], (-1., 0.));
+        assert_eq!(waveform.channels[1][6685], (0., 0.5));
+        assert_eq!(waveform.channels[1][6686], (0., 0.));
+        let overview = read_track_waveform(
+            "dense.wav",
+            &Options {
+                audio_root: Some(root.0.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(overview.channels[0].len(), SAMPLED_BINS as usize);
+        assert!(overview.channels[0].contains(&(-1., 0.)));
+    }
+
+    #[test]
     fn marks_bounded_large_source_reads_as_sampled() {
         let root = Directory::new();
         let path = root.0.join("long.wav");
@@ -481,7 +550,7 @@ mod tests {
         };
         let waveform = read_track_waveform("long.wav", &options).unwrap();
         assert!(waveform.sampled);
-        assert_eq!(waveform.channels[0].len(), BINS as usize);
+        assert_eq!(waveform.channels[0].len(), SAMPLED_BINS as usize);
         assert!(
             waveform
                 .channels

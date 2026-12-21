@@ -77,7 +77,7 @@ fn track_clip_drafts_validate_calibrate_and_save_exact_seconds(cx: &mut TestAppC
     assert!(view.debug_bounds("track-wave-tick-0-1").is_some());
     assert_eq!(cx.read(snapshot), calibrated);
     click(&mut view, "track-wave-ruler-seconds");
-    assert!(view.debug_bounds("track-wave-tick-0-0.0s").is_some());
+    assert!(view.debug_bounds("track-wave-tick-0-0.00s").is_some());
     assert_eq!(cx.read(snapshot), calibrated);
 
     input(&mut view, "track-clip-source-out", "1.5");
@@ -423,10 +423,14 @@ fn track_waveform_boundary_drag_cancels_and_commits_a_source_frame(cx: &mut Test
     assert_eq!(initial.media.source_end_seconds, Some(0.628));
     let editor = cx.read(|cx| shell.read(cx).score_panel().unwrap().sound_object.clone());
     let plot = view.debug_bounds("track-wave-source").unwrap();
-    let start = point(plot.left() + plot.size.width * 0.125, plot.center().y);
+    let nominal_span = initial.media.source_end_seconds.unwrap() as f32;
+    let start = point(
+        plot.left() + plot.size.width * (0.125 / nominal_span),
+        plot.center().y,
+    );
     let next_frame = 12001. / 48000.;
     let end = point(
-        plot.left() + plot.size.width * next_frame as f32,
+        plot.left() + plot.size.width * (next_frame as f32 / nominal_span),
         plot.center().y,
     );
     let mods = Modifiers::none();
@@ -477,4 +481,55 @@ fn track_waveform_boundary_drag_cancels_and_commits_a_source_frame(cx: &mut Test
         .key
         .to_opaque_id();
     assert_eq!(document.track_clip_details(&key), Some(trimmed));
+}
+
+#[gpui::test]
+fn refreshing_a_replaced_wave_updates_detail_and_score_overview(cx: &mut TestAppContext) {
+    use crate::{Input, project::ProjectEditor};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("track.blue");
+    let source = root.join("source.wav");
+    std::fs::write(&path, TRACK_MEDIA).unwrap();
+    test_support::write_track_wave(&source, 1000, -1000);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(path, true, None, Some(root))),
+    );
+    click(&mut view, "timeline-clip-0-0-0");
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+
+    let owner = cx.read(|cx| match &shell.read(cx).playback {
+        Playback::Project(editor) => editor.clone(),
+        _ => unreachable!(),
+    });
+    let peaks = |cx: &gpui_kit::App| {
+        let project = owner.read(cx);
+        let sample = |observation: Option<&WaveformPreview>| {
+            let Some(WaveformPreview::Ready(data)) = observation else {
+                panic!("waveform is unavailable");
+            };
+            (data.channels[0].len(), data.channels[0][0].1)
+        };
+        (
+            sample(project.waveform("source.wav")),
+            sample(project.waveform_detail("source.wav")),
+        )
+    };
+    let a = cx.read(peaks);
+    assert_eq!(a.0.0, 256);
+    assert!(a.1.0 > a.0.0);
+    assert_eq!(a.0.1, 1000. / 32768.);
+    assert_eq!(a.0.1, a.1.1);
+
+    test_support::write_track_wave(&source, 4000, -1000);
+    view.update(|_, cx| owner.update(cx, |editor, cx| editor.reload_waveform("source.wav", cx)));
+    view.run_until_parked();
+    let b = cx.read(peaks);
+    assert_eq!(b.0.0, a.0.0);
+    assert_eq!(b.1.0, a.1.0);
+    assert_eq!(b.0.1, 4000. / 32768.);
+    assert_eq!(b.0.1, b.1.1);
 }

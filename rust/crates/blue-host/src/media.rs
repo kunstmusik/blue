@@ -13,7 +13,8 @@ pub use prepared::{
 };
 pub use preview::{AUDIO_PREVIEW_WAV, AudioPreview, prepare_audio_preview};
 pub use waveform::{
-    AudioWaveform, TrackAudioFile, read_track_waveform, select_track_audio, select_track_audio_open,
+    AudioWaveform, TrackAudioFile, read_track_waveform, read_track_waveform_detail,
+    select_track_audio, select_track_audio_open,
 };
 
 /// No runtime or project code runs here. Pass the canonical directory

@@ -17,6 +17,7 @@ use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
 pub(super) struct Viewport {
     zoom: f64,
     start: f64,
+    nominal_duration: Option<f64>,
     ruler: Ruler,
 }
 
@@ -25,6 +26,7 @@ impl Default for Viewport {
         Self {
             zoom: 1.,
             start: 0.,
+            nominal_duration: None,
             ruler: Ruler::Seconds,
         }
     }
@@ -38,11 +40,7 @@ enum Ruler {
 
 #[derive(Clone, Copy)]
 enum ViewEdit {
-    Zoom {
-        factor: f64,
-        anchor: f64,
-        precision: f64,
-    },
+    Zoom { factor: f64, anchor: f64 },
     Pan(f64),
     Reset,
     Ruler(Ruler),
@@ -51,6 +49,14 @@ enum ViewEdit {
 impl Viewport {
     pub(super) fn for_clip(clip: &TrackClipDetails) -> Self {
         Self {
+            nominal_duration: clip
+                .recording_duration_seconds
+                .filter(|value| value.is_finite() && *value > 0.)
+                .or_else(|| {
+                    clip.media
+                        .source_end_seconds
+                        .filter(|value| value.is_finite() && *value > 0.)
+                }),
             ruler: if clip.media.synchronized && calibration(clip).is_some() {
                 Ruler::Beats
             } else {
@@ -61,7 +67,15 @@ impl Viewport {
     }
 
     fn range(self, duration: f64) -> Range<f64> {
-        let span = duration / self.zoom;
+        if duration <= 0. {
+            return 0. ..0.;
+        }
+        let base = self.nominal_duration.unwrap_or(duration).min(duration);
+        let span = if self.zoom <= base / duration {
+            duration
+        } else {
+            base / self.zoom
+        };
         let start = self.start.clamp(0., duration - span);
         start..(start + span).min(duration)
     }
@@ -76,18 +90,22 @@ impl Viewport {
             }
             ViewEdit::Ruler(ruler) => self.ruler = ruler,
             ViewEdit::Pan(amount) => self.start = before.start + amount * span,
-            ViewEdit::Zoom {
-                factor,
-                anchor,
-                precision,
-            } => {
+            ViewEdit::Zoom { factor, anchor } => {
                 let anchor = anchor.clamp(0., 1.);
-                let next = ((self.zoom * factor * precision).round() / precision).clamp(1., 32.);
+                let base = self.nominal_duration.unwrap_or(duration).min(duration);
+                let minimum = base / duration;
+                let next = (self.zoom.max(minimum) * factor).clamp(minimum, 32.);
                 self.zoom = next;
-                self.start = before.start + anchor * (span - duration / next);
+                self.start = before.start + anchor * (span - (base / next).min(duration));
             }
         }
         self.start = self.range(duration).start;
+    }
+
+    pub(super) fn retain_view(&mut self, previous: Self) {
+        self.zoom = previous.zoom;
+        self.ruler = previous.ruler;
+        self.start = previous.start;
     }
 }
 
@@ -141,6 +159,12 @@ impl SoundObjectEditor {
                 }))
         };
         let zoom = state.viewport.zoom;
+        let duration = match &state.waveform {
+            Some(WaveformPreview::Ready(waveform)) => waveform.duration_seconds,
+            _ => 0.,
+        };
+        let fully_zoomed_out =
+            state.viewport.range(duration).end - state.viewport.range(duration).start >= duration;
         let beat_ruler = state.viewport.ruler == Ruler::Beats && calibration(&state.clip).is_some();
         let ruler_button = |id: &'static str,
                             label: &'static str,
@@ -177,16 +201,19 @@ impl SoundObjectEditor {
                 ViewEdit::Zoom {
                     factor: 1. / 1.5,
                     anchor: 0.,
-                    precision: 100.,
                 },
-                zoom <= 1.,
+                fully_zoomed_out,
             ))
             .child(button(
                 "track-wave-zoom-reset",
-                format!("{:.0}%", zoom * 100.),
+                if zoom < 0.01 {
+                    "<1%".into()
+                } else {
+                    format!("{:.0}%", zoom * 100.)
+                },
                 "Reset waveform zoom",
                 ViewEdit::Reset,
-                zoom <= 1.,
+                zoom == 1. && state.viewport.start == 0.,
             ))
             .child(button(
                 "track-wave-zoom-in",
@@ -195,7 +222,6 @@ impl SoundObjectEditor {
                 ViewEdit::Zoom {
                     factor: 1.5,
                     anchor: 0.,
-                    precision: 100.,
                 },
                 zoom >= 32.,
             ))
@@ -234,7 +260,16 @@ pub(super) fn view(
     let endpoints = state.clip.media.source_start_seconds..source_end;
     let selection_for_edges = state.selection.clone();
     let owner = cx.weak_entity();
-    let ticks = ruler_ticks(&state.clip, state.viewport.ruler, &viewport, duration);
+    let ticks = ruler_ticks(
+        &state.clip,
+        state.viewport.ruler,
+        &viewport,
+        duration,
+        state.plot_width,
+    );
+    let measured_selection = state.selection.clone();
+    let measured_owner = cx.weak_entity();
+    let previous_width = state.plot_width;
     let ruler = div()
         .relative()
         .h(unit(21.))
@@ -315,7 +350,6 @@ pub(super) fn view(
                         ViewEdit::Zoom {
                             factor: if delta.y > px(0.) { 1.25 } else { 0.8 },
                             anchor: f64::from((e.position.x - bounds.left()) / bounds.size.width),
-                            precision: 1000.,
                         }
                     } else if span < duration && (delta.x != px(0.) || e.shift) {
                         let movement = if delta.x != px(0.) { delta.x } else { delta.y };
@@ -330,7 +364,24 @@ pub(super) fn view(
                 }))
                 .child(
                     canvas(
-                        move |bounds, window, _| {
+                        move |bounds, window, cx| {
+                            let width = ((bounds.size.width / window.rem_size()) * 16.).floor();
+                            if width > 0. && width != previous_width {
+                                let owner = measured_owner.clone();
+                                let selection = measured_selection.clone();
+                                cx.defer(move |cx| {
+                                    let _ = owner.update(cx, |editor, cx| {
+                                        if editor.presentation == presentation
+                                            && let Some(state) = editor.track_clip.as_mut()
+                                            && state.selection == selection
+                                            && state.plot_width != width
+                                        {
+                                            state.plot_width = width;
+                                            cx.notify();
+                                        }
+                                    });
+                                });
+                            }
                             (editable && endpoints.start < endpoints.end).then(|| {
                                 let plot = edges::Plot {
                                     bounds,
@@ -358,6 +409,7 @@ pub(super) fn view(
                                 &source,
                                 &visible,
                                 preview.as_ref().unwrap_or(&ranges),
+                                handles.is_some(),
                                 window,
                             );
                             if let Some((plot, hitboxes)) = handles {
@@ -388,7 +440,7 @@ pub(super) fn view(
                     )
                 }),
         )
-        .when(state.viewport.zoom > 1., |editor| {
+        .when(state.viewport.zoom != 1. && span < duration, |editor| {
             editor.child(
                 div()
                     .flex()
@@ -433,8 +485,10 @@ fn ruler_ticks(
     ruler: Ruler,
     viewport: &Range<f64>,
     duration: f64,
+    width: f32,
 ) -> Vec<(f64, String)> {
     let span = viewport.end - viewport.start;
+    let width = if width > 0. { f64::from(width) } else { 432. };
     if let Ruler::Beats = ruler
         && let Some(bpm) = calibration(clip)
     {
@@ -445,7 +499,7 @@ fn ruler_ticks(
             .source_end_seconds
             .unwrap_or(duration)
             .min(duration);
-        let stride = ((span / (6. * seconds_per_beat)).log2().ceil())
+        let stride = ((48. * span / (width * seconds_per_beat)).log2().ceil())
             .max(0.)
             .exp2();
         let first =
@@ -454,7 +508,7 @@ fn ruler_ticks(
         if !stride.is_finite() || last >= (1_u64 << 53) as f64 {
             return Vec::new();
         }
-        return (0..=7)
+        return (0..512)
             .map(|index| first + index as f64 * stride)
             .take_while(|beat| *beat <= last + 1e-9)
             .map(|beat| {
@@ -465,28 +519,35 @@ fn ruler_ticks(
             })
             .collect();
     }
-    let step = ruler_step(span);
+    let step = ruler_step(span, width);
     let precision = if step < 1. {
-        (-step.log10().floor()).clamp(1., 6.) as usize
+        (-step.log10().floor()).clamp(2., 6.) as usize
     } else {
         1
     };
     let first = (viewport.start / step).ceil() * step;
-    (0..=7)
+    (0..512)
         .map(|index| first + index as f64 * step)
         .take_while(|second| *second < viewport.end)
         .map(|second| (second, format!("{second:.precision$}s")))
         .collect()
 }
 
-fn ruler_step(duration: f64) -> f64 {
-    let desired = duration / 6.;
-    let power = 10_f64.powf(desired.log10().floor());
-    let rounded = [1., 2., 5., 10.]
-        .into_iter()
-        .find(|factor| factor * power >= desired)
-        .unwrap_or(10.);
-    rounded * power
+fn ruler_step(duration: f64, width: f64) -> f64 {
+    let target = (width / 72.).floor().max(2.);
+    let desired = duration / target;
+    let power = 10_f64.powf(desired.max(1e-6).log10().floor());
+    let norm = desired / power;
+    let factor = if norm < 1.5 {
+        1.
+    } else if norm < 3.5 {
+        2.
+    } else if norm < 7.5 {
+        5.
+    } else {
+        10.
+    };
+    factor * power
 }
 
 fn passage(clip: &TrackClipDetails, duration: f64) -> [Option<Range<f64>>; 2] {
@@ -508,6 +569,7 @@ fn paint(
     source: &AudioWaveform,
     viewport: &Range<f64>,
     ranges: &[Option<Range<f64>>; 2],
+    handles_visible: bool,
     window: &mut Window,
 ) {
     if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) || source.channels.is_empty() {
@@ -542,38 +604,53 @@ fn paint(
                 rgba(palette::PIANO_GRID),
             ));
         }
-        let total = peaks.len();
-        let first_bin = (viewport.start / source.duration_seconds * total as f64).floor() as usize;
-        let past_last = (viewport.end / source.duration_seconds * total as f64).ceil() as usize;
-        if let Some(visible) = peaks.get(first_bin..past_last.min(total))
-            && let Some(&(_, first)) = visible.first()
-        {
-            let step = source.duration_seconds / total as f64;
-            let position = |index: usize, sample: f32| {
-                point(
-                    x(step * (first_bin as f64 + index as f64 + 0.5)),
-                    center - height * 0.4 * sample,
-                )
-            };
+        let visible = visible_peaks(
+            peaks,
+            source.duration_seconds,
+            viewport,
+            (f32::from(bounds.size.width) * window.scale_factor().round().clamp(1., 2.)).ceil()
+                as usize,
+        );
+        if let Some(&(first_time, _, first)) = visible.first() {
+            let position =
+                |second: f64, sample: f32| point(x(second), center - height * 0.4 * sample);
             let envelope = |path: &mut PathBuilder| {
-                path.move_to(position(0, first));
-                for (index, &(_, high)) in visible.iter().enumerate().skip(1) {
-                    path.line_to(position(index, high));
+                path.move_to(position(first_time, first));
+                for &(second, _, high) in visible.iter().skip(1) {
+                    path.line_to(position(second, high));
                 }
-                for (index, &(low, _)) in visible.iter().enumerate().rev() {
-                    path.line_to(position(index, low));
+                for &(second, low, _) in visible.iter().rev() {
+                    path.line_to(position(second, low));
                 }
                 path.close();
             };
             let mut shape = PathBuilder::fill();
             envelope(&mut shape);
             if let Ok(path) = shape.build() {
-                window.paint_path(path, rgb(palette::FOREGROUND).opacity(0.3));
+                window.paint_path(path, rgb(palette::FOREGROUND).opacity(0.34));
             }
             let mut outline = PathBuilder::stroke(px(1.));
             envelope(&mut outline);
             if let Ok(path) = outline.build() {
-                window.paint_path(path, rgb(palette::FOREGROUND).opacity(0.8));
+                window.paint_path(path, rgb(palette::FOREGROUND).opacity(0.92));
+            }
+        }
+    }
+
+    if let [Some(range), None] = ranges {
+        // Dim the source outside the passage, including the waveform itself.
+        for (left, right) in [
+            (bounds.left(), x(range.start)),
+            (x(range.end), bounds.right()),
+        ] {
+            if right > left {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(left, bounds.top()),
+                        size(right - left, bounds.size.height),
+                    ),
+                    black().opacity(0.45),
+                ));
             }
         }
     }
@@ -588,13 +665,65 @@ fn paint(
                 Bounds::new(point(edge, bounds.top()), size(px(1.5), bounds.size.height)),
                 rgb(palette::PRIMARY),
             ));
+            if !handles_visible {
+                continue;
+            }
+            let cap_width = unit(10.)
+                .to_pixels(window.rem_size())
+                .min(bounds.size.width);
+            let cap_height = unit(14.)
+                .to_pixels(window.rem_size())
+                .min(bounds.size.height);
+            let cap_left = (edge - cap_width / 2.)
+                .max(bounds.left())
+                .min(bounds.right() - cap_width);
+            window.paint_quad(quad(
+                Bounds::new(point(cap_left, bounds.top()), size(cap_width, cap_height)),
+                unit(4.).to_pixels(window.rem_size()),
+                rgb(palette::BACKGROUND),
+                px(1.),
+                rgb(palette::PRIMARY).opacity(0.8),
+                BorderStyle::Solid,
+            ));
         }
     }
 }
 
+// Merge every source bin intersecting a screen column; preserve narrow transients
+// while bounding generated path vertices to the visible width.
+fn visible_peaks(
+    peaks: &[(f32, f32)],
+    duration: f64,
+    viewport: &Range<f64>,
+    width: usize,
+) -> Vec<(f64, f32, f32)> {
+    if peaks.is_empty() || duration <= 0. || viewport.end <= viewport.start || width == 0 {
+        return Vec::new();
+    }
+    let columns = width.min(8192);
+    let span = viewport.end - viewport.start;
+    let mut result = Vec::with_capacity(columns);
+    for column in 0..columns {
+        let start = viewport.start + span * column as f64 / columns as f64;
+        let end = viewport.start + span * (column + 1) as f64 / columns as f64;
+        let first = (start / duration * peaks.len() as f64).floor().max(0.) as usize;
+        let last = (end / duration * peaks.len() as f64).ceil().max(0.) as usize;
+        if let Some(slice) = peaks.get(first.min(peaks.len())..last.min(peaks.len()))
+            && let Some(&(mut low, mut high)) = slice.first()
+        {
+            for &(next_low, next_high) in &slice[1..] {
+                low = low.min(next_low);
+                high = high.max(next_high);
+            }
+            result.push(((start + end) / 2., low, high));
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ViewEdit, Viewport, passage};
+    use super::{ViewEdit, Viewport, passage, visible_peaks};
     use blue_data::{
         project::{AudioClipMediaView, AudioClipSpeedMode, TrackClipDetails},
         time::TimeValue,
@@ -607,7 +736,6 @@ mod tests {
             ViewEdit::Zoom {
                 factor: 4.,
                 anchor: 0.75,
-                precision: 100.,
             },
             20.,
         );
@@ -620,7 +748,6 @@ mod tests {
             ViewEdit::Zoom {
                 factor: 100.,
                 anchor: 1.,
-                precision: 100.,
             },
             20.,
         );
@@ -628,6 +755,75 @@ mod tests {
         assert_eq!(view.range(20.).end, 5.);
         view.apply(ViewEdit::Reset, 20.);
         assert_eq!(view.range(20.), 0. ..20.);
+    }
+
+    #[test]
+    fn nominal_excerpt_can_zoom_out_to_full_observed_recording() {
+        let mut view = Viewport {
+            nominal_duration: Some(0.625),
+            ..Viewport::default()
+        };
+        assert_eq!(view.range(5.), 0. ..0.625);
+        view.apply(
+            ViewEdit::Zoom {
+                factor: 0.01,
+                anchor: 0.,
+            },
+            5.,
+        );
+        assert_eq!(view.range(5.), 0. ..5.);
+        view.apply(ViewEdit::Reset, 5.);
+        assert_eq!(view.range(5.), 0. ..0.625);
+    }
+
+    #[test]
+    fn tiny_excerpt_zoom_remains_reversible_and_uses_latest_nominal_extent() {
+        let mut view = Viewport {
+            nominal_duration: Some(0.001),
+            ..Viewport::default()
+        };
+        for _ in 0..32 {
+            view.apply(
+                ViewEdit::Zoom {
+                    factor: 1. / 1.5,
+                    anchor: 0.,
+                },
+                10.,
+            );
+        }
+        assert_eq!(view.range(10.), 0. ..10.);
+        view.apply(
+            ViewEdit::Zoom {
+                factor: 1.5,
+                anchor: 0.,
+            },
+            10.,
+        );
+        assert!(view.range(10.).end < 10.);
+        let mut changed = Viewport {
+            nominal_duration: Some(0.002),
+            ..Viewport::default()
+        };
+        changed.retain_view(view);
+        changed.apply(ViewEdit::Reset, 10.);
+        assert_eq!(changed.range(10.), 0. ..0.002);
+        view.retain_view(changed);
+        view.apply(ViewEdit::Reset, 10.);
+        assert_eq!(view.range(10.), 0. ..0.001);
+    }
+
+    #[test]
+    fn visible_columns_retain_transients_and_bound_paint_work() {
+        let mut peaks = vec![(0., 0.); 1000];
+        peaks[510] = (-0.8, 0.9);
+        let visible = visible_peaks(&peaks, 10., &(5. ..6.), 10);
+        assert_eq!(visible.len(), 10);
+        assert!(
+            visible
+                .iter()
+                .any(|&(_, low, high)| low == -0.8 && high == 0.9)
+        );
+        assert!(visible_peaks(&peaks, 10., &(5. ..6.), 0).is_empty());
     }
 
     #[test]
@@ -650,6 +846,11 @@ mod tests {
                 fade_out_seconds: 0.,
             },
         };
+        assert_eq!(Viewport::for_clip(&clip).range(5.), 0. ..5.);
+        clip.recording_duration_seconds = None;
+        clip.media.source_end_seconds = Some(0.625);
+        assert_eq!(Viewport::for_clip(&clip).range(5.), 0. ..0.625);
+        clip.media.source_end_seconds = Some(6.);
         assert_eq!(passage(&clip, 5.), [Some(4. ..5.), None]);
         clip.media.source_end_seconds = None;
         assert_eq!(passage(&clip, 5.), [Some(4. ..5.), Some(0. ..1.)]);

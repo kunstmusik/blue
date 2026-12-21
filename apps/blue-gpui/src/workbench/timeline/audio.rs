@@ -161,7 +161,7 @@ pub(super) fn clip_media_items(
                         && let Some(clip) = view.track_clip(&refresh_target)
                     {
                         view.project.update(cx, |project, cx| {
-                            project.refresh_waveforms(Some(&clip.media.path), cx);
+                            project.reload_waveform(&clip.media.path, cx);
                         });
                     }
                 });

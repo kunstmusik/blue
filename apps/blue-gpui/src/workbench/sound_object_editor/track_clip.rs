@@ -50,6 +50,7 @@ pub(super) struct State {
     granted: bool,
     waveform: Option<WaveformPreview>,
     viewport: waveform::Viewport,
+    plot_width: f32,
     wave_focus: FocusHandle,
     range_drag: Option<waveform::Gesture>,
     field: Option<fields::Draft>,
@@ -155,11 +156,12 @@ impl SoundObjectEditor {
                 };
                 let granted = project.track_audio_root().is_some();
                 let waveform = granted
-                    .then(|| project.waveform(&clip.media.path).cloned())
+                    .then(|| project.waveform_detail(&clip.media.path).cloned())
                     .flatten();
                 Some(State {
                     selection,
                     viewport: waveform::Viewport::for_clip(&clip),
+                    plot_width: 0.,
                     wave_focus: cx.focus_handle(),
                     range_drag: None,
                     clip,
@@ -169,21 +171,21 @@ impl SoundObjectEditor {
                     field_error: None,
                 })
             });
-        let prioritize = next.as_ref().is_some_and(|next| {
-            self.track_clip
-                .as_ref()
-                .is_none_or(|old| !old.same_source(next))
-        });
+        let prioritize = next.as_ref().is_some_and(|next| next.waveform.is_none());
         let unchanged = self.track_clip.iter().zip(next.iter()).any(|(old, next)| {
             old.selection == next.selection && old.same_source(next) && old.same_observation(next)
         });
         if unchanged || (self.track_clip.is_none() && next.is_none()) {
+            if prioritize {
+                self.prioritize_track_waveform(cx);
+            }
             return;
         }
         let old = self.track_clip.take();
         self.track_clip = next.map(|mut track| {
             if let Some(old) = old.filter(|old| old.same_source(&track)) {
-                track.viewport = old.viewport;
+                track.viewport.retain_view(old.viewport);
+                track.plot_width = old.plot_width;
                 track.wave_focus = old.wave_focus;
                 track.field = old.field;
                 track.field_error = old.field_error;
@@ -205,7 +207,7 @@ impl SoundObjectEditor {
         {
             let path = &track.clip.media.path;
             self.project.update(cx, |project, cx| {
-                project.refresh_waveforms(Some(path), cx);
+                project.refresh_waveform_detail(path, false, cx);
             });
         }
     }
@@ -494,7 +496,7 @@ impl SoundObjectEditor {
                                 .is_some()
                             {
                                 view.project.update(cx, |project, cx| {
-                                    project.refresh_waveforms(Some(&path), cx);
+                                    project.reload_waveform(&path, cx);
                                 });
                             }
                         })),
