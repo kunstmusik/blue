@@ -335,7 +335,7 @@ Use the Phase 165 findings to set priorities. Before expanding the Workbench, re
 - **[Phase 174](specs/desktop-workbench/evidence.md#phase-174-midi-import-default). Program Settings.** Persisted MIDI import group default with per-dialog override. Audio input, driver options, utility paths and device qualification remain open.
 - **[Phase 175](specs/desktop-workbench/evidence.md#phase-175-live-code-repository). Editor integrations.** Code Repository capture and guarded insertion in Live Code. Further editor destinations, contextual help and evaluation checks remain open.
 - **[Phase 176](specs/desktop-workbench/evidence.md#phase-176-file-manager-soundfont-drag). Utility panels.** File Manager SF2 drag into SoundFont Viewer. Track drops, broader formats and keyboard navigation qualification remain open.
-- **Phase 177. Project lifecycle.** Exercise recent projects, example management, asset relocation, file conflicts and shutdown with pending drafts across several windows.
+- **[Phase 177](specs/desktop-workbench/evidence.md#phase-177-competing-project-saves). Project lifecycle.** Two-window disk conflict and Save As recovery covered. Recent menu, assets, examples and broader shutdown qualification remain open.
 
 #### Desktop qualification
 

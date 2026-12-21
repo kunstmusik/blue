@@ -1321,3 +1321,7 @@ The desktop regression inserts an exact stored snippet, proves local Undo and re
 Electron's File Manager opens SF2 files and its SoundFont Viewer accepts file drops on the header. GPUI adds a typed File Manager row-to-header transfer, preserving the existing OS file drop. The bounded viewer queue revalidates the listed file immediately before inspection. A replaced or removed path is refused. Closing the inspector or starting another open supersedes an outstanding result.
 
 The desktop gesture test drags a File Manager row to the header, and the worker regression separately checks parsed metadata, a removed file and a superseding request. Track audio drops, additional audio formats, updated pane captures and keyboard-only qualification remain open.
+
+## Phase 177 Competing Project Saves
+
+Electron's detached workbenches share a project session. The GPUI regression opens two independent editable windows for one path and applies competing score changes. One saves. The second sees the on-disk conflict and retains its dirty history. After dismissing the warning, Save As writes the second window's score to a separate file and preserves the first window's data and path. The simulated desktop regression passed. The native Recent Projects menu, example and asset relocation workflows, and multi-window shutdown under physical interaction are still open.

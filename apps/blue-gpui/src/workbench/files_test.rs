@@ -296,6 +296,67 @@ fn playable_sample_saves_from_the_focused_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn competing_windows_preserve_conflicting_edits_for_save_as(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shared.blue");
+    let copy = dir.path().join("recovered.blue");
+    fs::write(&file, START).unwrap();
+    let (first_shell, mut first_view) =
+        open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    let (second_shell, mut second_view) =
+        open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    let first = project(cx, &first_shell);
+    let second = project(cx, &second_shell);
+
+    edit(&mut first_view, &first, "i1 0 1 440");
+    edit(&mut second_view, &second, "i1 0 1 660");
+    first_view.dispatch_action(crate::SaveProject);
+    first_view.run_until_parked();
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("i1 0 1 440"));
+    second_view.dispatch_action(crate::SaveProject);
+    second_view.run_until_parked();
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+    cx.read(|cx| {
+        assert!(!first.read(cx).history().unwrap().dirty());
+        let second = second.read(cx);
+        assert!(second.history().unwrap().dirty());
+        assert!(
+            second
+                .history()
+                .unwrap()
+                .document()
+                .project()
+                .unwrap()
+                .save_xml()
+                .contains("i1 0 1 660")
+        );
+    });
+
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("Project changed on disk")
+    );
+    cx.simulate_prompt_answer("OK");
+    second_view.run_until_parked();
+    second_view.dispatch_action(crate::SaveAsProject);
+    second_view.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    second_view.run_until_parked();
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+    assert!(fs::read_to_string(&copy).unwrap().contains("i1 0 1 660"));
+    cx.read(|cx| {
+        assert!(!second.read(cx).history().unwrap().dirty());
+        assert_eq!(second.read(cx).path(), Some(copy.as_path()));
+        assert_eq!(first.read(cx).path(), Some(file.as_path()));
+    });
+}
+
+#[gpui::test]
 fn cancelled_duplicate_and_stale_pickers_preserve_the_draft(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (p, mut view) = launch(cx);
