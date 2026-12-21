@@ -328,3 +328,176 @@ fn prepared_excerpt_matches_linked_disk_pcm_and_stops_at_source_end() {
             .all(|&byte| byte == 0)
     );
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn overlapping_scheduled_stretches_match_score_pcm_and_reprepare_replaced_source() {
+    use blue_host::prepare_track_media_with_engine;
+    use std::time::Instant;
+
+    let root = CaptureDirectory::new();
+    let source = root.0.join("source.wav");
+    let initial = wave(1);
+    let replacement = wave(-1);
+    assert_eq!(initial.len(), replacement.len());
+    fs::write(&source, &initial).unwrap();
+
+    // The Sync placements use the same excerpt and derived file, but start at
+    // different positions. Re-Pitch needs a distinct derivative of those bytes.
+    let clip = |name: &str, mode: &str, start: f64| {
+        format!(
+            r#"<audioClip><name>{name}</name><audioFile>source.wav</audioFile><numChannels>2</numChannels>
+               <fileStart>0.125</fileStart><startTime>{start}</startTime><duration>0.8</duration>
+               <audioTiming version="1" mode="{mode}" endSeconds="0.525" sourceBpm="120"/>
+             </audioClip>"#
+        )
+    };
+    let (head, rest) = EXCERPT.split_once("<tracks>").unwrap();
+    let (_, tail) = rest.split_once("</tracks>").unwrap();
+    let fixture = format!(
+        r#"{head}<tracks>
+             <track name="Signal" uniqueId="media-track">{}{}{}</track>
+           </tracks>{tail}"#,
+        // A clip may have moved left of an earlier sibling in XML order.
+        clip("Sync second", "sync", 0.4),
+        clip("Sync first", "sync", 0.2),
+        clip("Re-Pitch", "repitch", 0.6),
+    )
+    .replace(
+        "<score trackLayerMuteSoloMode=\"audio\">",
+        r#"<score trackLayerMuteSoloMode="audio">
+           <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="60"/></tempoMap></timeContext>"#,
+    )
+    .replace("<renderStartTime>1.25</renderStartTime>", "<renderStartTime>0</renderStartTime>")
+    .replace("<renderEndTime>1.625</renderEndTime>", "<renderEndTime>1.6</renderEndTime>");
+    let doc = document(&fixture, false);
+    let options = root.options();
+    let engine = root.config(None).executable;
+    let media = prepare_track_media_with_engine(&doc, &options, &engine).unwrap();
+    let ordinary = compile_playback_observed(&doc, &options, CsdOptions::default())
+        .0
+        .unwrap();
+    let reference_path = root.0.join("stretch-reference.pcm");
+    let mut reference =
+        EngineSession::start_plan(root.config(Some(&reference_path)), &ordinary, 41).unwrap();
+    assert_eq!(
+        reference
+            .wait_for_completion(Duration::from_secs(4))
+            .unwrap()
+            .csound_errors,
+        Some(0)
+    );
+    reference.stop().unwrap();
+    let reference = stereo(&reference_path);
+
+    let collect = |mut session: EngineSession, path: &Path| {
+        let private = env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(&session.launch_name()[..25]);
+        let copies = fs::read_dir(&private)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "wav")
+            })
+            .count();
+        assert_eq!(copies, 2, "one staged derivative per mode, not per cursor");
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let completed = loop {
+            let state = session.scheduled_state().unwrap();
+            if state.transport == ScheduledTransport::Completed {
+                break state;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out while waiting for prepared Score"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert_eq!(completed.run_token, 2);
+        assert_eq!(completed.requested_revision, doc.revision());
+        assert_eq!(completed.applied_revision, doc.revision());
+        assert_eq!(completed.beat, 1.6);
+        assert_eq!(completed.frame - completed.origin_frame, 76_800);
+        assert!(
+            private.is_dir(),
+            "reader files must outlive transport completion"
+        );
+        session.stop().unwrap();
+        assert!(!private.exists(), "reaped engine left private recordings");
+        let frames = stereo(path);
+        frames[completed.origin_frame as usize..completed.frame as usize].to_vec()
+    };
+
+    let capture_path = root.0.join("scheduled-stretch.pcm");
+    let session =
+        EngineSession::start_track_media(root.config(Some(&capture_path)), &media, 42).unwrap();
+    let launch = session.launch_name().to_owned();
+    fs::write(&source, &replacement).unwrap();
+    let first = collect(session, &capture_path);
+
+    let relative_residual = |actual: &[[f64; 2]], expected: &[[f64; 2]], sign: f64| {
+        let scale = expected
+            .iter()
+            .flatten()
+            .map(|sample| sample * sample)
+            .sum::<f64>();
+        assert!(
+            scale / (expected.len() * 2) as f64 > 1e-6,
+            "expected audible samples"
+        );
+        let residual = actual
+            .iter()
+            .flatten()
+            .zip(expected.iter().flatten())
+            .map(|(a, b)| (a - sign * b).powi(2))
+            .sum::<f64>();
+        (residual / scale).sqrt()
+    };
+    let frames = |from, to| (f64::from(RATE) * from) as usize..(f64::from(RATE) * to) as usize;
+    for (description, range) in [
+        ("single Sync", frames(0.28, 0.36)),
+        ("overlapping Sync readers", frames(0.46, 0.56)),
+        ("both Sync readers and Re-Pitch", frames(0.72, 0.90)),
+        ("Re-Pitch alone", frames(1.24, 1.34)),
+    ] {
+        let error = relative_residual(&first[range.clone()], &reference[range], 1.);
+        assert!(error < 0.005, "{description}: relative PCM error {error}");
+    }
+    for range in [frames(0.04, 0.16), frames(1.45, 1.58)] {
+        assert!(
+            first[range]
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 1e-12)
+        );
+    }
+
+    let stale_path = root.0.join("stale-stretch.pcm");
+    assert!(matches!(
+        EngineSession::start_track_media(root.config(Some(&stale_path)), &media, 43),
+        Err(EngineError::InvalidInput(message)) if message.contains("changed during preparation")
+    ));
+    assert!(
+        !stale_path.exists(),
+        "stale preparation reached a performance"
+    );
+
+    let refreshed = prepare_track_media_with_engine(&doc, &options, &engine).unwrap();
+    let replay_path = root.0.join("replayed-stretch.pcm");
+    let replay =
+        EngineSession::start_track_media(root.config(Some(&replay_path)), &refreshed, 44).unwrap();
+    assert_ne!(replay.launch_name(), launch);
+    let second = collect(replay, &replay_path);
+    let range = frames(1.24, 1.34);
+    let error = relative_residual(&second[range.clone()], &first[range], -1.);
+    assert!(
+        error < 0.005,
+        "new Re-Pitch reader did not use the replacement recording: {error}"
+    );
+}

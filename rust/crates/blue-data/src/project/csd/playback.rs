@@ -13,8 +13,8 @@ pub(in crate::project) use gates::authored as authored_gates;
 pub use gates::{GateLocator, MixerGate, MixerGateBindings};
 pub use runtime::{
     LiveOrchestraPlan, PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedTrackEvent,
-    PreparedTrackScore, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent,
-    ScheduledTempoPoint,
+    PreparedTrackScore, PreparedTrackStretch, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
+    ScheduledScoreEvent, ScheduledTempoPoint,
 };
 
 #[derive(Clone, Debug, Serialize)]

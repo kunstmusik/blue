@@ -1,14 +1,14 @@
-//! Restrict prepared media to one audio-only Track and one authored clip.
+//! Restrict prepared media to one audio-only Track and bounded clip inventory.
 use super::{Group, Score};
 use crate::project::{CompileError, audio_clip::AudioClip, editing::identity::IdentityIndex};
 
 const PATH: &str = "/blueData/score/trackLayerGroup/tracks/track";
+const MAX_CLIPS: usize = 64;
 
 pub(in crate::project) struct ScheduledTrack<'a> {
     pub id: &'a str,
     pub key: u32,
-    pub clip_key: u64,
-    pub clip: &'a AudioClip,
+    pub clips: Vec<(u64, &'a AudioClip)>,
 }
 
 impl Score {
@@ -20,7 +20,7 @@ impl Score {
         let shape = || {
             CompileError::new(
                 PATH,
-                "Prepared Track Score requires one audio-only Track with one clip.",
+                "Prepared Track Score requires one audio-only Track with 1–64 clips.",
             )
         };
         let [Group::Tracks { layers, .. }] = self.groups.as_slice() else {
@@ -29,9 +29,9 @@ impl Score {
         let [track] = layers.as_slice() else {
             return Err(shape());
         };
-        let [(0, clip)] = track.audio.as_slice() else {
+        if !(1..=MAX_CLIPS).contains(&track.audio.len()) {
             return Err(shape());
-        };
+        }
         if !track.objects.is_empty()
             || track.instrument.is_some()
             || !self.chain.0.is_empty()
@@ -56,17 +56,14 @@ impl Score {
                 "Prepared Track Score exceeds the available Track identities.",
             )
         })?;
-        let clip_key = node
+        let clips: Vec<_> = node
             .children()
-            .next()
-            .ok_or_else(shape)?
-            .key
-            .scheduled_event_id();
-        Ok(ScheduledTrack {
-            id,
-            key,
-            clip_key,
-            clip,
-        })
+            .zip(&track.audio)
+            .map(|(node, (_, clip))| (node.key.scheduled_event_id(), clip))
+            .collect();
+        if clips.len() != track.audio.len() {
+            return Err(shape());
+        }
+        Ok(ScheduledTrack { id, key, clips })
     }
 }

@@ -233,3 +233,41 @@ Blue SHALL send a bounded orchestra or score evaluation only over an installed c
 
 - **WHEN** the active connection lacks the required capability
 - **THEN** the operation fails without switching runtimes
+
+### Requirement: Private prepared Track media
+
+Blue SHALL prepare immutable source and derived recordings under a bounded grant, retaining only validated media and cleaning up failures.
+
+#### Scenario: Derive
+
+- **WHEN** a qualified clip requires a constant speed change
+- **THEN** only the stock recipe consumes a verified private source
+
+#### Scenario: Cancellation
+
+- **WHEN** the caller cancels preparation
+- **THEN** the child and temporary resources retire without publishing an event
+
+#### Scenario: Replacement
+
+- **WHEN** source bytes change before launch
+- **THEN** the host refuses the stale plan
+
+### Requirement: Concurrent scheduled Score readers
+
+Blue SHALL install each prepared recording with an exact acknowledgement and run qualified events on independent readers.
+
+#### Scenario: Concurrent audio
+
+- **WHEN** two verified events overlap in one eligible pass
+- **THEN** each contributes its intended signal
+
+#### Scenario: Teardown
+
+- **WHEN** a pass ends or is cancelled
+- **THEN** media stays alive until the owning reader is retired and the process reaped
+
+#### Scenario: Replay
+
+- **WHEN** a recording is replaced between plays
+- **THEN** fresh preparation uses the new recording

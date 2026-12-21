@@ -171,8 +171,9 @@ fn prepare_shared_score(
         return Ok(None);
     }
     // The ordinary plan is already compiled for fallback. This separate
-    // native-only snapshot reads one eligible WAV and evaluates no scripts.
-    match blue_host::prepare_track_media(document, host) {
+    // native-only snapshot reads eligible WAVs and evaluates no scripts.
+    let engine = crate::engine::executable().ok();
+    match blue_host::prepare_track_media_for_plan(document, host, engine.as_deref(), plan) {
         Ok(media) if media.matches_plan(plan) => {
             Ok(Some(SharedScore::TrackMedia(media, plan.clone())))
         }
@@ -273,6 +274,21 @@ mod tests {
         assert!(
             matches!(prepare_shared_score(&doc,&plan,&options,true),Err(message) if message.contains("changed between"))
         );
+        // If the new recording also violates reader eligibility, an
+        // Ineligible result would play the stale ordinary plan.
+        let replacement = dir.path().join("b.wav");
+        let mut bytes = std::fs::read(&replacement).unwrap();
+        bytes[22..24].copy_from_slice(&1u16.to_le_bytes());
+        bytes[28..32].copy_from_slice(&96_000u32.to_le_bytes());
+        bytes[32..34].copy_from_slice(&2u16.to_le_bytes());
+        std::fs::write(replacement, bytes).unwrap();
+        assert!(matches!(
+            blue_host::prepare_track_media(&doc, &options),
+            Err(TrackMediaPreparationError::Ineligible(_))
+        ));
+        assert!(
+            matches!(prepare_shared_score(&doc,&plan,&options,true),Err(message) if message.contains("changed between"))
+        );
     }
 
     #[test]
@@ -319,6 +335,39 @@ mod tests {
         let looped = prepare(&looped, Some(options()));
         assert!(looped.result.is_ok());
         assert!(looped.shared_score.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH and Csound for prepared Track rendering"]
+    fn calibrated_track_prepares_from_onset_and_falls_back_for_mid_sync() {
+        use crate::test_support::write_track_wave;
+        let dir = tempfile::tempdir().unwrap();
+        write_track_wave(&dir.path().join("source.wav"), 8192, -4096);
+        let options = || {
+            Some(blue_host::Options {
+                audio_root: Some(dir.path().canonicalize().unwrap()),
+                ..Default::default()
+            })
+        };
+        let xml = include_str!("../../../../rust/fixtures/scheduled-track-excerpt.blue")
+            .replace(
+                "<subjectiveDuration type=\"SECONDS\"><totalSeconds>0.503</totalSeconds></subjectiveDuration>",
+                "<duration>0.503</duration>",
+            )
+            .replace("mode=\"original\"", "mode=\"sync\" sourceBpm=\"60\"");
+        let mid = prepare(&xml, options());
+        assert!(mid.result.is_ok());
+        assert!(mid.shared_score.is_none());
+        let onset = prepare(
+            &xml.replace("<renderStartTime>1.25", "<renderStartTime>1"),
+            options(),
+        );
+        let ordinary = onset.result.unwrap();
+        let Some(SharedScore::TrackMedia(media, owner)) = onset.shared_score else {
+            panic!("an authorized Sync onset should use scheduled playback");
+        };
+        assert!(Arc::ptr_eq(&ordinary, &owner));
+        assert!(media.matches_plan(&ordinary));
     }
 
     #[test]

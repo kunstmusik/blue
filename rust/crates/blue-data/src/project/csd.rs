@@ -15,8 +15,9 @@ pub(super) use orchestra::{mixer_calls, track_clip_output};
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, LiveOrchestraPlan, MidiInstrumentTarget,
     MixerGate, MixerGateBindings, PannerBindings, PlaybackParameter, PreparedClip,
-    PreparedClipEvent, PreparedClipScore, PreparedTrackEvent, PreparedTrackScore, RenderCsdResult,
-    RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
+    PreparedClipEvent, PreparedClipScore, PreparedTrackEvent, PreparedTrackScore,
+    PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
+    ScheduledScoreEvent, ScheduledTempoPoint,
 };
 pub(super) use playback::{authored_gates, authored_tempo};
 
@@ -136,7 +137,7 @@ impl ProjectDocument {
         options: CsdOptions,
         host: &'a mut super::CompileHost<'a>,
     ) -> Result<super::EnginePlan, CompileError> {
-        let (playback, recording) = self.compile_host_profile(
+        let (playback, recordings) = self.compile_host_profile(
             Profile::Playback,
             python_processor,
             channels,
@@ -144,7 +145,7 @@ impl ProjectDocument {
             host,
         )?;
         let mut plan = self.bind_engine_plan(playback)?;
-        plan.track_recording = recording;
+        plan.track_recordings = recordings;
         Ok(plan)
     }
 
@@ -155,7 +156,7 @@ impl ProjectDocument {
         channels: &HashMap<String, u32>,
         options: CsdOptions,
         host: &'a mut super::CompileHost<'a>,
-    ) -> Result<(RenderCsdResult, Option<super::HostReply>), CompileError> {
+    ) -> Result<(RenderCsdResult, HashMap<String, super::HostReply>), CompileError> {
         let project = self.compilable()?;
         let mut session = super::host::Session {
             callback: Some(host),
@@ -167,22 +168,23 @@ impl ProjectDocument {
         let render = project.compile_session(profile, options, &mut session, channels)?;
         // Keep the actual playback resolution, never a layout hint. A
         // symlink may be retargeted between compilation and preparation.
-        let recording = if session.resolved_audio.len() == 1 {
-            session.resolved_audio.into_iter().next().and_then(
-                |(file, (path, sample_rate, frames))| {
-                    let channels = *session.track_channels.get(&file)?;
-                    Some(super::HostReply::Audio {
+        let recordings = session
+            .resolved_audio
+            .into_iter()
+            .filter_map(|(file, (path, sample_rate, frames))| {
+                let channels = *session.track_channels.get(&file)?;
+                Some((
+                    file,
+                    super::HostReply::Audio {
                         path,
                         channels,
                         sample_rate,
                         frames,
-                    })
-                },
-            )
-        } else {
-            None
-        };
-        Ok((render, recording))
+                    },
+                ))
+            })
+            .collect();
+        Ok((render, recordings))
     }
 
     pub(super) fn compilable(&self) -> Result<&BlueData, CompileError> {

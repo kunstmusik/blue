@@ -836,9 +836,20 @@ export class BlueProject {
   }
 
   prepareTrackScore(resolveAudio) {
-    const { document, revision, request } = JSON.parse(this.#current().prepareTrackScoreStep());
-    const resolved = JSON.stringify([document, revision, request.path, resolveAudio(request)]);
-    return JSON.parse(this.#current().prepareTrackScoreStep(resolved)).score;
+    const replies = [];
+    const seen = new Set();
+    let step = JSON.parse(this.#current().prepareTrackScoreStep());
+    while (step.request) {
+      const { document, revision, request } = step;
+      if (request.kind !== 'audio' || replies.length >= 64 || seen.has(request.path))
+        throw new Error('Unexpected or repeated Track audio request.');
+      const path = request.path;
+      seen.add(path);
+      // Encode once so a later callback cannot mutate a replayed reply.
+      replies.push(JSON.stringify([document, revision, path, resolveAudio(request)]));
+      step = JSON.parse(this.#current().prepareTrackScoreStep('[' + replies.join(',') + ']'));
+    }
+    return step.score;
   }
 
   async compile(options = {}) {

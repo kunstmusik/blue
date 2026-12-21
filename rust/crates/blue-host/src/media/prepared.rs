@@ -1,46 +1,48 @@
-//! Prepare one shared reader from an explicitly granted recording. Compare
-//! bytes before publication and keep the native reader on a private copy.
+//! Prepare grant-bound Track recordings from immutable bytes. Each playback
+//! pass captures its own source set and verifies it again before publication.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod render;
+#[cfg(test)]
+mod tests;
+
 use crate::{Options, engine::EngineError, resolve_audio_path, wav};
 use blue_data::project::{
-    CompileError, HostReply, HostRequest, PreparedTrackScore, ProjectDocument,
+    CompileError, HostReply, HostRequest, PreparedTrackEvent, PreparedTrackScore,
+    PreparedTrackStretch, ProjectDocument,
 };
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt,
-    fs::File,
+    fs::{self, File, Metadata},
     io::{self, Cursor, Read},
-    path::PathBuf,
-    sync::Arc,
-    time::Instant,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-// Bound cost before opening the native decoder. Native separately limits
-// decoded storage to 256 MiB for the entire session.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RETAINED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_STAGED_BYTES: u64 = 128 * 1024 * 1024;
+const WAVE_HEADER_BYTES: u64 = 56;
+// The native reader separately checks the total decoded f64 sample budget.
+const MAX_READER_SAMPLES: u64 = 256 * 1024 * 1024 / 8;
 const CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub struct PreparedTrackMedia {
     pub(crate) score: PreparedTrackScore,
-    pub(crate) source: Arc<Source>,
+    media: Arc<Media>,
 }
 
 impl PreparedTrackMedia {
     /// A capability refusal can precede staging. Recheck the authorized bytes
-    /// before allowing a fallback that reopens the original recording.
-    pub fn verify_fallback(
-        &self,
-        cancelled: &std::sync::atomic::AtomicBool,
-    ) -> Result<(), EngineError> {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        self.source.verify(|| {
-            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                Err(EngineError::Cancelled)
-            } else if Instant::now() >= deadline {
-                Err(EngineError::Timeout("verify Track fallback"))
-            } else {
-                Ok(())
-            }
-        })
+    /// before allowing a fallback that reopens the original recordings.
+    pub fn verify_fallback(&self, cancelled: &AtomicBool) -> Result<(), EngineError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        self.verify_sources(|| check(cancelled, deadline, "verify Track fallback"))
     }
 
     pub fn matches_plan(&self, plan: &blue_data::project::EnginePlan) -> bool {
@@ -55,13 +57,50 @@ impl PreparedTrackMedia {
             self.score.start_beat,
         )
     }
+
+    pub(crate) fn recording(&self, media_id: u64) -> Option<&Recording> {
+        self.media.recordings.get(&media_id).map(Arc::as_ref)
+    }
+
+    pub(crate) fn verify_sources(
+        &self,
+        mut check: impl FnMut() -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        verify_sources(&self.media.root, &self.media.sources, &mut check)
+    }
 }
 
-pub(crate) struct Source {
+struct Media {
     root: PathBuf,
-    authored: String,
-    path: PathBuf,
+    sources: BTreeMap<PathBuf, Source>,
+    recordings: BTreeMap<u64, Arc<Recording>>,
+}
+
+fn verify_sources(
+    root: &Path,
+    sources: &BTreeMap<PathBuf, Source>,
+    check: &mut impl FnMut() -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    for (path, source) in sources {
+        source.verify(root, path, check)?;
+    }
+    check()
+}
+
+struct Source {
+    authored: BTreeSet<String>,
+    reply: HostReply,
+    recording: Arc<Recording>,
+}
+
+pub(crate) struct Recording {
     bytes: Vec<u8>,
+}
+
+impl Recording {
+    pub(crate) fn chunks(&self) -> impl Iterator<Item = &[u8]> {
+        self.bytes.chunks(CHUNK_BYTES)
+    }
 }
 
 #[derive(Debug)]
@@ -83,131 +122,267 @@ impl fmt::Display for TrackMediaPreparationError {
 
 impl std::error::Error for TrackMediaPreparationError {}
 
-/// Qualify a committed project without invoking external project code.
-/// The retained source bytes authorize exactly one recording content.
+/// Prepare original-speed Track recordings without an engine process.
 pub fn prepare_track_media(
     document: &ProjectDocument,
     options: &Options,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
-    use TrackMediaPreparationError::{Ineligible, Media};
+    prepare(document, options, None, None)
+}
+
+/// Prepare Track recordings and render any qualified stretch excerpts using
+/// the supplied Blue Engine executable. The worker receives stock CSD only.
+pub fn prepare_track_media_with_engine(
+    document: &ProjectDocument,
+    options: &Options,
+    executable: &Path,
+) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
+    prepare(document, options, Some(executable), None)
+}
+
+/// Verify each captured source against the ordinary playback plan before
+/// deciding whether an unsupported reader can use that plan.
+pub fn prepare_track_media_for_plan(
+    document: &ProjectDocument,
+    options: &Options,
+    executable: Option<&Path>,
+    plan: &blue_data::project::EnginePlan,
+) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
+    prepare(document, options, executable, Some(plan))
+}
+
+fn prepare(
+    document: &ProjectDocument,
+    options: &Options,
+    executable: Option<&Path>,
+    plan: Option<&blue_data::project::EnginePlan>,
+) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
+    use TrackMediaPreparationError::{Ineligible, Media as MediaError};
     let deadline = Instant::now().checked_add(options.timeout).ok_or_else(|| {
-        Media(EngineError::InvalidInput(
+        MediaError(EngineError::InvalidInput(
             "invalid audio preparation timeout".into(),
         ))
     })?;
-    let check = || {
-        if options.check().is_err() {
-            Err(EngineError::Cancelled)
-        } else if Instant::now() >= deadline {
-            Err(EngineError::Timeout("prepare Track recording"))
-        } else {
-            Ok(())
-        }
-    };
-    check().map_err(Media)?;
-    let mut source = None;
+    let mut check = || check(&options.cancelled, deadline, "prepare Track recording");
+    check().map_err(MediaError)?;
+    let root = options
+        .audio_root
+        .as_deref()
+        .filter(|path| path.is_absolute());
+    let mut sources = BTreeMap::new();
+    let mut budget = Budget::default();
     let mut failure = None;
     let score = document.prepare_track_score(&mut |request| {
         let result = match request {
-            HostRequest::Audio { path } if source.is_none() => Source::read(options, path, &check),
-            _ => Err(EngineError::InvalidInput(
-                "Prepared Track media requires exactly one recording".into(),
-            )),
+            HostRequest::Audio { path } => root
+                .ok_or_else(|| {
+                    EngineError::InvalidInput("Authorize the Track audio folder first".into())
+                })
+                .and_then(|root| {
+                    let result = observe_source(root, path.clone(), &mut sources, &mut budget, &mut check);
+                    if let Some(plan) = plan {
+                        let observation;
+                        let reply = match &result {
+                            Ok(reply) => reply,
+                            Err(EngineError::UnsupportedCapability(_)) => {
+                                // A quota can reject a file before capture.
+                                observation = crate::resolve(root, &path).map_err(media_read)?;
+                                &observation
+                            }
+                            Err(_) => return result,
+                        };
+                        if !plan.matches_track_observation(&path, reply) {
+                            return Err(EngineError::InvalidInput(
+                                "Track recording changed between compilation and preparation. Play again.".into()
+                            ));
+                        }
+                    }
+                    result
+                }),
+            _ => Err(EngineError::Protocol("unexpected Track host request")),
         };
-        match result {
-            Ok((recording, reply)) => {
-                source = Some(recording);
-                Ok(reply)
-            }
-            Err(error) => {
-                let description = error.to_string();
-                failure = Some(error);
-                Err(description)
-            }
-        }
+        result.map_err(|error| {
+            let description = error.to_string();
+            failure = Some(error);
+            description
+        })
     });
-    if let Some(error) = failure {
-        return Err(Media(error));
-    }
-    let score = score.map_err(Ineligible)?;
-    let source = source.ok_or(Media(EngineError::Protocol("unverified Track recording")))?;
-    check().map_err(Media)?;
+    let result = match failure {
+        Some(error) => Err(MediaError(error)),
+        None => score.map_err(Ineligible).and_then(|score| {
+            prepare_recordings(&score.events, &sources, executable, &mut budget, &mut check)
+                .map(|recordings| (score, recordings))
+                .map_err(MediaError)
+        }),
+    };
+    let (score, recordings) = verify_preparation(result, root, &sources, &mut check)?;
+    let root = root.ok_or(MediaError(EngineError::Protocol(
+        "unverified Track audio folder",
+    )))?;
     Ok(PreparedTrackMedia {
         score,
-        source: Arc::new(source),
+        media: Arc::new(Media {
+            root: root.to_owned(),
+            sources,
+            recordings,
+        }),
     })
 }
 
-impl Source {
-    fn read(
-        options: &Options,
-        authored: String,
-        check: &impl Fn() -> Result<(), EngineError>,
-    ) -> Result<(Self, HostReply), EngineError> {
-        let root = options
-            .audio_root
-            .as_ref()
-            .filter(|root| root.is_absolute())
-            .ok_or_else(|| {
-                EngineError::InvalidInput("Authorize the Track audio folder first".into())
-            })?;
-        let path = resolve_audio_path(root, &authored)
-            .map_err(|error| EngineError::Io("Locate Track recording", error))?;
-        let text = path
-            .to_str()
-            .ok_or_else(|| EngineError::InvalidInput("Non-Unicode Track recording path".into()))?
-            .to_owned();
-        let mut file =
-            File::open(&path).map_err(|error| EngineError::Io("Open Track recording", error))?;
-        let len = file
-            .metadata()
-            .map_err(|error| EngineError::Io("Inspect Track recording", error))?
-            .len();
-        if len > MAX_FILE_BYTES {
-            return Err(EngineError::UnsupportedCapability(
-                "Prepared Track recordings are limited to 64 MiB",
-            ));
+fn verify_preparation<T>(
+    result: Result<T, TrackMediaPreparationError>,
+    root: Option<&Path>,
+    sources: &BTreeMap<PathBuf, Source>,
+    check: &mut impl FnMut() -> Result<(), EngineError>,
+) -> Result<T, TrackMediaPreparationError> {
+    use TrackMediaPreparationError::{Ineligible, Media};
+    if matches!(
+        &result,
+        Ok(_) | Err(Ineligible(_) | Media(EngineError::UnsupportedCapability(_)))
+    ) {
+        // An ineligible or unsupported candidate may reopen the originals
+        // on ordinary playback. A changed capture must reach the caller as
+        // a failure even if preparation stopped before all sources resolved.
+        if let Some(root) = root {
+            verify_sources(root, sources, check).map_err(Media)?;
+        } else {
+            check().map_err(Media)?;
         }
-        let mut bytes = vec![0; len as usize];
-        for chunk in bytes.chunks_mut(CHUNK_BYTES) {
-            check()?;
-            file.read_exact(chunk).map_err(media_read)?;
-        }
-        ensure_eof(&mut file)?;
-        let (channels, sample_rate, frames) =
-            wav(&mut Cursor::new(&bytes), len).map_err(media_read)?;
-        let source = Self {
-            root: root.clone(),
-            authored,
-            path,
-            bytes,
+    }
+    result
+}
+
+fn prepare_recordings(
+    events: &[PreparedTrackEvent],
+    sources: &BTreeMap<PathBuf, Source>,
+    executable: Option<&Path>,
+    budget: &mut Budget,
+    check: &mut impl FnMut() -> Result<(), EngineError>,
+) -> Result<BTreeMap<u64, Arc<Recording>>, EngineError> {
+    // Reserve the complete reader set before starting any renderer. Each
+    // reader material is staged to its own native path, including authored
+    // aliases that shared an original capture by canonical path.
+    let mut readers = BTreeMap::new();
+    for event in events {
+        check()?;
+        let std::collections::btree_map::Entry::Vacant(entry) = readers.entry(event.media_id)
+        else {
+            continue;
         };
-        let reply = HostReply::Audio {
-            path: text,
+        let source = sources
+            .get(Path::new(&event.path))
+            .filter(|source| source.authored.contains(&event.authored_path))
+            .ok_or(EngineError::Protocol("unverified Track recording"))?;
+        let bytes = if let Some(stretch) = &event.stretch {
+            let bytes = derived_wave_bytes(stretch)?;
+            budget.retain(bytes)?;
+            budget.admit_reader(stretch.output_frames, stretch.channels)?;
+            bytes
+        } else {
+            budget.admit_reader(event.frames, event.channels)?;
+            source.recording.bytes.len() as u64
+        };
+        budget.stage(bytes)?;
+        entry.insert((event, &source.recording));
+    }
+
+    readers
+        .into_iter()
+        .map(|(id, (event, source))| {
+            check()?;
+            let recording = if let Some(stretch) = &event.stretch {
+                let executable = executable.ok_or(EngineError::UnsupportedCapability(
+                    "Scheduled Track stretching requires the Blue Engine renderer",
+                ))?;
+                Arc::new(render_stretch(executable, stretch, source, check)?)
+            } else {
+                source.clone()
+            };
+            Ok((id, recording))
+        })
+        .collect()
+}
+
+fn derived_wave_bytes(stretch: &PreparedTrackStretch) -> Result<u64, EngineError> {
+    stretch
+        .output_frames
+        .checked_mul(u64::from(stretch.channels) * 8)
+        .and_then(|bytes| bytes.checked_add(WAVE_HEADER_BYTES))
+        .ok_or(EngineError::UnsupportedCapability(
+            "The prepared Track audio exceeds the WAV size budget",
+        ))
+}
+
+fn observe_source(
+    root: &Path,
+    authored: String,
+    sources: &mut BTreeMap<PathBuf, Source>,
+    budget: &mut Budget,
+    check: &mut impl FnMut() -> Result<(), EngineError>,
+) -> Result<HostReply, EngineError> {
+    check()?;
+    let path = resolve_audio_path(root, &authored)
+        .map_err(|error| EngineError::Io("Locate Track recording", error))?;
+    use std::collections::btree_map::Entry;
+    let source = match sources.entry(path) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let (reply, recording) = capture_source(entry.key(), budget, check)?;
+            entry.insert(Source {
+                authored: BTreeSet::new(),
+                reply,
+                recording: Arc::new(recording),
+            })
+        }
+    };
+    source.authored.insert(authored);
+    Ok(source.reply.clone())
+}
+
+fn capture_source(
+    path: &Path,
+    budget: &mut Budget,
+    check: &mut impl FnMut() -> Result<(), EngineError>,
+) -> Result<(HostReply, Recording), EngineError> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| EngineError::InvalidInput("Non-Unicode Track recording path".into()))?;
+    let (mut file, before) = open_source(path)?;
+    budget.retain(before.len())?;
+    let mut bytes = vec![0; before.len() as usize];
+    for chunk in bytes.chunks_mut(CHUNK_BYTES) {
+        check()?;
+        file.read_exact(chunk).map_err(media_read)?;
+    }
+    ensure_eof(&mut file)?;
+    verify_open_source(path, &before, &file)?;
+    let (channels, sample_rate, frames) =
+        wav(&mut Cursor::new(&bytes), before.len()).map_err(media_read)?;
+    Ok((
+        HostReply::Audio {
+            path: text.into(),
             channels,
             sample_rate,
             frames,
-        };
-        Ok((source, reply))
-    }
+        },
+        Recording { bytes },
+    ))
+}
 
-    pub(crate) fn chunks(&self) -> impl Iterator<Item = &[u8]> {
-        self.bytes.chunks(CHUNK_BYTES)
-    }
-
-    pub(crate) fn verify(
+impl Source {
+    fn verify(
         &self,
-        mut check: impl FnMut() -> Result<(), EngineError>,
+        root: &Path,
+        path: &Path,
+        check: &mut impl FnMut() -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
-        check()?;
-        let path = resolve_audio_path(&self.root, &self.authored)
-            .map_err(|error| EngineError::Io("Recheck Track recording", error))?;
-        if path != self.path {
+        self.verify_paths(root, path, check)?;
+        let (mut file, before) = open_source(path)?;
+        if before.len() != self.recording.bytes.len() as u64 {
             return Err(changed());
         }
-        let mut file = File::open(path).map_err(media_read)?;
         let mut buffer = vec![0; CHUNK_BYTES];
-        for expected in self.chunks() {
+        for expected in self.recording.chunks() {
             check()?;
             let actual = &mut buffer[..expected.len()];
             file.read_exact(actual).map_err(media_read)?;
@@ -216,7 +391,139 @@ impl Source {
             }
         }
         ensure_eof(&mut file)?;
-        check()
+        verify_open_source(path, &before, &file)?;
+        self.verify_paths(root, path, check)
+    }
+
+    fn verify_paths(
+        &self,
+        root: &Path,
+        path: &Path,
+        check: &mut impl FnMut() -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        for authored in &self.authored {
+            check()?;
+            let resolved = resolve_audio_path(root, authored)
+                .map_err(|error| EngineError::Io("Recheck Track recording", error))?;
+            if resolved != path {
+                return Err(changed());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn open_source(path: &Path) -> Result<(File, Metadata), EngineError> {
+    if !fs::symlink_metadata(path).map_err(media_read)?.is_file() {
+        return Err(changed());
+    }
+    let file = File::open(path).map_err(media_read)?;
+    let metadata = file.metadata().map_err(media_read)?;
+    verify_open_source(path, &metadata, &file)?;
+    Ok((file, metadata))
+}
+
+fn verify_open_source(path: &Path, before: &Metadata, file: &File) -> Result<(), EngineError> {
+    let target = fs::symlink_metadata(path).map_err(media_read)?;
+    let current = file.metadata().map_err(media_read)?;
+    if path.canonicalize().map_err(media_read)? != path
+        || !same_source(before, &current)?
+        || !same_source(&current, &target)?
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+fn same_source(before: &Metadata, after: &Metadata) -> Result<bool, EngineError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return Ok(false);
+        }
+    }
+    Ok(before.is_file()
+        && after.is_file()
+        && before.len() == after.len()
+        && before.modified().map_err(media_read)? == after.modified().map_err(media_read)?)
+}
+
+#[derive(Default)]
+struct Budget {
+    retained: u64,
+    staged: u64,
+    reader_samples: u64,
+}
+
+impl Budget {
+    fn retain(&mut self, bytes: u64) -> Result<(), EngineError> {
+        if bytes > MAX_FILE_BYTES {
+            return Err(EngineError::UnsupportedCapability(
+                "Prepared Track recordings are limited to 64 MiB each",
+            ));
+        }
+        self.retained = self
+            .retained
+            .checked_add(bytes)
+            .filter(|total| *total <= MAX_RETAINED_BYTES)
+            .ok_or(EngineError::UnsupportedCapability(
+                "Prepared Track recordings are limited to 128 MiB in total",
+            ))?;
+        Ok(())
+    }
+
+    fn stage(&mut self, bytes: u64) -> Result<(), EngineError> {
+        self.staged = self
+            .staged
+            .checked_add(bytes)
+            .filter(|total| *total <= MAX_STAGED_BYTES)
+            .ok_or(EngineError::UnsupportedCapability(
+                "The Track reader files require more than 128 MiB of staging",
+            ))?;
+        Ok(())
+    }
+
+    fn admit_reader(&mut self, frames: u64, channels: u32) -> Result<(), EngineError> {
+        self.reader_samples = frames
+            .checked_mul(u64::from(channels))
+            .and_then(|samples| self.reader_samples.checked_add(samples))
+            .filter(|total| *total <= MAX_READER_SAMPLES)
+            .ok_or(EngineError::UnsupportedCapability(
+                "The Track reader set exceeds the native decoded audio budget",
+            ))?;
+        Ok(())
+    }
+}
+
+fn render_stretch(
+    executable: &Path,
+    stretch: &PreparedTrackStretch,
+    recording: &Recording,
+    check: &mut impl FnMut() -> Result<(), EngineError>,
+) -> Result<Recording, EngineError> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        render::render(executable, stretch, recording, check)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (executable, stretch, recording, check);
+        Err(EngineError::UnsupportedPlatform)
+    }
+}
+
+fn check(
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    operation: &'static str,
+) -> Result<(), EngineError> {
+    if cancelled.load(Ordering::Acquire) {
+        Err(EngineError::Cancelled)
+    } else if Instant::now() >= deadline {
+        Err(EngineError::Timeout(operation))
+    } else {
+        Ok(())
     }
 }
 

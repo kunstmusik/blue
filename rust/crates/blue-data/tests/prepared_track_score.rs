@@ -55,28 +55,28 @@ fn fixed_track_owns_its_half_open_span_and_resolved_source() {
     );
     assert_eq!(plan.tempo[0].bpm, 60.);
     assert_eq!(plan.tail_seconds, 0.);
-    assert!(plan.event.track_key > 0 && plan.event.key > 0);
-    assert_eq!(plan.event.start_beat, 1.);
-    assert_eq!(plan.event.end_beat, 1.75);
-    assert_eq!(plan.event.path, "/verified/source.wav");
+    assert!(plan.events[0].track_key > 0 && plan.events[0].key > 0);
+    assert_eq!(plan.events[0].start_beat, 1.);
+    assert_eq!(plan.events[0].end_beat, 1.75);
+    assert_eq!(plan.events[0].path, "/verified/source.wav");
     assert_eq!(
         (
-            plan.event.channels,
-            plan.event.sample_rate,
-            plan.event.frames
+            plan.events[0].channels,
+            plan.events[0].sample_rate,
+            plan.events[0].frames
         ),
         (2, 32000, 9600)
     );
     assert_eq!(
         (
-            plan.event.rendered_start,
-            plan.event.rendered_end,
-            plan.event.entry_frame
+            plan.events[0].rendered_start,
+            plan.events[0].rendered_end,
+            plan.events[0].entry_frame
         ),
         (0, 36000, 0)
     );
     assert_eq!(
-        plan.event.pfields,
+        plan.events[0].pfields,
         [
             1., 1., 0.75, 0., 0.125, 0., 0.75, 0., 0., 0., 0., 0., 0., 1.
         ]
@@ -91,14 +91,17 @@ fn fixed_track_owns_its_half_open_span_and_resolved_source() {
     assert!(plan.startup.parameters.is_empty());
     assert!(plan.startup.meter_binding_map.is_none());
     let repeat = prepare(&document);
-    assert_eq!(repeat.event.key, plan.event.key);
-    assert_eq!(repeat.event.track_key, plan.event.track_key);
+    assert_eq!(repeat.events[0].key, plan.events[0].key);
+    assert_eq!(repeat.events[0].track_key, plan.events[0].track_key);
     assert_eq!(
         repeat.startup_dependency_signature,
         plan.startup_dependency_signature
     );
     let serialized = serde_json::to_value(&plan).unwrap();
-    assert_eq!(serialized["event"]["key"], plan.event.key.to_string());
+    assert_eq!(
+        serialized["events"][0]["key"],
+        plan.events[0].key.to_string()
+    );
 }
 
 #[test]
@@ -111,15 +114,15 @@ fn original_excerpt_keeps_the_source_offset_and_exclusive_end() {
     };
     let doc = document(EXCERPT);
     let plan = prepare_from(&doc, recording.clone());
-    assert_eq!(plan.event.start_beat, 1.);
-    assert_eq!(plan.event.end_beat, 1. + 0.503_f64);
+    assert_eq!(plan.events[0].start_beat, 1.);
+    assert_eq!(plan.events[0].end_beat, 1. + 0.503_f64);
     assert_eq!(plan.start_beat, 1.25);
     assert_eq!(plan.end_beat, 1.625);
-    assert_eq!(plan.event.pfields[4..8], [0.125, 0., 0.503, 0.]);
-    assert_eq!(plan.event.pfields[11], 0., "excerpts never wrap");
-    assert_eq!(plan.event.rendered_end, 24_144);
+    assert_eq!(plan.events[0].pfields[4..8], [0.125, 0., 0.503, 0.]);
+    assert_eq!(plan.events[0].pfields[11], 0., "excerpts never wrap");
+    assert_eq!(plan.events[0].rendered_end, 24_144);
     assert_eq!(
-        plan.event.entry_frame, 0,
+        plan.events[0].entry_frame, 0,
         "native adds the selected start offset"
     );
     assert!(
@@ -127,7 +130,10 @@ fn original_excerpt_keeps_the_source_offset_and_exclusive_end() {
             .csd_text
             .contains("aClipGate cmp round(aClipFrame), \"<\", iClipFrames")
     );
-    assert_eq!(prepare_from(&doc, recording).event.key, plan.event.key);
+    assert_eq!(
+        prepare_from(&doc, recording).events[0].key,
+        plan.events[0].key
+    );
 }
 
 #[test]
@@ -152,7 +158,7 @@ fn unresolved_excerpt_uses_the_existing_ordinary_path() {
     );
     for (xml, reason) in [
         (faded, "fades"),
-        (sync, "synchronized"),
+        (sync, "mid-clip entry"),
         (processed, "processing"),
         (global_tempo, "project tempo map"),
     ] {
@@ -191,8 +197,8 @@ fn linked_dry_mixer_preserves_route_and_allows_wrapped_playback() {
             "<fileStart>0.625</fileStart>",
         );
     let plan = prepare(&document(&xml));
-    assert_eq!(plan.event.pfields[4], 0.625);
-    assert_eq!(plan.event.pfields[11], 1.);
+    assert_eq!(plan.events[0].pfields[4], 0.625);
+    assert_eq!(plan.events[0].pfields[11], 1.);
     let csd = &plan.startup.csd_text;
     assert!(csd.contains("ga_bluemix_0_0 += aChannel1"));
     assert!(csd.contains("i\"BlueMixer\"\t0.0\t-1"));
@@ -207,7 +213,7 @@ fn unsupported_project_or_window_requests_no_media() {
         (TRACK.replace("<renderStartTime>1.25", "<renderStartTime>2").replace("<renderEndTime>1.625", "<renderEndTime>3"), "render window"),
         (TRACK.replace("<renderEndTime>1.625", "<renderEndTime>1.25000001"), "audible frames"),
         (TRACK.replace("<duration>0.75", "<duration>1e20"), "output frame range"),
-        (TRACK.replace("<looping>", "<fadeIn>0.1</fadeIn><looping>"), "processing, fades or synchronized excerpts"),
+        (TRACK.replace("<looping>", "<fadeIn>0.1</fadeIn><looping>"), "processing or fades"),
         (TRACK.replace("<track name=", "<track muted=\"true\" name="), "enabled Track"),
         (TRACK.replace("<arrangement/>", "<arrangement><instrumentAssignment arrangementId=\"1\"><instrument type=\"blue.orchestra.GenericInstrument\"/></instrumentAssignment></arrangement>"), "authored orchestra"),
         (TRACK.replace("<channels>2", "<channels>4"), "mono or stereo output"),
@@ -254,13 +260,13 @@ fn non_default_global_tempo_requires_play_from_the_clip_onset_or_earlier() {
     let at_onset = xml.replace("<renderStartTime>1.25", "<renderStartTime>1");
     let plan = prepare(&document(&at_onset));
     assert_eq!(plan.tempo[0].bpm, 120.);
-    assert_eq!(plan.event.rendered_end, 18000);
-    assert_eq!(plan.start_beat, plan.event.start_beat);
+    assert_eq!(plan.events[0].rendered_end, 18000);
+    assert_eq!(plan.start_beat, plan.events[0].start_beat);
     let fixed_map = TRACK.replace(
         "<trackLayerGroup",
         "<timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"120\"/></tempoMap></timeContext><trackLayerGroup",
     );
-    assert_eq!(prepare(&document(&fixed_map)).event.rendered_end, 18000);
+    assert_eq!(prepare(&document(&fixed_map)).events[0].rendered_end, 18000);
 }
 
 #[test]
@@ -325,4 +331,169 @@ fn failed_resolution_and_unverified_metadata_cannot_produce_a_plan() {
         .prepare_track_score(&mut |_| Ok(source()))
         .unwrap_err();
     assert!(error.message.contains("native source cursor range"));
+}
+
+fn append_media(xml: &str, duplicate: &str) -> String {
+    xml.replace("</audioClip>", &format!("</audioClip>{duplicate}"))
+}
+
+fn first_media(xml: &str) -> &str {
+    let start = xml.find("<audioClip>").unwrap();
+    let end = xml.find("</audioClip>").unwrap() + "</audioClip>".len();
+    &xml[start..end]
+}
+
+fn calibrated_mode(mode: &str) -> String {
+    EXCERPT
+        .replace(
+            "<subjectiveDuration type=\"SECONDS\"><totalSeconds>0.503</totalSeconds></subjectiveDuration>",
+            "<duration>0.503</duration>",
+        )
+        .replace("mode=\"original\"", &format!("mode=\"{mode}\" sourceBpm=\"60\""))
+        .replace("<renderStartTime>1.25", "<renderStartTime>1")
+}
+
+fn long_recording() -> HostReply {
+    HostReply::Audio {
+        path: "/verified/source.wav".into(),
+        channels: 2,
+        sample_rate: 32_000,
+        frames: 32_000,
+    }
+}
+
+#[test]
+fn calibrated_prepared_readers_keep_the_same_stock_dsp_as_offline() {
+    for (mode, operation) in [("sync", "mincer"), ("repitch", "aReadFraction")] {
+        let xml = calibrated_mode(mode);
+        let doc = document(&xml);
+        let prepared = prepare_from(&doc, long_recording());
+        let [event] = prepared.events.as_slice() else {
+            panic!("expected one calibrated reader");
+        };
+        let stretch = event.stretch.as_ref().unwrap();
+        assert_eq!(stretch.output_sample_rate, 48_000);
+        assert_eq!(stretch.output_ksmps, 64);
+        assert_eq!(stretch.output_frames, 24_144);
+        assert_eq!(event.rendered_end, stretch.output_frames);
+        assert_eq!(event.pfields[4], 0.);
+        assert_eq!(event.pfields[11], 0.);
+        assert_eq!(event.frames, 32_000);
+        let worker = stretch.compile("source.wav").unwrap();
+        assert!(worker.contains("ksmps = 64"));
+        assert!(worker.contains(operation));
+        assert!(worker.contains("outs aChannel1, aChannel2"));
+        assert!(worker.contains("SRecording = \"source.wav\""));
+        assert!(!worker.contains("blueSharedReader"));
+        assert!(stretch.compile("bad\nsource.wav").is_err());
+        let ordinary = doc
+            .compile_with_host(true, &mut |_| Ok(long_recording()))
+            .unwrap();
+        assert!(ordinary.contains(operation));
+    }
+}
+
+#[test]
+fn independently_bound_overlaps_share_only_identical_material() {
+    let copy = first_media(TRACK).replace("<startTime>1", "<startTime>1.125");
+    let xml = append_media(TRACK, &copy);
+    let plan = prepare(&document(&xml));
+    let [first, second] = plan.events.as_slice() else {
+        panic!("expected two readers");
+    };
+    assert_ne!(first.key, second.key);
+    assert_eq!(first.track_key, second.track_key);
+    assert_eq!(first.media_id, second.media_id);
+    assert_eq!((first.source_order, second.source_order), (0, 1));
+    assert_eq!((first.start_beat, second.start_beat), (1., 1.125));
+
+    let earlier = copy.replace("<startTime>1.125", "<startTime>0.875");
+    let moved = prepare(&document(&append_media(TRACK, &earlier)));
+    assert_eq!(
+        moved
+            .events
+            .iter()
+            .map(|e| e.source_order)
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
+
+    let xml = append_media(TRACK, &copy.replace("source.wav", "other.wav"));
+    let doc = document(&xml);
+    let mut calls = vec![];
+    let plan = doc
+        .prepare_track_score(&mut |request| {
+            let HostRequest::Audio { path } = request else {
+                panic!("expected an audio request");
+            };
+            calls.push(path);
+            // Two authored aliases may resolve to the same canonical file,
+            // but still require independently verified fallback identities.
+            Ok(source())
+        })
+        .unwrap();
+    assert_eq!(calls, ["source.wav", "other.wav"]);
+    assert_ne!(plan.events[0].media_id, plan.events[1].media_id);
+    let ordinary = doc
+        .compile_playback_with_host(false, &Default::default(), Default::default(), &mut |_| {
+            Ok(source())
+        })
+        .unwrap();
+    assert!(ordinary.matches_track_source(&plan));
+    let changed = doc
+        .compile_playback_with_host(
+            false,
+            &Default::default(),
+            Default::default(),
+            &mut |request| match request {
+                HostRequest::Audio { path } if path == "other.wav" => Ok(HostReply::Audio {
+                    path: "/verified/new.wav".into(),
+                    channels: 2,
+                    sample_rate: 32_000,
+                    frames: 9_600,
+                }),
+                HostRequest::Audio { .. } => Ok(source()),
+                _ => panic!("unexpected host request"),
+            },
+        )
+        .unwrap();
+    assert!(!changed.matches_track_source(&plan));
+}
+
+#[test]
+fn stepped_and_ramped_tempo_leave_original_playable_and_crossing_sync_explicitly_unsupported() {
+    for curve in ["CONSTANT", "LINEAR"] {
+        let tempo = format!(
+            "<timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"60\" curve=\"{curve}\"/><tempoPoint beat=\"1.25\" tempo=\"120\"/></tempoMap></timeContext><trackLayerGroup"
+        );
+        for mode in ["original", "sync"] {
+            let xml = if mode == "original" {
+                EXCERPT.replace("<renderStartTime>1.25", "<renderStartTime>1")
+            } else {
+                calibrated_mode(mode)
+            }
+            .replace("<trackLayerGroup", &tempo);
+            let doc = document(&xml);
+            let rejected = doc
+                .prepare_track_score(&mut |_| panic!("reject the clock before reading"))
+                .unwrap_err();
+            assert!(rejected.message.contains("steps and ramps"), "{rejected}");
+            let ordinary = doc.compile_with_host(false, &mut |_| Ok(long_recording()));
+            if mode == "original" {
+                let csd = ordinary.unwrap();
+                assert!(csd.contains("diskin2"));
+                assert!(
+                    csd.lines()
+                        .any(|line| line.starts_with("t 0") && line.contains("120")),
+                    "{csd}"
+                );
+            } else {
+                let failure = ordinary.unwrap_err();
+                assert!(
+                    failure.message.contains("constant project tempo"),
+                    "{failure}"
+                );
+            }
+        }
+    }
 }

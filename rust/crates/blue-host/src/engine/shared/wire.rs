@@ -11,7 +11,10 @@ use blue_data::{
     project::{PreparedClipScore, PreparedTrackScore, ScheduledScore},
     time::{Curve, TempoPoint},
 };
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    path::PathBuf,
+};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EVENTS: usize = 8192;
@@ -497,44 +500,29 @@ pub(crate) fn publish_stock(
     Ok(bytes)
 }
 
+pub(crate) struct TrackPublication {
+    pub bytes: Vec<u8>,
+    pub tracks: Vec<u32>,
+    pub readers: Vec<(u64, u64)>,
+}
+
 pub(crate) fn publish_track(
     owner: Owner,
     revision: u64,
     score: &PreparedTrackScore,
-    path: &str,
+    paths: &BTreeMap<u64, PathBuf>,
     limits: Limits,
-) -> Result<Vec<u8>, EngineError> {
-    let event = &score.event;
-    let mut fields = event.pfields.clone();
-    let path = std::path::Path::new(path);
-    if !path.is_absolute() || fields.len() != 14 {
-        return Err(EngineError::InvalidInput(
-            "Invalid prepared Track reader binding".into(),
-        ));
-    }
-    let path = path.as_os_str().as_encoded_bytes();
-    if path.len() > usize::from(u8::MAX) - fields.len() || path.contains(&0) {
-        return Err(EngineError::UnsupportedCapability(
-            "Prepared recording path exceeds the wire limit",
-        ));
-    }
-    if limits.tracks == 0
-        || limits.readers == 0
-        || limits.events == 0
-        || limits.due == 0
-        || limits.voices == 0
-        || limits.terminal == 0
-    {
-        return Err(EngineError::UnsupportedCapability(
-            "The engine cannot schedule a Track reader",
-        ));
-    }
+) -> Result<TrackPublication, EngineError> {
     let invalid =
         || EngineError::InvalidInput("Invalid scheduled Track media timing or binding".into());
     let [tempo] = score.tempo.as_slice() else {
         return Err(invalid());
     };
-    if tempo.beat != 0.
+    if owner.session == 0
+        || owner.generation == 0
+        || revision == 0
+        || score.events.is_empty()
+        || tempo.beat != 0.
         || tempo.linear
         || !tempo.bpm.is_finite()
         || tempo.bpm <= 0.
@@ -542,25 +530,22 @@ pub(crate) fn publish_track(
         || !is_beat(score.end_beat)
         || score.end_beat <= score.start_beat
         || !(0. ..=60.).contains(&score.tail_seconds)
-        || !is_beat(event.start_beat)
-        || !is_beat(event.end_beat)
-        || event.end_beat <= event.start_beat
-        || event.start_beat >= score.end_beat
-        || event.end_beat <= score.start_beat
-        || event.key == 0
-        || event.track_key == 0
-        || event.rendered_start > event.entry_frame
-        || event.entry_frame >= event.rendered_end
-        || fields.iter().any(|value| !value.is_finite())
-        || fields[0] <= 0.
-        || fields[1] < 0.
-        || fields[2] <= 0.
     {
         return Err(invalid());
     }
-    fields[3] = path.len() as f64;
-    fields.splice(12..12, path.iter().map(|&byte| f64::from(byte)));
 
+    let tracks: BTreeSet<_> = score.events.iter().map(|event| event.track_key).collect();
+    if score.events.len() > limits.events.min(limits.readers).min(MAX_EVENTS)
+        || tracks.len() > limits.tracks.min(MAX_TRACKS)
+        || limits.due == 0
+        || limits.voices == 0
+        || limits.terminal == 0
+    {
+        return Err(EngineError::UnsupportedCapability(
+            "Prepared Track Score exceeds the engine’s reader or event limits",
+        ));
+    }
+    let tracks: Vec<_> = tracks.into_iter().collect();
     let mut bytes = vec![0; 4];
     owner_bytes(&mut bytes, owner);
     bytes.extend_from_slice(&revision.to_le_bytes());
@@ -568,42 +553,108 @@ pub(crate) fn publish_track(
     bytes.extend_from_slice(&score.end_beat.to_le_bytes());
     bytes.extend_from_slice(&score.tail_seconds.to_le_bytes());
     bytes.extend_from_slice(&1_u32.to_le_bytes()); // Tempo points.
-    bytes.extend_from_slice(&1_u32.to_le_bytes()); // Score events.
+    bytes.extend_from_slice(&(score.events.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&tempo.beat.to_le_bytes());
     bytes.extend_from_slice(&tempo.bpm.to_le_bytes());
-    bytes.push(0); // Constant tempo.
-    bytes.extend_from_slice(&event.key.to_le_bytes());
-    bytes.extend_from_slice(&event.start_beat.to_le_bytes());
-    bytes.extend_from_slice(&event.end_beat.to_le_bytes());
-    bytes.push(fields.len() as u8);
-    for value in fields {
-        bytes.extend_from_slice(&value.to_le_bytes());
+    bytes.push(0); // Constant preparation tempo.
+
+    let max_bytes = limits.bytes.min(MAX_BYTES);
+    let exceeds_bytes =
+        || EngineError::UnsupportedCapability("Prepared Track media exceeds the wire byte limit");
+    let mut previous = -1.;
+    let mut keys = HashSet::new();
+    let mut order = HashSet::new();
+    let mut readers = BTreeSet::new();
+    for event in &score.events {
+        let mut fields = event.pfields.clone();
+        if fields.len() != 14
+            || !is_beat(event.start_beat)
+            || !is_beat(event.end_beat)
+            || event.start_beat < previous
+            || event.end_beat <= event.start_beat
+            || event.start_beat >= score.end_beat
+            || event.end_beat <= score.start_beat
+            || event.key == 0
+            || !keys.insert(event.key)
+            || !order.insert(event.source_order)
+            || event.track_key == 0
+            || event.media_id == 0
+            || event.rendered_start > event.entry_frame
+            || event.entry_frame >= event.rendered_end
+            || fields.iter().any(|value| !value.is_finite())
+            || fields[0] <= 0.
+            || fields[1] < 0.
+            || fields[2] <= 0.
+        {
+            return Err(invalid());
+        }
+        let path = paths
+            .get(&event.media_id)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(invalid)?;
+        let path = path
+            .to_str()
+            .ok_or(EngineError::UnsupportedCapability(
+                "The private Track recording path is not Unicode",
+            ))?
+            .as_bytes();
+        if path.len() > usize::from(u8::MAX) - fields.len() || path.contains(&0) {
+            return Err(EngineError::UnsupportedCapability(
+                "Prepared recording path exceeds the wire limit",
+            ));
+        }
+        fields[3] = path.len() as f64;
+        fields.splice(12..12, path.iter().map(|&byte| f64::from(byte)));
+
+        bytes.extend_from_slice(&event.key.to_le_bytes());
+        bytes.extend_from_slice(&event.start_beat.to_le_bytes());
+        bytes.extend_from_slice(&event.end_beat.to_le_bytes());
+        bytes.push(fields.len() as u8);
+        for value in fields {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        if bytes.len() > max_bytes {
+            return Err(exceeds_bytes());
+        }
+        readers.insert((event.media_id, revision));
+        previous = event.start_beat;
     }
+
     bytes.extend_from_slice(&0_u16.to_le_bytes()); // No automation.
     let body = (bytes.len() - 4) as u32;
     bytes[..4].copy_from_slice(&body.to_le_bytes());
-    bytes.extend_from_slice(&1_u16.to_le_bytes()); // One Track.
-    bytes.extend_from_slice(&event.track_key.to_le_bytes());
-    bytes.extend_from_slice(&event.track_key.to_le_bytes()); // Event owner.
-    bytes.extend_from_slice(&event.source_order.to_le_bytes());
-    bytes.extend_from_slice(&1_u16.to_le_bytes()); // One reader.
-    for value in [
-        0, // Score, not a launcher Clip.
-        event.key,
-        1, // The only private media ID on this private owner.
-        revision,
-        event.rendered_start,
-        event.rendered_end,
-        event.entry_frame,
-    ] {
-        bytes.extend_from_slice(&value.to_le_bytes());
+    bytes.extend_from_slice(&(tracks.len() as u16).to_le_bytes());
+    for track in &tracks {
+        bytes.extend_from_slice(&track.to_le_bytes());
     }
-    if bytes.len() > limits.bytes {
-        return Err(EngineError::UnsupportedCapability(
-            "Prepared Track media exceeds the wire byte limit",
-        ));
+    for event in &score.events {
+        bytes.extend_from_slice(&event.track_key.to_le_bytes());
+        bytes.extend_from_slice(&event.source_order.to_le_bytes());
     }
-    Ok(bytes)
+    // Two events may share a prepared recording but dispatch independent
+    // readers, each with its own cursor, entry frame and stop boundary.
+    bytes.extend_from_slice(&(score.events.len() as u16).to_le_bytes());
+    for event in &score.events {
+        for value in [
+            0, // Score, not a launcher Clip.
+            event.key,
+            event.media_id,
+            revision,
+            event.rendered_start,
+            event.rendered_end,
+            event.entry_frame,
+        ] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    if bytes.len() > max_bytes {
+        return Err(exceeds_bytes());
+    }
+    Ok(TrackPublication {
+        bytes,
+        tracks,
+        readers: readers.into_iter().collect(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1110,7 +1110,7 @@ within a loop. Ordinary Score playback also supports bounded excerpts and
 fades. Missing or changed files can prevent playback. Review **Output** for
 details. Mixer panning supports one or two project outputs.
 
-Click a Track clip to open the lower Score Object Editor. With audio folder access, it shows the full recording and the portion in use. Use **Preview** to hear the selected placement with project-wide setup, and the transport Stop control to finish early. Apply or discard pending edits first. Timing and fade values are displayed here. Edit them with the Score handles. Eligible original-speed excerpts can use the prepared Track reader.
+Click a Track clip to open the lower Score Object Editor. With audio folder access, it shows the full recording and the portion in use. Use **Preview** to hear the selected placement with project-wide setup, and the transport Stop control to finish early. Apply or discard pending edits first. Use the timing fields for precise values and the Score handles for fades.
 
 To stretch a WAV added with **Add AudioClip…**, right-click the clip,
 choose **Fit to Beats…**, enter a positive beat count and choose **Fit**.
@@ -1120,14 +1120,25 @@ For example, doubling the playback time drops the pitch one octave.
 **Original Speed** restores the original length of the selected passage.
 Changing speed leaves the recording on disk untouched.
 
-These commands require an explicit source end. Older duration-only clips
-lack that boundary. Stretch playback requires constant tempo across the
+Calibration needs a known source end. On an older clip with no recording
+length, enter **Source Out** first. Stretch playback requires constant tempo across the
 clip, a mono or stereo recording and sufficient space in the Csound table
 budget of 16,777,216 samples per render, including channels and padding.
 Very short excerpts may require Re-Pitch. Reverse and additional clip
 processing remain unsupported.
 
-With audio access enabled, a single fixed-tempo Track clip can use a prepared reader for an authorized mono or stereo WAV up to 64 MiB. Blue checks the file again before playback. If it changes during preparation, press Play again to use the new recording. Live Mixer controls and meters continue to use ordinary playback.
+With audio access enabled, a single eligible audio-only Track at fixed tempo
+can use up to 64 prepared clips. Overlapping clips play independently.
+Blue prepares Sync and Re-Pitch excerpts in private WAVs for each run.
+Starting partway through Sync uses ordinary playback to preserve the
+analysis startup. Tempo steps and ramps also use ordinary playback for
+Original clips. Stretched clips cannot cross a tempo change.
+
+Prepared playback allows up to 64 MiB per source, 128 MiB of retained audio
+and 128 MiB of staged reader files. Blue checks the authorized recordings
+again before playback. If a source changes during preparation, press Play
+again to use the replacement. Live Mixer controls and meters continue to
+use ordinary playback.
 
 ## Play a trusted JavaScript project
 

@@ -1891,9 +1891,12 @@ export function checkPreparedTrackScore(project: BlueProject) {
     frames: 48000,
   }));
   return {
-    key: BigInt(prepared.event.key),
-    trackKey: prepared.event.trackKey,
-    renderedEnd: prepared.event.renderedEnd,
+    key: BigInt(prepared.events[0].key),
+    trackKey: prepared.events[0].trackKey,
+    renderedEnd: prepared.events[0].renderedEnd,
+    mediaId: prepared.events[0].mediaId,
+    frames: prepared.events[0].stretch?.outputFrames,
+    single: prepared.event?.key,
     mixerSeed: prepared.startup.mixerGateBindings?.gates[0]?.initial,
   };
 }

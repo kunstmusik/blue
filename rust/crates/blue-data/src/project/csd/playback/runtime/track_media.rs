@@ -1,4 +1,4 @@
-//! One fixed Track reader. The engine host owns authorization, immutable media
+//! Prepared media for a qualified audio-only Track. The engine host owns authorization, immutable media
 //! staging and native reader readiness before it publishes this plan.
 
 use super::{
@@ -8,20 +8,20 @@ use super::{
     },
     CompileError, ProjectDocument, RenderCsdResult, ScheduledTempoPoint, scheduled,
 };
+pub use crate::project::score::PreparedTrackStretch;
 use crate::project::{
     CompileHost, HostReply, HostRequest,
-    audio_clip::{AudioClipSpeedMode, BoundedTrackAudio},
+    audio_clip::{AudioClip, AudioClipSpeedMode, BoundedTrackAudio},
     blue_number,
-    host::Session,
+    host::{AudioSource, Session},
     instrument::{Arrangement, GenericInstrument},
     score::ScheduledTrack,
 };
 use crate::time::{TimeContext, TimeInput, TimePosition, TimeValue};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const PATH: &str = "/blueData/score/trackLayerGroup/tracks/track/audioClip";
-const TARGET: u32 = 1;
 const MAX_RENDERED_FRAME: f64 = (1_u64 << 52) as f64;
 const MAX_SOURCE_SAMPLES: u64 = (256 * 1024 * 1024) / 8;
 
@@ -37,7 +37,7 @@ pub struct PreparedTrackScore {
     pub bounded: bool,
     pub tail_seconds: f64,
     pub tempo: Vec<ScheduledTempoPoint>,
-    pub event: PreparedTrackEvent,
+    pub events: Vec<PreparedTrackEvent>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -52,7 +52,13 @@ pub struct PreparedTrackEvent {
     /// Fourteen fixed fields of the shared reader event. The engine host
     /// supplies p4 and inserts its private path bytes before p13 and p14.
     pub pfields: Vec<f64>,
-    /// Host-resolved native path, used to stage media outside the CSD.
+    /// Session-local identity for immutable original or derived audio.
+    pub media_id: u64,
+    pub stretch: Option<PreparedTrackStretch>,
+    #[serde(skip)]
+    pub authored_path: String,
+    /// Host-resolved original path and metadata, used to verify fallback
+    /// and capture the source before any derived audio is generated.
     pub path: String,
     pub channels: u32,
     pub sample_rate: u32,
@@ -63,8 +69,7 @@ pub struct PreparedTrackEvent {
 }
 
 impl ProjectDocument {
-    /// Resolve one eligible Track asset through the caller's explicit host, and
-    /// prepare an immutable startup and reader event for a fresh shared run.
+    /// Resolve eligible Track assets and reader events for a fresh shared run.
     pub fn prepare_track_score(
         &self,
         host: &mut CompileHost<'_>,
@@ -113,118 +118,216 @@ impl ProjectDocument {
         }
         let global_score: Vec<_> = scheduled::orchestra::statements(&data.global_sco).collect();
         let tempo = scheduled::qualify_tempo(&global_score, data.score.timing.active_tempos())?;
-        let bounded_source = track
-            .clip
-            .bounded_source()
-            .filter(|audio| {
-                track.clip.speed_mode() == AudioClipSpeedMode::Original
-                    && audio.source.offset >= 0.
-                    && audio.fades.fade_in == 0.
-                    && audio.fades.fade_out == 0.
-            })
+        let window = RenderWindow::new(data.render_start, data.render_end)?;
+        let block_size = data
+            .properties
+            .ksmps
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|value| *value > 0)
             .ok_or_else(|| {
-                invalid("Prepared Track Score does not admit audio processing, fades or synchronized excerpts.")
+                invalid("Prepared Track Score requires an integral output block size.")
             })?;
-        let source_end = bounded_source.source_end;
-        let source = &bounded_source.source;
-        // The ordinary excerpt clock is the Score tempo map. A Global Score
-        // tempo statement is only supported by the legacy streaming path.
-        if source_end.is_some() && !global_score.is_empty() {
+        let reference_level =
+            if data.properties.use_zero_db {
+                data.properties.zero_db.trim().parse::<f64>().map_err(|_| {
+                    invalid("Prepared Track Score requires a finite full-scale value.")
+                })?
+            } else {
+                32_768.
+            };
+        let mut clips = Vec::new();
+        for (index, &(key, clip)) in track.clips.iter().enumerate() {
+            let Some(span) = ClipSpan::in_window(
+                clip,
+                data.score.time_context(),
+                &window,
+                tempo[0].bpm,
+                output_rate,
+            )?
+            else {
+                continue;
+            };
+            let audio = clip
+                .bounded_source()
+                .filter(|audio| {
+                    audio.source.offset >= 0.
+                        && audio.fades.fade_in == 0.
+                        && audio.fades.fade_out == 0.
+                })
+                .ok_or_else(|| {
+                    invalid("Prepared Track Score does not admit audio processing or fades.")
+                })?;
+            if audio.source_end.is_some() && !global_score.is_empty() {
+                return Err(invalid(
+                    "Prepared Track excerpts require the project tempo map.",
+                ));
+            }
+            // Ordinary Track seek uses the Score time context. Global Score
+            // tempo changes the scheduled clock but not that seek.
+            if !global_score.is_empty() && tempo[0].bpm != 60. && window.start > span.start {
+                return Err(invalid(
+                    "Prepared Track Score requires ordinary playback for a mid-clip entry with a non-60 Global Score tempo.",
+                ));
+            }
+            let file = clip.file();
+            if !(0..=2).contains(&audio.source.channels) {
+                return Err(invalid(
+                    "Prepared Track Score requires an authored channel count of zero, mono or stereo.",
+                ));
+            }
+            if file.trim().is_empty() || file.chars().any(char::is_control) {
+                return Err(invalid(
+                    "Prepared Track Score requires a valid audio file reference.",
+                ));
+            }
+            if clip.speed_mode() != AudioClipSpeedMode::Original {
+                if clip.speed_mode() == AudioClipSpeedMode::Sync && window.start > span.start {
+                    return Err(invalid(
+                        "Pitch-preserving Sync requires ordinary playback for a mid-clip entry.",
+                    ));
+                }
+                let onset = (span.start.max(window.start) - window.start) * span.frames_per_beat;
+                // The worker and the ordinary reader must have the same
+                // control-block phase when they start rendering this excerpt.
+                if onset % f64::from(block_size) != 0. {
+                    return Err(invalid(
+                        "Prepared stretch requires a control-block-aligned start.",
+                    ));
+                }
+            }
+            clips.push((key, index as u32, clip, span, audio));
+        }
+        if clips.is_empty() {
             return Err(invalid(
-                "Prepared Track excerpts require the project tempo map.",
+                "Prepared Track Score requires a valid render window intersecting an audio clip.",
             ));
         }
-        let window = Window::qualify(
-            &track,
-            data.score.time_context(),
-            data.render_start,
-            data.render_end,
-            tempo[0].bpm,
-            output_rate,
-        )?;
-        // Ordinary Track seek uses the Score time context. An authored
-        // Global Score tempo changes the scheduled clock but not that seek.
-        if !global_score.is_empty() && tempo[0].bpm != 60. && window.start > window.clip_start {
-            return Err(invalid(
-                "Prepared Track Score requires ordinary playback for a mid-clip entry with a non-60 Global Score tempo.",
-            ));
-        }
-        if !(0..=2).contains(&source.channels) {
-            return Err(invalid(
-                "Prepared Track Score requires an authored channel count of zero, mono or stereo.",
-            ));
-        }
-        let file = track.clip.file();
-        if file.trim().is_empty() || file.chars().any(char::is_control) {
-            return Err(invalid(
-                "Prepared Track Score requires a valid audio file reference.",
-            ));
-        }
-        // Inspect the ordinary on-load dependencies without a callback.
-        // Live objects can require a script even for an audio-only Score.
+        // Live objects can cause an ordinary on-load host request.
         data.score
             .on_load(data.live.sounds(), &mut Session::default())?;
-        let reply = host(HostRequest::Audio { path: file.into() }).map_err(|error| {
-            CompileError::new(PATH, format!("Cannot prepare audio {file:?}: {error}"))
-        })?;
-        let HostReply::Audio {
-            path,
-            channels,
-            sample_rate,
-            frames,
-        } = reply
-        else {
-            return Err(invalid("Expected resolved Track audio metadata."));
-        };
-        if !absolute_path(&path)
-            || path.chars().any(char::is_control)
-            || !matches!(channels, 1 | 2)
-            || sample_rate == 0
-            || frames == 0
-            || frames > MAX_SOURCE_SAMPLES / u64::from(channels)
-            || (source.channels != 0 && source.channels != i64::from(channels))
-        {
-            return Err(invalid(
-                "Prepared Track Score requires stable mono or stereo metadata and an absolute source within the native reader budget.",
-            ));
-        }
-        if let Some(source_end) = source_end {
-            let rate = f64::from(sample_rate);
-            if source_end > frames as f64 / rate {
+        let mut recordings = HashMap::new();
+        let mut targets = Vec::new();
+        let mut events: Vec<PreparedTrackEvent> = Vec::new();
+        let mut unique_media = 0;
+        let mut media_samples = MAX_SOURCE_SAMPLES;
+        for (key, index, clip, span, audio) in clips {
+            let file = clip.file();
+            let media = match recordings.entry(file) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(resolve(host, file)?)
+                }
+            };
+            if audio.source.channels != 0 && audio.source.channels != i64::from(media.channels) {
                 return Err(invalid(
-                    "Recording no longer contains the clip’s source passage.",
+                    "Prepared Track Score requires stable mono or stereo metadata.",
                 ));
             }
-            // Electron rounds the raw excerpt start to a source frame.
-            // Ordinary Rust uses the authored seconds with diskin2. Use a
-            // prepared reader only where these two starts agree.
-            if source.offset != (source.offset * rate).round() / rate {
-                return Err(invalid(
-                    "Prepared Track excerpts require a sample-aligned source start.",
-                ));
-            }
+            let stretch = if let Some(end) = audio.source_end {
+                if end > media.seconds {
+                    return Err(invalid(
+                        "Recording no longer contains the clip’s source passage.",
+                    ));
+                }
+                if clip.speed_mode() == AudioClipSpeedMode::Original {
+                    let rate = f64::from(media.sample_rate);
+                    if audio.source.offset != (audio.source.offset * rate).round() / rate {
+                        return Err(invalid(
+                            "Prepared Track excerpts require a sample-aligned source start.",
+                        ));
+                    }
+                    None
+                } else {
+                    Some(PreparedTrackStretch::new(
+                        audio.source.offset..end,
+                        clip.speed_mode(),
+                        media,
+                        (output_rate, block_size, reference_level),
+                        (span.seconds, span.rendered_end),
+                    )?)
+                }
+            } else {
+                None
+            };
+            let target = (media.channels, audio.source_end.is_some());
+            let target = match targets.iter().position(|candidate| *candidate == target) {
+                Some(index) => index + 1,
+                None => {
+                    targets.push(target);
+                    targets.len()
+                }
+            };
+            let media_id = match events
+                .iter()
+                .find(|event| event.authored_path == file && event.stretch == stretch)
+            {
+                Some(event) => event.media_id,
+                None => {
+                    let frames = stretch.as_ref().map_or(media.frames, |recipe| {
+                        let block = u64::from(recipe.output_ksmps);
+                        recipe.output_frames.div_ceil(block) * block
+                    });
+                    media_samples = media_samples
+                        .checked_sub(frames.saturating_mul(u64::from(media.channels)))
+                        .ok_or_else(|| {
+                            invalid("Prepared Track Score exceeds the native reader budget.")
+                        })?;
+                    unique_media += 1;
+                    unique_media
+                }
+            };
+            let sample_rate = stretch
+                .as_ref()
+                .map_or(media.sample_rate, |recipe| recipe.output_sample_rate);
+            let offset = if stretch.is_some() {
+                0.
+            } else {
+                audio.source.offset
+            };
+            qualify_cursor(span.rendered_end, offset, sample_rate, output_rate)?;
+            let pfields = span.fields(target as u32, &audio, offset);
+            events.push(PreparedTrackEvent {
+                key,
+                track_key: track.key,
+                source_order: index,
+                start_beat: span.start,
+                end_beat: span.start + span.length,
+                pfields,
+                media_id,
+                stretch,
+                authored_path: file.into(),
+                path: media.path.clone(),
+                channels: media.channels,
+                sample_rate: media.sample_rate,
+                frames: media.frames,
+                rendered_start: 0,
+                rendered_end: span.rendered_end,
+                entry_frame: 0,
+            });
         }
-        let native_frame_limit = f64::from(i32::MAX);
-        let rate_ratio = f64::from(sample_rate) / f64::from(output_rate);
-        let last_seek = source.offset + (window.rendered_end - 1) as f64 / f64::from(output_rate);
-        let last_source_frame = (last_seek * f64::from(output_rate)) * rate_ratio;
-        if !last_source_frame.is_finite()
-            || last_source_frame >= native_frame_limit
-            || !(0.5 / f64::from(1 << 28)..=native_frame_limit).contains(&rate_ratio)
+        // XML order survives a drag past another clip. The engine needs
+        // nondecreasing onsets and uses source_order to break ties.
+        events.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        let end = window
+            .end
+            .unwrap_or_else(|| events.iter().map(|event| event.end_beat).fold(0., f64::max));
+        let mono = targets.iter().all(|&(channels, _)| channels == 1);
+        if mono
+            && data.mixer.enabled
+            && data.mixer.panning
+            && outputs == 2
+            && track
+                .clips
+                .iter()
+                .any(|&(_, clip)| !recordings.contains_key(clip.file()))
         {
             return Err(invalid(
-                "Prepared Track Score seek exceeds the native source cursor range.",
+                "Prepared Track Score needs ordinary playback to classify a partial mono mixer route.",
             ));
         }
-        let startup = startup(
-            data,
-            &track,
-            header,
-            outputs,
-            channels,
-            source_end.is_some(),
-        )?;
-        let event = window.event(&track, bounded_source, path, channels, sample_rate, frames);
+        let startup = startup(data, &track, header, outputs, &targets, mono)?;
         // Includes the complete generated graph with authored routes and
         // initial values. Media identity is established by the host lease.
         let startup_dependency_signature = startup.csd_text.clone();
@@ -234,13 +337,73 @@ impl ProjectDocument {
             startup,
             startup_dependency_signature,
             start_beat: window.start,
-            end_beat: window.end,
-            bounded: window.bounded,
+            end_beat: end,
+            bounded: window.end.is_some(),
             tail_seconds: 0.,
             tempo,
-            event,
+            events,
         })
     }
+}
+
+fn resolve(host: &mut CompileHost<'_>, file: &str) -> Result<AudioSource, CompileError> {
+    let reply = host(HostRequest::Audio { path: file.into() }).map_err(|error| {
+        CompileError::new(PATH, format!("Cannot prepare audio {file:?}: {error}"))
+    })?;
+    let HostReply::Audio {
+        path,
+        channels,
+        sample_rate,
+        frames,
+    } = reply
+    else {
+        return Err(CompileError::new(
+            PATH,
+            "Expected resolved Track audio metadata.",
+        ));
+    };
+    if !absolute_path(&path)
+        || path.chars().any(char::is_control)
+        || !matches!(channels, 1 | 2)
+        || sample_rate == 0
+        || frames == 0
+        || frames > MAX_SOURCE_SAMPLES / u64::from(channels)
+    {
+        return Err(CompileError::new(
+            PATH,
+            "Prepared Track Score requires stable mono or stereo metadata and an absolute source within the native reader budget.",
+        ));
+    }
+    let seconds = frames as f64 / f64::from(sample_rate);
+    Ok(AudioSource {
+        path,
+        channels,
+        sample_rate,
+        frames,
+        seconds,
+    })
+}
+
+fn qualify_cursor(
+    rendered_end: u64,
+    offset: f64,
+    sample_rate: u32,
+    output_rate: u32,
+) -> Result<(), CompileError> {
+    let native_frame_limit = f64::from(i32::MAX);
+    let rate_ratio = f64::from(sample_rate) / f64::from(output_rate);
+    let last_seek = offset + (rendered_end - 1) as f64 / f64::from(output_rate);
+    let last_source_frame = (last_seek * f64::from(output_rate)) * rate_ratio;
+    if !last_source_frame.is_finite()
+        || last_source_frame >= native_frame_limit
+        || !(0.5 / f64::from(1 << 28)..=native_frame_limit).contains(&rate_ratio)
+    {
+        return Err(CompileError::new(
+            PATH,
+            "Prepared Track Score seek exceeds the native source cursor range.",
+        ));
+    }
+    Ok(())
 }
 
 fn absolute_path(path: &str) -> bool {
@@ -256,29 +419,35 @@ fn startup(
     track: &ScheduledTrack<'_>,
     header: String,
     outputs: u32,
-    channels: u32,
-    excerpt: bool,
+    targets: &[(u32, bool)],
+    mono: bool,
 ) -> Result<RenderCsdResult, CompileError> {
-    let post = track_clip_output(Some(&data.mixer), track.id, channels, outputs);
-    // Cut at the same exclusive frame as the native reader binding, even
-    // when Csound rounds p3 to a later control boundary. Counting rounded
-    // frames also avoids accumulation error from a ramp in seconds. p6
-    // includes the native scheduler's offset at a mid-clip entry.
-    let gate = if excerpt {
-        "iClipFrames = round(p7 * sr) - round(p6 * sr)\naClipFrame line 0, 1, sr\naClipGate cmp round(aClipFrame), \"<\", iClipFrames\naChannel1 *= aClipGate\naChannel2 *= aClipGate\n"
-    } else {
-        ""
-    };
-    let text = format!(
-        "iSeek = p5 + p6\niWrap = p12\niChannels blueSharedReaderInfo iSeek, iWrap\nif iChannels == {channels} then\naChannel1, aChannel2 blueSharedReader iSeek, iWrap\n{gate}{post}\nendif\n"
-    );
     let mut arrangement = Arrangement::default();
-    arrangement.append_private(
-        TARGET.to_string(),
-        GenericInstrument::audio("Prepared Track Audio", text),
-        Some(track.id.into()),
-    );
-    let mono_tracks = if channels == 1 {
+    let mut target_markers = Vec::new();
+    for (index, &(channels, excerpt)) in targets.iter().enumerate() {
+        let target = (index + 1).to_string();
+        let post = track_clip_output(Some(&data.mixer), track.id, channels, outputs);
+        // Cut at the same exclusive frame as the native reader binding, even
+        // when Csound rounds p3 to a later control boundary. Counting rounded
+        // frames also avoids accumulation error from a ramp in seconds. p6
+        // includes the native scheduler's offset at a mid-clip entry.
+        let gate = if excerpt {
+            "iClipFrames = round(p7 * sr) - round(p6 * sr)\naClipFrame line 0, 1, sr\naClipGate cmp round(aClipFrame), \"<\", iClipFrames\naChannel1 *= aClipGate\naChannel2 *= aClipGate\n"
+        } else {
+            ""
+        };
+        let text = format!(
+            "iSeek = p5 + p6\niWrap = p12\niChannels blueSharedReaderInfo iSeek, iWrap\nif iChannels == {channels} then\naChannel1, aChannel2 blueSharedReader iSeek, iWrap\n{gate}{post}\nendif\n"
+        );
+        arrangement.append_private(
+            target.clone(),
+            GenericInstrument::audio("Prepared Track Audio", text),
+            Some(track.id.into()),
+        );
+        target_markers.push(target);
+    }
+    let target_markers = target_markers.join(" ");
+    let mono_tracks = if mono {
         HashSet::from([track.id.to_owned()])
     } else {
         HashSet::new()
@@ -307,7 +476,7 @@ fn startup(
     let mut duration = -1.;
     instruments.finish_mixer(&mut helpers, &mut duration)?;
     result.csd_text = format!(
-        "<CsoundSynthesizer>\n\n<CsInstruments>\n{header}\n;@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets {TARGET}\n;@blue-score-shared-v1\n;@blue-shared-prepared-readers {TARGET}\n\n{}\n{}\n</CsInstruments>\n\n<CsScore>\n\nf 0 z\n{}\ne\n\n</CsScore>\n\n</CsoundSynthesizer>",
+        "<CsoundSynthesizer>\n\n<CsInstruments>\n{header}\n;@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets {target_markers}\n;@blue-score-shared-v1\n;@blue-shared-prepared-readers {target_markers}\n\n{}\n{}\n</CsInstruments>\n\n<CsScore>\n\nf 0 z\n{}\ne\n\n</CsScore>\n\n</CsoundSynthesizer>",
         instruments.prelude,
         instruments.body,
         helpers.join("\n"),
@@ -316,36 +485,53 @@ fn startup(
     Ok(result)
 }
 
-struct Window {
+struct RenderWindow {
     start: f64,
-    end: f64,
-    bounded: bool,
-    clip_start: f64,
-    clip_length: f64,
-    seconds: f64,
-    rendered_end: u64,
+    end: Option<f64>,
 }
 
-impl Window {
-    fn qualify(
-        track: &ScheduledTrack<'_>,
+impl RenderWindow {
+    fn new(start: f64, end: f64) -> Result<Self, CompileError> {
+        let bounded = end >= 0. && (start != 0. || end != 0.);
+        if !start.is_finite() || start < 0. || !end.is_finite() || bounded && end <= start {
+            return Err(CompileError::new(
+                PATH,
+                "Prepared Track Score requires a valid render window.",
+            ));
+        }
+        Ok(Self {
+            start,
+            end: bounded.then_some(end),
+        })
+    }
+}
+
+struct ClipSpan {
+    start: f64,
+    length: f64,
+    seconds: f64,
+    rendered_end: u64,
+    frames_per_beat: f64,
+}
+
+impl ClipSpan {
+    fn in_window(
+        clip: &AudioClip,
         context: &TimeContext,
-        start: f64,
-        render_end: f64,
+        window: &RenderWindow,
         bpm: f64,
         rate: u32,
-    ) -> Result<Self, CompileError> {
+    ) -> Result<Option<Self>, CompileError> {
         let invalid = |message| CompileError::new(PATH, message);
         let seconds_per_beat = 60. / bpm;
-        let (authored_start, authored_duration) = track.clip.authored_placement();
+        let (authored_start, authored_duration) = clip.authored_placement();
         let (clip_start, clip_length, seconds) =
-            if let Some(seconds) = track.clip.original_excerpt_seconds() {
+            if let Some(seconds) = clip.original_excerpt_seconds() {
                 let start = context
                     .resolve(TimeInput::Position(TimePosition(authored_start)), None)
                     .map_err(invalid)?;
-                // Electron computes the reader duration in seconds from the
-                // unformatted beat span, but publishes the note's rounded p3.
-                // At half-frame boundaries the seconds round trip is audible.
+                // Original's seconds length and serialized p3 retain the
+                // ordinary reader's independent rounding at frame edges.
                 let beats = seconds / seconds_per_beat;
                 let observed_beats = (start.beats + beats) - start.beats;
                 let invalid_duration =
@@ -357,6 +543,11 @@ impl Window {
                     .parse::<f64>()
                     .map_err(|_| invalid_duration())?;
                 (start.beats, note_length, beats * seconds_per_beat)
+            } else if clip.speed_mode() != AudioClipSpeedMode::Original {
+                let (start, beats) = clip.bounds(context).map_err(invalid)?;
+                // Derive the recording from duration alone. Subtracting
+                // absolute positions made identical excerpts differ by an ulp.
+                (start, beats, beats * seconds_per_beat)
             } else if let (TimeValue::Beats(start), TimeValue::Beats(length)) =
                 (authored_start, authored_duration)
             {
@@ -367,29 +558,25 @@ impl Window {
                 ));
             };
         let clip_end = clip_start + clip_length;
-        let bounded = render_end >= 0. && (start != 0. || render_end != 0.);
-        let end = if bounded { render_end } else { clip_end };
-        if !start.is_finite()
-            || start < 0.
-            || !render_end.is_finite()
-            || !clip_start.is_finite()
-            || clip_start < 0.
+        let end = window.end.unwrap_or(clip_end);
+        if !clip_start.is_finite()
             || !clip_end.is_finite()
+            || clip_start < 0.
             || clip_end <= clip_start
-            || end <= start
-            || clip_end <= start
-            || clip_start >= end
         {
             return Err(invalid(
-                "Prepared Track Score requires a valid render window intersecting the audio clip.",
+                "Prepared Track Score requires a positive clip span.",
             ));
+        }
+        if clip_end <= window.start || clip_start >= end {
+            return Ok(None);
         }
         let frames_per_beat = seconds_per_beat * f64::from(rate);
         let rendered_end = (seconds * f64::from(rate)).round();
         // The native reader rounds its offset and checks it against the
         // rounded media extent. Quantize both clip-relative boundaries
         // independently so a positive beat interval cannot skip playback.
-        let entry = (start.max(clip_start) - clip_start) * frames_per_beat;
+        let entry = (window.start.max(clip_start) - clip_start) * frames_per_beat;
         let audible_end = ((end.min(clip_end) - clip_start) * frames_per_beat)
             .round()
             .min(rendered_end);
@@ -408,56 +595,32 @@ impl Window {
                 "Prepared Track Score requires a sample-aligned mid-clip entry.",
             ));
         }
-        Ok(Self {
-            start,
-            end,
-            bounded,
-            clip_start,
-            clip_length,
+        Ok(Some(Self {
+            start: clip_start,
+            length: clip_length,
             seconds,
             rendered_end: rendered_end as u64,
-        })
+            frames_per_beat,
+        }))
     }
 
-    fn event(
-        &self,
-        track: &ScheduledTrack<'_>,
-        audio: BoundedTrackAudio<'_>,
-        path: String,
-        channels: u32,
-        sample_rate: u32,
-        frames: u64,
-    ) -> PreparedTrackEvent {
-        PreparedTrackEvent {
-            key: track.clip_key,
-            track_key: track.key,
-            source_order: 0,
-            start_beat: self.clip_start,
-            end_beat: self.clip_start + self.clip_length,
-            pfields: vec![
-                f64::from(TARGET),
-                self.clip_start,
-                self.clip_length,
-                0.,
-                audio.source.offset,
-                0.,
-                self.seconds,
-                fade_shape(audio.fades.in_type),
-                audio.fades.fade_in,
-                fade_shape(audio.fades.out_type),
-                audio.fades.fade_out,
-                f64::from(u8::from(audio.source.looping)),
-                0.,
-                1.,
-            ],
-            path,
-            channels,
-            sample_rate,
-            frames,
-            rendered_start: 0,
-            rendered_end: self.rendered_end,
-            entry_frame: 0,
-        }
+    fn fields(&self, target: u32, audio: &BoundedTrackAudio<'_>, offset: f64) -> Vec<f64> {
+        vec![
+            f64::from(target),
+            self.start,
+            self.length,
+            0.,
+            offset,
+            0.,
+            self.seconds,
+            fade_shape(audio.fades.in_type),
+            audio.fades.fade_in,
+            fade_shape(audio.fades.out_type),
+            audio.fades.fade_out,
+            f64::from(u8::from(audio.source.looping)),
+            0.,
+            1.,
+        ]
     }
 }
 

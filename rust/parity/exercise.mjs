@@ -1618,12 +1618,73 @@ function exercisePreparedTrack(Project, xml, name, prefix, source) {
   const project = new BlueProject({ Project });
   try {
     if (!project.load(xml, name, prefix).ok) throw new Error('Could not load prepared Track');
+    if (name === 'prepared Track media selected range') {
+      const single = xml.match(/<audioClip>[\s\S]*?<\/audioClip>/)[0];
+      const multi = xml.replace(
+        single,
+        single + single + single.replace('source.wav', 'other.wav'),
+      );
+      if (!project.load(multi, name, prefix).ok)
+        throw new Error('Could not load overlapping media.');
+      const paths = [];
+      const overlap = project.prepareTrackScore(({ path }) => {
+        paths.push(path);
+        return { ...source, path: '/verified/' + path };
+      });
+      const [a, b, c] = overlap.events;
+      if (
+        paths.join(',') !== 'source.wav,other.wav' ||
+        overlap.event !== undefined ||
+        overlap.events.length !== 3 ||
+        a.key === b.key ||
+        b.key === c.key ||
+        a.key === c.key ||
+        a.mediaId !== b.mediaId ||
+        b.mediaId === c.mediaId ||
+        c.path !== '/verified/other.wav'
+      )
+        throw new Error('Overlapping reader identity mismatch.');
+      let calls = 0;
+      expectError(() =>
+        project.prepareTrackScore(({ path }) => {
+          if (++calls === 2) project.load(multi, name, prefix);
+          return { ...source, path: '/verified/' + path };
+        }),
+      );
+      if (calls !== 2) throw new Error('Expected a stale reply from the second source.');
+      for (const mode of ['sync', 'repitch']) {
+        const stretched = xml
+          .replace('<renderStartTime>1.25', '<renderStartTime>1')
+          .replace(
+            '</audioClip>',
+            '<audioTiming version="1" mode="' +
+              mode +
+              '" endSeconds="0.5" sourceBpm="120"/></audioClip>',
+          );
+        if (!project.load(stretched, name, prefix).ok) throw new Error('Invalid calibrated Track.');
+        const plan = project.prepareTrackScore(() => ({ ...source, frames: 32000 }));
+        const recipe = plan.events[0].stretch;
+        if (
+          plan.event !== undefined ||
+          recipe?.mode !== mode ||
+          recipe.sourceStartFrame !== 4000 ||
+          recipe.sourceEndFrame !== 16000 ||
+          recipe.outputFrames !== 36000
+        )
+          throw new Error(
+            'Prepared stretch must identify derived media and omit the raw reader alias.',
+          );
+      }
+      if (!project.load(xml, name, prefix).ok) throw new Error('Could not restore prepared Track.');
+    }
     const prepared = project.prepareTrackScore((request) => {
       if (request.kind !== 'audio' || request.path !== 'source.wav')
         throw new Error('Prepared Track requested a different source.');
       return source;
     });
-    const { startup, event, startBeat, endBeat, bounded, tailSeconds, tempo } = prepared;
+    const { startup, event, events, startBeat, endBeat, bounded, tailSeconds, tempo } = prepared;
+    if (events.length !== 1 || events[0].key !== event.key || !(event.mediaId > 0))
+      throw new Error('Prepared Track lost singleton compatibility.');
     if (
       BigInt(event.key) <= 0n ||
       event.trackKey <= 0 ||

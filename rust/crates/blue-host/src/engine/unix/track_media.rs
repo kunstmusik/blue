@@ -1,4 +1,4 @@
-//! One private recording and one verified shared playback revision.
+//! Immutable private recordings for one verified shared playback revision.
 use super::{
     EngineError, EngineProgram, Peer, Request, TICK, protocol,
     scheduled::{
@@ -15,13 +15,20 @@ use crate::{
 };
 use ScheduledTransport::{Completed, Draining, Parked, Playing};
 use std::{
-    fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, thread, time::Instant,
+    collections::{BTreeMap, HashSet},
+    fs::OpenOptions,
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    thread,
+    time::Instant,
 };
 
 pub(super) struct Session {
     owner: Owner,
     revision: u32,
-    track: u32,
+    tracks: Vec<u32>,
+    readers: Vec<(u64, u64)>,
     rate: f64,
     quantum: u32,
     clock: Clock,
@@ -50,16 +57,23 @@ impl Peer<'_> {
     ) -> Result<(), EngineError> {
         let score = &media.score;
         let (rate, quantum) = check_layout(program)?;
-        let Some(target) = score.event.pfields.first() else {
-            return Err(EngineError::InvalidInput(
-                "Missing prepared Track target".into(),
-            ));
-        };
-        let declaration = format!(";@blue-shared-prepared-readers {target}");
-        if !program.orchestra.lines().any(|line| line == declaration) {
-            return Err(EngineError::UnsupportedCapability(
-                "The Score has no declared prepared Track reader",
-            ));
+        let targets: HashSet<_> = program
+            .orchestra
+            .lines()
+            .find_map(|line| line.strip_prefix(";@blue-shared-prepared-readers "))
+            .into_iter()
+            .flat_map(str::split_ascii_whitespace)
+            .filter_map(|target| target.parse::<u32>().ok())
+            .collect();
+        for event in &score.events {
+            if !event.pfields.first().is_some_and(|target| {
+                let id = *target as u32;
+                f64::from(id) == *target && targets.contains(&id)
+            }) {
+                return Err(EngineError::UnsupportedCapability(
+                    "The Score has no declared prepared Track reader",
+                ));
+            }
         }
         protocol::ack(self.send(Request::Score, program.score.as_bytes(), deadline)?)?;
         let initial = self.shared_read(Owner::default(), 0, deadline)?;
@@ -88,11 +102,15 @@ impl Peer<'_> {
             generation: initial.owner.generation,
         };
         let revision = wire_revision(score.revision);
-        let path = self.stage_recording(&media, deadline)?;
-        let path = path.to_str().ok_or(EngineError::UnsupportedCapability(
-            "The private Track recording path is not Unicode",
-        ))?;
-        let payload = wire::publish_track(owner, revision, score, path, initial.limits)?;
+        let paths: BTreeMap<_, _> = score
+            .events
+            .iter()
+            .map(|event| {
+                let id = event.media_id;
+                (id, self.private.dir.join(format!("m{id:x}.wav")))
+            })
+            .collect();
+        let publication = wire::publish_track(owner, revision, score, &paths, initial.limits)?;
         let clock = Clock::new(
             score.start_beat,
             score.end_beat,
@@ -101,11 +119,10 @@ impl Peer<'_> {
             rate,
             quantum,
         )?;
-        media
-            .source
-            .verify(|| self.check(false, deadline, "verify Track recording"))?;
+        self.stage_recordings(&media, &paths, deadline)?;
+        media.verify_sources(|| self.check(false, deadline, "verify Track recording"))?;
         let receipt = self
-            .send(Request::SharedPublish, &payload, deadline)
+            .send(Request::SharedPublish, &publication.bytes, deadline)
             .and_then(wire::receipt)?;
         check_identity(receipt, 0, revision)?;
         if receipt.code != ResultCode::Ready {
@@ -123,7 +140,8 @@ impl Peer<'_> {
         let mut session = Session {
             owner,
             revision: score.revision,
-            track: score.event.track_key,
+            tracks: publication.tracks,
+            readers: publication.readers,
             rate,
             quantum,
             clock,
@@ -135,9 +153,8 @@ impl Peer<'_> {
         };
         let parked = loop {
             let snapshot = self.shared_read(owner, 0, deadline)?;
-            let tracks = [session.track];
             let applied = snapshot.applied == revision;
-            session.check(&snapshot, if applied { &tracks } else { &[] })?;
+            session.check(&snapshot, if applied { &session.tracks } else { &[] })?;
             expect_revision(
                 snapshot.accepted == revision
                     && snapshot.run == initial.run
@@ -159,7 +176,7 @@ impl Peer<'_> {
                         && proof.revision == revision
                         && proof.run == initial.run
                         && proof.reason == 0
-                        && snapshot.score_readers.as_deref() == Some(&[(1, revision)]),
+                        && snapshot.score_readers.as_deref() == Some(session.readers.as_slice()),
                 )?;
                 session.record = *sequence;
                 break snapshot;
@@ -189,26 +206,32 @@ impl Peer<'_> {
         Ok(())
     }
 
-    fn stage_recording(
+    fn stage_recordings(
         &mut self,
         media: &PreparedTrackMedia,
+        paths: &BTreeMap<u64, PathBuf>,
         deadline: Instant,
-    ) -> Result<PathBuf, EngineError> {
-        let path = self.private.dir.join("m.wav");
-        let mut staged = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o400)
-            .open(&path)
-            .map_err(|error| EngineError::Io("Stage private Track recording", error))?;
-        self.private.remember_recording(path.clone(), &staged)?;
-        for chunk in media.source.chunks() {
+    ) -> Result<(), EngineError> {
+        for (&id, path) in paths {
+            let recording = media
+                .recording(id)
+                .ok_or(EngineError::Protocol("missing prepared Track recording"))?;
             self.check(false, deadline, "stage Track recording")?;
-            staged
-                .write_all(chunk)
-                .map_err(|error| EngineError::Io("Write private Track recording", error))?;
+            let mut staged = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o400)
+                .open(path)
+                .map_err(|error| EngineError::Io("Stage private Track recording", error))?;
+            self.private.remember_recording(path.clone(), &staged)?;
+            for chunk in recording.chunks() {
+                self.check(false, deadline, "stage Track recording")?;
+                staged
+                    .write_all(chunk)
+                    .map_err(|error| EngineError::Io("Write private Track recording", error))?;
+            }
         }
-        Ok(path)
+        Ok(())
     }
 
     fn control_track(
@@ -238,7 +261,7 @@ impl Peer<'_> {
         )?;
         loop {
             let after = self.shared_read(session.owner, session.record, deadline)?;
-            session.check(&after, &[session.track])?;
+            session.check(&after, &session.tracks)?;
             expect_revision(
                 after.last_command == id && after.accepted == revision && after.applied == revision,
             )?;
@@ -267,6 +290,7 @@ impl Peer<'_> {
                     && result.run == after.run
                     && result.effective.is_none()
                 {
+                    expect_revision(session.has_retirement_proof(&after))?;
                     return Ok(None);
                 }
                 if result.code != ResultCode::Ready {
@@ -320,7 +344,7 @@ impl Peer<'_> {
         deadline: Instant,
     ) -> Result<Snapshot, EngineError> {
         let snapshot = self.shared_read(session.owner, session.record, deadline)?;
-        session.check(&snapshot, &[session.track])?;
+        session.check(&snapshot, &session.tracks)?;
         session.validate_playback(&snapshot)?;
         expect_revision(snapshot.records.is_empty())?;
         session.update(&snapshot);
@@ -344,7 +368,8 @@ impl Peer<'_> {
             stopped.transport == Parked
                 && !stopped.participating
                 && before.run.checked_add(1) == Some(proof.run)
-                && stopped.run == proof.run,
+                && stopped.run == proof.run
+                && session.has_retirement_proof(&stopped),
         )
     }
 }
@@ -377,7 +402,7 @@ impl Session {
                 && snapshot.frame >= self.anchor,
         )?;
         if self.completed(snapshot)? {
-            return Ok(());
+            return expect_revision(self.has_retirement_proof(snapshot));
         }
         let elapsed = (snapshot.frame - self.anchor) as f64 / self.rate;
         let beat = if snapshot.transport == Draining {
@@ -392,8 +417,16 @@ impl Session {
                 && snapshot.participating
                 && matches!(snapshot.transport, Playing | Draining)
                 && self.clock.matches_beat(snapshot.beat, beat)
-                && snapshot.score_readers.as_deref() == Some(&[(1, revision)]),
+                && snapshot.score_readers.as_deref() == Some(self.readers.as_slice()),
         )
+    }
+
+    fn has_retirement_proof(&self, snapshot: &Snapshot) -> bool {
+        snapshot.score_readers.as_ref().is_some_and(|retained| {
+            retained
+                .iter()
+                .all(|reader| self.readers.binary_search(reader).is_ok())
+        })
     }
 
     fn completed(&self, snapshot: &Snapshot) -> Result<bool, EngineError> {

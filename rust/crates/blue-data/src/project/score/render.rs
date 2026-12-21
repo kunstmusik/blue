@@ -529,6 +529,7 @@ mod render_lines;
 mod stretch;
 use crate::project::{AudioClipSpeedMode, csd::track_clip_output, host::Session, mixer::Mixer};
 use render_lines::NestedResources;
+pub use stretch::PreparedTrackStretch;
 struct Generation<'a, 'h> {
     session: &'a mut Session<'h>,
     lines: render_lines::LineResources,

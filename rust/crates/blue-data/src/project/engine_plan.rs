@@ -43,7 +43,7 @@ pub struct EnginePlan {
     #[serde(skip)]
     source_state: super::HistoryState,
     #[serde(skip)]
-    pub(super) track_recording: Option<super::HostReply>,
+    pub(super) track_recordings: std::collections::HashMap<String, super::HostReply>,
     #[serde(skip)]
     live_channels: Arc<HashSet<String>>,
 }
@@ -55,17 +55,33 @@ impl EnginePlan {
             && self.source_state == document.history_state
     }
 
-    /// Only a single-clip playback pass with the same verified recording
-    /// can serve as the ordinary fallback for a prepared Track.
+    /// Check each observation before an ineligible reader can return to
+    /// ordinary playback, even when preparation stops partway through.
+    pub fn matches_track_observation(&self, authored: &str, reply: &super::HostReply) -> bool {
+        self.track_recordings.get(authored) == Some(reply)
+    }
+
+    /// Fallback must have compiled exactly the original recordings used by
+    /// the candidate. Include the authored path so aliases cannot be swapped.
     pub fn matches_track_source(&self, score: &super::PreparedTrackScore) -> bool {
-        let event = &score.event;
+        let authored: HashSet<_> = score
+            .events
+            .iter()
+            .map(|event| &event.authored_path)
+            .collect();
         self.document == score.document
             && self.revision == score.revision
             && self.render_start == score.start_beat
-            && matches!(&self.track_recording,
-                Some(super::HostReply::Audio { path, channels, sample_rate, frames })
-                    if path == &event.path && *channels == event.channels
-                    && *sample_rate == event.sample_rate && *frames == event.frames)
+            && !authored.is_empty()
+            && self.track_recordings.len() == authored.len()
+            && score.events.iter().all(|event| {
+                matches!(
+                    self.track_recordings.get(&event.authored_path),
+                    Some(super::HostReply::Audio { path, channels, sample_rate, frames })
+                        if path == &event.path && *channels == event.channels
+                        && *sample_rate == event.sample_rate && *frames == event.frames
+                )
+            })
     }
 
     /// Convert pass-relative audible time to the project playhead beat.
@@ -255,7 +271,7 @@ impl ProjectDocument {
             }),
             binding_generation: Arc::new(()),
             source_state: self.history_state.clone(),
-            track_recording: None,
+            track_recordings: Default::default(),
             live_channels: Arc::new(live_channels),
         })
     }

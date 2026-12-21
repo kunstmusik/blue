@@ -32,7 +32,7 @@ use std::{
 };
 use tempfile::{Builder, TempPath};
 
-fn executable() -> io::Result<PathBuf> {
+pub(crate) fn executable() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("BLUE_ENGINE_PATH") {
         return PathBuf::from(path).canonicalize();
     }

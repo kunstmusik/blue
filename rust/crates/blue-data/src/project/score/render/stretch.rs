@@ -12,6 +12,7 @@ use crate::project::{
     opcode::OpcodeList,
 };
 use crate::time::TimeContext;
+use serde::Serialize;
 use std::{fmt::Write, ops::Range};
 
 pub(super) const PATH: &str = "/blueData/score/trackLayerGroup/tracks/track/audioClip/audioTiming";
@@ -22,19 +23,27 @@ const MIN_FFT_FRAMES: u64 = 128;
 const DECIMATION: u64 = 4;
 const MINCER_OPCODE: &str = "BlueScoreSyncMincer";
 
-impl Generation<'_, '_> {
-    pub(super) fn stretched_voice(
-        &mut self,
-        source: BoundedTrackAudio<'_>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layout {
+    from: f64,
+    to: f64,
+    frames: u64,
+    fft: u64,
+    padding: u64,
+    length: u64,
+    samples: u64,
+    repitch: bool,
+}
+
+impl Layout {
+    fn qualify(
         mode: AudioClipSpeedMode,
+        start: f64,
+        end: f64,
         media: &AudioSource,
-        post: &str,
-    ) -> Result<String, CompileError> {
+        output_sample_rate: f64,
+    ) -> Result<Self, CompileError> {
         let repitch = mode == AudioClipSpeedMode::Repitch;
-        let start = source.source.offset;
-        let end = source
-            .source_end
-            .expect("synchronized clip owns a source end");
         let rate = f64::from(media.sample_rate);
         let from = (start * rate).round();
         let to = (end * rate).round();
@@ -42,12 +51,6 @@ impl Generation<'_, '_> {
             return Err(CompileError::new(
                 PATH,
                 "Select a nonempty excerpt within the verified recording.",
-            ));
-        }
-        if media.path.len() > MAX_GEN01_PATH_BYTES {
-            return Err(CompileError::new(
-                PATH,
-                "Relink the recording from a shorter path for Csound GEN01.",
             ));
         }
         let frames = (to - from) as u64;
@@ -68,23 +71,237 @@ impl Generation<'_, '_> {
         let padding = if repitch {
             0
         } else {
-            (fft as f64 * (rate / self.sample_rate).max(1.)).ceil() as u64
+            (fft as f64 * (rate / output_sample_rate).max(1.)).ceil() as u64
         };
-        let budget_error =
-            || CompileError::new(PATH, "The render exceeds the AudioClip table budget.");
         let length = frames.checked_add(padding).ok_or_else(budget_error)?;
         let samples = length
             .checked_add(1) // GEN01 guard point
             .and_then(|length| length.checked_mul(u64::from(media.channels)))
             .ok_or_else(budget_error)?;
+        Ok(Self {
+            from,
+            to,
+            frames,
+            fft,
+            padding,
+            length,
+            samples,
+            repitch,
+        })
+    }
+}
+
+fn budget_error() -> CompileError {
+    CompileError::new(PATH, "The render exceeds the AudioClip table budget.")
+}
+
+fn qualify_path(path: &str) -> Result<(), CompileError> {
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return Err(CompileError::new(PATH, "Invalid AudioClip recording path."));
+    }
+    if path.len() > MAX_GEN01_PATH_BYTES {
+        return Err(CompileError::new(
+            PATH,
+            "Relink the recording from a shorter path for Csound GEN01.",
+        ));
+    }
+    Ok(())
+}
+
+/// Private one-pass render recipe for a calibrated Score excerpt. It makes
+/// no host calls and writes no files. The caller supplies an immutable copy
+/// of the recording and owns rendering, verification and cleanup.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedTrackStretch {
+    pub output_sample_rate: u32,
+    pub output_ksmps: u32,
+    pub output_frames: u64,
+    pub channels: u32,
+    source_rate: u32,
+    source_frames: u64,
+    reference_level: f64,
+    seconds: f64,
+    layout: Layout,
+}
+
+// JS consumers can inspect the exact source range and speed mode. The
+// dry CSD and engine-side materialization remain native responsibilities.
+impl Serialize for PreparedTrackStretch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("PreparedTrackStretch", 7)?;
+        s.serialize_field("outputSampleRate", &self.output_sample_rate)?;
+        s.serialize_field("outputKsmps", &self.output_ksmps)?;
+        s.serialize_field("outputFrames", &self.output_frames)?;
+        s.serialize_field("channels", &self.channels)?;
+        s.serialize_field(
+            "mode",
+            if self.layout.repitch {
+                "repitch"
+            } else {
+                "sync"
+            },
+        )?;
+        s.serialize_field("sourceStartFrame", &(self.layout.from as u64))?;
+        s.serialize_field("sourceEndFrame", &(self.layout.to as u64))?;
+        s.end()
+    }
+}
+
+impl PreparedTrackStretch {
+    pub(in crate::project) fn new(
+        source_bounds: Range<f64>,
+        mode: AudioClipSpeedMode,
+        media: &AudioSource,
+        output: (u32, u32, f64),
+        span: (f64, u64),
+    ) -> Result<Self, CompileError> {
+        let (output_sample_rate, output_ksmps, reference_level) = output;
+        let (seconds, output_frames) = span;
+        let layout = Layout::qualify(
+            mode,
+            source_bounds.start,
+            source_bounds.end,
+            media,
+            f64::from(output_sample_rate),
+        )?;
+        if layout.samples > MAX_STRETCH_SAMPLES {
+            return Err(budget_error());
+        }
+        Ok(Self {
+            output_sample_rate,
+            output_ksmps,
+            output_frames,
+            channels: media.channels,
+            source_rate: media.sample_rate,
+            source_frames: media.frames,
+            reference_level,
+            seconds,
+            layout,
+        })
+    }
+
+    /// Generate the same stretch reader used by the ordinary CSD in an
+    /// isolated, dry orchestra. No project instruments or opcodes are run.
+    pub fn compile(&self, immutable_source_path: &str) -> Result<String, CompileError> {
+        let path = immutable_source_path
+            .replace('\\', "/")
+            .replace('"', "\\\"");
+        qualify_path(&path)?;
+        let media = AudioSource {
+            path,
+            channels: self.channels,
+            seconds: self.source_frames as f64 / f64::from(self.source_rate),
+            sample_rate: self.source_rate,
+            frames: self.source_frames,
+        };
+        let (tables, post) = match self.channels {
+            1 => (&[1][..], "out aChannel1"),
+            2 => (&[1, 2][..], "outs aChannel1, aChannel2"),
+            _ => {
+                return Err(CompileError::new(
+                    PATH,
+                    "Prepared stretch requires mono or stereo audio.",
+                ));
+            }
+        };
+        let fades = TrackFades {
+            fade_in: 0.,
+            fade_out: 0.,
+            in_type: "Linear",
+            out_type: "Linear",
+        };
+        let instrument = voice("Prepared stretch", &media, self.layout, tables, fades, post);
+        // Give the worker enough time to emit the rounded final sample. The
+        // host bounds control-block padding before exposing the private WAV.
+        let block = u64::from(self.output_ksmps);
+        if block == 0 || self.output_sample_rate == 0 || self.output_frames == 0 {
+            return Err(CompileError::new(
+                PATH,
+                "Invalid prepared stretch output profile.",
+            ));
+        }
+        let frames = self
+            .output_frames
+            .div_ceil(block)
+            .checked_mul(block)
+            .ok_or_else(budget_error)?;
+        let duration = frames as f64 / f64::from(self.output_sample_rate);
+        Ok(format!(
+            "<CsoundSynthesizer>\n<CsInstruments>\nsr = {}\nksmps = {}\nnchnls = {}\n0dbfs = {}\n{}\ninstr 1\n{}endin\n</CsInstruments>\n<CsScore>\ni1 0 {} 0 {}\ne\n</CsScore>\n</CsoundSynthesizer>\n",
+            self.output_sample_rate,
+            self.output_ksmps,
+            self.channels,
+            number(self.reference_level),
+            instrument.opcodes.render(),
+            instrument.text,
+            number(duration),
+            number(self.seconds),
+        ))
+    }
+}
+
+impl Generation<'_, '_> {
+    pub(super) fn stretched_voice(
+        &mut self,
+        source: BoundedTrackAudio<'_>,
+        mode: AudioClipSpeedMode,
+        media: &AudioSource,
+        post: &str,
+    ) -> Result<String, CompileError> {
+        let end = source
+            .source_end
+            .expect("synchronized clip owns a source end");
+        let layout = Layout::qualify(mode, source.source.offset, end, media, self.sample_rate)?;
+        qualify_path(&media.path)?;
         self.stretch_samples = self
             .stretch_samples
-            .checked_sub(samples)
+            .checked_sub(layout.samples)
             .ok_or_else(budget_error)?;
+        let mut tables = Vec::with_capacity(media.channels as usize);
+        for _ in 0..media.channels {
+            let id = self.lines.next_audio_table().ok_or_else(|| {
+                CompileError::new(
+                    PATH,
+                    "AudioClip requires an available timeline table number.",
+                )
+            })?;
+            self.stretch_tables.push(id);
+            tables.push(id);
+        }
+        self.reserve(&voice(
+            source.source.name,
+            media,
+            layout,
+            &tables,
+            source.fades,
+            post,
+        ))
+    }
+}
 
-        let path = media.path.replace('$', "\\$");
-        let mut body = format!(
-            "SRecording = \"{path}\"\n\
+fn voice(
+    name: &str,
+    media: &AudioSource,
+    layout: Layout,
+    tables: &[u32],
+    fades: TrackFades,
+    post: &str,
+) -> GenericInstrument {
+    let Layout {
+        from,
+        to,
+        frames,
+        fft,
+        padding,
+        length,
+        repitch,
+        ..
+    } = layout;
+    let rate = f64::from(media.sample_rate);
+    let path = media.path.replace('$', "\\$");
+    let mut body = format!(
+        "SRecording = \"{path}\"\n\
              iRate filesr SRecording\n\
              iChannels filenchnls SRecording\n\
              iFileSeconds filelen SRecording\n\
@@ -94,22 +311,22 @@ impl Generation<'_, '_> {
              endif\n\
              aClipTime line p4, 1, p4 + 1\n\
              aClipRemaining limit (p5 - aClipTime) * sr, 0, 1\n",
-            media.sample_rate, media.channels,
-        );
-        let seek = number(from / rate);
-        if repitch {
-            writeln!(
-                body,
-                "aReadFrame limit aClipTime * {frames} / p5, 0, {}\n\
+        media.sample_rate, media.channels,
+    );
+    let seek = number(from / rate);
+    if repitch {
+        writeln!(
+            body,
+            "aReadFrame limit aClipTime * {frames} / p5, 0, {}\n\
                  aReadFloor = int(aReadFrame)\n\
                  aReadNext limit aReadFloor + 1, 0, {}\n\
                  aReadFraction = aReadFrame - aReadFloor",
-                frames - 1,
-                frames - 1,
-            )
-            .unwrap();
-        } else {
-            writeln!(
+            frames - 1,
+            frames - 1,
+        )
+        .unwrap();
+    } else {
+        writeln!(
                 body,
                 "if ceil({fft} * max(1, iRate / sr)) > {padding} then\n\
                      prints \"AudioClip Sync output sample rate is lower than the compiled rate.\\n\"\n\
@@ -124,17 +341,11 @@ impl Generation<'_, '_> {
                 frames - 1,
             )
             .unwrap();
-        }
-        for channel in 1..=media.channels {
-            let id = self.lines.next_audio_table().ok_or_else(|| {
-                CompileError::new(
-                    PATH,
-                    "AudioClip requires an available timeline table number.",
-                )
-            })?;
-            self.stretch_tables.push(id);
-            // Separate mono tables keep interpolation and analysis independent.
-            writeln!(
+    }
+    for (index, id) in tables.iter().enumerate() {
+        let channel = index + 1;
+        // Separate mono tables keep interpolation and analysis independent.
+        writeln!(
                 body,
                 "iClipOccupied{channel} ftexists {id}\n\
                  if iClipOccupied{channel} != 0 then\n\
@@ -145,18 +356,18 @@ impl Generation<'_, '_> {
                  ftfree iClipTable{channel}, 1",
             )
             .unwrap();
-            if repitch {
-                writeln!(
+        if repitch {
+            writeln!(
                     body,
                     "aClipFirst{channel} table aReadFloor, iClipTable{channel}\n\
                      aClipNext{channel} table aReadNext, iClipTable{channel}\n\
                      aChannel{channel} = aClipFirst{channel} + aReadFraction * (aClipNext{channel} - aClipFirst{channel})",
                 )
                 .unwrap();
-            } else {
-                // GEN01 can read past the selected source end when allocating
-                // the gap. Replace those samples before mincer can see them.
-                writeln!(
+        } else {
+            // GEN01 can read past the selected source end when allocating
+            // the gap. Replace those samples before mincer can see them.
+            writeln!(
                     body,
                     "iPad{channel} = {frames}\n\
                      while iPad{channel} <= {length} do\n\
@@ -166,30 +377,29 @@ impl Generation<'_, '_> {
                      aChannel{channel} {MINCER_OPCODE} aCursor, iClipTable{channel}, {fft}, iLocalBlock",
                 )
                 .unwrap();
-            }
-            writeln!(body, "aChannel{channel} *= aClipRemaining").unwrap();
         }
-        append_track_fades(&mut body, media.channels, source.fades, "p5");
-        writeln!(body, "{post}").unwrap();
-        let mut voice = GenericInstrument::audio(source.source.name, body);
-        if !repitch {
-            // mincer reapplies sample-rate conversion on each hop in one
-            // opcode block. Keep at most one hop per block inside the UDO so
-            // the rest of the voice stays at the orchestra block size.
-            voice.opcodes = OpcodeList::generated(
-                MINCER_OPCODE,
-                "a",
-                "aiii",
-                format!(
-                    "aCursor, iTable, iFft, iLocalBlock xin\n\
+        writeln!(body, "aChannel{channel} *= aClipRemaining").unwrap();
+    }
+    append_track_fades(&mut body, media.channels, fades, "p5");
+    writeln!(body, "{post}").unwrap();
+    let mut voice = GenericInstrument::audio(name, body);
+    if !repitch {
+        // mincer reapplies sample-rate conversion on each hop in one
+        // opcode block. Keep at most one hop per block inside the UDO so
+        // the rest of the voice stays at the orchestra block size.
+        voice.opcodes = OpcodeList::generated(
+            MINCER_OPCODE,
+            "a",
+            "aiii",
+            format!(
+                "aCursor, iTable, iFft, iLocalBlock xin\n\
                      setksmps iLocalBlock\n\
                      aSignal mincer aCursor, 1, 1, iTable, 1, iFft, {DECIMATION}\n\
                      xout aSignal"
-                ),
-            );
-        }
-        self.reserve(&voice)
+            ),
+        );
     }
+    voice
 }
 
 pub(super) fn score_fields(

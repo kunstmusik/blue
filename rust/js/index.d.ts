@@ -1985,6 +1985,18 @@ export interface PreparedClipScore {
 }
 
 export interface PreparedTrackEvent {
+  mediaId: number;
+  /** Inspection only. Playback requires derived media, never the original path directly. */
+  stretch: {
+    mode: 'sync' | 'repitch';
+    sourceStartFrame: number;
+    /** Exclusive. */
+    sourceEndFrame: number;
+    outputSampleRate: number;
+    outputKsmps: number;
+    outputFrames: number;
+    channels: number;
+  } | null;
   key: string;
   trackKey: number;
   sourceOrder: number;
@@ -2012,7 +2024,9 @@ export interface PreparedTrackScore extends Pick<
   | 'tailSeconds'
   | 'tempo'
 > {
-  event: PreparedTrackEvent;
+  /** Compatibility alias for one original-speed event. */
+  event?: PreparedTrackEvent;
+  events: PreparedTrackEvent[];
 }
 
 export class BlueProject {

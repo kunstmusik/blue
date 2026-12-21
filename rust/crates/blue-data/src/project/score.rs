@@ -39,6 +39,7 @@ pub(super) mod processors;
 mod render;
 use generators::PatternGrid;
 use processors::Chain;
+pub use render::PreparedTrackStretch;
 pub(super) use render::{
     ImportedScoreObject, LiveVoice, imported_score_objects, live_generic_notes,
 };

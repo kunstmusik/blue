@@ -14,7 +14,7 @@ mod scheduled;
 pub use launcher::{PreparedClip, PreparedClipEvent, PreparedClipScore};
 mod track_media;
 pub use scheduled::{ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint};
-pub use track_media::{PreparedTrackEvent, PreparedTrackScore};
+pub use track_media::{PreparedTrackEvent, PreparedTrackScore, PreparedTrackStretch};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

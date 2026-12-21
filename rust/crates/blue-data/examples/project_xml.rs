@@ -1218,7 +1218,8 @@ fn prepared_track_summary(doc: &ProjectDocument, media: blue_data::project::Host
         })
         .unwrap();
     assert_eq!(calls, 1);
-    let event = plan.event;
+    assert_eq!(plan.events.len(), 1);
+    let event = &plan.events[0];
     assert!(event.key > 0 && event.track_key > 0);
     assert!(!plan.startup.csd_text.contains(&event.path));
     assert!(!plan.startup.csd_text.contains("diskin2"));

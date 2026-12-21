@@ -69,7 +69,8 @@ struct Private {
     name: String,
     writer: [u8; 16],
     binding: Vec<BoundPath>,
-    track_copy: Option<BoundPath>,
+    track_copies: Vec<BoundPath>,
+    child_reaped: bool,
     verified: bool,
 }
 
@@ -78,7 +79,7 @@ impl Private {
         let metadata = file
             .metadata()
             .map_err(|e| EngineError::Io("Inspect private Track file", e))?;
-        self.track_copy = Some(BoundPath {
+        self.track_copies.push(BoundPath {
             path,
             dev: metadata.dev(),
             ino: metadata.ino(),
@@ -111,7 +112,8 @@ impl Private {
             name,
             writer,
             binding: Vec::new(),
-            track_copy: None,
+            track_copies: Vec::new(),
+            child_reaped: true,
             verified: false,
         })
     }
@@ -166,11 +168,16 @@ impl Drop for Private {
                 }
             }
         }
-        if let Some(file) = &self.track_copy
-            && fs::symlink_metadata(&file.path)
-                .is_ok_and(|m| m.is_file() && m.dev() == file.dev && m.ino() == file.ino)
-        {
-            let _ = fs::remove_file(&file.path);
+        // Reader paths belong to the process lifetime, including admission
+        // failure and releasing voices. Leave them in place on a reap error.
+        if self.child_reaped {
+            for file in &self.track_copies {
+                if fs::symlink_metadata(&file.path)
+                    .is_ok_and(|m| m.is_file() && m.dev() == file.dev && m.ino() == file.ino)
+                {
+                    let _ = fs::remove_file(&file.path);
+                }
+            }
         }
         // In particular, never recursively remove a changed/foreign endpoint.
         let _ = fs::remove_dir(&self.dir);
@@ -1029,6 +1036,7 @@ pub(super) fn run(
     let mut private = Private::new()?;
     cancellation.check()?;
     let mut child = OwnedChild::spawn(&config, &private)?;
+    private.child_reaped = false;
     let outcome = {
         let mut peer = Peer::connect(
             &context,
@@ -1069,6 +1077,7 @@ pub(super) fn run(
     };
     // A fallback is safe only after confirmed child exit.
     child.reap()?;
+    private.child_reaped = true;
     outcome
 }
 

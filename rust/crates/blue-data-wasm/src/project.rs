@@ -758,20 +758,28 @@ impl Project {
         type TrackAudioReply = (String, u32, String, HostReply);
         let document = self.0.document_id();
         let revision = self.0.revision();
-        let mut resolved = resolved
-            .as_deref()
-            .map(serde_json::from_str::<TrackAudioReply>)
-            .transpose()?;
-        if resolved
-            .as_ref()
-            .is_some_and(|(owner, requested_revision, _, _)| {
+        // Replay the pure preparation only. Accept the original singleton
+        // tuple as well as the ordered list of already resolved sources.
+        let replies = match resolved.as_deref() {
+            None => Vec::new(),
+            Some(text) if text.len() > 8 * 1024 * 1024 => {
+                return Err(JsError::new("Track audio replies are too large."));
+            }
+            Some(text) => serde_json::from_str::<Vec<TrackAudioReply>>(text)
+                .or_else(|_| serde_json::from_str::<TrackAudioReply>(text).map(|one| vec![one]))?,
+        };
+        if replies.len() > 64
+            || replies.iter().any(|(owner, requested_revision, _, _)| {
                 owner != document || *requested_revision != revision
             })
         {
-            return Err(JsError::new("The Track audio request is stale."));
+            return Err(JsError::new(
+                "The Track audio request is stale or exceeds the source limit.",
+            ));
         }
+        let mut replies = replies.into_iter();
         let mut pending = None;
-        let result = self.0.prepare_track_score(&mut |request| match resolved.take() {
+        let result = self.0.prepare_track_score(&mut |request| match replies.next() {
             Some((_, _, requested_path, reply))
                 if matches!(&request, HostRequest::Audio { path } if path == &requested_path) => Ok(reply),
             Some(_) => Err("The Track audio reply addresses a different source.".into()),
@@ -786,7 +794,17 @@ impl Project {
                     .to_string(),
             );
         }
-        Ok(json!({ "score": result? }).to_string())
+        let score = result?;
+        if replies.next().is_some() {
+            return Err(JsError::new("Unexpected extra Track audio metadata."));
+        }
+        let mut value = serde_json::to_value(&score)?;
+        if let [event] = score.events.as_slice()
+            && event.stretch.is_none()
+        {
+            value["event"] = serde_json::to_value(event)?;
+        }
+        Ok(json!({ "score": value }).to_string())
     }
 
     /// Replay only the pure Rust part with responses from this operation.

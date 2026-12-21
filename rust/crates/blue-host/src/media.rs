@@ -6,7 +6,10 @@ use std::collections::HashMap;
 mod prepared;
 mod preview;
 mod waveform;
-pub use prepared::{PreparedTrackMedia, TrackMediaPreparationError, prepare_track_media};
+pub use prepared::{
+    PreparedTrackMedia, TrackMediaPreparationError, prepare_track_media,
+    prepare_track_media_for_plan, prepare_track_media_with_engine,
+};
 pub use preview::{AUDIO_PREVIEW_WAV, AudioPreview, prepare_audio_preview};
 pub use waveform::{
     AudioWaveform, TrackAudioFile, read_track_waveform, select_track_audio, select_track_audio_open,
