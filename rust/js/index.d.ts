@@ -911,7 +911,12 @@ export interface SelectionMove {
   layer: string;
 }
 
+export type SelectionTransform =
+  | { kind: 'alignLeft' | 'alignCenter' | 'alignRight' | 'followTheLeader' | 'reverse' }
+  | { kind: 'shift'; beats: number };
 export type SelectionEdit =
+  | { type: 'transform'; targets: string[]; transform: SelectionTransform }
+  | { type: 'convertToPolyObject'; targets: string[]; layer: string }
   | { type: 'move'; moves: SelectionMove[]; delta: number }
   | { type: 'remove'; targets: string[] }
   | { type: 'paste'; clipboard: ScoreClipboard; layer: string; start: number }

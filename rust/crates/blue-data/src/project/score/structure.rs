@@ -231,7 +231,7 @@ impl NewPlacement {
         }
     }
 
-    fn object(self, start: f64, color: i32) -> Object {
+    pub(super) fn object(self, start: f64, color: i32) -> Object {
         let (name, behavior, repeat, content) = match self {
             Self::Generic => (
                 "GenericScore",

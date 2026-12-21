@@ -58,6 +58,148 @@ fn changed(result: ProjectChange) -> SelectionChange {
     change
 }
 
+#[test]
+fn selection_geometry_and_grouping_restore_keys_and_reject_stale_edits() {
+    use blue_data::project::SelectionTransform::*;
+    let xml=XML.replacen("<soundLayer name=\"Layer 1\">",r#"<soundLayer name="Layer 1"><soundObject type="blue.soundObject.GenericScore"><name>Second</name><startTime>4</startTime><subjectiveDuration>1</subjectiveDuration><score>i1 0 1 660 0.2</score></soundObject>"#,1);
+    let mut doc = load(&xml);
+    let original = doc.keyed_score_timeline();
+    let row = &original[0].layers[0];
+    let targets: Vec<_> = row
+        .objects
+        .iter()
+        .filter_map(|o| o.target.clone())
+        .collect();
+    assert_eq!(targets.len(), 2);
+    let before = save(&doc);
+    let saved = doc.history_state();
+    for (transform, expected) in [
+        (AlignLeft, [0., 0.]),
+        (AlignCenter, [2.25, 1.75]),
+        (AlignRight, [4., 3.]),
+        (FollowTheLeader, [2., 0.]),
+        (Reverse, [0., 4.]),
+        (Shift { beats: 1. }, [5., 1.]),
+    ] {
+        let edit = SelectionEdit::Transform {
+            targets: targets.clone(),
+            transform,
+        };
+        let patch = doc.selection_patch(edit.clone());
+        let change = selection(&mut doc, edit).unwrap().unwrap();
+        let now = doc.keyed_score_timeline();
+        let objects = &now[0].layers[0].objects;
+        assert_eq!([objects[0].start_beat, objects[1].start_beat], expected);
+        assert_eq!(objects[0].key, row.objects[0].key);
+        assert!(doc.submit(ProjectOperation::Selection(patch)).is_err());
+        doc.replay(&change.inverse).unwrap();
+        assert_eq!(doc.history_state(), saved);
+        assert_eq!(save(&doc), before);
+    }
+    let op = SelectionEdit::ConvertToPolyObject {
+        targets: targets.clone(),
+        layer: row.key.to_opaque_id(),
+    };
+    let change = selection(&mut doc, op).unwrap().unwrap();
+    let grouped = doc.keyed_score_timeline();
+    let group = grouped[0].layers[0].objects.last().unwrap();
+    assert_eq!(group.layers[0].objects.len(), 2);
+    assert_eq!(group.duration_beats, 5.);
+    assert_eq!(group.layers[0].objects[0].start_beat, 4.);
+    let xml = save(&doc);
+    assert_eq!(load(&xml).to_csd().unwrap(), doc.to_csd().unwrap());
+    let undo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), original);
+    assert_eq!(doc.history_state(), saved);
+    assert!(
+        selection(
+            &mut doc,
+            SelectionEdit::Transform {
+                targets,
+                transform: Shift { beats: -1. }
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(save(&doc), before);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(doc.keyed_score_timeline(), grouped);
+}
+
+#[test]
+fn grouping_preserves_empty_rows_and_exact_mixed_unit_offsets() {
+    let (header, _) = XML.split_once("<score>\n").unwrap();
+    let xml = format!(
+        r#"{header}<score>
+        <soundObject type="blue.soundObject.PolyObject">
+          <soundLayer name="Beat source">
+            <soundObject type="blue.soundObject.GenericScore">
+              <name>Beat Phrase</name>
+              <startTime>0.125</startTime>
+              <subjectiveDuration>2</subjectiveDuration>
+              <score>i1 0 2 440 0.2</score>
+            </soundObject>
+          </soundLayer>
+          <soundLayer name="Empty middle"/>
+          <soundLayer name="Frame source">
+            <soundObject type="blue.soundObject.GenericScore">
+              <name>Frame Phrase</name>
+              <startTime type="FRAME"><frameNumber>44100</frameNumber></startTime>
+              <subjectiveDuration type="SECONDS"><totalSeconds>0.5</totalSeconds></subjectiveDuration>
+              <score>i1 0 0.5 660 0.2</score>
+            </soundObject>
+          </soundLayer>
+        </soundObject></score></blueData>"#
+    );
+    let mut document = load(&xml);
+    let original = document.keyed_score_timeline();
+    let rows = &original[0].layers;
+    let first = &rows[0].objects[0];
+    let last = &rows[2].objects[0];
+    assert_eq!(first.start_beat, 0.125);
+    assert_eq!(last.start_beat, 1.);
+    let before = save(&document);
+
+    let grouped = selection(
+        &mut document,
+        SelectionEdit::ConvertToPolyObject {
+            targets: vec![last.target.clone().unwrap(), first.target.clone().unwrap()],
+            layer: rows[0].key.to_opaque_id(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let timeline = document.keyed_score_timeline();
+    let group = timeline[0].layers[0].objects.last().unwrap();
+    assert_eq!(group.start_beat, 0.125);
+    assert_eq!(group.layers.len(), 3);
+    assert!(group.layers[1].objects.is_empty());
+    let first_child = &group.layers[0].objects[0];
+    let last_child = &group.layers[2].objects[0];
+    assert_eq!(first_child.name, first.name);
+    assert_eq!(first_child.start_beat, 0.);
+    assert_ne!(first_child.key, first.key);
+    assert_eq!(last_child.name, last.name);
+    assert_eq!(last_child.start_beat, 0.875);
+    assert_eq!(last_child.duration_beats, last.duration_beats);
+    assert_ne!(last_child.key, last.key);
+    let after = save(&document);
+    let reloaded = load(&after).keyed_score_timeline();
+    let reloaded_group = reloaded[0].layers[0].objects.last().unwrap();
+    assert_eq!(reloaded_group.layers.len(), 3);
+    assert_eq!(
+        reloaded_group.layers[2].objects[0].start_beat,
+        last_child.start_beat
+    );
+
+    let redo = document.replay(&grouped.inverse).unwrap();
+    assert_eq!(document.keyed_score_timeline(), original);
+    assert_eq!(save(&document), before);
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(document.keyed_score_timeline(), timeline);
+    assert_eq!(save(&document), after);
+}
+
 fn movement(target: &str, layer: &str) -> SelectionMove {
     SelectionMove {
         target: target.into(),
@@ -397,6 +539,24 @@ fn nested_moves_use_local_beats_and_leave_root_csd_reversible() {
 
 #[test]
 fn selection_wire_requires_named_authorable_fields_at_every_level() {
+    for kind in [
+        "alignLeft",
+        "alignRight",
+        "alignCenter",
+        "followTheLeader",
+        "reverse",
+    ] {
+        use blue_data::project::SelectionTransform;
+        assert!(
+            serde_json::from_value::<SelectionTransform>(serde_json::json!({"kind":kind})).is_ok()
+        );
+        assert!(
+            serde_json::from_value::<SelectionTransform>(
+                serde_json::json!({"kind":kind,"beats":1})
+            )
+            .is_err()
+        );
+    }
     let document = load(XML);
     let timeline = document.keyed_score_timeline();
     let root = &timeline[0].layers[0];

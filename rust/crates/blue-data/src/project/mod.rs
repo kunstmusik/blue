@@ -120,7 +120,7 @@ pub use score::processors::editing::{
 pub use score::script_editing::ScoreScriptLanguage;
 pub use score::selection::{
     ScoreClipboard, ScoreClipboardEntry, SelectionChange, SelectionEdit, SelectionMove,
-    SelectionPatch,
+    SelectionPatch, SelectionTransform,
 };
 pub use score::sound_object_editing::{SoundObjectContent, SoundObjectEdit, SoundObjectPatch};
 pub use score::structure::{

@@ -840,6 +840,20 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     if (selectionTarget && selectionLayer) {
       const { document, revision } = project.patch(null, {});
       const clipboard = project.copyScoreSelection([selectionTarget]);
+      project.applySelection({
+        document,
+        revision,
+        op: {
+          type: 'transform',
+          targets: [selectionTarget],
+          transform: { kind: 'shift', beats: 1 },
+        },
+      });
+      project.applySelection({
+        document,
+        revision,
+        op: { type: 'convertToPolyObject', targets: [selectionTarget], layer: selectionLayer },
+      });
       const result = project.applySelection({
         document,
         revision,

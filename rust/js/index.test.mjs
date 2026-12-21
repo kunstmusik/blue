@@ -363,6 +363,21 @@ test(
     assert.equal(await current, originalCsd);
 
     const pending = doc.compile();
+    assert.equal(
+      doc.applySelection({
+        document,
+        revision,
+        op: { type: 'transform', targets: [target], transform: { kind: 'shift', beats: 0 } },
+      }),
+      null,
+    );
+    assert.throws(() =>
+      doc.applySelection({
+        document,
+        revision,
+        op: { type: 'transform', targets: [target], transform: { kind: 'shift', beats: -1 } },
+      }),
+    );
     const remove = { document, revision, op: { type: 'remove', targets: [target] } };
     assert.deepEqual(doc.applySelection(remove), { type: 'removed', targets: [target] });
     await assert.rejects(pending, aborted);
@@ -384,6 +399,29 @@ test(
     assert.equal(pasted.startBeat, 4);
     assert.equal(pasted.durationBeats, 2);
     assert.equal(doc.revision(), base.revision + 1);
+    const shift = {
+      document: base.document,
+      revision: doc.revision(),
+      op: { type: 'transform', targets: [pasted.target], transform: { kind: 'shift', beats: 1.5 } },
+    };
+    assert.deepEqual(doc.applySelection(shift), { type: 'moved', targets: [pasted.target] });
+    assert.equal(doc.scoreTimeline()[0].layers[0].objects[0].startBeat, 5.5);
+    assert.throws(() => doc.applySelection(shift), /stale/i);
+    const beforeGrouping = await doc.compile();
+    const group = doc.applySelection({
+      document: base.document,
+      revision: doc.revision(),
+      op: { type: 'convertToPolyObject', targets: [pasted.target], layer: destination },
+    });
+    assert.equal(group.type, 'added');
+    assert.equal(group.targets.length, 1);
+    assert.notEqual(group.targets[0], pasted.target);
+    assert.equal(doc.scoreTimeline()[0].layers[0].objects[0].startBeat, 5.5);
+    const grouped = doc.saveXml();
+    assert.match(grouped, /PolyObject/);
+    assert.ok(doc.load(grouped, 'example.blue', 'grouped').ok);
+    assert.equal(doc.saveXml(), grouped);
+    assert.equal(await doc.compile(), beforeGrouping);
   },
 );
 

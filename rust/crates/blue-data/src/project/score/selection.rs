@@ -1,5 +1,7 @@
 //! Atomic edits of placed phrases and shared SoundObject definitions.
 mod clipboard;
+mod transform;
+pub use transform::SelectionTransform;
 
 use super::{
     Content, Object, Score,
@@ -57,6 +59,15 @@ clipboard_fields!(SelectionMove {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SelectionEdit {
+    Transform {
+        targets: Vec<String>,
+        #[serde(deserialize_with = "named")]
+        transform: SelectionTransform,
+    },
+    ConvertToPolyObject {
+        targets: Vec<String>,
+        layer: String,
+    },
     Move {
         moves: Vec<SelectionMove>,
         delta: f64,
@@ -95,6 +106,8 @@ pub enum SelectionEdit {
 impl SelectionEdit {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Transform { transform, .. } => transform.label(),
+            Self::ConvertToPolyObject { .. } => "Convert to PolyObject",
             Self::Move { .. } => "Move Score Objects",
             Self::Remove { .. } => "Remove Score Objects",
             Self::Paste { .. } => "Paste Score Objects",
@@ -142,6 +155,10 @@ pub(in crate::project) struct SelectionHistory(Inverse);
 
 #[derive(Clone, Debug)]
 enum Inverse {
+    Replace {
+        remove: Arc<[NodeId]>,
+        restore: Arc<[Detached]>,
+    },
     Move(Arc<[Relocation]>),
     Remove(Arc<[NodeId]>),
     Restore(Arc<[Detached]>),
@@ -229,6 +246,23 @@ impl ProjectDocument {
         let index = &mut self.identities;
         let document = &self.document;
         let (inverse, change) = match action {
+            SelectionAction::Edit(SelectionEdit::Transform { targets, transform }) => {
+                let (sources, _) =
+                    resolve_selection(score, index, document, targets.iter().map(String::as_str))?;
+                let plan = transform.plan(score, &sources)?;
+                if plan.is_empty() {
+                    return Ok(None);
+                }
+                let inverse = relocate(score, index, &plan);
+                let targets = target_ids(document, sources.iter().map(|s| s.key));
+                (
+                    Inverse::Move(inverse.into()),
+                    SelectionChange::Moved { targets },
+                )
+            }
+            SelectionAction::Edit(SelectionEdit::ConvertToPolyObject { targets, layer }) => {
+                transform::group(score, index, document, targets, layer)?
+            }
             SelectionAction::Edit(SelectionEdit::Move { moves, delta }) => {
                 let (source, surface) = resolve_selection(
                     score,
@@ -323,6 +357,9 @@ impl ProjectDocument {
                 append_object(score, index, document, layer, object)?
             }
             SelectionAction::History(SelectionHistory(inverse)) => match inverse {
+                Inverse::Replace { remove, restore } => {
+                    transform::replace(score, index, document, remove, restore)
+                }
                 Inverse::Move(plan) => {
                     let inverse = relocate(score, index, plan);
                     let targets = target_ids(document, plan.iter().map(|step| step.key));

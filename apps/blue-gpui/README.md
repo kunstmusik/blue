@@ -406,6 +406,10 @@ Use Add SoundObject for Python or JavaScript, or select an existing Clojure plac
 
 Use the Root chevron or the N control on an eligible group or layer, or right-click a supported object and choose Edit Note Processors. Add and reorder rows to set generation order. Copy, Cut and Paste work across processor dialogs. Import appends an existing project preset. Save As stages a named preset. Save commits the chain and optional preset together. Cancel leaves both unchanged.
 
+### Score selection transforms
+
+Select GenericScore phrases on one score surface with Shift-click. Right-click a selected phrase to align starts, centers or ends, follow the leader, reverse start positions, shift by signed beats or group the phrases in a PolyObject. Shift refuses positions before zero. Each applied command is one undo step. Grouping creates new nested identities. Undo restores the original objects and their identities.
+
 ### Edit piano roll notes
 
 With the Notes grid focused, use **Cmd/Ctrl+=** or **Cmd/Ctrl+-** to change horizontal magnification and **Cmd/Ctrl+Down** or **Cmd/Ctrl+Up** to increase or decrease row height. These dimensions save with the roll and support Undo. Application zoom stays unchanged.

@@ -1,6 +1,8 @@
 //! A score context menu captures a keyed target and revision at the press.
 //! Only its current choice can publish; navigation and competing presses
 //! revoke it. GPUI Kit owns the popup, dismissal, and focus restoration.
+mod transforms;
+
 use super::*;
 use crate::workbench::PanelKey;
 use crate::workbench::clips::{Drag as ClipsDrag, transfer as clips_transfer};
@@ -44,6 +46,7 @@ pub(super) enum StructureMenu {
     Object {
         target: String,
         eligible: bool,
+        poly_layer: Option<String>,
     },
     TrackClip {
         target: String,
@@ -65,6 +68,7 @@ enum Choices {
     Object {
         targets: Vec<String>,
         eligible: bool,
+        transforms: Option<transforms::SelectionMenu>,
     },
     TrackClip {
         target: String,
@@ -613,16 +617,29 @@ impl Timeline {
                             target: target.clone(),
                         }
                     }
-                    StructureMenu::Object { target, eligible } => {
+                    StructureMenu::Object {
+                        target,
+                        eligible,
+                        poly_layer,
+                    } => {
                         let selected = s.visible_selection(cx);
                         let targets = if selected.contains(target) {
                             selected
                         } else {
                             vec![target.clone()]
                         };
+                        let transforms = if *eligible
+                            && (!scope.selection.contains(target)
+                                || scope.selection.len() == targets.len())
+                        {
+                            s.selection_transforms(&targets, poly_layer.clone())
+                        } else {
+                            None
+                        };
                         Choices::Object {
                             targets,
                             eligible: *eligible,
+                            transforms,
                         }
                     }
                 };
@@ -683,7 +700,7 @@ impl Timeline {
                     generation,
                 )
             };
-            let copy_to_clips = |menu: PopupMenu, target: &str| {
+            let copy_to_clips = |menu: PopupMenu, target: &str, cx: &App| {
                 if !timeline
                     .upgrade()
                     .is_some_and(|entity| entity.read(cx).clips_copy_source(target).is_some())
@@ -792,7 +809,7 @@ impl Timeline {
                         menu
                     };
                     let menu = processors(freeze(menu, &target), &target);
-                    let menu = copy_to_clips(menu, &target);
+                    let menu = copy_to_clips(menu, &target, cx);
                     if !copyable && !clips_copyable {
                         return menu;
                     }
@@ -814,7 +831,7 @@ impl Timeline {
                         target.clone(),
                         cx,
                     );
-                    copy_to_clips(menu, &target).item(clipboard(
+                    copy_to_clips(menu, &target, cx).item(clipboard(
                         "Copy",
                         ScoreClipboardRequest::Copy,
                         &[target],
@@ -852,7 +869,11 @@ impl Timeline {
                         None => menu,
                     }
                 }
-                Choices::Object { targets, eligible } => {
+                Choices::Object {
+                    targets,
+                    eligible,
+                    transforms,
+                } => {
                     let menu = if targets.len() == 1 {
                         let target = targets[0].clone();
                         let menu = menu
@@ -873,9 +894,14 @@ impl Timeline {
                     } else {
                         menu.item(clipboard("Remove", ScoreClipboardRequest::Delete, &targets))
                     };
+                    let menu = if let Some(actions) = transforms {
+                        actions.items(menu, &timeline, &menu_scope, generation, window, cx)
+                    } else {
+                        menu
+                    };
                     if eligible {
                         let menu = if let [target] = targets.as_slice() {
-                            copy_to_clips(menu, target)
+                            copy_to_clips(menu, target, cx)
                         } else {
                             menu
                         };

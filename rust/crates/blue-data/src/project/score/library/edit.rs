@@ -341,7 +341,7 @@ fn prepare_detached_placement(
     Ok(object)
 }
 
-fn validate_placement(
+pub(in crate::project::score) fn validate_placement(
     score: &Score,
     path: &[usize],
     object: &Object,

@@ -969,6 +969,9 @@ impl Timeline {
                                 StructureMenu::Object {
                                     target: target.clone(),
                                     eligible: layer.accepts_new_phrase,
+                                    poly_layer: layer
+                                        .accepts_new_poly_object
+                                        .then(|| layer.key.to_opaque_id()),
                                 },
                                 cx,
                             ),
