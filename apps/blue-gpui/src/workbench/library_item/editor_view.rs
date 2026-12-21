@@ -1,13 +1,15 @@
 //! Presentation for the active detached library draft.
 use super::{Content, Item, draft::Draft};
 use crate::style::{palette, unit};
-use blue_data::project::ResourceFieldKey;
+use blue_data::project::{ProjectOpcodeStyle, ResourceFieldKey};
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
     base::{Disableable, Tab, Tabs},
     component::{
+        Icon, IconName,
         button::{Button, ButtonVariants},
         input::{Editor, GutterStyle, Textarea},
+        menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
     *,
@@ -288,7 +290,7 @@ impl Item {
         content: &Content,
         draft: &Draft,
         window: &Window,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> AnyElement {
         use ResourceFieldKey as Key;
 
@@ -336,13 +338,7 @@ impl Item {
                 )
                 .into_any_element(),
             LibraryType::Udo => {
-                let style = content
-                    .preview
-                    .fields
-                    .iter()
-                    .find(|(label, _)| label == "Style")
-                    .map(|(_, value)| value.as_str());
-                let inputs = if style == Some("MODERN") {
+                let inputs = if draft.udo_style == Some(ProjectOpcodeStyle::Modern) {
                     "Input Arguments"
                 } else {
                     "In Types"
@@ -358,12 +354,7 @@ impl Item {
                                 "Opcode Name",
                                 field(Key::Name, "Opcode Name"),
                             ))
-                            .when_some(style, |row, style| {
-                                let display = if style == "MODERN" {
-                                    "Modern"
-                                } else {
-                                    "Classic"
-                                };
+                            .when_some(draft.udo_style, |row, style| {
                                 row.child(
                                     div()
                                         .w(unit(128.))
@@ -372,7 +363,7 @@ impl Item {
                                         .flex_col()
                                         .gap(unit(4.))
                                         .child(label("STYLE"))
-                                        .child(input_chrome(false).child(display)),
+                                        .child(self.udo_style_control(style, draft, cx)),
                                 )
                             }),
                     )
@@ -417,6 +408,53 @@ impl Item {
                 }))
                 .into_any_element(),
         }
+    }
+
+    fn udo_style_control(
+        &self,
+        current: ProjectOpcodeStyle,
+        draft: &Draft,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use ProjectOpcodeStyle::{Classic, Modern};
+
+        let item = cx.weak_entity();
+        let request = self.request;
+        let caption = match current {
+            Classic => "Classic",
+            Modern => "Modern",
+        };
+        toolbar_button(
+            "library-udo-style",
+            caption,
+            self.busy || draft.composing(cx),
+        )
+        .w_full()
+        .bg(rgb(INPUT_FILL))
+        .accessibility_label(format!("Style, {caption}"))
+        .child(Icon::new(IconName::ChevronDown).size(unit(14.)))
+        .dropdown_menu(move |menu, _, _| {
+            [
+                (Classic, "Classic", "library-udo-classic"),
+                (Modern, "Modern", "library-udo-modern"),
+            ]
+            .into_iter()
+            .fold(menu, |menu, (style, label, selector)| {
+                let item = item.clone();
+                menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        div().debug_selector(move || selector.into()).child(label)
+                    })
+                    .accessibility_label(label)
+                    .checked(current == style)
+                    .on_click(move |_, window, cx| {
+                        let _ = item.update(cx, |item, cx| {
+                            item.convert_udo_style(request, style, window, cx);
+                        });
+                    }),
+                )
+            })
+        })
     }
 }
 
@@ -527,6 +565,7 @@ fn field_id(key: ResourceFieldKey) -> &'static str {
         ResourceFieldKey::GlobalOrc => "global-orc",
         ResourceFieldKey::GlobalSco => "global-sco",
         ResourceFieldKey::AlwaysOnCode => "always-on-code",
+        ResourceFieldKey::UdoStyle => "udo-style",
         ResourceFieldKey::UdoInputs => "udo-inputs",
         ResourceFieldKey::UdoOutputs => "udo-outputs",
         ResourceFieldKey::EffectInputs => "effect-inputs",

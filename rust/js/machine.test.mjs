@@ -207,6 +207,29 @@ test(
     );
     assert.throws(() => apply(first, { kind: 'remove', id: local.id }), /refers to this UDO name/i);
     assert.equal(doc.saveXml(), before);
+    assert.ok(apply(first, { kind: 'add' }));
+    assert.ok(apply(first, { kind: 'add' }));
+    const added = doc.machineSound(first).opcodes.slice(1);
+    const ids = added.map((row) => row.id);
+    for (const invalid of [
+      [{ toJSON: () => ids[0] }],
+      Object.assign([...ids], { toJSON: () => ids }),
+      Object.defineProperty([...ids], 0, {
+        get() {
+          throw new Error('unexpected getter');
+        },
+      }),
+    ]) {
+      assert.throws(() => apply(first, { kind: 'removeMany', ids: invalid }), TypeError);
+    }
+    const removal = patch(first, { kind: 'removeMany', ids });
+    assert.throws(() => doc.applySoundObject({ toJSON: () => removal }), TypeError);
+    assert.throws(() => apply(first, { kind: 'removeMany', ids: [ids[0], originalSibling[0].id] }));
+    assert.deepEqual(doc.machineSound(first).opcodes.slice(1), added);
+    assert.ok(apply(first, { kind: 'moveMany', ids, direction: 'up' }));
+    assert.deepEqual(doc.machineSound(first).opcodes.slice(0, 2), added);
+    assert.ok(apply(first, { kind: 'removeMany', ids }));
+    assert.equal(doc.saveXml(), before);
     const change = patch(first, firstEdit);
     assert.equal(doc.applySoundObject(change), true);
     assert.throws(() => doc.applySoundObject(change), /stale/i);

@@ -273,6 +273,25 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         ...owner,
         edit: { kind: 'move', id: opcode.id, to: 0 },
       });
+      const selectedUdos = [opcode.id] as const;
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        edit: { kind: 'moveMany', ids: selectedUdos, direction: 'down' },
+      });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        edit: { kind: 'removeMany', ids: selectedUdos },
+      });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        // @ts-expect-error Move groups only up or down.
+        edit: { kind: 'moveMany', ids: selectedUdos, direction: 'left' },
+      });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        // @ts-expect-error UDO targets use opaque strings.
+        edit: { kind: 'removeMany', ids: [1] },
+      });
       project.applyProjectOpcodeDefinition({ ...owner, edit: { kind: 'remove', id: opcode.id } });
       // @ts-expect-error A definition edit requires one authored field
       project.applyProjectOpcodeDefinition({ ...owner, edit: { kind: 'edit', id: opcode.id } });

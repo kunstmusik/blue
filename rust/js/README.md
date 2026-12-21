@@ -37,14 +37,16 @@ Use `projectOpcodeState()` to read the detached project UDO list in authored ord
 
 Use `applyProjectOpcodeDefinition({ document, revision, edit })` to author the list. Read the document, revision and stable IDs from `projectOpcodeState()`.
 
-| `edit.kind` | Fields and behavior                                                                                                                                                |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `add`       | Optional `style` (`MODERN` by default). Insert after the optional `after` target, or append.                                                                       |
-| `edit`      | Target `id` and one or more of `name`, `inputs`, `outTypes`, `code` and `comments`. The fields commit together. `inputs` describes the existing declaration style. |
-| `convert`   | Target `id` and destination `style`. Retains the callable signature and target ID.                                                                                 |
-| `duplicate` | Target `id`. Insert a copy with a new name and ID immediately after the source.                                                                                    |
-| `move`      | Target `id` and final zero-based slot `to`. The definition keeps its ID.                                                                                           |
-| `remove`    | Target `id`.                                                                                                                                                       |
+| `edit.kind`  | Fields and behavior                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `add`        | Optional `style` (`MODERN` by default). Insert after the optional `after` target, or append.                                                                       |
+| `edit`       | Target `id` and one or more of `name`, `inputs`, `outTypes`, `code` and `comments`. The fields commit together. `inputs` describes the existing declaration style. |
+| `convert`    | Target `id` and destination `style`. Retains the callable signature and target ID.                                                                                 |
+| `duplicate`  | Target `id`. Insert a copy with a new name and ID immediately after the source.                                                                                    |
+| `move`       | Target `id` and final zero-based slot `to`. The definition keeps its ID.                                                                                           |
+| `moveMany`   | A dense array of distinct row `ids` and `direction` (`up` or `down`). Shift one row in authored order, with no change at the boundary.                             |
+| `removeMany` | A dense array of distinct row `ids`. Check callers against the complete surviving list.                                                                            |
+| `remove`     | Target `id`.                                                                                                                                                       |
 
 A committed command returns `true` and cancels pending compilation. No-ops return `false`. Rejected requests throw. Both leave the revision and pending compilation intact. Refresh the snapshot after a commit.
 

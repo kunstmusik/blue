@@ -30,7 +30,33 @@ pub(in crate::workbench) enum OpcodeCommand {
     MoveUp(String),
     MoveDown(String),
     Remove(String),
+    MoveUpMany(Vec<String>),
+    MoveDownMany(Vec<String>),
+    RemoveMany(Vec<String>),
     Convert(String, ProjectOpcodeStyle),
+}
+
+impl OpcodeCommand {
+    pub(in crate::workbench) fn moves_group(&self) -> bool {
+        matches!(self, Self::MoveUpMany(_) | Self::MoveDownMany(_))
+    }
+
+    pub(in crate::workbench) fn removal_title(
+        &self,
+        state: &blue_data::project::ProjectOpcodeState,
+    ) -> Option<String> {
+        match self {
+            Self::Remove(id) => {
+                let row = state.opcodes.iter().find(|row| row.id == *id)?;
+                Some(format!(
+                    "Remove {} ({}, {} → {})?",
+                    row.name, row.style, row.inputs, row.out_types
+                ))
+            }
+            Self::RemoveMany(ids) => Some(format!("Remove {} UDOs?", ids.len())),
+            _ => None,
+        }
+    }
 }
 
 impl OpcodePanel {
@@ -85,6 +111,23 @@ impl OpcodePanel {
         };
         let id = match action {
             OpcodeCommand::Add => return true,
+            OpcodeCommand::MoveUpMany(ids)
+            | OpcodeCommand::MoveDownMany(ids)
+            | OpcodeCommand::RemoveMany(ids) => {
+                return ids.len() > 1
+                    && *ids == self.rows.ids
+                    && match action {
+                        OpcodeCommand::MoveUpMany(_) => state
+                            .opcodes
+                            .first()
+                            .is_some_and(|row| !ids.contains(&row.id)),
+                        OpcodeCommand::MoveDownMany(_) => state
+                            .opcodes
+                            .last()
+                            .is_some_and(|row| !ids.contains(&row.id)),
+                        _ => true,
+                    };
+            }
             OpcodeCommand::Insert { after, .. } | OpcodeCommand::Paste { after, .. } => {
                 return after
                     .as_ref()
@@ -275,6 +318,7 @@ impl OpcodePanel {
                     });
                 })
             };
+            let group = panel.rows.ids.len() > 1 && panel.rows.contains(&target);
             let enabled = panel.accepts_transfer(&from, window, cx);
             let command = |action, label, available| {
                 transfer::item(
@@ -289,26 +333,42 @@ impl OpcodePanel {
             let remove = item(
                 "opcode-remove",
                 "Remove",
-                OpcodeCommand::Remove(target.clone()),
+                if group {
+                    OpcodeCommand::RemoveMany(panel.rows.ids.clone())
+                } else {
+                    OpcodeCommand::Remove(target.clone())
+                },
             );
             let export = (view.clone(), from.clone(), target.clone());
             let available = Clipboard::read(cx).is_some();
-            menu.min_w(window.rem_size() * rem_value(176.))
+            let menu = menu
+                .min_w(window.rem_size() * rem_value(176.))
                 .item(item(
                     "opcode-move-up",
                     "Push Up",
-                    OpcodeCommand::MoveUp(target.clone()),
+                    if group {
+                        OpcodeCommand::MoveUpMany(panel.rows.ids.clone())
+                    } else {
+                        OpcodeCommand::MoveUp(target.clone())
+                    },
                 ))
                 .item(item(
                     "opcode-move-down",
                     "Push Down",
-                    OpcodeCommand::MoveDown(target.clone()),
+                    if group {
+                        OpcodeCommand::MoveDownMany(panel.rows.ids.clone())
+                    } else {
+                        OpcodeCommand::MoveDown(target.clone())
+                    },
                 ))
                 .separator()
-                .item(command(Transfer::Copy, "Copy", true))
-                .item(command(Transfer::Cut, "Cut", true))
-                .item(command(Transfer::Paste, "Paste", available))
-                .item(item(
+                .item(command(Transfer::Copy, "Copy", !group))
+                .item(command(Transfer::Cut, "Cut", !group))
+                .item(command(Transfer::Paste, "Paste", available));
+            let menu = if group {
+                menu
+            } else {
+                menu.item(item(
                     "opcode-duplicate",
                     "Duplicate",
                     OpcodeCommand::Duplicate(target.clone()),
@@ -328,8 +388,8 @@ impl OpcodePanel {
                     menu.item(option(false, "Blue UDO (.blueUDO)"))
                         .item(option(true, "Csound UDO (.udo)"))
                 })
-                .separator()
-                .item(remove)
+            };
+            menu.separator().item(remove)
         })
     }
 }

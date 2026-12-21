@@ -33,11 +33,11 @@ impl Draft {
             return;
         }
         match event {
-            OpcodeEvent::Select { id, from }
-                if view.read(cx).accepts_selection(id, from, window, cx)
+            OpcodeEvent::Select { rows, from }
+                if view.read(cx).accepts_selection(rows, from, window, cx)
                     && self.settle_opcode(window, cx) =>
             {
-                view.update(cx, |view, cx| view.select(id, window, cx));
+                view.update(cx, |view, cx| view.select_rows(rows, window, cx));
             }
             OpcodeEvent::Commit { from } if view.read(cx).accepts_commit(from, window, cx) => {
                 self.settle_opcode(window, cx);
@@ -45,7 +45,10 @@ impl Draft {
             OpcodeEvent::Command { action, from }
                 if view.read(cx).accepts_command(action, from, window, cx) =>
             {
-                if matches!(action, OpcodeCommand::Remove(_)) {
+                if matches!(
+                    action,
+                    OpcodeCommand::Remove(_) | OpcodeCommand::RemoveMany(_)
+                ) {
                     self.confirm_opcode_removal(view, action, from, window, cx);
                 } else {
                     self.apply_opcode_list(view, action, from, window, cx);
@@ -124,7 +127,7 @@ impl Draft {
         let PreparedList { edit, select, cut } = match list_edit(
             state,
             action,
-            from.selected_key(),
+            from.add_anchor(state),
             &self.candidate,
             Some(&self.target),
         ) {
@@ -146,6 +149,9 @@ impl Draft {
             return;
         }
         self.clear_opcode_error(cx);
+        if action.moves_group() {
+            view.update(cx, |view, cx| view.reset_group_anchor(cx));
+        }
         if let Some(payload) = cut {
             payload.publish(cx);
         }
@@ -171,7 +177,9 @@ impl Draft {
                             .insert(row.id.clone(), format!("effect-opcode@{step}:{offset}"));
                     }
                 }
-                view.update(cx, |view, cx| view.select(&id, window, cx));
+                view.update(cx, |view, cx| {
+                    view.select_edited_range(index, inserted, window, cx)
+                });
             }
         }
     }
@@ -192,9 +200,6 @@ impl Draft {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let OpcodeCommand::Remove(id) = action else {
-            return;
-        };
         if view.read(cx).dirty(cx) {
             self.error(
                 "Apply the pending UDO edit or press Escape before removing a definition.",
@@ -202,22 +207,18 @@ impl Draft {
             );
             return;
         }
-        let Some(row) = view
+        let Some(title) = view
             .read(cx)
             .state()
-            .and_then(|state| state.opcodes.iter().find(|row| &row.id == id))
+            .and_then(|state| action.removal_title(state))
         else {
             return;
         };
-        let title = format!(
-            "Remove {} ({}, {} → {})?",
-            row.name, row.style, row.inputs, row.out_types
-        );
         self.removing_opcode = true;
         let reply = window.prompt(
             PromptLevel::Warning,
             &title,
-            Some("Remove this definition from the effect draft?"),
+            Some("Remove the selected definitions from the effect draft?"),
             &["Cancel", "Remove"],
             cx,
         );

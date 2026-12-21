@@ -71,8 +71,8 @@ pub use mixer::{
 };
 mod opcode;
 pub use opcode::{
-    OpcodeDefinition, ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodePatch,
-    ProjectOpcodeSnapshot, ProjectOpcodeState, ProjectOpcodeStyle,
+    OpcodeDefinition, ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeMoveDirection,
+    ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState, ProjectOpcodeStyle,
 };
 mod properties;
 pub use properties::{

@@ -81,7 +81,10 @@ impl OpcodePanel {
             Ok(definition) => {
                 self.request_command(
                     OpcodeCommand::Paste {
-                        after: self.selected_key().map(str::to_owned),
+                        after: self
+                            .state()
+                            .and_then(|state| scope.add_anchor(state))
+                            .map(str::to_owned),
                         definition: Box::new(definition),
                     },
                     window,
@@ -123,7 +126,12 @@ impl OpcodePanel {
         if self.table_focus.is_focused(window)
             && let Some(from) = self.command_scope(window, cx)
         {
-            self.transfer(command, self.selected_key(), &from, window, cx);
+            let target = if matches!(command, Transfer::Paste) {
+                self.state().and_then(|state| from.add_anchor(state))
+            } else {
+                self.selected_key()
+            };
+            self.transfer(command, target, &from, window, cx);
             cx.stop_propagation();
         }
     }
@@ -153,6 +161,9 @@ impl OpcodePanel {
                 }
             }
             Transfer::Cut | Transfer::Copy | Transfer::Export(_) => {
+                if self.rows.ids.len() > 1 {
+                    return;
+                }
                 let Some(row) = self.state().and_then(|state| {
                     state
                         .opcodes

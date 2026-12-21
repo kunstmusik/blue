@@ -1,7 +1,7 @@
 //! Guard destructive declarations without executing project code. A token use
 //! cannot assign an overload safely, so protect every same-name definition.
 use super::{
-    Opcode, OpcodeList,
+    Opcode, OpcodeList, OpcodeOwner,
     names::{
         AssignmentCandidate, AuthoredBindings, BindingOwner, active_code, affected_machine_exports,
         authored_bindings,
@@ -24,8 +24,13 @@ pub(super) fn guard(
 ) -> Result<(), EditError> {
     let old = project.opcodes.0[selected].name.trim();
     let mut scan = References::new(old, renamed_to);
-    scan.code(&project.global_orc);
     scan.other_definitions(&project.opcodes, selected, replacement);
+    scan_project_consumers(project, &mut scan);
+    scan.check()
+}
+
+fn scan_project_consumers(project: &BlueData, scan: &mut References<'_>) {
+    scan.code(&project.global_orc);
     for assignment in project.assignment.iter() {
         scan.instrument(&assignment.instrument, Some(assignment));
     }
@@ -45,7 +50,44 @@ pub(super) fn guard(
             }
         }
     }
-    scan.check()
+}
+
+pub(super) fn guard_group_removal(
+    owner: &OpcodeOwner<'_>,
+    candidate: &OpcodeList,
+    names: HashSet<&str>,
+) -> Result<(), EditError> {
+    for name in names {
+        let mut scan = References::new(name, None);
+        scan.list(candidate);
+        match owner {
+            OpcodeOwner::Project(project) => scan_project_consumers(project, &mut scan),
+            OpcodeOwner::Instrument { project, slot } => {
+                let assignment = &project.assignment.iter().as_slice()[*slot];
+                scan.instrument_code(&assignment.instrument, Some(assignment));
+                if assignment.enabled && !has_name(&project.opcodes, name) {
+                    guard_export(project, Some(*slot), name)?;
+                }
+            }
+            OpcodeOwner::Machine {
+                project,
+                instrument,
+            } => {
+                scan.instrument_code(instrument, None);
+                if !has_name(&project.opcodes, name) {
+                    guard_projected_export(
+                        project,
+                        None,
+                        name,
+                        Some(Projection::List(&instrument.opcodes, candidate)),
+                    )?;
+                }
+            }
+            OpcodeOwner::Effect { effect, .. } => visit_effect_code(effect, |code| scan.code(code)),
+        }
+        scan.check()?;
+    }
+    Ok(())
 }
 
 pub(super) fn guard_instrument(
@@ -99,7 +141,12 @@ pub(super) fn guard_machine_aliases(
     candidate: &OpcodeList,
 ) -> Result<(), EditError> {
     for name in affected_machine_exports(project, current, candidate) {
-        guard_export(project, None, name.trim())?;
+        guard_projected_export(
+            project,
+            None,
+            name.trim(),
+            Some(Projection::List(current, candidate)),
+        )?;
     }
     Ok(())
 }
@@ -239,6 +286,7 @@ pub(super) fn guard_project_insert_aliases(
         authored_bindings(project, &project.opcodes, None, None),
         authored_bindings(project, candidate, None, None),
         None,
+        Some(Projection::List(&project.opcodes, candidate)),
     )
 }
 
@@ -257,6 +305,12 @@ pub(super) fn guard_instrument_aliases(
             None,
         ),
         None,
+        Some(Projection::List(
+            &project.assignment.iter().as_slice()[owner_slot]
+                .instrument
+                .opcodes,
+            candidate,
+        )),
     )
 }
 
@@ -286,7 +340,7 @@ pub(in crate::project) fn guard_inserted_instrument_opcodes(
             guard_project_insert(project, name)?;
         }
     }
-    compare_bindings(project, before, after, None)
+    compare_bindings(project, before, after, None, None)
 }
 
 pub(in crate::project) fn guard_removed_instrument_opcodes(
@@ -309,6 +363,7 @@ pub(in crate::project) fn guard_removed_instrument_opcodes(
             None,
         ),
         Some(slot),
+        None,
     )
 }
 
@@ -317,12 +372,48 @@ pub(in crate::project) fn guard_effect_aliases(
     location: MixerEntryLocation,
     candidate: &Effect,
 ) -> Result<(), EditError> {
+    let original = effect_at(project, location);
     compare_bindings(
         project,
         authored_bindings(project, &project.opcodes, None, None),
         authored_bindings(project, &project.opcodes, None, Some((location, candidate))),
         None,
+        original.map(|effect| Projection::Effect(effect, candidate)),
     )
+}
+
+fn effect_at(project: &BlueData, location: MixerEntryLocation) -> Option<&Effect> {
+    let (_, channel) = project
+        .mixer
+        .channels()
+        .find(|(slot, _)| *slot == location.channel)?;
+    let Entry::Effect(effect) = channel.chains[location.tap.slot()].get(location.index)? else {
+        return None;
+    };
+    Some(effect)
+}
+
+// Substitute the edited owner when scanning surviving authored references.
+#[derive(Clone, Copy)]
+enum Projection<'a> {
+    List(&'a OpcodeList, &'a OpcodeList),
+    Effect(&'a Effect, &'a Effect),
+}
+
+fn projected<'a>(list: &'a OpcodeList, projection: Option<Projection<'a>>) -> &'a OpcodeList {
+    match projection {
+        Some(Projection::List(original, candidate)) if std::ptr::eq(original, list) => candidate,
+        _ => list,
+    }
+}
+
+fn projected_effect<'a>(effect: &'a Effect, projection: Option<Projection<'a>>) -> &'a Effect {
+    match projection {
+        Some(Projection::Effect(original, candidate)) if std::ptr::eq(original, effect) => {
+            candidate
+        }
+        _ => effect,
+    }
 }
 
 fn compare_bindings(
@@ -330,6 +421,7 @@ fn compare_bindings(
     before: AuthoredBindings,
     after: AuthoredBindings,
     removed_assignment: Option<usize>,
+    projection: Option<Projection<'_>>,
 ) -> Result<(), EditError> {
     // Equivalent bodies can induce A → B and an unrelated name collision
     // B → C. Sequential compiler replacement would call C instead of A.
@@ -346,7 +438,8 @@ fn compare_bindings(
                 BindingOwner::Assignment(slot) if Some(slot) == removed_assignment => continue,
                 BindingOwner::Assignment(slot) => {
                     let assignment = &project.assignment.iter().as_slice()[slot];
-                    callers.instrument(&assignment.instrument, Some(assignment));
+                    callers.instrument_code(&assignment.instrument, Some(assignment));
+                    callers.list(projected(&assignment.instrument.opcodes, projection));
                 }
                 BindingOwner::Track(slot) => {
                     if let Some((_, instrument)) = project.score.track_instruments().nth(slot) {
@@ -354,19 +447,22 @@ fn compare_bindings(
                     }
                 }
                 BindingOwner::Effect(location) => {
-                    if let Some((_, channel)) = project
-                        .mixer
-                        .channels()
-                        .find(|(slot, _)| *slot == location.channel)
-                        && let Some(Entry::Effect(effect)) =
-                            channel.chains[location.tap.slot()].get(location.index)
-                    {
-                        callers.effect(effect);
+                    if let Some(effect) = effect_at(project, location) {
+                        callers.effect(projected_effect(effect, projection));
                     }
                 }
             }
             callers.check()?;
-            guard_export(project, removed_assignment, name)?;
+            guard_projected_export(project, removed_assignment, name, projection)?;
+        }
+    }
+    // Literal callers of a compiler-generated name cannot be rewritten
+    // using the moved owner's local declarations.
+    for (name, old) in &before.generated {
+        if let Some(new) = after.generated.get(name)
+            && !super::names::equivalent(old, new)
+        {
+            guard_projected_export(project, removed_assignment, name, projection)?;
         }
     }
     let mut surviving = HashMap::new();
@@ -377,7 +473,7 @@ fn compare_bindings(
     for (name, owner) in &before.exports {
         let name = name.trim();
         if !name.is_empty() && checked.insert(name) && surviving.get(name) != Some(owner) {
-            guard_export(project, removed_assignment, name)?;
+            guard_projected_export(project, removed_assignment, name, projection)?;
         }
     }
     Ok(())
@@ -502,14 +598,25 @@ fn guard_export(
     owner_slot: Option<usize>,
     name: &str,
 ) -> Result<(), EditError> {
+    guard_projected_export(project, owner_slot, name, None)
+}
+
+fn guard_projected_export(
+    project: &BlueData,
+    owner_slot: Option<usize>,
+    name: &str,
+    projection: Option<Projection<'_>>,
+) -> Result<(), EditError> {
     let mut scan = References::new(name, None);
     scan.code(&project.global_orc);
-    scan.list(&project.opcodes);
+    scan.list(projected(&project.opcodes, projection));
     let mut instrument = |voice: &GenericInstrument, assignment: Option<&Assignment>| {
-        if has_name(&voice.opcodes, name) {
-            scan.list_defaults(&voice.opcodes);
+        let opcodes = projected(&voice.opcodes, projection);
+        if has_name(opcodes, name) {
+            scan.list_defaults(opcodes);
         } else {
-            scan.instrument(voice, assignment);
+            scan.instrument_code(voice, assignment);
+            scan.list(opcodes);
         }
     };
     for (slot, assignment) in project.assignment.iter().enumerate() {
@@ -529,6 +636,7 @@ fn guard_export(
     for (_, channel) in project.mixer.channels() {
         for entry in channel.chains.iter().flatten() {
             if let Entry::Effect(effect) = entry {
+                let effect = projected_effect(effect, projection);
                 if has_name(&effect.opcodes, name) {
                     scan.list_defaults(&effect.opcodes);
                 } else {
@@ -537,6 +645,12 @@ fn guard_export(
             }
         }
     }
+    scan.check()
+}
+
+pub(super) fn guard_order_inversion(before: &Opcode, after: &Opcode) -> Result<(), EditError> {
+    let mut scan = References::new(before.name.trim(), None);
+    scan.definition(after);
     scan.check()
 }
 

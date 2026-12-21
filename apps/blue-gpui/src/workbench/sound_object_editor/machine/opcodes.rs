@@ -2,7 +2,7 @@
 use super::*;
 use crate::workbench::{
     opcode_drafts::{PreparedList, list_edit},
-    opcodes::{OpcodeEvent, OpcodePanel},
+    opcodes::{OpcodeEvent, OpcodePanel, OpcodeRows},
 };
 use std::cell::Cell;
 
@@ -63,7 +63,7 @@ impl SoundObjectEditor {
 
     pub(super) fn sync_machine_opcodes(
         &mut self,
-        selected: Option<&str>,
+        selected: Option<&OpcodeRows>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -93,10 +93,10 @@ impl SoundObjectEditor {
                 cx,
             )
         });
-        if let Some(id) =
-            selected.or_else(|| state.binding.sound.opcodes.first().map(|op| op.id.as_str()))
-        {
-            panel.update(cx, |panel, cx| panel.select(id, window, cx));
+        if let Some(rows) = selected {
+            panel.update(cx, |panel, cx| panel.select_rows(rows, window, cx));
+        } else if let Some(first) = state.binding.sound.opcodes.first() {
+            panel.update(cx, |panel, cx| panel.select(&first.id, window, cx));
         }
         let events = crate::workbench::listeners::listen(
             cx,
@@ -138,13 +138,13 @@ impl SoundObjectEditor {
         };
         let inspector = panel.read(cx);
         match event {
-            OpcodeEvent::Select { id, from }
-                if inspector.accepts_selection(id, from, window, cx) =>
+            OpcodeEvent::Select { rows, from }
+                if inspector.accepts_selection(rows, from, window, cx) =>
             {
                 if inspector.dirty(cx) {
                     self.report("Apply or cancel the pending UDO edit first.".into(), cx);
                 } else {
-                    panel.update(cx, |panel, cx| panel.select(id, window, cx));
+                    panel.update(cx, |panel, cx| panel.select_rows(rows, window, cx));
                 }
             }
             OpcodeEvent::Commit { from } if inspector.accepts_commit(from, window, cx) => {
@@ -163,7 +163,7 @@ impl SoundObjectEditor {
                 let result = list_edit(
                     state,
                     action,
-                    from.selected_key(),
+                    from.add_anchor(state),
                     document,
                     Some(&scope.binding.target),
                 );
@@ -188,7 +188,8 @@ impl SoundObjectEditor {
     pub(in crate::workbench) fn select_machine_opcode_after_edit(
         &mut self,
         target: &str,
-        slot: usize,
+        range: Option<(usize, usize)>,
+        moved_group: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -201,10 +202,6 @@ impl SoundObjectEditor {
         else {
             return;
         };
-        let Some(opcode) = scope.binding.sound.opcodes.get(slot) else {
-            return;
-        };
-        let id = opcode.id.clone();
         if !self.machine_scope_current(&scope, window, cx) {
             self.reset(window, cx, None);
         }
@@ -213,9 +210,14 @@ impl SoundObjectEditor {
             .as_ref()
             .and_then(|state| state.opcodes.as_ref())
         {
-            mount
-                .panel
-                .update(cx, |panel, cx| panel.select(&id, window, cx));
+            mount.panel.update(cx, |panel, cx| {
+                if moved_group {
+                    panel.reset_group_anchor(cx);
+                }
+                if let Some((first, count)) = range {
+                    panel.select_edited_range(first, count, window, cx);
+                }
+            });
         }
     }
 
@@ -326,6 +328,21 @@ xout kIn</codeBody><comments/></udo></opcodeList>
         });
         view.run_until_parked();
         assert!(view.debug_bounds("machine-apply").is_some());
+        let group = |view: &mut VisualTestContext| {
+            let first = view.debug_bounds("opcode-row-0").unwrap().center();
+            view.simulate_click(
+                first,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+            );
+            view.run_until_parked();
+        };
+        group(&mut view);
+        assert!(view.debug_bounds("opcode-code-editor").is_some());
+        assert!(view.debug_bounds("machine-apply").is_some());
+        assert!(cx.read(rows)[1].code.is_empty());
         click(&mut view, "machine-tab-interface");
         assert!(view.debug_bounds("machine-udo-editor").is_some());
         assert!(cx.read(rows)[1].code.is_empty());
@@ -359,6 +376,9 @@ xout kIn</codeBody><comments/></udo></opcodeList>
         assert_eq!(cx.read(rows)[1].id, fresh_id);
         assert_eq!(cx.read(rows)[0], original);
         assert!(view.debug_bounds("machine-apply").is_none());
+        group(&mut view);
+        assert!(view.debug_bounds("opcode-code-editor").is_none());
+        assert_eq!(cx.read(rows)[1].code, "; private source");
 
         view.dispatch_action(crate::UndoProject);
         view.run_until_parked();

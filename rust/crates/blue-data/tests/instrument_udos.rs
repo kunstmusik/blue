@@ -593,3 +593,71 @@ fn equivalent_body_cannot_give_an_exported_name_to_a_later_instrument() {
     let edit = command(&document, local(&target, text(&id, &project_code)));
     rejects(&mut document, edit, EditError::ProjectOpcodeReferenced);
 }
+
+#[test]
+fn grouped_edits_cannot_rebind_a_literal_generated_alias_within_one_owner() {
+    use blue_data::project::ProjectOpcodeMoveDirection;
+    let op = |name: &str, factor: usize| {
+        format!(
+            "<udo><style>CLASSIC</style><opcodeName>{name}</opcodeName><outTypes>k</outTypes>\
+         <inTypes>k</inTypes><codeBody>kIn xin\nxout kIn * {factor}</codeBody></udo>"
+        )
+    };
+    let xml = format!(
+        r#"<blueData version="2.10.1">
+        <opcodeList>{}{}</opcodeList>
+        <arrangement>
+          <instrumentAssignment arrangementId="1" isEnabled="true">
+            <instrument type="blue.orchestra.GenericInstrument">
+              <opcodeList>{}{}{}</opcodeList>
+            </instrument>
+          </instrumentAssignment>
+          <instrumentAssignment arrangementId="2" isEnabled="true">
+            <instrument type="blue.orchestra.GenericInstrument">
+              <instrumentText>kValue uniqueUDO0 1</instrumentText>
+            </instrument>
+          </instrumentAssignment>
+        </arrangement>
+        <score><soundObject type="blue.soundObject.PolyObject"><soundLayer/></soundObject></score>
+        </blueData>"#,
+        op("FirstGain", 1),
+        op("SecondGain", 2),
+        op("FirstGain", 10),
+        op("SecondGain", 20),
+        op("LastGain", 30)
+    );
+    let mut document = load(&xml);
+    let target = owner(&document, "1");
+    let rows = definitions(&document, &target);
+    assert!(
+        document
+            .to_disk_csd()
+            .unwrap()
+            .contains("opcode uniqueUDO0,k,k")
+    );
+    let moving = ProjectOpcodeEdit::MoveMany {
+        ids: vec![rows[1].id.clone(), rows[2].id.clone()],
+        direction: ProjectOpcodeMoveDirection::Up,
+    };
+    let removing = ProjectOpcodeEdit::RemoveMany {
+        ids: vec![rows[0].id.clone(), rows[2].id.clone()],
+    };
+    for edit in [moving, removing] {
+        let operation = command(&document, local(&target, edit));
+        rejects(&mut document, operation, EditError::ProjectOpcodeReferenced);
+    }
+    // Authored calls are rewritten at compilation and need no literal alias guard.
+    let mut independent = load(&xml.replace("kValue uniqueUDO0 1", "; kValue uniqueUDO0 1"));
+    let target = owner(&independent, "1");
+    let rows = definitions(&independent, &target);
+    apply(
+        &mut independent,
+        local(
+            &target,
+            ProjectOpcodeEdit::MoveMany {
+                ids: vec![rows[1].id.clone(), rows[2].id.clone()],
+                direction: ProjectOpcodeMoveDirection::Up,
+            },
+        ),
+    );
+}

@@ -311,3 +311,141 @@ fn transfers_cannot_take_an_existing_opcode_binding() {
     assert!(csd.contains("opcode ToneGain(aSignal):a\n    aOut = aSignal * 3"));
     assert!(csd.contains("opcode uniqueUDO0,a,a\n\naSignal xin\naOut = aSignal * 0.25"));
 }
+
+#[test]
+fn default_instruments_add_and_import_with_stable_independent_assignments() {
+    use ArrangementActionKind as Kind;
+    let xml = XML.replace(
+        "</arrangement>",
+        r#"</arrangement><mixer><channelList list="channels">
+        <channel association="3"><name>Reserved</name></channel>
+        </channelList></mixer>"#,
+    );
+    for (edit, kind, name) in [
+        (
+            ArrangementEdit::Add {},
+            "blue.orchestra.GenericInstrument",
+            "untitled",
+        ),
+        (
+            ArrangementEdit::AddBsb {},
+            "blue.orchestra.BlueSynthBuilder",
+            "untitled",
+        ),
+        (
+            ArrangementEdit::AddPython {},
+            "blue.orchestra.PythonInstrument",
+            "PythonInstrument",
+        ),
+        (
+            ArrangementEdit::AddJavaScript {},
+            "blue.orchestra.JavaScriptInstrument",
+            "JavaScriptInstrument",
+        ),
+        (
+            ArrangementEdit::AddBlueX7 {},
+            "blue.orchestra.BlueX7",
+            "BlueX7",
+        ),
+    ] {
+        let mut doc = load(&xml);
+        let original = doc.instrument_targets();
+        let before = save(&doc);
+        let original_state = doc.history_state();
+        let added = apply(&mut doc, edit);
+        let added_row = target(&doc, "4");
+        assert_eq!((added_row.kind, added_row.name.as_str()), (kind, name));
+        assert!(added_row.enabled);
+        assert_eq!(added.kind, change(&added_row.id, Kind::Add));
+        assert_eq!(&doc.instrument_targets()[..2], original);
+        let exported = doc.copy_library_instrument(&added_row.id).unwrap();
+        let after_add = save(&doc);
+
+        let imported = apply(&mut doc, import(&original[0].id, exported.xml()));
+        let imported_row = target(&doc, "5");
+        assert_eq!(imported.kind, change(&imported_row.id, Kind::Import));
+        assert_eq!(
+            (imported_row.kind, imported_row.name.as_str()),
+            (kind, name)
+        );
+        assert!(imported_row.enabled);
+        assert_ne!(imported_row.id, added_row.id);
+        let rows = [
+            original[0].clone(),
+            imported_row.clone(),
+            original[1].clone(),
+            added_row.clone(),
+        ];
+        assert_eq!(doc.instrument_targets(), rows);
+        assert_eq!(
+            doc.copy_library_instrument(&added_row.id).unwrap(),
+            exported
+        );
+        let saved = save(&doc);
+        let reopened = load(&saved);
+        assert_eq!(save(&reopened), saved);
+        assert_eq!(
+            reopened
+                .instrument_targets()
+                .iter()
+                .map(|row| row.arrangement_id.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "5", "2", "4"]
+        );
+        assert_eq!(target(&reopened, "5").kind, kind);
+
+        let redo_import = doc.replay(&imported.inverse).unwrap();
+        assert_eq!(redo_import.kind, change(&imported_row.id, Kind::Remove));
+        assert_eq!(save(&doc), after_add);
+        let redo_add = doc.replay(&added.inverse).unwrap();
+        assert_eq!(redo_add.kind, change(&added_row.id, Kind::Remove));
+        assert_eq!(save(&doc), before);
+        assert_eq!(doc.history_state(), original_state);
+        assert!(doc.assignment_key(&imported_row.id).is_none());
+        assert_eq!(doc.replay(&redo_add.inverse).unwrap().kind, added.kind);
+        assert_eq!(
+            doc.replay(&redo_import.inverse).unwrap().kind,
+            imported.kind
+        );
+        assert_eq!(doc.instrument_targets(), rows);
+        assert_eq!(save(&doc), saved);
+    }
+}
+
+#[test]
+fn reserved_ids_block_clipboard_paste_at_the_anchor_but_allow_file_import() {
+    let xml = XML
+        .replace(r#"arrangementId="2""#, r#"arrangementId="3""#)
+        .replace("i2 0.4 0.2", "i3 0.4 0.2")
+        .replace(
+            "</arrangement>",
+            r#"</arrangement><mixer><channelList list="channels">
+            <channel association="2"><name>Reserved</name></channel>
+            </channelList></mixer>"#,
+        );
+    let mut doc = load(&xml);
+    let anchor = target(&doc, "1").id;
+    let clipboard = doc.copy_library_instrument(&anchor).unwrap();
+    let added = apply(&mut doc, ArrangementEdit::Add {});
+    let redo = doc.replay(&added.inverse).unwrap();
+    assert!(!doc.can_insert_instrument_after(Some(&anchor)));
+    let paste = command(
+        &doc,
+        ArrangementEdit::Paste {
+            insert_after: Some(anchor.clone()),
+            clipboard: clipboard.clone(),
+        },
+    );
+    rejects(&mut doc, paste, EditError::NoAvailableArrangementId);
+    let reapplied = doc.replay(&redo.inverse).unwrap();
+    assert_eq!(reapplied.kind, added.kind);
+    doc.replay(&reapplied.inverse).unwrap();
+
+    let imported = apply(&mut doc, import(&anchor, clipboard.xml()));
+    let new_row = target(&doc, "4");
+    assert_eq!(doc.instrument_targets()[1], new_row);
+    assert_eq!(
+        imported.kind,
+        change(&new_row.id, ArrangementActionKind::Import)
+    );
+}

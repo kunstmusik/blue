@@ -1387,3 +1387,31 @@ Blue SHALL support replacement from a single SoundObject in the clipboard and pa
 
 - **WHEN** the destination does not accept the content or an identity reference cannot be resolved
 - **THEN** no existing object is removed
+
+### Requirement: Arrangement additions and transfer destinations
+
+Blue SHALL preserve the observed assignment order, numbering, identity and reference rules when adding, pasting or importing into the Orchestra.
+
+#### Scenario: No available slot
+
+- **WHEN** a paste requires a numeric ID between contiguous assignments
+- **THEN** the operation fails without changing the destination or clipboard
+
+#### Scenario: Import at an anchor
+
+- **WHEN** a valid import targets an existing row
+- **THEN** the new row has an independent identity and undo restores the previous order
+
+### Requirement: Specialized instrument editing and library round trips
+
+Blue SHALL verify Generic, BlueSynthBuilder, BlueX7, Python and JavaScript instruments through their respective editing and resource transfer paths.
+
+#### Scenario: Independent paste
+
+- **WHEN** a rich resource transfers to another owner
+- **THEN** the source stays unchanged and copied identities and references remain valid
+
+#### Scenario: Rejected transfer
+
+- **WHEN** a destination constraint fails
+- **THEN** the arrangement and prior history remain recoverable

@@ -31,6 +31,9 @@ pub(super) enum BindingOwner {
 pub(super) struct AuthoredBindings {
     pub overload_aliases: HashMap<(BindingOwner, String), Vec<String>>,
     pub exports: Vec<(String, Option<BindingOwner>)>,
+    // A generated spelling can survive a reorder but refer to a different
+    // definition in the same owner. Keep only those emitted declarations.
+    pub generated: HashMap<String, Opcode>,
     // Source, intermediate and final spelling within one owner. The
     // compiler retains historical sequential aliases on load and render.
     pub chains: HashSet<(BindingOwner, String, String, String)>,
@@ -142,6 +145,12 @@ pub(super) fn authored_bindings(
             }
         }
     }
+    bindings.generated = master
+        .0
+        .into_iter()
+        .filter(|opcode| is_generated_alias(&opcode.name))
+        .map(|opcode| (opcode.name.clone(), opcode))
+        .collect();
     bindings
 }
 
@@ -179,7 +188,7 @@ impl AuthoredBindings {
     }
 }
 
-fn equivalent(a: &Opcode, b: &Opcode) -> bool {
+pub(super) fn equivalent(a: &Opcode, b: &Opcode) -> bool {
     if a.modern != b.modern || a.code != b.code || a.inputs != b.inputs {
         return false;
     }
@@ -309,7 +318,7 @@ pub(super) fn affected_machine_exports(
             {
                 continue;
             }
-            if !to.iter().any(|row| row.name == op.name) {
+            if is_generated_alias(&op.name) || !to.iter().any(|row| row.name == op.name) {
                 affected.insert(op.name.clone());
             }
             for voice in &voices {

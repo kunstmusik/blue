@@ -16,7 +16,10 @@ use crate::project::{
     valid_text,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, mem};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE", try_from = "String")]
@@ -34,6 +37,25 @@ impl TryFrom<String> for ProjectOpcodeStyle {
             "CLASSIC" => Ok(Self::Classic),
             "MODERN" => Ok(Self::Modern),
             _ => Err("Expected CLASSIC or MODERN project UDO style"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", try_from = "String")]
+pub enum ProjectOpcodeMoveDirection {
+    Up,
+    Down,
+}
+
+impl TryFrom<String> for ProjectOpcodeMoveDirection {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "up" => Ok(Self::Up),
+            "down" => Ok(Self::Down),
+            _ => Err("Expected up or down for moving UDOs"),
         }
     }
 }
@@ -113,6 +135,13 @@ pub enum ProjectOpcodeEdit {
     Remove {
         id: String,
     },
+    MoveMany {
+        ids: Vec<String>,
+        direction: ProjectOpcodeMoveDirection,
+    },
+    RemoveMany {
+        ids: Vec<String>,
+    },
 }
 
 impl ProjectOpcodeEdit {
@@ -122,7 +151,10 @@ impl ProjectOpcodeEdit {
 
     /// Remap an authored row ID or insertion anchor. Add without an
     /// anchor does not carry a target.
-    pub fn map_target<E>(&mut self, map: impl FnOnce(&str) -> Result<String, E>) -> Result<(), E> {
+    pub fn map_target<E>(
+        &mut self,
+        mut map: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<(), E> {
         let target = match self {
             Self::Add {
                 after: Some(after), ..
@@ -131,6 +163,10 @@ impl ProjectOpcodeEdit {
                 after: Some(after), ..
             } => after,
             Self::Add { after: None, .. } | Self::Insert { after: None, .. } => return Ok(()),
+            Self::MoveMany { ids, .. } | Self::RemoveMany { ids } => {
+                *ids = ids.iter().map(|id| map(id)).collect::<Result<_, _>>()?;
+                return Ok(());
+            }
             Self::Edit { id, .. }
             | Self::Convert { id, .. }
             | Self::Duplicate { id }
@@ -162,6 +198,8 @@ impl ProjectOpcodeEdit {
             Self::Duplicate { .. } => ("Duplicate Project UDO", "Duplicate Instrument UDO"),
             Self::Move { .. } => ("Move Project UDO", "Move Instrument UDO"),
             Self::Remove { .. } => ("Remove Project UDO", "Remove Instrument UDO"),
+            Self::MoveMany { .. } => ("Move Project UDOs", "Move Instrument UDOs"),
+            Self::RemoveMany { .. } => ("Remove Project UDOs", "Remove Instrument UDOs"),
         }
     }
 }
@@ -208,6 +246,8 @@ pub(in crate::project) enum OpcodeListAction {
         definitions: Vec<Opcode>,
     },
     RemoveMany(Vec<NodeId>),
+    RestoreMany(Vec<(usize, NodeId, Opcode)>),
+    Reorder(Vec<NodeId>),
     Remove(NodeId),
     Move {
         key: NodeId,
@@ -259,6 +299,12 @@ impl OpcodeOwner<'_> {
         keys: &[NodeId],
         id: &str,
     ) -> Result<(NodeId, usize), EditError> {
+        let (key, missing) = self.resolve_key(document, id)?;
+        let slot = keys.iter().position(|&id| id == key).ok_or(missing)?;
+        Ok((key, slot))
+    }
+
+    fn resolve_key(&self, document: &str, id: &str) -> Result<(NodeId, EditError), EditError> {
         let (prefix, invalid, missing) = match self {
             Self::Project(_) => (
                 PREFIX,
@@ -285,8 +331,7 @@ impl OpcodeOwner<'_> {
             .strip_prefix(prefix)
             .and_then(|id| target_key(document, id))
             .ok_or(invalid)?;
-        let slot = keys.iter().position(|&id| id == key).ok_or(missing)?;
-        Ok((key, slot))
+        Ok((key, missing))
     }
 
     fn guard(
@@ -364,6 +409,88 @@ impl OpcodeOwner<'_> {
             }
             _ => Ok(()),
         }
+    }
+
+    fn group_slots(
+        &self,
+        document: &str,
+        keys: &[NodeId],
+        ids: &[String],
+    ) -> Result<Vec<usize>, EditError> {
+        if ids.is_empty() || ids.len() > keys.len() {
+            return Err(EditError::InvalidProjectOpcodePosition);
+        }
+        let positions: HashMap<_, _> = keys
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(slot, key)| (key, slot))
+            .collect();
+        let mut slots = ids
+            .iter()
+            .map(|id| {
+                let (key, missing) = self.resolve_key(document, id)?;
+                positions.get(&key).copied().ok_or(missing)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        slots.sort_unstable();
+        if slots.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(EditError::InvalidProjectOpcodePosition);
+        }
+        Ok(slots)
+    }
+
+    fn group_aliases(&self, candidate: &OpcodeList) -> Result<(), EditError> {
+        match self {
+            Self::Project(project) => references::guard_project_insert_aliases(project, candidate),
+            Self::Instrument { project, slot }
+                if project.assignment.iter().as_slice()[*slot].enabled =>
+            {
+                references::guard_instrument_aliases(project, *slot, candidate)
+            }
+            Self::Machine {
+                project,
+                instrument,
+            } => references::guard_machine_aliases(project, &instrument.opcodes, candidate),
+            _ => Ok(()),
+        }
+    }
+
+    fn prepare_group_move(
+        &self,
+        keys: &[NodeId],
+        mut slots: Vec<usize>,
+        direction: ProjectOpcodeMoveDirection,
+    ) -> Result<Option<OpcodeListAction>, EditError> {
+        use ProjectOpcodeMoveDirection::{Down, Up};
+        if (direction == Up && slots[0] == 0)
+            || (direction == Down && slots.last() == Some(&(keys.len() - 1)))
+        {
+            return Ok(None);
+        }
+        if direction == Down {
+            slots.reverse();
+        }
+        let rows = &self.opcodes().0;
+        let mut order: Vec<_> = (0..rows.len()).collect();
+        for slot in slots {
+            let left = if direction == Up { slot - 1 } else { slot };
+            let right = left + 1;
+            let before = order[left];
+            let after = order[right];
+            references::guard_order_inversion(&rows[before], &rows[after])?;
+            if matches!(self, Self::Instrument { .. } | Self::Machine { .. })
+                && rows[before].name.trim() == rows[after].name.trim()
+            {
+                self.guard(before, Some(&rows[before]), None)?;
+            }
+            order.swap(left, right);
+        }
+        let candidate = OpcodeList(order.iter().map(|&index| rows[index].clone()).collect());
+        self.group_aliases(&candidate)?;
+        Ok(Some(OpcodeListAction::Reorder(
+            order.into_iter().map(|index| keys[index]).collect(),
+        )))
     }
 
     fn guard_insert_name(&self, name: &str) -> Result<(), EditError> {
@@ -571,6 +698,27 @@ impl OpcodeOwner<'_> {
                 })?;
                 OpcodeListAction::Remove(key)
             }
+            ProjectOpcodeEdit::MoveMany { ids, direction } => {
+                return self.prepare_group_move(
+                    keys,
+                    self.group_slots(document, keys, ids)?,
+                    *direction,
+                );
+            }
+            ProjectOpcodeEdit::RemoveMany { ids } => {
+                let slots = self.group_slots(document, keys, ids)?;
+                let names: HashSet<_> = slots.iter().map(|&slot| rows[slot].name.trim()).collect();
+                let candidate = OpcodeList(
+                    rows.iter()
+                        .enumerate()
+                        .filter(|(slot, _)| slots.binary_search(slot).is_err())
+                        .map(|(_, row)| row.clone())
+                        .collect(),
+                );
+                references::guard_group_removal(self, &candidate, names)?;
+                self.group_aliases(&candidate)?;
+                OpcodeListAction::RemoveMany(slots.into_iter().map(|slot| keys[slot]).collect())
+            }
             ProjectOpcodeEdit::Edit {
                 id,
                 name,
@@ -709,22 +857,35 @@ impl ProjectDocument {
 
 impl OpcodeListAction {
     /// Keep a removed spelling to detect uses introduced by later batch steps.
-    pub(in crate::project) fn retired_name<'a>(
+    pub(in crate::project) fn retired_names<'a>(
         &self,
         list: &'a OpcodeList,
         keys: &[NodeId],
-    ) -> Option<&'a str> {
+    ) -> Vec<&'a str> {
         let get = |key| {
             keys.iter()
                 .position(|&id| id == key)
                 .and_then(|slot| list.0.get(slot))
         };
         match self {
-            Self::Remove(key) => get(*key).map(|before| before.name.trim()),
+            Self::RemoveMany(removed) => {
+                let removed: HashSet<_> = removed.iter().copied().collect();
+                keys.iter()
+                    .zip(&list.0)
+                    .filter(|(key, _)| removed.contains(*key))
+                    .map(|(_, before)| before.name.trim())
+                    .collect()
+            }
+            Self::Remove(key) => get(*key)
+                .map(|before| before.name.trim())
+                .into_iter()
+                .collect(),
             Self::Replace { key, definition } => get(*key)
                 .filter(|before| before.name != definition.name)
-                .map(|before| before.name.trim()),
-            _ => None,
+                .map(|before| before.name.trim())
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -759,18 +920,67 @@ impl OpcodeListAction {
                 Self::RemoveMany(inserted.clone())
             }
             Self::RemoveMany(removed) => {
-                let slot = slot_of(removed[0])?;
-                let end = slot + removed.len();
-                if keys.get(slot..end) != Some(removed.as_slice()) {
+                let removed_len = removed.len();
+                let removed: HashSet<_> = removed.iter().copied().collect();
+                if removed.is_empty()
+                    || removed.len() != removed_len
+                    || keys.iter().filter(|key| removed.contains(*key)).count() != removed_len
+                {
                     return Err(EditError::HistoryStateMismatch);
                 }
-                let definitions = rows.drain(slot..end).collect();
-                let keys = keys.drain(slot..end).collect();
-                Self::InsertMany {
-                    slot,
-                    keys,
-                    definitions,
+                let mut detached = Vec::with_capacity(removed_len);
+                for (slot, (key, row)) in
+                    mem::take(keys).into_iter().zip(mem::take(rows)).enumerate()
+                {
+                    if removed.contains(&key) {
+                        detached.push((slot, key, row));
+                    } else {
+                        keys.push(key);
+                        rows.push(row);
+                    }
                 }
+                Self::RestoreMany(detached)
+            }
+            Self::RestoreMany(detached) => {
+                let mut present: HashSet<_> = keys.iter().copied().collect();
+                if detached.is_empty()
+                    || detached.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+                    || detached.iter().enumerate().any(|(index, (slot, key, _))| {
+                        *slot > keys.len() + index || !present.insert(*key)
+                    })
+                {
+                    return Err(EditError::HistoryStateMismatch);
+                }
+                let restored = detached.iter().map(|(_, key, _)| *key).collect();
+                let mut surviving = mem::take(keys).into_iter().zip(mem::take(rows));
+                let mut detached = mem::take(detached).into_iter().peekable();
+                for slot in 0..present.len() {
+                    let (key, row) = if detached.peek().is_some_and(|(at, ..)| *at == slot) {
+                        let (_, key, row) = detached.next().expect("validated removal slot");
+                        (key, row)
+                    } else {
+                        surviving.next().expect("validated survivor slot")
+                    };
+                    keys.push(key);
+                    rows.push(row);
+                }
+                Self::RemoveMany(restored)
+            }
+            Self::Reorder(order) => {
+                let expected: HashSet<_> = keys.iter().copied().collect();
+                let next: HashSet<_> = order.iter().copied().collect();
+                if keys.len() != order.len() || order.len() != next.len() || expected != next {
+                    return Err(EditError::HistoryStateMismatch);
+                }
+                let mut pending: HashMap<_, _> =
+                    keys.iter().copied().zip(mem::take(rows)).collect();
+                rows.extend(
+                    order
+                        .iter()
+                        .map(|key| pending.remove(key).expect("validated UDO permutation")),
+                );
+                mem::swap(keys, order);
+                return Ok(());
             }
             Self::Remove(key) => {
                 let slot = slot_of(*key)?;

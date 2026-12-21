@@ -408,3 +408,72 @@ test('converts one overload and rejects a default-losing conversion', options, (
   assert.deepEqual(project.projectOpcodeState(), defaulted);
   assert.equal(project.saveXml(), xml);
 });
+
+test(
+  'grouped UDO changes validate the full selection and invalidate only on publication',
+  options,
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const project = new BlueProject(bindings);
+    t.after(() => project.close());
+    assert.ok(project.load(readFileSync(fixture, 'utf8'), 'project-udos.blue', 'group').ok);
+    const state = () => project.projectOpcodeState();
+    const {
+      document,
+      opcodes: [first, second],
+    } = state();
+    const apply = (edit) =>
+      project.applyProjectOpcodeDefinition({ document, revision: state().revision, edit });
+    assert.ok(apply({ kind: 'duplicate', id: second.id }));
+    const before = state();
+    const copy = before.opcodes[2];
+    const ids = [second.id, first.id];
+    const pending = project.compile();
+    for (const invalid of [
+      null,
+      Array(1),
+      [null],
+      [1],
+      [{ toJSON: () => first.id }],
+      Object.assign([...ids], { toJSON: () => [] }),
+      Object.defineProperty([...ids], 0, {
+        get() {
+          throw new Error('unexpected getter');
+        },
+      }),
+    ]) {
+      assert.throws(() => apply({ kind: 'removeMany', ids: invalid }), TypeError);
+    }
+    for (const invalid of [[], [first.id, first.id], [first.id, 'missing']]) {
+      assert.throws(() => apply({ kind: 'removeMany', ids: invalid }));
+    }
+    assert.throws(() => apply({ kind: 'moveMany', ids, direction: 'left' }));
+    assert.equal(apply({ kind: 'moveMany', ids, direction: 'up' }), false);
+    assert.deepEqual(state(), before);
+    await pending;
+    const superseded = project.compile();
+    assert.ok(apply({ kind: 'moveMany', ids, direction: 'down' }));
+    await assert.rejects(superseded, { name: 'AbortError' });
+    assert.deepEqual(state().opcodes, [copy, first, second]);
+    assert.equal(state().revision, before.revision + 1);
+    assert.throws(
+      () =>
+        project.applyProjectOpcodeDefinition({
+          document,
+          revision: before.revision,
+          edit: { kind: 'removeMany', ids },
+        }),
+      /stale/i,
+    );
+    assert.ok(apply({ kind: 'removeMany', ids }));
+    assert.deepEqual(state().opcodes, [copy]);
+    assert.throws(() => apply({ kind: 'removeMany', ids: [copy.id, first.id] }));
+    const xml = project.saveXml();
+    assert.ok(project.load(xml, 'reopened.blue', 'reopened').ok);
+    assert.deepEqual(
+      state().opcodes.map((o) => o.name),
+      [copy.name],
+    );
+    assert.equal(project.saveXml(), xml);
+  },
+);

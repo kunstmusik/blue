@@ -1,8 +1,8 @@
 //! An independently owned UDO for clipboard and file exchange. Document
 //! identity and owner coordinates are deliberately absent from this payload.
 use super::{
-    Opcode, OpcodeOwner, ProjectOpcodeSnapshot, ProjectOpcodeStyle, csound_import, outputs,
-    signatures,
+    Opcode, OpcodeOwner, ProjectOpcodeSnapshot, ProjectOpcodeStyle, conversion, csound_import,
+    outputs, signatures,
 };
 use crate::project::{
     EditError, ProjectDocument,
@@ -133,6 +133,18 @@ impl OpcodeDefinition {
             &self.inputs,
             &self.code,
         )
+    }
+
+    /// Convert a detached declaration using the same checks as project UDOs.
+    pub(in crate::project) fn converted_style(
+        &self,
+        style: ProjectOpcodeStyle,
+    ) -> Result<Self, EditError> {
+        self.validate()?;
+        if self.style == style {
+            return Ok(self.clone());
+        }
+        conversion::convert(&self.authored_opcode()).map(Self::from)
     }
 
     /// Check that the declaration and body can be exchanged without loss of XML text or signature fields.

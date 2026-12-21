@@ -2431,3 +2431,41 @@ Blue SHALL offer guarded conversion of one eligible Python or External placement
 
 - **WHEN** a BSB instrument is pasted twice
 - **THEN** each Machine has independent controls and UDO identities with no new mixer routes
+
+### Requirement: Grouped user-defined opcode operations
+
+Blue SHALL offer range and toggle selection, grouped up and down movement and guarded removal in the project and embedded UDO workspaces.
+
+#### Scenario: Reorder
+
+- **WHEN** several rows move together
+- **THEN** their relative order and identities survive undo and redo
+
+#### Scenario: External caller
+
+- **WHEN** a surviving definition depends on one of the selected definitions
+- **THEN** removal is rejected without a partial edit
+
+#### Scenario: Single-row operations
+
+- **WHEN** a multiple selection is active
+- **THEN** commands requiring one source cannot consume an arbitrary member
+
+### Requirement: Standalone library opcode conversion
+
+Blue SHALL allow conversion between Classic and Modern syntax in the library draft and derive recursive completion from that draft alone.
+
+#### Scenario: Convert in a draft
+
+- **WHEN** a valid signature changes style
+- **THEN** the converted source stays in the draft until explicit Save
+
+#### Scenario: Invalid conversion
+
+- **WHEN** conversion would lose a signature or body
+- **THEN** the previous style and draft stay available
+
+#### Scenario: Isolated completion
+
+- **WHEN** a project also contains declarations
+- **THEN** only the detached library declaration supplies the local UDO context

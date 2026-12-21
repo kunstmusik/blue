@@ -474,3 +474,132 @@ fn quoted_classic_types_still_conflict_with_a_modern_overload() {
     assert_eq!(rows(&doc), before);
     assert_eq!(doc.revision(), 0);
 }
+
+fn group_fixture(definitions: &[(&str, &str)]) -> ProjectDocument {
+    let rows = definitions.iter().map(|(name, body)| format!(
+        "<udo><style>CLASSIC</style><opcodeName>{name}</opcodeName><outTypes>k</outTypes><inTypes>0</inTypes><codeBody>{body}</codeBody></udo>"
+    )).collect::<String>();
+    loaded(&format!(
+        "<blueData><opcodeList>{rows}</opcodeList><score/></blueData>"
+    ))
+}
+
+#[test]
+fn grouped_opcode_moves_preserve_internal_order_and_replay_all_keys() {
+    use blue_data::project::ProjectOpcodeMoveDirection::{Down, Up};
+    let mut document = group_fixture(&[
+        ("First", "xout 1"),
+        ("Helper", "xout 2"),
+        ("Caller", "kValue Helper\nxout kValue"),
+        ("Gap", "xout 3"),
+        ("Last", "xout 4"),
+    ]);
+    let original = rows(&document);
+    let ids = vec![original[2].id.clone(), original[1].id.clone()];
+    let moved = apply(
+        &mut document,
+        ProjectOpcodeEdit::MoveMany { ids, direction: Up },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        rows(&document),
+        [
+            original[1].clone(),
+            original[2].clone(),
+            original[0].clone(),
+            original[3].clone(),
+            original[4].clone()
+        ]
+    );
+    let changed = rows(&document);
+    let revision = document.revision();
+    assert!(
+        apply(
+            &mut document,
+            ProjectOpcodeEdit::MoveMany {
+                ids: vec![original[1].id.clone(), original[4].id.clone()],
+                direction: Down,
+            }
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(document.revision(), revision);
+    let undone = document.replay(&moved.inverse).unwrap();
+    assert_eq!(rows(&document), original);
+    document.replay(&undone.inverse).unwrap();
+    assert_eq!(rows(&document), changed);
+}
+
+#[test]
+fn grouped_opcode_removal_checks_only_surviving_callers_and_restores_sparse_rows() {
+    let definitions = [
+        ("Helper", "xout 2"),
+        ("Unrelated", "xout 1"),
+        ("Caller", "kValue Helper\nxout kValue"),
+        ("Last", "xout 4"),
+    ];
+    let mut document = group_fixture(&definitions);
+    let original = rows(&document);
+    let original_xml = document.project().unwrap().save_xml();
+    let revision = document.revision();
+    assert!(matches!(
+        apply(
+            &mut document,
+            ProjectOpcodeEdit::RemoveMany {
+                ids: vec![original[0].id.clone(), original[3].id.clone()],
+            }
+        ),
+        Err(EditError::ProjectOpcodeReferenced)
+    ));
+    for ids in [
+        vec![],
+        vec![original[0].id.clone(), original[0].id.clone()],
+        vec!["unknown".into()],
+    ] {
+        assert!(apply(&mut document, ProjectOpcodeEdit::RemoveMany { ids }).is_err());
+    }
+    assert_eq!(document.revision(), revision);
+    assert_eq!(document.project().unwrap().save_xml(), original_xml);
+    let removed = apply(
+        &mut document,
+        ProjectOpcodeEdit::RemoveMany {
+            ids: vec![original[2].id.clone(), original[0].id.clone()],
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let remaining = [original[1].clone(), original[3].clone()];
+    assert_eq!(rows(&document), remaining);
+    let undone = document.replay(&removed.inverse).unwrap();
+    assert_eq!(rows(&document), original);
+    assert_eq!(document.project().unwrap().save_xml(), original_xml);
+    document.replay(&undone.inverse).unwrap();
+    assert_eq!(rows(&document), remaining);
+}
+
+#[test]
+fn grouped_opcode_wire_uses_named_ids_and_lowercase_directions() {
+    use blue_data::project::ProjectOpcodeMoveDirection::Down;
+    use serde_json::{from_value, json, to_value};
+    let ids = vec!["first".to_owned(), "second".to_owned()];
+    let edit = ProjectOpcodeEdit::MoveMany {
+        ids: ids.clone(),
+        direction: Down,
+    };
+    let wire = json!({"kind":"moveMany", "ids":["first", "second"], "direction":"down"});
+    assert_eq!(to_value(&edit).unwrap(), wire);
+    assert_eq!(from_value::<ProjectOpcodeEdit>(wire).unwrap(), edit);
+    let remove = ProjectOpcodeEdit::RemoveMany { ids };
+    let wire = json!({"kind":"removeMany", "ids":["first", "second"]});
+    assert_eq!(to_value(&remove).unwrap(), wire);
+    assert_eq!(from_value::<ProjectOpcodeEdit>(wire).unwrap(), remove);
+    assert!(
+        from_value::<ProjectOpcodeEdit>(
+            json!({"kind":"moveMany", "ids":["first"], "direction":"UP"})
+        )
+        .is_err()
+    );
+    assert!(from_value::<ProjectOpcodeEdit>(json!({"kind":"removeMany", "ids":"first"})).is_err());
+}

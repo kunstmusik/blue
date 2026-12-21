@@ -306,3 +306,86 @@ fn effect_opcodes_new_dialog_replays_fresh_row_handles(cx: &mut TestAppContext) 
     project_key(&mut v, "alt-shift-z");
     assert_eq!(cx.read(state), rows);
 }
+
+#[gpui::test]
+fn effect_udo_group_selection_stays_in_the_draft_until_ok(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx);
+    let mixer = mixer(cx, &project);
+    let target = &mixer.channels[2].pre[0].id;
+    let rows = |cx: &gpui::App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .effect_opcode_state(target)
+            .unwrap()
+            .opcodes
+    };
+    let original = cx.read(rows);
+    let open_udo = |view: &mut VisualTestContext| {
+        open_definition(view, PRE_GAIN);
+        click(view, UDO);
+    };
+    let range = |view: &mut VisualTestContext, first, last| {
+        click(view, first);
+        let point = view.debug_bounds(last).unwrap().center();
+        view.simulate_click(
+            point,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        view.run_until_parked();
+        assert!(view.debug_bounds(SOURCE).is_none());
+    };
+    let menu = |view: &mut VisualTestContext, row, action| {
+        let point = view.debug_bounds(row).unwrap().center();
+        view.simulate_mouse_move(point, None, Modifiers::default());
+        view.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
+        view.simulate_mouse_up(point, MouseButton::Right, Modifiers::default());
+        view.run_until_parked();
+        click(view, action);
+    };
+    open_udo(&mut view);
+    click(&mut view, "opcode-add");
+    click(&mut view, "opcode-add");
+    range(&mut view, "opcode-row-1", "opcode-row-2");
+    menu(&mut view, "opcode-row-1", "opcode-move-up");
+    click(&mut view, "opcode-add");
+    assert_eq!(cx.read(rows), original);
+    assert_history(cx, &project, false, None);
+    click(&mut view, OK);
+    let added = cx.read(rows);
+    assert_eq!(added.len(), 4);
+    assert_eq!(added[3], original[0]);
+    assert!(added[2].name.starts_with("newOpcode"));
+    assert!(added[0].name.starts_with("newOpcode"));
+    assert!(added[1].name.starts_with("newOpcode"));
+    assert_history(cx, &project, true, Some(EDIT));
+
+    open_udo(&mut view);
+    range(&mut view, "opcode-row-0", "opcode-row-2");
+    menu(&mut view, "opcode-row-0", "opcode-remove");
+    cx.simulate_prompt_answer("Remove");
+    view.run_until_parked();
+    assert!(view.debug_bounds("opcode-row-1").is_none());
+    assert_eq!(cx.read(rows), added);
+    click(&mut view, CANCEL);
+    assert_eq!(cx.read(rows), added);
+
+    open_udo(&mut view);
+    range(&mut view, "opcode-row-0", "opcode-row-2");
+    menu(&mut view, "opcode-row-0", "opcode-remove");
+    cx.simulate_prompt_answer("Remove");
+    view.run_until_parked();
+    click(&mut view, OK);
+    assert_eq!(cx.read(rows), original);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(rows), added);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(rows), original);
+}

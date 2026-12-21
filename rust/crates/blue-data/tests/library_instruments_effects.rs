@@ -121,7 +121,8 @@ out aTone</instrumentText>{WIDGETS}{UDO}
 
 #[test]
 fn library_instrument_preset_recall_keeps_dropdown_item_links_after_reload() {
-    let xml = r#"<instrument type="blue.orchestra.BlueSynthBuilder">
+    let xml = format!(
+        r#"<instrument type="blue.orchestra.BlueSynthBuilder">
         <name>Palette</name><graphicInterface>
           <bsbObject type="blue.orchestra.blueSynthBuilder.BSBDropdown" version="2" uniqueId="original">
             <objectName>choice</objectName><selectedIndex>0</selectedIndex>
@@ -134,20 +135,34 @@ fn library_instrument_preset_recall_keeps_dropdown_item_links_after_reload() {
         <presetGroup name="Choices">
           <preset uniqueId="second" name="Second"><setting name="choice">id:b</setting></preset>
         </presetGroup>
-    </instrument>"#;
-    let clipboard = InstrumentClipboard::from_library_xml(xml).unwrap();
+    {UDO}</instrument>"#
+    );
+    let clipboard = InstrumentClipboard::from_library_xml(&xml).unwrap();
     let mut document = load(STUDY);
-    document
-        .submit(ProjectOperation::Arrangement(document.arrangement_patch(
-            ArrangementEdit::Paste {
-                insert_after: None,
-                clipboard,
-            },
-        )))
-        .unwrap()
-        .unwrap();
+    for _ in 0..2 {
+        document
+            .submit(ProjectOperation::Arrangement(document.arrangement_patch(
+                ArrangementEdit::Paste {
+                    insert_after: None,
+                    clipboard: clipboard.clone(),
+                },
+            )))
+            .unwrap()
+            .unwrap();
+    }
     let mut reopened = load(&save(&document));
     let target = reopened.instrument_targets()[1].id.clone();
+    let other = reopened.instrument_targets()[2].id.clone();
+    let untouched = reopened.copy_library_instrument(&other).unwrap();
+    let local = |id| {
+        reopened.instrument_opcode_state(id).unwrap().opcodes[0]
+            .id
+            .clone()
+    };
+    let first_key = local(&target);
+    let second_key = local(&other);
+    assert_ne!(first_key, second_key);
+    let original = save(&reopened);
     let before = reopened.bsb_interface(&target).unwrap();
     let widget = &before.widgets[0];
     assert_ne!(widget.id, "original");
@@ -162,7 +177,7 @@ fn library_instrument_preset_recall_keeps_dropdown_item_links_after_reload() {
     assert_eq!(*selected_index, 0);
     assert_eq!(items[1].id, "b");
 
-    reopened
+    let change = reopened
         .submit(ProjectOperation::Arrangement(reopened.arrangement_patch(
             ArrangementEdit::Bsb {
                 target: target.clone(),
@@ -182,6 +197,21 @@ fn library_instrument_preset_recall_keeps_dropdown_item_links_after_reload() {
         }
     ));
     assert_eq!(after.selected_preset_id.as_deref(), Some("second"));
+    let recalled = save(&reopened);
+    assert_eq!(reopened.copy_library_instrument(&other).unwrap(), untouched);
+    let redo = reopened.replay(&change.inverse).unwrap();
+    assert_eq!(save(&reopened), original);
+    reopened.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&reopened), recalled);
+    assert_eq!(
+        reopened.instrument_opcode_state(&target).unwrap().opcodes[0].id,
+        first_key
+    );
+    assert_eq!(
+        reopened.instrument_opcode_state(&other).unwrap().opcodes[0].id,
+        second_key
+    );
+    assert_eq!(save(&load(&recalled)), recalled);
 }
 
 #[test]

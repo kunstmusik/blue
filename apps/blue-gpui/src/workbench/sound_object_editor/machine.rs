@@ -304,14 +304,10 @@ impl SoundObjectEditor {
                 }
             })
             .collect();
-        let selected_udo = previous.as_ref().and_then(|last| {
-            last.opcodes
-                .as_ref()?
-                .panel
-                .read(cx)
-                .selected_key()
-                .map(str::to_owned)
-        });
+        let selected_udo = previous
+            .as_ref()
+            .and_then(|last| last.opcodes.as_ref())
+            .map(|mount| mount.panel.read(cx).selected_rows().clone());
         self.presentation += 1;
         self.machine = Some(State {
             binding,
@@ -321,7 +317,7 @@ impl SoundObjectEditor {
             automation,
             opcodes: None,
         });
-        self.sync_machine_opcodes(selected_udo.as_deref(), window, cx);
+        self.sync_machine_opcodes(selected_udo.as_ref(), window, cx);
         true
     }
 

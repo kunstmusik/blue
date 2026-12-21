@@ -42,7 +42,7 @@ pub(super) enum OpcodeField {
 
 pub(super) enum OpcodeEvent {
     Select {
-        id: String,
+        rows: OpcodeRows,
         from: Box<OpcodeSelection>,
     },
     Command {
@@ -64,8 +64,46 @@ pub(super) struct OpcodeSelection {
     revision: u32,
     epoch: u64,
     owner: OpcodeOwner,
-    selected: Option<String>,
+    selected: OpcodeRows,
     values: Option<[Rope; 5]>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(in crate::workbench) struct OpcodeRows {
+    ids: Vec<String>,
+    anchor: Option<String>,
+}
+
+impl OpcodeRows {
+    fn single(id: &str) -> Self {
+        Self {
+            ids: vec![id.into()],
+            anchor: Some(id.into()),
+        }
+    }
+
+    fn single_key(&self) -> Option<&str> {
+        match self.ids.as_slice() {
+            [id] => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(in crate::workbench) fn contains(&self, id: &str) -> bool {
+        self.ids.iter().any(|selected| selected == id)
+    }
+
+    fn retain(&mut self, state: Option<&ProjectOpcodeState>) {
+        let Some(state) = state else {
+            *self = Self::default();
+            return;
+        };
+        let exists = |id: &str| state.opcodes.iter().any(|row| row.id == id);
+        self.ids.retain(|id| exists(id));
+        if self.anchor.as_deref().is_some_and(|id| !exists(id)) {
+            self.anchor = self.ids.first().cloned();
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -99,6 +137,7 @@ pub(super) struct OpcodePanel {
     effect_tab: EffectTab,
     state: Option<ProjectOpcodeState>,
     buffers: Option<Buffers>,
+    rows: OpcodeRows,
     tab: OpcodeTab,
     table_focus: FocusHandle,
     table_scroll: ScrollHandle,
@@ -226,6 +265,7 @@ impl OpcodePanel {
             effect_tab: EffectTab::Hidden,
             state,
             buffers: None,
+            rows: OpcodeRows::default(),
             tab: OpcodeTab::Code,
             table_focus: cx.focus_handle().tab_stop(true),
             table_scroll: ScrollHandle::new(),
@@ -447,7 +487,21 @@ impl OpcodePanel {
     }
 
     pub(super) fn selected_key(&self) -> Option<&str> {
-        Some(&self.buffers.as_ref()?.id)
+        self.rows.single_key()
+    }
+
+    pub(in crate::workbench) fn selected_rows(&self) -> &OpcodeRows {
+        &self.rows
+    }
+
+    pub(in crate::workbench) fn reset_group_anchor(&mut self, cx: &mut Context<Self>) {
+        let first = self
+            .state
+            .as_ref()
+            .and_then(|state| state.opcodes.iter().find(|row| self.rows.contains(&row.id)));
+        self.rows.anchor = first.map(|row| row.id.clone());
+        self.epoch += 1;
+        cx.notify();
     }
 
     pub(super) fn editor(&self) -> Option<Entity<EditorState>> {
@@ -518,7 +572,7 @@ impl OpcodePanel {
             revision: state.revision,
             epoch: self.epoch,
             owner: self.owner.clone(),
-            selected: self.selected_key().map(str::to_owned),
+            selected: self.rows.clone(),
             values: self.draft_values(cx),
         })
     }
@@ -532,7 +586,7 @@ impl OpcodePanel {
             && self.epoch == from.epoch
             && self.owner == from.owner
             && self.accepts_editor_commands(cx)
-            && self.selected_key() == from.selected.as_deref()
+            && self.rows == from.selected
             && !self.composing(cx)
             && from.values == self.draft_values(cx)
             && self.revision(cx) == Some(from.revision)
@@ -547,19 +601,65 @@ impl OpcodePanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.request_row_selection(id, false, false, window, cx)
+    }
+
+    fn request_row_selection(
+        &self,
+        id: &str,
+        toggle: bool,
+        range: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(from) = self.command_scope(window, cx) else {
             return false;
         };
-        if Some(id) == self.selected_key()
-            || !self
-                .state
+        let Some(state) = &self.state else {
+            return false;
+        };
+        let Some(index) = state.opcodes.iter().position(|row| row.id == id) else {
+            return false;
+        };
+        let rows = if range {
+            let anchor = self
+                .rows
+                .anchor
                 .as_ref()
-                .is_some_and(|state| state.opcodes.iter().any(|row| row.id == id))
-        {
+                .or(self.rows.ids.first())
+                .map_or(id, String::as_str);
+            let anchor_index = state
+                .opcodes
+                .iter()
+                .position(|row| row.id == anchor)
+                .unwrap_or(index);
+            let ids = state.opcodes[anchor_index.min(index)..=anchor_index.max(index)]
+                .iter()
+                .map(|row| row.id.clone())
+                .collect();
+            OpcodeRows {
+                ids,
+                anchor: Some(anchor.into()),
+            }
+        } else if toggle {
+            let ids = state
+                .opcodes
+                .iter()
+                .filter(|row| self.rows.ids.contains(&row.id) != (row.id == id))
+                .map(|row| row.id.clone())
+                .collect();
+            OpcodeRows {
+                ids,
+                anchor: Some(id.into()),
+            }
+        } else {
+            OpcodeRows::single(id)
+        };
+        if rows == self.rows {
             return false;
         }
         cx.emit(OpcodeEvent::Select {
-            id: id.to_owned(),
+            rows,
             from: Box::new(from),
         });
         true
@@ -567,16 +667,18 @@ impl OpcodePanel {
 
     pub(super) fn accepts_selection(
         &self,
-        id: &str,
+        rows: &OpcodeRows,
         from: &OpcodeSelection,
         window: &Window,
         cx: &App,
     ) -> bool {
         self.accepts_scope(from, window, cx)
-            && self
-                .state
-                .as_ref()
-                .is_some_and(|state| state.opcodes.iter().any(|row| row.id == id))
+            && self.state.as_ref().is_some_and(|state| {
+                rows.ids
+                    .iter()
+                    .chain(rows.anchor.iter())
+                    .all(|id| state.opcodes.iter().any(|row| row.id == *id))
+            })
     }
 
     fn request_commit(&self, window: &Window, cx: &mut Context<Self>) {
@@ -594,32 +696,62 @@ impl OpcodePanel {
     }
 
     pub(super) fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.select_rows(&OpcodeRows::single(id), window, cx)
+    }
+
+    pub(in crate::workbench) fn select_rows(
+        &mut self,
+        rows: &OpcodeRows,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.dirty(cx) {
             return false;
         }
         self.refresh(window, cx);
-        let Some((index, item)) = self.state.as_ref().and_then(|state| {
-            state
-                .opcodes
-                .iter()
-                .enumerate()
-                .find(|(_, row)| row.id == id)
-        }) else {
+        let Some(state) = self.state.as_ref() else {
             return false;
         };
-        self.table_scroll.scroll_to_item(index);
-        if self.selected_key() == Some(id) {
-            cx.notify();
-            return true;
+        let mut rows = rows.clone();
+        rows.retain(Some(state));
+        if let Some(anchor) = rows.anchor.as_ref()
+            && let Some(index) = state.opcodes.iter().position(|row| row.id == *anchor)
+        {
+            self.table_scroll.scroll_to_item(index);
         }
-        let buffers = Buffers::new(item, window, cx);
-        self.dismiss_completions(cx);
-        self.dismiss_preview(window, cx);
-        self.buffers = Some(buffers);
+        if self.rows != rows {
+            self.dismiss_completions(cx);
+            self.dismiss_preview(window, cx);
+            self.rows = rows;
+            self.buffers = self.selected().map(|item| Buffers::new(item, window, cx));
+            self.epoch += 1;
+        }
         window.focus(&self.table_focus, cx);
-        self.epoch += 1;
         cx.notify();
         true
+    }
+
+    pub(in crate::workbench) fn select_edited_range(
+        &mut self,
+        first: usize,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = &self.state else {
+            return;
+        };
+        let ids: Vec<_> = state
+            .opcodes
+            .iter()
+            .skip(first)
+            .take(count.max(1))
+            .map(|row| row.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            let anchor = ids.first().cloned();
+            self.select_rows(&OpcodeRows { ids, anchor }, window, cx);
+        }
     }
 
     pub(super) fn set_tab(
@@ -856,6 +988,7 @@ impl OpcodePanel {
             Self::selected_instrument(self.project.read(cx)).map(str::to_owned),
         );
         self.buffers = None;
+        self.rows = OpcodeRows::default();
         self.tab = OpcodeTab::Code;
         self.table_scroll = ScrollHandle::new();
         let state = Self::load(self.project.read(cx), &self.owner);
@@ -872,7 +1005,13 @@ impl OpcodePanel {
         self.dismiss_completions(cx);
         self.dismiss_preview(window, cx);
         self.state = state;
-        if let Some((buffers, item)) = self.buffers.as_ref().zip(self.selected()) {
+        self.rows.retain(self.state.as_ref());
+        if let Some((buffers, item)) = self
+            .buffers
+            .as_ref()
+            .zip(self.selected())
+            .filter(|(buffers, item)| buffers.id == item.id)
+        {
             let [name, out_types, inputs, code, comments] = canonical_values(item);
             for (buffer, value) in buffers.signature.iter().zip([name, out_types, inputs]) {
                 sync_buffer(buffer, value, clear_history, window, cx);
@@ -880,7 +1019,7 @@ impl OpcodePanel {
             sync_buffer(&buffers.code, code, clear_history, window, cx);
             sync_buffer(&buffers.comments, comments, clear_history, window, cx);
         } else {
-            self.buffers = None;
+            self.buffers = self.selected().map(|item| Buffers::new(item, window, cx));
         }
         self.epoch += 1;
         cx.notify();
@@ -977,8 +1116,13 @@ impl Buffers {
 }
 
 impl OpcodeSelection {
-    pub(super) fn selected_key(&self) -> Option<&str> {
-        self.selected.as_deref()
+    pub(super) fn add_anchor<'a>(&self, state: &'a ProjectOpcodeState) -> Option<&'a str> {
+        state
+            .opcodes
+            .iter()
+            .rev()
+            .find(|row| self.selected.contains(&row.id))
+            .map(|row| row.id.as_str())
     }
 }
 

@@ -1,7 +1,8 @@
 //! A library draft owns only detached buffers. A hidden dirty item keeps its
 //! baseline and typed values, never a GPUI input tied to an obsolete window.
 use super::{Content, Item, Origin};
-use blue_data::project::{Resource, ResourceFieldKey as Key};
+use crate::csound::{self, completion};
+use blue_data::project::{ProjectOpcodeStyle, Resource, ResourceFieldKey as Key};
 use blue_host::libraries::{LibraryType, Node};
 use gpui_kit::{
     component::input::{EditorState, TextareaState},
@@ -28,6 +29,7 @@ pub(super) struct Draft {
     pub long: Vec<(Key, Entity<EditorState>)>,
     pub index: usize,
     pub host: AnyWindowHandle,
+    pub udo_style: Option<ProjectOpcodeStyle>,
     baseline: Values,
     _subscriptions: Vec<Subscription>,
 }
@@ -49,23 +51,39 @@ impl Draft {
             .into_iter()
             .map(|f| (f.key, f.value))
             .collect::<Values>();
+        let mut udo_style = None;
         for (key, original) in &baseline {
             let text = values
                 .iter()
                 .find(|(k, _)| k == key)
                 .map_or(original, |(_, v)| v)
                 .clone();
-            if key.is_multiline() {
+            if *key == Key::UdoStyle {
+                udo_style = ProjectOpcodeStyle::try_from(text).ok();
+            } else if key.is_multiline() {
+                let item = cx.weak_entity();
+                let recursive = *key == Key::Code
+                    && model
+                        .node
+                        .as_ref()
+                        .is_some_and(|node| node.library_type == LibraryType::Udo);
                 let editor = cx.new(|cx| {
-                    let editor = EditorState::new(window, cx)
+                    let mut editor = EditorState::new(window, cx)
                         .line_number(true)
                         .soft_wrap(*key == Key::Comments)
                         .default_value(text);
-                    if *key == Key::Comments {
-                        editor
-                    } else {
-                        editor.language(crate::csound::LANGUAGE)
+                    if *key != Key::Comments {
+                        editor = editor.language(csound::LANGUAGE);
                     }
+                    if recursive {
+                        let source = cx.entity_id();
+                        completion::install(&mut editor, move |window, cx| {
+                            item.upgrade()?
+                                .read(cx)
+                                .udo_completion_scope(source, window, cx)
+                        });
+                    }
+                    editor
                 });
                 subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
                 long.push((*key, editor));
@@ -87,6 +105,7 @@ impl Draft {
                 .map_or(LibraryType::SoundObject, |n| n.library_type),
             index: index.min(long.len()),
             host: window.window_handle(),
+            udo_style,
             short,
             long,
             baseline,
@@ -102,6 +121,9 @@ impl Draft {
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.composing(cx)
             || self.baseline.iter().any(|(key, v)| {
+                if *key == Key::UdoStyle {
+                    return self.udo_style.map(style_value) != Some(v.as_str());
+                }
                 self.short
                     .iter()
                     .find(|(k, _)| k == key)
@@ -125,7 +147,23 @@ impl Draft {
                     .iter()
                     .map(|(k, e)| (*k, e.read(cx).value().to_string())),
             )
+            .chain(
+                self.udo_style
+                    .map(|style| (Key::UdoStyle, style_value(style).into())),
+            )
             .collect()
+    }
+
+    fn signature_field(&self, key: Key, cx: &App) -> Option<String> {
+        let (_, field) = self.short.iter().find(|(field_key, _)| *field_key == key)?;
+        Some(field.read(cx).value().to_string())
+    }
+}
+
+fn style_value(style: ProjectOpcodeStyle) -> &'static str {
+    match style {
+        ProjectOpcodeStyle::Classic => "CLASSIC",
+        ProjectOpcodeStyle::Modern => "MODERN",
     }
 }
 
@@ -140,6 +178,89 @@ impl Content {
 }
 
 impl Item {
+    pub(super) fn convert_udo_style(
+        &mut self,
+        request: u64,
+        style: ProjectOpcodeStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = &self.draft else { return };
+        let Some(model) = self
+            .content
+            .as_ref()
+            .and_then(|content| content.model.as_ref())
+        else {
+            return;
+        };
+        if self.request != request
+            || self.busy
+            || draft.host != window.window_handle()
+            || !self.active_udo_editor(cx)
+            || draft.composing(cx)
+            || draft.udo_style.is_none_or(|current| current == style)
+        {
+            return;
+        }
+        match model
+            .resource
+            .converted_udo_fields(&draft.values(cx), style)
+        {
+            Ok(fields) => {
+                let values = fields
+                    .into_iter()
+                    .map(|field| (field.key, field.value))
+                    .collect();
+                self.draft = Some(Draft::new(model, values, draft.index, window, cx));
+                self.invalidate();
+                self.notice = None;
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn udo_completion_scope(
+        &self,
+        source: EntityId,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Vec<completion::Definition>> {
+        let draft = self.draft.as_ref()?;
+        let (key, editor) = draft.long.get(draft.index)?;
+        if self.busy
+            || draft.host != window.window_handle()
+            || !self.active_udo_editor(cx)
+            || *key != Key::Code
+            || editor.entity_id() != source
+        {
+            return None;
+        }
+        // The active library draft supplies its own signature for recursion.
+        // It never borrows the open project's opcode list.
+        Some(
+            completion::Definition::new(
+                &draft.signature_field(Key::Name, cx)?,
+                style_value(draft.udo_style?),
+                &draft.signature_field(Key::UdoInputs, cx)?,
+                &draft.signature_field(Key::UdoOutputs, cx)?,
+                completion::Source::Code,
+            )
+            .into_iter()
+            .collect(),
+        )
+    }
+
+    fn active_udo_editor(&self, cx: &App) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
+        let owner = owner.read(cx);
+        owner
+            .library_panels()
+            .is_some_and(|panels| owner.active_panel(panels.item_id, cx))
+    }
+
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.draft.as_ref().is_some_and(|d| d.dirty(cx))
     }

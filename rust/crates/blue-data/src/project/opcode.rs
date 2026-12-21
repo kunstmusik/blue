@@ -21,7 +21,9 @@ pub(super) use definition_editing::{
     EFFECT_OPCODE_PREFIX, INSTRUMENT_OPCODE_PREFIX, MACHINE_OPCODE_PREFIX, OpcodeListAction,
     OpcodeOwner, ProjectOpcodeAction,
 };
-pub use definition_editing::{ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeStyle};
+pub use definition_editing::{
+    ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeMoveDirection, ProjectOpcodeStyle,
+};
 pub(super) use editing::ProjectOpcodeText;
 pub use editing::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
 pub use exchange::OpcodeDefinition;

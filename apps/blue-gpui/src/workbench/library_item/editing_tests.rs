@@ -50,13 +50,141 @@ fn comments(item: &Entity<Item>, view: &mut VisualTestContext, text: &'static st
     view.run_until_parked();
 }
 
-fn click_conflict_control(view: &mut VisualTestContext, selector: &'static str) {
+fn click(view: &mut VisualTestContext, selector: &'static str) {
     let center = view
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"))
         .center();
     view.simulate_click(center, gpui::Modifiers::default());
     view.run_until_parked();
+}
+
+#[gpui::test]
+fn library_udo_style_and_completion_follow_the_detached_draft(cx: &mut TestAppContext) {
+    use blue_data::project::{
+        ProjectOpcodeStyle::{Classic, Modern},
+        ResourceFieldKey as Key,
+    };
+    use gpui::component::input::Position;
+
+    let project = include_str!("../../../../../rust/fixtures/project-udos.blue");
+    let (_dir, shell, mut view) = test_support::open_score(cx, project, true);
+    let library_node = super::tests::user_node();
+    let item = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.present_item(content(library_node.clone()), window, cx);
+            owner.library_panels().unwrap().item.clone()
+        })
+    });
+    view.run_until_parked();
+
+    view.update(|window, cx| {
+        let name = item.read(cx).draft.as_ref().unwrap().short[0].1.clone();
+        name.update(cx, |input, cx| input.set_value("AudibleDraft", window, cx));
+    });
+    comments(&item, &mut view, "pending notes\t\n");
+    click(&mut view, "library-udo-style");
+    click(&mut view, "library-udo-modern");
+    cx.read(|cx| {
+        let editor = item.read(cx);
+        let draft = editor.draft.as_ref().unwrap();
+        assert_eq!(draft.udo_style, Some(Modern));
+        assert!(draft.dirty(cx));
+        assert!(draft.values(cx).contains(&(Key::Code, "xout ain".into())));
+        assert!(draft.values(cx).contains(&(Key::UdoInputs, "ain".into())));
+        assert!(
+            draft
+                .values(cx)
+                .contains(&(Key::Comments, "pending notes\t\n".into()))
+        );
+        assert_eq!(editor.content.as_ref().unwrap().xml, XML);
+    });
+    let code = cx.read(|cx| item.read(cx).draft.as_ref().unwrap().long[0].1.clone());
+    view.update(|window, cx| {
+        code.update(cx, |editor, cx| {
+            editor.set_value("A", window, cx);
+            editor.focus(window, cx);
+            editor.set_cursor_position(Position::new(0, 1), window, cx);
+        });
+    });
+    view.simulate_keystrokes("ctrl-space");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let menu = code.read(cx).completion_menu_state();
+        assert!(menu.open);
+        assert_eq!(menu.items.len(), 1);
+        assert_eq!(menu.items[0].label, "AudibleDraft");
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+
+    // A modern UDO with another xin statement cannot be converted safely.
+    view.update(|window, cx| {
+        code.update(cx, |editor, cx| {
+            editor.set_value("ain xin\nxout ain", window, cx)
+        });
+    });
+    view.run_until_parked();
+    let pending = cx.read(|cx| item.read(cx).draft.as_ref().unwrap().values(cx));
+    click(&mut view, "library-udo-style");
+    click(&mut view, "library-udo-classic");
+    cx.read(|cx| {
+        let editor = item.read(cx);
+        let draft = editor.draft.as_ref().unwrap();
+        assert_eq!(draft.udo_style, Some(Modern));
+        assert_eq!(draft.values(cx), pending);
+        assert_eq!(draft.long[0].1, code);
+        assert!(editor.notice.as_ref().unwrap().contains("xin"));
+    });
+
+    view.update(|window, cx| {
+        code.update(cx, |editor, cx| editor.set_value("xout ain", window, cx));
+    });
+    view.run_until_parked();
+    click(&mut view, "library-udo-style");
+    click(&mut view, "library-udo-classic");
+    cx.read(|cx| {
+        assert_eq!(
+            item.read(cx).draft.as_ref().unwrap().udo_style,
+            Some(Classic)
+        )
+    });
+    click(&mut view, "library-udo-style");
+    click(&mut view, "library-udo-modern");
+
+    let mut other = library_node.clone();
+    other.id = "second-udo".into();
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.present_item(content(other), window, cx)
+        });
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            item.read(cx).draft.as_ref().unwrap().udo_style,
+            Some(Classic)
+        )
+    });
+    click(&mut view, "library-next-draft");
+    cx.read(|cx| {
+        assert_eq!(
+            item.read(cx).draft.as_ref().unwrap().udo_style,
+            Some(Modern)
+        )
+    });
+    click(&mut view, "library-revert");
+    cx.read(|cx| {
+        let editor = item.read(cx);
+        assert!(!editor.dirty(cx));
+        assert_eq!(editor.draft.as_ref().unwrap().udo_style, Some(Classic));
+        let crate::workbench::Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("missing project");
+        };
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert_eq!(history.document().revision(), 0);
+    });
 }
 
 #[gpui::test]
@@ -96,14 +224,14 @@ fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
     view.run_until_parked();
     assert!(view.debug_bounds("library-item-conflict-dialog").is_some());
 
-    click_conflict_control(&mut view, "library-item-conflict-cancel");
+    click(&mut view, "library-item-conflict-cancel");
     cx.read(|cx| {
         assert!(item.read(cx).has_library_conflict());
         assert!(item.read(cx).dirty(cx));
     });
     assert!(view.debug_bounds("library-item-conflict-dialog").is_none());
 
-    click_conflict_control(&mut view, "library-resolve-conflict");
+    click(&mut view, "library-resolve-conflict");
     view.update(|window, cx| {
         item.update(cx, |editor, cx| {
             editor.respond_to_conflict(ticket, true, window, cx);
@@ -111,7 +239,7 @@ fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
         });
     });
     assert!(view.debug_bounds("library-item-conflict-dialog").is_some());
-    click_conflict_control(&mut view, "library-item-conflict-reload");
+    click(&mut view, "library-item-conflict-reload");
     cx.read(|cx| {
         let editor = item.read(cx);
         assert!(!editor.busy);
@@ -129,7 +257,7 @@ fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
         );
     });
 
-    click_conflict_control(&mut view, "library-resolve-conflict");
+    click(&mut view, "library-resolve-conflict");
     let dismissed = cx.read(|cx| item.read(cx).request);
     let mut other = first.clone();
     other.id = "another-item".into();
@@ -242,6 +370,10 @@ fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContex
         });
         view.run_until_parked();
         comments(&editor, view, text);
+        if !stale {
+            click(view, "library-udo-style");
+            click(view, "library-udo-modern");
+        }
         view.update(|window, cx| editor.update(cx, |item, cx| item.save(window, cx)));
         view.run_until_parked();
         cx.read(|cx| {
@@ -266,19 +398,16 @@ fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContex
                 );
             }
         });
-        assert!(
-            client
-                .get_item_payload(&node.id)
-                .unwrap()
-                .payload_xml
-                .contains("winner")
-        );
+        let xml = client.get_item_payload(&node.id).unwrap().payload_xml;
+        assert!(xml.contains("winner"));
+        assert!(xml.contains("<style>MODERN</style>"));
+        assert!(xml.contains("<inputArguments>ain</inputArguments>"));
         let after = client.get_node(&node.id).unwrap();
         assert_eq!(after.display_name, "Alias");
         assert_eq!(after.revision, node.revision + 1);
         if stale {
             assert!(view.debug_bounds("library-item-conflict-dialog").is_some());
-            click_conflict_control(view, "library-item-conflict-cancel");
+            click(view, "library-item-conflict-cancel");
             assert!(cx.read(|cx| editor.read(cx).dirty(cx)));
             assert!(
                 client
@@ -291,8 +420,8 @@ fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContex
                 comments(&editor, view, "original");
                 assert!(!cx.read(|cx| editor.read(cx).dirty(cx)));
             }
-            click_conflict_control(view, "library-resolve-conflict");
-            click_conflict_control(view, "library-item-conflict-reload");
+            click(view, "library-resolve-conflict");
+            click(view, "library-item-conflict-reload");
             cx.read(|cx| {
                 let item = editor.read(cx);
                 assert!(!item.dirty(cx), "{:?}", item.notice);

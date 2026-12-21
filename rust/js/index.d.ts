@@ -479,6 +479,9 @@ export type ProjectOpcodeDefinitionEdit =
   | { kind: 'duplicate'; id: string }
   /** Move an existing target to its final zero-based slot. */
   | { kind: 'move'; id: string; to: number }
+  /** Shift the selected definitions one row in authored order. */
+  | { kind: 'moveMany'; ids: readonly string[]; direction: 'up' | 'down' }
+  | { kind: 'removeMany'; ids: readonly string[] }
   | { kind: 'remove'; id: string };
 
 export interface ProjectOpcodeDefinitionPatch {

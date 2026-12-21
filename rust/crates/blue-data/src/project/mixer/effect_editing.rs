@@ -226,9 +226,12 @@ impl Effect {
                         continue;
                     };
                     batch.remember_insertion(step, &operation);
-                    if let Some(retired) = operation.retired_name(&before.opcodes, &batch.keys) {
-                        batch.retired.push(retired.into());
-                    }
+                    batch.retired.extend(
+                        operation
+                            .retired_names(&before.opcodes, &batch.keys)
+                            .into_iter()
+                            .map(str::to_owned),
+                    );
                     let next = prepared.get_or_insert_with(|| self.clone());
                     operation.swap(&mut next.opcodes, &mut batch.keys)?;
                 }

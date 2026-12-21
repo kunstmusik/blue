@@ -192,8 +192,16 @@ with playback disabled. Source edits stay in memory. Blue prompts before discard
 
 In an editable project, choose **Window → Editors → UDOs**. Choose **Add**
 to insert a Modern definition after the selection or append it to an empty
-list. Right-click a row to duplicate, reorder or remove it. Drag the divider
-to resize the list.
+list. Shift-click to select a range. Cmd/Ctrl-click toggles individual rows.
+Right-click the selection for **Push Up**, **Push Down** or **Remove**.
+Groups stay in authored order. Blue checks for surviving calls before removal.
+Add and keyboard Paste insert after the last selected row. Select one row
+to edit, duplicate, copy, cut or export it. Drag the divider to resize the list.
+
+In **Libraries**, open a UDO and choose **Classic** or **Modern** in the
+style menu. The conversion uses your current draft. Resolve any signature
+errors before trying again. **Save** updates the library item and **Revert**
+restores its saved version. The project keeps its own definitions.
 
 Use **Import** to read a Blue definition (`.blueUDO`) or the declarations in a
 Csound `.udo`, `.inc`, `.orc` or `.csd` file. A rejected declaration cancels the

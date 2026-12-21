@@ -126,9 +126,11 @@ impl OpcodePanel {
                     .on_action(cx.listener(|panel, _: &Paste, window, cx| {
                         panel.transfer_key(Transfer::Paste, window, cx)
                     }))
-                    .children(rows.iter().enumerate().map(|(index, row)| {
-                        self.row(index, row, self.selected_key() == Some(row.id.as_str()), cx)
-                    }))
+                    .children(
+                        rows.iter().enumerate().map(|(index, row)| {
+                            self.row(index, row, self.rows.contains(&row.id), cx)
+                        }),
+                    )
                     .when(rows.is_empty(), |table| {
                         table.child(
                             div()
@@ -219,7 +221,7 @@ impl OpcodePanel {
                     if panel.accepts_editor_commands(cx)
                         && !panel.dirty(cx)
                         && panel.project.read(cx).can_set_range(cx)
-                        && panel.selected_key() != Some(context_id.as_str())
+                        && !panel.rows.contains(&context_id)
                     {
                         panel.select(&context_id, window, cx);
                     }
@@ -229,11 +231,17 @@ impl OpcodePanel {
                 // The current buffer keeps focus until its owner accepts a switch.
                 window.prevent_default();
             })
-            .on_click(cx.listener(move |panel, _, window, cx| {
-                if panel.selected_key() == Some(id.as_str()) && !panel.composing(cx) {
+            .on_click(cx.listener(move |panel, event: &ClickEvent, window, cx| {
+                let modifiers = event.modifiers();
+                let toggle = modifiers.secondary(cx);
+                if !modifiers.shift
+                    && !toggle
+                    && panel.selected_key() == Some(id.as_str())
+                    && !panel.composing(cx)
+                {
                     window.focus(&panel.table_focus, cx);
                 } else {
-                    panel.request_select(&id, window, cx);
+                    panel.request_row_selection(&id, toggle, modifiers.shift, window, cx);
                 }
             }));
         self.row_menu(row, target, cx)

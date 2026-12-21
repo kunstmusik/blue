@@ -175,11 +175,24 @@ impl Workbench {
                         if let Some(definition) = cut {
                             super::super::opcodes::Clipboard(definition.clone()).publish(cx);
                         }
-                        if let Some(slot) = select {
+                        let moved_group =
+                            matches!(edit, blue_data::project::ProjectOpcodeEdit::MoveMany { .. });
+                        let range = select.map(|first| {
+                            let count = match edit {
+                                blue_data::project::ProjectOpcodeEdit::Insert {
+                                    definitions,
+                                    ..
+                                } => definitions.len(),
+                                _ => 1,
+                            };
+                            (first, count)
+                        });
+                        if range.is_some() || moved_group {
                             view.update(cx, |editor, cx| {
                                 editor.select_machine_opcode_after_edit(
                                     &scope.binding.target,
-                                    *slot,
+                                    range,
+                                    moved_group,
                                     window,
                                     cx,
                                 );

@@ -302,3 +302,47 @@ fn offline_instrument_opcodes_change_only_their_own_tone(cx: &mut TestAppContext
         }
     }
 }
+
+#[gpui::test]
+fn bsb_opcode_range_selection_settles_the_pending_single_row_body(cx: &mut TestAppContext) {
+    let (study, mut view) = Study::open(cx);
+    click(&mut view, "instrument-1");
+    click(&mut view, "orchestra-tab-udo");
+    click(&mut view, "opcode-row-0");
+    click(&mut view, "opcode-add");
+    let rows = |cx: &gpui::App| study.panel.read(cx).state().unwrap().opcodes.clone();
+    let original = cx.read(rows);
+    assert_eq!(original.len(), 2);
+    const TEXT: &str = "; BSB private draft";
+    study.edit(&mut view, TEXT);
+    assert_eq!(cx.read(rows), original);
+    let first = view.debug_bounds("opcode-row-0").unwrap().center();
+    view.simulate_click(
+        first,
+        gpui::Modifiers {
+            shift: true,
+            ..gpui::Modifiers::default()
+        },
+    );
+    view.run_until_parked();
+    let edited = cx.read(rows);
+    assert_eq!(edited[0], original[0]);
+    assert_eq!(edited[1].id, original[1].id);
+    assert_eq!(edited[1].code, TEXT);
+    cx.read(|cx| {
+        let panel = study.panel.read(cx);
+        assert!(panel.editor().is_none());
+        assert!(
+            edited
+                .iter()
+                .all(|row| panel.selected_rows().contains(&row.id))
+        );
+        assert_eq!(
+            study.project.read(cx).history().unwrap().undo_label(),
+            Some("Edit Instrument UDO")
+        );
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(rows), original);
+}

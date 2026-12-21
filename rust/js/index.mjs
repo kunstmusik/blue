@@ -96,7 +96,21 @@ function copyOpcodeDefinitions(definitions) {
   );
 }
 
+function copyOpcodeIds(ids) {
+  if (!Array.isArray(ids) || Reflect.ownKeys(ids).length !== ids.length + 1) {
+    throw new TypeError('Expected a dense array of UDO IDs');
+  }
+  return Array.from({ length: ids.length }, (_, index) => {
+    const id = commandDataField(ids, index);
+    if (typeof id !== 'string') throw new TypeError('Expected a string UDO ID');
+    return id;
+  });
+}
+
 function copyOpcodeEdit(edit) {
+  if (edit && Object.hasOwn(edit, 'ids')) {
+    return opcodeDefinitionFields(edit, undefined, 'ids', copyOpcodeIds);
+  }
   return opcodeDefinitionFields(edit, 'to', 'definitions', copyOpcodeDefinitions);
 }
 
@@ -708,7 +722,19 @@ export class BlueProject {
   }
 
   applySoundObject(patch) {
-    const changed = this.#current().applySoundObject(JSON.stringify(patch));
+    const machineOpcode = (op) => op?.type === 'machine' && op.edit?.type === 'opcode';
+    const scoped = machineOpcode(patch?.op);
+    const input = scoped
+      ? JSON.stringify(
+          opcodeDefinitionFields(patch, 'revision', 'op', (op) =>
+            opcodeDefinitionFields(op, undefined, 'edit', copyScopedOpcodeEdit),
+          ),
+        )
+      : JSON.stringify(patch);
+    if (machineOpcode(JSON.parse(input)?.op) !== scoped) {
+      throw new TypeError('Machine opcode command changed during serialization');
+    }
+    const changed = this.#current().applySoundObject(input);
     if (changed) this.#active?.abort();
     return changed;
   }

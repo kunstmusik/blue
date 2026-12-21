@@ -15,6 +15,7 @@ pub enum ResourceFieldKey {
     GlobalOrc,
     GlobalSco,
     AlwaysOnCode,
+    UdoStyle,
     UdoInputs,
     UdoOutputs,
     EffectInputs,
@@ -31,6 +32,7 @@ impl ResourceFieldKey {
             Self::GlobalOrc => "Global Orc",
             Self::GlobalSco => "Global Sco",
             Self::AlwaysOnCode => "Always-On Code",
+            Self::UdoStyle => "Style",
             Self::UdoInputs => "Inputs",
             Self::UdoOutputs => "Out Types",
             Self::EffectInputs => "In",
@@ -73,6 +75,9 @@ impl EditableField {
 impl Resource {
     /// Project-independent authored fields, in display order.
     pub fn editor_fields(&self) -> Vec<ResourceField> {
+        if let Payload::Udo(opcode) = &self.0 {
+            return udo_fields(OpcodeDefinition::from(opcode.clone()));
+        }
         self.editable_fields()
             .into_iter()
             .map(|field| field.field)
@@ -82,6 +87,9 @@ impl Resource {
     /// Prepare a validated standalone replacement without changing this resource.
     /// Only fields offered by this exact resource can be edited.
     pub fn edited_xml(&self, edits: &[(ResourceFieldKey, String)]) -> Result<String, String> {
+        if let Payload::Udo(opcode) = &self.0 {
+            return Ok(prepare_udo(OpcodeDefinition::from(opcode.clone()), edits)?.to_xml());
+        }
         let fields = self.editable_fields();
         let mut seen = BTreeSet::new();
         let mut changes = Vec::new();
@@ -126,12 +134,24 @@ impl Resource {
         };
         let candidate = Self::read(&xml, &source, &mut Vec::new())
             .map_err(|issue| format!("{} {}", issue.path, issue.message))?;
-        if let Payload::Udo(opcode) = &candidate.0 {
-            OpcodeDefinition::from(opcode.clone())
-                .validate()
-                .map_err(|error| error.to_string())?;
-        }
         Ok(candidate.editor_xml())
+    }
+
+    /// Validate the current standalone UDO draft and prepare all fields for the
+    /// converted declaration. The source resource and draft remain detached.
+    pub fn converted_udo_fields(
+        &self,
+        edits: &[(ResourceFieldKey, String)],
+        style: ProjectOpcodeStyle,
+    ) -> Result<Vec<ResourceField>, String> {
+        let Payload::Udo(opcode) = &self.0 else {
+            return Err("Style conversion is available only for a library UDO.".into());
+        };
+        let draft = prepare_udo(OpcodeDefinition::from(opcode.clone()), edits)?;
+        let converted = draft
+            .converted_style(style)
+            .map_err(|error| error.to_string())?;
+        Ok(udo_fields(converted))
     }
 
     fn prepare_field_value(&self, key: ResourceFieldKey, value: &str) -> Result<String, String> {
@@ -153,7 +173,6 @@ impl Resource {
                 "CLASSIC" | "MODERN" => Ok(value.into()),
                 _ => Err("Expected CLASSIC or MODERN effect style.".into()),
             },
-            ResourceFieldKey::Name if matches!(self.0, Payload::Udo(_)) => Ok(value.trim().into()),
             _ => Ok(value.into()),
         }
     }
@@ -222,23 +241,78 @@ impl Resource {
                     _ => Vec::new(),
                 }
             }
-            Payload::Udo(opcode) => {
-                let definition = OpcodeDefinition::from(opcode.clone());
-                let input_tag = match definition.style {
-                    ProjectOpcodeStyle::Classic => "inTypes",
-                    ProjectOpcodeStyle::Modern => "inputArguments",
-                };
-                vec![
-                    Field::new(Name, "opcodeName", definition.name),
-                    Field::new(UdoInputs, input_tag, definition.inputs),
-                    Field::new(UdoOutputs, "outTypes", definition.out_types),
-                    Field::new(Code, "codeBody", definition.code),
-                    Field::new(Comments, "comments", definition.comments),
-                ]
-            }
             _ => Vec::new(),
         }
     }
+}
+
+fn udo_fields(definition: OpcodeDefinition) -> Vec<ResourceField> {
+    use ResourceFieldKey::*;
+
+    let style = match definition.style {
+        ProjectOpcodeStyle::Classic => "CLASSIC",
+        ProjectOpcodeStyle::Modern => "MODERN",
+    };
+    [
+        (Name, definition.name),
+        (UdoStyle, style.into()),
+        (UdoInputs, definition.inputs),
+        (UdoOutputs, definition.out_types),
+        (Code, definition.code),
+        (Comments, definition.comments),
+    ]
+    .into_iter()
+    .map(|(key, value)| ResourceField { key, value })
+    .collect()
+}
+
+fn prepare_udo(
+    original: OpcodeDefinition,
+    edits: &[(ResourceFieldKey, String)],
+) -> Result<OpcodeDefinition, String> {
+    use ResourceFieldKey::*;
+
+    let mut candidate = original.clone();
+    let mut seen = BTreeSet::new();
+    for (key, text) in edits {
+        if !seen.insert(*key) {
+            return Err(format!("{} was supplied more than once.", key.label()));
+        }
+        if !valid_text(text) {
+            return Err(format!(
+                "{} contains a character forbidden in XML 1.0.",
+                key.label()
+            ));
+        }
+        match key {
+            Name if text != &original.name => candidate.name = text.trim().into(),
+            Name => (),
+            UdoStyle => candidate.style = ProjectOpcodeStyle::try_from(text.clone())?,
+            UdoInputs => candidate.inputs.clone_from(text),
+            UdoOutputs => candidate.out_types.clone_from(text),
+            Code => candidate.code.clone_from(text),
+            Comments => candidate.comments.clone_from(text),
+            _ => {
+                return Err(format!(
+                    "{} is unavailable for this library item.",
+                    key.label()
+                ));
+            }
+        }
+    }
+    // Switching style changes the meaning of both the signature and body.
+    // A partial patch must never reinterpret the saved fields as another syntax.
+    if candidate.style != original.style
+        && ![UdoInputs, UdoOutputs, Code]
+            .iter()
+            .all(|key| seen.contains(key))
+    {
+        return Err("Changing UDO style requires the full signature and body.".into());
+    }
+    if candidate != original {
+        candidate.validate().map_err(|error| error.to_string())?;
+    }
+    Ok(candidate)
 }
 
 fn replacements(

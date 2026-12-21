@@ -277,3 +277,66 @@ fn stale_conversion_menu_cannot_convert_the_reordered_assignment(cx: &mut TestAp
         );
     });
 }
+
+#[gpui::test]
+fn row_add_submenu_appends_each_instrument_kind_without_changing_selection(
+    cx: &mut TestAppContext,
+) {
+    let (dir, _, project, mut view) = setup(cx);
+    click(&mut view, "instrument-1");
+    let original = cx.read(|cx| project.read(cx).instruments().to_vec());
+    let kinds = [
+        ("orchestra-add-generic", GENERIC),
+        ("orchestra-add-python", "blue.orchestra.PythonInstrument"),
+        (
+            "orchestra-add-javascript",
+            "blue.orchestra.JavaScriptInstrument",
+        ),
+        ("orchestra-add-blue-x7", "blue.orchestra.BlueX7"),
+        ("orchestra-add-bsb", BSB),
+    ];
+    for (index, (selector, kind)) in kinds.into_iter().enumerate() {
+        menu(&mut view, "instrument-0");
+        view.simulate_keystrokes("down down enter");
+        view.run_until_parked();
+        click(&mut view, selector);
+        cx.read(|cx| {
+            let project = project.read(cx);
+            let rows = project.instruments();
+            assert_eq!(&rows[..original.len()], original);
+            assert_eq!(project.selected_instrument(), Some(original[1].id.as_str()));
+            assert_eq!(rows.len(), original.len() + index + 1);
+            let added = rows.last().unwrap();
+            assert_eq!(added.kind, kind);
+            assert_eq!(added.arrangement_id, rows.len().to_string());
+            assert!(added.enabled);
+        });
+    }
+    let current = cx.read(|cx| project.read(cx).instruments().to_vec());
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            project.read(cx).instruments(),
+            &current[..current.len() - 1]
+        )
+    });
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert_eq!(project.read(cx).instruments(), current));
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(dir.path().join("voices.blue"), true);
+    assert_eq!(
+        reopened
+            .instruments()
+            .iter()
+            .map(|row| (row.arrangement_id.as_str(), row.kind))
+            .collect::<Vec<_>>(),
+        current
+            .iter()
+            .map(|row| (row.arrangement_id.as_str(), row.kind))
+            .collect::<Vec<_>>()
+    );
+}

@@ -636,3 +636,67 @@ fn library_orchestra_paste_keeps_its_row_and_rechecks_the_clipboard(cx: &mut Tes
         result
     );
 }
+
+#[gpui::test]
+fn row_import_uses_clicked_anchor_and_preserves_redo_after_a_late_reply(cx: &mut TestAppContext) {
+    let (dir, _, project, mut view) = setup(cx);
+    click(&mut view, "instrument-1");
+    let (original, standalone) = cx.read(|cx| {
+        let editor = project.read(cx);
+        let rows = editor.instruments();
+        let standalone = editor
+            .history()
+            .unwrap()
+            .document()
+            .copy_library_instrument(&rows[1].id)
+            .unwrap();
+        (rows.to_vec(), standalone)
+    });
+    let path = dir.path().join("copy.binstr");
+    std::fs::write(&path, standalone.xml()).unwrap();
+    menu(&mut view, "instrument-0");
+    click(&mut view, "orchestra-import");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    view.run_until_parked();
+    let added = cx.read(|cx| {
+        let editor = project.read(cx);
+        let rows = editor.instruments();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0], original[0]);
+        assert_eq!(rows[2..], original[1..]);
+        assert_eq!(editor.selected_instrument(), Some(original[1].id.as_str()));
+        let added = &rows[1];
+        assert_eq!(added.arrangement_id, "4");
+        assert_eq!(added.text, original[1].text);
+        assert_ne!(added.id, original[1].id);
+        assert_eq!(
+            editor.history().unwrap().undo_label(),
+            Some("Import Instrument")
+        );
+        added.clone()
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    menu(&mut view, "instrument-0");
+    click(&mut view, "orchestra-import");
+    assert!(cx.did_prompt_for_paths());
+    edit(&mut view, &project, "; new draft while chooser is open");
+    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        assert_eq!(editor.instruments(), original);
+        assert_eq!(editor.selected_instrument(), Some(original[1].id.as_str()));
+        assert!(editor.pending(cx));
+        assert!(!editor.prompt_active());
+        let history = editor.history().unwrap();
+        assert_eq!(history.redo_label(), Some("Import Instrument"));
+        assert!(!history.dirty());
+    });
+    view.dispatch_action(crate::DiscardProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert_eq!(project.read(cx).instruments()[1], added));
+}

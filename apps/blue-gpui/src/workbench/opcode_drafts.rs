@@ -47,13 +47,13 @@ impl Workbench {
                     return;
                 }
                 match event {
-                    OpcodeEvent::Select { id, from }
-                        if view.read(cx).accepts_selection(id, from, window, cx)
+                    OpcodeEvent::Select { rows, from }
+                        if view.read(cx).accepts_selection(rows, from, window, cx)
                             && owner.settle_opcode_view(view, window, cx)
                             && owner.active_panel(panel, cx)
                             && owner.panel_window(panel, cx) == window.window_handle() =>
                     {
-                        view.update(cx, |view, cx| view.select(id, window, cx));
+                        view.update(cx, |view, cx| view.select_rows(rows, window, cx));
                     }
                     OpcodeEvent::Commit { from }
                         if view.read(cx).accepts_commit(from, window, cx) =>
@@ -63,7 +63,10 @@ impl Workbench {
                     OpcodeEvent::Command { action, from }
                         if view.read(cx).accepts_command(action, from, window, cx) =>
                     {
-                        if matches!(action, OpcodeCommand::Remove(_)) {
+                        if matches!(
+                            action,
+                            OpcodeCommand::Remove(_) | OpcodeCommand::RemoveMany(_)
+                        ) {
                             owner.confirm_opcode_removal(key, action, from, window, cx);
                         } else {
                             owner.apply_opcode_list(view, action, from, window, cx);
@@ -99,8 +102,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Playback::Project(project), Some(view), OpcodeCommand::Remove(id)) =
-            (&self.playback, self.opcode_panel(key, cx), action)
+        let (Playback::Project(project), Some(view)) = (&self.playback, self.opcode_panel(key, cx))
         else {
             return;
         };
@@ -115,20 +117,16 @@ impl Workbench {
         let Some(state) = view.read(cx).state() else {
             return;
         };
-        let Some(row) = state.opcodes.iter().find(|item| &item.id == id) else {
+        let Some(title) = action.removal_title(state) else {
             return;
         };
-        let title = format!(
-            "Remove {} ({}, {} → {})?",
-            row.name, row.style, row.inputs, row.out_types
-        );
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
             return;
         };
         let answer = window.prompt(
             PromptLevel::Warning,
             &title,
-            Some("Remove this definition from the project?"),
+            Some("Remove the selected definitions from the project?"),
             &["Cancel", "Remove"],
             cx,
         );
@@ -197,7 +195,7 @@ impl Workbench {
         let PreparedList { edit, select, cut } = match list_edit(
             state,
             action,
-            from.selected_key(),
+            from.add_anchor(state),
             doc,
             panel.instrument_target(),
         ) {
@@ -206,6 +204,10 @@ impl Workbench {
                 files::alert(&reason.to_string(), window, cx);
                 return;
             }
+        };
+        let inserted = match &edit {
+            ProjectOpcodeEdit::Insert { definitions, .. } => definitions.len(),
+            _ => 1,
         };
         let patch = ProjectOpcodeDefinitionPatch {
             document: state.document.clone(),
@@ -221,13 +223,13 @@ impl Workbench {
         if let Some(payload) = cut {
             payload.publish(cx);
         }
+        if action.moves_group() {
+            view.update(cx, |view, cx| view.reset_group_anchor(cx));
+        }
         if let Some(index) = select {
-            // Resolve an insertion's newly allocated key from the committed list.
+            // Resolve the newly allocated keys from the committed list.
             view.update(cx, |view, cx| {
-                if let Some(row) = view.state().and_then(|s| s.opcodes.get(index)) {
-                    let id = row.id.clone();
-                    view.select(&id, window, cx);
-                }
+                view.select_edited_range(index, inserted, window, cx)
             });
         }
     }
@@ -374,7 +376,7 @@ pub(super) struct PreparedList {
 pub(super) fn list_edit(
     state: &ProjectOpcodeState,
     action: &OpcodeCommand,
-    selected: Option<&str>,
+    add_anchor: Option<&str>,
     document: &blue_data::project::ProjectDocument,
     owner: Option<&str>,
 ) -> Result<PreparedList, blue_data::project::EditError> {
@@ -407,14 +409,14 @@ pub(super) fn list_edit(
             vec![document.opcode_paste_definition(owner, definition)?],
         )?,
         OpcodeCommand::Add => {
-            let index = match selected {
+            let index = match add_anchor {
                 Some(id) => slot(id)? + 1,
                 None => state.opcodes.len(),
             };
             (
                 ProjectOpcodeEdit::Add {
                     style: ProjectOpcodeStyle::Modern,
-                    after: selected.map(str::to_owned),
+                    after: add_anchor.map(str::to_owned),
                 },
                 Some(index),
             )
@@ -440,6 +442,24 @@ pub(super) fn list_edit(
                     .ok_or(InvalidProjectOpcodePosition)?
             };
             (ProjectOpcodeEdit::Move { id: id.clone(), to }, Some(to))
+        }
+        OpcodeCommand::MoveUpMany(ids) | OpcodeCommand::MoveDownMany(ids) => {
+            use blue_data::project::ProjectOpcodeMoveDirection;
+            let direction = if matches!(action, OpcodeCommand::MoveUpMany(_)) {
+                ProjectOpcodeMoveDirection::Up
+            } else {
+                ProjectOpcodeMoveDirection::Down
+            };
+            (
+                ProjectOpcodeEdit::MoveMany {
+                    ids: ids.clone(),
+                    direction,
+                },
+                None,
+            )
+        }
+        OpcodeCommand::RemoveMany(ids) => {
+            (ProjectOpcodeEdit::RemoveMany { ids: ids.clone() }, None)
         }
         OpcodeCommand::Cut(id) | OpcodeCommand::Remove(id) => {
             if matches!(action, OpcodeCommand::Cut(_)) {

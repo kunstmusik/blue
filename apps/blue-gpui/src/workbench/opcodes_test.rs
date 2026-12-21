@@ -489,3 +489,192 @@ fn opcode_keyboard_scrolls_to_the_last_definition_without_touching_its_text(
     let first = view.debug_bounds("opcode-row-0").unwrap();
     assert!(table.contains(&first.center()));
 }
+
+#[gpui::test]
+fn opcode_table_range_and_toggle_move_and_remove_one_history_step(cx: &mut TestAppContext) {
+    let (workspace, mut view) = Workspace::open(cx);
+    view.simulate_resize(size(px(1200.), px(980.)));
+    view.run_until_parked();
+    let divider = view.debug_bounds("opcode-divider").unwrap().center();
+    let expanded = divider + gpui::point(px(0.), px(150.));
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(divider, None, mods);
+    view.simulate_mouse_down(divider, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(expanded, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_up(expanded, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    click(&mut view, "opcode-add");
+    click(&mut view, "opcode-add");
+    let initial = workspace.state(cx);
+    assert_eq!(initial.opcodes.len(), 4);
+    view.simulate_keystrokes("home");
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| workspace.panel.read(cx).selected_key().map(str::to_owned)),
+        Some(initial.opcodes[0].id.clone())
+    );
+    let second = view.debug_bounds("opcode-row-1").unwrap().center();
+    view.simulate_click(
+        second,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    view.run_until_parked();
+    assert!(cx.read(|cx| workspace.panel.read(cx).editor().is_none()));
+    let toggle = Modifiers {
+        platform: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    view.simulate_click(second, toggle);
+    view.run_until_parked();
+    view.simulate_click(second, toggle);
+    view.run_until_parked();
+    let open_menu = |view: &mut VisualTestContext, selector| {
+        let point = view.debug_bounds(selector).unwrap().center();
+        view.simulate_mouse_move(point, None, Modifiers::default());
+        view.simulate_mouse_down(point, gpui::MouseButton::Right, Modifiers::default());
+        view.simulate_mouse_up(point, gpui::MouseButton::Right, Modifiers::default());
+        view.run_until_parked();
+    };
+    open_menu(&mut view, "opcode-row-0");
+    assert!(view.debug_bounds("opcode-duplicate").is_none());
+    click(&mut view, "opcode-move-down");
+    let moved = workspace.state(cx);
+    assert_eq!(
+        moved.opcodes,
+        [
+            initial.opcodes[2].clone(),
+            initial.opcodes[0].clone(),
+            initial.opcodes[1].clone(),
+            initial.opcodes[3].clone()
+        ]
+    );
+    assert_eq!(moved.revision, initial.revision + 1);
+    assert!(cx.read(|cx| workspace.panel.read(cx).editor().is_none()));
+
+    let fourth = view.debug_bounds("opcode-row-3").unwrap().center();
+    view.simulate_click(
+        fourth,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    view.run_until_parked();
+    assert!(cx.read(|cx| {
+        workspace
+            .panel
+            .read(cx)
+            .selected_rows()
+            .contains(&moved.opcodes[1].id)
+    }));
+    view.simulate_click(fourth, toggle);
+    view.run_until_parked();
+    let third = view.debug_bounds("opcode-row-2").unwrap().center();
+    view.simulate_click(third, toggle);
+    view.run_until_parked();
+    assert!(cx.read(|cx| workspace.panel.read(cx).editor().is_some()));
+    view.simulate_click(third, toggle);
+    view.run_until_parked();
+    open_menu(&mut view, "opcode-row-1");
+    click(&mut view, "opcode-remove");
+    cx.simulate_prompt_answer("Remove");
+    view.run_until_parked();
+    let removed = workspace.state(cx);
+    assert_eq!(
+        removed.opcodes,
+        [initial.opcodes[2].clone(), initial.opcodes[3].clone()]
+    );
+    assert_eq!(removed.revision, moved.revision + 1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx).opcodes, moved.opcodes);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx).opcodes, initial.opcodes);
+
+    click(&mut view, "opcode-row-0");
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
+    view.simulate_keystrokes(copy);
+    view.run_until_parked();
+    let second = view.debug_bounds("opcode-row-1").unwrap().center();
+    view.simulate_click(
+        second,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    view.run_until_parked();
+    view.simulate_keystrokes(paste);
+    view.run_until_parked();
+    let pasted = workspace.state(cx);
+    assert_eq!(pasted.opcodes.len(), 5);
+    assert_eq!(pasted.opcodes[3..], initial.opcodes[2..]);
+    assert_ne!(pasted.opcodes[2].id, initial.opcodes[0].id);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+
+    click(&mut view, "opcode-row-0");
+    let second = view.debug_bounds("opcode-row-1").unwrap().center();
+    view.simulate_click(
+        second,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    view.run_until_parked();
+    click(&mut view, "opcode-add");
+    let added = workspace.state(cx);
+    assert_eq!(added.opcodes.len(), 5);
+    assert_eq!(added.opcodes[3..], initial.opcodes[2..]);
+    assert!(added.opcodes[2].name.starts_with("newOpcode"));
+
+    view.update(|window, cx| {
+        use super::opcodes::OpcodeCommand;
+        let definitions = added.opcodes[..2]
+            .iter()
+            .zip(["ImportedA", "ImportedB"])
+            .map(|(row, name)| {
+                let mut definition = blue_data::project::OpcodeDefinition::from(row);
+                definition.name = name.into();
+                definition
+            })
+            .collect();
+        workspace.panel.update(cx, |panel, cx| {
+            assert!(panel.request_command(
+                OpcodeCommand::Insert {
+                    after: None,
+                    definitions
+                },
+                window,
+                cx
+            ));
+        });
+    });
+    view.run_until_parked();
+    let imported = workspace.state(cx);
+    assert_eq!(imported.opcodes.len(), 7);
+    cx.read(|cx| {
+        let panel = workspace.panel.read(cx);
+        assert!(panel.editor().is_none());
+        assert!(
+            imported.opcodes[5..]
+                .iter()
+                .all(|row| panel.selected_rows().contains(&row.id))
+        );
+    });
+}

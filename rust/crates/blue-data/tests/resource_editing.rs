@@ -179,6 +179,107 @@ xout aIn * kGain</codeBody></udo>"#,
 }
 
 #[test]
+fn converted_udo_library_payload_round_trips_and_obeys_project_transfer_collisions() {
+    use ResourceFieldKey::*;
+    use blue_data::project::{
+        EditError, OpcodeDefinition, ProjectDocument, ProjectOpcodeDefinitionPatch,
+        ProjectOpcodeEdit, ProjectOpcodeStyle, ProjectOperation,
+    };
+
+    let library = read(
+        ResourceKind::Udo,
+        "<udo><opcodeName>Library_Gain</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes>\
+         <codeBody>aIn xin\nxout aIn</codeBody><comments>old</comments></udo>",
+    );
+    let original = library.save_xml();
+    let draft = [
+        (Name, "  AdjustLevel  ".into()),
+        (UdoInputs, "ak".into()),
+        (
+            Code,
+            "aSignal, kGain\txin\naScaled = aSignal * kGain\nxout aScaled".into(),
+        ),
+        (Comments, "independent & <special>\t\n".into()),
+    ];
+    let modern: Vec<_> = library
+        .converted_udo_fields(&draft, ProjectOpcodeStyle::Modern)
+        .unwrap()
+        .into_iter()
+        .map(|field| (field.key, field.value))
+        .collect();
+    for missing in [UdoInputs, UdoOutputs, Code] {
+        let mut partial = modern.clone();
+        partial.retain(|(key, _)| *key != missing);
+        assert!(library.edited_xml(&partial).is_err());
+    }
+    assert!(library.edited_xml(&[(UdoStyle, "MODERN".into())]).is_err());
+    assert_eq!(library.save_xml(), original);
+    let saved = library.edited_xml(&modern).unwrap();
+    let reopened = read(ResourceKind::Udo, &saved);
+    assert_eq!(reopened.save_xml(), saved);
+    assert!(saved.contains("<inputArguments>aSignal, kGain</inputArguments>"));
+    assert!(!saved.contains("<inTypes>"));
+    assert_eq!(field(&reopened, UdoStyle), "MODERN");
+    assert_eq!(field(&reopened, Comments), draft[3].1);
+    let classic: Vec<_> = reopened
+        .converted_udo_fields(&[], ProjectOpcodeStyle::Classic)
+        .unwrap()
+        .into_iter()
+        .map(|field| (field.key, field.value))
+        .collect();
+    let classic_xml = reopened.edited_xml(&classic).unwrap();
+    assert_eq!(classic_xml, library.edited_xml(&draft).unwrap());
+    assert!(
+        library
+            .converted_udo_fields(&[(Code, "xout 0".into())], ProjectOpcodeStyle::Modern)
+            .is_err()
+    );
+    assert_eq!(library.save_xml(), original);
+
+    // The converted signature conflicts with an existing Classic overload in
+    // the project. Import rejects it, while paste can explicitly name a copy.
+    let candidate = OpcodeDefinition::from_xml(&saved).unwrap();
+    let mut project = ProjectDocument::default();
+    let report = project.load_xml(
+        include_str!("../../../fixtures/project-udos.blue"),
+        "transfer.blue",
+        "converted-library-transfer",
+    );
+    assert!(report.ok, "{report:?}");
+    let state = project.project_opcode_state().unwrap();
+    let insert = |definition| {
+        ProjectOperation::ProjectOpcodeDefinition(ProjectOpcodeDefinitionPatch {
+            document: state.document.clone(),
+            revision: state.revision,
+            edit: ProjectOpcodeEdit::Insert {
+                after: None,
+                definitions: vec![definition],
+            },
+        })
+    };
+    assert_eq!(
+        project.submit(insert(candidate.clone())).unwrap_err(),
+        EditError::DuplicateProjectOpcodeSignature
+    );
+    assert_eq!(project.project_opcode_state().unwrap(), state);
+    let copy = project.opcode_paste_definition(None, &candidate).unwrap();
+    assert_eq!(copy.name, "AdjustLevelCopy");
+    let inverse = project
+        .submit(insert(copy.clone()))
+        .unwrap()
+        .unwrap()
+        .inverse;
+    let rows = project.project_opcode_state().unwrap().opcodes;
+    assert_eq!(OpcodeDefinition::from(rows.last().unwrap()), copy);
+    project.replay(&inverse).unwrap();
+    assert_eq!(
+        project.project_opcode_state().unwrap().opcodes,
+        state.opcodes
+    );
+    assert_eq!(reopened.save_xml(), saved);
+}
+
+#[test]
 fn score_text_edit_preserves_authored_time_and_comment_edits_are_kind_specific() {
     use ResourceFieldKey::*;
 
