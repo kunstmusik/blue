@@ -6,11 +6,12 @@ use super::{
     line_editing::{NamedScoreLine, ZakScoreLine, prepare_named, prepare_zak},
     machine::editing::{MachineEdit, MachineUndo},
     nodes::ScoreNodeMut,
+    script_editing::ScoreScriptLanguage,
     tracker::editing::TrackerContent,
 };
 use crate::project::{
     ChangeKind, EditError, ProjectDocument,
-    operation::{named, named_list, named_patch},
+    operation::{named, named_list, named_patch, string_enum},
     valid_text,
 };
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,12 @@ pub enum SoundObjectContent {
     TrackerObject {
         #[serde(deserialize_with = "named")]
         grid: TrackerContent,
+    },
+    Script {
+        #[serde(deserialize_with = "string_enum")]
+        language: ScoreScriptLanguage,
+        text: String,
+        on_load_processable: bool,
     },
 }
 
@@ -96,6 +103,17 @@ impl SoundObjectContent {
             },
             Content::Tracker(tracker) => Self::TrackerObject {
                 grid: tracker.editor_content(),
+            },
+            Content::Script {
+                kind,
+                code,
+                on_load,
+                ..
+            } => Self::Script {
+                language: ScoreScriptLanguage::from_type(kind)
+                    .ok_or(EditError::UnsupportedSoundObjectContent)?,
+                text: code.clone(),
+                on_load_processable: *on_load,
             },
             _ => return Err(EditError::UnsupportedSoundObjectContent),
         })
@@ -158,6 +176,19 @@ impl SoundObjectContent {
                     tracker.prepare_editor_content(grid, old)?,
                 )))
             }
+            (
+                Self::Script {
+                    language,
+                    text,
+                    on_load_processable,
+                },
+                Self::Script {
+                    language: expected, ..
+                },
+            ) if language == expected => {
+                check_text(&[text])?;
+                Ok(language.content(text.clone(), *on_load_processable))
+            }
             _ => Err(EditError::UnsupportedSoundObjectContent),
         }
     }
@@ -214,6 +245,9 @@ impl SoundObjectEdit {
             Self::SetContent {
                 content: SoundObjectContent::TrackerObject { .. },
             } => "Edit Tracker",
+            Self::SetContent {
+                content: SoundObjectContent::Script { .. },
+            } => "Edit Score Script",
             Self::ReplaceAudioFileSource { .. } => "Replace Audio File",
             Self::Machine { edit } => edit.label(),
         }

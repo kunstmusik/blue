@@ -840,6 +840,8 @@ export type StructureEdit =
   | { type: 'createJMask'; layer: string; start: number }
   | { type: 'createTrackerObject'; layer: string; start: number }
   | { type: 'createMachine'; layer: string; start: number }
+  | { type: 'createPythonObject'; layer: string; start: number }
+  | { type: 'createJavaScriptObject'; layer: string; start: number }
   | { type: 'duplicate'; target: string }
   | { type: 'delete'; target: string }
   | { type: 'addGroup'; groupType: ScoreGroupType; index: number }
@@ -959,7 +961,10 @@ export interface ScoreObjectProperties {
     | 'zakLineObject'
     | 'jMask'
     | 'trackerObject'
-    | 'machine';
+    | 'machine'
+    | 'pythonObject'
+    | 'javaScriptObject'
+    | 'clojureObject';
   /** Opaque signed 32-bit ARGB. */
   backgroundColor: number;
   start: ScoreObjectTime;
@@ -1088,6 +1093,8 @@ export interface TrackerContent {
   tracks: TrackerTrack[];
 }
 
+export type ScoreScriptLanguage = 'python' | 'javaScript' | 'clojure';
+
 /** Authored content; paths and external code are resolved only by an explicit host. */
 export type SoundObjectContent =
   | { kind: 'comment'; text: string }
@@ -1096,7 +1103,8 @@ export type SoundObjectContent =
   | { kind: 'lineObject'; lines: NamedScoreLine[] }
   | { kind: 'zakLineObject'; zakSpace: number; lines: ZakScoreLine[] }
   | { kind: 'jMask'; settings: JMaskContent }
-  | { kind: 'trackerObject'; grid: TrackerContent };
+  | { kind: 'trackerObject'; grid: TrackerContent }
+  | { kind: 'script'; language: ScoreScriptLanguage; text: string; onLoadProcessable: boolean };
 
 export type MachineOutput = 'AUDIO' | 'SCORE' | 'BOTH';
 export type MachineScoreMode = 'CSOUND_SCORE' | 'SCRIPT';

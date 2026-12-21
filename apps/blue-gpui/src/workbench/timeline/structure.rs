@@ -586,6 +586,22 @@ impl Timeline {
                                 },
                             ),
                         ]);
+                        options.extend([
+                            (
+                                "PythonObject",
+                                StructureEdit::CreatePythonObject {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ),
+                            (
+                                "JavaScriptObject",
+                                StructureEdit::CreateJavaScriptObject {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ),
+                        ]);
                         Choices::Create(options, request, track.then(|| (layer.clone(), start)))
                     }
                     StructureMenu::TrackClip { target } => {

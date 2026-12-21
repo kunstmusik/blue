@@ -784,6 +784,8 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         { type: 'createZakLineObject', layer: layer.key, start: 0 },
         { type: 'createJMask', layer: layer.key, start: 0 },
         { type: 'createTrackerObject', layer: layer.key, start: 0 },
+        { type: 'createPythonObject', layer: layer.key, start: 0 },
+        { type: 'createJavaScriptObject', layer: layer.key, start: 0 },
         { type: 'addGroup', groupType: 'polyObject', index: 0 },
         { type: 'addGroup', groupType: 'track', index: 1 },
         { type: 'addGroup', groupType: 'patterns', index: 2 },
@@ -961,7 +963,10 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         kind !== 'lineObject' &&
         kind !== 'zakLineObject' &&
         kind !== 'jMask' &&
-        kind !== 'trackerObject'
+        kind !== 'trackerObject' &&
+        kind !== 'pythonObject' &&
+        kind !== 'javaScriptObject' &&
+        kind !== 'clojureObject'
       )
         continue;
       const { document, revision } = project.patch(null, {});
@@ -997,6 +1002,14 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
           // @ts-expect-error unsupported column kind
           track.columns[0].kind = 'file';
         }
+      }
+      if (content.kind === 'script') {
+        const text: string = content.text;
+        void text;
+        // @ts-expect-error process-on-load is an authored Boolean
+        content.onLoadProcessable = 'yes';
+        // @ts-expect-error shell commands are a different object type
+        content.language = 'shell';
       }
       if (content.kind === 'audioFile') {
         project.applySoundObject({

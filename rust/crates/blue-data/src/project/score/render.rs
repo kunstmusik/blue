@@ -544,6 +544,13 @@ impl<'a, 'h> Generation<'a, 'h> {
     }
 }
 
+fn external_runtime_required(object: &Object) -> CompileError {
+    CompileError::new(
+        "/blueData/score/soundObject",
+        format!("{} requires an external score runtime.", object.kind()),
+    )
+}
+
 fn media_window(duration: f64, start: f64, end: f64) -> Option<(f64, f64)> {
     let from = start.max(0.);
     let until = if end > 0. {
@@ -567,6 +574,9 @@ impl crate::project::ProjectDocument {
             .and_then(|key| self.identities.score_path(key, Kind::Placement))
             .and_then(|path| score.placed_object(&path))
             .ok_or_else(|| CompileError::new(PATH, "Selected score object not found."))?;
+        if let Content::Script { .. } = object.content {
+            return Err(external_runtime_required(object));
+        }
         if !matches!(
             object.content,
             Content::Generic(_)
@@ -1079,10 +1089,7 @@ impl Score {
             Content::Script { .. } | Content::External { .. }
                 if generation.session.callback.is_none() =>
             {
-                return Err(CompileError::new(
-                    "/blueData/score/soundObject",
-                    format!("{} requires an external score runtime.", object.kind()),
-                ));
+                return Err(external_runtime_required(object));
             }
             Content::Script { field, code, .. } => {
                 let text = generation.session.script(

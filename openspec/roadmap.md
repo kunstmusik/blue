@@ -197,7 +197,7 @@ Track direct Score creation, editing and playback separately from library editin
 - [Phase 116](specs/desktop-workbench/evidence.md#phase-116-score-lines) adds LineObject and ZakLineObject editors.
 - [Phase 117](specs/desktop-workbench/evidence.md#phase-117-jmask-and-tracker) adds JMask and TrackerObject editors.
 - [Phase 118](specs/desktop-workbench/evidence.md#phase-118-machine-and-private-automation) covers Machine and private sound automation.
-- Phase 119 adds Python, JavaScript and Clojure SoundObject editors.
+- [Phase 119](specs/desktop-workbench/evidence.md#phase-119-scripted-soundobjects) adds Python, JavaScript and Clojure SoundObject editors.
 - Phase 120 covers Note Processors.
 - Phase 121 covers selection transforms, alignment and conversions.
 - Phase 122 covers Markers, Scratch Pad and Undo History.

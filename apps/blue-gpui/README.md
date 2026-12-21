@@ -398,6 +398,10 @@ Add JMask or TrackerObject from a SoundObject layer. Select the object to edit p
 
 Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the visible tabs. Changing output retains inactive code. For a private parameter, use Automation and enter one position and value per line, separated by a comma. Apply commits the draft. Cancel discards it. The Interface tab accepts supported manual values. Automated controls follow their own Machine curve on the next render.
 
+### Scripted SoundObjects
+
+Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load together. Apply commits both values. Escape discards the draft. Test reports that an external runtime is required. It does not execute the script or change runtime permissions.
+
 ### Edit piano roll notes
 
 With the Notes grid focused, use **Cmd/Ctrl+=** or **Cmd/Ctrl+-** to change horizontal magnification and **Cmd/Ctrl+Down** or **Cmd/Ctrl+Up** to increase or decrease row height. These dimensions save with the roll and support Undo. Application zoom stays unchanged.

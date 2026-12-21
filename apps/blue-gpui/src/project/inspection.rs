@@ -129,7 +129,10 @@ impl ProjectEditor {
             | ObjectPropertiesKind::LineObject
             | ObjectPropertiesKind::ZakLineObject
             | ObjectPropertiesKind::JMask
-            | ObjectPropertiesKind::TrackerObject => {
+            | ObjectPropertiesKind::TrackerObject
+            | ObjectPropertiesKind::PythonObject
+            | ObjectPropertiesKind::JavaScriptObject
+            | ObjectPropertiesKind::ClojureObject => {
                 ObjectEditor::Content(Rc::new(SoundObjectBinding {
                     document: self.draft.as_ref()?.base.document.clone(),
                     revision: doc.revision(),

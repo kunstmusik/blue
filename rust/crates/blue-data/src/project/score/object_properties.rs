@@ -32,6 +32,9 @@ pub enum ObjectPropertiesKind {
     JMask,
     TrackerObject,
     Machine,
+    PythonObject,
+    JavaScriptObject,
+    ClojureObject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -296,6 +299,15 @@ fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {
         Content::JMask(_) => Ok(ObjectPropertiesKind::JMask),
         Content::Tracker(_) => Ok(ObjectPropertiesKind::TrackerObject),
         Content::Machine(_) => Ok(ObjectPropertiesKind::Machine),
+        Content::Script { kind, .. } => {
+            use super::script_editing::ScoreScriptLanguage;
+            match ScoreScriptLanguage::from_type(kind) {
+                Some(ScoreScriptLanguage::Python) => Ok(ObjectPropertiesKind::PythonObject),
+                Some(ScoreScriptLanguage::JavaScript) => Ok(ObjectPropertiesKind::JavaScriptObject),
+                Some(ScoreScriptLanguage::Clojure) => Ok(ObjectPropertiesKind::ClojureObject),
+                None => Err(EditError::UnsupportedObjectProperties),
+            }
+        }
         _ => Err(EditError::UnsupportedObjectProperties),
     }
 }

@@ -1,6 +1,7 @@
 //! Text drafts and pane lifetime for the selected placed SoundObject.
 mod lines;
 pub(super) mod machine;
+mod scripts;
 mod sequencers;
 mod view;
 
@@ -43,6 +44,7 @@ struct Draft {
     binding: Rc<SoundObjectBinding>,
     code: Entity<EditorState>,
     clean_code: String,
+    process_on_load: Option<bool>,
     command: Option<Entity<TextareaState>>,
     clean_command: Option<String>,
     _events: Vec<Subscription>,
@@ -52,6 +54,11 @@ impl Draft {
     fn changed(&self, cx: &App) -> bool {
         self.composing(cx)
             || self.code.read(cx).text() != self.clean_code.as_str()
+            || matches!(
+                self.binding.content,
+                SoundObjectContent::Script { on_load_processable, .. }
+                    if Some(on_load_processable) != self.process_on_load
+            )
             || self
                 .command
                 .as_ref()
@@ -107,6 +114,15 @@ impl Draft {
                     syntax_type: syntax_type.clone(),
                 }
             }
+            SoundObjectContent::Script {
+                language,
+                text,
+                on_load_processable,
+            } => SoundObjectContent::Script {
+                language: *language,
+                text: changed_code(text),
+                on_load_processable: self.process_on_load.unwrap_or(*on_load_processable),
+            },
             content => content.clone(),
         }
     }
@@ -302,6 +318,8 @@ impl SoundObjectEditor {
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>, focus_command: Option<bool>) {
+        // Replacing inputs invalidates their requests even on the same placement.
+        self.presentation += 1;
         self.notice = None;
         self.inputs_host = window.window_handle();
         if self.reset_machine(window, cx) {
@@ -327,16 +345,30 @@ impl SoundObjectEditor {
             .read(cx)
             .inspected_sound_object()
             .map(|binding| {
-                let (text, csound) = match &binding.content {
-                    SoundObjectContent::Comment { text } => (text, false),
+                let (text, grammar, process_on_load) = match &binding.content {
+                    SoundObjectContent::Comment { text } => (text, None, None),
                     SoundObjectContent::AudioFile {
                         csound_post_code, ..
-                    } => (csound_post_code, true),
+                    } => (csound_post_code, Some(crate::csound::LANGUAGE), None),
                     SoundObjectContent::External {
                         score_text,
                         syntax_type,
                         ..
-                    } => (score_text, syntax_type.eq_ignore_ascii_case("Csound")),
+                    } => {
+                        let grammar = syntax_type
+                            .eq_ignore_ascii_case("Csound")
+                            .then_some(crate::csound::LANGUAGE);
+                        (score_text, grammar, None)
+                    }
+                    SoundObjectContent::Script {
+                        text,
+                        language,
+                        on_load_processable,
+                    } => (
+                        text,
+                        scripts::editor_language(*language),
+                        Some(*on_load_processable),
+                    ),
                     SoundObjectContent::LineObject { .. }
                     | SoundObjectContent::ZakLineObject { .. }
                     | SoundObjectContent::JMask { .. }
@@ -350,8 +382,8 @@ impl SoundObjectEditor {
                         .line_number(true)
                         .soft_wrap(comment)
                         .default_value(text.clone());
-                    if csound {
-                        buffer.language(crate::csound::LANGUAGE)
+                    if let Some(grammar) = grammar {
+                        buffer.language(grammar)
                     } else {
                         buffer
                     }
@@ -400,6 +432,7 @@ impl SoundObjectEditor {
                 }
                 Draft {
                     clean_code: code.read(cx).text().to_string(),
+                    process_on_load,
                     clean_command: command
                         .as_ref()
                         .map(|input| input.read(cx).text().to_string()),

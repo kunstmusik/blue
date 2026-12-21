@@ -21,6 +21,7 @@ mod scheduled_track;
 pub(super) use scheduled_track::ScheduledTrack;
 pub(super) mod object_properties;
 pub(super) mod pattern_grid;
+pub(super) mod script_editing;
 pub(super) mod selection;
 pub(super) mod sound_object_editing;
 pub(super) mod structure;
@@ -1054,26 +1055,12 @@ impl Object {
             }
             "GenericScore" => Content::Generic(read_text(node)?),
             "JavaScriptObject" | "PythonObject" | "ClojureObject" => {
-                let (token, default) = match kind {
-                    "JavaScriptObject" => (
-                        "blue.soundObject.JavaScriptObject",
-                        r#"score = "i1 0 2 3 4 5";"#,
-                    ),
-                    "PythonObject" => {
-                        ("blue.soundObject.PythonObject", r#"score = "i1 0 2 3 4 5""#)
-                    }
-                    _ => (
-                        "blue.clojure.soundObject.ClojureObject",
-                        ";use symbol blueDuration for duration from blue\n(def score \"i1 0 2 3 4 5\")",
-                    ),
-                };
-                Content::Script {
-                    kind: token,
-                    field: extra[0],
-                    code: node.string_or(extra[0], default)?,
-                    on_load: node.attr("onLoadProcessable").is_some()
-                        && node.attr_bool("onLoadProcessable")?,
-                }
+                let language = script_editing::ScoreScriptLanguage::from_type(kind)
+                    .expect("matched a script object type");
+                let code = node.string_or(language.field(), language.default_source())?;
+                let on_load = node.attr("onLoadProcessable").is_some()
+                    && node.attr_bool("onLoadProcessable")?;
+                language.content(code, on_load)
             }
             "External" => Content::External {
                 text: node.string_or("text", "")?,

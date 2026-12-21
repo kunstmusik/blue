@@ -1,5 +1,6 @@
 use super::*;
 use crate::style::{palette, unit};
+use blue_data::project::ScoreScriptLanguage;
 use gpui_kit::{
     component::{
         Disableable, Sizable, Size,
@@ -97,6 +98,15 @@ impl Render for SoundObjectEditor {
                 }
                 ("sound-object-external", "External Score")
             }
+            SoundObjectContent::Script { language, .. } => {
+                header = self.script_toolbar(header, draft, *language, readonly, cx);
+                let label = match language {
+                    ScoreScriptLanguage::Python => "Python Score",
+                    ScoreScriptLanguage::JavaScript => "JavaScript Score",
+                    ScoreScriptLanguage::Clojure => "Clojure Score",
+                };
+                ("sound-object-script", label)
+            }
             SoundObjectContent::LineObject { .. }
             | SoundObjectContent::ZakLineObject { .. }
             | SoundObjectContent::JMask { .. }
@@ -104,7 +114,26 @@ impl Render for SoundObjectEditor {
                 unreachable!("structured editors use their own renderer")
             }
         };
-        base.child(header.when(dirty, |header| {
+        let test_binding = binding.clone();
+        let script = matches!(binding.content, SoundObjectContent::Script { .. });
+        base.when(script, |base| {
+            base.on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "t"
+                    && !key.modifiers.shift
+                    && !key.modifiers.alt
+                    && if cfg!(target_os = "macos") {
+                        key.modifiers.platform && !key.modifiers.control
+                    } else {
+                        key.modifiers.control && !key.modifiers.platform
+                    }
+                {
+                    cx.stop_propagation();
+                    view.test_script(&test_binding, presentation, window, cx);
+                }
+            }))
+        })
+        .child(header.when(dirty, |header| {
             header
                 .child(
                     div().debug_selector(|| "sound-object-apply".into()).child(

@@ -76,6 +76,14 @@ pub enum StructureEdit {
         layer: String,
         start: f64,
     },
+    CreatePythonObject {
+        layer: String,
+        start: f64,
+    },
+    CreateJavaScriptObject {
+        layer: String,
+        start: f64,
+    },
     Duplicate {
         target: String,
     },
@@ -126,6 +134,8 @@ impl StructureEdit {
             Self::CreateJMask { .. } => "Add JMask",
             Self::CreateTrackerObject { .. } => "Add TrackerObject",
             Self::CreateMachine { .. } => "Add Machine",
+            Self::CreatePythonObject { .. } => "Add PythonObject",
+            Self::CreateJavaScriptObject { .. } => "Add JavaScriptObject",
             Self::Duplicate { .. } => "Duplicate GenericScore",
             Self::Delete { target } if target.starts_with("placement:") => "Remove SoundObject",
             Self::Delete { .. } => "Delete GenericScore",
@@ -200,6 +210,8 @@ pub(super) enum NewPlacement {
     JMask,
     TrackerObject,
     Machine,
+    PythonObject,
+    JavaScriptObject,
 }
 
 impl NewPlacement {
@@ -209,7 +221,11 @@ impl NewPlacement {
                 2
             }
             Self::PianoRoll | Self::PatternObject => 3,
-            Self::LineObject | Self::ZakLineObject | Self::TrackerObject => 2,
+            Self::LineObject
+            | Self::ZakLineObject
+            | Self::TrackerObject
+            | Self::PythonObject
+            | Self::JavaScriptObject => 2,
             Self::JMask => 6,
             Self::Machine => 5,
         }
@@ -307,6 +323,18 @@ impl NewPlacement {
                 Some(Coordinate::beats(16.)),
                 Content::Tracker(Box::new(super::tracker::Tracker::authored())),
             ),
+            Self::PythonObject => (
+                "PythonObject",
+                TimeBehavior::Scale,
+                None,
+                super::script_editing::ScoreScriptLanguage::Python.authored(),
+            ),
+            Self::JavaScriptObject => (
+                "JavaScriptObject",
+                TimeBehavior::Scale,
+                None,
+                super::script_editing::ScoreScriptLanguage::JavaScript.authored(),
+            ),
         };
         Object {
             basic: SoundObjectFields {
@@ -349,6 +377,7 @@ impl Object {
                 | Content::Zak { .. }
                 | Content::JMask(_)
                 | Content::Tracker(_)
+                | Content::Script { .. }
         )
     }
 
@@ -532,6 +561,22 @@ impl ProjectDocument {
                     layer,
                     *start,
                     NewPlacement::TrackerObject,
+                )?,
+                StructureEdit::CreatePythonObject { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::PythonObject,
+                )?,
+                StructureEdit::CreateJavaScriptObject { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::JavaScriptObject,
                 )?,
                 StructureEdit::Duplicate { target } => {
                     let (_, layer_key, slot) = locate(index, document, target)?;
