@@ -82,6 +82,11 @@ impl Timeline {
         host: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
+        // Pending actions can outlive the popup. A layout transition revokes
+        // their captured generation even if the original frame later returns.
+        if self.structure_popup.is_none() {
+            self.structure_generation += 1;
+        }
         self.audio_picker.host_changed(host);
         if self
             .audio_gesture

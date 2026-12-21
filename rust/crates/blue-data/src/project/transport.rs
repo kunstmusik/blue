@@ -536,6 +536,37 @@ mod tests {
     }
 
     #[test]
+    fn compound_meter_snap_changes_at_measure_boundaries() {
+        let meter = r#"<timeContext><meterMap>
+            <measureMeterPair><measureNumber>1</measureNumber><meter><numBeats>6</numBeats><beatLength>8</beatLength></meter></measureMeterPair>
+            <measureMeterPair><measureNumber>3</measureNumber><meter><numBeats>7</numBeats><beatLength>8</beatLength></meter></measureMeterPair>
+        </meterMap></timeContext>"#;
+        let make = |value| {
+            transport(
+                &format!(
+                    "<timeState><snapEnabled>true</snapEnabled><snapValue>{value}</snapValue></timeState>{meter}"
+                ),
+                "",
+            )
+        };
+        let bars = make("BAR");
+        for (beat, nearest, floor) in [(2.9, 3., 0.), (5.9, 6., 3.), (7.6, 6., 6.), (7.8, 9.5, 6.)]
+        {
+            assert_eq!(bars.snap_beat_at_scale(beat, 100.), nearest);
+            assert_eq!(bars.snap_creation_beat_at_scale(beat, 100.), floor);
+        }
+        let subdivisions = make("AUTO");
+        for (beat, nearest, floor) in [(5.76, 6., 5.5), (6.24, 6., 6.), (6.26, 6.5, 6.)] {
+            assert_eq!(subdivisions.snap_beat_at_scale(beat, 100.), nearest);
+            assert_eq!(subdivisions.snap_creation_beat_at_scale(beat, 100.), floor);
+        }
+        for (beat, nearest, floor) in [(10.1, 9.5, 9.5), (11.2, 11.5, 9.5)] {
+            assert_eq!(subdivisions.snap_beat_at_scale(beat, 20.), nearest);
+            assert_eq!(subdivisions.snap_creation_beat_at_scale(beat, 20.), floor);
+        }
+    }
+
+    #[test]
     fn creation_snap_floors_fixed_grid_when_enabled() {
         let unsnapped = transport(
             "<timeState><snapEnabled>false</snapEnabled><snapValue>BEAT</snapValue></timeState>",

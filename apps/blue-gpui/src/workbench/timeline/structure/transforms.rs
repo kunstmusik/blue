@@ -17,6 +17,7 @@ pub(super) struct SelectionMenu {
     pub(super) removable: bool,
     convert_machine: Option<(String, &'static str)>,
     replacement: Option<u64>,
+    export: Option<(String, String)>,
 }
 
 impl Timeline {
@@ -37,6 +38,7 @@ impl Timeline {
         let mut minimum = f64::INFINITY;
         let mut removable = true;
         let mut convert_machine = None;
+        let mut export = None;
         for section in self.sections().into_iter().filter(|s| s.placement_enabled) {
             for layer in section
                 .layers
@@ -51,6 +53,9 @@ impl Timeline {
                         removable &= object.target.is_some() || object.can_remove_object;
                         if targets.len() == 1 {
                             let kind = object.kind.rsplit('.').next().unwrap_or(object.kind);
+                            if kind != "Instance" && kind != "AudioClip" {
+                                export = Some((object.key.to_opaque_id(), object.name.clone()));
+                            }
                             let confirmation = match kind {
                                 "PythonObject" => Some(
                                     "The Machine will use the Python source for score generation. Conversion drops the Process on Load setting and leaves the source unexecuted.",
@@ -88,7 +93,162 @@ impl Timeline {
             removable,
             convert_machine,
             replacement,
+            export,
         })
+    }
+
+    fn export_selection(
+        &mut self,
+        owner: &SelectionOwner,
+        target: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !owner.matches(self, window, cx) {
+            return;
+        }
+        let xml = self
+            .project
+            .read(cx)
+            .history()
+            .map(|history| history.document().placed_sound_object_xml(&target));
+        let xml = match xml {
+            Some(Ok(xml)) => xml,
+            Some(Err(error)) => {
+                drop(window.prompt(
+                    PromptLevel::Warning,
+                    "Cannot export SoundObject",
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                ));
+                return;
+            }
+            None => return,
+        };
+        let resource = blue_data::project::read_resource_xml(
+            &xml,
+            &blue_data::project::ResourceSource {
+                kind: blue_data::project::ResourceKind::SoundObject,
+                origin: blue_data::project::ResourceOrigin::Disk,
+                label: name.clone(),
+                id_prefix: "export".into(),
+            },
+        );
+        if resource.value.is_none() {
+            let detail = resource
+                .report
+                .diagnostics
+                .iter()
+                .find(|d| d.issue.severity == "error")
+                .map(|d| format!("{}: {}", d.issue.path, d.issue.message))
+                .unwrap_or_else(|| "The standalone SoundObject cannot be read.".into());
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "Cannot export SoundObject",
+                Some(&detail),
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
+        let Some(prompt) = self
+            .project
+            .update(cx, |project, cx| project.begin_prompt(cx))
+        else {
+            return;
+        };
+        let directory = self
+            .project
+            .read(cx)
+            .directory()
+            .map(std::path::Path::to_path_buf)
+            .or_else(std::env::home_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        drop(self.structure_popup.take());
+        self.structure_generation += 1;
+        let mut owner = owner.clone();
+        owner.generation = self.structure_generation;
+        let project = self.project.downgrade();
+        let safe_name: String = name
+            .trim()
+            .chars()
+            .map(|c| {
+                if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                    || c.is_control()
+                {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let suggested = format!(
+            "{}.xml",
+            if safe_name.is_empty() {
+                "SoundObject"
+            } else {
+                &safe_name
+            }
+        );
+        let picker = cx.prompt_for_new_path(&directory, Some(&suggested));
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |source, cx| {
+            let choice = picker.await;
+            // Hold the project prompt lease through staging, so a competing
+            // prompt cannot start and finish before publication.
+            let prepared = match choice {
+                Ok(Ok(Some(path))) => {
+                    executor
+                        .spawn(async move {
+                            use std::io::Write;
+                            crate::atomic_file::stage(&path, |file| file.write_all(xml.as_bytes()))
+                                .map(|file| Some((file, path)))
+                                .map_err(|error| error.to_string())
+                        })
+                        .await
+                }
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let current = project
+                .update(cx, |project, cx| project.finish_prompt(prompt, cx))
+                .unwrap_or(false);
+            if !current {
+                executor.spawn(async move { drop(prepared) }).await;
+                return;
+            }
+            let mut staged = Some(prepared);
+            let _ = owner.scope.host.update(cx, |_, window, cx| {
+                let _ = source.update(cx, |timeline, cx| {
+                    if !owner.matches(timeline, window, cx) {
+                        return;
+                    }
+                    let result = staged.take().unwrap().and_then(|file| match file {
+                        None => Ok(()),
+                        Some((file, path)) => file
+                            .persist_noclobber(path)
+                            .map(|_| ())
+                            .map_err(|error| error.error.to_string()),
+                    });
+                    if let Err(error) = result {
+                        drop(window.prompt(
+                            PromptLevel::Warning,
+                            "Cannot export SoundObject",
+                            Some(&error),
+                            &["OK"],
+                            cx,
+                        ));
+                    }
+                });
+            });
+            if let Some(stale) = staged {
+                executor.spawn(async move { drop(stale) }).await;
+            }
+        })
+        .detach();
     }
 
     fn confirm_machine_conversion(
@@ -311,6 +471,23 @@ impl SelectionMenu {
                         )
                     }
                 });
+        }
+
+        if let Some((target, name)) = self.export.clone() {
+            let owner = owner.clone();
+            menu = menu.item(
+                PopupMenuItem::element(|_, _| {
+                    div()
+                        .debug_selector(|| "score-export".into())
+                        .child("Export…")
+                })
+                .accessibility_label("Export…")
+                .on_click(move |_, window, cx| {
+                    _ = owner.timeline.update(cx, |timeline, cx| {
+                        timeline.export_selection(&owner, target.clone(), name.clone(), window, cx)
+                    });
+                }),
+            );
         }
 
         let objective = owner.item(

@@ -296,3 +296,83 @@ fn score_copy_buffers_retain_non_generic_objects_for_replacement_and_grouped_pas
         .unwrap();
     assert_eq!(group.layers[0].objects[0].kind, original[1].kind);
 }
+
+#[gpui::test]
+fn export_single_score_object_rejects_stale_owner_and_existing_file(cx: &mut TestAppContext) {
+    let (dir, shell, project, mut view) = setup(cx, &two_phrases());
+    view.update(|window, _| window.activate_window());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let ids = cx.read(|cx| targets(&root_objects(&project, cx)));
+    select(&mut view, &timeline, vec![ids[0].clone()]);
+    open_menu(&mut view);
+    click(&mut view, "score-export");
+    assert!(cx.did_prompt_for_new_path());
+    view.update(|_, cx| {
+        timeline.update(cx, |timeline, cx| timeline.structure_host_changed(None, cx))
+    });
+    let stale = dir.path().join("stale.xml");
+    cx.simulate_new_path_selection(|_| Some(stale.clone()));
+    view.run_until_parked();
+    assert!(!stale.exists());
+
+    select(&mut view, &timeline, vec![ids[0].clone()]);
+    open_menu(&mut view);
+    click(&mut view, "score-export");
+    let path = dir.path().join("score.xml");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    view.run_until_parked();
+    let xml = std::fs::read_to_string(&path).unwrap();
+    assert!(xml.contains("blue.soundObject.GenericScore"));
+    assert!(xml.contains("i1"));
+
+    let sentinel = b"existing user data";
+    std::fs::write(&path, sentinel).unwrap();
+    open_menu(&mut view);
+    click(&mut view, "score-export");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    view.run_until_parked();
+    assert_eq!(std::fs::read(path).unwrap(), sentinel);
+}
+
+#[gpui::test]
+fn export_non_generic_score_object_uses_its_placement_key(cx: &mut TestAppContext) {
+    let (dir, shell, project, mut view) = setup(cx, &mixed_objects());
+    view.update(|window, _| window.activate_window());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let objects = cx.read(|cx| root_objects(&project, cx));
+    let target = super::selection::object_selection_target(&objects[1]);
+    assert!(objects[1].target.is_none());
+    select(&mut view, &timeline, vec![target]);
+    open_menu_at(&mut view, SECOND);
+    click(&mut view, "score-export");
+    assert!(cx.did_prompt_for_new_path());
+    let path = dir.path().join("python.xml");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    view.run_until_parked();
+    let xml = std::fs::read_to_string(path).unwrap();
+    assert!(xml.contains("blue.soundObject.PythonObject"));
+    assert!(xml.contains("score ="));
+}
+
+#[gpui::test]
+fn export_rejects_sound_object_invalid_in_standalone_meter(cx: &mut TestAppContext) {
+    let xml = SINE.replacen(
+        "<score>",
+        concat!("<score><timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>",
+            "<meter><numBeats>6</numBeats><beatLength>8</beatLength></meter></measureMeterPair></meterMap></timeContext>"),
+        1,
+    ).replacen(
+        "<startTime type=\"BEATS\">\n            <csoundBeats>0</csoundBeats>\n          </startTime>",
+        "<startTime type=\"BBT\"><bar>1</bar><beat>6</beat><ticks>0</ticks></startTime>",
+        1,
+    );
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    view.update(|window, _| window.activate_window());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let id =
+        cx.read(|cx| super::selection::object_selection_target(&root_objects(&project, cx)[0]));
+    select(&mut view, &timeline, vec![id]);
+    open_menu(&mut view);
+    click(&mut view, "score-export");
+    assert!(!cx.did_prompt_for_new_path());
+}
