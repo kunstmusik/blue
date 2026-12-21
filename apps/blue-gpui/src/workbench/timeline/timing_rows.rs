@@ -21,10 +21,6 @@ use gpui_kit::{
 use std::{cell::Cell, rc::Rc};
 
 pub(super) const TEMPO_GRAPH_HEIGHT: f32 = crate::style::rem_value(80.);
-const FILL: u32 = 0x3c3c50;
-const DISABLED_FILL: u32 = 0x1e1e28;
-const HOVER: u32 = 0x50506e;
-const REGION_EDGE: u32 = 0x646478;
 
 pub(super) struct TimingRows {
     view: Option<Rc<ScoreTimingView>>,
@@ -589,9 +585,19 @@ fn region(
         .w(rems(width))
         .overflow_hidden()
         .border_l_1()
-        .border_color(rgb(if enabled { REGION_EDGE } else { FILL }))
-        .bg(rgb(if enabled { FILL } else { DISABLED_FILL }))
-        .when(enabled, |region| region.hover(|style| style.bg(rgb(HOVER))))
+        .border_color(rgb(if enabled {
+            palette::TIMING_REGION_EDGE
+        } else {
+            palette::TIMING_REGION
+        }))
+        .bg(rgb(if enabled {
+            palette::TIMING_REGION
+        } else {
+            palette::TIMING_REGION_DISABLED
+        }))
+        .when(enabled, |region| {
+            region.hover(|style| style.bg(rgb(palette::TIMING_REGION_HOVER)))
+        })
         .children(ramp.map(|up| {
             canvas(
                 |_, _, _| (),

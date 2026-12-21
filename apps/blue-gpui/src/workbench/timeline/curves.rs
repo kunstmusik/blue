@@ -576,7 +576,7 @@ fn circle(center: Point<Pixels>, radius: Pixels, color: Rgba, window: &mut Windo
 }
 
 fn line_color(color: Option<i64>, active: bool) -> Rgba {
-    let packed = color.unwrap_or(-8355712) as u32 & 0xffffff;
+    let packed = color.map_or(palette::CURVE_DEFAULT, |color| color as u32 & 0xffffff);
     if active {
         return rgb(packed);
     }

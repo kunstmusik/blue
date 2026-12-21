@@ -2123,3 +2123,40 @@ The desktop SHALL report platform support before attempting managed playback dis
 
 - **WHEN** desktop checks are recorded
 - **THEN** build, headless, real null-engine and physical coverage remain distinct per platform
+
+### Requirement: OSC datagram storage lifetime
+
+Blue SHALL reuse one receive buffer per OSC listener and decode only bytes received.
+
+#### Scenario: Packet boundary
+
+- **WHEN** a short datagram follows a longer one
+- **THEN** only the new packet contributes to dispatch and malformed input is ignored
+
+#### Scenario: Restart
+
+- **WHEN** the listener stops and rebinds
+- **THEN** no old packet reaches the replacement binding
+
+### Requirement: Responsive local MCP service
+
+Blue SHALL bound simultaneous local MCP work and allow an independent request to progress past one stalled client.
+
+#### Scenario: Progress
+
+- **WHEN** one client stalls in a partial request
+- **THEN** a second valid ping can finish before the first client releases its connection
+
+#### Scenario: Teardown
+
+- **WHEN** the listener stops with partial requests
+- **THEN** all workers retire and pending requests cannot retarget a new project
+
+### Requirement: Stable timeline presentation roles
+
+Blue SHALL name fixed timeline colors by role without changing displayed values.
+
+#### Scenario: Same state
+
+- **WHEN** the timeline displays the same project and zoom before and after the refactor
+- **THEN** the fixed colors and authored colors render identically

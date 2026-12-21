@@ -237,6 +237,8 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 
 ### Phase 128.5 — Engineering stabilization
 
+[Results and ownership review](specs/desktop-workbench/evidence.md#phase-1285-engineering-stabilization)
+
 - **A.** Reuse the OSC receive buffer. Compare short, full and successive packets, malformed inputs and stop/restart with existing handling.
 - **B.** Measure MCP request and shutdown responsiveness with a stalled client and a second caller. Add concurrency only if measurements warrant it, with bounded work and cancellation tests.
 - **C.** Name remaining timeline colors by role. Check matched captures for unchanged rendering.

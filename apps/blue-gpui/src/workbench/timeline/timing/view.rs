@@ -47,7 +47,7 @@ impl Render for MapEditor {
                     .min_h_0()
                     .track_scroll(&self.scroll)
                     .overflow_y_scroll()
-                    .bg(rgb(0))
+                    .bg(rgb(palette::LIST_BACKGROUND))
                     .px(unit(16.))
                     .pb(unit(8.))
                     .child(

@@ -97,7 +97,7 @@ impl Render for Manager {
                                     .aria_label("Layer groups")
                                     .flex_1()
                                     .min_h_0()
-                                    .bg(rgb(0))
+                                    .bg(rgb(palette::LIST_BACKGROUND))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.group_scroll)
                                     .children(self.groups.iter().enumerate().map(|(i, g)| {
@@ -129,7 +129,7 @@ impl Render for Manager {
                                     .aria_label("Layers")
                                     .flex_1()
                                     .min_h_0()
-                                    .bg(rgb(0))
+                                    .bg(rgb(palette::LIST_BACKGROUND))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.layer_scroll)
                                     .children(
@@ -423,7 +423,7 @@ impl Manager {
             .h(unit(25.))
             .border_b_1()
             .border_color(rgba(palette::FAINT_DIVIDER))
-            .bg(rgb(0))
+            .bg(rgb(palette::LIST_BACKGROUND))
             .child(number_cell(number))
             .child(div().px(unit(8.)).child(name))
     }
@@ -436,7 +436,7 @@ impl Manager {
             .items_center()
             .justify_center()
             .debug_selector(|| "score-manager-removal".into())
-            .bg(rgb(0).opacity(0.5))
+            .bg(rgb(palette::DIALOG_SCRIM).opacity(0.5))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()

@@ -25,6 +25,14 @@ fn bundle(elements: &[&[u8]]) -> Vec<u8> {
     bytes
 }
 
+fn play_with_blob(packet_size: usize) -> Vec<u8> {
+    let mut bytes = message("/score/play", ",b", &[]);
+    let blob_length = u32::try_from(packet_size - bytes.len() - 4).unwrap();
+    bytes.extend_from_slice(&blob_length.to_be_bytes());
+    bytes.resize(packet_size, 0xa5);
+    bytes
+}
+
 #[test]
 fn registry_uses_case_sensitive_prefixes_and_ignores_valid_arguments() {
     for (address, command) in [
@@ -59,6 +67,10 @@ fn validates_whole_datagram_and_bounds_recursive_work() {
     let second = message("/score/play", ",", &[]);
     let good = bundle(&[&first, &bundle(&[&second])]);
     assert_eq!(packet::decode(&good).unwrap(), [ScoreRewind, ScorePlay]);
+    assert_eq!(
+        packet::decode(&play_with_blob(packet::MAX_PACKET_SIZE)).unwrap(),
+        [ScorePlay]
+    );
 
     let mut invalid_string = message("/score/play", ",", &[]);
     invalid_string[12] = 1;
@@ -99,6 +111,28 @@ fn wait_for(server: &Server, expected: Command) {
         assert!(Instant::now() < deadline, "OSC command was not received");
         std::thread::yield_now();
     }
+}
+
+#[test]
+fn successive_datagrams_only_use_bytes_from_the_current_receive() {
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let server = Server::start(0).unwrap();
+    let address = (Ipv4Addr::LOCALHOST, server.port());
+    // Stay within the default macOS UDP send limit. The decoder test covers
+    // a full-size valid OSC packet independently of that kernel setting.
+    let large = play_with_blob(8 * 1024);
+    assert_eq!(client.send_to(&large, address).unwrap(), large.len());
+    wait_for(&server, ScorePlay);
+
+    assert_eq!(client.send_to(&large[..4], address).unwrap(), 4);
+    let stop = message("/score/stop", ",", &[]);
+    assert_eq!(client.send_to(&stop, address).unwrap(), stop.len());
+    wait_for(&server, ScoreStop);
+    assert_eq!(
+        server.take_diagnostic().as_deref(),
+        Some("Invalid OSC message or bundle.")
+    );
+    assert_eq!(server.next_command(), None);
 }
 
 #[test]

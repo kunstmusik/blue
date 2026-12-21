@@ -35,12 +35,22 @@ pub(crate) mod palette {
     pub(crate) const PATTERN_ROW_ODD: u32 = 0x202020;
     pub(crate) const PATTERN_GRID: u32 = 0x444444;
     pub(crate) const PATTERN_ENABLED: u32 = 0xc6e2ff;
+    pub(crate) const TIMING_REGION: u32 = 0x3c3c50;
+    pub(crate) const TIMING_REGION_DISABLED: u32 = 0x1e1e28;
+    pub(crate) const TIMING_REGION_HOVER: u32 = 0x50506e;
+    pub(crate) const TIMING_REGION_EDGE: u32 = 0x646478;
+    pub(crate) const TEMPO_CURVE: u32 = 0x22c55e;
+    pub(crate) const TEMPO_CURVE_DISABLED: u32 = 0x555555;
+    pub(crate) const TEMPO_POINT_ACTIVE_EDGE: u32 = 0xff0000;
+    pub(crate) const TEMPO_POINT_FILL: u32 = 0x111111;
     pub(crate) const TEMPO_RISE: u32 = 0x506450b3;
     pub(crate) const TEMPO_FALL: u32 = 0x645050b3;
     pub(crate) const CURVE_ALERT: u32 = 0xef4444;
+    pub(crate) const CURVE_DEFAULT: u32 = 0x808080;
     pub(crate) const CURVE_POINT: u32 = 0x05070d;
     pub(crate) const AUTOMATION_LOCAL: u32 = 0x4ade80;
     pub(crate) const AUTOMATION_ELSEWHERE: u32 = 0xfb923c;
+    pub(crate) const DIALOG_SCRIM: u32 = 0x000000;
     pub(crate) const LIST_BACKGROUND: u32 = 0x000000;
     pub(crate) const BSB_NUMBER: u32 = 0x141d2d;
     pub(crate) const BSB_GROUP_FILL: u32 = 0x00000033;
@@ -114,6 +124,10 @@ pub(crate) mod palette {
     pub(crate) const LAYER_SOLO_TEXT: u32 = 0x02260f;
     pub(crate) const GRID_LINE: u32 = 0x404040;
     pub(crate) const MARKER_LABEL: u32 = 0xe1bb6f;
+    pub(crate) const SCORE_BAR_DARK_LABEL: u32 = 0x000000;
+    pub(crate) const SCORE_BAR_SELECTED_EDGE: u32 = 0xffffff;
+    pub(crate) const SCORE_WAVEFORM_SELECTED: u32 = 0xffffff80;
+    pub(crate) const MARKER_FLAG_TEXT: u32 = 0x000000;
     pub(crate) const MARKER_FLAG: u32 = 0xffd68a;
     pub(crate) const RANGE_START: u32 = 0x05df72;
     pub(crate) const RANGE_END: u32 = 0xfdc700;
@@ -153,7 +167,7 @@ pub(crate) fn apply_theme(cx: &mut App) {
             .with_idle_timeout(std::time::Duration::from_secs(5));
         t.background = rgb(palette::BACKGROUND).into();
         // Electron uses bg-black/50 behind mixer, score and insert dialogs.
-        t.overlay = rgb(0x000000).opacity(0.5).into();
+        t.overlay = rgb(palette::DIALOG_SCRIM).opacity(0.5).into();
         t.foreground = rgb(palette::FOREGROUND).into();
         t.muted_foreground = rgb(palette::MUTED).into();
         t.border = rgb(palette::BORDER).into();

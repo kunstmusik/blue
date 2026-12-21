@@ -606,7 +606,7 @@ fn marker_text(name: &str) -> Div {
     div()
         .relative()
         .text_size(unit(12.))
-        .text_color(rgb(0))
+        .text_color(rgb(palette::MARKER_FLAG_TEXT))
         .whitespace_nowrap()
         .child(name.to_owned())
 }

@@ -5,6 +5,10 @@ use super::{
     linear_gradient, px, rems, rgb, rgba,
 };
 
+use crate::style::palette;
+
+const BRIGHTENED_BLACK: u32 = 0x030303;
+
 struct Palette {
     fill: u32,
     header: Option<u32>,
@@ -25,7 +29,7 @@ fn scale(color: u32, factor: f64) -> u32 {
 
 fn brighter(color: u32) -> u32 {
     if color == 0 {
-        return 0x030303;
+        return BRIGHTENED_BLACK;
     }
     channels(color, |c| {
         if c == 0 {
@@ -47,16 +51,20 @@ impl Palette {
             Self {
                 fill,
                 header: Some(header),
-                label: 0xffffff,
-                light: 0xffffff,
-                dark: 0xffffff,
+                label: palette::BRIGHT,
+                light: palette::SCORE_BAR_SELECTED_EDGE,
+                dark: palette::SCORE_BAR_SELECTED_EDGE,
             }
         } else {
             let sum = (base >> 16) + ((base >> 8) & 255) + (base & 255);
             Self {
                 fill: base,
                 header: None,
-                label: if sum > 384 { 0 } else { 0xffffff },
+                label: if sum > 384 {
+                    palette::SCORE_BAR_DARK_LABEL
+                } else {
+                    palette::BRIGHT
+                },
                 light: scale(base, 1.5),
                 dark: scale(base, 0.5),
             }
@@ -67,9 +75,9 @@ impl Palette {
 pub(super) fn wave_color(argb: i32, selected: bool) -> super::Hsla {
     let base = (argb as u32) & 0xffffff;
     if selected {
-        rgba(0xffffff80).into()
+        rgba(palette::SCORE_WAVEFORM_SELECTED).into()
     } else {
-        let light = Palette::new(argb, false).label == 0;
+        let light = Palette::new(argb, false).label == palette::SCORE_BAR_DARK_LABEL;
         rgb(scale(base, if light { 0.5 } else { 1.4 })).into()
     }
 }

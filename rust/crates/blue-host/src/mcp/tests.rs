@@ -210,6 +210,32 @@ fn malformed_messages_and_write_tools_never_reach_the_host() {
 }
 
 #[test]
+fn a_full_summary_queue_rejects_only_the_competing_request() {
+    let (send, pending) = mpsc::sync_channel(1);
+    let (reply, first) = mpsc::sync_channel(1);
+    let stop = AtomicBool::new(false);
+    let expires = Instant::now() + PROJECT_LIMIT;
+    send.try_send(Request { expires, reply }).unwrap();
+    assert_eq!(
+        request_summary(&send, expires, &stop).unwrap_err(),
+        "The project summary is busy. Try again."
+    );
+    pending
+        .recv()
+        .unwrap()
+        .respond(Ok(json!({"title":"first"})));
+    assert_eq!(first.recv().unwrap().unwrap()["title"], "first");
+    thread::scope(|scope| {
+        let retry = scope.spawn(|| request_summary(&send, expires, &stop));
+        pending
+            .recv_timeout(PROJECT_LIMIT)
+            .unwrap()
+            .respond(Ok(json!({"title":"retry"})));
+        assert_eq!(retry.join().unwrap().unwrap()["title"], "retry");
+    });
+}
+
+#[test]
 fn reports_unavailable_oversized_and_expired_summaries() {
     let server = Server::start(0).unwrap();
     for (value, message) in [
@@ -272,4 +298,73 @@ fn a_partial_body_does_not_keep_the_worker_alive_on_stop() {
     drop(server);
     assert!(started.elapsed() < Duration::from_secs(1));
     let _ = socket.shutdown(Shutdown::Both);
+}
+
+#[test]
+fn a_second_client_finishes_while_the_first_request_is_incomplete() {
+    let server = Server::start(0).unwrap();
+    let header = headers(&server, "POST", "/mcp", PING);
+    let mut stalled = send(&server, &header, &PING[..1]);
+
+    assert_eq!(parse(rpc(&server, PING))["result"], json!({}));
+    stalled.write_all(&PING.as_bytes()[1..]).unwrap();
+    assert_eq!(parse(receive(stalled))["result"], json!({}));
+}
+
+#[test]
+fn a_released_worker_admits_the_next_client_and_stop_cancels_the_rest() {
+    let server = Server::start(0).unwrap();
+    let header = headers(&server, "POST", "/mcp", SUMMARY);
+    let mut active = Vec::new();
+    for _ in 0..CONNECTION_WORKERS {
+        let socket = send(&server, &header, SUMMARY);
+        active.push((socket, next_request(&server)));
+    }
+
+    let queued = send(&server, &header, SUMMARY);
+    let (released, request) = active.pop().unwrap();
+    let summary = json!({"title": "Released worker"});
+    request.respond(Ok(summary.clone()));
+    assert_eq!(
+        parse(receive(released))["result"]["structuredContent"],
+        summary
+    );
+    active.push((queued, next_request(&server)));
+
+    drop(server);
+    for (mut socket, request) in active {
+        request.respond(Ok(json!({"title": "Expired listener"})));
+        let mut contents = Vec::new();
+        socket.read_to_end(&mut contents).unwrap();
+        assert!(contents.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "loopback timing measurement"]
+fn measure_partial_body_and_stop_latency() {
+    for _ in 0..5 {
+        let server = Server::start(0).unwrap();
+        let header = headers(&server, "POST", "/mcp", PING);
+
+        let started = Instant::now();
+        assert_eq!(rpc(&server, PING).0, 200);
+        let idle = started.elapsed();
+
+        let stalled = send(&server, &header, &PING[..1]);
+        thread::sleep(POLL_INTERVAL * 5);
+        let started = Instant::now();
+        assert_eq!(rpc(&server, PING).0, 200);
+        let behind_stalled = started.elapsed();
+        drop(stalled);
+
+        let stalled = send(&server, &header, &PING[..1]);
+        thread::sleep(POLL_INTERVAL * 5);
+        let started = Instant::now();
+        drop(server);
+        let shutdown = started.elapsed();
+        drop(stalled);
+
+        eprintln!("idle={idle:?} behind_stalled={behind_stalled:?} shutdown={shutdown:?}");
+    }
 }

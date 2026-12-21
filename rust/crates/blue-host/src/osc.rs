@@ -43,8 +43,8 @@ impl Command {
     }
 }
 
-#[derive(Default)]
 struct Inbox {
+    buffer: Box<[u8]>,
     commands: VecDeque<Command>,
     diagnostic: Option<String>,
     discarding: bool,
@@ -71,7 +71,12 @@ impl Server {
         Ok(Self {
             socket,
             port,
-            inbox: RefCell::default(),
+            inbox: RefCell::new(Inbox {
+                buffer: vec![0; UDP_BUFFER_SIZE].into_boxed_slice(),
+                commands: VecDeque::new(),
+                diagnostic: None,
+                discarding: false,
+            }),
         })
     }
 
@@ -87,11 +92,10 @@ impl Server {
             return Some(command);
         }
 
-        let mut buffer = [0; UDP_BUFFER_SIZE];
         for _ in 0..READ_BUDGET {
-            match self.socket.recv_from(&mut buffer) {
+            match self.socket.recv_from(&mut inbox.buffer) {
                 Ok((size, sender)) if sender.ip().is_loopback() && !inbox.discarding => {
-                    match packet::decode(&buffer[..size]) {
+                    match packet::decode(&inbox.buffer[..size]) {
                         Ok(commands) => inbox.commands = commands,
                         Err(diagnostic) => inbox.diagnostic = Some(diagnostic.into()),
                     }

@@ -402,7 +402,11 @@ fn paint_graph(
         return;
     }
     // TempoLineView uses a fixed green independent of selection colors.
-    let color = rgb(if enabled { 0x22c55e } else { 0x555555 });
+    let color = rgb(if enabled {
+        palette::TEMPO_CURVE
+    } else {
+        palette::TEMPO_CURVE_DISABLED
+    });
     let points = points.iter().copied().enumerate().map(|(index, point)| {
         preview
             .filter(|(target, _)| *target == Some(index))
@@ -463,7 +467,11 @@ fn paint_handle(
     color: Rgba,
     window: &mut Window,
 ) {
-    let edge = if active { rgb(0xff0000) } else { color };
+    let edge = if active {
+        rgb(palette::TEMPO_POINT_ACTIVE_EDGE)
+    } else {
+        color
+    };
     let bounds = Bounds::new(
         center - point(radius, radius),
         size(radius * 2., radius * 2.),
@@ -471,7 +479,7 @@ fn paint_handle(
     window.paint_quad(fill(bounds, edge).corner_radii(radius));
     let inner = radius * 0.65;
     let bounds = Bounds::new(center - point(inner, inner), size(inner * 2., inner * 2.));
-    window.paint_quad(fill(bounds, rgb(0x111111)).corner_radii(inner));
+    window.paint_quad(fill(bounds, rgb(palette::TEMPO_POINT_FILL)).corner_radii(inner));
 }
 
 #[cfg(test)]

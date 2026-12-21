@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const CONNECTION_LIMIT: Duration = Duration::from_secs(3);
+const CONNECTION_WORKERS: usize = 4;
 const PROJECT_LIMIT: Duration = Duration::from_secs(1);
 
 type Summary = Result<Value, String>;
@@ -27,7 +28,7 @@ pub struct Server {
     credential: Arc<str>,
     pending: Receiver<Request>,
     stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 impl Server {
@@ -42,24 +43,27 @@ impl Server {
             .local_addr()
             .map_err(|error| format!("Could not read MCP listener address: {error}"))?
             .port();
-        let credential: Arc<str> = make_credential()?.into();
-        let stop = Arc::new(AtomicBool::new(false));
         let (send, pending) = mpsc::sync_channel(1);
-        let worker_stop = Arc::clone(&stop);
-        let worker_credential = Arc::clone(&credential);
-        let worker = thread::Builder::new()
-            .name("blue-mcp".into())
-            .spawn(move || {
-                serve(listener, port, &worker_credential, &send, &worker_stop);
-            })
-            .map_err(|error| format!("Could not start MCP worker: {error}"))?;
-        Ok(Self {
+        let mut server = Self {
             port,
-            credential,
+            credential: make_credential()?.into(),
             pending,
-            stop,
-            worker: Some(worker),
-        })
+            stop: Arc::new(AtomicBool::new(false)),
+            workers: Vec::with_capacity(CONNECTION_WORKERS),
+        };
+        let listener = Arc::new(listener);
+        for _ in 0..CONNECTION_WORKERS {
+            let listener = Arc::clone(&listener);
+            let credential = Arc::clone(&server.credential);
+            let stop = Arc::clone(&server.stop);
+            let send = send.clone();
+            let worker = thread::Builder::new()
+                .name("blue-mcp".into())
+                .spawn(move || serve(&listener, port, &credential, &send, &stop))
+                .map_err(|error| format!("Could not start MCP worker: {error}"))?;
+            server.workers.push(worker);
+        }
+        Ok(server)
     }
 
     pub fn port(&self) -> u16 {
@@ -80,8 +84,10 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
+        for worker in &self.workers {
             worker.thread().unpark();
+        }
+        for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
@@ -113,14 +119,14 @@ fn make_credential() -> Result<String, String> {
 }
 
 fn serve(
-    listener: TcpListener,
+    listener: &TcpListener,
     port: u16,
     credential: &str,
     pending: &SyncSender<Request>,
     stop: &AtomicBool,
 ) {
-    // Process one connection at a time. Absolute deadlines bound the cost of
-    // a slow client, and every socket operation is nonblocking for shutdown.
+    // Each worker owns at most one connection. The kernel retains the listen
+    // backlog. Socket operations and summary waits check stop and a deadline.
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((socket, peer)) if peer.ip().is_loopback() => {
