@@ -162,7 +162,7 @@ fn assert_blank_project(project: &ProjectEditor) {
     assert!(track.objects.is_empty());
     assert!(track.clips.is_empty());
     let mixer = document.mixer_snapshot();
-    assert!(!mixer.enabled);
+    assert!(mixer.enabled);
     assert!(mixer.meters_enabled);
     assert_eq!(mixer.meter_profile, "peak-rms-mixing-plus-6");
     let csd = project.csd().unwrap();
@@ -173,11 +173,13 @@ fn assert_blank_project(project: &ProjectEditor) {
         .split_once("</CsScore>")
         .unwrap()
         .0;
-    assert!(
-        !score_text
-            .lines()
-            .any(|line| line.trim_start().starts_with('i'))
-    );
+    // Electron enables the mixer by default. Only its zero-duration
+    // infrastructure event belongs in an otherwise empty project.
+    let events: Vec<_> = score_text
+        .lines()
+        .filter(|line| line.trim_start().starts_with('i'))
+        .collect();
+    assert_eq!(events, [r#"i"BlueMixer"	0.0	0"#]);
 }
 
 #[gpui::test]

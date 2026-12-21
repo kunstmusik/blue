@@ -203,7 +203,7 @@ Track direct Score creation, editing and playback separately from library editin
 - [Phase 121.5](specs/desktop-workbench/evidence.md#phase-1215-workspace-cleanup) retires the prototype Project details and Syntax panels and preserves saved workspaces.
 - [Phase 122](specs/desktop-workbench/evidence.md#phase-122-project-utility-panels) covers Markers, Scratch Pad and Undo History.
 - [Phase 123](specs/desktop-workbench/evidence.md#phase-123-media-utility-panels) covers Audio File Player, File Manager and SoundFont Viewer.
-- Phase 124 covers Program Settings, About and Help.
+- [Phase 124](specs/desktop-workbench/evidence.md#phase-124-settings-and-help) covers Program Settings, About and Help.
 - Phase 125 covers script consoles, Code Repository and Csound utilities.
 - Phase 126 covers OSC and MCP.
 - Phase 127 expands remaining live engine profiles and scheduled media after relinking, waveform editing, stretching and offline render checks.

@@ -1,0 +1,303 @@
+//! Preferences are published once per Apply. The clean seed is built independently
+//! of every open document and never contributes entries to project history.
+use crate::{atomic_file, zoom::preferences::config_dir};
+use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation, ProjectPropertiesEdit};
+use gpui_kit::{App, Global};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::PathBuf,
+};
+
+const SEED: &str = include_str!("../../samples/NewProject.blue");
+const LIMIT: u64 = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Audio {
+    pub sample_rate: String,
+    pub ksmps: String,
+    pub channels: String,
+    pub use_zero_dbfs: bool,
+    pub zero_dbfs: String,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            sample_rate: "44100".into(),
+            ksmps: "64".into(),
+            channels: "2".into(),
+            use_zero_dbfs: true,
+            zero_dbfs: "1".into(),
+        }
+    }
+}
+
+impl Audio {
+    fn validate(&self, section: &str) -> Result<(), String> {
+        for (name, value) in [
+            ("Sample rate", &self.sample_rate),
+            ("ksmps", &self.ksmps),
+            ("Channels", &self.channels),
+        ] {
+            if !value.bytes().all(|c| c.is_ascii_digit())
+                || !value.parse::<u32>().is_ok_and(|n| n > 0)
+            {
+                return Err(format!(
+                    "{section} — {name} must be a positive whole number."
+                ));
+            }
+        }
+        if !self
+            .zero_dbfs
+            .parse::<f64>()
+            .is_ok_and(|value| value.is_finite() && value > 0.)
+        {
+            return Err(format!(
+                "{section} — 0dBFS must be a finite positive number."
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Defaults {
+    pub author: String,
+    pub mixer: bool,
+    pub follow: bool,
+    pub realtime: Audio,
+    pub disk: Audio,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            author: String::new(),
+            mixer: true,
+            follow: true,
+            realtime: Audio::default(),
+            disk: Audio::default(),
+        }
+    }
+}
+
+impl Defaults {
+    pub(crate) fn project_xml(&self) -> Result<String, String> {
+        self.realtime.validate("Realtime Render")?;
+        self.disk.validate("Disk Render")?;
+        if self.author.contains(['\n', '\r', '\t']) {
+            return Err("Enter the author on a single line.".into());
+        }
+        let mut doc = ProjectDocument::default();
+        if !doc.load_xml(SEED, "New Project", "new-project").ok {
+            return Err("Could not load the New Project template.".into());
+        }
+        let props = doc.project_properties_patch(ProjectPropertiesEdit {
+            author: Some(self.author.clone()),
+            sample_rate: Some(self.realtime.sample_rate.clone()),
+            ksmps: Some(self.realtime.ksmps.clone()),
+            channels: Some(self.realtime.channels.clone()),
+            use_zero_db: Some(self.realtime.use_zero_dbfs),
+            zero_db: Some(self.realtime.zero_dbfs.clone()),
+            disk_sample_rate: Some(self.disk.sample_rate.clone()),
+            disk_ksmps: Some(self.disk.ksmps.clone()),
+            disk_channels: Some(self.disk.channels.clone()),
+            disk_use_zero_db: Some(self.disk.use_zero_dbfs),
+            disk_zero_db: Some(self.disk.zero_dbfs.clone()),
+            ..Default::default()
+        });
+        doc.submit(ProjectOperation::ProjectProperties(props))
+            .map_err(|_| "Invalid project defaults. Check the author and audio fields.")?;
+        let mixer = doc.mixer_patch(MixerEdit::SetEnabled {
+            enabled: self.mixer,
+        });
+        doc.submit(ProjectOperation::Mixer(mixer))
+            .map_err(|_| "Could not initialize the mixer.")?;
+        Ok(doc.project().ok_or("Missing project template.")?.save_xml())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    version: u32,
+    defaults: Defaults,
+}
+
+struct Store {
+    path: Option<PathBuf>,
+    bytes: Option<Vec<u8>>,
+    defaults: Defaults,
+    warning: Option<String>,
+}
+impl Global for Store {}
+
+fn read(path: &std::path::Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(io::Error::other("Settings file too large"));
+    }
+    Ok(Some(bytes))
+}
+
+impl Store {
+    fn open(path: Option<PathBuf>) -> Self {
+        let mut store = Self {
+            path,
+            bytes: None,
+            defaults: Defaults::default(),
+            warning: None,
+        };
+        if let Err(e) = store.load() {
+            store.warning = Some(format!("Using defaults. {e} Settings were left untouched."));
+        }
+        store
+    }
+
+    fn load(&mut self) -> Result<(), String> {
+        let path = self.path.as_ref().ok_or("No settings folder available.")?;
+        if let Some(bytes) = read(path).map_err(|e| e.to_string())? {
+            let file: File = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if file.version != 1 {
+                return Err("Unrecognized settings version.".into());
+            }
+            file.defaults.project_xml()?;
+            self.defaults = file.defaults;
+            self.bytes = Some(bytes);
+        }
+        Ok(())
+    }
+
+    fn publish(&mut self, defaults: &Defaults) -> Result<(), String> {
+        if let Some(warning) = &self.warning {
+            return Err(warning.clone());
+        }
+        defaults.project_xml()?;
+        let bytes = serde_json::to_vec_pretty(&File {
+            version: 1,
+            defaults: defaults.clone(),
+        })
+        .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("Settings exceed the 64 KiB limit.".into());
+        }
+        let path = self.path.as_ref().ok_or("No settings folder available.")?;
+        fs::create_dir_all(path.parent().ok_or("Invalid settings folder.")?)
+            .map_err(|e| e.to_string())?;
+        let next =
+            atomic_file::stage(path, |file| file.write_all(&bytes)).map_err(|e| e.to_string())?;
+        if read(path).map_err(|e| e.to_string())? != self.bytes {
+            return Err("Settings changed on disk. Restart Blue before applying changes.".into());
+        }
+        if self.bytes.is_some() {
+            next.persist(path)
+        } else {
+            next.persist_noclobber(path)
+        }
+        .map_err(|e| e.to_string())?;
+        self.bytes = Some(bytes);
+        self.defaults = defaults.clone();
+        Ok(())
+    }
+}
+
+pub(crate) fn install(cx: &mut App) {
+    cx.set_global(Store::open(
+        config_dir().map(|d| d.join("program-settings.json")),
+    ));
+}
+#[cfg(test)]
+pub(super) fn install_at(path: PathBuf, cx: &mut App) {
+    cx.set_global(Store::open(Some(path)));
+}
+
+pub(crate) fn current(cx: &App) -> Defaults {
+    cx.try_global::<Store>()
+        .map(|s| s.defaults.clone())
+        .unwrap_or_default()
+}
+pub(super) fn warning(cx: &App) -> Option<String> {
+    cx.try_global::<Store>().and_then(|s| s.warning.clone())
+}
+pub(super) fn save(value: &Defaults, cx: &mut App) -> Result<(), String> {
+    if !cx.has_global::<Store>() {
+        return Err("Settings storage is unavailable.".into());
+    }
+    cx.global_mut::<Store>().publish(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_restart_and_competing_writer_preserve_both_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        let path = Some(home.path().join("program-settings.json"));
+        let mut store = Store::open(path.clone());
+        let mut changed = store.defaults.clone();
+        changed.author = "A & B <🎵>".into();
+        changed.mixer = false;
+        changed.follow = false;
+        changed.realtime.sample_rate = "48000".into();
+        changed.disk.channels = "4".into();
+        changed.disk.ksmps = "32".into();
+        store.publish(&changed).unwrap();
+        assert_eq!(Store::open(path.clone()).defaults, changed);
+        let xml = changed.project_xml().unwrap();
+        for part in [
+            "A &amp; B &lt;🎵",
+            "<sampleRate>48000",
+            "<diskChannels>4",
+            "<diskKsmps>32",
+            "<enabled>false",
+        ] {
+            assert!(xml.contains(part), "{part}");
+        }
+        let mut peer = Store::open(path.clone());
+        peer.publish(&Defaults::default()).unwrap();
+        assert!(store.publish(&changed).is_err());
+        assert_eq!(store.defaults, changed);
+        assert_eq!(Store::open(path).defaults, Defaults::default());
+    }
+
+    #[test]
+    fn invalid_drafts_and_future_or_broken_settings_are_never_published() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings");
+        let mut store = Store::open(Some(path.clone()));
+        for input in ["0", "NaN", "inf", "-1", "1\n", "0.0"] {
+            let mut defaults = Defaults::default();
+            defaults.disk.zero_dbfs = input.into();
+            assert!(store.publish(&defaults).is_err());
+            defaults.disk = Audio::default();
+            defaults.realtime.sample_rate = input.into();
+            assert!(store.publish(&defaults).is_err());
+        }
+        assert!(!path.exists());
+        for data in [
+            b"{".to_vec(),
+            serde_json::to_vec(&File {
+                version: 2,
+                defaults: Defaults::default(),
+            })
+            .unwrap(),
+        ] {
+            fs::write(&path, &data).unwrap();
+            let mut broken = Store::open(Some(path.clone()));
+            assert!(broken.warning.is_some());
+            assert!(broken.publish(&Defaults::default()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), data);
+        }
+    }
+}

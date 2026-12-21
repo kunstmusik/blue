@@ -1,3 +1,4 @@
+mod about;
 mod atomic_file;
 mod color_picker;
 mod csound;
@@ -11,6 +12,7 @@ mod menus;
 mod panels;
 mod project;
 mod recents;
+mod settings;
 mod style;
 #[cfg(test)]
 mod test_support;
@@ -35,6 +37,9 @@ gpui::actions!(
     blue,
     [
         Quit,
+        ShowSettings,
+        ShowAbout,
+        ShowManual,
         NewProject,
         OpenProject,
         OpenExample,
@@ -138,6 +143,15 @@ fn bind_actions(cx: &mut App) {
             Some("Input && mode == editor"),
         ),
         KeyBinding::new(QUIT_KEY, Quit, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-,"
+            } else {
+                "ctrl-,"
+            },
+            ShowSettings,
+            None,
+        ),
         KeyBinding::new(RUN_KEY, ToggleCsd, None),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -187,9 +201,12 @@ fn bind_actions(cx: &mut App) {
     ]);
     menus::bind_panel_shortcuts(cx);
     cx.on_action(|_: &NewProject, cx| {
-        open_workbench(Input::from(project::ProjectEditor::new_project()), cx)
+        open_workbench(Input::from(project::ProjectEditor::new_project(cx)), cx)
     })
     .on_action(|_: &OpenDemo, cx| open_workbench(csd_demo(), cx))
+    .on_action(|_: &ShowSettings, cx| cx.defer(settings::show))
+    .on_action(|_: &ShowAbout, cx| cx.defer(about::show))
+    .on_action(|_: &ShowManual, cx| cx.defer(about::manual))
     .on_action(|_: &Quit, cx| Workbench::quit(cx));
 }
 
@@ -415,6 +432,7 @@ fn main() -> std::io::Result<()> {
             configure(cx);
             zoom::install(cx, Some(zoom::preferences::Preferences::open()));
             recents::install(cx);
+            settings::install(cx);
             workbench::preferences::install(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

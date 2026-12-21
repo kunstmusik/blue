@@ -576,6 +576,19 @@ The server reports processed audio frames. The device buffer can delay
 audible output relative to the playhead. See [engine setup](#play-audio)
 if a project or its meters cannot start.
 
+### Set application defaults
+
+Open **Blue → Settings** on macOS or **File → Settings** elsewhere with
+Cmd/Ctrl+Comma. Edit author, mixer and realtime or disk audio defaults for
+new projects. Playback follow applies to new windows. Reset Panel changes
+the selected section of the draft. Cancel restores saved values. Apply writes
+the GPUI profile’s program-settings.json and leaves open documents alone.
+
+**About Blue** reports the desktop crate version and platform. **Help → Blue
+Manual** opens the local book in the system browser. Run
+`quarto render docs/manual --to html` before packaging to include the book
+and its GFDL notice.
+
 ### Inspect recordings and SoundFonts
 
 In an editable project, choose **Window → Output → File Manager**. Expand a
@@ -905,7 +918,7 @@ or Save As changes the path, cancel and reopen the definition.
 
 Open **Mixer Settings** with the gear and check **Enable Meters**. Enable
 the Mixer and press **Play** to measure the next performance. A new project
-has meters selected and the Mixer bypassed. Older projects without meter
+has meters selected and the Mixer enabled unless changed in Settings. Older projects without meter
 settings open with meters off.
 
 The bar shows RMS level. The light marker holds a sample peak for one second.

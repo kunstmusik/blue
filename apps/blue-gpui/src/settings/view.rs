@@ -1,0 +1,378 @@
+use super::{AudioFields, CloseWindow, Section, Settings, store};
+use crate::style::{palette, unit};
+use gpui_kit::{
+    base::A11yDisabledExt as _,
+    component::{
+        ActiveTheme as _,
+        checkbox::Checkbox,
+        input::{Input, InputState},
+        scroll::ScrollableElement as _,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+
+impl Section {
+    const ALL: [Self; 4] = [Self::Project, Self::Playback, Self::Realtime, Self::Disk];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Project Defaults",
+            Self::Playback => "Playback",
+            Self::Realtime => "Realtime Render",
+            Self::Disk => "Disk Render",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Project => "settings-project",
+            Self::Playback => "settings-playback",
+            Self::Realtime => "settings-realtime",
+            Self::Disk => "settings-disk",
+        }
+    }
+}
+
+impl Render for Settings {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dirty = self.draft(cx) != self.saved || self.composing(cx);
+        let rail_width = unit(180.)
+            .to_pixels(window.rem_size())
+            .min(window.viewport_size().width * 0.34);
+        let warning = store::warning(cx);
+        div()
+            .id("settings")
+            .debug_selector(|| "settings".into())
+            .size_full()
+            .flex()
+            .tab_group()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close(window, cx)))
+            .font_family(cx.theme().font_family.clone())
+            .text_size(unit(13.))
+            .line_height(unit(18.))
+            .bg(rgb(palette::BACKGROUND))
+            .text_color(rgb(palette::FOREGROUND))
+            .child(
+                div()
+                    .w(rail_width)
+                    .flex_none()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(palette::LIST_BACKGROUND))
+                    .border_r_1()
+                    .border_color(rgb(palette::BORDER))
+                    .py(unit(12.))
+                    .children(Section::ALL.map(|section| self.section_link(section, cx)))
+                    .overflow_y_scrollbar()
+                    .id("settings-navigation"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(self.section.label())
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(unit(18.))
+                            .p(unit(24.))
+                            .child(
+                                div()
+                                    .id("settings-section-title")
+                                    .role(accesskit::Role::Heading)
+                                    .aria_level(1)
+                                    .aria_label(self.section.label())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(unit(17.))
+                                    .line_height(unit(24.))
+                                    .text_color(rgb(palette::EMPHASIS))
+                                    .child(self.section.label()),
+                            )
+                            .child(self.panel(cx))
+                            .overflow_y_scrollbar()
+                            .id("settings-form-scroll"),
+                    )
+                    .when_some(warning, |content, warning| {
+                        content.child(message(warning, palette::WARNING))
+                    })
+                    .when_some(self.error.clone(), |content, error| {
+                        content.child(message(error, palette::DANGER))
+                    })
+                    .child(self.footer(dirty, cx)),
+            )
+    }
+}
+
+impl Settings {
+    fn section_link(&self, section: Section, cx: &Context<Self>) -> Stateful<Div> {
+        let selected = self.section == section;
+        div()
+            .id(section.id())
+            .debug_selector(move || section.id().into())
+            .role(accesskit::Role::Button)
+            .aria_label(section.label())
+            .aria_selected(selected)
+            .tab_index(0)
+            .flex_none()
+            .cursor_pointer()
+            .border_l(unit(2.))
+            .border_color(if selected {
+                rgb(palette::PRIMARY).into()
+            } else {
+                transparent_black()
+            })
+            .px(unit(16.))
+            .py(unit(7.))
+            .text_color(rgb(if selected {
+                palette::EMPHASIS
+            } else {
+                palette::MUTED
+            }))
+            .when(selected, |link| link.bg(rgba(palette::PROPERTY_SELECTED)))
+            .hover(|style| style.bg(rgba(palette::PROPERTY_SELECTED)))
+            .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
+            .child(section.label())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.section = section;
+                cx.notify();
+            }))
+    }
+
+    fn panel(&self, cx: &Context<Self>) -> Div {
+        let panel = div().flex().flex_col().gap(unit(14.));
+        match self.section {
+            Section::Project => panel
+                .child(text_field(
+                    "settings-author",
+                    "Default Author",
+                    &self.author,
+                    400.,
+                ))
+                .child(
+                    checkbox("settings-mixer", "Mixer Enabled", self.mixer).on_click(cx.listener(
+                        |this, value, _, cx| {
+                            this.mixer = *value;
+                            this.changed(cx);
+                        },
+                    )),
+                ),
+            Section::Playback => panel.child(
+                checkbox(
+                    "settings-follow",
+                    "Score Follows Playback in New Windows",
+                    self.follow,
+                )
+                .on_click(cx.listener(|this, value, _, cx| {
+                    this.follow = *value;
+                    this.changed(cx);
+                })),
+            ),
+            section @ (Section::Realtime | Section::Disk) => {
+                let audio = if section == Section::Realtime {
+                    &self.realtime
+                } else {
+                    &self.disk
+                };
+                let toggle = checkbox("settings-use-zero-dbfs", "Use 0dbfs", audio.use_zero_dbfs)
+                    .on_click(cx.listener(move |this, value, _, cx| {
+                        let audio = if section == Section::Realtime {
+                            &mut this.realtime
+                        } else {
+                            &mut this.disk
+                        };
+                        audio.use_zero_dbfs = *value;
+                        this.changed(cx);
+                    }));
+                panel.child(audio.panel(toggle))
+            }
+        }
+    }
+
+    fn footer(&self, dirty: bool, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_none()
+            .justify_end()
+            .gap(unit(8.))
+            .px(unit(24.))
+            .py(unit(12.))
+            .border_t_1()
+            .border_color(rgb(palette::BORDER))
+            .child(
+                action("settings-reset", "Reset Panel", false, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.reset_panel(window, cx))),
+            )
+            .child(
+                action("settings-cancel", "Cancel", false, dirty)
+                    .when(dirty, |button| {
+                        button.on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
+                    })
+                    .a11y_disabled(!dirty),
+            )
+            .child(
+                action("settings-apply", "Apply", true, dirty)
+                    .when(dirty, |button| {
+                        button.on_click(cx.listener(|this, _, window, cx| {
+                            this.apply(window, cx);
+                        }))
+                    })
+                    .a11y_disabled(!dirty),
+            )
+    }
+}
+
+impl AudioFields {
+    fn panel(&self, toggle: Checkbox) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(unit(14.))
+            .child(
+                div()
+                    .text_color(rgb(palette::MUTED))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Defaults for New Projects"),
+            )
+            .child(text_field(
+                "settings-sample-rate",
+                "Default Sample Rate (sr)",
+                &self.sample_rate,
+                120.,
+            ))
+            .child(text_field(
+                "settings-ksmps",
+                "Default ksmps",
+                &self.ksmps,
+                120.,
+            ))
+            .child(text_field(
+                "settings-channels",
+                "Default nchnls",
+                &self.channels,
+                120.,
+            ))
+            .child(toggle)
+            .child(text_field(
+                "settings-zero-dbfs",
+                "0dbfs Value",
+                &self.zero_dbfs,
+                120.,
+            ))
+    }
+}
+
+fn message(text: String, color: u32) -> Stateful<Div> {
+    div()
+        .id(("settings-message", color as usize))
+        .role(accesskit::Role::Alert)
+        .text_color(rgb(color))
+        .border_t_1()
+        .border_color(rgb(color).opacity(0.3))
+        .bg(rgb(color).opacity(0.10))
+        .px(unit(16.))
+        .py(unit(8.))
+        .child(text)
+}
+
+fn text_field(
+    id: &'static str,
+    label: &'static str,
+    value: &Entity<InputState>,
+    width: f32,
+) -> Div {
+    div()
+        .w(unit(width))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(unit(4.))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette::MUTED))
+                .child(label),
+        )
+        .child(
+            div().id(id).debug_selector(move || id.into()).child(
+                Input::new(value)
+                    .aria_label(label)
+                    .h(unit(30.))
+                    .px(unit(10.))
+                    .w_full()
+                    .text_size(unit(13.))
+                    .rounded(unit(6.))
+                    .bg(rgb(palette::CANVAS))
+                    .border_1()
+                    .border_color(rgb(palette::SURFACE_EDGE)),
+            ),
+        )
+}
+
+fn checkbox(id: &'static str, label: &'static str, checked: bool) -> Checkbox {
+    Checkbox::new(id)
+        .debug_selector(move || id.into())
+        .accessibility_label(label)
+        .checked(checked)
+        .flex()
+        .items_center()
+        .gap(unit(8.))
+        .text_size(unit(13.))
+        .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
+        .child(label)
+}
+
+fn action(id: &'static str, label: &'static str, primary: bool, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(accesskit::Role::Button)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(unit(6.))
+        .border_1()
+        .border_color(rgb(palette::SURFACE_EDGE))
+        .px(unit(16.))
+        .py(unit(5.))
+        .child(label)
+        .when(primary, |button| {
+            button
+                .bg(rgb(if enabled {
+                    palette::PRIMARY
+                } else {
+                    palette::SIDEBAR
+                }))
+                .border_color(transparent_black())
+                .text_color(rgb(if enabled {
+                    palette::ON_PRIMARY
+                } else {
+                    palette::MUTED
+                }))
+        })
+        .when(!enabled && !primary, |button| button.opacity(0.4))
+        .when(enabled, |button| {
+            button
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |style| {
+                    if primary {
+                        style.bg(rgb(palette::PRIMARY_HOVER))
+                    } else {
+                        style.border_color(rgb(palette::PRIMARY))
+                    }
+                })
+                .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
+        })
+}

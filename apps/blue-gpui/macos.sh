@@ -45,6 +45,24 @@ else
 fi
 stage assets/blue.icns "$app/Resources/blue.icns"
 sh examples-bundle.sh ../../examples "$app/Resources"
+# The manual is built separately with Quarto. Standalone source exports can
+# omit the rendered book. Clear any previous copy in that case.
+manual_src=../../docs/manual/_build/html
+manual_dest="$app/Resources/manual"
+if [ -s "$manual_src/index.html" ]; then
+    (
+        staging=$(mktemp -d "$app/Resources/.manual.XXXXXX")
+        trap 'rm -rf "$staging"' EXIT
+        cp -R "$manual_src/." "$staging/"
+        cp ../../docs/manual/COPYING.GFDL "$staging/COPYING.GFDL"
+        cmp ../../docs/manual/COPYING.GFDL "$staging/COPYING.GFDL"
+        rm -rf "$manual_dest"
+        mv "$staging" "$manual_dest"
+    )
+else
+    rm -rf "$manual_dest"
+    echo "Packaging without the Blue Manual. Run quarto render docs/manual --to html to include it." >&2
+fi
 sh notices.sh stage "$app/Resources/licenses"
 stage "$engine" target/debug/blue-engine
 stage "$engine" "$app/MacOS/blue-engine"

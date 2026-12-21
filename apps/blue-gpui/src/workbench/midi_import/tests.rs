@@ -8,7 +8,8 @@ fn import_midi_cancels_or_opens_an_independent_unsaved_project(cx: &mut TestAppC
     init(cx);
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| crate::recents::install_at(dir.path().join("recents"), cx));
-    let (original, mut view) = open(cx, ProjectEditor::new_project().into());
+    let project = cx.read(ProjectEditor::new_project);
+    let (original, mut view) = open(cx, project.into());
     let source = dir.path().join("piece.mid");
     let bytes =
         b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0c\0\x90\x3c\x64\x60\x80\x3c\0\0\xff\x2f\0";

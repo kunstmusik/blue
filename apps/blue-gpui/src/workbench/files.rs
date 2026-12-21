@@ -27,7 +27,17 @@ fn items() -> [MenuItem; 15] {
 }
 
 pub(crate) fn menu() -> Menu {
-    Menu::new("File").items(items())
+    let mut entries = Vec::from(items());
+    if !cfg!(target_os = "macos") {
+        entries.splice(
+            14..14,
+            [
+                MenuItem::action("Settings...", crate::ShowSettings),
+                MenuItem::separator(),
+            ],
+        );
+    }
+    Menu::new("File").items(entries)
 }
 
 pub(crate) fn project_path(mut path: PathBuf, save: bool) -> Result<PathBuf, String> {
@@ -94,8 +104,11 @@ impl Workbench {
                     let view = crate::window_content(root.read(cx), cx);
                     if let Ok(shell) = view.clone().downcast::<Workbench>() {
                         shell.update(cx, |s, cx| s.close(window, cx));
-                    } else if view.downcast::<crate::welcome::Welcome>().is_ok() {
+                    } else if view.clone().downcast::<crate::welcome::Welcome>().is_ok() {
                         window.remove_window();
+                    } else {
+                        crate::settings::request_close(view.clone(), window, cx);
+                        crate::about::request_close(view, window, cx);
                     }
                 });
             }

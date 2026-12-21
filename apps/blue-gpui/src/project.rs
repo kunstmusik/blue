@@ -170,10 +170,14 @@ impl ProjectEditor {
         Ok(editor)
     }
 
-    pub fn new_project() -> Self {
-        Self::new(ProjectSession::untitled(include_str!(
-            "../samples/NewProject.blue"
-        )))
+    pub fn new_project(cx: &App) -> Self {
+        let xml = crate::settings::current(cx)
+            .project_xml()
+            .unwrap_or_else(|message| {
+                eprintln!("Cannot apply project defaults: {message}");
+                include_str!("../samples/NewProject.blue").into()
+            });
+        Self::new(ProjectSession::untitled(&xml))
     }
 
     /// The playable seed used by development launch and editor tests.

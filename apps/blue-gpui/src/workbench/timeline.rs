@@ -450,7 +450,7 @@ impl Timeline {
             work: TimelineWork::default(),
             owner,
             player,
-            follow_playhead: true,
+            follow_playhead: crate::settings::current(cx).follow,
             roll_draft: false,
             mixer_draft: false,
             gesture: None,

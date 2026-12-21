@@ -89,6 +89,11 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
     let (host, zoom, view) = open(cx, width);
     assert_eq!(view.debug_bounds("blue-view").is_none(), compact);
     assert_eq!(view.debug_bounds("blue-window").is_none(), compact);
+    let help = view.debug_bounds("blue-help");
+    assert_eq!(help.is_none(), compact);
+    if let Some(bounds) = help {
+        assert!(bounds.right() <= px(width));
+    }
     for (id, keys) in [
         (
             "blue-view",
@@ -145,12 +150,12 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
 
 #[gpui::test]
 fn separate_menus(cx: &mut TestAppContext) {
-    exercise(cx, 900., false);
+    exercise(cx, 1100., false);
 }
 
 #[gpui::test]
 fn compact_menu(cx: &mut TestAppContext) {
-    exercise(cx, 480., true);
+    exercise(cx, 900., true);
 }
 
 #[test]

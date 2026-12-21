@@ -1,0 +1,328 @@
+//! The application settings frame owns its draft until Apply succeeds.
+mod store;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use store::{Defaults, current, install};
+
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    *,
+};
+use store::Audio;
+
+use crate::CloseWindow;
+
+// A pending native open reserves the singleton before its view is built.
+struct SettingsWindow(Option<AnyWindowHandle>);
+
+impl Global for SettingsWindow {}
+
+pub(crate) fn show(cx: &mut App) {
+    if let Some(state) = cx.try_global::<SettingsWindow>() {
+        let Some(handle) = state.0 else {
+            return;
+        };
+        if handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let display = cx
+        .active_window()
+        .and_then(|handle| handle.update(cx, |_, window, cx| window.display(cx)).ok())
+        .flatten()
+        .map(|display| display.id());
+    cx.set_global(SettingsWindow(None));
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Settings".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            display,
+            size(px(800.), px(600.)),
+            cx,
+        ))),
+        display_id: display,
+        window_min_size: Some(size(px(440.), px(320.))),
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let open = gpui_kit::open_window(options, cx, |window, cx| {
+        let saved = current(cx);
+        let view = cx.new(|cx| Settings::new(saved, window, cx));
+        cx.set_global(SettingsWindow(Some(window.window_handle())));
+        view
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = open.await {
+            cx.update(|cx| {
+                if cx
+                    .try_global::<SettingsWindow>()
+                    .is_some_and(|s| s.0.is_none())
+                {
+                    cx.remove_global::<SettingsWindow>();
+                }
+            });
+            return Err(error);
+        }
+        Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+pub(crate) fn request_close(root: AnyView, window: &mut Window, cx: &mut App) {
+    if let Ok(settings) = root.downcast::<Settings>() {
+        settings.update(cx, |settings, cx| settings.close(window, cx));
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Section {
+    #[default]
+    Project,
+    Playback,
+    Realtime,
+    Disk,
+}
+
+struct AudioFields {
+    sample_rate: Entity<InputState>,
+    ksmps: Entity<InputState>,
+    channels: Entity<InputState>,
+    use_zero_dbfs: bool,
+    zero_dbfs: Entity<InputState>,
+}
+
+fn input(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(window, cx).default_value(value.to_owned()))
+}
+
+fn reset_input(input: &Entity<InputState>, value: &str, window: &mut Window, cx: &mut App) {
+    input.update(cx, |input, cx| {
+        input.set_value(value.to_owned(), window, cx)
+    });
+}
+
+impl AudioFields {
+    fn new(audio: &Audio, window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            sample_rate: input(&audio.sample_rate, window, cx),
+            ksmps: input(&audio.ksmps, window, cx),
+            channels: input(&audio.channels, window, cx),
+            use_zero_dbfs: audio.use_zero_dbfs,
+            zero_dbfs: input(&audio.zero_dbfs, window, cx),
+        }
+    }
+
+    fn inputs(&self) -> [&Entity<InputState>; 4] {
+        [
+            &self.sample_rate,
+            &self.ksmps,
+            &self.channels,
+            &self.zero_dbfs,
+        ]
+    }
+
+    fn value(&self, cx: &App) -> Audio {
+        Audio {
+            sample_rate: self.sample_rate.read(cx).value().to_string(),
+            ksmps: self.ksmps.read(cx).value().to_string(),
+            channels: self.channels.read(cx).value().to_string(),
+            use_zero_dbfs: self.use_zero_dbfs,
+            zero_dbfs: self.zero_dbfs.read(cx).value().to_string(),
+        }
+    }
+
+    fn reset(&mut self, audio: &Audio, window: &mut Window, cx: &mut App) {
+        for (field, value) in self.inputs().into_iter().zip([
+            &audio.sample_rate,
+            &audio.ksmps,
+            &audio.channels,
+            &audio.zero_dbfs,
+        ]) {
+            reset_input(field, value, window, cx);
+        }
+        self.use_zero_dbfs = audio.use_zero_dbfs;
+    }
+}
+
+struct Settings {
+    section: Section,
+    focus: FocusHandle,
+    saved: Defaults,
+    author: Entity<InputState>,
+    mixer: bool,
+    follow: bool,
+    realtime: AudioFields,
+    disk: AudioFields,
+    error: Option<String>,
+    close_prompt: bool,
+    _inputs: Vec<Subscription>,
+}
+
+impl Settings {
+    fn new(saved: Defaults, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let author = input(&saved.author, window, cx);
+        let realtime = AudioFields::new(&saved.realtime, window, cx);
+        let disk = AudioFields::new(&saved.disk, window, cx);
+        let inputs = std::iter::once(&author)
+            .chain(realtime.inputs())
+            .chain(disk.inputs())
+            .map(|input| {
+                cx.subscribe_in(input, window, |settings, _, event, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        settings.changed(cx);
+                    }
+                })
+            })
+            .collect();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let owner = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            if crate::window_content_id(window, cx) != Some(owner.entity_id()) {
+                return true;
+            }
+            owner
+                .update(cx, |settings, cx| settings.should_close(window, cx))
+                .unwrap_or(true)
+        });
+        Self {
+            section: Section::default(),
+            focus,
+            mixer: saved.mixer,
+            follow: saved.follow,
+            author,
+            realtime,
+            disk,
+            saved,
+            error: None,
+            close_prompt: false,
+            _inputs: inputs,
+        }
+    }
+
+    fn draft(&self, cx: &App) -> Defaults {
+        Defaults {
+            author: self.author.read(cx).value().to_string(),
+            mixer: self.mixer,
+            follow: self.follow,
+            realtime: self.realtime.value(cx),
+            disk: self.disk.value(cx),
+        }
+    }
+
+    fn composing(&self, cx: &App) -> bool {
+        std::iter::once(&self.author)
+            .chain(self.realtime.inputs())
+            .chain(self.disk.inputs())
+            .any(|input| input.read(cx).is_composing())
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
+    }
+
+    fn reset_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = Defaults::default();
+        match self.section {
+            Section::Project => {
+                reset_input(&self.author, &defaults.author, window, cx);
+                self.mixer = defaults.mixer;
+            }
+            Section::Playback => self.follow = defaults.follow,
+            Section::Realtime => self.realtime.reset(&defaults.realtime, window, cx),
+            Section::Disk => self.disk.reset(&defaults.disk, window, cx),
+        }
+        self.changed(cx);
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        reset_input(&self.author, &self.saved.author, window, cx);
+        self.mixer = self.saved.mixer;
+        self.follow = self.saved.follow;
+        self.realtime.reset(&self.saved.realtime, window, cx);
+        self.disk.reset(&self.saved.disk, window, cx);
+        self.changed(cx);
+    }
+
+    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.composing(cx) {
+            self.error = Some("Finish composing text before applying settings.".into());
+            cx.notify();
+            return false;
+        }
+        let draft = self.draft(cx);
+        self.error = if draft == self.saved {
+            None
+        } else {
+            match store::save(&draft, cx) {
+                Ok(()) => {
+                    self.saved = current(cx);
+                    if draft != self.saved {
+                        self.cancel(window, cx);
+                    }
+                    None
+                }
+                Err(error) => Some(error),
+            }
+        };
+        cx.notify();
+        self.error.is_none()
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_prompt {
+            return false;
+        }
+        let draft = self.draft(cx);
+        if draft == self.saved && !self.composing(cx) {
+            return true;
+        }
+        self.close_prompt = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Apply changes to Settings before closing?",
+            Some("You can apply the draft, discard it, or continue editing."),
+            &["Apply", "Discard", "Cancel"],
+            cx,
+        );
+        let owner = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let answer = answer.await;
+                let _ = cx.update(|window, cx| {
+                    if crate::window_content_id(window, cx) != Some(owner.entity_id()) {
+                        return;
+                    }
+                    let _ = owner.update(cx, |settings, cx| {
+                        settings.close_prompt = false;
+                        if settings.draft(cx) == draft
+                            && match answer {
+                                Ok(0) => settings.apply(window, cx),
+                                Ok(1) => true,
+                                _ => false,
+                            }
+                        {
+                            window.remove_window();
+                        }
+                    });
+                });
+            })
+            .detach();
+        false
+    }
+}

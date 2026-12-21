@@ -42,13 +42,19 @@ pub(crate) fn sync_native(checks: PlaybackChecks, cx: &mut App) {
     }
 }
 
-pub(crate) fn application() -> [Menu; 8] {
+pub(crate) fn application() -> [Menu; 9] {
     with_checks(PlaybackChecks::default())
 }
 
-fn with_checks(checks: PlaybackChecks) -> [Menu; 8] {
+fn with_checks(checks: PlaybackChecks) -> [Menu; 9] {
     [
-        Menu::new("Blue").items([MenuItem::action("Quit Blue", crate::Quit)]),
+        Menu::new("Blue").items([
+            MenuItem::action("About Blue", crate::ShowAbout),
+            MenuItem::separator(),
+            MenuItem::action("Settings...", crate::ShowSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Blue", crate::Quit),
+        ]),
         crate::workbench::files::menu(),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
@@ -94,6 +100,12 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 8] {
         ]),
         Menu::new("Tools").items([MenuItem::action("Blue Share", crate::OpenBlueShare)]),
         window_menu(),
+        Menu::new("Help").items(
+            std::iter::once(MenuItem::action("Blue Manual", crate::ShowManual)).chain(
+                (!cfg!(target_os = "macos"))
+                    .then(|| MenuItem::action("About Blue", crate::ShowAbout)),
+            ),
+        ),
     ]
 }
 
@@ -151,7 +163,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         });
     };
     let click = capture.clone();
-    let compact = window.viewport_size().width / window.rem_size() < 26.;
+    let compact = window.viewport_size().width / window.rem_size() < 34.;
     let mut row = div()
         .capture_any_mouse_down(move |_, window, cx| click(window, cx))
         // Enter and Space are consumed by the popover before raw key handlers.
@@ -169,6 +181,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         (5, "blue-playback", PLAYBACK_MENU),
         (6, "blue-tools", "Tools"),
         (7, "blue-window", "Window"),
+        (8, "blue-help", "Help"),
     ] {
         let title = if compact { "Menu" } else { title };
         let commands = commands.clone();
