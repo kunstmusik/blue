@@ -234,6 +234,197 @@ fn welcome_new_project_saves_and_reopens_blank(cx: &mut TestAppContext) {
     });
 }
 
+// This joins the Welcome, authoring and file workflows through their usual
+// editors, context menu and keystrokes in the simulated desktop.
+fn welcome_authored_project(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
+    use gpui_kit::{MouseButton, point, px};
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    install_recents(cx, &dir.path().join("recents"));
+    let mut view = open_welcome(cx);
+    let bounds = view.debug_bounds("welcome-new").unwrap();
+    view.simulate_click(bounds.center(), Modifiers::default());
+    view.run_until_parked();
+    let shell = workbench(&mut view);
+    let p = project(cx, &shell);
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
+    for id in ["orchestra-add", "orchestra-add-generic", "instrument-0"] {
+        let bounds = view.debug_bounds(id).unwrap();
+        let at = if id == "instrument-0" {
+            point(bounds.left() + px(4.), bounds.center().y)
+        } else {
+            bounds.center()
+        };
+        view.simulate_click(at, Modifiers::default());
+        view.run_until_parked();
+    }
+    let body = view.debug_bounds("instrument-body").unwrap();
+    view.simulate_click(body.center(), Modifiers::default());
+    key(&mut view, "a");
+    view.simulate_input("aTone poscil 0.08, 523\nblueMixerOut aTone, aTone");
+    view.run_until_parked();
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::ShowScore);
+    view.run_until_parked();
+    let lane = view.debug_bounds("timeline-lane-0-0").unwrap();
+    let at = point(lane.left() + px(4.), lane.center().y);
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(at, None, mods);
+    view.simulate_mouse_down(at, MouseButton::Right, mods);
+    view.simulate_mouse_up(at, MouseButton::Right, mods);
+    view.run_until_parked();
+    view.simulate_keystrokes("down enter enter");
+    view.run_until_parked();
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    let score = view.debug_bounds("project-score").unwrap();
+    view.simulate_click(score.center(), Modifiers::default());
+    key(&mut view, "a");
+    view.simulate_input("i1 1 1");
+    view.run_until_parked();
+    key(&mut view, "s");
+    let file = dir.path().join("Authored.blue");
+    cx.simulate_new_path_selection(|_| Some(file.clone()));
+    view.run_until_parked();
+    let csd = cx.read(|cx| p.read(cx).csd().unwrap());
+    assert!(csd.contains("poscil 0.08, 523"));
+    assert!(
+        csd.lines()
+            .any(|line| line.split_whitespace().next() == Some("i1"))
+    );
+    key(&mut view, "a");
+    view.simulate_input("i1 1 2");
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    assert!(cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(cx.read(|cx| !p.read(cx).history().unwrap().dirty()));
+    assert_eq!(cx.read(|cx| p.read(cx).csd().unwrap()), csd);
+    key(&mut view, "w");
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+    let mut welcome = open_welcome(cx);
+    let recent = welcome.debug_bounds("welcome-recent-0").unwrap();
+    welcome.simulate_click(recent.center(), Modifiers::default());
+    welcome.run_until_parked();
+    let reopened = project(cx, &workbench(&mut welcome));
+    assert_ne!(reopened, p);
+    assert_eq!(welcome.document_path().as_ref(), Some(&file));
+    assert_eq!(cx.read(|cx| reopened.read(cx).csd().unwrap()), csd);
+    let shell = workbench(&mut welcome);
+    (dir, shell, welcome)
+}
+
+#[gpui::test]
+fn welcome_authored_project_saves_and_reopens(cx: &mut TestAppContext) {
+    let _ = welcome_authored_project(cx);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio and disposable WAV only"]
+fn welcome_authored_project_plays_replays_and_renders(cx: &mut TestAppContext) {
+    use super::docking_test::{
+        click_transport,
+        server_playback::{capture, drive},
+    };
+    use std::time::{Duration, Instant};
+
+    let (dir, shell, mut view) = welcome_authored_project(cx);
+    let player = capture(&shell, &mut view, &dir.path().join("play.pcm"));
+    click_transport(&mut view, "blue-play");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let started = view.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(
+                player.active(),
+                "{}: {}",
+                player.status(),
+                player.messages()
+            );
+            player.elapsed().is_some()
+        });
+        if started {
+            break;
+        }
+        assert!(Instant::now() < deadline, "playback did not start");
+        drive(&mut view);
+    }
+    click_transport(&mut view, "blue-stop");
+    let teardown = view.update(|_, cx| {
+        assert!(!player.read(cx).active());
+        assert_eq!(player.read(cx).status(), "Stopped");
+        player.read(cx).generation.clone()
+    });
+    drop(teardown.lock().unwrap());
+    let replay = dir.path().join("replay.pcm");
+    capture(&shell, &mut view, &replay);
+    click_transport(&mut view, "blue-play");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while view.update(|_, cx| player.read(cx).active()) {
+        assert!(Instant::now() < deadline, "replay timed out");
+        drive(&mut view);
+    }
+    view.update(|_, cx| {
+        assert_eq!(
+            player.read(cx).status(),
+            "Finished",
+            "{}",
+            player.read(cx).messages()
+        )
+    });
+    let pcm = fs::read(replay).unwrap();
+    assert_eq!(&pcm[..8], b"BLUEMAST");
+    assert!(
+        pcm[16..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .any(|v| f64::from_le_bytes(*v).abs() > 0.01)
+    );
+
+    let output = dir.path().join("Authored.wav");
+    view.dispatch_action(crate::RenderToDisk);
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(output.clone()));
+    view.run_until_parked();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !output.is_file() {
+        assert!(Instant::now() < deadline, "render timed out");
+        drive(&mut view);
+    }
+    let (rate, samples) = crate::test_support::stereo_pcm16(&fs::read(&output).unwrap());
+    assert_eq!(rate, 44_100);
+    // The four-beat GenericScore scales the authored one-beat rest and
+    // one-beat note to two seconds each at the default 60 BPM.
+    // Allow the short render tail after the four-second score.
+    assert!(
+        (4 * rate as usize..=rate as usize * 405 / 100).contains(&samples.len()),
+        "{} frames",
+        samples.len()
+    );
+    assert!(
+        samples[..rate as usize]
+            .iter()
+            .all(|sample| sample.unsigned_abs() <= 1)
+    );
+    let tone = &samples[rate as usize * 9 / 4..rate as usize * 5 / 2];
+    assert!(tone.iter().any(|sample| sample.unsigned_abs() > 1000));
+    let crossings = tone
+        .windows(2)
+        .filter(|pair| pair[0] <= 0 && pair[1] > 0)
+        .count();
+    assert!(
+        crossings.abs_diff(131) <= 1,
+        "wrong pitch: {crossings} crossings"
+    );
+}
+
 #[gpui::test]
 fn playable_sample_saves_from_the_focused_editor(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
