@@ -751,7 +751,7 @@ impl ProjectEditor {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        panels_unchanged: impl FnOnce(&App) -> bool + 'static,
+        panels_unchanged: impl FnOnce(&mut App) -> bool + 'static,
     ) -> bool {
         if self.prompt.is_some() {
             return false;

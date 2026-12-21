@@ -19,6 +19,9 @@ const EDITOR_SURFACE: u32 = 0x13132a;
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(capture) = &self.capture {
+            return self.capture_view(capture, cx).into_any_element();
+        }
         let choosing = self.insertion.is_some();
         let title_text = if choosing {
             "Insert Code Repository Snippet"
@@ -238,6 +241,7 @@ impl Render for Editor {
                 },
             )
             .child(footer)
+            .into_any_element()
     }
 }
 

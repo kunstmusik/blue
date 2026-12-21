@@ -21,7 +21,7 @@ pub(super) fn parent_of<'a>(node: &'a Node, id: &str) -> Option<(&'a Node, usize
         .find_map(|child| parent_of(child, id))
 }
 
-fn depth_of(node: &Node, id: &str) -> Option<usize> {
+pub(super) fn depth_of(node: &Node, id: &str) -> Option<usize> {
     if node.id == id {
         return Some(0);
     }
@@ -64,6 +64,16 @@ fn move_to(root: &mut Node, id: &str, destination: &str) {
         let node = children.remove(index);
         if let Some(children) = root.find_mut(destination).and_then(Node::children_mut) {
             children.push(node);
+        }
+    }
+}
+
+pub(super) fn next_id(root: &Node, revision: i64, serial: &mut u64) -> String {
+    loop {
+        *serial += 1;
+        let candidate = format!("gpui-{revision}-{serial}");
+        if root.find(&candidate).is_none() {
+            return candidate;
         }
     }
 }
@@ -127,13 +137,7 @@ impl Editor {
                     cx.notify();
                     return;
                 }
-                let new_id = loop {
-                    self.serial += 1;
-                    let candidate = format!("gpui-{}-{}", baseline.revision, self.serial);
-                    if root.find(&candidate).is_none() {
-                        break candidate;
-                    }
-                };
+                let new_id = next_id(root, baseline.revision, &mut self.serial);
                 let Some(children) = root.find_mut(id).and_then(Node::children_mut) else {
                     return;
                 };

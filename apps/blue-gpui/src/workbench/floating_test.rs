@@ -350,6 +350,38 @@ fn detached_shortcuts_respect_the_owning_project_modal(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn detached_modal_survives_parent_discard_reply_and_child_close(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    child.update(|w, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |e, cx| e.set_value("i1 0 1", w, cx));
+    });
+    child.run_until_parked();
+    main.dispatch_action(crate::CloseWindow);
+    main.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    child.update(|window, cx| {
+        window.open_dialog(cx, |dialog, _, _| dialog.title("Unsaved snippet"))
+    });
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    main.dispatch_action(crate::CloseWindow);
+    main.dispatch_action(crate::ResetLayout);
+    child.dispatch_action(crate::CloseWindow);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    child.update(|window, cx| assert!(window.has_active_dialog(cx)));
+}
+
+#[gpui::test]
 fn render_stop_project_excludes_standalone_csd(cx: &mut TestAppContext) {
     crate::test_support::init(cx);
     let (shell, _view) = open(

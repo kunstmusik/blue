@@ -284,7 +284,6 @@ pub struct Workbench {
     project_panels: Option<ProjectPanels>,
     project_properties: Option<Entity<project_properties::ProjectProperties>>,
     clips_modal: clips::ModalPresence,
-    utility_dialog: Option<AnyWeakEntity>,
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
@@ -782,7 +781,6 @@ impl Workbench {
             project_panels,
             project_properties,
             clips_modal,
-            utility_dialog: None,
             playback,
             player,
             output,
@@ -851,15 +849,15 @@ impl Workbench {
     // A detached editor can route a shortcut through the main frame while a
     // different frame still owns a modal draft. Check at command delivery.
     fn project_has_modal(&self, window: &mut Window, cx: &mut App) -> bool {
-        window.has_active_dialog(cx)
-            || self.control_frames().into_iter().any(|handle| {
-                handle != window.window_handle()
-                    && handle
-                        .update(cx, |_, sibling, cx| {
-                            !self.owns_control_frame(sibling, cx) || sibling.has_active_dialog(cx)
-                        })
-                        .unwrap_or(true)
-            })
+        window.has_active_dialog(cx) || Self::frame_has_modal(self.control_frames(), cx)
+    }
+
+    fn frame_has_modal(frames: Vec<AnyWindowHandle>, cx: &mut App) -> bool {
+        frames.into_iter().any(|handle| {
+            handle
+                .update(cx, |_, sibling, cx| sibling.has_active_dialog(cx))
+                .unwrap_or(true)
+        })
     }
 
     fn owns_project_window(&self, window: &Window, cx: &Context<Self>) -> bool {
@@ -1544,29 +1542,25 @@ impl Render for Workbench {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &crate::OpenFTableConverter, window, cx| {
+                cx.listener(|_, _: &crate::OpenFTableConverter, window, cx| {
                     window.activate_window();
                     if !window.has_active_dialog(cx) {
-                        this.utility_dialog = csound_tools::converter(window, cx);
+                        let _ = csound_tools::converter(window, cx);
                     }
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &crate::OpenCsoundOptions, window, cx| {
-                    window.activate_window();
-                    if !window.has_active_dialog(cx) {
-                        this.utility_dialog = csound_tools::options(window, cx);
-                    }
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::OpenCodeRepository, window, cx| {
-                    window.activate_window();
-                    if !window.has_active_dialog(cx) {
-                        this.utility_dialog = code_repository::show(window, cx);
-                    }
-                }),
-            )
+            .on_action(cx.listener(|_, _: &crate::OpenCsoundOptions, window, cx| {
+                window.activate_window();
+                if !window.has_active_dialog(cx) {
+                    let _ = csound_tools::options(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &crate::OpenCodeRepository, window, cx| {
+                window.activate_window();
+                if !window.has_active_dialog(cx) {
+                    let _ = code_repository::show(window, cx);
+                }
+            }))
             .when(
                 self.can_reset_console(PanelKey::JavaScriptConsole, cx),
                 |el| {

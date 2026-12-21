@@ -290,7 +290,7 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 
 Keep the [workflow inventory](electron-parity.md) and [platform results](specs/rust-development/platforms.md) current. Run `node scripts/check-electron-parity.mjs` to identify unresolved cells. Prioritize workflows that turn a saved edit into a verifiable sound. Keep each slice independently reviewable.
 
-- **Phase 158.** Capture selected code in a dedicated Add to Code Repository form. Choose a destination and preserve drafts through conflicts and frame closure.
+- **[Phase 158](specs/desktop-workbench/evidence.md#phase-158-snippet-destination-and-draft-protection).** Capture selected code in a dedicated Add to Code Repository form. Choose a destination and preserve drafts through conflicts and frame closure.
 - **Phase 159.** Match FTable Converter clipboard and reopen behavior. Check BOM, newline variants, validation and separate windows.
 - **Phase 160.** Trace a disposable Unified Libraries instrument through transfer to a project, undo, save, reload, CSD and offline audio. Keep library persistence distinct from project history.
 - **Phase 161.** Extend the library workflow to a structured instrument and its embedded UDOs. Verify binding identity, preset behavior, independent copies and recovery.

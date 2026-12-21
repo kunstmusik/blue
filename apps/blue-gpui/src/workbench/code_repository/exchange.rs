@@ -1,6 +1,6 @@
 //! One repository modal owns one worker or picker. A captured dialog and frame
 //! fence every completion. Only accepted Import/Save may change the profile.
-use super::{Editor, Error, Profile, ROOT_ID, Recovery, Snapshot, files::Export, tree::Action};
+use super::{Editor, Error, Profile, ROOT_ID, Recovery, Snapshot, files::Export};
 use gpui_kit::{component::dialog::DialogId, *};
 use std::{path::PathBuf, sync::Arc};
 
@@ -139,7 +139,7 @@ impl Editor {
             return;
         };
         let configured = self.profile.clone();
-        let choosing = self.insertion.is_some();
+        let choosing = self.insertion.is_some() || self.capture.is_some();
         let worker = cx.background_executor().spawn(async move {
             let profile = configured.map_or_else(Profile::electron, Ok)?;
             let result = match mode {
@@ -171,7 +171,7 @@ impl Editor {
                                 editor.load(Load::Automatic, window, cx)
                             }
                             Err(error) => {
-                                if editor.root.is_none() {
+                                if editor.root.is_none() && editor.capture.is_none() {
                                     editor.baseline = import_base;
                                 }
                                 editor.report_error(error);
@@ -187,7 +187,9 @@ impl Editor {
     }
 
     fn receive_saved(&mut self, saved: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
-        if self.changed(cx) || self.composing(cx) {
+        if self.capture.is_some() {
+            self.install_capture_snapshot(saved, window, cx);
+        } else if self.changed(cx) || self.composing(cx) {
             // The old draft remains associated with its original baseline.
             // A reload must not turn it into a replacement of another edit.
             self.recovery =
@@ -207,12 +209,6 @@ impl Editor {
         self.baseline = Some(saved);
         self.select(ROOT_ID.into(), window, cx);
         self.refresh_dirty();
-        if let Some(code) = self.new_snippet.take() {
-            self.action(ROOT_ID, Action::AddSnippet, window, cx);
-            if let Some(input) = &self.code {
-                input.update(cx, |input, cx| input.set_value(code.as_str(), window, cx));
-            }
-        }
     }
 
     pub(super) fn use_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {

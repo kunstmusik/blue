@@ -1,4 +1,5 @@
 //! One modal owns a detached profile draft and scoped repository operations.
+mod capture;
 mod exchange;
 mod files;
 mod insert;
@@ -29,7 +30,7 @@ pub(super) use insert::{InsertSnippet, choose, offer};
 
 struct Editor {
     insertion: Option<insert::Insertion>,
-    new_snippet: Option<String>,
+    capture: Option<capture::Capture>,
     frame: EntityId,
     profile: Option<Profile>,
     baseline: Option<Snapshot>,
@@ -69,9 +70,7 @@ pub(super) fn show_new_snippet(
     #[cfg(not(test))]
     let profile = None;
     #[cfg(test)]
-    let profile = cx
-        .try_global::<tests::SnippetProfile>()
-        .map(|test| test.0.clone());
+    let profile = Some(cx.try_global::<tests::SnippetProfile>()?.0.clone());
     open_with(profile, None, Some(code), window, cx).map(|view| view.into_any().downgrade())
 }
 
@@ -95,13 +94,17 @@ fn open_with(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<Editor>> {
+    #[cfg(test)]
+    if new_snippet.is_some() && profile.is_none() {
+        return None;
+    }
     if window.has_active_dialog(cx) {
         return None;
     }
     let frame = crate::window_content_id(window, cx)?;
     let editor = cx.new(|cx| Editor {
         insertion,
-        new_snippet,
+        capture: None,
         frame,
         profile,
         baseline: None,
@@ -123,6 +126,7 @@ fn open_with(
         discard_prompt: None,
         focus: cx.focus_handle(),
     });
+    let capturing = new_snippet.is_some();
     let body = editor.clone();
     let id = window.open_dialog(cx, move |dialog, window, _| {
         let accept = body.downgrade();
@@ -132,12 +136,18 @@ fn open_with(
         dialog
             .centered()
             .entrance(DialogEntrance::None)
-            .w(unit(900.)
+            .w(unit(if capturing { 760. } else { 900. })
                 .to_pixels(window.rem_size())
                 .min(viewport.width * 0.94))
-            .h(unit(576.)
-                .to_pixels(window.rem_size())
-                .min(viewport.height * 0.90))
+            .h(if capturing {
+                (viewport.height * 0.72)
+                    .max(unit(420.).to_pixels(window.rem_size()))
+                    .min(viewport.height * 0.90)
+            } else {
+                unit(576.)
+                    .to_pixels(window.rem_size())
+                    .min(viewport.height * 0.90)
+            })
             .min_h_0()
             .p_0()
             .gap_0()
@@ -171,6 +181,9 @@ fn open_with(
     });
     editor.update(cx, |editor, cx| {
         editor.dialog = Some(id);
+        if let Some(code) = new_snippet {
+            editor.setup_capture(code, window, cx);
+        }
         editor.focus.focus(window, cx);
         editor.load(exchange::Load::Open, window, cx);
     });
@@ -179,6 +192,10 @@ fn open_with(
 
 impl Editor {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capture.is_some() {
+            self.save_capture(window, cx);
+            return;
+        }
         if self.insertion.is_some() || self.recovery.is_some() || !self.settle(cx) || !self.dirty {
             return;
         }
@@ -243,10 +260,16 @@ impl Editor {
         let focus = keep_focus.clone();
         let prompt_id = Rc::new(Cell::new(None));
         let prompt = prompt_id.clone();
+        let capturing = self.capture.is_some();
+        let destination = self
+            .capture
+            .as_ref()
+            .and_then(|capture| capture.destination(cx));
         self.discard_prompt = Some(window.open_dialog(cx, move |dialog, window, _| {
             let owner = owner.clone();
             let prompt = prompt.clone();
             let text = text.clone();
+            let destination = destination.clone();
             let answer = move |discard: bool, window: &mut Window, cx: &mut App| {
                 let Some(id) = prompt.get() else { return };
                 let _ = owner.update(cx, |editor, cx| {
@@ -255,7 +278,15 @@ impl Editor {
                     }
                     editor.discard_prompt = None;
                     window.close_dialog_by_id(id, cx);
-                    if discard && !editor.composing(cx) && editor.field_text(cx) == text {
+                    if discard
+                        && !editor.composing(cx)
+                        && editor.field_text(cx) == text
+                        && editor
+                            .capture
+                            .as_ref()
+                            .and_then(|capture| capture.destination(cx))
+                            == destination
+                    {
                         editor.close(window, cx);
                     }
                     cx.notify();
@@ -278,7 +309,11 @@ impl Editor {
                     cancel(false, window, cx);
                     false
                 })
-                .child("Discard unsaved changes to the Code Repository?")
+                .child(if capturing {
+                    "Discard the unsaved changes to this snippet?"
+                } else {
+                    "Discard unsaved changes to the Code Repository?"
+                })
                 .footer(
                     div()
                         .flex()
@@ -315,7 +350,10 @@ impl Editor {
 
     fn field_text(&self, cx: &App) -> (Option<SharedString>, Option<SharedString>) {
         (
-            self.name.as_ref().map(|name| name.read(cx).value()),
+            self.capture
+                .as_ref()
+                .map(|capture| capture.name.read(cx).value())
+                .or_else(|| self.name.as_ref().map(|name| name.read(cx).value())),
             self.code.as_ref().map(|code| code.read(cx).value()),
         )
     }
@@ -358,9 +396,13 @@ impl Editor {
     }
 
     fn composing(&self, cx: &App) -> bool {
-        self.name
+        self.capture
             .as_ref()
-            .is_some_and(|name| name.read(cx).is_composing())
+            .is_some_and(|capture| capture.name.read(cx).is_composing())
+            || self
+                .name
+                .as_ref()
+                .is_some_and(|name| name.read(cx).is_composing())
             || self
                 .code
                 .as_ref()
@@ -368,6 +410,9 @@ impl Editor {
     }
 
     fn changed(&self, cx: &App) -> bool {
+        if let Some(capture) = &self.capture {
+            return capture.changed(self.field_text(cx), cx);
+        }
         let Some(selected) = self
             .root
             .as_ref()

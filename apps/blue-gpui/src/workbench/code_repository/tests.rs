@@ -203,7 +203,7 @@ fn invoke_picker(
 }
 
 #[gpui::test]
-fn selected_orchestra_text_is_a_draft_until_explicit_save(cx: &mut TestAppContext) {
+fn selected_orchestra_text_opens_add_dialog_with_exact_slice(cx: &mut TestAppContext) {
     let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
     let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
     let before = profile.load().unwrap();
@@ -211,9 +211,10 @@ fn selected_orchestra_text_is_a_draft_until_explicit_save(cx: &mut TestAppContex
     let original = view.update(|window, cx| {
         cx.set_global(SnippetProfile(profile.clone()));
         input.update(cx, |e, cx| {
-            let code = "π🎵\t p4\n";
-            e.set_value(code, window, cx);
-            e.set_selected_range(0..code.len(), cx);
+            let prefix = "prefix🎻\n";
+            let selected = "π🎵\t p4\n";
+            e.set_value(format!("{prefix}{selected}suffix"), window, cx);
+            e.set_selected_range(prefix.len()..prefix.len() + selected.len(), cx);
         });
         let mut action = super::InsertSnippet::new(&input, window, cx);
         action.capture = true;
@@ -222,7 +223,9 @@ fn selected_orchestra_text_is_a_draft_until_explicit_save(cx: &mut TestAppContex
     });
     view.run_until_parked();
     assert_eq!(profile.load().unwrap(), before);
-    click(&mut view, "code-repository-save");
+    assert!(view.debug_bounds("code-repository-capture").is_some());
+    assert!(view.debug_bounds("code-repository-editor").is_none());
+    click(&mut view, "code-repository-capture-add");
     let saved = profile.load().unwrap();
     let Content::Root(rows) = saved.root.content else {
         panic!()

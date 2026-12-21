@@ -1,5 +1,5 @@
-//! The chooser borrows one editor selection without granting edit or save
-//! authority over the Code Repository.
+//! Insertion borrows one editor selection. Capture copies the selected text
+//! into a detached snippet draft.
 use super::{Content, Editor, open_in_mode};
 use gpui_kit::{
     self as gpui,
@@ -164,12 +164,9 @@ pub(in crate::workbench) fn choose(
         return;
     }
     if action.capture {
-        if !action.selection.is_empty()
-            && current(window, cx)
-            && editable(input.read(cx))
-            && let Some(text) = action.text.to_string().get(action.selection.clone())
-        {
-            super::show_new_snippet(text.to_owned(), window, cx);
+        if !action.selection.is_empty() && current(window, cx) && editable(input.read(cx)) {
+            let selected = input.read(cx).selected_value().to_string();
+            super::show_new_snippet(selected, window, cx);
         }
         return;
     }

@@ -19,7 +19,6 @@ fn stale_save_keeps_the_options_draft_and_cancel_leaves_disk_alone(cx: &mut Test
     view.run_until_parked();
     view.update(|window, cx| {
         shell.update(cx, |wb, cx| {
-            wb.utility_dialog = Some(editor.clone().into_any().downgrade());
             assert!(!wb.should_close(window, cx));
         })
     });

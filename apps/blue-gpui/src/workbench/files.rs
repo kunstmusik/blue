@@ -119,13 +119,7 @@ impl Workbench {
     }
 
     pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.clips_modal.active()
-            || (self
-                .utility_dialog
-                .as_ref()
-                .is_some_and(AnyWeakEntity::is_upgradable)
-                && window.has_active_dialog(cx))
-        {
+        if self.clips_modal.active() || self.project_has_modal(window, cx) {
             return false;
         }
         if self.library_pending(cx) {
@@ -143,7 +137,8 @@ impl Workbench {
                 p.update(cx, |p, cx| {
                     p.should_close(window, cx, move |cx| {
                         owner.upgrade().is_some_and(|w| {
-                            !w.read(cx).clips_modal.active()
+                            !Self::frame_has_modal(w.read(cx).control_frames(), cx)
+                                && !w.read(cx).clips_modal.active()
                                 && !w.read(cx).library_pending(cx)
                                 && !w.read(cx).opcode_draft(cx)
                                 && !w.read(cx).performance_dirty(cx)
@@ -264,7 +259,7 @@ impl Workbench {
             return;
         };
         if self.picking
-            || window.has_active_dialog(cx)
+            || self.project_has_modal(window, cx)
             || !Self::owns_window(window, cx)
             || !Self::can_revert(project.read(cx), cx)
         {
@@ -296,7 +291,7 @@ impl Workbench {
                 shell.picking = false;
                 let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
                 if !matches!(answer, Ok(0))
-                    || window.has_active_dialog(cx)
+                    || shell.project_has_modal(window, cx)
                     || !Self::owns_window(window, cx)
                 {
                     return;

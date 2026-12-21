@@ -171,7 +171,7 @@ fn field(label: &str, editor: &Entity<EditorState>, readonly: bool) -> Div {
         )
 }
 
-fn button(id: &'static str, label: &'static str, accent: bool, cx: &App) -> Button {
+pub(super) fn button(id: &'static str, label: &'static str, accent: bool, cx: &App) -> Button {
     let fill = if accent {
         rgb(palette::PRIMARY).opacity(0.20)
     } else {

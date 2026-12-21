@@ -350,6 +350,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         !self.frame_prompt_active(cx)
+            && !self.project_has_modal(window, cx)
             && !self.library_composing(cx)
             && self.settle_timeline_edits(window, cx)
     }

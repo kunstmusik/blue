@@ -650,7 +650,11 @@ codeRepository.xml. Use Retry after repairing a failed migration. Import
 replaces the saved tree after confirmation. Export writes the saved tree
 to a new file. If another editor saves, reload and review before discarding
 your draft. Capture selected code or insert a saved snippet from instrument
-code, Global Orchestra, Global Score or Tables. **FTable Converter** converts score f-statements to ftgen
+code, Global Orchestra, Global Score or Tables. For **Add to Code Repository**,
+review the selection, edit the name and choose a destination group. If another
+writer saves, reload groups and confirm the destination before adding again.
+
+**FTable Converter** converts score f-statements to ftgen
 text. **.csound7rc Editor** changes the selected user configuration file only
 on Save. An external edit blocks replacement.
 
