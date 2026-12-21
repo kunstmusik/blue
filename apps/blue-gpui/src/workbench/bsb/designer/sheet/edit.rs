@@ -40,6 +40,7 @@ pub(super) enum WidgetField {
     YMax(f64),
     LineXMax,
     Gap,
+    SliderCount,
     ItemIndex(Vec<String>),
     FontSize,
 }
@@ -167,6 +168,9 @@ impl WidgetField {
             },
             Self::LineXMax => Prop::XMax {
                 value: number(text)?,
+            },
+            Self::SliderCount => Prop::SliderCount {
+                value: integer(text, 1, 1024)?,
             },
             Self::Gap => Prop::Gap {
                 value: integer(text, 0, limit)?,

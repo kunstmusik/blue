@@ -118,6 +118,9 @@ pub enum BsbProperty {
     Separator {
         value: BsbLineSeparator,
     },
+    SliderCount {
+        value: i64,
+    },
     Gap {
         value: i64,
     },

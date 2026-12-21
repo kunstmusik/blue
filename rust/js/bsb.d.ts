@@ -53,7 +53,7 @@ export type BsbProperty =
       value: boolean;
     }
   | { type: 'separator'; value: BsbLineSeparator }
-  | { type: 'gap' | 'fontSize'; value: number }
+  | { type: 'gap' | 'fontSize' | 'sliderCount'; value: number }
   | { type: 'xMax'; value: number }
   | { type: 'range' | 'xRange' | 'yRange'; minimum: number; maximum: number }
   | { type: 'font'; family: string; size: number; style: number };

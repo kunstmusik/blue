@@ -2,9 +2,14 @@
 mod defaults;
 mod selection;
 
-use super::super::{MAX_EXPANDED_KEY_BYTES, Settings, Widget, binding_name, performance::Bindings};
+use super::super::{
+    MAX_EXPANDED_KEY_BYTES, Settings, Widget, WidgetMetadata, binding_name,
+    multi_value::{BankSlider, slider_value},
+    performance::Bindings,
+};
 use super::{
-    BsbEdit, BsbWidgetType, EditError, Parameter, Preset, children_mut, find_mut, valid_coord,
+    BsbEdit, BsbProperty, BsbWidgetType, EditError, Parameter, Preset, children_mut, find_mut,
+    valid_coord,
 };
 use crate::project::xml::valid_text;
 use std::collections::{HashMap, HashSet};
@@ -34,8 +39,134 @@ pub(super) fn apply(
         ),
         BsbEdit::RemoveWidgets { widgets } => remove(root, parameters, presets, widgets),
         BsbEdit::RenameWidget { widget, name } => rename(root, parameters, presets, widget, name),
+        BsbEdit::SetProperty {
+            widget,
+            property: BsbProperty::SliderCount { value },
+        } => slider_count(root, parameters, presets.as_ref(), widget, *value),
         _ => Err(EditError::InvalidBsbDesign),
     }
+}
+
+// A count edit may create parameter names or remove authored automation. Preset
+// values encode the entire bank, so retain them by rejecting count changes until
+// their conversion can be done without losing values.
+fn slider_count(
+    root: &mut Widget,
+    parameters: &mut Vec<Parameter>,
+    presets: Option<&Preset>,
+    id: &str,
+    value: i64,
+) -> Result<bool, EditError> {
+    let count = usize::try_from(value)
+        .ok()
+        .filter(|n| (1..=1024).contains(n))
+        .ok_or(EditError::InvalidBsbDesign)?;
+    let mut ids = HashSet::new();
+    walk(root, &mut |widget| {
+        ids.extend(widget.meta.id.iter().cloned());
+        if let Settings::SliderBank(bank) = &widget.settings {
+            ids.extend(
+                bank.sliders
+                    .iter()
+                    .filter_map(|slider| slider.meta.id.clone()),
+            );
+        }
+    });
+    let bindings = Bindings::new(root, parameters);
+    let widget = find_mut(root, id).ok_or(EditError::MissingBsbWidget)?;
+    let name = widget.meta.name.clone();
+    let Settings::SliderBank(bank) = &mut widget.settings else {
+        return Err(EditError::InvalidBsbDesign);
+    };
+    let old = bank.sliders.len();
+    if count == old {
+        return Ok(false);
+    }
+    if preset_names(presets).contains(name.as_str()) {
+        return Err(EditError::BsbDesignConflict);
+    }
+    let mut remove = HashSet::new();
+    for index in count..old {
+        if let Some(index) = bindings
+            .resolve(&name, &format!("_{index}"), true)
+            .map_err(|_| EditError::BsbDesignConflict)?
+        {
+            if parameters[index].automation.enabled
+                || !parameters[index].automation.points.is_empty()
+            {
+                return Err(EditError::BsbDesignConflict);
+            }
+            remove.insert(index);
+        }
+    }
+    if count > old {
+        let initial = slider_value(0., bank.min, bank.max, &bank.resolution)
+            .ok_or(EditError::InvalidBsbDesign)?;
+        if slider_value(initial, bank.min, bank.max, &bank.resolution) != Some(initial) {
+            return Err(EditError::InvalidBsbDesign);
+        }
+        // Limit total generated identity bytes and advance one cursor across
+        // collisions rather than rescanning earlier candidates for each member.
+        let base = format!("{id}-slider");
+        if base.len().saturating_add(20).saturating_mul(count - old) > 65_536 {
+            return Err(EditError::InvalidBsbDesign);
+        }
+        let mut cursor = 1usize;
+        for _ in old..count {
+            let member_id = loop {
+                let candidate = format!("{base}-{cursor}");
+                cursor += 1;
+                if ids.insert(candidate.clone()) {
+                    break candidate;
+                }
+            };
+            bank.sliders.push(BankSlider {
+                meta: WidgetMetadata {
+                    automate: true,
+                    id: Some(member_id),
+                    ..WidgetMetadata::default()
+                },
+                value: initial,
+                length: 150,
+                random: true,
+                display: true,
+            });
+        }
+    } else {
+        bank.sliders.truncate(count);
+    }
+    // The caller edits a detached candidate: failures do not publish it.
+    let mut proposal = None;
+    walk(root, &mut |item| {
+        if item.meta.id.as_deref() == Some(id) {
+            proposal = Some(item);
+        }
+    });
+    validate_key_budget(
+        root,
+        Some(id),
+        proposal.ok_or(EditError::MissingBsbWidget)?,
+        &name,
+    )?;
+    let bindings = Bindings::new(root, parameters);
+    for index in old..count {
+        if bindings
+            .resolve(&name, &format!("_{index}"), true)
+            .map_err(|_| EditError::BsbDesignConflict)?
+            .is_some()
+        {
+            return Err(EditError::BsbDesignConflict);
+        }
+    }
+    let mut index = 0;
+    parameters.retain(|_| {
+        let keep = !remove.contains(&index);
+        index += 1;
+        keep
+    });
+    let widget = find_mut(root, id).ok_or(EditError::MissingBsbWidget)?;
+    sync_new_parameters(widget, parameters);
+    Ok(true)
 }
 
 impl Widget {

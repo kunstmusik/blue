@@ -1,7 +1,7 @@
 //! Document-level design checks shared by instrument and effect editing.
 use super::{Interface, Preset};
 use crate::project::{
-    BlueData, BsbEdit, EditError,
+    BlueData, BsbEdit, BsbProperty, EditError,
     mixer::{MixerChannelSlot, Parameter},
     xml::{Element, Writer},
 };
@@ -135,7 +135,12 @@ pub(in crate::project) fn verify_design_links<const N: usize>(
         {
             return Err(EditError::BsbDesignConflict);
         }
-        BsbEdit::RemoveWidgets { .. } | BsbEdit::RenameWidget { .. } => {
+        BsbEdit::RemoveWidgets { .. }
+        | BsbEdit::RenameWidget { .. }
+        | BsbEdit::SetProperty {
+            property: BsbProperty::SliderCount { .. },
+            ..
+        } => {
             verify_removed_replacements(
                 &before.root.design_replacement_keys(),
                 next,

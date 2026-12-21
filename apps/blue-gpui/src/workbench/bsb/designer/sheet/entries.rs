@@ -204,7 +204,12 @@ pub(super) fn widget_rows(widget: &BsbWidget) -> (&'static str, &'static str, Ve
                 BsbProperty::Resolution { value }
             });
             r.field("gap", "Gap", gap, Gap);
-            r.readonly("number-of-sliders", "Num Sliders", sliders.len());
+            r.field(
+                "number-of-sliders",
+                "Num Sliders",
+                sliders.len(),
+                SliderCount,
+            );
             r.display(*value_display_enabled);
             r.automation(*automation_allowed);
             r.randomizable(*randomizable);

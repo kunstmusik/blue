@@ -22,6 +22,10 @@ impl Widget {
             | BsbEdit::AddWidget { .. }
             | BsbEdit::RemoveWidgets { .. }
             | BsbEdit::RenameWidget { .. } => structure::apply(self, parameters, presets, edit),
+            BsbEdit::SetProperty {
+                property: BsbProperty::SliderCount { .. },
+                ..
+            } => structure::apply(self, parameters, presets, edit),
             BsbEdit::Resize { .. } | BsbEdit::ResizeFrom { .. } | BsbEdit::SetProperty { .. } => {
                 properties::apply(self, parameters, presets, edit)
             }

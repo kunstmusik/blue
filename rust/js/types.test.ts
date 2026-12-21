@@ -746,6 +746,23 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         const surface: BsbInterface = project.bsbInterface(id);
         const { document, revision } = project.patch(null, {});
         const widget = surface.widgets[0];
+        const bankCount: BsbEdit = {
+          type: 'setProperty',
+          widget: widget.id,
+          property: { type: 'sliderCount', value: 3 },
+        };
+        project.applyArrangement({
+          document,
+          revision,
+          op: { type: 'bsb', target: id, edit: bankCount },
+        });
+        const invalidCount: BsbEdit = {
+          type: 'setProperty',
+          widget: widget.id,
+          // @ts-expect-error bank count must be numeric
+          property: { type: 'sliderCount', value: '3' },
+        };
+        void invalidCount;
         for (const type of ['setX', 'setY'] as const) {
           const edit: BsbEdit = { type, widget: widget.id, value: 0.5 };
           project.applyArrangement({ document, revision, op: { type: 'bsb', target: id, edit } });

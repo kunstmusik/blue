@@ -382,3 +382,43 @@ test(
     assert.deepEqual(axes(), [0.6, 0.8]);
   },
 );
+
+test(
+  'slider-bank count accepts typed edits and reopens the grown members',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(new URL('../fixtures/bsb-controls.blue', import.meta.url), 'utf8');
+    assert.ok(doc.load(xml, 'controls.blue', 'bank').ok);
+    const target = doc.instrumentTargets()[0].id;
+    const apply = (value) => {
+      const { document, revision } = doc.patch(null, {});
+      return doc.applyArrangement({
+        document,
+        revision,
+        op: {
+          type: 'bsb',
+          target,
+          edit: { type: 'setProperty', widget: 'V-bank', property: { type: 'sliderCount', value } },
+        },
+      });
+    };
+    assert.equal(apply(3).action, 'bsb');
+    const saved = doc.saveXml();
+    assert.throws(() => apply(0));
+    assert.equal(doc.saveXml(), saved);
+    assert.ok(doc.load(saved, 'saved.blue', 'reopened').ok);
+    const bank = doc
+      .bsbInterface(doc.instrumentTargets()[0].id)
+      .widgets.find((w) => w.id === 'V-bank');
+    assert.equal(bank.kind.sliders.length, 3);
+    assert.equal(doc.saveXml(), saved);
+  },
+);

@@ -322,7 +322,7 @@ Use the Phase 165 findings to set priorities. Before expanding the Workbench, re
 #### Composing and exchanging projects
 
 - **[Phase 166](specs/desktop-workbench/evidence.md#phase-166-score-object-xml-export-and-compound-meter). Score authoring.** Single-object XML export and mixed-meter snap regressions. Host-assisted PolyObject duration and additional transform and timing workflows remain open.
-- **Phase 167. BSB controls and geometry.** Cover bank counts, dropdown editing, line controls and XY presentation. Compare configured and drawn sizes, native font metrics, nested group minimums derived from children plus padding, and hit testing at multiple zoom levels.
+- **[Phase 167](specs/project-editing/evidence.md#phase-167-bsb-bank-sizing). BSB controls and geometry.** Reversible horizontal and vertical slider-bank counts. Dropdown option editing, line and XY workflows, and native font, group, zoom and hit testing comparisons remain open.
 - **Phase 168. Specialized library editors.** Expand BlueX7, structured SoundObject, effect and embedded UDO editing. Verify independent transfers beyond Phase 161, including reload and recovery.
 - **Phase 169. Audio editing.** Check waveform boundary handles at fine sample resolution and seconds/beats displays. Extend missing-media discovery to Frozen objects and library assets. Confirm relinked sources after reopening.
 - **Phase 170. Rendering.** Qualify additional formats, advanced render commands and external player configuration separately. Extend Freeze progress, cancellation and reversible coverage to additional object families.

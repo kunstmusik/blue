@@ -505,6 +505,10 @@ fn prepare(
                     | BsbEdit::Presets { .. }
                     | BsbEdit::MakeGroup { .. }
                     | BsbEdit::PasteWidgets { .. }
+                    | BsbEdit::SetProperty {
+                        property: crate::project::BsbProperty::SliderCount { .. },
+                        ..
+                    }
             ) {
                 validate_design_depth(
                     &next.interface,

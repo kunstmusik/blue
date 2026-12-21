@@ -344,3 +344,104 @@ fn reject_removal_of_automated_or_score_referenced_parameters() {
     referenced.replay(&change.inverse).unwrap();
     assert!(save(&referenced).contains("<parameterId>gain-id</parameterId>"));
 }
+
+#[test]
+fn slider_bank_count_is_reversible_and_rejects_invalid_counts() {
+    use blue_data::project::BsbProperty;
+    let mut doc = load(XML);
+    for kind in [BsbWidgetType::HSliderBank, BsbWidgetType::VSliderBank] {
+        let id = if matches!(kind, BsbWidgetType::HSliderBank) {
+            "h-new"
+        } else {
+            "v-new"
+        };
+        submit(&mut doc, add(None, id, kind));
+        let before = save(&doc);
+        let edit = |value| BsbEdit::SetProperty {
+            widget: id.into(),
+            property: BsbProperty::SliderCount { value },
+        };
+        let change = submit(&mut doc, edit(3));
+        let grown = save(&doc);
+        assert_eq!(save(&load(&grown)), grown);
+        assert!(grown.contains(&format!("{id}-slider-1")));
+        assert!(grown.contains(&format!("{id}-slider-2")));
+        doc.to_csd().unwrap();
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(save(&doc), before);
+        assert!(doc.submit(operation(&doc, edit(1))).unwrap().is_none());
+        rejects(&mut doc, edit(0), EditError::InvalidBsbDesign);
+        rejects(&mut doc, edit(1025), EditError::InvalidBsbDesign);
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(save(&doc), grown);
+        let trim = submit(&mut doc, edit(1));
+        assert!(!save(&doc).contains(&format!("{id}-slider-2")));
+        doc.replay(&trim.inverse).unwrap();
+        assert_eq!(save(&doc), grown);
+    }
+}
+
+#[test]
+fn slider_bank_count_preserves_presets_and_automated_members() {
+    use blue_data::project::BsbProperty;
+    let edit = |widget: &str, value| BsbEdit::SetProperty {
+        widget: widget.into(),
+        property: BsbProperty::SliderCount { value },
+    };
+    let mut preset = load(XML);
+    rejects(&mut preset, edit("H-bank", 3), EditError::BsbDesignConflict);
+    let xml = XML.replace("</parameterList>", r#"<parameter name="weights_1" uniqueId="weights-1" min="0" max="1" value="0.25" bdresolution="0.125" automationEnabled="true"/></parameterList>"#);
+    let mut automated = load(&xml);
+    rejects(
+        &mut automated,
+        edit("V-bank", 1),
+        EditError::BsbDesignConflict,
+    );
+}
+
+#[test]
+fn slider_bank_count_rejects_referenced_tail_and_oversized_identity_atomically() {
+    use blue_data::project::BsbProperty;
+    let edit = |widget: &str, value| BsbEdit::SetProperty {
+        widget: widget.into(),
+        property: BsbProperty::SliderCount { value },
+    };
+    let mut doc = load(XML);
+    rejects(&mut doc, edit("V-bank", 1), EditError::BsbDesignConflict);
+    let long_id = "x".repeat(1000);
+    submit(&mut doc, add(None, &long_id, BsbWidgetType::HSliderBank));
+    rejects(&mut doc, edit(&long_id, 100), EditError::InvalidBsbDesign);
+}
+
+#[test]
+fn grown_bank_member_value_is_substituted_in_csd_and_survives_reload() {
+    use blue_data::project::BsbProperty;
+    let xml = XML
+        .replace(
+            "; other controls &lt;partials_0&gt;",
+            "; grown-value &lt;weights_2&gt;\n; other controls &lt;partials_0&gt;",
+        )
+        .replace(
+            "<objectName>weights</objectName>",
+            "<objectName>weights</objectName><automationAllowed>false</automationAllowed>",
+        );
+    let mut doc = load(&xml);
+    submit(
+        &mut doc,
+        BsbEdit::SetProperty {
+            widget: "V-bank".into(),
+            property: BsbProperty::SliderCount { value: 3 },
+        },
+    );
+    submit(
+        &mut doc,
+        BsbEdit::SetSlider {
+            widget: "V-bank".into(),
+            index: 2,
+            value: 0.625,
+        },
+    );
+    let csd = doc.to_csd().unwrap();
+    assert!(csd.contains("; grown-value 0.625"), "{csd}");
+    assert_eq!(load(&save(&doc)).to_csd().unwrap(), csd);
+}
