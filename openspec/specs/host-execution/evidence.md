@@ -189,3 +189,15 @@ The [opt-in offline comparison](../../../rust/parity/scheduled-media-audio.mjs) 
 In the separate native paced-null test, each reader contributed to the overlap, the two separate captures summed to the combined capture, and the combined overlap agreed with the native offline WAV. The generated tempo line distinguishes a repeated beat at the step from a single point at the ramp. The other three opt-in prepared media tests passed, including source replacement during active playback, stale launch rejection, teardown and replay with replacement bytes at constant tempo. The new cancellation test interrupts collection between two reader materials and retries successfully, supplementing the existing mid-read cancellation tests.
 
 All 12 portable prepared-score tests passed. Ordinary Original-speed playback uses varying tempo. The prepared path continues to require a fixed clock, and Sync or Re-Pitch crossing a tempo change remains unsupported. Electron also restricts shared playback and ordinary stretched readers by tempo. The PCM tests exercise an offline renderer and native paced-null sessions. Electron desktop playback, live variable-tempo stretching, hardware output and additional profiles remain open.
+
+## Phase 170 Managed AIFF Disk Render
+
+Electron's [Disk Render settings](../../../packages/blue-app/src/renderer/components/settings/DiskRenderSettings.tsx) select the format independently of the path. GPUI's existing picker accepts .aif and .aiff for Disk and Disk and Open, and defaults to WAV. The UI retains the current picker and progress presentation. Render and Play and Freeze continue to use WAV for the internal player. AIFF stages with its own suffix and validates the signed channel count, sample rate, frame count, PCM16 encoding and sound chunk layout before exclusive publication. The progress and cancellation path is shared with WAV.
+
+The opt-in Blue Engine and Csound 7 test renders 32 kHz stereo PCM16 AIFF to a disposable directory and verifies an existing destination survives. The format setting was compared in Electron source. Native picker and shell reveal require platform qualification. Advanced commands, external-player configuration and additional Freeze progress and object families remain open.
+
+Across Phases 166–170, full desktop verification passed with 1,255 ordinary tests, strict Clippy and both desktop build configurations. Portable verification passed 659 XML, 442 CSD and 270 resource cases per target on native Rust, Node WASM and Chromium WASM, plus 96 Node consumer tests. All 77 distinct originals across 134 project paths still load before and after canonicalization. The unsigned local macOS bundle rebuilt, its executable and engine matched the staged inputs, the engine capability probe passed and the plist and bundled notices verified.
+
+All three opt-in Freeze tests passed with the same engine, including batch rollback, stale completion and the retained Frozen playback WAV.
+
+The opt-in AIFF and Freeze regressions passed. Review tightened AIFF chunk validation, normalized the staging suffix and corrected format-independent diagnostics.

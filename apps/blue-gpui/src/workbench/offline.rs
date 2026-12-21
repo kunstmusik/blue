@@ -4,7 +4,10 @@ use super::{PanelKey, Playback, Workbench, files, freeze::PreparedFreeze};
 use crate::{
     engine::{
         Log,
-        offline::{Cancellation, Destination, StagedWave, stage_wave},
+        offline::{
+            Cancellation, Destination, RenderFormat, RenderOutput, StagedWave, stage_audio,
+            stage_wave,
+        },
     },
     style::{palette, unit},
 };
@@ -61,11 +64,16 @@ impl Export {
         if path.extension().is_none() {
             path.set_extension(self.extension());
         }
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(self.extension()))
-        {
-            return Err(format!("Choose a .{} file.", self.extension()));
+        if !path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case(self.extension())
+                || (matches!(self, Self::Wave | Self::WaveAndOpen)
+                    && (ext.eq_ignore_ascii_case("aif") || ext.eq_ignore_ascii_case("aiff")))
+        }) {
+            return Err(if matches!(self, Self::Wave | Self::WaveAndOpen) {
+                "Choose a .wav, .aif, or .aiff file.".into()
+            } else {
+                format!("Choose a .{} file.", self.extension())
+            });
         }
         Ok(path)
     }
@@ -92,13 +100,21 @@ impl Export {
             .flatten()
             .and_then(|name| name.to_str())
             .filter(|name| {
-                Path::new(name)
-                    .extension()
-                    .is_none_or(|ext| ext.eq_ignore_ascii_case(self.extension()))
+                Path::new(name).extension().is_none_or(|ext| {
+                    ext.eq_ignore_ascii_case(self.extension())
+                        || (matches!(self, Self::Wave | Self::WaveAndOpen)
+                            && (ext.eq_ignore_ascii_case("aif")
+                                || ext.eq_ignore_ascii_case("aiff")))
+                })
             });
         if let Some(name) = name {
             return Path::new(name)
-                .with_extension(self.extension())
+                .with_extension(
+                    Path::new(name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or(self.extension()),
+                )
                 .to_string_lossy()
                 .into_owned();
         }
@@ -186,7 +202,7 @@ impl Job {
         let message_level = if export != Export::Csd {
             let properties = document.project_properties().map_err(|e| e.to_string())?;
             if properties.disk_complete_override || !properties.disk_advanced.trim().is_empty() {
-                return Err("Render to Disk uses managed PCM WAV output. Clear the complete override and any advanced disk options in Project Properties before rendering a WAV.".into());
+                return Err("Render to Disk uses managed PCM audio output. Clear the complete override and any advanced disk options in Project Properties before rendering.".into());
             }
             u8::from(properties.disk_amps)
                 | (u8::from(properties.disk_range) << 1)
@@ -217,15 +233,39 @@ impl Job {
                 temporary.path()
             }
         };
-        self.stage(&csd, cwd, destination, message_level)
-            .and_then(|staged| {
-                #[cfg(test)]
-                if let Some(before) = self.before_wave_publication.lock().unwrap().take() {
-                    before(&self.cancel)?;
-                }
-                staged.publish(&self.cancel)
-            })
-            .map_err(output_error)
+        let format = if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("aif") || ext.eq_ignore_ascii_case("aiff"))
+        {
+            RenderFormat::Aiff
+        } else {
+            RenderFormat::Wave
+        };
+        self.micros.store(0, Ordering::Relaxed);
+        self.rendering.store(true, Ordering::Release);
+        stage_audio(
+            &csd,
+            cwd,
+            RenderOutput {
+                destination,
+                format,
+            },
+            message_level,
+            &self.cancel,
+            self.log.clone(),
+            |seconds| {
+                self.micros
+                    .store((seconds * 1_000_000.) as u64, Ordering::Relaxed);
+            },
+        )
+        .and_then(|staged| {
+            #[cfg(test)]
+            if let Some(before) = self.before_wave_publication.lock().unwrap().take() {
+                before(&self.cancel)?;
+            }
+            staged.publish(&self.cancel)
+        })
+        .map_err(output_error)
     }
 }
 

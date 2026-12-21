@@ -252,3 +252,52 @@ fn offline_quit_retains_worker_until_cleanup_after_the_last_window(cx: &mut Test
     assert!(!partial.exists());
     cx.read(|cx| assert!(cx.global::<Workers>().active.is_empty()));
 }
+
+#[test]
+fn render_destinations_accept_aiff_only_for_disk_and_open() {
+    let path = std::env::temp_dir().join("example.AIFF");
+    assert!(Export::Wave.destination(path.clone()).is_ok());
+    assert!(Export::WaveAndOpen.destination(path.clone()).is_ok());
+    assert!(Export::WaveAndPlay.destination(path.clone()).is_err());
+    assert!(Export::Csd.destination(path).is_err());
+}
+
+#[test]
+#[ignore = "requires Blue Engine with Csound 7; writes disposable AIFF only"]
+fn real_offline_aiff_is_valid_and_does_not_replace_existing_file() {
+    let mut document = ProjectDocument::default();
+    assert!(
+        document
+            .load_xml(&two_tone_disk_score(), "study.blue", "disk-render")
+            .ok
+    );
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("render.aiff");
+    let job = Job::default();
+    job.run(
+        Export::Wave,
+        &path,
+        false,
+        Some(root.path()),
+        &document,
+        blue_host::Options::default(),
+    )
+    .unwrap_or_else(|error| panic!("{error}\n{:?}", job.log.lock().unwrap().snapshot()));
+    let original = fs::read(&path).unwrap();
+    assert_eq!(&original[..4], b"FORM");
+    let info = crate::engine::offline::validate_aiff(&fs::File::open(&path).unwrap()).unwrap();
+    assert_eq!((info.channels, info.sample_rate), (2, 32000));
+    assert!(
+        Job::default()
+            .run(
+                Export::Wave,
+                &path,
+                false,
+                Some(root.path()),
+                &document,
+                blue_host::Options::default()
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+}

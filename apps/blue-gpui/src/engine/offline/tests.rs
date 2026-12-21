@@ -308,3 +308,39 @@ fn offline_batch_rollback_and_drop_preserve_replaced_and_edited_outputs() {
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
     }
 }
+
+#[test]
+fn aiff_validation_rejects_truncation_and_mismatched_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("render.aiff");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"FORM\0\0\0\x32AIFFCOMM\0\0\0\x12");
+    bytes.extend_from_slice(&[
+        0, 1, 0, 0, 0, 2, 0, 16, 0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0,
+    ]);
+    bytes.extend_from_slice(b"SSND\0\0\0\x0c\0\0\0\0\0\0\0\0\0\x01\0\x02");
+    fs::write(&path, &bytes).unwrap();
+    let (info, _) = sync_render(&path, RenderFormat::Aiff).unwrap();
+    assert_eq!(
+        (info.channels, info.sample_rate, info.frames),
+        (1, 44100, 2)
+    );
+    assert!(sync_wave(&path).is_err());
+    for invalid in [&bytes[..bytes.len() - 1], &bytes[..20]] {
+        fs::write(&path, invalid).unwrap();
+        assert!(sync_render(&path, RenderFormat::Aiff).is_err());
+    }
+    for (offset, value) in [(20, 0x80), (25, 3), (49, 1), (53, 1)] {
+        let mut malformed = bytes.clone();
+        malformed[offset] = value;
+        fs::write(&path, malformed).unwrap();
+        assert!(
+            sync_render(&path, RenderFormat::Aiff).is_err(),
+            "byte {offset}"
+        );
+    }
+    let wave = dir.path().join("original.wav");
+    crate::test_support::write_track_wave(&wave, 10, 20);
+    assert!(sync_wave(&wave).is_ok());
+    assert!(sync_render(&wave, RenderFormat::Aiff).is_err());
+}

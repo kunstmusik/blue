@@ -1,9 +1,9 @@
-//! A one-shot Csound performance and a staged, validated PCM WAV.
+//! A one-shot Csound performance and staged, validated PCM audio.
 use super::{Log, Performance, Process, executable};
 use crate::audio_file_version::FileVersion;
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -170,7 +170,19 @@ pub(crate) struct StagedWave {
 
 // A stage can wait for subsequent render jobs. Never recursively remove a
 // directory or unlink a replacement that appeared during that wait.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenderFormat {
+    Wave,
+    Aiff,
+}
+
+pub(crate) struct RenderOutput {
+    pub(crate) destination: Destination,
+    pub(crate) format: RenderFormat,
+}
+
 struct WaveStage {
+    format: RenderFormat,
     root: PathBuf,
     identity: same_file::Handle,
     version: Option<FileVersion>,
@@ -181,13 +193,17 @@ impl WaveStage {
         let identity = same_file::Handle::from_path(directory.path())?;
         Ok(Self {
             root: directory.keep(),
+            format: RenderFormat::Wave,
             identity,
             version: None,
         })
     }
 
     fn path(&self) -> PathBuf {
-        self.root.join("render.wav")
+        self.root.join(match self.format {
+            RenderFormat::Wave => "render.wav",
+            RenderFormat::Aiff => "render.aiff",
+        })
     }
 
     fn current(&self) -> bool {
@@ -212,14 +228,14 @@ impl WaveStage {
         if !self.current() {
             return Err(io::Error::other("The render directory changed."));
         }
-        let (metadata, version) = sync_wave(&self.path())?;
+        let (metadata, version) = sync_render(&self.path(), self.format)?;
         if !self
             .version
             .as_ref()
             .is_some_and(|original| original.matches(&version))
         {
             return Err(io::Error::other(
-                "The WAV changed after the renderer exited.",
+                "The audio file changed after the renderer exited.",
             ));
         }
         Ok(StagedWave {
@@ -263,7 +279,7 @@ impl StagedWave {
         if waves.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "No WAVs to publish",
+                "No audio files to publish",
             ));
         }
         cancellation.check()?;
@@ -292,7 +308,7 @@ impl StagedWave {
             for wave in &published.files {
                 if !wave.version.check_path(&wave.path)? {
                     return Err(io::Error::other(format!(
-                        "The WAV changed during publication: {}",
+                        "The audio file changed during publication: {}",
                         wave.path.display()
                     )));
                 }
@@ -303,7 +319,7 @@ impl StagedWave {
             if let Err(cleanup) = published.rollback() {
                 return Err(io::Error::new(
                     error.kind(),
-                    format!("{error}. WAV rollback failed: {cleanup}"),
+                    format!("{error}. Audio rollback failed: {cleanup}"),
                 ));
             }
             return Err(error);
@@ -320,7 +336,7 @@ impl StagedWave {
                 .is_some_and(|version| version.unchanged(&self.stage.path()))
         {
             return Err(io::Error::other(
-                "The staged WAV changed before publication.",
+                "The staged audio file changed before publication.",
             ));
         }
         Ok(())
@@ -383,8 +399,35 @@ pub(crate) fn stage_wave(
     message_level: u8,
     cancellation: &Cancellation,
     log: Log,
+    progress: impl FnMut(f64),
+) -> io::Result<StagedWave> {
+    stage_audio(
+        text,
+        cwd,
+        RenderOutput {
+            destination,
+            format: RenderFormat::Wave,
+        },
+        message_level,
+        cancellation,
+        log,
+        progress,
+    )
+}
+
+pub(crate) fn stage_audio(
+    text: &str,
+    cwd: &Path,
+    output: RenderOutput,
+    message_level: u8,
+    cancellation: &Cancellation,
+    log: Log,
     mut progress: impl FnMut(f64),
 ) -> io::Result<StagedWave> {
+    let RenderOutput {
+        destination,
+        format,
+    } = output;
     cancellation.check()?;
     let directory = Builder::new()
         .prefix(".blue-render-")
@@ -392,18 +435,26 @@ pub(crate) fn stage_wave(
     // Csound creates the output and is allowed to replace its inode. Validate
     // the file it actually closed rather than holding a pre-created handle.
     let mut stage = WaveStage::new(directory)?;
+    stage.format = format;
     let path = stage.path();
     let (mut command, snapshot) = Performance::command(&executable()?, text, Some(cwd))?;
     command
         .env("CSOUND7RC", "")
-        .args(["-W", "-s"])
+        .args([
+            if format == RenderFormat::Wave {
+                "-W"
+            } else {
+                "-A"
+            },
+            "-s",
+        ])
         .arg(format!("-m{message_level}"))
         .arg("-o")
         .arg(&path)
         .arg(&snapshot);
     let result = perform(&mut command, cancellation, log, &mut progress);
     // The child has exited. Capture even a partial output for guarded
-    // cleanup when cancellation or WAV validation fails.
+    // cleanup when cancellation or audio validation fails.
     let capture = stage.capture();
     result?;
     cancellation.check()?;
@@ -411,7 +462,15 @@ pub(crate) fn stage_wave(
     stage.finish(destination)
 }
 
+#[cfg(test)]
 fn sync_wave(path: &Path) -> io::Result<(blue_host::RenderWave, FileVersion)> {
+    sync_render(path, RenderFormat::Wave)
+}
+
+fn sync_render(
+    path: &Path,
+    format: RenderFormat,
+) -> io::Result<(blue_host::RenderWave, FileVersion)> {
     // The engine has exited and the path is inside a private staging folder.
     // Verify the entry itself before opening it to reject links and special files.
     let regular_file = |metadata: &fs::Metadata| {
@@ -420,17 +479,111 @@ fn sync_wave(path: &Path) -> io::Result<(blue_host::RenderWave, FileVersion)> {
         } else {
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Expected a regular staged WAV file",
+                "Expected a regular staged audio file",
             ))
         }
     };
     regular_file(&path.symlink_metadata()?)?;
     let file = OpenOptions::new().read(true).write(true).open(path)?;
     regular_file(&file.metadata()?)?;
-    let metadata = blue_host::validate_render_wave(&file)
-        .map_err(|error| io::Error::new(error.kind(), format!("Incomplete PCM WAV: {error}")))?;
+    let metadata = match format {
+        RenderFormat::Wave => blue_host::validate_render_wave(&file),
+        RenderFormat::Aiff => validate_aiff(&file),
+    }
+    .map_err(|error| io::Error::new(error.kind(), format!("Incomplete PCM audio: {error}")))?;
     file.sync_all()?;
     Ok((metadata, FileVersion::new(file)?))
+}
+
+// Strictly validate the uncompressed AIFF produced by the managed renderer.
+pub(crate) fn validate_aiff(mut file: &fs::File) -> io::Result<blue_host::RenderWave> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid PCM AIFF");
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(0))?;
+    let mut h = [0u8; 12];
+    file.read_exact(&mut h)?;
+    let end = 8 + u64::from(u32::from_be_bytes(h[4..8].try_into().unwrap()));
+    if &h[..4] != b"FORM" || &h[8..] != b"AIFF" || end != len {
+        return Err(invalid());
+    }
+    let mut pos = 12u64;
+    let mut comm = None;
+    let mut sound = None;
+    for _ in 0..4096 {
+        if pos == end {
+            break;
+        }
+        if pos + 8 > end {
+            return Err(invalid());
+        }
+        file.seek(SeekFrom::Start(pos))?;
+        let mut chunk = [0u8; 8];
+        file.read_exact(&mut chunk)?;
+        let size = u64::from(u32::from_be_bytes(chunk[4..].try_into().unwrap()));
+        let start = pos + 8;
+        pos = start + size + size % 2;
+        if pos > end {
+            return Err(invalid());
+        }
+        match &chunk[..4] {
+            b"COMM" => {
+                if size != 18 || comm.is_some() {
+                    return Err(invalid());
+                }
+                let mut c = [0u8; 18];
+                file.read_exact(&mut c)?;
+                let channels = u32::from(u16::from_be_bytes(c[0..2].try_into().unwrap()));
+                let frames = u64::from(u32::from_be_bytes(c[2..6].try_into().unwrap()));
+                let bits = u16::from_be_bytes(c[6..8].try_into().unwrap());
+                let exponent = u16::from_be_bytes(c[8..10].try_into().unwrap());
+                let mantissa = u64::from_be_bytes(c[10..18].try_into().unwrap());
+                if channels == 0
+                    || channels > i16::MAX as u32
+                    || frames == 0
+                    || bits != 16
+                    || !(16383..=16414).contains(&exponent)
+                    || mantissa >> 63 != 1
+                {
+                    return Err(invalid());
+                }
+                let shift = u32::from(16446 - exponent);
+                let rate = mantissa.checked_shr(shift).ok_or_else(invalid)?;
+                if rate == 0 || rate > u64::from(u32::MAX) || (rate << shift) != mantissa {
+                    return Err(invalid());
+                }
+                comm = Some(blue_host::RenderWave {
+                    channels,
+                    sample_rate: rate as u32,
+                    frames,
+                });
+            }
+            b"SSND" => {
+                if size < 8 || sound.is_some() {
+                    return Err(invalid());
+                }
+                let mut header = [0u8; 8];
+                file.read_exact(&mut header)?;
+                let offset = u64::from(u32::from_be_bytes(header[..4].try_into().unwrap()));
+                let block_size = u32::from_be_bytes(header[4..].try_into().unwrap());
+                if offset != 0 || block_size != 0 {
+                    return Err(invalid());
+                }
+                sound = Some(size - 8 - offset);
+            }
+            _ => {}
+        }
+    }
+    let info = comm.ok_or_else(invalid)?;
+    if pos != end
+        || sound
+            != info
+                .frames
+                .checked_mul(u64::from(info.channels))
+                .and_then(|v| v.checked_mul(2))
+    {
+        return Err(invalid());
+    }
+    Ok(info)
 }
 
 fn perform(
