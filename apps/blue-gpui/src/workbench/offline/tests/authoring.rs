@@ -1,3 +1,5 @@
+mod library_instrument;
+
 use super::stereo_pcm16;
 use crate::{
     engine::MeterObservation,

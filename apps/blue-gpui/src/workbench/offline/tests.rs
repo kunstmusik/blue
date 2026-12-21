@@ -87,16 +87,19 @@ fn offline_export_command_uses_the_picker_and_keeps_project_history_unchanged(
     });
 }
 
-#[test]
-#[ignore = "requires Blue Engine with Csound 7; writes disposable WAV only"]
-fn real_offline_wave_has_disk_sample_rate_pitch_and_silence() {
-    let xml = SINE
-        .replace("<diskSampleRate>44100", "<diskSampleRate>32000")
+fn two_tone_disk_score() -> String {
+    SINE.replace("<diskSampleRate>44100", "<diskSampleRate>32000")
         .replace(
             "<csoundBeats>2</csoundBeats>",
             "<csoundBeats>1.5</csoundBeats>",
         )
-        .replace("i1 0 2 440 0.2", "i1 0.25 0.5 440 0.2\ni1 1 0.5 660 0.2");
+        .replace("i1 0 2 440 0.2", "i1 0.25 0.5 440 0.2\ni1 1 0.5 660 0.2")
+}
+
+#[test]
+#[ignore = "requires Blue Engine with Csound 7; writes disposable WAV only"]
+fn real_offline_wave_has_disk_sample_rate_pitch_and_silence() {
+    let xml = two_tone_disk_score();
     let mut document = ProjectDocument::default();
     assert!(document.load_xml(&xml, "study.blue", "disk-render").ok);
     let root = tempfile::tempdir().unwrap();
@@ -116,7 +119,11 @@ fn real_offline_wave_has_disk_sample_rate_pitch_and_silence() {
         path.canonicalize().unwrap()
     );
 
-    let (rate, samples) = stereo_pcm16(&fs::read(&path).unwrap());
+    verify_two_tone_disk_wave(&fs::read(&path).unwrap());
+}
+
+fn verify_two_tone_disk_wave(wave: &[u8]) {
+    let (rate, samples) = stereo_pcm16(wave);
     assert_eq!(rate, 32_000);
     assert!(
         (47_995..=48_005).contains(&samples.len()),
@@ -124,10 +131,12 @@ fn real_offline_wave_has_disk_sample_rate_pitch_and_silence() {
         samples.len()
     );
     for gap in [0..7500, 24_500..31_500] {
-        assert!(samples[gap].iter().all(|sample| sample.abs() <= 1));
+        assert!(samples[gap].iter().all(|sample| sample.unsigned_abs() <= 1));
     }
     for (section, expected) in [(9600..22_400, 176), (33_600..46_400, 264)] {
-        let crosses = samples[section]
+        let tone = &samples[section];
+        assert!(tone.iter().any(|sample| sample.unsigned_abs() > 1000));
+        let crosses = tone
             .windows(2)
             .filter(|pair| pair[0] <= 0 && pair[1] > 0)
             .count();

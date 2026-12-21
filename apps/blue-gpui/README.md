@@ -1313,6 +1313,15 @@ To run the opt-in authoring, replay and WAV render check from the repository roo
 node rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- --ignored compose_from_welcome_save_reopen_play_and_render --test-threads=1
 ```
 
+To verify a library instrument through Copy, Paste, Undo, Redo, Save, reopen and Render to Disk, use the same engine and point `LIBCSOUND_PATH` at the Csound 7 library. Run these commands from the repository root. The test uses temporary SQLite and project directories and writes a disposable stereo WAV.
+
+```sh
+node rust/libraries/build.mjs
+BLUE_LIBRARY_NODE="$(command -v node)" \
+BLUE_LIBRARY_HELPER="$PWD/rust/target/libraries/blue-libraries.cjs" \
+node rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- --ignored library_generic_instrument_save_reopen_and_render --test-threads=1
+```
+
 From the root, `pnpm rust:ui:verify` or `node rust/dev.mjs ui-verify` runs the locked desktop CI checks, including ordinary tests, formatting, Clippy and builds in both default and zoom-probe configurations. Use `pnpm rust:ui:test <filter>` during editing. No reference build or audio device is needed.
 
 For editor changes use [session ownership](../../docs/modularization.md#rust-and-gpui-ownership), the [Electron comparison procedure](../../DESIGN.md#gpui-ports) and the [delivery checklist](../../openspec/delivery.md).

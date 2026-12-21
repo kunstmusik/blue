@@ -292,7 +292,7 @@ Keep the [workflow inventory](electron-parity.md) and [platform results](specs/r
 
 - **[Phase 158](specs/desktop-workbench/evidence.md#phase-158-snippet-destination-and-draft-protection).** Capture selected code in a dedicated Add to Code Repository form. Choose a destination and preserve drafts through conflicts and frame closure.
 - **[Phase 159](specs/desktop-workbench/evidence.md#phase-159-ftable-clipboard-and-reopen).** Match FTable Converter clipboard and reopen behavior. Check BOM, newline variants, validation and separate windows.
-- **Phase 160.** Trace a disposable Unified Libraries instrument through transfer to a project, undo, save, reload, CSD and offline audio. Keep library persistence distinct from project history.
+- **[Phase 160](specs/desktop-workbench/evidence.md#phase-160-library-instrument-render).** Trace a disposable Unified Libraries instrument through transfer to a project, undo, save, reload, CSD and offline audio. Keep library persistence distinct from project history.
 - **Phase 161.** Extend the library workflow to a structured instrument and its embedded UDOs. Verify binding identity, preset behavior, independent copies and recovery.
 - **Phase 162.** Compare Score and dock defaults, constrained menus, layer header heights and beat spacing using the same study as Phase 156. Separate visual corrections from layout migration.
 - **Phase 163.** Complete JMask table gestures and graph editing, then independently qualify random draw behavior and Heap order with deterministic comparisons.

@@ -85,6 +85,8 @@ pub(crate) fn stereo_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
         chunk = end + end % 2;
     };
     let format = format.unwrap();
+    assert_eq!(&wav[format..format + 2], &1_u16.to_le_bytes(), "PCM format");
+    assert_eq!(data.len() % 4, 0, "incomplete stereo frame");
     assert_eq!(&wav[format + 2..format + 4], &2_u16.to_le_bytes());
     let rate = field(format + 4);
     assert_eq!(&wav[format + 14..format + 16], &16_u16.to_le_bytes());
