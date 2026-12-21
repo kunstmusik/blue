@@ -51,7 +51,12 @@ impl Workbench {
                 return false;
             }
         };
-        self.run_project_command(ProjectOperation::SoundObject(patch).into(), window, cx)
+        if !self.run_project_command(ProjectOperation::SoundObject(patch).into(), window, cx) {
+            return false;
+        }
+        // Canonical decimals and numeric no-ops can leave raw field text
+        // different even when submission succeeded. Refresh in its own frame.
+        !view.read(cx).has_draft(cx) || self.discard_sound_object(window, cx)
     }
 
     pub(super) fn request_sound_object(
@@ -62,9 +67,31 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let scope = match request {
-            Request::Apply(scope) | Request::Browse(scope) => scope,
+            Request::Apply(scope) | Request::Browse(scope) | Request::CommitLine { scope, .. } => {
+                scope
+            }
         };
         if self.picking || !self.sound_object_is_current(view, scope, window, cx) {
+            return;
+        }
+        if let Request::CommitLine {
+            content, active, ..
+        } = request
+        {
+            if !view.read(cx).has_draft(cx)
+                && self.run_project_command(
+                    ProjectOperation::SoundObject(scope.binding.patch(
+                        SoundObjectEdit::SetContent {
+                            content: content.clone(),
+                        },
+                    ))
+                    .into(),
+                    window,
+                    cx,
+                )
+            {
+                view.update(cx, |view, cx| view.line_commit_applied(*active, window, cx));
+            }
             return;
         }
         if matches!(request, Request::Apply(_)) {

@@ -1,4 +1,5 @@
 //! Text drafts and pane lifetime for the selected placed SoundObject.
+mod lines;
 mod view;
 
 use crate::{
@@ -24,6 +25,11 @@ pub(super) struct Scope {
 pub(super) enum Request {
     Apply(Scope),
     Browse(Scope),
+    CommitLine {
+        scope: Scope,
+        content: SoundObjectContent,
+        active: usize,
+    },
 }
 
 impl EventEmitter<Request> for SoundObjectEditor {}
@@ -96,6 +102,7 @@ impl Draft {
                     syntax_type: syntax_type.clone(),
                 }
             }
+            content => content.clone(),
         }
     }
 }
@@ -103,6 +110,7 @@ impl Draft {
 pub(crate) struct SoundObjectEditor {
     project: Entity<ProjectEditor>,
     draft: Option<Draft>,
+    lines: Option<lines::LineState>,
     viewport: CodeViewport,
     host: AnyWindowHandle,
     inputs_host: AnyWindowHandle,
@@ -134,6 +142,10 @@ impl SoundObjectEditor {
                 return;
             }
             _ = editor.update(cx, |editor, cx| {
+                if editor.cancel_line_edit(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if editor.scope(window, cx).is_some()
                     && let Some(draft) = &editor.draft
                     && draft.changed(cx)
@@ -153,6 +165,7 @@ impl SoundObjectEditor {
         let mut view = Self {
             project,
             draft: None,
+            lines: None,
             viewport: CodeViewport::default(),
             host: window.window_handle(),
             inputs_host: window.window_handle(),
@@ -182,6 +195,7 @@ impl SoundObjectEditor {
             self.host = host;
             self.visible = visible;
             self.presentation += 1;
+            self.cancel_line_drag();
             self.observe_audio(cx);
             cx.notify();
         }
@@ -198,10 +212,10 @@ impl SoundObjectEditor {
         let project = self.project.read(cx);
         !project.can_set_range(cx)
             || (self.inspector_pending && !self.has_draft(cx))
-            || !self.draft.as_ref().is_some_and(|draft| {
+            || !self.editor_binding().is_some_and(|current| {
                 project
                     .inspected_sound_object()
-                    .is_some_and(|binding| Rc::ptr_eq(&binding, &draft.binding))
+                    .is_some_and(|binding| Rc::ptr_eq(&binding, current))
             })
     }
 
@@ -210,6 +224,9 @@ impl SoundObjectEditor {
         let next = project.inspected_sound_object();
         let editable = project.can_set_range(cx);
         let editable_changed = std::mem::replace(&mut self.project_editable, editable) != editable;
+        if self.sync_line_project(next.as_ref(), editable_changed, window, cx) {
+            return;
+        }
         let Some(draft) = &self.draft else {
             if next.is_some() {
                 self.reset(window, cx, None);
@@ -265,6 +282,11 @@ impl SoundObjectEditor {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>, focus_command: Option<bool>) {
         self.notice = None;
         self.inputs_host = window.window_handle();
+        if self.reset_lines(window, cx) {
+            self.draft = None;
+            cx.notify();
+            return;
+        }
         self.draft = self
             .project
             .read(cx)
@@ -280,6 +302,10 @@ impl SoundObjectEditor {
                         syntax_type,
                         ..
                     } => (score_text, syntax_type.eq_ignore_ascii_case("Csound")),
+                    SoundObjectContent::LineObject { .. }
+                    | SoundObjectContent::ZakLineObject { .. } => {
+                        unreachable!("curve editors use their own inputs")
+                    }
                 };
                 let comment = matches!(binding.content, SoundObjectContent::Comment { .. });
                 let code = cx.new(|cx| {
@@ -418,10 +444,20 @@ impl SoundObjectEditor {
     }
 
     pub(crate) fn has_draft(&self, cx: &App) -> bool {
-        self.draft.as_ref().is_some_and(|draft| draft.changed(cx))
+        self.line_fields_changed(cx) || self.draft.as_ref().is_some_and(|draft| draft.changed(cx))
+    }
+
+    fn editor_binding(&self) -> Option<&Rc<SoundObjectBinding>> {
+        self.lines
+            .as_ref()
+            .map(|view| &view.binding)
+            .or_else(|| self.draft.as_ref().map(|draft| &draft.binding))
     }
 
     pub(super) fn prepare(&self, cx: &App) -> Result<Option<SoundObjectPatch>, String> {
+        if self.lines.is_some() {
+            return self.prepare_line_fields(cx);
+        }
         let Some(draft) = self.draft.as_ref().filter(|draft| draft.changed(cx)) else {
             return Ok(None);
         };

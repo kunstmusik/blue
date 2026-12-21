@@ -1,6 +1,10 @@
 //! Authored payloads for placed SoundObjects. Reading and editing them
 //! does not resolve media, evaluate source code, or invoke a host.
-use super::{Content, nodes::ScoreNodeMut};
+use super::{
+    Content,
+    line_editing::{NamedScoreLine, ZakScoreLine, named_list, prepare_named, prepare_zak},
+    nodes::ScoreNodeMut,
+};
 use crate::project::{
     ChangeKind, EditError, ProjectDocument,
     operation::{named, named_patch},
@@ -9,7 +13,7 @@ use crate::project::{
 use serde::{Deserialize, Serialize};
 use std::{mem, sync::Arc};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -28,6 +32,15 @@ pub enum SoundObjectContent {
         command_line: String,
         score_text: String,
         syntax_type: String,
+    },
+    LineObject {
+        #[serde(deserialize_with = "named_list")]
+        lines: Vec<NamedScoreLine>,
+    },
+    ZakLineObject {
+        zak_space: i64,
+        #[serde(deserialize_with = "named_list")]
+        lines: Vec<ZakScoreLine>,
     },
 }
 
@@ -48,58 +61,89 @@ impl SoundObjectContent {
                 score_text: text.clone(),
                 syntax_type: syntax.clone(),
             },
+            Content::Lines(lines) => Self::LineObject {
+                lines: lines
+                    .iter()
+                    .map(|line| NamedScoreLine {
+                        name: line.name.clone(),
+                        line: line.into(),
+                    })
+                    .collect(),
+            },
+            Content::Zak { space, lines } => Self::ZakLineObject {
+                zak_space: *space,
+                lines: lines
+                    .iter()
+                    .map(|(channel, line)| ZakScoreLine {
+                        channel: *channel,
+                        line: line.into(),
+                    })
+                    .collect(),
+            },
             _ => return Err(EditError::UnsupportedSoundObjectContent),
         })
     }
 
-    fn matches(&self, content: &Content) -> bool {
-        matches!(
-            (self, content),
-            (Self::Comment { .. }, Content::Comment(_))
-                | (Self::AudioFile { .. }, Content::Audio { .. })
-                | (Self::External { .. }, Content::External { .. })
-        )
-    }
-
-    fn valid(&self) -> bool {
-        match self {
-            Self::Comment { text } => valid_text(text),
-            Self::AudioFile {
-                file_path,
-                csound_post_code,
-            } => valid_text(file_path) && valid_text(csound_post_code),
-            Self::External {
-                command_line,
-                score_text,
-                syntax_type,
-            } => valid_text(command_line) && valid_text(score_text) && valid_text(syntax_type),
-        }
-    }
-
-    fn into_content(self) -> Content {
-        match self {
-            Self::Comment { text } => Content::Comment(text),
-            Self::AudioFile {
-                file_path,
-                csound_post_code,
-            } => Content::Audio {
-                file: file_path,
-                post: csound_post_code,
-            },
-            Self::External {
-                command_line,
-                score_text,
-                syntax_type,
-            } => Content::External {
-                text: score_text,
-                command: command_line,
-                syntax: syntax_type,
-            },
+    fn prepare(&self, previous: &Self) -> Result<Content, EditError> {
+        match (self, previous) {
+            (Self::Comment { text }, Self::Comment { .. }) => {
+                check_text(&[text])?;
+                Ok(Content::Comment(text.clone()))
+            }
+            (
+                Self::AudioFile {
+                    file_path,
+                    csound_post_code,
+                },
+                Self::AudioFile { .. },
+            ) => {
+                check_text(&[file_path, csound_post_code])?;
+                Ok(Content::Audio {
+                    file: file_path.clone(),
+                    post: csound_post_code.clone(),
+                })
+            }
+            (
+                Self::External {
+                    command_line,
+                    score_text,
+                    syntax_type,
+                },
+                Self::External { .. },
+            ) => {
+                check_text(&[command_line, score_text, syntax_type])?;
+                Ok(Content::External {
+                    text: score_text.clone(),
+                    command: command_line.clone(),
+                    syntax: syntax_type.clone(),
+                })
+            }
+            (Self::LineObject { lines }, Self::LineObject { lines: old }) => {
+                Ok(Content::Lines(prepare_named(lines, old)?))
+            }
+            (Self::ZakLineObject { zak_space, lines }, Self::ZakLineObject { lines: old, .. }) => {
+                if !(0..=i64::from(i32::MAX)).contains(zak_space) {
+                    return Err(EditError::InvalidZakSpace);
+                }
+                Ok(Content::Zak {
+                    space: *zak_space,
+                    lines: prepare_zak(lines, old)?,
+                })
+            }
+            _ => Err(EditError::UnsupportedSoundObjectContent),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+fn check_text(fields: &[&str]) -> Result<(), EditError> {
+    if fields.iter().any(|text| !valid_text(text)) {
+        Err(EditError::InvalidProjectText)
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -128,12 +172,16 @@ impl SoundObjectEdit {
             Self::SetContent {
                 content: SoundObjectContent::External { .. },
             } => "Edit External Score",
+            Self::SetContent {
+                content:
+                    SoundObjectContent::LineObject { .. } | SoundObjectContent::ZakLineObject { .. },
+            } => "Edit Line",
             Self::ReplaceAudioFileSource { .. } => "Replace Audio File",
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SoundObjectPatch {
     pub document: String,
     pub revision: u32,
@@ -155,7 +203,7 @@ pub(in crate::project) enum SoundObjectAction {
 
 #[derive(Debug)]
 pub(in crate::project) struct RestoredSoundObject {
-    content: SoundObjectContent,
+    content: Content,
     name: Option<String>,
 }
 
@@ -197,34 +245,34 @@ impl ProjectDocument {
         let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
             return Err(EditError::MissingSoundObjectTarget);
         };
-        let previous = SoundObjectContent::capture(&object.content)?;
         let (content, name) = match action {
             SoundObjectAction::Edit(SoundObjectEdit::SetContent { content }) => {
-                if !content.matches(&object.content) {
-                    return Err(EditError::UnsupportedSoundObjectContent);
+                let previous = SoundObjectContent::capture(&object.content)?;
+                if *content == previous {
+                    return Ok(None);
                 }
-                if !content.valid() {
-                    return Err(EditError::InvalidProjectText);
+                let replacement = content.prepare(&previous)?;
+                // Decimal resolution can canonicalize to the value already authored.
+                if SoundObjectContent::capture(&replacement)? == previous {
+                    return Ok(None);
                 }
-                (content.clone(), None)
+                (replacement, None)
             }
             SoundObjectAction::Edit(SoundObjectEdit::ReplaceAudioFileSource {
                 file_path,
                 name,
             }) => {
-                let SoundObjectContent::AudioFile {
-                    csound_post_code, ..
-                } = &previous
-                else {
+                let Content::Audio { file, post } = &object.content else {
                     return Err(EditError::UnsupportedSoundObjectContent);
                 };
-                if !valid_text(file_path) || !valid_text(name) {
-                    return Err(EditError::InvalidProjectText);
+                check_text(&[file_path, name])?;
+                if file_path == file && *name == object.basic.name {
+                    return Ok(None);
                 }
                 (
-                    SoundObjectContent::AudioFile {
-                        file_path: file_path.clone(),
-                        csound_post_code: csound_post_code.clone(),
+                    Content::Audio {
+                        file: file_path.clone(),
+                        post: post.clone(),
                     },
                     Some(name.clone()),
                 )
@@ -232,10 +280,7 @@ impl ProjectDocument {
             SoundObjectAction::Restore(value) => (value.content.clone(), value.name.clone()),
         };
         let name = name.filter(|name| name != &object.basic.name);
-        if content == previous && name.is_none() {
-            return Ok(None);
-        }
-        object.content = content.into_content();
+        let previous = mem::replace(&mut object.content, content);
         let name = name.map(|name| mem::replace(&mut object.basic.name, name));
         *action = SoundObjectAction::Restore(Arc::new(RestoredSoundObject {
             content: previous,

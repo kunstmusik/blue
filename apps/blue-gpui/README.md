@@ -386,6 +386,10 @@ For individual notes, turn on **Project Audio** and press a pitch in the Piano R
 
 Choose **Add SoundObject** on a Score layer and select Comment, External or AudioFile. Click an existing block to edit it. Apply or discard pending text before browsing for audio. AudioFile links a mono or stereo WAV under the approved audio root. For a saved project, turn off Copy Imported Media before linking. The Csound tab edits post-processing code. External stores command and score text without launching it.
 
+### Score lines
+
+Add a LineObject or ZakLineObject, then use **+** in the line list. Click to add points, Alt-click to insert on the curve, drag to move and right-click to remove an interior point. Escape cancels a drag. Enter commits a field. Scroll the options row to reach Resolution and Color in narrow docks. Zak channel and space edits save to XML. Zak generation remains unavailable.
+
 ### Edit piano roll notes
 
 With the Notes grid focused, use **Cmd/Ctrl+=** or **Cmd/Ctrl+-** to change horizontal magnification and **Cmd/Ctrl+Down** or **Cmd/Ctrl+Up** to increase or decrease row height. These dimensions save with the roll and support Undo. Application zoom stays unchanged.

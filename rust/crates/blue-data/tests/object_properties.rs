@@ -229,15 +229,17 @@ fn repeat_settings_preserve_authored_units_and_dormant_points() {
 
 #[test]
 fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
-    let xml = XML.replace(
-        "<name>Sine Phrase</name>",
-        "<backgroundColor>66051</backgroundColor><name>Sine Phrase</name>",
-    ).replace(
-        "      </soundLayer>\n    </soundObject>",
-        r#"        <soundObject type="blue.soundObject.LineObject"><name>LineObject</name></soundObject>
+    let xml = XML
+        .replace(
+            "<name>Sine Phrase</name>",
+            "<backgroundColor>66051</backgroundColor><name>Sine Phrase</name>",
+        )
+        .replace(
+            "      </soundLayer>\n    </soundObject>",
+            r#"        <soundObject type="blue.soundObject.JMask"><name>JMask</name></soundObject>
       </soundLayer>
     </soundObject>"#,
-    );
+        );
     let mut document = load(&xml);
     let targets = document.object_properties_targets();
     assert_eq!(targets.len(), 3);
@@ -263,11 +265,11 @@ fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
         0xff12_3456_u32 as i32
     );
     let redo = document.replay(&change.inverse).unwrap();
-    let line = document.keyed_score_timeline()[0].layers[0].objects[2]
+    let jmask = document.keyed_score_timeline()[0].layers[0].objects[2]
         .key
         .to_opaque_id();
     assert_eq!(
-        document.object_properties(&line).unwrap_err(),
+        document.object_properties(&jmask).unwrap_err(),
         EditError::UnsupportedObjectProperties
     );
 
@@ -313,7 +315,7 @@ fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
             EditError::InvalidObjectTime,
         ),
         (
-            &line,
+            &jmask,
             Edit::Rename {
                 name: "unsupported".into(),
             },

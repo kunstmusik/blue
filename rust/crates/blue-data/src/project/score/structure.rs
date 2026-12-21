@@ -56,6 +56,14 @@ pub enum StructureEdit {
         layer: String,
         start: f64,
     },
+    CreateLineObject {
+        layer: String,
+        start: f64,
+    },
+    CreateZakLineObject {
+        layer: String,
+        start: f64,
+    },
     Duplicate {
         target: String,
     },
@@ -101,6 +109,8 @@ impl StructureEdit {
             Self::CreateComment { .. } => "Add Comment",
             Self::CreateAudioFile { .. } => "Add AudioFile",
             Self::CreateExternal { .. } => "Add External",
+            Self::CreateLineObject { .. } => "Add LineObject",
+            Self::CreateZakLineObject { .. } => "Add ZakLineObject",
             Self::Duplicate { .. } => "Duplicate GenericScore",
             Self::Delete { target } if target.starts_with("placement:") => "Remove SoundObject",
             Self::Delete { .. } => "Delete GenericScore",
@@ -170,6 +180,8 @@ pub(super) enum NewPlacement {
     Comment,
     AudioFile,
     External,
+    LineObject,
+    ZakLineObject,
 }
 
 impl NewPlacement {
@@ -179,6 +191,7 @@ impl NewPlacement {
                 2
             }
             Self::PianoRoll | Self::PatternObject => 3,
+            Self::LineObject | Self::ZakLineObject => 2,
         }
     }
 
@@ -241,6 +254,21 @@ impl NewPlacement {
                     syntax: "Python".into(),
                 },
             ),
+            Self::LineObject => (
+                "LineObject",
+                TimeBehavior::Scale,
+                None,
+                Content::Lines(Vec::new()),
+            ),
+            Self::ZakLineObject => (
+                "ZakLineObject",
+                TimeBehavior::Scale,
+                None,
+                Content::Zak {
+                    space: 0,
+                    lines: Vec::new(),
+                },
+            ),
         };
         Object {
             basic: SoundObjectFields {
@@ -278,6 +306,8 @@ impl Object {
                 | Content::Comment(_)
                 | Content::Audio { .. }
                 | Content::External { .. }
+                | Content::Lines(_)
+                | Content::Zak { .. }
         )
     }
 
@@ -431,6 +461,22 @@ impl ProjectDocument {
                     layer,
                     *start,
                     NewPlacement::External,
+                )?,
+                StructureEdit::CreateLineObject { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::LineObject,
+                )?,
+                StructureEdit::CreateZakLineObject { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::ZakLineObject,
                 )?,
                 StructureEdit::Duplicate { target } => {
                     let (_, layer_key, slot) = locate(index, document, target)?;

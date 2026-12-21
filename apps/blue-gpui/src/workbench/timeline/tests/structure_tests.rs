@@ -856,3 +856,172 @@ fn clicking_existing_sound_objects_opens_the_matching_editor(cx: &mut TestAppCon
         matches!(cx.read(|cx| selected_content(&project,cx)).content,blue_data::project::SoundObjectContent::Comment {text} if text=="memo")
     );
 }
+
+#[gpui::test]
+fn line_canvas_cancels_stale_drag_and_commits_one_edit_on_release(cx: &mut TestAppContext) {
+    use blue_data::project::SoundObjectContent;
+    use gpui::MouseButton::Left;
+
+    let (dir, _, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down enter",
+    );
+    assert!(matches!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        SoundObjectContent::LineObject { lines } if lines.is_empty()
+    ));
+    click(&mut view, "score-line-add");
+    let initial = cx.read(|cx| selected_content(&project, cx));
+    let plot = view.debug_bounds("score-line-graph").unwrap();
+    let start = plot.center();
+    let end = start + point(px(20.), px(-12.));
+    let modifiers = Modifiers::default();
+    view.simulate_mouse_move(start, None, modifiers);
+    view.simulate_mouse_down(start, Left, modifiers);
+    view.simulate_mouse_move(end, Left, modifiers);
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(end, Left, modifiers);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+
+    view.simulate_mouse_move(start, None, modifiers);
+    view.simulate_mouse_down(start, Left, modifiers);
+    view.simulate_mouse_move(end, Left, modifiers);
+    view.simulate_mouse_up(end, Left, modifiers);
+    view.run_until_parked();
+    let edited = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(edited.target, initial.target);
+    assert_eq!(edited.revision, initial.revision + 1);
+    let SoundObjectContent::LineObject { lines } = &edited.content else {
+        panic!("line content")
+    };
+    assert_eq!(lines[0].line.points.len(), 3);
+
+    view.simulate_mouse_move(start, None, modifiers);
+    view.simulate_mouse_down(start, Left, modifiers);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    view.simulate_mouse_up(end, Left, modifiers);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        initial.content
+    );
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        edited.content
+    );
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let doc = reopened.history().unwrap().document();
+    let key = doc.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    assert_eq!(doc.sound_object_content(&key).unwrap(), edited.content);
+}
+
+#[gpui::test]
+fn line_fields_accept_canonicalized_and_noop_values_without_losing_redo(cx: &mut TestAppContext) {
+    use blue_data::project::SoundObjectContent;
+    let (_dir, shell, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down enter",
+    );
+    click(&mut view, "score-line-add");
+    replace_field(&mut view, "score-line-resolution", ".1");
+    choose(&mut view, "enter");
+    assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+    let edited = cx.read(|cx| selected_content(&project, cx));
+    assert!(
+        matches!(&edited.content, SoundObjectContent::LineObject { lines } if lines[0].line.resolution == "0.1" && lines[0].name == "line0")
+    );
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    let before = cx.read(|cx| selected_content(&project, cx));
+    replace_field(&mut view, "score-line-min", "0.0");
+    choose(&mut view, "enter");
+    assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), before);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        edited.content
+    );
+}
+
+#[gpui::test]
+fn line_right_endpoint_is_draggable_at_the_plot_boundary(cx: &mut TestAppContext) {
+    use blue_data::project::SoundObjectContent;
+    let (_dir, _shell, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down enter",
+    );
+    click(&mut view, "score-line-add");
+    let canvas = view.debug_bounds("score-line-graph").unwrap();
+    let at = point(canvas.right() - px(16.), canvas.center().y - px(7.));
+    let end = at - point(px(14.), px(12.));
+    let modifiers = Modifiers::default();
+    view.simulate_mouse_move(at, None, modifiers);
+    view.simulate_mouse_down(at, gpui::MouseButton::Left, modifiers);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, modifiers);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, modifiers);
+    view.run_until_parked();
+    let SoundObjectContent::LineObject { lines } =
+        cx.read(|cx| selected_content(&project, cx)).content
+    else {
+        panic!()
+    };
+    assert_eq!(lines[0].line.points.len(), 2);
+    assert_eq!(lines[0].line.points[1].x, 1.);
+    assert!(lines[0].line.points[1].y > 0.5);
+}
+
+#[gpui::test]
+fn zak_lines_edit_channel_space_and_active_line(cx: &mut TestAppContext) {
+    use blue_data::project::SoundObjectContent;
+
+    let (_dir, _, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down down enter",
+    );
+    click(&mut view, "score-line-add");
+    replace_field(&mut view, "score-line-channel", "3");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    replace_field(&mut view, "score-line-space", "2");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    click(&mut view, "score-line-add");
+    let binding = cx.read(|cx| selected_content(&project, cx));
+    let SoundObjectContent::ZakLineObject { zak_space, lines } = binding.content else {
+        panic!("Zak content")
+    };
+    assert_eq!(zak_space, 2);
+    assert_eq!(
+        lines.iter().map(|line| line.channel).collect::<Vec<_>>(),
+        [3, 4]
+    );
+    click(&mut view, "score-line-row-0");
+    click(&mut view, "score-line-remove");
+    let SoundObjectContent::ZakLineObject { lines, .. } =
+        cx.read(|cx| selected_content(&project, cx)).content
+    else {
+        panic!("Zak content")
+    };
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].channel, 4);
+}

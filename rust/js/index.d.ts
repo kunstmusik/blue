@@ -834,6 +834,8 @@ export type StructureEdit =
   | { type: 'createComment'; layer: string; start: number }
   | { type: 'createAudioFile'; layer: string; start: number }
   | { type: 'createExternal'; layer: string; start: number }
+  | { type: 'createLineObject'; layer: string; start: number }
+  | { type: 'createZakLineObject'; layer: string; start: number }
   | { type: 'duplicate'; target: string }
   | { type: 'delete'; target: string }
   | { type: 'addGroup'; groupType: ScoreGroupType; index: number }
@@ -948,7 +950,9 @@ export interface ScoreObjectProperties {
     | 'pianoRoll'
     | 'comment'
     | 'audioFile'
-    | 'external';
+    | 'external'
+    | 'lineObject'
+    | 'zakLineObject';
   /** Opaque signed 32-bit ARGB. */
   backgroundColor: number;
   start: ScoreObjectTime;
@@ -998,11 +1002,39 @@ export interface AudioClipPatch {
     | { type: 'setSpeedMode'; mode: 'original' | 'sync' | 'repitch' };
 }
 
+export interface ScoreLinePoint {
+  x: number;
+  y: number;
+}
+
+export interface ScoreLine {
+  min: number;
+  max: number;
+  /** Authored decimal step text, including significant trailing zeros. */
+  resolution: string;
+  color: number;
+  rightBound: boolean;
+  endPointsLinked: boolean;
+  points: ScoreLinePoint[];
+}
+
+export interface NamedScoreLine {
+  name: string;
+  line: ScoreLine;
+}
+
+export interface ZakScoreLine {
+  channel: number;
+  line: ScoreLine;
+}
+
 /** Authored content; paths and external code are resolved only by an explicit host. */
 export type SoundObjectContent =
   | { kind: 'comment'; text: string }
   | { kind: 'audioFile'; filePath: string; csoundPostCode: string }
-  | { kind: 'external'; commandLine: string; scoreText: string; syntaxType: string };
+  | { kind: 'external'; commandLine: string; scoreText: string; syntaxType: string }
+  | { kind: 'lineObject'; lines: NamedScoreLine[] }
+  | { kind: 'zakLineObject'; zakSpace: number; lines: ZakScoreLine[] };
 
 export type SoundObjectEdit =
   | { type: 'setContent'; content: SoundObjectContent }

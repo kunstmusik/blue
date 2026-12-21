@@ -11,6 +11,7 @@ mod group;
 pub(in crate::project) use clips_transfer::{ClipTrack, TrackItemRef};
 mod jmask;
 mod library;
+pub(super) mod line_editing;
 pub use library::ProjectSoundObject;
 pub(super) mod layers;
 mod machine;

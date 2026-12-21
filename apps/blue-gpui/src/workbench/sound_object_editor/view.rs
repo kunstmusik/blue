@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 impl Render for SoundObjectEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base = div()
             .debug_selector(|| "sound-object-editor".into())
             .size_full()
@@ -18,6 +18,9 @@ impl Render for SoundObjectEditor {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(palette::CANVAS));
+        if self.lines.is_some() {
+            return base.child(self.render_lines(window, cx));
+        }
         let Some(draft) = &self.draft else {
             return base;
         };
@@ -87,6 +90,9 @@ impl Render for SoundObjectEditor {
                         );
                 }
                 ("sound-object-external", "External Score")
+            }
+            SoundObjectContent::LineObject { .. } | SoundObjectContent::ZakLineObject { .. } => {
+                unreachable!("curve editors use their own renderer")
             }
         };
         base.child(header.when(dirty, |header| {

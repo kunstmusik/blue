@@ -27,6 +27,8 @@ pub enum ObjectPropertiesKind {
     Comment,
     AudioFile,
     External,
+    LineObject,
+    ZakLineObject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -286,6 +288,8 @@ fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {
         Content::Comment(_) => Ok(ObjectPropertiesKind::Comment),
         Content::Audio { .. } => Ok(ObjectPropertiesKind::AudioFile),
         Content::External { .. } => Ok(ObjectPropertiesKind::External),
+        Content::Lines(_) => Ok(ObjectPropertiesKind::LineObject),
+        Content::Zak { .. } => Ok(ObjectPropertiesKind::ZakLineObject),
         _ => Err(EditError::UnsupportedObjectProperties),
     }
 }

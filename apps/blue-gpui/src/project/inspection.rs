@@ -99,7 +99,9 @@ impl ProjectEditor {
             ObjectPropertiesKind::PolyObject => ObjectEditor::Group,
             ObjectPropertiesKind::Comment
             | ObjectPropertiesKind::AudioFile
-            | ObjectPropertiesKind::External => {
+            | ObjectPropertiesKind::External
+            | ObjectPropertiesKind::LineObject
+            | ObjectPropertiesKind::ZakLineObject => {
                 ObjectEditor::Content(Rc::new(SoundObjectBinding {
                     document: self.draft.as_ref()?.base.document.clone(),
                     revision: doc.revision(),

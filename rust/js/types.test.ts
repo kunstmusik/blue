@@ -780,6 +780,8 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         { type: 'createComment', layer: layer.key, start: 0 },
         { type: 'createAudioFile', layer: layer.key, start: 0 },
         { type: 'createExternal', layer: layer.key, start: 0 },
+        { type: 'createLineObject', layer: layer.key, start: 0 },
+        { type: 'createZakLineObject', layer: layer.key, start: 0 },
         { type: 'addGroup', groupType: 'polyObject', index: 0 },
         { type: 'addGroup', groupType: 'track', index: 1 },
         { type: 'addGroup', groupType: 'patterns', index: 2 },
@@ -906,7 +908,14 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       });
     }
     for (const { id, kind } of project.scoreObjectPropertiesTargets()) {
-      if (kind !== 'comment' && kind !== 'audioFile' && kind !== 'external') continue;
+      if (
+        kind !== 'comment' &&
+        kind !== 'audioFile' &&
+        kind !== 'external' &&
+        kind !== 'lineObject' &&
+        kind !== 'zakLineObject'
+      )
+        continue;
       const { document, revision } = project.patch(null, {});
       const patch = { document, revision, target: id };
       const content = project.soundObjectContent(id);
@@ -915,6 +924,17 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         op: { type: 'setContent', content },
       });
       if (changed) throw new Error('Reapplying the same content changed the project');
+      if (content.kind === 'lineObject' || content.kind === 'zakLineObject') {
+        const line = content.lines[0]?.line;
+        if (line) {
+          const position: number | undefined = line.points[0]?.x;
+          void position;
+          // @ts-expect-error the decimal spelling must be retained as a string
+          line.resolution = 0.1;
+          // @ts-expect-error a point must name x and y
+          line.points.push([0, 0.5]);
+        }
+      }
       if (content.kind === 'audioFile') {
         project.applySoundObject({
           ...patch,

@@ -549,6 +549,22 @@ impl Timeline {
                                 start,
                             },
                         ));
+                        options.extend([
+                            (
+                                "LineObject",
+                                StructureEdit::CreateLineObject {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ),
+                            (
+                                "ZakLineObject",
+                                StructureEdit::CreateZakLineObject {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ),
+                        ]);
                         Choices::Create(options, request, track.then(|| (layer.clone(), start)))
                     }
                     StructureMenu::TrackClip { target } => {

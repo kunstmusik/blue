@@ -666,6 +666,8 @@ impl Timeline {
         let editor = match kind {
             "PianoRoll" if placement_enabled => Some("Edit piano roll"),
             "PatternObject" if placement_enabled => Some("Edit pattern"),
+            "LineObject" if placement_enabled => Some("Edit lines"),
+            "ZakLineObject" if placement_enabled => Some("Edit Zak lines"),
             "Comment" if placement_enabled => Some("Edit comment"),
             "External" if placement_enabled => Some("Edit command and score"),
             "AudioFile" if placement_enabled => Some("Edit audio file"),

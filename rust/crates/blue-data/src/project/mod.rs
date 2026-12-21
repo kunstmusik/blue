@@ -91,6 +91,7 @@ pub use score::automation_range::{
     AutomationRangeTransform, AutomationScaleEdge,
 };
 pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
+pub use score::line_editing::{NamedScoreLine, ScoreLine, ScoreLinePoint, ZakScoreLine};
 pub use score::object_properties::{
     ObjectProperties, ObjectPropertiesKind, ObjectPropertiesPatch, ObjectPropertyEdit, ObjectTime,
 };
