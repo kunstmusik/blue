@@ -5,8 +5,13 @@ import { fileURLToPath } from 'node:url';
 const inventory = 'openspec/electron-parity.md';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const dimensionNames = ['Load/save', 'Create', 'Edit', 'Play/render', 'UI/keys'];
-const labels = ['Checked', 'Partial', 'Open', '?', '—'];
-const unresolved = ['Partial', 'Open', '?'];
+const unresolved = ['Partial', 'Missing', 'Unverified', 'Deferred'];
+const labels = ['Verified', 'Intentionally different', ...unresolved, 'Not applicable'];
+const inlineCode = /(`+).*?\1/g;
+const outsideLink = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const summaryStatus = /^\*\*([^*]+?)\.?\*\*/;
+const followup = /(?<!\\)\*\*Next\*\*\s+(?=[^*]*[\p{L}\p{N}])/u;
+const reason = /(?<!\\)\*\*Reason\*\*\s+(?=[^*]*[\p{L}\p{N}])/u;
 const definitions = /^\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/;
 const links =
   /(?<ticks>`+).*?\k<ticks>|(?<!\\)\[(?<label>[^\][]+)\](?:\((?:<(?<angle>[^>]+)>|(?<path>[^\s)]+))(?:\s+["'][^"']*["'])?\)|\[(?<reference>[^\]]*)\])?/g;
@@ -49,7 +54,7 @@ function newCounts(keys) {
   return Object.fromEntries(keys.map((key) => [key, 0]));
 }
 
-function sectionTable(headers, section, number, prose) {
+function sectionTable(headers, section, number, prose, evidenceLink) {
   let type;
   let columns;
   if (headers.join('|') === 'Step|What to demonstrate in the app|Current evidence and next check') {
@@ -71,10 +76,11 @@ function sectionTable(headers, section, number, prose) {
 
   const report = { section, type, rows: 0 };
   if (type === 'checklist') {
-    const status = prose?.text.match(/^\*\*(Checked|Partial|Open|\?|—)\.?\*\*/)?.[1];
-    if (!status) {
+    const status = prose?.text.match(summaryStatus)?.[1];
+    if (!labels.includes(status)) {
       fail(prose?.number ?? number, 'Cumulative desktop acceptance must declare a valid status.');
     }
+    validateEvidence(new Set([status]), prose.text, prose.number, evidenceLink);
     report.declaredStatus = status;
   } else {
     report.rowsWith = newCounts([...unresolved, 'anyUnresolved']);
@@ -83,7 +89,29 @@ function sectionTable(headers, section, number, prose) {
   return { report, columns, width: headers.length, separator: false, line: number };
 }
 
-function tallyRow(table, cells, number) {
+function validateEvidence(statuses, evidence, number, evidenceLink) {
+  const visible = evidence.replace(inlineCode, ' ');
+  if (
+    statuses.has('Verified') &&
+    !evidence.matchAll(links).some(({ groups }) => groups.label && evidenceLink(groups, number))
+  ) {
+    fail(number, 'A Verified disposition needs a local evidence link.');
+  }
+  if (
+    ['Intentionally different', 'Deferred'].some((status) => statuses.has(status)) &&
+    !reason.test(visible)
+  ) {
+    fail(number, 'An intentionally different or deferred disposition needs a Reason.');
+  }
+  if (
+    ['Missing', 'Unverified', 'Deferred'].some((status) => statuses.has(status)) &&
+    !followup.test(visible)
+  ) {
+    fail(number, 'A missing, unverified or deferred disposition needs a Next check.');
+  }
+}
+
+function tallyRow(table, cells, number, evidenceLink) {
   if (cells.length !== table.width) fail(number, 'Row width differs from its table header.');
   if (!table.separator) {
     if (!cells.every((cell) => /^:?-{3,}:?$/.test(cell))) fail(number, 'Missing table separator.');
@@ -99,15 +127,7 @@ function tallyRow(table, cells, number) {
     report.dimensions[name][status]++;
     statuses.add(status);
   }
-  if (
-    statuses.has('Checked') &&
-    !cells
-      .at(-1)
-      .matchAll(links)
-      .some(({ groups }) => groups.label !== undefined)
-  ) {
-    fail(number, 'A Checked row needs a link in its evidence cell.');
-  }
+  if (columns.length) validateEvidence(statuses, cells.at(-1), number, evidenceLink);
   for (const status of unresolved) {
     if (statuses.has(status)) report.rowsWith[status]++;
   }
@@ -115,7 +135,13 @@ function tallyRow(table, cells, number) {
   report.rows++;
 }
 
-export function summarizeInventory(source) {
+export function summarizeInventory(
+  source,
+  evidenceLink = (groups) => {
+    const target = groups.angle ?? groups.path;
+    return !target || !outsideLink.test(target);
+  },
+) {
   const headings = [];
   const sections = [];
   const rowTypes = newCounts(['checklist', 'workflow', 'matrix']);
@@ -141,9 +167,15 @@ export function summarizeInventory(source) {
     }
     const cells = rowCells(text, number);
     if (table) {
-      tallyRow(table, cells, number);
+      tallyRow(table, cells, number, evidenceLink);
     } else {
-      table = sectionTable(cells, headings.slice(1).filter(Boolean), number, firstProse);
+      table = sectionTable(
+        cells,
+        headings.slice(1).filter(Boolean),
+        number,
+        firstProse,
+        evidenceLink,
+      );
       sections.push(table.report);
     }
   }
@@ -229,7 +261,6 @@ export function inspectInventory(repo) {
   repo = realpathSync(repo);
   const from = resolve(repo, inventory);
   const source = readFileSync(from, 'utf8');
-  const summary = summarizeInventory(source);
   const lines = documentLines(source);
   const references = new Map();
   for (const { text, number } of lines) {
@@ -240,21 +271,29 @@ export function inspectInventory(repo) {
     references.set(label, match[2] ?? match[3]);
   }
 
+  const targetOf = (groups, number) => {
+    const label = groups.reference || groups.label;
+    const target = groups.angle ?? groups.path ?? references.get(referenceKey(label));
+    if (!target) fail(number, `Undefined link reference "${label}".`);
+    return target;
+  };
   const targets = new Map();
   for (const { text, number } of lines) {
     if (definitions.test(text)) continue;
     for (const { groups } of text.matchAll(links)) {
       if (!groups.label) continue;
-      const label = groups.reference || groups.label;
-      const target = groups.angle ?? groups.path ?? references.get(referenceKey(label));
-      if (!target) fail(number, `Undefined link reference "${label}".`);
-      if (!/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target) && !targets.has(target)) {
-        targets.set(target, number);
-      }
+      const target = targetOf(groups, number);
+      if (!outsideLink.test(target) && !targets.has(target)) targets.set(target, number);
     }
   }
   const errors = localTargetErrors(repo, from, targets);
   if (errors.length) throw new Error(errors.join('\n'));
+  const summary = summarizeInventory(source, (groups, number) => {
+    const target = targetOf(groups, number);
+    if (!targets.has(target)) return false;
+    const path = decodeURIComponent(target.split(/[?#]/, 1)[0]);
+    return Boolean(path) && realpathSync(resolve(dirname(from), path)) !== from;
+  });
   return { ...summary, localLinkTargets: targets.size };
 }
 
@@ -273,7 +312,7 @@ function formatSummary(report) {
   const lines = [
     'Recorded Electron parity inventory',
     `Rows by type: ${describeCounts(report.rowTypes)}.`,
-    'Checked records evidence for the named case. Rows can appear under several unresolved labels.',
+    'Verified records evidence for the named case. Mixed rows can appear under several dispositions.',
   ];
   for (const [type, counts] of Object.entries(report.unresolvedRowsByType)) {
     lines.push(`${type} rows with any unresolved cell: ${describeUnresolved(counts)}.`);

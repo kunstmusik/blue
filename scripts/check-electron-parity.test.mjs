@@ -11,15 +11,15 @@ const matrix = [
   '### Editors',
   '| Electron panel | Load/save | Create | Edit | Play/render | UI/keys | Evidence and next check |',
   '| --- | --- | --- | --- | --- | --- | --- |',
-  '| Score | Checked | Partial | Open | Partial | ? | [replay] |',
-  '| Mixer | Checked | Checked | Checked | — | — | [replay] |',
+  '| Score | Verified | Partial | Missing | Partial | Unverified | [replay]. **Next** Replay the fixture. |',
+  '| Mixer | Verified | Verified | Verified | Not applicable | Not applicable | [replay] |',
 ].join('\n');
 
 const workflow = [
   '## File flows',
   '| Electron entry | Status | Evidence and next check |',
   '| :--- | ---: | --- |',
-  '| Load | Checked | [replay] |',
+  '| Load | Verified | [replay] |',
   '| Import | Partial | [replay] |',
 ].join('\n');
 
@@ -28,7 +28,7 @@ const checklist = [
   '**Partial.** Two checks have run.',
   '| Step | What to demonstrate in the app | Current evidence and next check |',
   '| --- | --- | --- |',
-  '| Save and reopen | Round trip the project | Open another fixture next |',
+  '| Save and reopen | Round trip the project | Missing another fixture next |',
 ].join('\n');
 
 test('reports sections, dimensions and row memberships without counting cells as workflows', () => {
@@ -45,8 +45,8 @@ test('reports sections, dimensions and row memberships without counting cells as
   );
   assert.deepEqual(report.rowTypes, { checklist: 1, workflow: 2, matrix: 2 });
   assert.deepEqual(report.unresolvedRowsByType, {
-    workflow: { Partial: 1, Open: 0, '?': 0, anyUnresolved: 1 },
-    matrix: { Partial: 1, Open: 1, '?': 1, anyUnresolved: 1 },
+    workflow: { Partial: 1, Missing: 0, Unverified: 0, Deferred: 0, anyUnresolved: 1 },
+    matrix: { Partial: 1, Missing: 1, Unverified: 1, Deferred: 0, anyUnresolved: 1 },
   });
   assert.deepEqual(report.sections[0], {
     section: ['Cumulative desktop acceptance'],
@@ -56,30 +56,38 @@ test('reports sections, dimensions and row memberships without counting cells as
   });
   const [, panels, files] = report.sections;
   assert.deepEqual(panels.section, ['Window panels', 'Editors']);
-  assert.deepEqual(panels.rowsWith, { Partial: 1, Open: 1, '?': 1, anyUnresolved: 1 });
-  assert.deepEqual(panels.dimensions['Load/save'], {
-    Checked: 2,
-    Partial: 0,
-    Open: 0,
-    '?': 0,
-    '—': 0,
+  assert.deepEqual(panels.rowsWith, {
+    Partial: 1,
+    Missing: 1,
+    Unverified: 1,
+    Deferred: 0,
+    anyUnresolved: 1,
   });
-  assert.equal(panels.dimensions['Play/render']['—'], 1);
-  assert.equal(files.dimensions.Status.Checked, 1);
+  assert.deepEqual(panels.dimensions['Load/save'], {
+    Verified: 2,
+    'Intentionally different': 0,
+    Partial: 0,
+    Missing: 0,
+    Unverified: 0,
+    Deferred: 0,
+    'Not applicable': 0,
+  });
+  assert.equal(panels.dimensions['Play/render']['Not applicable'], 1);
+  assert.equal(files.dimensions.Status.Verified, 1);
   assert.equal(files.rowsWith.anyUnresolved, 1);
 });
 
 test('rejects ambiguous or malformed table data with its source line', () => {
   for (const [source, error] of [
     [
-      matrix.replace('Partial | Open', 'Almost | Open'),
+      matrix.replace('Partial | Missing', 'Almost | Missing'),
       /electron-parity\.md:5: Unknown Create status/,
     ],
     [
-      matrix.replace('Partial | Open', ' | Open'),
+      matrix.replace('Partial | Missing', ' | Missing'),
       /electron-parity\.md:5: Table cells must be explicit/,
     ],
-    [matrix.replace(' | Partial | Open', ' | Open'), /electron-parity\.md:5: Row width/],
+    [matrix.replace(' | Partial | Missing', ' | Missing'), /electron-parity\.md:5: Row width/],
     [matrix.replace('Load/save', 'Persistence'), /electron-parity\.md:3: Unrecognized/],
     [matrix.replace('| --- |', '| - |'), /electron-parity\.md:4: Missing table separator/],
     ['## Document without a table', /No inventory tables/],
@@ -91,17 +99,20 @@ test('rejects ambiguous or malformed table data with its source line', () => {
 test('rejects a missing leading pipe on the final workflow row', () => {
   const windows = workflow.replace(
     '| Import | Partial | [replay] |',
-    '| Windows transport | Open | Still pending |',
+    '| Windows transport | Missing | **Next** Test the Windows engine |',
   );
   assert.equal(summarizeInventory(windows).rowTypes.workflow, 2);
   for (const malformed of [
-    'Windows transport | Open | Still pending |',
-    'Windows transport | Open | Still pending',
+    'Windows transport | Missing | **Next** Test the Windows engine |',
+    'Windows transport | Missing | **Next** Test the Windows engine',
   ]) {
     assert.throws(
       () =>
         summarizeInventory(
-          windows.replace('| Windows transport | Open | Still pending |', malformed),
+          windows.replace(
+            '| Windows transport | Missing | **Next** Test the Windows engine |',
+            malformed,
+          ),
         ),
       /electron-parity\.md:5: Table rows must start with a pipe/,
     );
@@ -115,34 +126,38 @@ test('requires the cumulative checklist to explicitly declare its status', () =>
       /Cumulative desktop acceptance must declare a valid status/,
     );
   }
-  const checked = checklist.replace('**Partial.**', '**Checked.**');
-  assert.equal(summarizeInventory(checked).sections[0].declaredStatus, 'Checked');
+  const checked = checklist.replace('**Partial.**', '**Verified.** [replay]');
+  assert.equal(summarizeInventory(checked).sections[0].declaredStatus, 'Verified');
 });
 
-test('requires a Markdown link in the evidence cell of a Checked row', () => {
-  for (const evidence of ['Results recorded', 'Example `[replay]`']) {
+test('requires a Markdown link in the evidence cell of a Verified row', () => {
+  for (const evidence of [
+    'Results recorded',
+    'Example `[replay]`',
+    '[placeholder](javascript:void)',
+  ]) {
     assert.throws(
       () =>
         summarizeInventory(
           matrix.replace(
-            '| Score | Checked | Partial | Open | Partial | ? | [replay] |',
-            `| Score | Checked | Partial | Open | Partial | ? | ${evidence} |`,
+            '| Score | Verified | Partial | Missing | Partial | Unverified | [replay]. **Next** Replay the fixture. |',
+            `| Score | Verified | Partial | Missing | Partial | Unverified | ${evidence} |`,
           ),
         ),
-      /electron-parity\.md:5: A Checked row needs a link in its evidence cell/,
+      /electron-parity\.md:5: A Verified disposition needs a local evidence link/,
     );
   }
   const sourceOnly = workflow.replace(
-    '| Load | Checked | [replay] |',
-    '| [Load](source.ts) | Checked | Results recorded |',
+    '| Load | Verified | [replay] |',
+    '| [Load](source.ts) | Verified | Results recorded |',
   );
   assert.throws(
     () => summarizeInventory(sourceOnly),
-    /A Checked row needs a link in its evidence cell/,
+    /A Verified disposition needs a local evidence link/,
   );
   const inline = workflow.replace(
-    '| Load | Checked | [replay] |',
-    '| Load | Checked | [results](evidence.md#engine) |',
+    '| Load | Verified | [replay] |',
+    '| Load | Verified | [results](evidence.md#engine) |',
   );
   assert.equal(summarizeInventory(inline).rowTypes.workflow, 2);
 });
@@ -158,6 +173,53 @@ function fixture(t, source) {
   );
   return repo;
 }
+
+test('requires a reason and a named next check for deferred work', () => {
+  const row = (evidence) =>
+    workflow.replace('| Import | Partial | [replay] |', `| Import | Deferred | ${evidence} |`);
+  assert.throws(
+    () => summarizeInventory(row('**Next** Check recovery in Phase 180.')),
+    /needs a Reason/,
+  );
+  assert.throws(
+    () => summarizeInventory(row('**Reason** Waiting for native confirmation.')),
+    /needs a Next check/,
+  );
+  assert.throws(
+    () => summarizeInventory(row('**Reason** **Next** Check recovery.')),
+    /needs a Reason/,
+  );
+  assert.throws(
+    () => summarizeInventory(row('`**Reason** fake` **Next** Check recovery.')),
+    /needs a Reason/,
+  );
+  assert.throws(
+    () => summarizeInventory(row('**Reason** Requires review. `**Next** fake`')),
+    /needs a Next check/,
+  );
+  const report = summarizeInventory(
+    row('**Reason** Requires native qualification. **Next** Check recovery in Phase 180.'),
+  );
+  assert.equal(report.sections[0].dimensions.Status.Deferred, 1);
+});
+
+test('keeps intentional differences and missing observations distinct', () => {
+  const row = (status, evidence) =>
+    workflow.replace('| Import | Partial | [replay] |', `| Import | ${status} | ${evidence} |`);
+  assert.throws(
+    () => summarizeInventory(row('Intentionally different', 'Changed behavior.')),
+    /needs a Reason/,
+  );
+  assert.throws(
+    () => summarizeInventory(row('Unverified', 'Outcome unknown.')),
+    /needs a Next check/,
+  );
+  const report = summarizeInventory(
+    row('Intentionally different', '**Reason** GPUI exposes a native menu.'),
+  );
+  assert.equal(report.sections[0].dimensions.Status['Intentionally different'], 1);
+  assert.equal(report.sections[0].rowsWith.anyUnresolved, 0);
+});
 
 test('checks local inline and named links, fragments and duplicate headings', (t) => {
   const source = [
@@ -192,6 +254,13 @@ test('reports undefined references and broken evidence paths or anchors', (t) =>
       return true;
     },
   );
+});
+
+test('requires a resolved local evidence target outside the inventory itself', (t) => {
+  for (const target of ['#file-flows', 'electron-parity.md', 'https://example.invalid/evidence']) {
+    const source = workflow + '\n\n[replay]: ' + target;
+    assert.throws(() => inspectInventory(fixture(t, source)), /needs a local evidence link/);
+  }
 });
 
 test('command emits repeatable JSON from a different working directory and fails on malformed inventory', (t) => {

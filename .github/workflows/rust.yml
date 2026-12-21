@@ -38,6 +38,7 @@ jobs:
       - name: Check development policy and portable dependency declarations
         run: |
           pnpm test:governance
+          node scripts/check-electron-parity.mjs
           pnpm rust:licenses portable
       - name: Check tooling, BlueX7 and native host notices
         run: |
