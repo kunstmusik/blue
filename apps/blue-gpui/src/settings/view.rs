@@ -1,4 +1,5 @@
 use super::{AudioFields, CloseWindow, Section, Settings, store};
+use crate::controls::Service;
 use crate::style::{palette, unit};
 use gpui_kit::{
     base::A11yDisabledExt as _,
@@ -13,7 +14,14 @@ use gpui_kit::{
 };
 
 impl Section {
-    const ALL: [Self; 4] = [Self::Project, Self::Playback, Self::Realtime, Self::Disk];
+    const ALL: [Self; 6] = [
+        Self::Project,
+        Self::Playback,
+        Self::Realtime,
+        Self::Disk,
+        Self::Osc,
+        Self::Mcp,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -21,6 +29,8 @@ impl Section {
             Self::Playback => "Playback",
             Self::Realtime => "Realtime Render",
             Self::Disk => "Disk Render",
+            Self::Osc => "OSC",
+            Self::Mcp => "MCP",
         }
     }
 
@@ -30,6 +40,8 @@ impl Section {
             Self::Playback => "settings-playback",
             Self::Realtime => "settings-realtime",
             Self::Disk => "settings-disk",
+            Self::Osc => "settings-osc",
+            Self::Mcp => "settings-mcp",
         }
     }
 }
@@ -98,7 +110,11 @@ impl Render for Settings {
                                     .text_color(rgb(palette::EMPHASIS))
                                     .child(self.section.label()),
                             )
-                            .child(self.panel(cx))
+                            .child(self.panel(
+                                window.viewport_size().width - rail_width,
+                                window,
+                                cx,
+                            ))
                             .overflow_y_scrollbar()
                             .id("settings-form-scroll"),
                     )
@@ -148,7 +164,7 @@ impl Settings {
             }))
     }
 
-    fn panel(&self, cx: &Context<Self>) -> Div {
+    fn panel(&self, width: Pixels, window: &Window, cx: &Context<Self>) -> Div {
         let panel = div().flex().flex_col().gap(unit(14.));
         match self.section {
             Section::Project => panel
@@ -195,10 +211,17 @@ impl Settings {
                     }));
                 panel.child(audio.panel(toggle))
             }
+            Section::Osc => self.control_panel(
+                Service::Osc,
+                width >= unit(440.).to_pixels(window.rem_size()),
+                cx,
+            ),
+            Section::Mcp => self.control_panel(Service::Mcp, false, cx),
         }
     }
 
     fn footer(&self, dirty: bool, cx: &Context<Self>) -> Div {
+        let reset = !matches!(self.section, Section::Osc | Section::Mcp);
         div()
             .flex()
             .flex_wrap()
@@ -210,8 +233,13 @@ impl Settings {
             .border_t_1()
             .border_color(rgb(palette::BORDER))
             .child(
-                action("settings-reset", "Reset Panel", false, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.reset_panel(window, cx))),
+                action("settings-reset", "Reset Panel", false, reset)
+                    .when(reset, |button| {
+                        button.on_click(
+                            cx.listener(|this, _, window, cx| this.reset_panel(window, cx)),
+                        )
+                    })
+                    .a11y_disabled(!reset),
             )
             .child(
                 action("settings-cancel", "Cancel", false, dirty)
@@ -285,7 +313,7 @@ fn message(text: String, color: u32) -> Stateful<Div> {
         .child(text)
 }
 
-fn text_field(
+pub(super) fn text_field(
     id: &'static str,
     label: &'static str,
     value: &Entity<InputState>,
@@ -332,7 +360,12 @@ fn checkbox(id: &'static str, label: &'static str, checked: bool) -> Checkbox {
         .child(label)
 }
 
-fn action(id: &'static str, label: &'static str, primary: bool, enabled: bool) -> Stateful<Div> {
+pub(super) fn action(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    enabled: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())

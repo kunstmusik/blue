@@ -880,10 +880,13 @@ dependencies = [
  "blue-data",
  "core-foundation",
  "coremidi",
+ "getrandom 0.3.4",
+ "httparse",
  "midir",
  "rusqlite",
  "serde",
  "serde_json",
+ "subtle",
 ]
 
 [[package]]

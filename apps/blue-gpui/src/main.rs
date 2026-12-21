@@ -1,6 +1,7 @@
 mod about;
 mod atomic_file;
 mod color_picker;
+mod controls;
 mod csound;
 mod editor;
 mod engine;

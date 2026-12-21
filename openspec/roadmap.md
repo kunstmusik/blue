@@ -205,7 +205,7 @@ Track direct Score creation, editing and playback separately from library editin
 - [Phase 123](specs/desktop-workbench/evidence.md#phase-123-media-utility-panels) covers Audio File Player, File Manager and SoundFont Viewer.
 - [Phase 124](specs/desktop-workbench/evidence.md#phase-124-settings-and-help) covers Program Settings, About and Help.
 - [Phase 125](specs/desktop-workbench/evidence.md#phase-125-code-utilities) covers script consoles, Code Repository and Csound utilities.
-- Phase 126 covers OSC and MCP.
+- [Phase 126](specs/desktop-workbench/evidence.md#phase-126-local-controls) covers OSC and MCP.
 - Phase 127 expands remaining live engine profiles and scheduled media after relinking, waveform editing, stretching and offline render checks.
 - Phase 128 qualifies supported platforms and cumulative desktop workflows. Run physical MIDI, audio, zoom and multi-display checks earlier as hardware permits.
 

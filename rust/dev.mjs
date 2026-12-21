@@ -127,7 +127,7 @@ switch (task) {
       '--workspace',
       '--all-targets',
       '--features',
-      'blue-host/code-repository',
+      'blue-host/code-repository,blue-host/local-control',
       '--',
       '-D',
       'warnings',
@@ -142,7 +142,7 @@ switch (task) {
       '-D',
       'warnings',
     );
-    cargo('test', '--workspace', '--features', 'blue-host/code-repository');
+    cargo('test', '--workspace', '--features', 'blue-host/code-repository,blue-host/local-control');
     tests('rust/parity');
     parity();
     run(node, 'rust/parity/corpus.mjs', '--chromium');

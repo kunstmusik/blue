@@ -72,6 +72,28 @@ pub(super) fn double_click(view: &mut VisualTestContext, selector: &'static str)
 }
 
 #[gpui::test]
+fn focusing_another_projects_effect_retires_the_selected_listener(cx: &mut TestAppContext) {
+    use crate::controls::{Service, start, status};
+    let (_dir, shell, project, mut main) = setup(cx);
+    let pre = mixer(cx, &project).channels[2].pre[0].id.clone();
+    menu(&mut main, PRE_GAIN);
+    click(&mut main, "mixer-open-effect");
+    let mut child = effect_window(cx, handle(cx, &shell, &pre));
+    let (_dir2, other, mut second) = open_score(cx, crate::test_support::SINE, true);
+    second.update(|window, cx| {
+        window.activate_window();
+        other.update(cx, |wb, cx| {
+            wb.select_for_control(window.window_handle(), cx)
+        });
+        start(Service::Osc, 0, cx);
+        assert!(status(Service::Osc, cx).port.is_some());
+    });
+    child.update(|window, _| window.activate_window());
+    child.run_until_parked();
+    cx.read(|cx| assert!(status(Service::Osc, cx).port.is_none()));
+}
+
+#[gpui::test]
 fn same_name_effect_frames_share_history_and_keep_independent_values(cx: &mut TestAppContext) {
     let (dir, shell, project, mut main) = setup(cx);
     let before = mixer(cx, &project);

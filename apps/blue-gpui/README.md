@@ -605,6 +605,26 @@ Manual** opens the local book in the system browser. Run
 `quarto render docs/manual --to html` before packaging to include the book
 and its GFDL notice.
 
+### Local control services
+
+Select an editable project and open **Settings → OSC** or **Settings → MCP**.
+Choose a port and press **Start**. The status shows the address in use.
+Start and Stop take effect immediately, independently of Apply or Cancel.
+Changing projects or quitting stops both services. Neither starts automatically.
+
+OSC accepts unauthenticated UDP messages from local programs on this computer.
+Use it only when you trust those programs. See Settings for the supported
+Score and Blue Live addresses. If the preferred port is busy, Blue tries
+up to 31 higher ports.
+
+MCP clients use the displayed loopback HTTP endpoint and a bearer credential.
+**Copy Credential** puts the current secret on the system clipboard. Keep it
+private and use Stop to revoke it. A new Start issues a new credential.
+The only tool, `get_project_summary`, exposes committed project metadata
+including notes and the file path, instrument names and layer information.
+It cannot run code, control playback or edit a project. Summaries over
+64 KiB are refused.
+
 ### Inspect recordings and SoundFonts
 
 In an editable project, choose **Window → Output → File Manager**. Expand a

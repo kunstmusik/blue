@@ -34,7 +34,7 @@ impl Welcome {
                 window.defer(cx, |window, _| window.refresh());
             }
         })];
-        if cfg!(any(target_os = "macos", test)) {
+        {
             subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
                 Self::sync_native_menu(window, cx);
             }));
@@ -53,7 +53,10 @@ impl Welcome {
 
     fn sync_native_menu(window: &Window, cx: &mut Context<Self>) {
         if window.is_window_active() && Self::owns_window(window, cx) {
-            menus::sync_native(PlaybackChecks::default(), cx);
+            crate::controls::clear(cx);
+            if cfg!(any(target_os = "macos", test)) {
+                menus::sync_native(PlaybackChecks::default(), cx);
+            }
         }
     }
 

@@ -51,6 +51,7 @@ jobs:
           test -s rust/licenses/quickjs-ng-MIT.txt
           test -s rust/licenses/foldhash-Zlib.txt
           test -s rust/licenses/code-repository.txt
+          test -s rust/licenses/local-control.txt
       - name: Verify Rust, WASM, TypeScript parity and opt-in hosts
         run: |
           cmp packages/blue-data/LICENSES/Apache-2.0.txt rust/crates/blue-data/resources/blue-x7-modern/LICENSES/Apache-2.0.txt

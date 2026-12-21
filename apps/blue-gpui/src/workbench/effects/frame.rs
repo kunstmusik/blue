@@ -93,8 +93,21 @@ impl EffectFrame {
             }
         })
         .detach();
-        cx.observe_window_activation(window, Self::refresh_commands)
-            .detach();
+        let activate = |this: &mut Self, win: &mut Window, cx: &mut Context<Self>| {
+            this.refresh_commands(win, cx);
+            if win.is_window_active()
+                && crate::window_content_id(win, cx) == Some(cx.entity_id())
+                && let Some(owner) = this.owner.upgrade()
+                && owner
+                    .read(cx)
+                    .effects
+                    .contains(win.window_handle(), cx.entity_id())
+            {
+                owner.update(cx, |wb, cx| wb.select_for_control(win.window_handle(), cx));
+            }
+        };
+        cx.observe_window_activation(window, activate).detach();
+        cx.defer_in(window, activate);
         Self {
             owner,
             surface,

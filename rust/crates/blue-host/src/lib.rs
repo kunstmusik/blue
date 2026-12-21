@@ -6,10 +6,14 @@ pub mod engine;
 pub mod file_manager;
 mod java;
 pub mod libraries;
+#[cfg(feature = "local-control")]
+pub mod mcp;
 mod media;
 #[cfg(feature = "physical-midi")]
 pub mod midi;
 pub mod midi_import;
+#[cfg(feature = "local-control")]
+pub mod osc;
 pub mod soundfont;
 use blue_data::project::{
     CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest, ProjectDocument,

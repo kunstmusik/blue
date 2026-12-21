@@ -358,7 +358,12 @@ impl Workbench {
         }
     }
 
-    fn power(&mut self, observed: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn power(
+        &mut self,
+        observed: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(run) = observed {
             if self
                 .player
@@ -477,6 +482,20 @@ impl Workbench {
         )
     }
 
+    pub(super) fn all_notes_off(&self, port: &crate::engine::input::Port, cx: &mut App) {
+        if self.player.read(cx).clips_status().is_some_and(|s| {
+            s.input
+                .lease()
+                .is_some_and(|current| current.same_run(port))
+        }) {
+            port.all_notes_off();
+            self.cancel_keyboard(cx);
+            if let Some(view) = &self.blue_live {
+                view.update(cx, |view, cx| view.cancel(cx));
+            }
+        }
+    }
+
     pub(super) fn transport_bar(&self, layout: Layout, cx: &Context<Self>) -> Div {
         let project = match &self.playback {
             Playback::Project(preview) => Some(preview.read(cx)),
@@ -499,17 +518,7 @@ impl Workbench {
         let mut panic = live(cx);
         if let Some(port) = port {
             panic = panic.on_click(cx.listener(move |workbench, _, _, cx| {
-                if workbench.player.read(cx).clips_status().is_some_and(|s| {
-                    s.input
-                        .lease()
-                        .is_some_and(|current| current.same_run(&port))
-                }) {
-                    port.all_notes_off();
-                    workbench.cancel_keyboard(cx);
-                    if let Some(view) = &workbench.blue_live {
-                        view.update(cx, |view, cx| view.cancel(cx));
-                    }
-                }
+                workbench.all_notes_off(&port, cx);
             }));
         }
         bar(

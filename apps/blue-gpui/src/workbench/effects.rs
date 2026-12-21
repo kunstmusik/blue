@@ -28,6 +28,10 @@ struct Instance {
 }
 
 impl Interfaces {
+    pub(super) fn control_windows(&self) -> impl Iterator<Item = AnyWindowHandle> + '_ {
+        self.open.values().map(|slot| slot.handle)
+    }
+
     pub(super) fn contains(&self, handle: AnyWindowHandle, root: EntityId) -> bool {
         self.open
             .values()

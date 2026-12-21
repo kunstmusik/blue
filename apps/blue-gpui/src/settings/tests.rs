@@ -1,4 +1,5 @@
 use super::{CloseWindow, Defaults, Settings, SettingsWindow, current, show};
+use crate::controls::{Service, status};
 use gpui_kit::{
     self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, component::Root,
 };
@@ -131,4 +132,54 @@ fn apply_persists_for_future_clean_projects_only(cx: &mut TestAppContext) {
         assert!(!history.dirty());
         assert_eq!(history.undo_label(), None);
     }
+}
+
+#[test]
+fn service_port_validation_matches_the_bind_ranges() {
+    use super::controls::preferred_port;
+
+    assert_eq!(preferred_port(Service::Osc, "1"), Some(1));
+    assert_eq!(preferred_port(Service::Mcp, "1023"), None);
+    assert_eq!(preferred_port(Service::Mcp, " 1024 "), Some(1024));
+    for service in [Service::Osc, Service::Mcp] {
+        assert_eq!(preferred_port(service, "65535"), Some(65535));
+        for invalid in ["", "0", "65536", "+1024", "1024.0", "1 024", "１２３４"] {
+            assert_eq!(preferred_port(service, invalid), None, "{invalid:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn service_fields_and_disabled_actions_do_not_create_a_saved_settings_draft(
+    cx: &mut TestAppContext,
+) {
+    crate::test_support::init(cx);
+    let saved = cx.read(current);
+    let (mut view, settings) = open(cx);
+    for (service, tab, default) in [
+        (Service::Osc, "settings-osc", "8000"),
+        (Service::Mcp, "settings-mcp", "8765"),
+    ] {
+        click(&mut view, tab);
+        assert!(view.debug_bounds("settings-control-status").is_some());
+        view.update(|window, cx| {
+            let field = settings.read(cx).controls.field(service).clone();
+            assert_eq!(field.read(cx).value().as_ref(), default);
+            super::reset_input(&field, "0", window, cx);
+        });
+        view.run_until_parked();
+        assert!(view.debug_bounds("settings-control-invalid-port").is_some());
+        click(&mut view, "settings-control-start");
+        cx.read(|cx| {
+            assert!(status(service, cx).port.is_none());
+            assert!(status(service, cx).error.is_none());
+            assert_eq!(settings.read(cx).draft(cx), saved);
+        });
+    }
+
+    click(&mut view, "settings-apply");
+    view.dispatch_action(CloseWindow);
+    view.run_until_parked();
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+    assert_eq!(cx.read(current), saved);
 }

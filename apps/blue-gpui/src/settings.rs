@@ -1,4 +1,5 @@
-//! The application settings frame owns its draft until Apply succeeds.
+//! The application settings frame owns the defaults draft until Apply succeeds.
+mod controls;
 mod store;
 mod view;
 
@@ -7,6 +8,7 @@ mod tests;
 
 pub(crate) use store::{Defaults, current, install};
 
+use controls::ControlFields;
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
@@ -89,6 +91,8 @@ enum Section {
     Playback,
     Realtime,
     Disk,
+    Osc,
+    Mcp,
 }
 
 struct AudioFields {
@@ -161,6 +165,7 @@ struct Settings {
     follow: bool,
     realtime: AudioFields,
     disk: AudioFields,
+    controls: ControlFields,
     error: Option<String>,
     close_prompt: bool,
     _inputs: Vec<Subscription>,
@@ -171,7 +176,8 @@ impl Settings {
         let author = input(&saved.author, window, cx);
         let realtime = AudioFields::new(&saved.realtime, window, cx);
         let disk = AudioFields::new(&saved.disk, window, cx);
-        let inputs = std::iter::once(&author)
+        let controls = ControlFields::new(window, cx);
+        let mut inputs: Vec<_> = std::iter::once(&author)
             .chain(realtime.inputs())
             .chain(disk.inputs())
             .map(|input| {
@@ -182,6 +188,13 @@ impl Settings {
                 })
             })
             .collect();
+        inputs.extend(controls.inputs().map(|input| {
+            cx.subscribe_in(input, window, |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+        }));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let owner = cx.weak_entity();
@@ -201,6 +214,7 @@ impl Settings {
             author,
             realtime,
             disk,
+            controls,
             saved,
             error: None,
             close_prompt: false,
@@ -240,6 +254,7 @@ impl Settings {
             Section::Playback => self.follow = defaults.follow,
             Section::Realtime => self.realtime.reset(&defaults.realtime, window, cx),
             Section::Disk => self.disk.reset(&defaults.disk, window, cx),
+            Section::Osc | Section::Mcp => return,
         }
         self.changed(cx);
     }

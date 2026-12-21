@@ -94,6 +94,7 @@ test(
     for (const [source, name] of [
       ['rust/licenses/foldhash-Zlib.txt', 'foldhash-Zlib.txt'],
       ['rust/licenses/code-repository.txt', 'code-repository.txt'],
+      ['rust/licenses/local-control.txt', 'local-control.txt'],
       ['rust/licenses/physical-midi-MIT.txt', 'physical-midi-MIT.txt'],
       [blueX7 + '/ATTRIBUTION.md', 'BlueX7-ATTRIBUTION.md'],
       [blueX7 + '/provenance.json', 'BlueX7-provenance.json'],

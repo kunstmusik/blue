@@ -12,6 +12,7 @@ physical-midi = ["blue-host/physical-midi"]
 [dependencies]
 blue-host = { path = "../../rust/crates/blue-host", default-features = false, features = [
   "code-repository",
+  "local-control",
 ] }
 blue-data = { path = "../../rust/crates/blue-data" }
 tempfile = "3.27"

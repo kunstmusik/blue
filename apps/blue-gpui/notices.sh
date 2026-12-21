@@ -38,6 +38,7 @@ notice rust/licenses/roxmltree-MIT.txt roxmltree-MIT.txt
 notice rust/licenses/ego-tree-ISC.txt ego-tree-ISC.txt
 notice rust/licenses/foldhash-Zlib.txt foldhash-Zlib.txt
 notice rust/licenses/code-repository.txt code-repository.txt
+notice rust/licenses/local-control.txt local-control.txt
 notice rust/licenses/physical-midi-MIT.txt physical-midi-MIT.txt
 notice rust/licenses/ryu-js-BOOST.txt ryu-js-BOOST.txt
 # Keep the relative license link in the unmodified BlueX7 attribution usable.

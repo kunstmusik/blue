@@ -1,0 +1,154 @@
+use super::{Command::*, *};
+use std::time::{Duration, Instant};
+
+fn osc_string(bytes: &mut Vec<u8>, text: &str) {
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.resize((bytes.len() + 1).next_multiple_of(4), 0);
+}
+
+fn message(address: &str, tags: &str, args: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    osc_string(&mut bytes, address);
+    osc_string(&mut bytes, tags);
+    bytes.extend_from_slice(args);
+    bytes
+}
+
+fn bundle(elements: &[&[u8]]) -> Vec<u8> {
+    let mut bytes = b"#bundle\0".to_vec();
+    // A future timetag is handled in packet order.
+    bytes.extend_from_slice(&u64::MAX.to_be_bytes());
+    for element in elements {
+        bytes.extend_from_slice(&u32::try_from(element.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(element);
+    }
+    bytes
+}
+
+#[test]
+fn registry_uses_case_sensitive_prefixes_and_ignores_valid_arguments() {
+    for (address, command) in [
+        ("/score/play", ScorePlay),
+        ("/score/stop/extra", ScoreStop),
+        ("/score/rewindMore", ScoreRewind),
+        ("/score/markerNext", ScoreMarkerNext),
+        ("/score/markerPrevious", ScoreMarkerPrevious),
+        ("/blueLive/onOff", BlueLiveOnOff),
+        ("/blueLive/allNotesOff", BlueLiveAllNotesOff),
+    ] {
+        let mut args = vec![0; 12]; // int32, float32, MIDI
+        osc_string(&mut args, "ignored");
+        args.extend_from_slice(&[0, 0, 0, 3, 7, 8, 9, 0]);
+        assert_eq!(
+            packet::decode(&message(address, ",ifmsbTFN", &args)).unwrap(),
+            [command]
+        );
+    }
+    for address in ["/score/Play", "/blueLive/midi", "/unknown"] {
+        assert!(
+            packet::decode(&message(address, ",", &[]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn validates_whole_datagram_and_bounds_recursive_work() {
+    let first = message("/score/rewind", ",", &[]);
+    let second = message("/score/play", ",", &[]);
+    let good = bundle(&[&first, &bundle(&[&second])]);
+    assert_eq!(packet::decode(&good).unwrap(), [ScoreRewind, ScorePlay]);
+
+    let mut invalid_string = message("/score/play", ",", &[]);
+    invalid_string[12] = 1;
+    for bad in [
+        invalid_string,
+        message("/score/play", ",x", &[]),
+        message("/score/play", ",i", &[]),
+        message("/score/play", ",", &[0; 4]),
+        message("/score/play", ",b", &[255; 4]),
+        message("/score/play", ",b", &[0, 0, 0, 1, 1, 1, 0, 0]),
+        good[..good.len() - 4].to_vec(),
+        bundle(&[&first, &[]]),
+        vec![0; packet::MAX_PACKET_SIZE + 1],
+    ] {
+        assert!(packet::decode(&bad).is_err());
+        assert!(packet::decode(&bundle(&[&first, &bad])).is_err());
+    }
+
+    let mut nested = first.clone();
+    for _ in 0..packet::MAX_BUNDLE_DEPTH {
+        nested = bundle(&[&nested]);
+    }
+    assert_eq!(packet::decode(&nested).unwrap(), [ScoreRewind]);
+    assert!(packet::decode(&bundle(&[&nested])).is_err());
+    let mut items = vec![first.as_slice(); packet::PACKET_BUDGET - 1];
+    assert_eq!(packet::decode(&bundle(&items)).unwrap().len(), items.len());
+    items.push(&second);
+    assert!(packet::decode(&bundle(&items)).is_err());
+}
+
+fn wait_for(server: &Server, expected: Command) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(command) = server.next_command() {
+            assert_eq!(command, expected);
+            return;
+        }
+        assert!(Instant::now() < deadline, "OSC command was not received");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn loopback_listener_rebinds_and_discards_old_commands() {
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let preferred = client.local_addr().unwrap().port();
+    let server = Server::start(preferred).unwrap();
+    assert_eq!(
+        server.socket.local_addr().unwrap().ip(),
+        Ipv4Addr::LOCALHOST
+    );
+    assert_ne!(server.port(), preferred);
+    let address = (Ipv4Addr::LOCALHOST, server.port());
+    let play = message("/score/play", ",", &[]);
+    let stop = message("/score/stop", ",", &[]);
+    let bad = bundle(&[&play, &[0, 0, 0, 0]]);
+
+    client.send_to(&bad, address).unwrap();
+    client.send_to(&bundle(&[&play, &stop]), address).unwrap();
+    wait_for(&server, ScorePlay);
+    assert_eq!(
+        server.take_diagnostic().as_deref(),
+        Some("Invalid OSC message or bundle.")
+    );
+    assert_eq!(server.take_diagnostic(), None);
+    client.send_to(&play, address).unwrap();
+    // Wait for the kernel to deliver the datagram without removing it.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut buffer = [0; 32];
+    loop {
+        match server.socket.peek_from(&mut buffer) {
+            Ok((size, _)) => {
+                assert_eq!(&buffer[..size], &play);
+                break;
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "OSC datagram was not queued");
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("Could not inspect OSC queue: {error}"),
+        }
+    }
+    server.discard_pending();
+    assert_eq!(server.next_command(), None);
+
+    client.send_to(&stop, address).unwrap();
+    wait_for(&server, ScoreStop);
+    let port = server.port();
+    drop(server);
+    let replacement = Server::start(port).unwrap();
+    assert_eq!(replacement.port(), port);
+    assert_eq!(replacement.next_command(), None);
+}

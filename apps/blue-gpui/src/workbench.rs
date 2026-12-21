@@ -40,6 +40,7 @@ mod blue_live;
 mod bsb;
 mod code_repository;
 mod console;
+mod control_summary;
 mod csound_tools;
 mod effects;
 mod file_manager;
@@ -54,6 +55,7 @@ pub(crate) mod offline;
 mod opcode_drafts;
 mod opcodes;
 mod orchestra;
+mod osc;
 mod scratch_pad;
 mod soundfont_viewer;
 mod undo_history;
@@ -344,7 +346,9 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         let closing_player = player.downgrade();
         let owner = cx.weak_entity();
-        subscriptions.push(cx.on_release(|this, cx| {
+        let control_id = cx.entity_id();
+        subscriptions.push(cx.on_release(move |this, cx| {
+            crate::controls::retire(control_id, cx);
             this.player.update(cx, |player, _| player.stop());
             this.cancel_offline();
             this.cancel_media_observation(cx);
@@ -353,6 +357,7 @@ impl Workbench {
         }));
         subscriptions.push(cx.on_window_closed(move |cx, closed| {
             if closed == window_id {
+                crate::controls::retire(control_id, cx);
                 let _ = closing_player.update(cx, |player, _| player.stop());
                 let _ = owner.update(cx, |this, cx| {
                     this.cancel_offline();
@@ -713,6 +718,7 @@ impl Workbench {
                 if !window.is_window_active() {
                     this.cancel_edge_drag(window, cx);
                 } else if Self::owns_window(window, cx) {
+                    this.select_for_control(window.window_handle(), cx);
                     this.refresh_media(cx);
                 }
             }),
@@ -780,12 +786,16 @@ impl Workbench {
         this.restore_preferences(window, cx);
         // The native window can survive replacement of its Kit root. A test,
         // menu or pending prompt may still hold the retired shell.
-        cx.defer_in(window, |this, window, cx| {
+        cx.defer_in(window, move |this, window, cx| {
             if Self::owns_window(window, cx)
                 && let Some(Some(root)) = window.root::<component::Root>()
             {
+                if window.is_window_active() {
+                    this.select_for_control(window.window_handle(), cx);
+                }
                 this._subscriptions
-                    .push(cx.observe_release(&root, |this, _, cx| {
+                    .push(cx.observe_release(&root, move |this, _, cx| {
+                        crate::controls::retire(control_id, cx);
                         this.player.update(cx, |player, _| player.stop());
                         this.cancel_offline();
                         this.cancel_media_observation(cx);

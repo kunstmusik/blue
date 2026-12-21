@@ -224,6 +224,10 @@ impl Frames {
         })
     }
 
+    pub(super) fn control_windows(&self) -> impl Iterator<Item = AnyWindowHandle> + '_ {
+        self.live.iter().map(|frame| frame.handle)
+    }
+
     pub(super) fn contains_window(&self, handle: AnyWindowHandle) -> bool {
         self.live.iter().any(|frame| frame.handle == handle)
     }

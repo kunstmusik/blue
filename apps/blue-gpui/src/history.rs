@@ -214,6 +214,11 @@ impl ProjectHistory {
     pub fn dirty(&self) -> bool {
         Some(self.state()) != self.saved
     }
+    /// The applied entry survives redo, unlike the document revision.
+    pub(crate) fn applied_entry_id(&self) -> u32 {
+        self.undo.last().map_or(0, |step| step.entry_revision)
+    }
+
     pub fn undo_label(&self) -> Option<&'static str> {
         self.undo.last().map(|s| s.label)
     }
@@ -589,6 +594,7 @@ mod tests {
         let second = h.entry(0).unwrap();
         let first = h.entry(1).unwrap();
         assert!(second.id > first.id);
+        assert_eq!(h.applied_entry_id(), second.id);
         assert_eq!(second.label, first.label);
         assert!(first.applied && second.applied);
         assert!(!first.saved && !second.saved);
@@ -604,6 +610,7 @@ mod tests {
         assert_eq!((h.position().cursor, h.position().len), (1, 2));
         let undone = h.entry(0).unwrap();
         assert_eq!(undone.id, second.id);
+        assert_eq!(h.applied_entry_id(), first.id);
         assert_eq!(undone.committed_at, second.committed_at);
         assert!(!undone.applied && undone.saved);
         assert_eq!(h.entry(1).unwrap().id, first.id);
@@ -615,14 +622,17 @@ mod tests {
         assert_eq!(h.entry(0).unwrap().id, second.id);
         assert_eq!(h.entry(1).unwrap().id, first.id);
         assert!(!h.entry(1).unwrap().applied);
+        assert_eq!(h.applied_entry_id(), 0);
         h.travel(true).unwrap();
         h.travel(true).unwrap();
         assert!(h.entry(0).unwrap().applied && h.entry(0).unwrap().saved);
+        assert_eq!(h.applied_entry_id(), second.id);
 
         h.travel(false).unwrap();
         assert!(rename(&mut h, "Second"));
         let branch = h.entry(0).unwrap();
         assert!(branch.id > second.id);
+        assert_eq!(h.applied_entry_id(), branch.id);
         assert!(!branch.saved);
         assert!(h.dirty());
         assert_eq!((h.position().cursor, h.position().len), (2, 2));
