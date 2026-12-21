@@ -119,7 +119,10 @@ impl Workbench {
     }
 
     pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.clips_modal.active() || self.project_has_modal(window, cx) {
+        if self.clips_modal.active()
+            || self.warn_pending_manager_rename(window, cx)
+            || self.project_has_modal(window, cx)
+        {
             return false;
         }
         if self.library_pending(cx) {
@@ -161,10 +164,11 @@ impl Workbench {
     }
 
     pub(super) fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_close_project()
-            && Self::owns_window(window, cx)
-            && !self.project_has_modal(window, cx)
-        {
+        if self.can_close_project() && Self::owns_window(window, cx) {
+            if self.project_has_modal(window, cx) {
+                self.warn_pending_manager_rename(window, cx);
+                return;
+            }
             window.activate_window();
             self.close(window, cx);
         }

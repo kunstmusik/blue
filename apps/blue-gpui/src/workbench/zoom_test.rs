@@ -105,11 +105,11 @@ fn zoom_shortcuts_and_menu_preserve_focused_input(cx: &mut TestAppContext) {
     let menus = cx.read(|cx| cx.get_menus().unwrap());
     assert_eq!(menus[1].name.as_ref(), "File");
     assert_eq!(menus[2].name.as_ref(), "Edit");
-    assert_eq!(menus[3].name.as_ref(), "Project");
-    assert_eq!(menus[4].name.as_ref(), "View");
+    assert_eq!(menus[3].name.as_ref(), "View");
+    assert_eq!(menus[4].name.as_ref(), "Project");
     let expected = [("Zoom In", 110), ("Zoom Out", 100), ("Actual Size", 100)];
-    assert!(menus[4].items.len() >= expected.len());
-    for (entry, (label, level)) in menus[4].items.iter().zip(expected) {
+    assert!(menus[3].items.len() >= expected.len());
+    for (entry, (label, level)) in menus[3].items.iter().zip(expected) {
         let OwnedMenuItem::Action { name, action, .. } = entry else {
             panic!()
         };

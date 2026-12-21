@@ -1200,6 +1200,8 @@ The detached draft saves one named snippet to the chosen group, preserving sourc
 
 Passed 59 focused GPUI cases, then 32 capture and frame cases after styling, and strict Clippy. Coverage includes exact Unicode selection, nested groups, missing profile, IME and repeated submission, input during save, cancellation, reused IDs and a detached modal opened before a pending close reply. The supported editor destinations remain those of [Phase 153](#phase-153-code-repository-migration-and-exchange).
 
+Integration recheck for Phases 156 and 158. Close Project checks for modal dialogs before activating the main frame. A pending Score Manager rename still reports its specific warning. Focused tests cover the rejected name, detached dialogs and shortcuts, and zoom actions in Electron’s File, Edit, View, Project order.
+
 ## Phase 159 FTable clipboard and reopen
 
 Compared Electron FTableConverterModal.tsx and ftable-converter.ts at 440462050. The Electron textarea normalizes line endings and the modal preserves its editable fields. GPUI now keeps only the two editor states in their owning workbench. Opening creates a fresh modal and diagnostic. Closing and reopening preserves both texts, and a second window starts empty. Conversion normalizes CRLF and CR and ignores an initial BOM. Quoted and bracketed fields and whole-input rejection remain deliberate extensions to the reference parser.

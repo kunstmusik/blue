@@ -54,6 +54,14 @@ impl Workbench {
             .is_some_and(|t| t.read(cx).manager_rename_pending(cx))
     }
 
+    pub(super) fn warn_pending_manager_rename(&self, window: &mut Window, cx: &mut App) -> bool {
+        let pending = self.manager_rename_pending(cx);
+        if pending {
+            files::alert(MANAGER_PENDING, window, cx);
+        }
+        pending
+    }
+
     pub(super) fn prepare_mixer_control(
         &mut self,
         window: &mut Window,
@@ -72,8 +80,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.manager_rename_pending(cx) {
-            files::alert(MANAGER_PENDING, window, cx);
+        if self.warn_pending_manager_rename(window, cx) {
             return false;
         }
         if !self.settle_editor_drafts(window, cx) {
@@ -178,8 +185,7 @@ impl Workbench {
         if !self.owns_project_window(window, cx) {
             return false;
         }
-        if self.manager_rename_pending(cx) {
-            files::alert(MANAGER_PENDING, window, cx);
+        if self.warn_pending_manager_rename(window, cx) {
             return false;
         }
         let Playback::Project(preview) = &self.playback else {
