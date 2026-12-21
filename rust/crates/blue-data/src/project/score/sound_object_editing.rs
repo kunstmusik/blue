@@ -385,11 +385,16 @@ impl ProjectDocument {
             SoundObjectAction::Restore(value) => (value.content.clone(), value.name.clone()),
         };
         let name = name.filter(|name| name != &object.basic.name);
-        let check_grid =
-            matches!(action, SoundObjectAction::Edit(_)) && matches!(content, Content::Tracker(_));
+        // Typed generator tables can grow both the depth and node count of an
+        // otherwise valid placement. Validate the proposed project before publication.
+        let xml_limit = match (&action, &content) {
+            (SoundObjectAction::Edit(_), Content::Tracker(_)) => Some(EditError::TrackerGridLimit),
+            (SoundObjectAction::Edit(_), Content::JMask(_)) => Some(EditError::JMaskXmlLimit),
+            _ => None,
+        };
         let previous = mem::replace(&mut object.content, content);
         let name = name.map(|name| mem::replace(&mut object.basic.name, name));
-        if check_grid
+        if let Some(error) = xml_limit
             && self
                 .current
                 .as_ref()
@@ -400,7 +405,7 @@ impl ProjectDocument {
                 unreachable!("content replacement retains path")
             };
             object.content = previous;
-            return Err(EditError::TrackerGridLimit);
+            return Err(error);
         }
         *action = SoundObjectAction::Restore(Arc::new(RestoredSoundObject {
             content: previous,

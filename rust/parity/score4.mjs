@@ -1,3 +1,5 @@
+import { jmaskCases } from './jmask.mjs';
+
 // Small authored cases probe independent stages of placement and generation.
 export function scoreCases({ add, canonical, replace, rejectSubset }) {
   const object = (kind, fields = '', attrs = '') =>
@@ -151,6 +153,7 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
       constant(0.2) +
       '</field>',
   );
+  jmaskCases({ add, place, seeded, param, rejectSubset });
   add('JMask default constants', place(object('JMask')));
   add('JMask seeded uniform', place(seeded));
   rejectSubset(

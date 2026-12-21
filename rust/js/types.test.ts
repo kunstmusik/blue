@@ -17,6 +17,10 @@ import {
   type EffectEdit,
   type EffectTransfer,
   type HostSession,
+  type JMaskDistribution,
+  type JMaskGenerator,
+  type JMaskParameter,
+  type JMaskTable,
   type MeterBindingMap,
   type MidiInputPatch,
   type MidiInputSnapshot,
@@ -1017,10 +1021,143 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         }
       }
       if (content.kind === 'jMask') {
+        const table: JMaskTable = {
+          min: 0,
+          max: 1,
+          interpolationType: 1,
+          interpolation: 0,
+          points: [{ time: 0, value: 1 }],
+        };
+        const oscillator: JMaskGenerator = {
+          kind: 'oscillator',
+          oscillatorType: 0,
+          phaseInit: 0.5,
+          frequency: 1,
+          freqTableEnabled: true,
+          freqTable: table,
+          exponent: 1,
+        };
+        const level: JMaskParameter = {
+          name: 'Level',
+          visible: true,
+          generator: oscillator,
+          mask: {
+            high: 1,
+            low: 0,
+            mapValue: 2,
+            highTableEnabled: true,
+            lowTableEnabled: false,
+            highTable: table,
+            lowTable: table,
+            enabled: true,
+          },
+          quantizer: {
+            gridSize: 1,
+            strength: 0.5,
+            offset: 0,
+            gridSizeTableEnabled: true,
+            strengthTableEnabled: false,
+            offsetTableEnabled: false,
+            gridSizeTable: table,
+            strengthTable: table,
+            offsetTable: table,
+            enabled: true,
+          },
+          accumulator: {
+            highTable: table,
+            lowTable: table,
+            highTableEnabled: false,
+            lowTableEnabled: false,
+            mode: 3,
+            low: 0,
+            high: 1,
+            initialValue: 0,
+            enabled: true,
+          },
+        };
+        const generators: JMaskGenerator[] = [
+          { kind: 'constant', value: 1 },
+          { kind: 'random', min: 1, max: 2 },
+          { kind: 'segment', table },
+          { kind: 'itemList', listType: 1, index: 0, direction: 0, listItems: [1, 2] },
+          {
+            kind: 'probability',
+            settings: {
+              selectedIndex: 4,
+              generators: [
+                { kind: 'uniform' },
+                { kind: 'linear', direction: 0 },
+                { kind: 'triangle' },
+                {
+                  kind: 'exponential',
+                  direction: 2,
+                  lambda: 0.5,
+                  lambdaTableEnabled: true,
+                  lambdaTable: table,
+                },
+                {
+                  kind: 'gaussian',
+                  sigma: 0.1,
+                  mu: 0.5,
+                  sigmaTableEnabled: false,
+                  muTableEnabled: true,
+                  sigmaTable: table,
+                  muTable: table,
+                },
+                {
+                  kind: 'cauchy',
+                  alpha: 0.1,
+                  mu: 0.5,
+                  alphaTableEnabled: true,
+                  muTableEnabled: false,
+                  alphaTable: table,
+                  muTable: table,
+                },
+                {
+                  kind: 'beta',
+                  a: 0.1,
+                  b: 0.1,
+                  aTableEnabled: false,
+                  bTableEnabled: true,
+                  aTable: table,
+                  bTable: table,
+                },
+                {
+                  kind: 'weibull',
+                  s: 0.5,
+                  t: 2,
+                  sTableEnabled: true,
+                  tTableEnabled: false,
+                  sTable: table,
+                  tTable: table,
+                },
+              ],
+            },
+          },
+        ];
+        const settings = {
+          ...content.settings,
+          parameters: [
+            ...content.settings.parameters,
+            level,
+            ...generators.map((generator) => ({ name: generator.kind, generator, visible: true })),
+          ],
+        };
+        project.applySoundObject({
+          ...patch,
+          op: { type: 'setContent', content: { kind: 'jMask', settings } },
+        });
         // @ts-expect-error decimal seeds are represented as strings, not numbers
         content.settings.seed = 5;
-        // @ts-expect-error generators must be supported by the portable model
-        content.settings.parameters[0].generator = { kind: 'oscillator' };
+        // @ts-expect-error oscillators require their full authored settings
+        level.generator = { kind: 'oscillator' };
+        // @ts-expect-error tables require named points rather than positional coordinates
+        table.points.push([0.5, 0.75]);
+        // @ts-expect-error accumulator state belongs to the detached generator run
+        level.accumulator = { ...level.accumulator!, runningValue: 0 };
+        // @ts-expect-error stateless distributions carry no extra settings
+        const invalidSlot: JMaskDistribution = { kind: 'triangle', direction: 1 };
+        void invalidSlot;
       }
       if (content.kind === 'trackerObject') {
         const track = content.grid.tracks[0];

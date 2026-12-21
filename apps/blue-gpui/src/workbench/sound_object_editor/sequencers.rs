@@ -13,13 +13,11 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Field {
     Seed,
     ParameterName(usize),
-    Constant(usize),
-    RandomMin(usize),
-    RandomMax(usize),
+    JMask(jmask::Key),
     Steps,
     StepsPerBeat,
     TrackName(usize),
@@ -51,21 +49,33 @@ impl DraftField {
 pub(super) struct State {
     pub(super) binding: Rc<SoundObjectBinding>,
     fields: Vec<DraftField>,
+    jmask: Option<jmask::Draft>,
     track_properties: Option<usize>,
     tracker_scroll: UniformListScrollHandle,
 }
 
 impl State {
     pub(super) fn changed(&self, cx: &App) -> bool {
-        self.fields.iter().any(|field| field.changed(cx))
+        self.jmask.as_ref().is_some_and(|draft| draft.changed)
+            || self.fields.iter().any(|field| field.changed(cx))
     }
 
     fn field(&self, key: Field) -> Option<&DraftField> {
+        if let Some(draft) = &self.jmask {
+            return draft
+                .field_index(key)
+                .and_then(|index| self.fields.get(index));
+        }
         self.fields.iter().find(|field| field.key == key)
     }
 
     fn content(&self, cx: &App) -> Result<SoundObjectContent, String> {
-        let mut content = self.binding.content.clone();
+        let mut content = match &self.jmask {
+            Some(draft) => SoundObjectContent::JMask {
+                settings: draft.settings.clone(),
+            },
+            None => self.binding.content.clone(),
+        };
         for field in &self.fields {
             if field.input.read(cx).is_composing() {
                 return Err("Finish composing the field first.".into());
@@ -153,11 +163,14 @@ impl SoundObjectEditor {
             .then_some(last.track_properties)
             .flatten()
         });
-        let (fields, track_properties) = match &binding.content {
-            SoundObjectContent::JMask { settings } => (jmask::fields(settings), None),
+        let (fields, jmask, track_properties) = match &binding.content {
+            SoundObjectContent::JMask { settings } => {
+                let mut draft = jmask::Draft::new(settings.clone(), false);
+                (draft.fields(), Some(draft), None)
+            }
             SoundObjectContent::TrackerObject { grid } => {
                 let track = track_properties.filter(|&index| index < grid.tracks.len());
-                (tracker::fields(grid, track), track)
+                (tracker::fields(grid, track), None, track)
             }
             _ => unreachable!("sequencer binding"),
         };
@@ -169,6 +182,7 @@ impl SoundObjectEditor {
                 .map(|(key, value)| Self::sequence_input(key, value, window, cx))
                 .collect(),
             track_properties,
+            jmask,
             tracker_scroll: previous
                 .map_or_else(UniformListScrollHandle::new, |last| last.tracker_scroll),
         });
@@ -321,9 +335,9 @@ impl SoundObjectEditor {
         let dirty = state.changed(cx);
         let changes = self.sequence_controls(&scope, editable, dirty, cx);
         match &state.binding.content {
-            SoundObjectContent::JMask { settings } => {
+            SoundObjectContent::JMask { .. } => {
                 let test = scope.clone().map(TestScope::Content);
-                self.jmask_view(settings, state, scope, editable, changes, cx)
+                self.jmask_view(state, scope, editable, dirty, changes, cx)
                     .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                         if test_shortcut(&event.keystroke)
                             && let Some(scope) = &test
@@ -357,6 +371,7 @@ impl SoundObjectEditor {
             .when(dirty, |row| {
                 row.child(
                     button("sequencer-apply", "Apply")
+                        .debug_selector(|| "sequencer-apply".into())
                         .disabled(!editable)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             if let Some(scope) = &apply

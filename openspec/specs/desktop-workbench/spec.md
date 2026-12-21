@@ -2318,3 +2318,17 @@ Blue SHALL maintain one playback owner when starting or interrupting a selection
 
 - **WHEN** the user stops during preparation or performance
 - **THEN** no late preparation may restart playback or retain active voices
+
+### Requirement: JMask generator and modifier controls
+
+Blue SHALL expose generator-specific settings, applicable modifiers and tables from the parameter row.
+
+#### Scenario: Generator controls
+
+- **WHEN** the composer chooses a generator
+- **THEN** its applicable parameters and modifiers can be edited
+
+#### Scenario: Preview
+
+- **WHEN** a valid draft changes a value
+- **THEN** Test samples it without committing the edit

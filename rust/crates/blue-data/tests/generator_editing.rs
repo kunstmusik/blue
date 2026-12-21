@@ -83,6 +83,7 @@ fn jmask_edits_change_generation_and_preserve_redo_on_invalid_or_noop_requests()
             min: 200.,
             max: 400.,
         },
+        ..JMaskParameter::default()
     });
     let op = patch(
         &doc,
@@ -127,7 +128,7 @@ fn jmask_edits_change_generation_and_preserve_redo_on_invalid_or_noop_requests()
             .unwrap()
             .is_none()
     );
-    settings.seed = "9007199254740992".into();
+    settings.seed = "9223372036854775808".into();
     let op = patch(
         &doc,
         &target,
@@ -149,6 +150,130 @@ fn jmask_edits_change_generation_and_preserve_redo_on_invalid_or_noop_requests()
     assert_eq!(doc.revision(), revision);
     doc.replay(&undo.inverse).unwrap();
     assert_eq!(xml(&doc), stored);
+}
+
+#[test]
+fn jmask_modifiers_and_tables_are_an_atomic_replayable_edit() {
+    use blue_data::project::{JMaskAccumulator, JMaskMask, JMaskQuantizer, JMaskTable};
+    let mut doc = load(PROJECT);
+    let target = create(&mut doc, ObjectPropertiesKind::JMask);
+    let before = xml(&doc);
+    let saved = doc.history_state();
+    let Content::JMask { mut settings } = doc.sound_object_content(&target).unwrap() else {
+        panic!()
+    };
+    settings.parameters.push(JMaskParameter {
+        name: "Frequency".into(),
+        generator: JMaskGenerator::oscillator(),
+        mask: Some(Box::new(JMaskMask {
+            low: 100.,
+            high: 500.,
+            high_table_enabled: true,
+            enabled: true,
+            high_table: JMaskTable::with_endpoints(300., 500., 500., 300.),
+            ..Default::default()
+        })),
+        quantizer: Some(Box::new(JMaskQuantizer {
+            enabled: true,
+            grid_size: 10.,
+            ..Default::default()
+        })),
+        accumulator: Some(Box::new(JMaskAccumulator {
+            enabled: true,
+            initial_value: 50.,
+            ..Default::default()
+        })),
+        ..Default::default()
+    });
+    let op = patch(
+        &doc,
+        &target,
+        Content::JMask {
+            settings: settings.clone(),
+        },
+    );
+    let forward = doc
+        .submit(ProjectOperation::SoundObject(op))
+        .unwrap()
+        .unwrap();
+    let after = xml(&doc);
+    let notes = doc.test_score_object(&target).unwrap();
+    assert!(!notes.is_empty());
+    assert_ne!(doc.history_state(), saved);
+    let reopened = load(&after);
+    assert_eq!(xml(&reopened), after);
+    assert_eq!(doc.to_csd().unwrap(), reopened.to_csd().unwrap());
+    let back = doc.replay(&forward.inverse).unwrap();
+    assert_eq!(doc.history_state(), saved);
+    assert_eq!(xml(&doc), before);
+    let rev = doc.revision();
+    settings.parameters[3]
+        .mask
+        .as_mut()
+        .unwrap()
+        .high_table
+        .points
+        .reverse();
+    let op = patch(&doc, &target, Content::JMask { settings });
+    assert_eq!(
+        doc.submit(ProjectOperation::SoundObject(op)).unwrap_err(),
+        EditError::InvalidJMaskGenerator
+    );
+    assert_eq!(doc.revision(), rev);
+    doc.replay(&back.inverse).unwrap();
+    assert_eq!(xml(&doc), after);
+    assert_eq!(doc.test_score_object(&target).unwrap(), notes);
+}
+
+#[test]
+fn nested_jmask_refuses_an_unreopenable_probability_table_and_preserves_redo() {
+    let opening = r#"<soundObject type="PolyObject"><soundLayer>"#.repeat(27);
+    let closing = "</soundLayer></soundObject>".repeat(27);
+    let mut doc = load(&format!(
+        r#"<blueData><score><soundObject type="PolyObject"><soundLayer>
+        {opening}<soundObject type="JMask"/>{closing}
+    </soundLayer></soundObject></score></blueData>"#
+    ));
+    let timeline = doc.keyed_score_timeline();
+    let mut item = &timeline[0].layers[0].objects[0];
+    for _ in 0..27 {
+        item = &item.layers[0].objects[0];
+    }
+    let target = item.key.to_opaque_id();
+    let before = xml(&doc);
+    let Content::JMask { mut settings } = doc.sound_object_content(&target).unwrap() else {
+        panic!()
+    };
+    settings.seed = i64::MIN.to_string();
+    let op = patch(
+        &doc,
+        &target,
+        Content::JMask {
+            settings: settings.clone(),
+        },
+    );
+    let edit = doc
+        .submit(ProjectOperation::SoundObject(op))
+        .unwrap()
+        .unwrap();
+    let expected = xml(&doc);
+    let undo = doc.replay(&edit.inverse).unwrap();
+    let rev = doc.revision();
+    settings.parameters.push(JMaskParameter {
+        generator: JMaskGenerator::Probability {
+            settings: Default::default(),
+        },
+        ..Default::default()
+    });
+    let op = patch(&doc, &target, Content::JMask { settings });
+    assert_eq!(
+        doc.submit(ProjectOperation::SoundObject(op)).unwrap_err(),
+        EditError::JMaskXmlLimit
+    );
+    assert_eq!(doc.revision(), rev);
+    assert_eq!(xml(&doc), before);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(xml(&doc), expected);
 }
 
 #[test]

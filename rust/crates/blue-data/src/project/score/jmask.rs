@@ -1,15 +1,18 @@
 //! Deterministic JMask generation, following the TypeScript generator order.
-//! Only inactive default modifiers are accepted. Compare them structurally so
-//! customized values are never replaced by defaults during a save.
+mod generators;
+mod modifiers;
+mod probability;
+mod tables;
+use editing::JMaskParameter as Parameter;
+use generators::{Draws, GeneratorRun, JMaskGenerator};
+use modifiers::{JMaskAccumulator, JMaskMask, JMaskQuantizer};
 pub(in crate::project) mod editing;
 
 use super::super::{
     CompileError, blue_number,
     xml::{double, number},
 };
-use super::{Element, MAX_SAFE_INTEGER, Result, Writer};
-const CONSTANT: &str = "blue.soundObject.jmask.Constant";
-const RANDOM: &str = "blue.soundObject.jmask.Random";
+use super::{Element, Result, Writer};
 const PATH: &str = "/blueData/score/soundObject/field";
 #[derive(Clone, Debug)]
 pub(super) struct JMask {
@@ -18,74 +21,6 @@ pub(super) struct JMask {
     mode: i64,
     fields: Vec<Parameter>,
 }
-#[derive(Clone, Debug)]
-struct Parameter {
-    name: String,
-    visible: bool,
-    generator: Generator,
-}
-#[derive(Clone, Debug)]
-enum Generator {
-    Constant(f64),
-    Random(f64, f64),
-}
-
-fn table(w: &mut Writer, id: &str, minimum: &str, first: &str) {
-    w.open("table", &[("tableId", id)]);
-    w.leaf("min", minimum);
-    w.leaf("max", "1.0");
-    w.leaf("interpolationType", 1);
-    w.leaf("interpolation", "0.0");
-    w.open("points", &[]);
-    w.empty("point", &[("time", "0"), ("value", first)]);
-    w.empty("point", &[("time", "1"), ("value", "0.5")]);
-    w.close("points");
-    w.close("table");
-}
-fn quantizer(w: &mut Writer) {
-    w.open("quantizer", &[]);
-    w.leaf("gridSize", "1.0");
-    w.leaf("strength", "1.0");
-    w.leaf("offset", "0.0");
-    for tag in [
-        "gridSizeTableEnabled",
-        "strengthTableEnabled",
-        "offsetTableEnabled",
-        "enabled",
-    ] {
-        w.leaf(tag, false);
-    }
-    table(w, "gridSizeTable", "5e-324", "1");
-    table(w, "strengthTable", "0.0", "1");
-    table(w, "offsetTable", "0.0", "0");
-    w.close("quantizer");
-}
-fn accumulator(w: &mut Writer) {
-    w.open("accumulator", &[]);
-    table(w, "highTable", "0.0", "0.5");
-    table(w, "lowTable", "0.0", "0.5");
-    w.leaf("highTableEnabled", false);
-    w.leaf("lowTableEnabled", false);
-    w.leaf("mode", 0);
-    w.leaf("low", "0.0");
-    w.leaf("high", "1.0");
-    w.leaf("initialValue", "0.0");
-    w.leaf("enabled", false);
-    w.close("accumulator");
-}
-fn default_modifier(write: fn(&mut Writer)) -> Result<Element> {
-    let mut w = Writer::default();
-    write(&mut w);
-    Element::parse(&w.finish())
-}
-fn same(a: &Element, b: &Element) -> bool {
-    a.name == b.name
-        && a.attributes == b.attributes
-        && a.content.trim() == b.content.trim()
-        && a.children.len() == b.children.len()
-        && a.children.iter().zip(&b.children).all(|(l, r)| same(l, r))
-}
-
 impl JMask {
     fn default_parameters() -> Vec<Parameter> {
         ["Instrument ID", "Start", "Duration"]
@@ -93,7 +28,8 @@ impl JMask {
             .map(|name| Parameter {
                 name: name.into(),
                 visible: true,
-                generator: Generator::Constant(1.),
+                generator: JMaskGenerator::Constant { value: 1. },
+                ..Parameter::default()
             })
             .collect()
     }
@@ -101,7 +37,7 @@ impl JMask {
     pub fn read(n: &Element) -> Result<Self> {
         let seed = n
             .one("seed")
-            .map(|f| f.integer(-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER))
+            .map(|f| f.integer(i64::MIN, i64::MAX))
             .transpose()?
             .unwrap_or(0);
         let seed_used = n.bool_or("seedUsed", false)?;
@@ -113,40 +49,17 @@ impl JMask {
         let mut fields = vec![];
         if let Some(field) = n.one("field") {
             field.shape(&[], &["parameter"], &["parameter"])?;
-            let q = default_modifier(quantizer)?;
-            let a = default_modifier(accumulator)?;
             for p in &field.children {
                 p.shape(
                     &["name", "visible"],
-                    &["generator", "accumulator", "quantizer"],
+                    &["generator", "mask", "quantizer", "accumulator"],
                     &[],
                 )?;
-                let g = p.required("generator")?;
-                let generator = match g.require_attr("type")? {
-                    CONSTANT => {
-                        g.shape(&["type"], &["value"], &[])?;
-                        Generator::Constant(
-                            g.one("value")
-                                .map(Element::number)
-                                .transpose()?
-                                .unwrap_or(1.),
-                        )
-                    }
-                    RANDOM => {
-                        g.shape(&["type"], &["min", "max"], &[])?;
-                        Generator::Random(
-                            g.one("min").map(Element::number).transpose()?.unwrap_or(0.),
-                            g.one("max").map(Element::number).transpose()?.unwrap_or(1.),
-                        )
-                    }
-                    _ => return Err(g.unsupported("this JMask generator")),
-                };
-                if p.one("accumulator").is_some_and(|m| !same(m, &a))
-                    || p.one("quantizer").is_some_and(|m| {
-                        !matches!(generator, Generator::Random(..)) || !same(m, &q)
-                    })
+                let generator = JMaskGenerator::read(p.required("generator")?)?;
+                if p.one("mask").is_some() && !generator.supports_mask()
+                    || p.one("quantizer").is_some() && !generator.supports_quantizer()
                 {
-                    return Err(p.unsupported("custom JMask modifiers"));
+                    return Err(p.unsupported("modifiers incompatible with this JMask generator"));
                 }
                 fields.push(Parameter {
                     name: p.attr("name").unwrap_or_default().into(),
@@ -156,6 +69,24 @@ impl JMask {
                         .transpose()?
                         .unwrap_or(true),
                     generator,
+                    mask: p
+                        .one("mask")
+                        .map(JMaskMask::read)
+                        .transpose()?
+                        .filter(|v| v != &JMaskMask::default())
+                        .map(Box::new),
+                    quantizer: p
+                        .one("quantizer")
+                        .map(JMaskQuantizer::read)
+                        .transpose()?
+                        .filter(|v| v != &JMaskQuantizer::default())
+                        .map(Box::new),
+                    accumulator: p
+                        .one("accumulator")
+                        .map(JMaskAccumulator::read)
+                        .transpose()?
+                        .filter(|v| v != &JMaskAccumulator::default())
+                        .map(Box::new),
                 });
             }
         } else {
@@ -178,26 +109,24 @@ impl JMask {
         w.leaf("seedUsed", self.seed_used);
         w.leaf("seed", self.seed);
         w.open("field", &[]);
+        let defaults = (
+            JMaskMask::default(),
+            JMaskQuantizer::default(),
+            JMaskAccumulator::default(),
+        );
         for p in &self.fields {
             w.open(
                 "parameter",
                 &[("visible", &p.visible.to_string()), ("name", &p.name)],
             );
-            match p.generator {
-                Generator::Constant(v) => {
-                    w.open("generator", &[("type", CONSTANT)]);
-                    w.leaf("value", double(v));
-                    w.close("generator");
-                }
-                Generator::Random(min, max) => {
-                    w.open("generator", &[("type", RANDOM)]);
-                    w.leaf("min", double(min));
-                    w.leaf("max", double(max));
-                    w.close("generator");
-                    quantizer(w);
-                }
+            p.generator.write(w);
+            if p.generator.supports_mask() {
+                p.mask.as_deref().unwrap_or(&defaults.0).write(w);
             }
-            accumulator(w);
+            if p.generator.supports_quantizer() {
+                p.quantizer.as_deref().unwrap_or(&defaults.1).write(w);
+            }
+            p.accumulator.as_deref().unwrap_or(&defaults.2).write(w);
             w.close("parameter");
         }
         w.close("field");
@@ -207,27 +136,32 @@ impl JMask {
         duration: f64,
         limit: usize,
     ) -> std::result::Result<String, CompileError> {
-        // java.util.Random's 48-bit recurrence. A nextDouble consumes two draws.
-        let mut state = (self.seed as u64) ^ 0x5deece66d;
-        let mut draw = |bits: u32| -> u64 {
-            state = state.wrapping_mul(0x5deece66d).wrapping_add(11) & ((1 << 48) - 1);
-            state >> (48 - bits)
-        };
-        let mut value = |i: usize| match self.fields[i].generator {
-            Generator::Constant(v) => Ok(v),
-            Generator::Random(min, max) => {
-                if !self.seed_used {
-                    return Err(CompileError::new(
-                        PATH,
-                        "Random JMask generation requires a seed.",
-                    ));
-                }
-                let unit = ((draw(26) << 27) + draw(27)) as f64 / (1u64 << 53) as f64;
-                let v = min + (max - min) * unit;
-                if !v.is_finite() {
-                    return Err(CompileError::new(PATH, "JMask generator overflow."));
-                }
+        if matches!(self.fields[1].generator, JMaskGenerator::Constant { value } if value <= 0.) {
+            return Err(CompileError::new(PATH, "JMask step must be positive."));
+        }
+        let mut rng = Draws::new(self.seed_used.then_some(self.seed));
+        let mut runs = self
+            .fields
+            .iter()
+            .map(|field| (GeneratorRun::new(&field.generator), None))
+            .collect::<Vec<_>>();
+        let mut value = |i: usize, time: f64| -> std::result::Result<f64, CompileError> {
+            let param = &self.fields[i];
+            let (generator, state) = &mut runs[i];
+            let mut v = generator.sample(time, duration, self.mode, &mut rng)?;
+            if let Some(mask) = &param.mask {
+                v = mask.value(time, duration, v);
+            }
+            if let Some(quantizer) = &param.quantizer {
+                v = quantizer.value(time, duration, v);
+            }
+            if let Some(accumulator) = &param.accumulator {
+                v = accumulator.value(time, duration, v, state);
+            }
+            if v.is_finite() {
                 Ok(v)
+            } else {
+                Err(CompileError::new(PATH, "JMask modifier overflow."))
             }
         };
         let mut start = 0.;
@@ -252,7 +186,7 @@ impl JMask {
                     "JMask exceeds the field expansion limit.",
                 ));
             }
-            let instrument = value(0)?.max(1.);
+            let instrument = value(0, start)?.max(1.);
             score.push('i');
             score.push_str(&number(if self.mode == 1 {
                 instrument.round()
@@ -262,7 +196,7 @@ impl JMask {
             score.push(' ');
             score.push_str(&beat);
             for i in 2..self.fields.len() {
-                let v = value(i)?;
+                let v = value(i, start)?;
                 score.push(' ');
                 if v < 0. {
                     score.push('-');
@@ -270,7 +204,7 @@ impl JMask {
                 score.push_str(&blue_number(v.abs()));
             }
             score.push('\n');
-            let step = value(1)?;
+            let step = value(1, start)?;
             if step <= 0. {
                 return Err(CompileError::new(PATH, "JMask step must be positive."));
             }
@@ -290,7 +224,7 @@ mod tests {
     #[test]
     fn wide_masks_have_a_cumulative_field_budget() {
         let mut mask = JMask::authored();
-        mask.fields[1].generator = Generator::Constant(0.001);
+        mask.fields[1].generator = JMaskGenerator::Constant { value: 0.001 };
         mask.fields.resize(1024, mask.fields[0].clone());
         assert!(
             mask.generate(4., 8192)

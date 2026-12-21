@@ -616,3 +616,7 @@ The Rust document owns key and velocity mapping, Scala tuning and the two litera
 ## Phase 104 Blue Live workspace
 
 Native model tests cover reversible grid and saved-set edits, stable IDs, detached copying, blank historical cells, note ordering, ties, relative fields and rejection of mixed unsupported batches. Each target in `pnpm rust:verify` compares the Live authoring and trigger fixture against the TypeScript implementation. The ordinary Score CSD stays independent of Live cell edits. XML and project content survive reload. Undo history remains in memory.
+
+## Phase 135 JMask parameters
+
+The typed JMask payload accepts all six generator families, eight ordered distribution slots, modifier settings and point arrays. Seed travels as signed decimal text. Omitted optional modifiers indicate defaults. Explicit null, positional structs, unknown members and incompatible modifiers fail. The native tests and 91 Node WASM tests exercise edits, generated text, undo, redo, stale and bad requests and no-op cases. An independent review exposed publication past the XML depth ceiling. A nested Probability edit now fails before history publication, retains the prior document and revision, and leaves the previous redo valid. Whole-project XML validation on changed generator edits follows Tracker’s existing rollback approach.

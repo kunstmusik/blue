@@ -91,7 +91,8 @@ pub use score::automation_range::{
     AutomationRangeTransform, AutomationScaleEdge,
 };
 pub use score::jmask::editing::{
-    JMaskContent, JMaskGenerationMode, JMaskGenerator, JMaskParameter,
+    JMaskAccumulator, JMaskContent, JMaskDistribution, JMaskGenerationMode, JMaskGenerator,
+    JMaskMask, JMaskParameter, JMaskProbability, JMaskQuantizer, JMaskTable, JMaskTablePoint,
 };
 pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
 pub use score::line_editing::{NamedScoreLine, ScoreLine, ScoreLinePoint, ZakScoreLine};

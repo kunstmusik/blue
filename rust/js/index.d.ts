@@ -1105,19 +1105,148 @@ export interface ZakScoreLine {
 
 export type JMaskGenerationMode = 'legacy' | 'current';
 
+export interface JMaskTablePoint {
+  time: number;
+  value: number;
+}
+
+export interface JMaskTable {
+  min: number;
+  max: number;
+  /** Steps, shaped, or cosine interpolation, respectively. */
+  interpolationType: 0 | 1 | 2;
+  interpolation: number;
+  /** Ordered by time. Same-time points retain their authored order. */
+  points: JMaskTablePoint[];
+}
+
+export interface JMaskMask {
+  high: number;
+  low: number;
+  mapValue: number;
+  highTableEnabled: boolean;
+  lowTableEnabled: boolean;
+  highTable: JMaskTable;
+  lowTable: JMaskTable;
+  enabled: boolean;
+}
+
+export interface JMaskQuantizer {
+  gridSize: number;
+  strength: number;
+  offset: number;
+  gridSizeTableEnabled: boolean;
+  strengthTableEnabled: boolean;
+  offsetTableEnabled: boolean;
+  gridSizeTable: JMaskTable;
+  strengthTable: JMaskTable;
+  offsetTable: JMaskTable;
+  enabled: boolean;
+}
+
+export interface JMaskAccumulator {
+  highTable: JMaskTable;
+  lowTable: JMaskTable;
+  highTableEnabled: boolean;
+  lowTableEnabled: boolean;
+  /** Accumulate, limit, mirror, or wrap, respectively. */
+  mode: 0 | 1 | 2 | 3;
+  low: number;
+  high: number;
+  initialValue: number;
+  enabled: boolean;
+}
+
+export type JMaskDistribution =
+  | { kind: 'uniform' }
+  | { kind: 'linear'; direction: 0 | 1 }
+  | { kind: 'triangle' }
+  | {
+      kind: 'exponential';
+      direction: 0 | 1 | 2;
+      lambda: number;
+      lambdaTableEnabled: boolean;
+      lambdaTable: JMaskTable;
+    }
+  | {
+      kind: 'gaussian';
+      sigma: number;
+      mu: number;
+      sigmaTableEnabled: boolean;
+      muTableEnabled: boolean;
+      sigmaTable: JMaskTable;
+      muTable: JMaskTable;
+    }
+  | {
+      kind: 'cauchy';
+      alpha: number;
+      mu: number;
+      alphaTableEnabled: boolean;
+      muTableEnabled: boolean;
+      alphaTable: JMaskTable;
+      muTable: JMaskTable;
+    }
+  | {
+      kind: 'beta';
+      a: number;
+      b: number;
+      aTableEnabled: boolean;
+      bTableEnabled: boolean;
+      aTable: JMaskTable;
+      bTable: JMaskTable;
+    }
+  | {
+      kind: 'weibull';
+      s: number;
+      t: number;
+      sTableEnabled: boolean;
+      tTableEnabled: boolean;
+      sTable: JMaskTable;
+      tTable: JMaskTable;
+    };
+
+export interface JMaskProbability {
+  selectedIndex: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  /** All eight settings in the order declared by JMaskDistribution. */
+  generators: JMaskDistribution[];
+}
+
 export type JMaskGenerator =
   | { kind: 'constant'; value: number }
-  | { kind: 'random'; min: number; max: number };
+  | { kind: 'random'; min: number; max: number }
+  | {
+      kind: 'oscillator';
+      oscillatorType: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+      phaseInit: number;
+      frequency: number;
+      freqTableEnabled: boolean;
+      freqTable: JMaskTable;
+      exponent: number;
+    }
+  | { kind: 'segment'; table: JMaskTable }
+  | {
+      kind: 'itemList';
+      listType: 0 | 1 | 2 | 3;
+      index: number;
+      direction: 0 | 1;
+      listItems: number[];
+    }
+  | { kind: 'probability'; settings: JMaskProbability };
 
 export interface JMaskParameter {
   name: string;
   visible: boolean;
   generator: JMaskGenerator;
+  /** Available for oscillators and probability generators. */
+  mask?: JMaskMask;
+  /** Available for random, oscillator, segment, and probability generators. */
+  quantizer?: JMaskQuantizer;
+  accumulator?: JMaskAccumulator;
 }
 
 export interface JMaskContent {
   seedUsed: boolean;
-  /** Decimal safe-integer text. */
+  /** Signed 64-bit decimal text. */
   seed: string;
   generationMode: JMaskGenerationMode;
   parameters: JMaskParameter[];

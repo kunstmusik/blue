@@ -1109,6 +1109,91 @@ fn jmask_creation_and_existing_block_reopen_a_scoped_draft(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn jmask_generator_and_modifier_controls_stage_one_reversible_draft(cx: &mut TestAppContext) {
+    use blue_data::project::{JMaskGenerator, SoundObjectContent};
+
+    let (_dir, _, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down down down enter",
+    );
+    let initial = cx.read(|cx| selected_content(&project, cx));
+
+    let switch = |view: &mut VisualTestContext| {
+        click(view, "jmask-generator-0");
+        click(view, "jmask-generator-0-Item List");
+    };
+    click(&mut view, "jmask-generator-0");
+    click(&mut view, "jmask-generator-0-Probability");
+    click(&mut view, "jmask-use-seed");
+    replace_field(&mut view, "jmask-seed", "13");
+    click(&mut view, "sequencer-test");
+    assert!(view.debug_bounds("generated-score-preview").is_some());
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    choose(&mut view, "escape");
+    click(&mut view, "sequencer-cancel");
+    assert!(view.debug_bounds("jmask-seed").is_none());
+
+    switch(&mut view);
+    replace_field(&mut view, "jmask-generator-items-item-0-0", "2");
+    click(&mut view, "sequencer-test");
+    click(&mut view, "generated-score-preview");
+    choose(
+        &mut view,
+        if cfg!(target_os = "macos") {
+            "cmd-a cmd-c"
+        } else {
+            "ctrl-a ctrl-c"
+        },
+    );
+    let preview = cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert!(
+        preview
+            .lines()
+            .next()
+            .is_some_and(|line| line.starts_with("i2\t")),
+        "{preview}"
+    );
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    choose(&mut view, "escape");
+    click(&mut view, "sequencer-cancel");
+    assert!(view.debug_bounds("jmask-value-0").is_some());
+
+    switch(&mut view);
+    replace_field(&mut view, "jmask-generator-items-item-0-0", "2");
+    click(&mut view, "jmask-accumulator-accumulator-0");
+    click(&mut view, "sequencer-apply");
+    let applied = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(applied.revision, initial.revision + 1);
+    assert_eq!(applied.target, initial.target);
+    let SoundObjectContent::JMask { settings } = &applied.content else {
+        panic!("JMask");
+    };
+    let JMaskGenerator::ItemList { list_items, .. } = &settings.parameters[0].generator else {
+        panic!("Item list");
+    };
+    assert_eq!(list_items, &[2.]);
+    assert!(settings.parameters[0].accumulator.as_ref().unwrap().enabled);
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        initial.content
+    );
+
+    switch(&mut view);
+    click(&mut view, "sequencer-cancel");
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        applied.content
+    );
+}
+
+#[gpui::test]
 fn tracker_grid_retains_prior_cells_through_undo_and_reopen(cx: &mut TestAppContext) {
     use blue_data::project::SoundObjectContent;
 

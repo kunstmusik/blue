@@ -276,3 +276,9 @@ Compared the selection and test paths in Electron’s `main/audition-score-objec
 The portable tests include 17 selection cases and 9 preview cases. They cover muted paths, offsets, omitted and clipped repeats, classic overhang, invalid spans, whole-group selection with an 8,192-note child expansion, nested late events and original document preservation. Two nonempty Zak lines inside a PolyObject produce private tables 1 and 2 on each Test, independent of the project. Preview has an empty arrangement for Machine resources. The portable verification suite also checks native, Node WASM and Chromium WASM XML and CSD baselines. These desktop selection operations use the Rust API. No new WASM command was introduced.
 
 Transformed media and Zak resource guards still apply. A preview that requires an unavailable runtime or unsupported script combination fails explicitly.
+
+## Phase 135 JMask parameters
+
+Compared @blue/data’s JMask field order, oscillator phase, distributions, table interpolation, mask, quantizer and accumulator behavior with generated events. The full portable suite passed 368 CSD comparisons on each of native, Node WASM and Chromium WASM. In the opt-in Blue Engine audio harness the isolated Segment project yielded identical offline PCM from TypeScript, native and WASM CSD, 176,400 frames with peak 6,554. No physical audio was used.
+
+Review reproduced a legacy duplicated frequency endpoint changing a saw value from 0 to 0.5. The phase calculation now uses the last endpoint rule with a live regression case. A separate stream handles Heap permutations so they never shift seeded timing and pitch draws. Electron uses Math.random for Heap, so its exact ordering is intentionally outside deterministic comparisons. Rust requires a seed for random draws and rejects invalid steps, nonfinite output, exhausted rejection sampling and expansion over budget. It never emits a truncated partial result.

@@ -1,30 +1,86 @@
+mod form;
+#[cfg(test)]
+mod tests;
+
 use super::*;
 use blue_data::project::{JMaskContent, JMaskGenerationMode, JMaskGenerator, JMaskParameter};
+pub(super) use form::Key;
+use form::{Control, Edit, Kind, Pages};
 use gpui_kit::component::{
     checkbox::Checkbox,
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-pub(super) fn fields(settings: &JMaskContent) -> Vec<(Field, String)> {
-    let mut fields = vec![(Field::Seed, settings.seed.clone())];
-    for (index, parameter) in settings
-        .parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.visible)
-    {
-        fields.push((Field::ParameterName(index), parameter.name.clone()));
-        match parameter.generator {
-            JMaskGenerator::Constant { value } => {
-                fields.push((Field::Constant(index), value.to_string()))
-            }
-            JMaskGenerator::Random { min, max } => {
-                fields.push((Field::RandomMin(index), min.to_string()));
-                fields.push((Field::RandomMax(index), max.to_string()));
-            }
+use std::collections::HashMap;
+
+pub(super) struct Draft {
+    pub settings: JMaskContent,
+    controls: Vec<Vec<Control>>,
+    indices: HashMap<Field, usize>,
+    pages: Pages,
+    pub changed: bool,
+}
+
+impl Draft {
+    pub fn new(settings: JMaskContent, changed: bool) -> Self {
+        Self::with_pages(settings, Pages::new(), changed)
+    }
+
+    fn with_pages(mut settings: JMaskContent, pages: Pages, changed: bool) -> Self {
+        let controls = settings
+            .parameters
+            .iter_mut()
+            .enumerate()
+            .map(|(index, parameter)| {
+                if parameter.visible {
+                    form::controls(index, parameter, &pages)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        Self {
+            settings,
+            controls,
+            indices: HashMap::new(),
+            pages,
+            changed,
         }
     }
-    fields
+
+    pub fn fields(&mut self) -> Vec<(Field, String)> {
+        let mut fields = vec![(Field::Seed, self.settings.seed.clone())];
+        for (index, parameter) in self
+            .settings
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.visible)
+        {
+            fields.push((Field::ParameterName(index), parameter.name.clone()));
+            collect_fields(&self.controls[index], &mut fields);
+        }
+        self.indices = fields
+            .iter()
+            .enumerate()
+            .map(|(i, (key, _))| (*key, i))
+            .collect();
+        fields
+    }
+
+    pub fn field_index(&self, key: Field) -> Option<usize> {
+        self.indices.get(&key).copied()
+    }
+}
+
+fn collect_fields(controls: &[Control], fields: &mut Vec<(Field, String)>) {
+    for control in controls {
+        match &control.kind {
+            Kind::Text(value) => fields.push((Field::JMask(control.key), value.clone())),
+            Kind::Row(children) | Kind::Section(children) => collect_fields(children, fields),
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn write_field(
@@ -32,13 +88,6 @@ pub(super) fn write_field(
     key: Field,
     text: &str,
 ) -> Result<(), String> {
-    let generator_number = || {
-        text.trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| "Enter a finite number for the generator.".to_owned())
-    };
     match key {
         Field::Seed => {
             settings.seed = text
@@ -47,23 +96,14 @@ pub(super) fn write_field(
                 .map_err(|_| "Enter an integer for the JMask seed.")?
                 .to_string();
         }
-        Field::ParameterName(index) => settings.parameters[index].name = text.into(),
-        Field::Constant(index) => {
-            settings.parameters[index].generator = JMaskGenerator::Constant {
-                value: generator_number()?,
-            };
+        Field::ParameterName(index) => {
+            settings
+                .parameters
+                .get_mut(index)
+                .ok_or("The JMask parameter changed.")?
+                .name = text.into();
         }
-        Field::RandomMin(index) | Field::RandomMax(index) => {
-            let JMaskGenerator::Random { min, max } = &mut settings.parameters[index].generator
-            else {
-                return Err("The JMask generator changed.".into());
-            };
-            if matches!(key, Field::RandomMin(_)) {
-                *min = generator_number()?;
-            } else {
-                *max = generator_number()?;
-            }
-        }
+        Field::JMask(key) => form::apply(settings, key, Edit::Text(text))?,
         _ => return Err("The JMask field changed.".into()),
     }
     Ok(())
@@ -106,14 +146,17 @@ fn apply_menu(
 impl SoundObjectEditor {
     pub(super) fn jmask_view(
         &self,
-        settings: &JMaskContent,
         state: &State,
         scope: Option<Scope>,
         editable: bool,
+        dirty: bool,
         controls: Div,
         cx: &Context<Self>,
     ) -> Div {
-        let buttons = editable && !state.changed(cx);
+        let buttons = editable && !dirty;
+        let draft = state.jmask.as_ref().expect("JMask draft");
+        let settings = &draft.settings;
+        let parameter_count = settings.parameters.len();
         let menu_scope = scope.clone();
         let owner = cx.weak_entity();
         let binding = state.binding.clone();
@@ -147,13 +190,11 @@ impl SoundObjectEditor {
             .debug_selector(|| "jmask-use-seed".into())
             .label("Seed")
             .checked(settings.seed_used)
-            .disabled(!buttons)
+            .disabled(!editable)
             .on_click(cx.listener(move |view, enabled: &bool, window, cx| {
                 if let Some(scope) = &seed_scope {
-                    view.change_sequence(scope, window, cx, |content| {
-                        if let SoundObjectContent::JMask { settings } = content {
-                            settings.seed_used = *enabled;
-                        }
+                    view.stage_jmask(scope, window, cx, |settings, _| {
+                        settings.seed_used = *enabled;
                         Ok(())
                     });
                 }
@@ -190,11 +231,7 @@ impl SoundObjectEditor {
                 if let Some(scope) = &add_scope {
                     view.change_sequence(scope, window, cx, |content| {
                         if let SoundObjectContent::JMask { settings } = content {
-                            settings.parameters.push(JMaskParameter {
-                                name: String::new(),
-                                visible: true,
-                                generator: JMaskGenerator::Constant { value: 1. },
-                            });
+                            settings.parameters.push(JMaskParameter::default());
                         }
                         Ok(())
                     });
@@ -242,137 +279,398 @@ impl SoundObjectEditor {
                             .enumerate()
                             .filter(|(_, p)| p.visible)
                             .map(|(index, parameter)| {
-                                parameter_row(
-                                    index, parameter, state, &scope, editable, buttons, cx,
-                                )
+                                Row {
+                                    index,
+                                    state,
+                                    scope: &scope,
+                                    editable,
+                                    parameter_count,
+                                    cx,
+                                }
+                                .render(parameter, &draft.controls[index])
                             }),
                     ),
             )
     }
 }
 
-fn parameter_row(
-    index: usize,
-    parameter: &JMaskParameter,
-    state: &State,
-    scope: &Option<Scope>,
-    editable: bool,
-    buttons: bool,
-    cx: &Context<SoundObjectEditor>,
-) -> Div {
-    let random = matches!(parameter.generator, JMaskGenerator::Random { .. });
-    let owner = cx.weak_entity();
-    let menu_scope = scope.clone();
-    let selector = button(
-        ("jmask-generator", index),
-        if random { "Random" } else { "Constant" },
-    )
-    .accessibility_label(format!("p{} generator", index + 1))
-    .disabled(!buttons)
-    .dropdown_menu(move |menu, _, _| {
-        let constant = apply_menu(
-            owner.clone(),
-            menu_scope.clone(),
-            "Constant",
-            Some(!random),
-            move |settings| {
-                if random {
-                    settings.parameters[index].generator = JMaskGenerator::Constant { value: 1. };
-                }
-            },
-        );
-        let random_item = apply_menu(
-            owner.clone(),
-            menu_scope.clone(),
-            "Random",
-            Some(random),
-            move |settings| {
-                if !random {
-                    // A positive floor prevents zero or negative time steps in p2.
-                    let min = if index == 1 { 0.5 } else { 0. };
-                    settings.parameters[index].generator = JMaskGenerator::Random { min, max: 1. };
-                }
-            },
-        );
-        let menu = menu.item(constant).item(random_item);
-        if index >= 3 {
-            menu.item(apply_menu(
-                owner.clone(),
-                menu_scope.clone(),
-                "Remove parameter",
-                None,
-                move |settings| {
-                    settings.parameters.remove(index);
-                },
-            ))
-        } else {
-            menu
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Generator {
+    Constant,
+    Random,
+    Oscillator,
+    Segment,
+    ItemList,
+    Probability,
+}
+
+impl Generator {
+    const ALL: [Self; 6] = [
+        Self::Constant,
+        Self::Random,
+        Self::Oscillator,
+        Self::Segment,
+        Self::ItemList,
+        Self::Probability,
+    ];
+
+    fn of(generator: &JMaskGenerator) -> Self {
+        match generator {
+            JMaskGenerator::Constant { .. } => Self::Constant,
+            JMaskGenerator::Random { .. } => Self::Random,
+            JMaskGenerator::Oscillator { .. } => Self::Oscillator,
+            JMaskGenerator::Segment { .. } => Self::Segment,
+            JMaskGenerator::ItemList { .. } => Self::ItemList,
+            JMaskGenerator::Probability { .. } => Self::Probability,
         }
-    });
-    let header = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(unit(6.))
-        .px(unit(6.))
-        .py(unit(2.))
-        .bg(rgb(palette::PANEL_HEADER))
-        .border_b_1()
-        .border_color(rgb(palette::BORDER))
-        .child(
-            div()
-                .font_weight(FontWeight::BOLD)
-                .child(format!("p{}", index + 1)),
-        )
-        .children(state.field(Field::ParameterName(index)).map(|field| {
-            div()
-                .w(unit(140.))
-                .child(input(field, "Parameter name", editable))
-        }))
-        .child(div().flex_1())
-        .child(selector);
-    div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .border_1()
-        .border_color(rgb(palette::BORDER))
-        .bg(rgb(palette::FIELD_BACKGROUND))
-        .child(header)
-        .child(
-            div()
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Constant => "Constant",
+            Self::Random => "Random",
+            Self::Oscillator => "Oscillator",
+            Self::Segment => "Segment",
+            Self::ItemList => "Item List",
+            Self::Probability => "Probability",
+        }
+    }
+
+    fn create(self, index: usize) -> JMaskGenerator {
+        match self {
+            Self::Constant => JMaskGenerator::Constant { value: 1. },
+            Self::Random => JMaskGenerator::Random {
+                min: if index == 1 { 0.5 } else { 0. },
+                max: 1.,
+            },
+            Self::Oscillator => JMaskGenerator::oscillator(),
+            Self::Segment => JMaskGenerator::Segment {
+                table: Default::default(),
+            },
+            Self::ItemList => JMaskGenerator::ItemList {
+                list_type: 0,
+                index: 0,
+                direction: 0,
+                list_items: vec![1.],
+            },
+            Self::Probability => JMaskGenerator::Probability {
+                settings: Default::default(),
+            },
+        }
+    }
+}
+
+impl SoundObjectEditor {
+    fn stage_jmask(
+        &mut self,
+        scope: &Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut JMaskContent, &mut Pages) -> Result<(), String>,
+    ) {
+        if !self.current(scope, window, cx) {
+            return;
+        }
+        let Some(state) = &self.sequencer else { return };
+        let mut settings = match state.content(cx) {
+            Ok(SoundObjectContent::JMask { settings }) => settings,
+            Ok(_) => return,
+            Err(message) => {
+                self.report(message, cx);
+                return;
+            }
+        };
+        let Some(draft) = &state.jmask else { return };
+        let mut pages = draft.pages.clone();
+        if let Err(message) = edit(&mut settings, &mut pages) {
+            self.report(message, cx);
+            return;
+        }
+        let SoundObjectContent::JMask { settings: original } = &scope.binding.content else {
+            return;
+        };
+        let changed = settings != *original;
+        let mut draft = Draft::with_pages(settings, pages, changed);
+        let fields = draft
+            .fields()
+            .into_iter()
+            .map(|(key, value)| Self::sequence_input(key, value, window, cx))
+            .collect();
+        let state = self.sequencer.as_mut().expect("JMask editor state");
+        state.jmask = Some(draft);
+        state.fields = fields;
+        self.presentation += 1;
+        self.notice = None;
+        self.cancel_object_test(cx);
+        cx.notify();
+    }
+}
+
+fn draft_menu(
+    owner: WeakEntity<SoundObjectEditor>,
+    scope: Option<Scope>,
+    id: String,
+    label: &'static str,
+    checked: bool,
+    edit: impl Fn(&mut JMaskContent, &mut Pages) -> Result<(), String> + 'static,
+) -> PopupMenuItem {
+    let selector = format!("{id}-{label}");
+    PopupMenuItem::element(move |_, _| {
+        let selector = selector.clone();
+        div().debug_selector(move || selector.clone()).child(label)
+    })
+    .accessibility_label(label)
+    .checked(checked)
+    .on_click(move |_, window, cx| {
+        if !checked && let Some(scope) = &scope {
+            _ = owner.update(cx, |view, cx| view.stage_jmask(scope, window, cx, &edit));
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+enum RowEdit {
+    AddBefore,
+    AddAfter,
+    Remove,
+    MoveUp,
+    MoveDown,
+}
+
+impl RowEdit {
+    fn apply(self, settings: &mut JMaskContent, index: usize) -> Result<(), String> {
+        let parameters = &mut settings.parameters;
+        if index >= parameters.len() {
+            return Err("The JMask parameter changed.".into());
+        }
+        match self {
+            Self::AddBefore if index >= 3 => parameters.insert(index, Default::default()),
+            Self::AddAfter if index >= 2 => parameters.insert(index + 1, Default::default()),
+            Self::Remove if index >= 3 => {
+                parameters.remove(index);
+            }
+            Self::MoveUp if index > 3 => parameters.swap(index - 1, index),
+            Self::MoveDown if index >= 3 && index + 1 < parameters.len() => {
+                parameters.swap(index, index + 1)
+            }
+            _ => return Err("The JMask parameter cannot move into a reserved slot.".into()),
+        }
+        Ok(())
+    }
+}
+
+struct Row<'a, 'cx> {
+    index: usize,
+    state: &'a State,
+    scope: &'a Option<Scope>,
+    editable: bool,
+    parameter_count: usize,
+    cx: &'a Context<'cx, SoundObjectEditor>,
+}
+
+impl Row<'_, '_> {
+    fn render(&self, parameter: &JMaskParameter, controls: &[Control]) -> Div {
+        let index = self.index;
+        let selected = Generator::of(&parameter.generator);
+        let menu_scope = self.scope.clone();
+        let owner = self.cx.weak_entity();
+        let count = self.parameter_count;
+        let selector = button(("jmask-generator", index), selected.label())
+            .debug_selector(move || format!("jmask-generator-{index}"))
+            .accessibility_label(format!("p{} generator", index + 1))
+            .disabled(!self.editable)
+            .dropdown_menu(move |menu, _, _| {
+                let menu = Generator::ALL.into_iter().fold(menu, |menu, choice| {
+                    menu.item(draft_menu(
+                        owner.clone(),
+                        menu_scope.clone(),
+                        format!("jmask-generator-{index}"),
+                        choice.label(),
+                        choice == selected,
+                        move |settings, pages| {
+                            let parameter = settings
+                                .parameters
+                                .get_mut(index)
+                                .ok_or("The JMask parameter changed.")?;
+                            if Generator::of(&parameter.generator) != choice {
+                                parameter.change_generator(choice.create(index));
+                                pages.retain(|key, _| !key.belongs_to(index));
+                            }
+                            Ok(())
+                        },
+                    ))
+                });
+                let action = |label, edit: RowEdit| {
+                    draft_menu(
+                        owner.clone(),
+                        menu_scope.clone(),
+                        format!("jmask-generator-{index}"),
+                        label,
+                        false,
+                        move |settings, pages| {
+                            edit.apply(settings, index)?;
+                            pages.clear();
+                            Ok(())
+                        },
+                    )
+                };
+                let mut menu = menu;
+                if index >= 2 {
+                    menu = menu.item(action("Add After", RowEdit::AddAfter));
+                }
+                if index >= 3 {
+                    menu = menu
+                        .item(action("Add Before", RowEdit::AddBefore))
+                        .item(action("Remove parameter", RowEdit::Remove));
+                    if index > 3 {
+                        menu = menu.item(action("Move Up", RowEdit::MoveUp));
+                    }
+                    if index + 1 < count {
+                        menu = menu.item(action("Move Down", RowEdit::MoveDown));
+                    }
+                }
+                menu
+            });
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(unit(6.))
+            .px(unit(6.))
+            .py(unit(2.))
+            .bg(rgb(palette::PANEL_HEADER))
+            .border_b_1()
+            .border_color(rgb(palette::BORDER))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!("p{}", index + 1)),
+            )
+            .children(self.state.field(Field::ParameterName(index)).map(|field| {
+                div()
+                    .w(unit(140.))
+                    .child(input(field, "Parameter name", self.editable))
+            }))
+            .child(div().flex_1())
+            .child(selector);
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .border_1()
+            .border_color(rgb(palette::BORDER))
+            .bg(rgb(palette::FIELD_BACKGROUND))
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(unit(3.))
+                    .p(unit(4.))
+                    .children(controls.iter().map(|control| self.control(control))),
+            )
+    }
+
+    fn control(&self, item: &Control) -> Div {
+        let key = item.key;
+        let label = item.label;
+        match &item.kind {
+            Kind::Text(_) => control(
+                self.state,
+                Field::JMask(key),
+                key.selector(),
+                label,
+                80.,
+                self.editable,
+            ),
+            Kind::Select(selected, choices) => {
+                let selected = *selected;
+                let choices = *choices;
+                let scope = self.scope.clone();
+                let owner = self.cx.weak_entity();
+                let id = key.selector();
+                form_row().child(label).child(
+                    button(
+                        id.clone(),
+                        choices.get(selected).copied().unwrap_or("Select"),
+                    )
+                    .debug_selector(move || id.clone())
+                    .accessibility_label(label)
+                    .disabled(!self.editable)
+                    .dropdown_menu(move |menu, _, _| {
+                        choices
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .fold(menu, |menu, (next, label)| {
+                                menu.item(draft_menu(
+                                    owner.clone(),
+                                    scope.clone(),
+                                    key.selector(),
+                                    label,
+                                    selected == next,
+                                    move |settings, _| {
+                                        form::apply(settings, key, Edit::Select(next))
+                                    },
+                                ))
+                            })
+                    }),
+                )
+            }
+            Kind::Toggle(value) => {
+                let scope = self.scope.clone();
+                let id = key.selector();
+                form_row().child(
+                    Checkbox::new(id.clone())
+                        .debug_selector(move || id.clone())
+                        .label(label)
+                        .checked(*value)
+                        .disabled(!self.editable)
+                        .on_click(self.cx.listener(move |view, _, window, cx| {
+                            if let Some(scope) = &scope {
+                                view.stage_jmask(scope, window, cx, |settings, pages| {
+                                    key.click(settings, pages)
+                                });
+                            }
+                        })),
+                )
+            }
+            Kind::Click => {
+                let scope = self.scope.clone();
+                let id = key.selector();
+                div().child(
+                    button(id.clone(), label)
+                        .debug_selector(move || id.clone())
+                        .disabled(!self.editable)
+                        .on_click(self.cx.listener(move |view, _, window, cx| {
+                            if let Some(scope) = &scope {
+                                view.stage_jmask(scope, window, cx, |settings, pages| {
+                                    key.click(settings, pages)
+                                });
+                            }
+                        })),
+                )
+            }
+            Kind::Label(text) => div().text_color(rgb(palette::MUTED)).child(text.clone()),
+            Kind::Row(children) => {
+                form_row().children(children.iter().map(|child| self.control(child)))
+            }
+            Kind::Section(children) => div()
                 .flex()
-                .flex_wrap()
-                .gap(unit(8.))
-                .px(unit(6.))
-                .py(unit(3.))
-                .when(random, |body| {
-                    body.child(control(
-                        state,
-                        Field::RandomMin(index),
-                        format!("jmask-min-{index}"),
-                        "Min",
-                        80.,
-                        editable,
-                    ))
-                    .child(control(
-                        state,
-                        Field::RandomMax(index),
-                        format!("jmask-max-{index}"),
-                        "Max",
-                        80.,
-                        editable,
-                    ))
+                .flex_col()
+                .gap(unit(3.))
+                .px(unit(4.))
+                .py(unit(2.))
+                .border_1()
+                .border_color(rgb(palette::BORDER))
+                .when(!label.is_empty(), |section| {
+                    section.child(div().font_weight(FontWeight::BOLD).child(label))
                 })
-                .when(!random, |body| {
-                    body.child(control(
-                        state,
-                        Field::Constant(index),
-                        format!("jmask-value-{index}"),
-                        "Value",
-                        80.,
-                        editable,
-                    ))
-                }),
-        )
+                .children(children.iter().map(|child| self.control(child))),
+        }
+    }
+}
+
+fn form_row() -> Div {
+    div().flex().flex_wrap().items_center().gap(unit(6.))
 }

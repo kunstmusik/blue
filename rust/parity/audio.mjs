@@ -39,6 +39,7 @@ const cases = [
   'tracker tones with line gain',
   'automated Machine tone',
   'address second assigned instrument',
+  'JMask segment tones',
 ].map((name) => {
   const fixture = projectCases.find((c) => c.name === name);
   assert.ok(fixture?.compile, name);
@@ -442,6 +443,10 @@ try {
       let peak = 0;
       for (let j = 0; j < reference.length; j += 2)
         peak = Math.max(peak, Math.abs(reference.readInt16LE(j)));
+      if (name === 'JMask segment tones') {
+        assert.ok(peak > 0, 'Silent JMask segment');
+        assert.doesNotMatch(expected, /i1\s+0\.0\s+2\s+440\s+0\.2/);
+      }
       if (name === 'automated Machine tone') {
         const peakAt = (start) => {
           let sample = 0;
