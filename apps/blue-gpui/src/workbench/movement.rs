@@ -545,9 +545,7 @@ mod tests {
     };
     use gpui_kit::{
         self as gpui, App, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
-        component::dock::{
-            DockLayout, DockPlacement, InsertTarget, PaneRef, PanelId, panel_handle,
-        },
+        component::dock::{DockPlacement, InsertTarget, PaneRef, PanelId},
         point, px,
     };
 
@@ -575,19 +573,21 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
-        let (area, editor, output, details, details_slot) = view.update(|window, cx| {
+        view.dispatch_action(crate::ShowProperties);
+        view.run_until_parked();
+        let (area, editor, output, properties, properties_slot) = view.update(|window, cx| {
             let area = shell.read(cx).area.clone();
             let editor = id(&shell, PanelKey::ScoreEditor, cx);
             let output = id(&shell, PanelKey::Output, cx);
-            let details = id(&shell, PanelKey::Details, cx);
-            let details_slot = locate(area.read(cx), details).unwrap();
+            let properties = id(&shell, PanelKey::Properties, cx);
+            let properties_slot = locate(area.read(cx), properties).unwrap();
             area.update(cx, |area, cx| {
                 let slot = locate(area, editor).unwrap();
                 area.select_panel(editor, window, cx);
                 area.set_zoomed_in(slot.node, window, cx);
                 assert_eq!(area.zoomed_group(), Some(slot.node));
             });
-            (area, editor, output, details, details_slot)
+            (area, editor, output, properties, properties_slot)
         });
         view.run_until_parked();
         move_panel(&shell, output, true, DockPlacement::Right, &mut view);
@@ -595,8 +595,8 @@ mod tests {
             let area = area.read(cx);
             let slot = locate(area, output).unwrap();
             assert_eq!(slot.placement, DockPlacement::Right);
-            assert_eq!(locate(area, details), Some(details_slot));
-            assert_ne!(slot.node, details_slot.node);
+            assert_eq!(locate(area, properties), Some(properties_slot));
+            assert_ne!(slot.node, properties_slot.node);
             let PaneRef::Tabs { panels, active_ix } = area
                 .layout(slot.placement)
                 .unwrap()
@@ -720,29 +720,18 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
-        let output = view.update(|window, cx| {
-            let shell = shell.read(cx);
-            let editor = shell.pane_for(PanelKey::ScoreEditor, cx).unwrap();
-            let details = shell.pane_for(PanelKey::Details, cx).unwrap();
-            let output = shell.pane_for(PanelKey::Output, cx).unwrap();
-            let id = PanelId::from(output.entity_id());
-            let area = shell.area.clone();
-            area.update(cx, |area, cx| {
-                let layout = DockLayout::tabs()
-                    .panel_view(panel_handle(editor), cx)
-                    .panel_view(panel_handle(details), cx)
-                    .panel_view(panel_handle(output), cx);
-                area.set_dock(DockPlacement::Right, layout, window, cx);
-                area.set_dock_size(DockPlacement::Right, px(480.), window, cx);
-            });
-            id
-        });
+        let output = cx.read(|cx| id(&shell, PanelKey::Output, cx));
+        move_panel(&shell, output, false, DockPlacement::Right, &mut view);
+        view.dispatch_action(crate::ShowMidiInput);
+        view.run_until_parked();
+        view.dispatch_action(crate::ShowOutput);
         view.run_until_parked();
 
         let modifiers = Modifiers::default();
         let begin = |view: &mut VisualTestContext| {
-            let from = view.debug_bounds("dock-tab-2").unwrap().center();
+            let from = view.debug_bounds("blue-tab-Output").unwrap().center();
             let threshold = point(from.x - px(16.), from.y);
+            view.simulate_mouse_move(from, None, modifiers);
             view.simulate_mouse_down(from, MouseButton::Left, modifiers);
             view.simulate_mouse_move(threshold, MouseButton::Left, modifiers);
             view.update(|_, cx| assert!(cx.has_active_drag()));

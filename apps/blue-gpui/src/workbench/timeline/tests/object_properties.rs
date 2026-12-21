@@ -58,14 +58,18 @@ fn detached_inspector_commits_on_local_blur_and_preserves_conflicting_drafts(
     assert_eq!(cx.read(properties).name, "Committed on blur");
     assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
 
-    main.dispatch_action(crate::ShowDetails);
+    main.dispatch_action(crate::ShowProjectProperties);
     main.run_until_parked();
     let original_duration = cx.read(properties).duration;
     for (field, value) in [(NAME, "Held name"), (DURATION, "0")] {
         let original_name = cx.read(properties).name;
         replace_field(&mut child, field, value);
         assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
-        replace_field(&mut main, "project-title", "Unsaved project title");
+        replace_field(
+            &mut main,
+            "project-properties-title",
+            "Unsaved project title",
+        );
         assert!(cx.read(|cx| editor.read(cx).pending(cx)));
         assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
         assert!(child.debug_bounds("score-properties-suspended").is_some());
@@ -230,21 +234,9 @@ fn inspector_retains_its_tab_and_never_redirects_an_old_property_command(cx: &mu
 
 #[gpui::test]
 fn reveal_inspector_after_phrase_click(cx: &mut TestAppContext) {
-    let (_dir, shell, editor, mut view) = setup(cx, crate::test_support::UNTITLED);
+    let (_dir, _shell, editor, mut view) = setup(cx, crate::test_support::UNTITLED);
     click(&mut view, FIRST);
-    view.update(|window, cx| {
-        shell.update(cx, |shell, cx| {
-            let id = shell
-                .project_panels
-                .as_ref()
-                .unwrap()
-                .inspector
-                .as_ref()
-                .unwrap()
-                .id;
-            shell.show_panel(id, window, cx);
-        });
-    });
+    view.dispatch_action(crate::ShowProperties);
     view.run_until_parked();
     assert!(cx.read(|cx| editor.read(cx).inspected_placement().is_some()));
     assert!(view.debug_bounds(NAME).is_some());
@@ -315,7 +307,7 @@ fn invalid_property_survives_tab_switch_and_close_until_cancelled(cx: &mut TestA
                 area.update(cx, |area, cx| area.remove_panel(pane.clone(), window, cx));
             });
         } else {
-            view.dispatch_action(crate::ShowDetails);
+            view.dispatch_action(crate::ShowLibraries);
         }
         view.run_until_parked();
         assert!(!cx.has_pending_prompt());
@@ -335,7 +327,7 @@ fn invalid_property_survives_tab_switch_and_close_until_cancelled(cx: &mut TestA
         assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
         assert!(!cx.read(|cx| editor.read(cx).history().unwrap().dirty()));
 
-        view.dispatch_action(crate::ShowDetails);
+        view.dispatch_action(crate::ShowLibraries);
         view.run_until_parked();
         assert!(view.debug_bounds(DURATION).is_none());
         view.simulate_keystrokes("f3");

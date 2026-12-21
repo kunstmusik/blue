@@ -177,7 +177,6 @@ fn window_menu_has_only_registered_commands() {
         (
             "Properties",
             &[
-                PanelKey::Details,
                 PanelKey::Properties,
                 PanelKey::Libraries,
                 PanelKey::MidiInput,
@@ -191,7 +190,6 @@ fn window_menu_has_only_registered_commands() {
                 PanelKey::Output,
                 PanelKey::Mixer,
                 PanelKey::VirtualKeyboard,
-                PanelKey::Syntax,
             ],
         ),
     ];

@@ -632,7 +632,6 @@ impl Workbench {
     }
 
     pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {
-        self.sync_project_properties_host(cx);
         self.orchestra_layout_changed(cx);
         self.mixer_layout_changed(cx);
         if let Some(timeline) = &self.timeline {

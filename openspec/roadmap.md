@@ -200,6 +200,7 @@ Track direct Score creation, editing and playback separately from library editin
 - [Phase 119](specs/desktop-workbench/evidence.md#phase-119-scripted-soundobjects) adds Python, JavaScript and Clojure SoundObject editors.
 - [Phase 120](specs/desktop-workbench/evidence.md#phase-120-note-processors) covers Note Processors.
 - [Phase 121](specs/desktop-workbench/evidence.md#phase-121-score-selection-transforms) covers selection transforms, alignment and conversions.
+- [Phase 121.5](specs/desktop-workbench/evidence.md#phase-1215-workspace-cleanup) retires the prototype Project details and Syntax panels and preserves saved workspaces.
 - Phase 122 covers Markers, Scratch Pad and Undo History.
 - Phase 123 covers Audio File Player, File Manager and SoundFont Viewer.
 - Phase 124 covers Program Settings, About and Help.

@@ -25,7 +25,6 @@ pub(crate) enum PanelKey {
     VirtualKeyboard,
     Generated,
     Source,
-    Details,
     Properties,
     ScoreEditor,
     Output,
@@ -33,11 +32,10 @@ pub(crate) enum PanelKey {
     Libraries,
     ProjectSounds,
     LibraryItem,
-    Syntax,
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 20] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -49,7 +47,6 @@ impl PanelKey {
         Self::Clips,
         Self::Generated,
         Self::Source,
-        Self::Details,
         Self::Properties,
         Self::ScoreEditor,
         Self::Output,
@@ -59,7 +56,6 @@ impl PanelKey {
         Self::VirtualKeyboard,
         Self::ProjectSounds,
         Self::LibraryItem,
-        Self::Syntax,
     ];
 
     pub(super) const PROJECT_CODE: [Self; 3] =
@@ -89,7 +85,6 @@ impl PanelKey {
             Self::VirtualKeyboard => "VirtualKeyboardTopComponent",
             Self::Generated => "GeneratedCsd",
             Self::Source => "Source",
-            Self::Details => "ProjectDetails",
             Self::Properties => "SoundObjectPropertiesTopComponent",
             Self::ScoreEditor => "ScoreObjectEditorTopComponent",
             Self::Output => "OutputTopComponent",
@@ -97,7 +92,6 @@ impl PanelKey {
             Self::Libraries => "LibrariesTopComponent",
             Self::ProjectSounds => "SoundObjectLibraryTopComponent",
             Self::LibraryItem => "LibraryItem",
-            Self::Syntax => "Syntax",
         }
     }
 
@@ -116,7 +110,6 @@ impl PanelKey {
             Self::VirtualKeyboard => "Virtual Keyboard",
             Self::Generated => "Generated CSD",
             Self::Source => "Source",
-            Self::Details => "Project details",
             Self::Properties => "Score Object Properties",
             Self::ScoreEditor => "Score Object Editor",
             Self::Output => "Output",
@@ -124,7 +117,6 @@ impl PanelKey {
             Self::Libraries => "Libraries",
             Self::ProjectSounds => "Project SoundObjects",
             Self::LibraryItem => "Library Item",
-            Self::Syntax => "Syntax",
         }
     }
 
@@ -142,16 +134,12 @@ impl PanelKey {
             | Self::LibraryItem
             | Self::Generated
             | Self::Source => DockPlacement::Center,
-            Self::MidiInput
-            | Self::Details
-            | Self::Properties
-            | Self::Libraries
-            | Self::ProjectSounds => DockPlacement::Right,
-            Self::VirtualKeyboard
-            | Self::ScoreEditor
-            | Self::Output
-            | Self::Mixer
-            | Self::Syntax => DockPlacement::Bottom,
+            Self::MidiInput | Self::Properties | Self::Libraries | Self::ProjectSounds => {
+                DockPlacement::Right
+            }
+            Self::VirtualKeyboard | Self::ScoreEditor | Self::Output | Self::Mixer => {
+                DockPlacement::Bottom
+            }
         }
     }
 
@@ -270,8 +258,6 @@ impl PanelKey {
             | Self::VirtualKeyboard
             | Self::Generated
             | Self::Source
-            | Self::Details
-            | Self::Syntax
             | Self::Libraries
             | Self::LibraryItem => {
                 return None;
@@ -289,7 +275,6 @@ impl PanelKey {
             Self::GlobalScore => Box::new(crate::ShowGlobalScore),
             Self::Generated => Box::new(crate::ShowGenerated),
             Self::Source => Box::new(crate::ShowSource),
-            Self::Details => Box::new(crate::ShowDetails),
             Self::ProjectProperties => Box::new(crate::ShowProjectProperties),
             Self::BlueLive => Box::new(crate::ShowBlueLive),
             Self::Clips => Box::new(crate::ShowClips),
@@ -302,7 +287,6 @@ impl PanelKey {
             Self::Libraries => Box::new(crate::ShowLibraries),
             Self::ProjectSounds => Box::new(crate::ShowProjectSounds),
             Self::LibraryItem => Box::new(crate::ShowLibraryItem),
-            Self::Syntax => Box::new(crate::ShowSyntax),
         }
     }
 }

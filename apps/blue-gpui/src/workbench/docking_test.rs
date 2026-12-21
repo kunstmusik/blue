@@ -5,10 +5,7 @@ use crate::{csound, editor::Source, project::PlaybackCompletion};
 use gpui_kit::{
     self as gpui, AppContext as _, Entity, Focusable, Modifiers, MouseButton, TestAppContext,
     VisualTestContext,
-    component::{
-        Root,
-        dock::{DockPlacement, PanelId},
-    },
+    component::{Root, dock::DockPlacement},
     point, px,
 };
 use std::time::{Duration, Instant};
@@ -53,13 +50,12 @@ fn demo_focuses_the_csd_used_for_playback(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn moving_syntax_and_resetting_layout_keeps_the_edited_buffer(cx: &mut TestAppContext) {
+fn moving_output_and_resetting_layout_keeps_the_edited_buffer(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);
     let (area, panel, editor) = cx.update(|window, cx| {
         let shell = shell.read(cx);
         let area = shell.area.clone();
-        let pane = &shell.groups[2].1[0];
-        let panel = PanelId::from(pane.entity_id());
+        let panel = shell.output;
         let source = shell.groups[0].1[0]
             .read(cx)
             .content
@@ -72,10 +68,13 @@ fn moving_syntax_and_resetting_layout_keeps_the_edited_buffer(cx: &mut TestAppCo
         (area, panel, editor)
     });
     cx.run_until_parked();
-    // Drag the first tab beside the bottom dock toggle onto the center.
+    // Drag the singleton using its grip, independent of dock toggles.
     let bounds = cx.update(|_, cx| area.read(cx).bounds());
-    let from = point(bounds.left() + px(73.), bounds.bottom() - px(260.));
-    let to = point(bounds.left() + px(300.), bounds.top() + px(180.));
+    let from = cx
+        .debug_bounds("blue-dock-grip-OutputTopComponent")
+        .unwrap()
+        .center();
+    let to = bounds.center();
     let mods = Modifiers::default();
     cx.simulate_mouse_move(from, None, mods);
     cx.simulate_mouse_down(from, MouseButton::Left, mods);
@@ -268,6 +267,8 @@ fn project_opens_with_warnings_without_starting_audio(cx: &mut TestAppContext) {
     assert!(preview.csd().unwrap().contains("i1\t0.0\t2\t440\t0.2"));
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
+    assert!(cx.debug_bounds("project-diagnostics").is_some());
+    assert!(cx.debug_bounds("syntax-status").is_none());
     cx.update(|window, cx| assert!(window.is_action_available(&crate::ToggleCsd, cx)));
     cx.update(|_, cx| assert_eq!(shell.read(cx).player.read(cx).status(), "Ready"));
 }
@@ -318,9 +319,8 @@ fn standalone_source_opens_without_unrelated_playback(cx: &mut TestAppContext) {
         assert_eq!(editor.read(cx).value().as_ref(), text);
         assert!(editor.focus_handle(cx).is_focused(window));
         assert!(shell.groups[1].1.is_empty());
-        assert_eq!(shell.groups[2].1.len(), 2);
-        assert_eq!(shell.groups[2].1[0].read(cx).title, "Syntax");
-        assert_eq!(shell.groups[2].1[1].read(cx).title, "Output");
+        assert_eq!(shell.groups[2].1.len(), 1);
+        assert_eq!(shell.groups[2].1[0].read(cx).title, "Output");
         assert!(matches!(shell.playback, super::Playback::SourceOnly(_)));
         assert!(!shell.area.read(cx).has_dock(DockPlacement::Right));
     });
@@ -328,6 +328,11 @@ fn standalone_source_opens_without_unrelated_playback(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(shell.read(cx).player.read(cx).status(), "Ready"));
 
+    assert!(cx.debug_bounds("syntax-status").is_some());
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("syntax-status").is_some());
+    assert!(cx.debug_bounds("project-diagnostics").is_none());
     // A pending run must still be stoppable even when the source cannot start one.
     let token = cx.update(|_, cx| {
         shell.read(cx).player.clone().update(cx, |player, cx| {
@@ -414,22 +419,27 @@ fn project_reset_preserves_readonly_generated_csd_and_only_project_panels(cx: &m
     cx.run_until_parked();
     cx.update(|window, cx| {
         let shell = shell.read(cx);
-        for ((place, panes), title) in
-            shell
-                .groups
-                .iter()
-                .zip(["Generated CSD", "Project details", "Output"])
-        {
-            assert_eq!(panes.len(), 1);
-            assert_eq!(panes[0].read(cx).title, title);
-            assert!(
-                shell
-                    .area
-                    .read(cx)
-                    .layout(*place)
-                    .unwrap()
-                    .contains_panel(panes[0].entity_id().into())
-            );
+        assert!(!shell.area.read(cx).has_dock(DockPlacement::Right));
+        assert!(shell.groups[1].1.is_empty());
+        for ((place, panes), titles) in [
+            (
+                &shell.groups[0],
+                &["Generated CSD", "Project Properties"][..],
+            ),
+            (&shell.groups[2], &["Output"][..]),
+        ] {
+            assert_eq!(panes.len(), titles.len());
+            for (pane, title) in panes.iter().zip(titles) {
+                assert_eq!(pane.read(cx).title, *title);
+                assert!(
+                    shell
+                        .area
+                        .read(cx)
+                        .layout(*place)
+                        .unwrap()
+                        .contains_panel(pane.entity_id().into())
+                );
+            }
         }
         editor.update(cx, |state, cx| state.focus(window, cx));
     });
@@ -466,6 +476,7 @@ fn generated_pane_refreshes_after_center_tab_order_changes(cx: &mut TestAppConte
                 .clone();
             let orchestra = untouched.read(cx).content.entity_id();
             shell.layout(window, cx);
+            shell.activate_panel(super::PanelKey::Generated, window, cx);
 
             score.update(cx, |s, cx| s.set_value("i1 0 2 330 0.2", window, cx));
             shell.project_command(Command::Apply, window, cx);
@@ -673,6 +684,35 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
 
 use crate::test_support::TARGETS;
 
+pub(super) fn open_nested_timeline(view: &mut VisualTestContext) {
+    let position = view.debug_bounds("timeline-block-0-0-1").unwrap().center();
+    let modifiers = Modifiers::default();
+    view.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    view.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers,
+        click_count: 2,
+    });
+    view.run_until_parked();
+}
+
+fn click_timeline(view: &mut VisualTestContext, id: &'static str) {
+    let bounds = view.debug_bounds(id).unwrap();
+    view.simulate_click(bounds.center(), Modifiers::default());
+    view.run_until_parked();
+}
+
+pub(super) fn click_first_phrase(view: &mut VisualTestContext) {
+    click_timeline(view, "timeline-block-0-0-0");
+}
+
 #[gpui::test]
 fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppContext) {
     use crate::project::{Command, ProjectEditor};
@@ -691,27 +731,21 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
         p.clone()
     });
     let score = |cx: &gpui::App| preview.read(cx).draft.as_ref().unwrap().score.clone();
-    let click = |cx: &mut VisualTestContext, row| {
-        let bounds = cx.debug_bounds(row).unwrap();
-        cx.simulate_click(bounds.center(), Modifiers::default());
-        cx.run_until_parked();
-    };
     for rem in [14., 18.] {
         cx.update(|window, cx| {
             gpui::component::Theme::global_mut(cx).font_size = px(rem);
             window.refresh();
         });
         cx.run_until_parked();
-        assert_eq!(
-            cx.debug_bounds("score-1").unwrap().size.height,
-            px(2. * rem)
-        );
-        click(cx, "score-1");
+        open_nested_timeline(cx);
+        click_first_phrase(cx);
         cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 550 0.2"));
-        click(cx, "score-0");
+        click_timeline(cx, "timeline-back");
+        click_first_phrase(cx);
         cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 440 0.2"));
     }
-    click(cx, "score-1");
+    open_nested_timeline(cx);
+    click_first_phrase(cx);
     let edit = |cx: &mut VisualTestContext, value: &'static str| {
         cx.update(|window, cx| {
             score(cx).update(cx, |e, cx| {
@@ -727,23 +761,26 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
         cx.run_until_parked();
     };
     edit(cx, "draft");
-    click(cx, "score-0");
+    click_timeline(cx, "timeline-back");
+    click_first_phrase(cx);
     answer(cx, "Cancel");
     cx.update(|window, cx| {
         assert!(score(cx).focus_handle(cx).is_focused(window));
         assert_eq!(score(cx).read(cx).value().as_ref(), "draft");
         assert!(preview.read(cx).history().unwrap().undo_label().is_none());
     });
-    click(cx, "score-0");
+    click_first_phrase(cx);
     edit(cx, "later");
     answer(cx, "Discard");
     cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "later"));
-    click(cx, "score-0");
+    click_first_phrase(cx);
     answer(cx, "Discard");
-    click(cx, "score-1");
+    open_nested_timeline(cx);
+    click_first_phrase(cx);
     cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 550 0.2"));
     edit(cx, "i1 0 2 660 0.2");
-    click(cx, "score-0");
+    click_timeline(cx, "timeline-back");
+    click_first_phrase(cx);
     answer(cx, "Apply");
     cx.update(|window, cx| {
         assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 440 0.2");
@@ -821,7 +858,9 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
         assert!(data.view().arrangement_id.is_none() && data.view().instrument_text.is_none());
         (data.save_xml(), h.dirty(), h.undo_label())
     };
-    let title = cx.debug_bounds("project-title").unwrap();
+    cx.dispatch_action(crate::ShowProjectProperties);
+    cx.run_until_parked();
+    let title = cx.debug_bounds("project-properties-title").unwrap();
     cx.simulate_click(title.center(), Modifiers::default());
     cx.run_until_parked();
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {

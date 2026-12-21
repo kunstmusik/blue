@@ -57,10 +57,9 @@ use crate::{
     Input, ToggleCsd,
     editor::Source,
     engine::{MeterLayout, Player},
-    panels::{Output, ScoreEditor, Syntax},
+    panels::{Output, ScoreEditor},
     project::{
-        Command, PlaybackCompletion, PlaybackScope, ProjectDetails, ProjectEditor, Selection,
-        Target, Unavailable,
+        Command, PlaybackCompletion, PlaybackScope, ProjectEditor, Selection, Target, Unavailable,
     },
 };
 use blue_data::project::{EnginePlan, ProjectOperation};
@@ -220,7 +219,6 @@ impl DockExtent {
 struct ProjectPanels {
     libraries: Option<library_item::LibraryPanels>,
     generated: Entity<Pane>,
-    details: PanelId,
     inspector: Option<Inspector>,
     score_editor: Option<ScorePanel>,
 }
@@ -445,23 +443,6 @@ impl Workbench {
                         center.push(pane(key, view, PaneFocus::TrackContainer, cx));
                     }
                     let owner = cx.weak_entity();
-                    let properties = cx.new(|cx| {
-                        project_properties::ProjectProperties::new(preview.clone(), owner, cx)
-                    });
-                    let properties_pane = pane(
-                        PanelKey::ProjectProperties,
-                        properties.clone(),
-                        PaneFocus::TrackContainer,
-                        cx,
-                    );
-                    subscriptions.extend(Self::bind_project_properties(
-                        &properties,
-                        &properties_pane,
-                        window,
-                        cx,
-                    ));
-                    center.push(properties_pane);
-                    let owner = cx.weak_entity();
                     let clips = cx.new(|cx| {
                         clips::Clips::new(
                             preview.clone(),
@@ -495,7 +476,6 @@ impl Workbench {
                     let owner = cx.weak_entity();
                     let mapping = cx.new(|cx| midi::Midi::new(preview.clone(), owner, window, cx));
                     midi = Some(mapping);
-                    project_properties = Some(properties);
                     score_editor = Some(ScorePanel::install(
                         (&preview, &player),
                         &area,
@@ -529,11 +509,32 @@ impl Workbench {
                 let generated = cx.new(|cx| Self::project_pane(&preview, owner, window, cx));
                 let first = timeline_pane.as_ref().unwrap_or(&generated);
                 window.focus(&Focusable::focus_handle(first, cx), cx);
-                center.push(generated.clone());
-                let details = cx.new(|cx| ProjectDetails::new(preview.clone(), cx));
-                let details = pane(PanelKey::Details, details, PaneFocus::TrackContainer, cx);
-                let details_id = details.entity_id().into();
-                right.push(details);
+                if timeline_pane.is_none() {
+                    center.push(generated.clone());
+                }
+                {
+                    let owner = cx.weak_entity();
+                    let properties = cx.new(|cx| {
+                        project_properties::ProjectProperties::new(preview.clone(), owner, cx)
+                    });
+                    let properties_pane = pane(
+                        PanelKey::ProjectProperties,
+                        properties.clone(),
+                        PaneFocus::TrackContainer,
+                        cx,
+                    );
+                    subscriptions.extend(Self::bind_project_properties(
+                        &properties,
+                        &properties_pane,
+                        window,
+                        cx,
+                    ));
+                    center.push(properties_pane);
+                    project_properties = Some(properties);
+                }
+                if timeline_pane.is_some() {
+                    center.push(generated.clone());
+                }
                 let inspector = score_editor
                     .is_some()
                     .then(|| Inspector::install(&mut right, &mut subscriptions, window, cx));
@@ -550,7 +551,6 @@ impl Workbench {
                 project_panels = Some(ProjectPanels {
                     libraries,
                     generated,
-                    details: details_id,
                     score_editor,
                     inspector,
                 });
@@ -579,16 +579,6 @@ impl Workbench {
                     content: source.clone().into(),
                     focus_policy: PaneFocus::LeaveUntracked,
                 }));
-                let syntax = cx.new(|cx| {
-                    cx.observe(&source, |_, _, cx| cx.notify()).detach();
-                    Syntax(source.clone())
-                });
-                bottom.push(pane(
-                    PanelKey::Syntax,
-                    syntax,
-                    PaneFocus::TrackContainer,
-                    cx,
-                ));
                 if playable {
                     Playback::Editor(source, directory)
                 } else {
@@ -596,7 +586,16 @@ impl Workbench {
                 }
             }
         };
-        let output = cx.new(|cx| Output::new(&player, cx));
+        let output = cx.new(|cx| {
+            let mut output = Output::new(&player, cx);
+            match &playback {
+                Playback::Project(project) => output.observe_project(project, cx),
+                Playback::Editor(source, _) | Playback::SourceOnly(source) => {
+                    output.observe_source(source, cx)
+                }
+            }
+            output
+        });
         let output_pane = pane(PanelKey::Output, output, PaneFocus::TrackContainer, cx);
         let output = PanelId::from(output_pane.entity_id());
         bottom.push(output_pane);
@@ -789,15 +788,23 @@ impl Workbench {
             area.set_zoomed_out(window, cx);
             area.remove_dock(DockPlacement::Left, window, cx);
             for (placement, group) in &self.groups {
-                if group.is_empty() {
+                let mut visible = group
+                    .iter()
+                    .filter(|pane| {
+                        let key = pane.read(cx).key;
+                        match key {
+                            PanelKey::Generated => self.timeline.is_none(),
+                            PanelKey::Mixer => offer_mixer,
+                            _ => key.initial(),
+                        }
+                    })
+                    .peekable();
+                if visible.peek().is_none() {
                     area.remove_dock(*placement, window, cx);
                     continue;
                 }
                 let mut tabs = DockLayout::tabs();
-                for pane in group.iter().filter(|pane| {
-                    let key = pane.read(cx).key;
-                    key.initial() || (offer_mixer && key == PanelKey::Mixer)
-                }) {
+                for pane in visible {
                     tabs = tabs.panel_view(panel_handle(pane.clone()), cx);
                 }
                 area.set_dock(*placement, tabs, window, cx);
@@ -880,9 +887,6 @@ impl Workbench {
             && let Some(panels) = &self.project_panels
             && let Some(editor) = &panels.score_editor
         {
-            if !panels.inspector.as_ref().is_some_and(|i| i.active) {
-                self.show_panel(panels.details, window, cx);
-            }
             self.show_panel(editor.id, window, cx);
         }
         let focused = self.detached_draft_editors(cx);

@@ -1,4 +1,5 @@
 //! Saved dock shape uses stable panel names and unzoomed split sizes.
+use super::retired_panel;
 use crate::workbench::{Pane, registry::PanelKey};
 use gpui_kit::{
     App, Entity,
@@ -10,8 +11,8 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-// Only nine panel keys can participate. Allow room for the center wrapper
-// and nested splits, but bound the recursion on malformed preferences.
+// Allow room for the center wrapper and nested splits, but bound the
+// recursion on malformed preferences.
 const MAX_DEPTH: usize = 16;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -133,10 +134,58 @@ impl Node {
     /// Stable panel names in depth-first tab order, after validating the tree.
     pub(in crate::workbench) fn keys(&self) -> Option<Vec<String>> {
         let mut keys = Vec::new();
-        self.collect_keys(0, &mut keys).then_some(keys)
+        self.collect_keys(0, &mut keys, false).then_some(keys)
     }
 
-    fn collect_keys(&self, depth: usize, keys: &mut Vec<String>) -> bool {
+    pub(super) fn without_retired_panels(self) -> Result<Option<Self>, ()> {
+        let mut keys = Vec::new();
+        if !self.collect_keys(0, &mut keys, true) {
+            return Err(());
+        }
+        if keys.iter().any(|key| retired_panel(key)) {
+            Ok(self.prune_retired_panels())
+        } else {
+            Ok(Some(self))
+        }
+    }
+
+    fn prune_retired_panels(self) -> Option<Self> {
+        match self {
+            Self::Tabs { mut panels, active } => {
+                let next = panels[..active]
+                    .iter()
+                    .filter(|name| !retired_panel(name))
+                    .count();
+                panels.retain(|name| !retired_panel(name));
+                let last = panels.len().checked_sub(1)?;
+                Some(Self::Tabs {
+                    panels,
+                    active: next.min(last),
+                })
+            }
+            Self::Split {
+                axis,
+                children,
+                sizes,
+            } => {
+                let (mut children, sizes): (Vec<_>, Vec<_>) = children
+                    .into_iter()
+                    .zip(sizes)
+                    .filter_map(|(child, size)| Some((child.prune_retired_panels()?, size)))
+                    .unzip();
+                match children.len() {
+                    0 | 1 => children.pop(),
+                    _ => Some(Self::Split {
+                        axis,
+                        children,
+                        sizes,
+                    }),
+                }
+            }
+        }
+    }
+
+    fn collect_keys(&self, depth: usize, keys: &mut Vec<String>, allow_retired: bool) -> bool {
         if depth > MAX_DEPTH {
             return false;
         }
@@ -146,7 +195,10 @@ impl Node {
                     return false;
                 }
                 for name in panels {
-                    if !PanelKey::ALL.iter().any(|key| key.name() == name) || keys.contains(name) {
+                    if (!(allow_retired && retired_panel(name))
+                        && !PanelKey::ALL.iter().any(|key| key.name() == name))
+                        || keys.contains(name)
+                    {
                         return false;
                     }
                     keys.push(name.clone());
@@ -162,7 +214,7 @@ impl Node {
                     && sizes.iter().sum::<f32>().is_finite()
                     && children
                         .iter()
-                        .all(|child| child.collect_keys(depth + 1, keys))
+                        .all(|child| child.collect_keys(depth + 1, keys, allow_retired))
             }
         }
     }
@@ -286,13 +338,49 @@ mod tests {
         assert!(serde_json::from_str::<Node>(wrong).is_err());
     }
 
+    #[test]
+    fn retired_panels_prune_empty_splits_and_keep_surviving_order_and_selection() {
+        let retired = |panels: &[&str], active| Node::Tabs {
+            panels: panels.iter().map(|name| (*name).to_owned()).collect(),
+            active,
+        };
+        let generated = PanelKey::Generated.name();
+        let score = PanelKey::Score.name();
+        let output = tabs(&[PanelKey::Output], 0);
+        let legacy = split(
+            vec![
+                retired(&["Syntax"], 0),
+                retired(&[score, "ProjectDetails", generated], 1),
+                output.clone(),
+            ],
+            vec![100., 120., 180.],
+        );
+        assert_eq!(
+            legacy.without_retired_panels(),
+            Ok(Some(split(
+                vec![tabs(&[PanelKey::Score, PanelKey::Generated], 1), output],
+                vec![120., 180.],
+            )))
+        );
+        assert!(
+            retired(&["ProjectDetails", "Unknown"], 0)
+                .without_retired_panels()
+                .is_err()
+        );
+        assert!(retired(&["Syntax"], 1).without_retired_panels().is_err());
+    }
+
     #[gpui::test]
     fn capture_and_rebuild_keep_entities_order_active_tab_and_scaled_sizes(
         cx: &mut TestAppContext,
     ) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
         view.update(|window, cx| {
-            let keys = [PanelKey::Orchestra, PanelKey::Generated, PanelKey::Details];
+            let keys = [
+                PanelKey::Orchestra,
+                PanelKey::Generated,
+                PanelKey::Properties,
+            ];
             let panes: HashMap<_, _> = keys
                 .iter()
                 .map(|key| {

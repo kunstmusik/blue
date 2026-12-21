@@ -51,9 +51,10 @@ impl Workbench {
         .max(px(0.));
         let height = body_height - rail_extent(DockPlacement::Bottom, rail.height);
 
-        let orchestra = self
-            .pane_for(PanelKey::Orchestra, cx)
-            .map(|pane| PanelId::from(pane.entity_id()));
+        let forms = [PanelKey::Orchestra, PanelKey::ProjectProperties].map(|key| {
+            self.pane_for(key, cx)
+                .map(|pane| PanelId::from(pane.entity_id()))
+        });
         let score_editor = self
             .pane_for(PanelKey::ScoreEditor, cx)
             .map(|pane| PanelId::from(pane.entity_id()));
@@ -74,14 +75,14 @@ impl Workbench {
                     (px(96.) * scale).min((height - PANEL_MIN_SIZE).max(px(0.)))
                 });
             // At high zoom the score editor's preferred minimum can leave
-            // only the center tab bar. Share the height when Orchestra is
-            // active so both its table and code remain scrollable.
-            let browsing_orchestra = orchestra.is_some_and(|id| {
+            // only the center tab bar. Share the height with the active
+            // form so its controls remain reachable above the editor.
+            let browsing_form = forms.into_iter().flatten().any(|id| {
                 locations::locate(area, id)
                     .is_some_and(|slot| slot.placement == DockPlacement::Center)
                     && locations::selected(area, id)
             });
-            let score_editor_min = if browsing_orchestra {
+            let score_editor_min = if browsing_form {
                 score_editor_min.min(height * 0.5)
             } else {
                 score_editor_min
@@ -147,7 +148,7 @@ impl Workbench {
                     if same_geometry
                         && extent.applied.is_some()
                         && extent.resized_at.is_some()
-                        && (!browsing_orchestra || actual <= height - center_height)
+                        && (!browsing_form || actual <= height - center_height)
                     {
                         // Kit has already settled a splitter resize. Keep it
                         // through its own notification and later tab selections.
@@ -316,6 +317,8 @@ mod tests {
     #[gpui::test]
     fn two_side_docks_share_constrained_width_and_recover_exact_sizes(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        view.dispatch_action(crate::ShowProperties);
+        view.run_until_parked();
         let (area, left, right) = view.update(|window, cx| {
             let workbench = shell.read(cx);
             let area = workbench.area.clone();
@@ -323,7 +326,7 @@ mod tests {
             let left = PanelId::from(orchestra.entity_id());
             let right = PanelId::from(
                 workbench
-                    .pane_for(PanelKey::Details, cx)
+                    .pane_for(PanelKey::Properties, cx)
                     .unwrap()
                     .entity_id(),
             );

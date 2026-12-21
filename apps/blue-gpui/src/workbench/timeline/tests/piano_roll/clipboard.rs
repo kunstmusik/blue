@@ -314,13 +314,15 @@ fn a_cancelled_project_prompt_revokes_note_copy_and_menu_even_with_a_pending_dra
     click(&mut view, FIRST);
     let roll = cx.read(|cx| editor(&shell, cx));
     let original = cx.read(|cx| binding(&project, cx));
-    view.update(|window, cx| {
-        let details = shell.read(cx).groups[1].1[0].entity_id().into();
-        let area = shell.read(cx).area.clone();
-        area.update(cx, |area, cx| area.select_panel(details, window, cx));
-    });
+    view.dispatch_action(crate::ShowProjectProperties);
     view.run_until_parked();
-    replace_field(&mut view, "project-title", "Unsaved project title");
+    replace_field(
+        &mut view,
+        "project-properties-title",
+        "Unsaved project title",
+    );
+    view.dispatch_action(crate::ShowScore);
+    view.run_until_parked();
     let note = press_note(&mut view, &roll, 0, Modifiers::default());
 
     // Coalesce an open and cancel without letting either focus or projection change.

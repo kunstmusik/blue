@@ -1,6 +1,6 @@
 //! Persist references through the stable panel catalog. Missing groups get
 //! a fresh local identity so separate minimized groups stay independent.
-use super::{DockPlacement, HashMap, HashSet, Origin, PanelId, Slot, Workbench};
+use super::{DockPlacement, HashMap, HashSet, Origin, PanelId, Slot, Workbench, retired_panel};
 use gpui_kit::{
     App,
     component::{
@@ -19,6 +19,37 @@ pub(super) struct Return {
     peers: Vec<String>,
     active: String,
     neighbor: Option<(String, Placement, Option<f32>)>,
+}
+
+impl Return {
+    pub(super) fn remove_retired_panels(returns: &mut Vec<Self>) {
+        returns.retain(|origin| !retired_panel(&origin.panel));
+        for origin in returns {
+            let fallback = origin
+                .peers
+                .iter()
+                .position(|key| *key == origin.active && retired_panel(key))
+                .map(|index| {
+                    origin.peers[..index]
+                        .iter()
+                        .filter(|key| !retired_panel(key))
+                        .count()
+                });
+            origin.peers.retain(|key| !retired_panel(key));
+            if let Some(index) = fallback
+                && let Some(active) = origin.peers.get(index).or_else(|| origin.peers.last())
+            {
+                origin.active = active.clone();
+            }
+            if origin
+                .neighbor
+                .as_ref()
+                .is_some_and(|(key, _, _)| retired_panel(key))
+            {
+                origin.neighbor = None;
+            }
+        }
+    }
 }
 
 pub(super) struct Catalog {

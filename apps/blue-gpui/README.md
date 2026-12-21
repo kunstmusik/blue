@@ -183,7 +183,7 @@ The source status strip hides in very short windows to preserve editing space.
 Standalone orchestra, score and other text files have syntax inspection
 with playback disabled. Source edits stay in memory. Blue prompts before discarding them on close.
 
-**Output** shows engine diagnostics. **Syntax** reports Tree-sitter issues. Inspection pauses above
+**Output** shows engine diagnostics and reports Tree-sitter status for standalone files. Inspection pauses above
 128 KiB. Csound compilation can still fail after a clean parse.
 
 ## Edit project UDOs
@@ -301,7 +301,7 @@ is unreadable or incompatible, Blue opens the default layout.
 
 ## Preview and edit Blue projects
 
-Opening a UTF-8 `.blue` file shows compatibility warnings in **Project details**
+Opening a UTF-8 `.blue` file shows compatibility warnings in **Output**
 and tries to generate a read-only realtime CSD. A load or generation error
 prevents playback. Project scripts stay disabled by default. In edit mode a
 successfully loaded project still supports title edits, undo, redo and save
@@ -323,20 +323,21 @@ pnpm rust:ui --edit-project "$project_dir/study.blue"
 For editable projects, the central **Score** tab shows sound objects by layer.
 Overlapping objects stack within their layer so each can be picked separately.
 Double-click a PolyObject to see its local beats. **Back** returns to its parent.
-Click a GenericScore block to select the matching row in **Project details**
-and focus its text in **Score Object Editor**.
+Click a GenericScore block to focus its text in **Score Object Editor**.
 The root timeline uses the project's horizontal scale, normally 100 logical
 pixels per beat. Very long scores and negative start positions use a bounded
 scale. The **−** and **+** controls adjust local magnification. Scroll to see
 later beats or other layers. These controls leave the saved project and app
-zoom alone. **Generated CSD** remains a separate tab.
+zoom alone. Choose **Window → Editors → Generated CSD** for a read-only preview.
+Read-only projects open directly in that tab.
 
 The Score shows authored source material. Pattern rows display their source
 objects. Tracks show placed clips with waveform previews for
 [authorized recordings](#use-local-track-audio).
 
-Edit **Title** or select a numbered **GenericScore** in **Project details**.
-Rows follow document order, including nested scores.
+Use **Project Properties → Project Information** to edit **Title** and check
+the file path, Java runtime and audio folder. Select **Window → Output → Output**
+for compatibility warnings and project diagnostics.
 
 ### Edit score object properties
 

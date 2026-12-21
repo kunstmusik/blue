@@ -409,6 +409,10 @@ fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppCont
     use gpui::component::dock::DockPlacement::{Bottom, Right};
     let (_dir, shell, project, mut view) = setup(cx);
     let open = |place| cx.read(|cx| shell.read(cx).area.read(cx).is_dock_open(place));
+    assert!(!open(Right));
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
+    assert!(open(Right));
     menu(&mut view, "View", "Toggle Right Dock");
     menu(&mut view, "View", "Toggle Bottom Dock");
     assert!(!open(Right) && !open(Bottom));
@@ -417,7 +421,7 @@ fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppCont
     assert!(view.debug_bounds("output-status").is_some());
     menu(&mut view, "View", "Toggle Bottom Dock");
     menu(&mut view, "Window", "Reset Windows");
-    assert!(open(Right) && open(Bottom));
+    assert!(!open(Right) && open(Bottom));
     menu(&mut view, "View", "Toggle Bottom Dock");
     assert!(!open(Bottom));
     view.update(|_, cx| {

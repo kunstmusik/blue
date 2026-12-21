@@ -339,11 +339,9 @@ fn edge_icon(edge: DockPlacement) -> IconName {
 
 fn side_label(title: &'static str) -> &'static str {
     match title {
-        "Project details" => "Info",
         "Score Object Properties" => "Prop",
         "Score Object Editor" => "Edit",
         "Output" => "Out",
-        "Syntax" => "Syn",
         _ => title,
     }
 }

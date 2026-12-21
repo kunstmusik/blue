@@ -6,6 +6,7 @@ use crate::workbench::{
 use crate::{editor::Source, engine::Player, project::ProjectEditor};
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{component::ActiveTheme, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -14,6 +15,9 @@ pub struct Output {
     heading: SharedString,
     messages: SharedString,
     failed: bool,
+    diagnostics: Vec<SharedString>,
+    message: SharedString,
+    syntax: Option<(String, Rgba)>,
     _subscription: Subscription,
 }
 
@@ -41,8 +45,44 @@ impl Output {
             status,
             messages: player.read(cx).messages(),
             failed: player.read(cx).failed,
+            diagnostics: Vec::new(),
+            message: SharedString::default(),
+            syntax: None,
             _subscription: subscription,
         }
+    }
+
+    fn sync_project(&mut self, project: &ProjectEditor) -> bool {
+        if self.diagnostics == project.diagnostics() && self.message == project.message {
+            return false;
+        }
+        self.diagnostics.clear();
+        self.diagnostics
+            .extend(project.diagnostics().iter().map(SharedString::from));
+        self.message = project.message.clone().into();
+        true
+    }
+
+    pub fn observe_project(&mut self, project: &Entity<ProjectEditor>, cx: &mut Context<Self>) {
+        self.sync_project(project.read(cx));
+        cx.observe(project, |this, project, cx| {
+            if this.sync_project(project.read(cx)) {
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
+    pub fn observe_source(&mut self, source: &Entity<Source>, cx: &mut Context<Self>) {
+        self.syntax = Some(source.read(cx).status());
+        cx.observe(source, |this, source, cx| {
+            let status = source.read(cx).status();
+            if this.syntax.as_ref() != Some(&status) {
+                this.syntax = Some(status);
+                cx.notify();
+            }
+        })
+        .detach();
     }
 }
 
@@ -63,6 +103,29 @@ impl Render for Output {
                     })
                     .child(self.heading.clone()),
             )
+            .children(self.syntax.iter().map(|(label, color)| {
+                div()
+                    .debug_selector(|| "syntax-status".into())
+                    .py_2()
+                    .text_color(*color)
+                    .child(label.clone())
+            }))
+            .when(!self.message.is_empty(), |view| {
+                view.child(
+                    div()
+                        .debug_selector(|| "project-message".into())
+                        .py_2()
+                        .text_color(rgb(palette::WARNING))
+                        .child(self.message.clone()),
+                )
+            })
+            .children(self.diagnostics.iter().map(|message| {
+                div()
+                    .debug_selector(|| "project-diagnostics".into())
+                    .pt_2()
+                    .text_color(rgb(palette::WARNING))
+                    .child(message.clone())
+            }))
             .child(
                 div()
                     .debug_selector(|| "output-messages".into())
@@ -72,29 +135,6 @@ impl Render for Output {
             )
             .bg(rgb(palette::CANVAS))
             .font_family(cx.theme().mono_font_family.clone())
-    }
-}
-
-pub struct Syntax(pub Entity<Source>);
-
-impl Render for Syntax {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let source = self.0.read(cx);
-        let (label, color) = source.status();
-        div()
-            .id("syntax-details")
-            .overflow_y_scroll()
-            .size_full()
-            .p_3()
-            .bg(rgb(palette::CANVAS))
-            .font_family(cx.theme().mono_font_family.clone())
-            .child(div().truncate().child(source.name.clone()))
-            .child(div().py_2().text_color(color).child(label))
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Tree-sitter  /  Csound"),
-            )
     }
 }
 

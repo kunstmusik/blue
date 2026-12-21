@@ -222,6 +222,7 @@ impl Pane {
         let pane = cx.weak_entity();
         div()
             .id(("dock-tab", cx.entity_id()))
+            .debug_selector(move || format!("blue-tab-{title}"))
             .child(title)
             .context_menu(move |menu, window, cx| {
                 let Some(view) = pane.upgrade() else {

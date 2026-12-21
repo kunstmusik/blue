@@ -23,12 +23,18 @@ use std::collections::{HashMap, HashSet};
 use tree::Node;
 
 const VERSION: u8 = 1;
+// Stable names written by version 1 before these panels were removed.
+const RETIRED_PANELS: &[&str] = &["ProjectDetails", "Syntax"];
 const REGIONS: [DockPlacement; 4] = [
     DockPlacement::Center,
     DockPlacement::Left,
     DockPlacement::Right,
     DockPlacement::Bottom,
 ];
+
+fn retired_panel(name: &str) -> bool {
+    RETIRED_PANELS.contains(&name)
+}
 
 #[derive(Default)]
 pub(super) struct Preferences {
@@ -97,6 +103,30 @@ fn scale(cx: &App) -> f32 {
 }
 
 impl Layout {
+    fn without_retired_panels(mut self) -> Result<Self, ()> {
+        for region in &mut self.regions {
+            if let Some(tree) = region.tree.take() {
+                region.tree = tree.without_retired_panels()?;
+                if region.tree.is_none() && region.edge != DockPlacement::Center {
+                    region.open = false;
+                }
+            }
+        }
+        Return::remove_retired_panels(&mut self.rails);
+        Return::remove_retired_panels(&mut self.closed);
+
+        let mut windows = Vec::with_capacity(self.windows.len());
+        for mut frame in self.windows {
+            if let Some(tree) = frame.tree.without_retired_panels()? {
+                frame.tree = tree;
+                Return::remove_retired_panels(&mut frame.origins);
+                windows.push(frame);
+            }
+        }
+        self.windows = windows;
+        Ok(self)
+    }
+
     fn capture(shell: &Workbench, cx: &App) -> Option<Self> {
         let scale = scale(cx);
         let names = Catalog::new(shell, cx);
@@ -232,10 +262,19 @@ impl Layout {
             });
         }
         // Optional never-opened panels deliberately have no saved origin.
-        if panes
-            .iter()
-            .any(|(key, p)| p.read(cx).key.initial() && !seen.contains(key))
-            || seen.len() != panes.keys().filter(|key| seen.contains(*key)).count()
+        let editable =
+            matches!(&shell.playback, Playback::Project(p) if p.read(cx).history().is_some());
+        if panes.iter().any(|(name, pane)| {
+            let key = pane.read(cx).key;
+            // Before the prototype panels retired, preview layouts had
+            // Generated CSD but no Project Properties tab.
+            let required = match key {
+                PanelKey::Generated => !editable,
+                PanelKey::ProjectProperties => editable,
+                _ => key.initial(),
+            };
+            required && !seen.contains(name)
+        }) || seen.len() != panes.keys().filter(|key| seen.contains(*key)).count()
         {
             return None;
         }
@@ -275,7 +314,9 @@ impl Workbench {
                     version: VERSION,
                     layout: Some(layout),
                 }) => {
-                    if let Some(plan) = layout.prepare(self, cx) {
+                    if let Ok(layout) = layout.without_retired_panels()
+                        && let Some(plan) = layout.prepare(self, cx)
+                    {
                         self.preferences.restoring = true;
                         self.apply_layout(plan, window, cx);
                         self.preferences.last = Some(layout);

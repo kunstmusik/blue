@@ -208,14 +208,11 @@ fn independent_zoom_and_revealed_inspector_use_the_painted_block(cx: &mut TestAp
     assert_eq!(cx.read(zoom::percent), 110);
     open_group(&mut view, SECOND);
     let area = cx.read(|cx| shell.read(cx).area.clone());
-    view.update(|window, cx| {
-        area.update(cx, |area, cx| {
-            area.toggle_dock(DockPlacement::Right, window, cx)
-        })
-    });
-    view.run_until_parked();
     assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Right)));
     click(&mut view, FIRST);
+    assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Right)));
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
     cx.read(|cx| {
         assert!(area.read(cx).is_dock_open(DockPlacement::Right));
         let p = p.read(cx);
@@ -356,12 +353,6 @@ fn cancelling_a_pick_keeps_the_inspector_hidden(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS);
     edit(&mut view, &p, "i1 0 2 660 0.2");
     let area = cx.read(|cx| shell.read(cx).area.clone());
-    view.update(|window, cx| {
-        area.update(cx, |area, cx| {
-            area.toggle_dock(DockPlacement::Right, window, cx)
-        })
-    });
-    view.run_until_parked();
     open_group(&mut view, SECOND);
     click(&mut view, FIRST);
     cx.simulate_prompt_answer("Cancel");
@@ -372,26 +363,21 @@ fn cancelling_a_pick_keeps_the_inspector_hidden(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn accepted_picks_focus_the_editor_and_scroll_the_score_list(cx: &mut TestAppContext) {
+fn accepted_timeline_picks_focus_the_matching_editor(cx: &mut TestAppContext) {
     let extra = (0..5).map(|n| format!(r#"<soundObject type="blue.soundObject.GenericScore"><startTime>{}</startTime><subjectiveDuration>0.5</subjectiveDuration><score>i1 0 1 770 0.2</score></soundObject>"#, 4. + n as f64/2.)).collect::<String>();
     let xml = TARGETS.replace(
         "      </soundLayer>\n    </soundObject>",
         &format!("{extra}</soundLayer>\n    </soundObject>"),
     );
     let (_dir, _, p, mut view) = setup(cx, &xml);
-    for id in [FIRST, "timeline-block-0-0-6"] {
+    for (id, note) in [(FIRST, "440"), ("timeline-block-0-0-6", "770")] {
         click(&mut view, id);
         view.update(|window, cx| {
             let editor = &p.read(cx).draft.as_ref().unwrap().score;
             assert!(editor.focus_handle(cx).is_focused(window));
+            assert!(editor.read(cx).value().contains(note));
         });
     }
-    let list = view.debug_bounds("score-list").unwrap();
-    let row = view.debug_bounds("score-6").unwrap();
-    assert!(
-        row.top() >= list.top() && row.bottom() <= list.bottom(),
-        "{row:?} outside {list:?}"
-    );
 }
 
 #[gpui::test]
@@ -742,6 +728,8 @@ fn a_narrow_dock_keeps_the_return_to_score_button_usable(cx: &mut TestAppContext
     });
     click(&mut view, "score-mode-single-line");
     assert!(!cx.read(|cx| timeline.read(cx).placement_mode()));
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
     view.update(|window, cx| {
         area.update(cx, |area, cx| {
             area.set_dock_size(DockPlacement::Right, px(1180.), window, cx);
@@ -764,6 +752,8 @@ fn rewind_clears_a_range_at_zero_and_reveals_it_in_a_narrow_score(cx: &mut TestA
             timeline.read(cx).scroll.clone(),
         )
     });
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
     view.update(|window, cx| {
         area.update(cx, |area, cx| {
             area.set_dock_size(DockPlacement::Right, px(1180.), window, cx);
@@ -876,7 +866,8 @@ fn drag_scrolls_both_edges_without_moving_anchor(cx: &mut TestAppContext) {
         view.simulate_mouse_down(anchor, Left, mods);
         view.simulate_mouse_move(edge, Left, mods);
         view.run_until_parked();
-        for _ in 0..65 {
+        // Cover more than one full viewport even with the right dock closed.
+        for _ in 0..80 {
             view.executor()
                 .advance_clock(std::time::Duration::from_millis(16));
             view.run_until_parked();

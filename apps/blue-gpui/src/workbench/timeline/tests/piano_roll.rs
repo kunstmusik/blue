@@ -839,13 +839,11 @@ fn read_only_and_pending_drafts_block_resize_and_preserve_cursor_policy(cx: &mut
     // Pending project draft makes the PianoRoll read-only (selection allowed, no resize).
     let (_dir, ro_shell, ro_project, mut ro_view) = setup_active(cx, &fixture());
     click(&mut ro_view, FIRST);
-    ro_view.update(|window, cx| {
-        let details = ro_shell.read(cx).groups[1].1[0].entity_id().into();
-        let area = ro_shell.read(cx).area.clone();
-        area.update(cx, |area, cx| area.select_panel(details, window, cx));
-    });
+    ro_view.dispatch_action(crate::ShowProjectProperties);
     ro_view.run_until_parked();
-    replace_field(&mut ro_view, "project-title", "Draft Title");
+    replace_field(&mut ro_view, "project-properties-title", "Draft Title");
+    ro_view.dispatch_action(crate::ShowScore);
+    ro_view.run_until_parked();
     let ro_roll = cx.read(|cx| editor(&ro_shell, cx));
     let ro_initial = cx.read(|cx| binding(&ro_project, cx));
     assert!(cx.read(|cx| !ro_project.read(cx).can_set_range(cx)));

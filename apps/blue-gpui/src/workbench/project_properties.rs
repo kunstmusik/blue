@@ -15,6 +15,7 @@ use gpui_kit::{
     component::input::{InputEvent, TextareaState},
     *,
 };
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Section {
@@ -138,6 +139,29 @@ pub(super) enum Event {
     },
 }
 
+type TitleCaret = (EntityId, usize, Bounds<Pixels>, Pixels);
+
+struct Information {
+    file: SharedString,
+    java_enabled: bool,
+    audio_root: Option<SharedString>,
+}
+
+impl Information {
+    fn new(project: &ProjectEditor) -> Self {
+        Self {
+            file: project
+                .path()
+                .map(|path| path.display().to_string().into())
+                .unwrap_or_else(|| "Unsaved".into()),
+            java_enabled: project.java_enabled(),
+            audio_root: project
+                .track_audio_root()
+                .map(|path| path.display().to_string().into()),
+        }
+    }
+}
+
 pub(super) struct ProjectProperties {
     project: Entity<ProjectEditor>,
     owner: WeakEntity<Workbench>,
@@ -145,6 +169,8 @@ pub(super) struct ProjectProperties {
     stamp: Option<Stamp>,
     section: Section,
     scroll: ScrollHandle,
+    title_caret: Rc<Cell<Option<TitleCaret>>>,
+    information: Information,
     draft: Option<Draft>,
     error: Option<String>,
 }
@@ -160,6 +186,7 @@ impl ProjectProperties {
         let p = project.read(cx);
         let values = p.project_properties();
         let stamp = Stamp::new(p);
+        let information = Information::new(p);
         cx.observe(&project, |view, project, cx| {
             let p = project.read(cx);
             let stamp = Stamp::new(p);
@@ -178,6 +205,7 @@ impl ProjectProperties {
                 }
             }
             view.stamp = stamp;
+            view.information = Information::new(p);
             cx.notify();
         })
         .detach();
@@ -188,6 +216,8 @@ impl ProjectProperties {
             stamp,
             section: Section::default(),
             scroll: ScrollHandle::new(),
+            title_caret: Default::default(),
+            information,
             draft: None,
             error: None,
         }
@@ -429,18 +459,10 @@ impl Workbench {
         pane: &Entity<super::Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 3] {
+    ) -> [Subscription; 2] {
         let panel = pane.entity_id().into();
         let mut dirty = false;
         [
-            Self::subscribe_main(
-                cx,
-                pane,
-                window,
-                |owner, _, _: &super::PaneActivity, _, cx| {
-                    owner.sync_project_properties_host(cx);
-                },
-            ),
             Self::subscribe_panel(
                 view,
                 panel,
@@ -469,7 +491,6 @@ impl Workbench {
                 },
             ),
             Self::observe_main(cx, view, window, move |owner, view, window, cx| {
-                owner.sync_project_properties_host(cx);
                 let next = view.read(cx).dirty(cx);
                 if next != dirty {
                     dirty = next;
@@ -479,19 +500,6 @@ impl Workbench {
                 }
             }),
         ]
-    }
-
-    pub(super) fn sync_project_properties_host(&self, cx: &mut App) {
-        if let Some(view) = &self.project_properties
-            && let Some(pane) = self.pane_for(PanelKey::ProjectProperties, cx)
-        {
-            let properties_own_title = view.read(cx).section == Section::Information
-                && self.active_panel(pane.entity_id().into(), cx);
-            let project = view.read(cx).project.clone();
-            project.update(cx, |p, cx| {
-                p.set_title_in_project_properties(properties_own_title, cx)
-            });
-        }
     }
 
     pub(super) fn project_properties_dirty(&self, cx: &App) -> bool {

@@ -6,7 +6,7 @@ use code::CodeDraft;
 pub(crate) use instrument::InstrumentTab;
 pub(super) use instrument::InstrumentTabs;
 
-use super::{ProjectEditor, ScoreRevealed, ScoreTarget};
+use super::{ProjectEditor, ScoreTarget};
 use blue_data::project::{
     InstrumentEdit, ProjectCodeField, ProjectCodePatch, ProjectEdit, ProjectPatch, StructureChange,
 };
@@ -396,7 +396,6 @@ impl ProjectEditor {
         if let Some(draft) = &self.draft
             && self.selected_score().is_some()
         {
-            cx.emit(ScoreRevealed);
             draft
                 .score
                 .update(cx, |editor, cx| editor.focus(window, cx));
@@ -619,9 +618,6 @@ impl ProjectEditor {
             .or(previous_editor)
             .map(Target::Score);
         self.build_draft(primary.as_ref(), None, window, cx);
-        if primary.is_some() {
-            cx.emit(ScoreRevealed);
-        }
         cx.notify();
     }
 
@@ -663,7 +659,6 @@ impl ProjectEditor {
                 self.reset_draft(window, cx);
                 if removed_selection && let Some(selected) = self.selected_score() {
                     self.session.selected = vec![selected.to_owned()];
-                    cx.emit(ScoreRevealed);
                 }
             }
         }
@@ -731,8 +726,7 @@ impl ProjectEditor {
 #[cfg(test)]
 mod tests {
     use super::{InstrumentTab, ProjectEditor, Target};
-    use crate::project::ProjectDetails;
-    use gpui_kit::{self as gpui, AppContext, TestAppContext, component::Root};
+    use gpui_kit::{self as gpui, AppContext, EmptyView, TestAppContext, component::Root};
     use std::path::PathBuf;
 
     #[gpui::test]
@@ -750,7 +744,7 @@ mod tests {
                 editor
             });
             project = Some(editor.clone());
-            Root::new(cx.new(|cx| ProjectDetails::new(editor, cx)), window, cx)
+            Root::new(cx.new(|_| EmptyView), window, cx)
         });
         let project = project.unwrap();
         view.update(|window, cx| {
@@ -797,7 +791,7 @@ mod tests {
                 editor
             });
             project = Some(editor.clone());
-            Root::new(cx.new(|cx| ProjectDetails::new(editor, cx)), window, cx)
+            Root::new(cx.new(|_| EmptyView), window, cx)
         });
         view.update(|window, cx| {
             project.unwrap().update(cx, |project, cx| {

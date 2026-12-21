@@ -1,5 +1,5 @@
 //! Exercise the rendered shell and the same GPUI action dispatch used by menus.
-use super::{Playback, transport::Layout};
+use super::{Playback, score_editor_test::open_nested_group, transport::Layout};
 use crate::{
     Input,
     zoom::{self, ActualSize, ZoomIn, ZoomOut, preferences::Preferences},
@@ -261,7 +261,10 @@ fn zoom_cancels_a_tab_drag_and_preserves_maximization(cx: &mut TestAppContext) {
         )
     });
     let bounds = view.update(|_, cx| area.read(cx).bounds());
-    let from = point(bounds.left() + px(73.), bounds.bottom() - px(260.));
+    let from = view
+        .debug_bounds("blue-dock-grip-OutputTopComponent")
+        .unwrap()
+        .center();
     let to = point(bounds.left() + px(300.), bounds.top() + px(180.));
     let mods = Modifiers::default();
     view.simulate_mouse_move(from, None, mods);
@@ -300,7 +303,10 @@ fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext
         crate::parse_input(["--edit-project".into(), path.clone().into_os_string()].into_iter())
             .unwrap();
     let (shell, mut view) = open(cx, input);
-    view.simulate_resize(size(px(1200.), px(1350.)));
+    view.simulate_resize(size(px(1800.), px(1350.)));
+    view.run_until_parked();
+    let phrase = "timeline-block-0-0-0";
+    let normal_height = view.debug_bounds(phrase).unwrap().size.height;
     let preview = view.update(|_, cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {
             panic!()
@@ -316,19 +322,22 @@ fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext
             view.dispatch_action(ZoomIn);
         }
         check(&mut view, n * 10);
-        let (row, note) = if n % 2 == 0 {
-            ("score-1", "550")
-        } else {
-            ("score-0", "440")
-        };
-        let bounds = view.debug_bounds(row).unwrap();
-        approx(bounds.size.height, px(32. * f32::from(n) / 10.));
+        let nested = n % 2 == 0;
+        if nested {
+            open_nested_group(&mut view);
+        } else if let Some(back) = view.debug_bounds("timeline-back") {
+            view.simulate_click(back.center(), Modifiers::default());
+            view.run_until_parked();
+        }
+        let bounds = view.debug_bounds(phrase).unwrap();
+        approx(bounds.size.height, normal_height * (f32::from(n) / 10.));
         view.simulate_click(bounds.center(), Modifiers::default());
         view.run_until_parked();
+        let note = if nested { "550" } else { "440" };
         view.update(|_, cx| {
             assert!(
                 score(cx).read(cx).value().contains(note),
-                "{row} at {}%",
+                "phrase {note} at {}%",
                 n * 10
             )
         });

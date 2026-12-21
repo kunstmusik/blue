@@ -1,4 +1,7 @@
-use super::{Envelope, Layout, PanelKey, Playback, VERSION, Workbench, locations, storage};
+use super::{
+    Detached, Envelope, Layout, PanelKey, Playback, VERSION, Workbench, locations, storage,
+    tree::Node,
+};
 use crate::{Input, project::ProjectEditor, test_support};
 use gpui_kit::{self as gpui, TestAppContext, VisualTestContext};
 use gpui_kit::{
@@ -33,11 +36,11 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
         |cx: &mut TestAppContext| cx.update(|cx| storage::install(cx, Some(dir.path().to_owned())));
     start(cx);
     let (shell, mut main) = project(cx);
-    let [editor, output, details, score] = cx.read(|cx| {
+    let [editor, output, properties, score] = cx.read(|cx| {
         [
             PanelKey::ScoreEditor,
             PanelKey::Output,
-            PanelKey::Details,
+            PanelKey::Properties,
             PanelKey::Score,
         ]
         .map(|k| id(&shell, k, cx))
@@ -50,8 +53,10 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
     change(&shell, &mut main, |s, w, cx| {
         s.resize_group(output, Some(32.), w, cx)
     });
+    main.dispatch_action(crate::ShowProperties);
+    main.run_until_parked();
     change(&shell, &mut main, |s, w, cx| {
-        s.minimize(details, false, w, cx)
+        s.minimize(properties, false, w, cx)
     });
     main.dispatch_action(crate::ShowScoreEditor);
     main.run_until_parked();
@@ -80,12 +85,12 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
     assert!(text.contains("ScoreObjectEditorTopComponent"));
     assert!(!text.contains("entity_id") && !text.contains("NodeId") && !text.contains("Untitled"));
     let (next, mut view) = project(cx);
-    let [new_editor, new_score, new_output, new_details] = cx.read(|cx| {
+    let [new_editor, new_score, new_output, new_properties] = cx.read(|cx| {
         [
             PanelKey::ScoreEditor,
             PanelKey::Score,
             PanelKey::Output,
-            PanelKey::Details,
+            PanelKey::Properties,
         ]
         .map(|k| id(&next, k, cx))
     });
@@ -95,7 +100,7 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
         assert_eq!(cx.windows().len(), 3, "{text}");
         assert!(s.frames.host(new_score).is_some());
         assert!(s.frames.host(new_editor).is_some());
-        assert_eq!(s.rail_origins(cx)[0].0, new_details);
+        assert_eq!(s.rail_origins(cx)[0].0, new_properties);
         assert_eq!(locate_edge(s, new_output, cx), DockPlacement::Left);
         assert_eq!(s.area.read(cx).dock_size(DockPlacement::Left), left);
         let Playback::Project(p) = &s.playback else {
@@ -270,6 +275,165 @@ fn passive_updates_from_a_second_project_cannot_reverse_an_explicit_reset(cx: &m
         );
         assert_eq!(storage::load(cx, "project").unwrap(), reset);
     });
+}
+
+#[gpui::test]
+fn legacy_preview_keeps_its_generated_tab_without_project_properties(cx: &mut TestAppContext) {
+    let (_dir, shell, _) = test_support::open_score(cx, test_support::SINE, false);
+    cx.read(|cx| {
+        let shell = shell.read(cx);
+        let mut legacy = Layout::capture(shell, cx).unwrap();
+        let tab = |name: &str| {
+            Some(Node::Tabs {
+                panels: vec![name.into()],
+                active: 0,
+            })
+        };
+        legacy.regions[0].tree = tab(PanelKey::Generated.name());
+        legacy.regions[2].tree = tab("ProjectDetails");
+        legacy.regions[2].open = true;
+        let mut migrated = legacy.without_retired_panels().unwrap();
+        assert!(migrated.prepare(shell, cx).is_some());
+        migrated.regions[0].tree = None;
+        assert!(migrated.prepare(shell, cx).is_none());
+    });
+}
+
+#[gpui::test]
+fn legacy_layout_restores_surviving_windows_rails_and_closed_tabs(cx: &mut TestAppContext) {
+    use gpui_kit::component::Placement;
+    use serde_json::json;
+
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (shell, _) = project(cx);
+    let mut legacy = cx.read(|cx| Layout::capture(shell.read(cx), cx).unwrap());
+    let tabs = |panels: &[&str], active| Node::Tabs {
+        panels: panels.iter().map(|key| (*key).to_owned()).collect(),
+        active,
+    };
+    let returns = |panel, edge, peers, active, neighbor| {
+        serde_json::from_value(json!({
+            "panel": panel,
+            "edge": edge,
+            "peers": peers,
+            "active": active,
+            "neighbor": neighbor,
+        }))
+        .unwrap()
+    };
+    let right = DockPlacement::Right;
+    let left = DockPlacement::Left;
+    let generated = PanelKey::Generated.name();
+    let properties = PanelKey::Properties.name();
+    let orchestra = PanelKey::Orchestra.name();
+    let details = "ProjectDetails";
+    let syntax = "Syntax";
+    legacy.regions[2].tree = Some(tabs(&[details], 0));
+    legacy.regions[2].open = true;
+    legacy.rails.push(returns(
+        properties,
+        right,
+        [details, properties],
+        details,
+        json!(null),
+    ));
+    legacy.closed.push(returns(
+        orchestra,
+        left,
+        [syntax, orchestra],
+        syntax,
+        json!([details, Placement::Right, 160.]),
+    ));
+    legacy.windows.push(Detached {
+        bounds: [40., 40., 580., 420.],
+        inset: [0., 0.],
+        display: None,
+        tree: tabs(&[generated, syntax], 1),
+        origins: vec![
+            returns(generated, right, [generated, syntax], syntax, json!(null)),
+            returns(syntax, right, [generated, syntax], syntax, json!(null)),
+        ],
+    });
+    cx.update(|cx| {
+        storage::save(
+            cx,
+            "project",
+            serde_json::to_vec(&Envelope {
+                version: VERSION,
+                layout: Some(legacy),
+            })
+            .unwrap(),
+        )
+    });
+
+    let (restored, mut view) = project(cx);
+    cx.read(|cx| {
+        let shell = restored.read(cx);
+        assert!(!shell.area.read(cx).has_dock(right));
+        let (_, area) = shell
+            .frames
+            .host(id(&restored, PanelKey::Generated, cx))
+            .unwrap();
+        assert!(locations::selected(
+            area.read(cx),
+            id(&restored, PanelKey::Generated, cx)
+        ));
+        assert!(shell.rail_origins(cx).iter().any(|(panel, origin)| {
+            *panel == id(&restored, PanelKey::Properties, cx) && origin.slot.placement == right
+        }));
+        assert_eq!(cx.windows().len(), 3);
+        let captured = serde_json::to_string(&Layout::capture(shell, cx).unwrap()).unwrap();
+        assert!(!captured.contains(details));
+        assert!(!captured.contains(syntax));
+    });
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let shell = restored.read(cx);
+        assert_eq!(
+            locate_edge(shell, id(&restored, PanelKey::Orchestra, cx), cx),
+            left
+        );
+    });
+}
+
+#[test]
+fn removing_the_last_retired_panel_discards_its_detached_window() {
+    use serde_json::json;
+
+    let region = |edge, extent| {
+        json!({
+            "edge": edge,
+            "extent": extent,
+            "tree": null,
+            "open": edge == DockPlacement::Center,
+            "manual": false,
+        })
+    };
+    let layout: Layout = serde_json::from_value(json!({
+        "regions": [
+            region(DockPlacement::Center, None),
+            region(DockPlacement::Left, Some(240.)),
+            region(DockPlacement::Right, Some(240.)),
+            region(DockPlacement::Bottom, Some(240.)),
+        ],
+        "rails": [{"panel": "Syntax", "edge": DockPlacement::Bottom,
+            "peers": ["Syntax"], "active": "Syntax", "neighbor": null}],
+        "closed": [],
+        "windows": [{
+            "bounds": [40., 40., 580., 420.],
+            "inset": [0., 0.],
+            "display": null,
+            "tree": {"kind": "tabs", "panels": ["ProjectDetails"], "active": 0},
+            "origins": [{"panel": "ProjectDetails", "edge": DockPlacement::Right,
+                "peers": ["ProjectDetails"], "active": "ProjectDetails", "neighbor": null}],
+        }],
+    }))
+    .unwrap();
+    let migrated = layout.without_retired_panels().unwrap();
+    assert!(migrated.windows.is_empty());
+    assert!(migrated.rails.is_empty());
 }
 
 #[gpui::test]

@@ -1,4 +1,3 @@
-mod details;
 mod draft;
 mod file;
 mod inspection;
@@ -9,13 +8,14 @@ mod playback;
 mod session;
 pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore};
 pub(crate) use session::{ProjectSession, SourceDirectory};
+mod unavailable;
+pub(crate) use unavailable::Unavailable;
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
     ArrangementActionKind, ArrangementEdit, ArrangementPatch, ChangeKind, InstrumentTarget,
     MarkerState, PianoNoteClipboard, ProjectOperation, ScoreTarget, Transport,
 };
-pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::{Draft, InstrumentTabs};
 pub(crate) use draft::{InstrumentTab, Selection, Target};
 use gpui_kit::*;
@@ -87,10 +87,6 @@ impl EventEmitter<ScoreChanged> for ProjectEditor {}
 pub(crate) struct AutomationCatalogChanged;
 impl EventEmitter<AutomationCatalogChanged> for ProjectEditor {}
 
-pub(crate) struct ScoreRevealed;
-
-impl EventEmitter<ScoreRevealed> for ProjectEditor {}
-
 /// Insert transfers belong to one open project. A successful copy replaces
 /// the previous payload even when the two entries have different kinds.
 pub(crate) enum MixerClipboard {
@@ -106,7 +102,6 @@ pub struct ProjectEditor {
     piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
     pub(crate) draft: Option<Box<Draft>>,
-    title_in_project_properties: bool,
     instrument_tabs: InstrumentTabs,
     pub(crate) message: String,
     prompt: Option<u64>,
@@ -123,7 +118,6 @@ impl ProjectEditor {
             session,
             media: Default::default(),
             draft: None,
-            title_in_project_properties: false,
             instrument_tabs: InstrumentTabs::default(),
             clipboard: None,
             mixer_clipboard: None,
@@ -222,17 +216,6 @@ impl ProjectEditor {
 
     pub(crate) fn project_properties(&self) -> Option<blue_data::project::ProjectProperties> {
         self.session.document()?.project_properties().ok()
-    }
-
-    pub(crate) fn title_in_project_properties(&self) -> bool {
-        self.title_in_project_properties
-    }
-
-    pub(crate) fn set_title_in_project_properties(&mut self, next: bool, cx: &mut Context<Self>) {
-        if next != self.title_in_project_properties {
-            self.title_in_project_properties = next;
-            cx.notify();
-        }
     }
 
     pub(crate) fn instruments(&self) -> &[InstrumentTarget] {

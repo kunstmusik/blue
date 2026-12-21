@@ -219,7 +219,7 @@ impl Workbench {
         {
             panel.cancel_preview(cx);
         }
-        // The separate Details and Orchestra buffer can temporarily disable
+        // The Project Properties and Orchestra buffer can temporarily disable
         // inspector and roll inputs. Discard must leave their drafts intact.
         if matches!(cmd, Command::Discard)
             && preview.read(cx).pending(cx)

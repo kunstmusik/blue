@@ -160,7 +160,7 @@ mod tests {
             let pane = |key| workbench.pane_for(key, cx).unwrap();
             let (orchestra, details, generated, output) = (
                 pane(PanelKey::Orchestra),
-                pane(PanelKey::Details),
+                pane(PanelKey::Properties),
                 pane(PanelKey::Generated),
                 PanelId::from(pane(PanelKey::Output).entity_id()),
             );

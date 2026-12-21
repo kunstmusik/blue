@@ -4,11 +4,11 @@ use super::{
 };
 use crate::style::{palette, unit};
 use gpui_kit::{
-    base::Disableable,
+    base::{Disableable, ElementExt},
     component::{
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        input::{Editor, Textarea},
+        input::{Editor, EditorState, Textarea},
     },
     prelude::FluentBuilder,
     *,
@@ -35,8 +35,19 @@ impl Render for ProjectProperties {
         };
         let wide = window.viewport_size().width >= unit(768.).to_pixels(window.rem_size());
         let scope = self.scope(window, cx);
+        let title = (self.section == Section::Information)
+            .then(|| {
+                self.project
+                    .read(cx)
+                    .draft
+                    .as_ref()
+                    .map(|draft| draft.title.clone())
+            })
+            .flatten();
+        let scroll = self.scroll.clone();
+        let title_caret = self.title_caret.clone();
         let content = match self.section {
-            Section::Information => self.information(values, scope.as_ref(), wide, cx),
+            Section::Information => self.information(values, title.as_ref(), scope.as_ref(), wide, cx),
             Section::Realtime => self.rows(
                 fields::REALTIME, values, scope.as_ref(), wide, cx,
             ).child(compatibility("Audio and MIDI options, diagnostics and command flags are saved for compatibility.")),
@@ -48,9 +59,18 @@ impl Render for ProjectProperties {
             ).child(compatibility("Media folder and import preferences are saved with the project.")),
             Section::Clojure => self.dependencies(values, scope.as_ref(), wide, cx),
         };
+        let content = if wide {
+            content
+        } else {
+            // The outer scroll viewport must remain available even when the
+            // zoomed section list and heading are taller than the dock.
+            div()
+                .child(self.navigation(false, cx))
+                .child(self.heading())
+                .child(div().px(unit(20.)).py(unit(20.)).child(content))
+        };
         panel
-            .when_else(wide, |panel| panel.flex_row(), |panel| panel.flex_col())
-            .child(self.navigation(wide, cx))
+            .when(wide, |panel| panel.child(self.navigation(true, cx)))
             .child(
                 div()
                     .flex()
@@ -58,41 +78,22 @@ impl Render for ProjectProperties {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(unit(20.))
-                            .py(unit(16.))
-                            .border_b_1()
-                            .border_color(rgb(palette::SURFACE_EDGE))
-                            .bg(rgb(palette::PANEL_HEADER))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(unit(18.))
-                                    .text_color(rgb(palette::EMPHASIS))
-                                    .child(self.section.heading()),
-                            )
-                            .child(
-                                div()
-                                    .pt(unit(4.))
-                                    .text_color(rgb(palette::MUTED))
-                                    .child(self.section.description()),
-                            ),
-                    )
+                    .when(wide, |form| form.child(self.heading().flex_none()))
                     .when_some(self.error.clone(), |form, error| {
                         form.child(
                             div()
                                 .id("project-properties-error")
                                 .debug_selector(|| "project-properties-error".into())
                                 .flex_none()
-                                .max_h(unit(88.))
+                                .when_else(
+                                    wide,
+                                    |status| status.max_h(unit(88.)),
+                                    |status| status.max_h(relative(0.45)),
+                                )
                                 .overflow_y_scroll()
                                 .text_color(rgb(palette::DANGER))
                                 .bg(rgba((palette::DANGER << 8) | 0x19))
-                                .px(unit(20.))
-                                .py(unit(8.))
-                                .child(error),
+                                .child(div().px(unit(20.)).py(unit(8.)).child(error)),
                         )
                     })
                     .child(
@@ -104,15 +105,75 @@ impl Render for ProjectProperties {
                             .min_h_0()
                             .min_w_0()
                             .overflow_y_scroll()
-                            .px(unit(20.))
-                            .py(unit(20.))
-                            .child(content),
+                            .when(wide, |fields| fields.px(unit(20.)).py(unit(20.)))
+                            .child(content)
+                            // The textbox scrolls its own text. Move the outer form on
+                            // caret movement or reflow so manual scrolling still works.
+                            .on_prepaint(move |_, window, cx| {
+                                let Some(title) = title
+                                    .as_ref()
+                                    .filter(|title| title.focus_handle(cx).is_focused(window))
+                                else {
+                                    title_caret.set(None);
+                                    return;
+                                };
+                                let state = title.read(cx);
+                                let Some(layout) = state.prepaint_caret_geometry() else {
+                                    return;
+                                };
+                                let viewport = scroll.bounds();
+                                let key = (
+                                    title.entity_id(),
+                                    state.cursor(),
+                                    viewport,
+                                    window.rem_size(),
+                                );
+                                if title_caret.replace(Some(key)) == Some(key) {
+                                    return;
+                                }
+                                let caret = layout.cursor_bounds();
+                                let margin = unit(4.).to_pixels(window.rem_size());
+                                let delta = if caret.top() < viewport.top() {
+                                    viewport.top() - caret.top() + margin
+                                } else if caret.bottom() > viewport.bottom() {
+                                    viewport.bottom() - caret.bottom() - margin
+                                } else {
+                                    return;
+                                };
+                                let mut offset = scroll.offset();
+                                offset.y += delta;
+                                scroll.set_offset(offset);
+                                let view = window.current_view();
+                                cx.defer(move |cx| cx.notify(view));
+                            }),
                     ),
             )
     }
 }
 
 impl ProjectProperties {
+    fn heading(&self) -> Div {
+        div()
+            .px(unit(20.))
+            .py(unit(16.))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .bg(rgb(palette::PANEL_HEADER))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(unit(18.))
+                    .text_color(rgb(palette::EMPHASIS))
+                    .child(self.section.heading()),
+            )
+            .child(
+                div()
+                    .pt(unit(4.))
+                    .text_color(rgb(palette::MUTED))
+                    .child(self.section.description()),
+            )
+    }
+
     fn navigation(&self, wide: bool, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("project-properties-sections")
@@ -125,12 +186,7 @@ impl ProjectProperties {
             .when_else(
                 wide,
                 |nav| nav.w(unit(192.)).py(unit(12.)).border_r_1(),
-                |nav| {
-                    nav.w_full()
-                        .max_h(relative(0.52))
-                        .overflow_y_scroll()
-                        .border_b_1()
-                },
+                |nav| nav.w_full().border_b_1(),
             )
             .children(Section::ALL.map(|section| {
                 let label = section.label();
@@ -169,16 +225,11 @@ impl ProjectProperties {
     fn information(
         &self,
         values: &Snapshot,
+        title: Option<&Entity<EditorState>>,
         scope: Option<&Scope>,
         wide: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let project = self.project.read(cx);
-        let title = project
-            .draft
-            .as_ref()
-            .filter(|_| project.title_in_project_properties())
-            .map(|draft| &draft.title);
         let title = match title {
             Some(input) => Editor::new(input)
                 .aria_label("Project title")
@@ -225,6 +276,21 @@ impl ProjectProperties {
                     .child(label("Notes"))
                     .child(self.text_control(Text::Notes, values, scope, cx).flex_1()),
             )
+            .child(field_row(
+                wide,
+                "Project File",
+                information_value(self.information.file.clone()),
+            ))
+            .when(self.information.java_enabled, |form| {
+                form.child(field_row(
+                    wide,
+                    "Java Access",
+                    information_value("Play runs project scripts with your permissions.".into()),
+                ))
+            })
+            .when_some(self.information.audio_root.clone(), |form, root| {
+                form.child(field_row(wide, "Audio Root", information_value(root)))
+            })
     }
 
     fn rows(
@@ -498,6 +564,10 @@ fn field_row(wide: bool, title: &'static str, input: impl IntoElement) -> Div {
         )
         .child(label(title).when(wide, |label| label.w(unit(200.)).pt(unit(4.))))
         .child(div().flex_1().min_w_0().child(input))
+}
+
+fn information_value(text: SharedString) -> Div {
+    div().text_color(rgb(palette::MUTED)).child(text)
 }
 
 fn compatibility(text: &'static str) -> Div {

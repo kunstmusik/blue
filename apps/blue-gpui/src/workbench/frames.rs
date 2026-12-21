@@ -281,13 +281,8 @@ impl Workbench {
         let Some(draft) = p.draft.as_ref() else {
             return Vec::new();
         };
-        let title_panel = if p.title_in_project_properties() {
-            PanelKey::ProjectProperties
-        } else {
-            PanelKey::Details
-        };
         [
-            (title_panel, Some(draft.title.clone())),
+            (PanelKey::ProjectProperties, Some(draft.title.clone())),
             (PanelKey::ScoreEditor, Some(draft.score.clone())),
             (PanelKey::Orchestra, self.orchestra_editor(p, cx)),
             (
@@ -1134,6 +1129,8 @@ mod tests {
         use crate::workbench::registry::PanelKey;
 
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        view.dispatch_action(crate::ShowProperties);
+        view.run_until_parked();
         let (editor, details, output) = view.update(|window, cx| {
             shell.update(cx, |this, cx| {
                 let editor = this
@@ -1142,7 +1139,7 @@ mod tests {
                     .entity_id()
                     .into();
                 let details = this
-                    .pane_for(PanelKey::Details, cx)
+                    .pane_for(PanelKey::Properties, cx)
                     .unwrap()
                     .entity_id()
                     .into();

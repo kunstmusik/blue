@@ -6,7 +6,8 @@ use crate::{
 };
 use gpui_kit as gpui;
 use gpui_kit::{
-    Entity, Modifiers, TestAppContext, VisualTestContext, component::input::InputEvent,
+    Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, component::input::InputEvent,
+    px, size,
 };
 use std::fs;
 
@@ -26,13 +27,6 @@ fn open(
         let wb = shell.read(cx);
         let pane = wb.project_properties.clone().unwrap();
         let project = pane.read(cx).project.clone();
-        assert!(project.read(cx).title_in_project_properties());
-        assert_ne!(
-            wb.pane_for(PanelKey::Details, cx).unwrap().entity_id(),
-            wb.pane_for(PanelKey::ProjectProperties, cx)
-                .unwrap()
-                .entity_id(),
-        );
         (pane, project)
     });
     (dir, pane, project, window)
@@ -138,12 +132,14 @@ fn invalid_property_stays_local_and_corrected_field_saves_and_replays(cx: &mut T
 }
 
 #[gpui::test]
-fn title_is_shared_and_prevents_a_second_draft_until_saved(cx: &mut TestAppContext) {
-    let (_, pane, project, mut window) = open(cx);
+fn title_in_information_prevents_a_second_draft_until_saved(cx: &mut TestAppContext) {
+    let (dir, pane, project, mut window) = open(cx);
+    let before = cx.read(|cx| project.read(cx).project_properties().unwrap().title);
+    click(&mut window, "project-properties-title");
     window.update(|window, cx| {
         let title = project.read(cx).draft.as_ref().unwrap().title.clone();
         title.update(cx, |input, cx| {
-            input.set_value("Canonical shared title", window, cx)
+            input.set_value("A new project title", window, cx)
         });
     });
     click(&mut window, "project-properties-author");
@@ -155,16 +151,96 @@ fn title_is_shared_and_prevents_a_second_draft_until_saved(cx: &mut TestAppConte
         let project = project.read(cx);
         assert_eq!(
             project.project_properties().unwrap().title,
-            "Canonical shared title"
+            "A new project title"
         );
         assert_eq!(
             project.history().unwrap().undo_label(),
             Some("Rename project")
         );
     });
-    window.dispatch_action(crate::ShowScore);
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(
+        reopened.project_properties().unwrap().title,
+        "A new project title"
+    );
+
+    window.dispatch_action(crate::UndoProject);
     window.run_until_parked();
-    cx.read(|cx| assert!(!project.read(cx).title_in_project_properties()));
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert_eq!(project.project_properties().unwrap().title, before);
+        assert!(project.history().unwrap().dirty());
+    });
+    window.dispatch_action(crate::RedoProject);
+    window.run_until_parked();
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert_eq!(
+            project.project_properties().unwrap().title,
+            "A new project title"
+        );
+        assert!(!project.history().unwrap().dirty());
+    });
+    click(&mut window, "project-property-section-Realtime");
+    assert!(window.debug_bounds("project-properties-title").is_none());
+}
+
+#[gpui::test]
+fn read_only_information_shows_the_saved_title_without_a_draft(cx: &mut TestAppContext) {
+    let (dir, shell, mut window) = open_score(cx, SINE, false);
+    window.dispatch_action(crate::ShowProjectProperties);
+    window.run_until_parked();
+    assert!(window.debug_bounds("project-properties-title").is_some());
+    click(&mut window, "project-properties-title");
+    cx.read(|cx| {
+        let panel = shell.read(cx).project_properties.as_ref().unwrap().read(cx);
+        assert_eq!(
+            panel.values.as_ref().unwrap().title,
+            "Blue Projects Skill Example"
+        );
+        assert_eq!(
+            panel.information.file.as_ref(),
+            dir.path().join("score.blue").to_string_lossy()
+        );
+        assert!(panel.project.read(cx).draft.is_none());
+        assert!(panel.draft_id().is_none());
+    });
+}
+
+#[gpui::test]
+fn constrained_information_reveals_the_title_caret_after_reflow(cx: &mut TestAppContext) {
+    let (_dir, _panel, project, mut window) = open(cx);
+    let title = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().title.clone());
+    click(&mut window, "project-properties-title");
+    window.update(|window, cx| {
+        title.update(cx, |title, cx| title.focus(window, cx));
+    });
+    window.simulate_resize(size(px(780.), px(640.)));
+    for (steps, percent) in [(0_i32, 100), (20, 300), (-25, 50)] {
+        for _ in 0..steps.abs() {
+            if steps > 0 {
+                window.dispatch_action(crate::zoom::ZoomIn);
+            } else {
+                window.dispatch_action(crate::zoom::ZoomOut);
+            }
+        }
+        window.run_until_parked();
+        assert!(window.debug_bounds("project-score").is_some());
+        let viewport = window.debug_bounds("project-properties-fields").unwrap();
+        window.update(|window, cx| {
+            assert_eq!(crate::zoom::percent(cx), percent);
+            assert!(title.focus_handle(cx).is_focused(window));
+            let caret = title
+                .read(cx)
+                .prepaint_caret_geometry()
+                .unwrap()
+                .cursor_bounds();
+            assert!(
+                caret.top() >= viewport.top() && caret.bottom() <= viewport.bottom(),
+                "caret {caret:?} outside {viewport:?} at {percent}%"
+            );
+        });
+    }
 }
 
 #[gpui::test]
@@ -296,9 +372,8 @@ fn notes_enter_remains_local_until_apply_and_undo_restores_both_lines(cx: &mut T
 
 #[gpui::test]
 fn hidden_invalid_input_is_revealed_on_save(cx: &mut TestAppContext) {
-    let (_dir, pane, project, mut window) = open(cx);
+    let (_dir, pane, _project, mut window) = open(cx);
     click(&mut window, "project-property-section-Realtime");
-    assert!(!cx.read(|cx| project.read(cx).title_in_project_properties()));
     type_field(
         &mut window,
         &pane,

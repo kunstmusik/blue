@@ -39,6 +39,32 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
     view.run_until_parked();
 }
 
+// The two score phrases share a name. Navigate by their visible placements.
+pub(super) fn open_nested_group(view: &mut VisualTestContext) {
+    let position = view.debug_bounds("timeline-block-0-0-1").unwrap().center();
+    let modifiers = Modifiers::default();
+    view.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    view.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position,
+        modifiers,
+        click_count: 2,
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("timeline-back").is_some());
+}
+
+fn pick_nested_phrase(view: &mut VisualTestContext) {
+    open_nested_group(view);
+    click(view, FIRST);
+}
+
 fn assert_editor(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: &str) {
     let bounds = view.debug_bounds("project-score").unwrap();
     assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
@@ -50,7 +76,7 @@ fn assert_editor(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: 
 }
 
 #[gpui::test]
-fn list_and_timeline_picks_replace_output(cx: &mut TestAppContext) {
+fn timeline_picks_replace_output(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS, true);
     cx.read(|cx| {
         let bottom = &shell.read(cx).groups[2].1;
@@ -62,7 +88,7 @@ fn list_and_timeline_picks_replace_output(cx: &mut TestAppContext) {
         view.debug_bounds("project-score").unwrap().top()
             > view.debug_bounds(FIRST).unwrap().bottom()
     );
-    for (id, expected) in [("score-1", "i1 0 2 550 0.2"), (FIRST, "i1 0 2 440 0.2")] {
+    for (nested, expected) in [(false, "i1 0 2 440 0.2"), (true, "i1 0 2 550 0.2")] {
         view.update(|window, cx| {
             shell.read(cx).area.clone().update(cx, |area, cx| {
                 area.select_panel(shell.read(cx).output, window, cx)
@@ -70,7 +96,10 @@ fn list_and_timeline_picks_replace_output(cx: &mut TestAppContext) {
         });
         view.run_until_parked();
         assert!(view.debug_bounds("project-score").is_none());
-        click(&mut view, id);
+        if nested {
+            open_nested_group(&mut view);
+        }
+        click(&mut view, FIRST);
         assert_editor(&mut view, &p, expected);
     }
 }
@@ -87,8 +116,9 @@ fn hidden_editor_waits_for_discard_before_switching(cx: &mut TestAppContext) {
         });
     });
     view.run_until_parked();
+    open_nested_group(&mut view);
     for answer in ["Cancel", "Discard"] {
-        click(&mut view, "score-1");
+        click(&mut view, FIRST);
         assert!(cx.has_pending_prompt());
         assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
         cx.simulate_prompt_answer(answer);
@@ -106,7 +136,7 @@ fn hidden_editor_waits_for_discard_before_switching(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn list_pick_selects_moved_editor_without_opening_bottom(cx: &mut TestAppContext) {
+fn timeline_pick_selects_moved_editor_without_opening_bottom(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS, true);
     view.update(|window, cx| {
         let shell = shell.read(cx);
@@ -139,7 +169,7 @@ fn list_pick_selects_moved_editor_without_opening_bottom(cx: &mut TestAppContext
     });
     view.run_until_parked();
     assert!(view.debug_bounds("project-score").is_none());
-    click(&mut view, "score-1");
+    pick_nested_phrase(&mut view);
     assert_editor(&mut view, &p, "i1 0 2 550 0.2");
     assert!(!cx.read(|cx| {
         shell
@@ -380,7 +410,7 @@ fn first_phrase_reveals_editor_and_last_removal_reuses_its_panel(cx: &mut TestAp
 fn removing_another_phrase_keeps_the_selected_nested_editor(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx, TARGETS, true);
     let targets = cx.read(|cx| document(&project, cx).score_targets());
-    click(&mut view, "score-1");
+    pick_nested_phrase(&mut view);
     assert_editor(&mut view, &project, &targets[1].text);
     let editor = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().score.clone());
     structure(
@@ -449,7 +479,7 @@ fn duplicate_cannot_replace_a_draft_and_late_switch_cannot_apply_it(cx: &mut Tes
         &mut view,
     );
     assert_editor_text_is_uncommitted(cx, &project, &original.id, &original.text);
-    click(&mut view, "score-1");
+    pick_nested_phrase(&mut view);
     assert!(cx.has_pending_prompt());
     view.update(|window, cx| {
         score.update(cx, |editor, cx| {
@@ -569,7 +599,7 @@ fn identical_score_text_has_independent_editors(cx: &mut TestAppContext) {
     let (_dir, _shell, p, mut view) = setup(cx, &TARGETS.replace("550", "440"), true);
     let score = |cx: &gpui::App| p.read(cx).draft.as_ref().unwrap().score.clone();
     let initial = cx.read(score);
-    click(&mut view, "score-1");
+    pick_nested_phrase(&mut view);
     let second = cx.read(score);
     assert_ne!(initial, second);
     view.update(|window, cx| {
@@ -657,14 +687,24 @@ fn picking_the_same_score_reveals_a_caret_resized_while_unfocused(cx: &mut TestA
         })
     });
     view.run_until_parked();
-    click(&mut view, "project-title");
+    view.dispatch_action(crate::ShowProjectProperties);
+    view.run_until_parked();
+    click(&mut view, "project-properties-title");
     view.update(|window, cx| assert!(!editor.focus_handle(cx).is_focused(window)));
-    view.simulate_resize(size(px(780.), px(640.)));
+    view.simulate_resize(size(px(780.), px(880.)));
     for _ in 0..10 {
         view.dispatch_action(crate::zoom::ZoomIn);
     }
     view.run_until_parked();
-    click(&mut view, "score-0");
+    view.dispatch_action(crate::ShowScore);
+    view.run_until_parked();
+    // The long phrase extends past the viewport at 200%. Pick its visible start.
+    let block = view.debug_bounds(FIRST).unwrap();
+    view.simulate_click(
+        gpui::point(block.left() + px(30.), block.center().y),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
     view.update(|window, cx| {
         assert!(editor.focus_handle(cx).is_focused(window));
         let state = editor.read(cx);

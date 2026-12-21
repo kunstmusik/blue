@@ -105,8 +105,15 @@ fn dock_remaining_member_reveals_it_even_if_original_active_already_returned(
 fn minimized_and_floating_siblings_rejoin_the_same_right_split(cx: &mut TestAppContext) {
     use gpui::component::dock::DockPlacement;
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
-    let [editor, output, details] = cx.read(|cx| {
-        [PanelKey::ScoreEditor, PanelKey::Output, PanelKey::Details].map(|k| panel(&shell, k, cx))
+    main.dispatch_action(crate::ShowProperties);
+    main.run_until_parked();
+    let [editor, output, properties] = cx.read(|cx| {
+        [
+            PanelKey::ScoreEditor,
+            PanelKey::Output,
+            PanelKey::Properties,
+        ]
+        .map(|k| panel(&shell, k, cx))
     });
     main.update(|w, cx| {
         shell.update(cx, |s, cx| {
@@ -144,7 +151,7 @@ fn minimized_and_floating_siblings_rejoin_the_same_right_split(cx: &mut TestAppC
             let a = locate(area, editor).unwrap();
             let b = locate(area, output).unwrap();
             assert_eq!(a.node, b.node);
-            assert_ne!(a.node, locate(area, details).unwrap().node);
+            assert_ne!(a.node, locate(area, properties).unwrap().node);
             assert_eq!((a.index, b.index), (0, 1));
         });
     }
@@ -323,19 +330,16 @@ fn reading_the_workbench_in_a_child_cannot_redirect_score_selection(cx: &mut Tes
     child.simulate_click(block.center(), gpui::Modifiers::default());
     child.run_until_parked();
     assert!(main.debug_bounds("score-properties-name").is_some());
-    child.dispatch_action(crate::ShowDetails);
+    child.dispatch_action(crate::ShowProjectProperties);
     child.run_until_parked();
-    assert!(main.debug_bounds("project-details").is_some());
-    // Floating Score exposes Project Properties in the center. It owns
-    // the shared title input while Details displays its read-only mirror.
     assert!(main.debug_bounds("project-properties-title").is_some());
-    assert!(main.debug_bounds("project-title").is_none());
+    assert!(child.debug_bounds("project-properties-title").is_none());
 }
 
 #[gpui::test]
 fn layout_commands_cannot_orphan_a_child_selection_prompt(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
-    let id = cx.read(|cx| panel(&shell, PanelKey::Details, cx));
+    let id = cx.read(|cx| panel(&shell, PanelKey::Score, cx));
     float(&shell, &mut main, id, false);
     let mut child = detached(&shell, id, cx);
     let project = main.update(|w, cx| {
@@ -348,9 +352,8 @@ fn layout_commands_cannot_orphan_a_child_selection_prompt(cx: &mut TestAppContex
         project
     });
     main.run_until_parked();
-    let row = child.debug_bounds("score-1").unwrap();
-    child.simulate_click(row.center(), gpui::Modifiers::default());
-    child.run_until_parked();
+    super::docking_test::open_nested_timeline(&mut child);
+    super::docking_test::click_first_phrase(&mut child);
     assert!(cx.has_pending_prompt());
     main.dispatch_action(crate::ResetLayout);
     main.run_until_parked();
@@ -367,6 +370,10 @@ fn layout_commands_cannot_orphan_a_child_selection_prompt(cx: &mut TestAppContex
 #[gpui::test]
 fn floating_a_whole_editor_group_and_reset_reuses_each_pane(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    main.dispatch_action(crate::ShowGenerated);
+    main.run_until_parked();
+    main.dispatch_action(crate::ShowScore);
+    main.run_until_parked();
     let ids =
         cx.read(|cx| [PanelKey::Score, PanelKey::Generated].map(|key| panel(&shell, key, cx)));
     float(&shell, &mut main, ids[0], true);
@@ -379,8 +386,14 @@ fn floating_a_whole_editor_group_and_reset_reuses_each_pane(cx: &mut TestAppCont
         assert_eq!(cx.windows().len(), 1);
         for id in ids {
             assert!(s.frames.host(id).is_none());
-            assert!(locate(s.area.read(cx), id).is_some());
             assert!(!s.pane_by_id(id).unwrap().read(cx).floating);
         }
+        assert!(locate(s.area.read(cx), ids[0]).is_some());
+        assert!(locate(s.area.read(cx), ids[1]).is_none());
+    });
+    main.dispatch_action(crate::ShowGenerated);
+    main.run_until_parked();
+    cx.read(|cx| {
+        assert!(selected(shell.read(cx).area.read(cx), ids[1]));
     });
 }

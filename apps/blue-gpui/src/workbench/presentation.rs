@@ -416,9 +416,15 @@ mod tests {
 
     fn check_split(cx: &mut TestAppContext, separately: bool) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        view.dispatch_action(crate::ShowProperties);
+        view.run_until_parked();
         let [editor, output, details] = cx.read(|cx| {
-            [PanelKey::ScoreEditor, PanelKey::Output, PanelKey::Details]
-                .map(|key| PanelId::from(shell.read(cx).pane_for(key, cx).unwrap().entity_id()))
+            [
+                PanelKey::ScoreEditor,
+                PanelKey::Output,
+                PanelKey::Properties,
+            ]
+            .map(|key| PanelId::from(shell.read(cx).pane_for(key, cx).unwrap().entity_id()))
         });
         let right = DockPlacement::Right;
         view.update(|window, cx| {

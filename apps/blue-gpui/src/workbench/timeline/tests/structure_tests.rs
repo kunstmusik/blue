@@ -635,11 +635,9 @@ fn audio_clip_create_reobserves_missing_source_and_rebases_saved_text(cx: &mut T
     view.run_until_parked();
     assert_eq!(cx.read(clips), created);
     assert!(cx.read(|cx| timeline.read(cx).is_track_copy_target(&target, cx)));
-    view.update(|window, cx| {
-        let title = project.read(cx).draft.as_ref().unwrap().title.clone();
-        title.update(cx, |s, cx| s.set_value("Audio edits", window, cx));
-    });
+    view.dispatch_action(crate::ShowProjectProperties);
     view.run_until_parked();
+    replace_field(&mut view, "project-properties-title", "Audio edits");
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     assert!(
