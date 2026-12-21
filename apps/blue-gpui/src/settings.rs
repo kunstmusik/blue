@@ -179,6 +179,7 @@ struct Settings {
     disk: AudioFields,
     runtime: RuntimeFields,
     midi: MidiFields,
+    midi_import_sound_object: bool,
     controls: ControlFields,
     error: Option<String>,
     close_prompt: bool,
@@ -242,6 +243,7 @@ impl Settings {
             disk,
             runtime,
             midi,
+            midi_import_sound_object: saved.midi_import_sound_object,
             controls,
             saved,
             error: None,
@@ -260,6 +262,7 @@ impl Settings {
             disk: self.disk.value(cx),
             runtime: self.runtime.value(cx),
             midi: self.midi.value(),
+            midi_import_sound_object: self.midi_import_sound_object,
         }
     }
 
@@ -307,7 +310,10 @@ impl Settings {
                 self.realtime.reset(&defaults.realtime, window, cx);
                 self.runtime.reset(&defaults.runtime, window, cx);
             }
-            Section::Midi => self.midi.reset(&defaults.midi),
+            Section::Midi => {
+                self.midi.reset(&defaults.midi);
+                self.midi_import_sound_object = defaults.midi_import_sound_object;
+            }
             Section::Disk => self.disk.reset(&defaults.disk, window, cx),
             Section::Osc | Section::Mcp => return,
         }
@@ -323,6 +329,7 @@ impl Settings {
         self.disk.reset(&self.saved.disk, window, cx);
         self.runtime.reset(&self.saved.runtime, window, cx);
         self.midi.reset(&self.saved.midi);
+        self.midi_import_sound_object = self.saved.midi_import_sound_object;
         self.changed(cx);
     }
 

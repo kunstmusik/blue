@@ -1303,3 +1303,9 @@ Native tests cover a selected cell and scene, deleted IDs, wrapped dispatch dens
 Electron's Live Space opens the selected sound object editor on click or keyboard activation. GPUI reuses its inline draft action on Enter or Edit Script for Python and JavaScript, plus imported Clojure cells. The draft changes source only. It leaves the cell key, other fields, Python On Load and interpreter permissions intact. No script ran during authoring or testing. Replaced frames cannot receive an older deferred field update.
 
 Native tests cover source, history and canonical reopen, including Clojure. The desktop test covers Apply, discard, undo and redo. A Node WASM consumer edits Python and JavaScript source, rejects a stale patch and invalid XML text, and reopens without data loss. The full Chromium corpus passed separately. Direct Chromium execution of the new command, matched screenshots, broader Live triggers and shared Track voices remain open.
+
+## Phase 174 MIDI Import Default
+
+Electron's MIDI import uses the persistent Project Defaults layer group. GPUI adds an import-specific setting in its MIDI tab and retains the existing override in an individual dialog. Apply saves the default. Cancel and edits inside one import leave the saved value intact. Older settings files without the field default to Track. Saves with Track selected omit the field, so older versions can still read those profiles. Older strict builds cannot read a profile with the SoundObject preference enabled.
+
+Desktop tests cover Apply, Cancel, a fresh settings load, an old profile without the field, the selection in a new import dialog and independence across dialog instances. The import-specific setting differs in placement from Electron. Matched UI, physical devices, audio input and driver-specific options remain open.

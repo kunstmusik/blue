@@ -78,6 +78,8 @@ pub(crate) struct Defaults {
     pub runtime: RuntimePreferences,
     #[serde(default)]
     pub midi: MidiPreferences,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub midi_import_sound_object: bool,
 }
 
 const fn follow_on_start_default() -> bool {
@@ -95,6 +97,7 @@ impl Default for Defaults {
             disk: Audio::default(),
             runtime: RuntimePreferences::default(),
             midi: MidiPreferences::default(),
+            midi_import_sound_object: false,
         }
     }
 }

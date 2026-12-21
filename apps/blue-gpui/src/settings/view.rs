@@ -230,7 +230,17 @@ impl Settings {
                     panel.child(audio.panel(toggle))
                 }
             }
-            Section::Midi => panel.child(self.midi_panel(cx)),
+            Section::Midi => panel.child(self.midi_panel(cx)).child(
+                checkbox(
+                    "settings-midi-import-sound-object",
+                    "Import MIDI into SoundObject layers by default",
+                    self.midi_import_sound_object,
+                )
+                .on_click(cx.listener(|this, value, _, cx| {
+                    this.midi_import_sound_object = *value;
+                    this.changed(cx);
+                })),
+            ),
             Section::Osc => self.control_panel(
                 Service::Osc,
                 width >= unit(440.).to_pixels(window.rem_size()),

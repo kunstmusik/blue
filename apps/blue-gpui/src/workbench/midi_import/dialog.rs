@@ -76,7 +76,11 @@ impl MidiImportDialog {
             focus: cx.focus_handle(),
             fields: Vec::new(),
             page: 0,
-            group: MidiImportLayerGroup::Track,
+            group: if crate::settings::current(cx).midi_import_sound_object {
+                MidiImportLayerGroup::SoundObject
+            } else {
+                MidiImportLayerGroup::Track
+            },
             busy: false,
             help: false,
             error: None,

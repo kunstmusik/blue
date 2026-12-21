@@ -329,3 +329,61 @@ fn midi_mapping_does_not_submit_or_page_during_ime(cx: &mut TestAppContext) {
     });
     assert_eq!(cx.read(|cx| dialog.read(cx).page), 1);
 }
+
+#[gpui::test]
+fn new_import_dialogs_load_saved_grouping_and_keep_overrides_local(cx: &mut TestAppContext) {
+    use super::dialog::{MidiImportDialog, Origin};
+    use blue_host::midi_import::MidiImportLayerGroup;
+    use std::sync::Arc;
+
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    let source = dir.path().join("grouping.mid");
+    fs::write(&source, midi(1)).unwrap();
+    let preview = Arc::new(blue_host::midi_import::preview_file(&source).unwrap());
+    let project = cx.read(ProjectEditor::new_project);
+    let (shell, mut view) = open(cx, project.into());
+    let new_dialog = |view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            let origin = Origin::new(shell.downgrade(), window);
+            cx.new(|cx| {
+                MidiImportDialog::new(origin, preview.clone(), dir.path().into(), window, cx)
+            })
+        })
+    };
+
+    let mut defaults = cx
+        .read(|cx| serde_json::to_value(crate::settings::current(cx)))
+        .unwrap();
+    let data = defaults.as_object_mut().unwrap();
+    assert!(!data.contains_key("midi_import_sound_object"));
+    let legacy = serde_json::json!({ "version": 1, "defaults": defaults });
+    fs::write(&settings, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    cx.update(|cx| crate::settings::install_at(settings.clone(), cx));
+    let first = new_dialog(&mut view);
+    assert_eq!(
+        cx.read(|cx| first.read(cx).group),
+        MidiImportLayerGroup::Track
+    );
+    let mut saved = legacy;
+    saved["defaults"]["midi_import_sound_object"] = true.into();
+    fs::write(&settings, serde_json::to_vec(&saved).unwrap()).unwrap();
+    cx.update(|cx| crate::settings::install_at(settings.clone(), cx));
+
+    let second = new_dialog(&mut view);
+    assert_eq!(
+        cx.read(|cx| second.read(cx).group),
+        MidiImportLayerGroup::SoundObject
+    );
+    assert_eq!(
+        cx.read(|cx| first.read(cx).group),
+        MidiImportLayerGroup::Track
+    );
+    view.update(|_, cx| second.update(cx, |dialog, _| dialog.group = MidiImportLayerGroup::Track));
+    let reopened = new_dialog(&mut view);
+    assert_eq!(
+        cx.read(|cx| reopened.read(cx).group),
+        MidiImportLayerGroup::SoundObject
+    );
+}

@@ -332,7 +332,7 @@ Use the Phase 165 findings to set priorities. Before expanding the Workbench, re
 - **[Phase 171](specs/desktop-workbench/evidence.md#phase-171-selected-clip-playback-check). Clips.** Standalone scene or cell check against the supported native launcher. Expanded editors, media, and parameterized graphs remain open.
 - **[Phase 172](specs/desktop-workbench/evidence.md#phase-172-inline-live-script-source). Blue Live.** Source-only editing of scripted cells and scoped history. Broader Track-owned voices and managed triggering remain open.
 - **[Phase 173](specs/host-execution/evidence.md#phase-173-live-balance-output). Live mixer and Orchestra.** Real PCM verifies ordinary Balance pan and replay. Other live modes, sends, replacements, parameterized effects and routing remain open.
-- **Phase 174. Program Settings.** Verify audio input, driver-specific options, utility paths and persistent MIDI import preferences after restart and when devices are unavailable.
+- **[Phase 174](specs/desktop-workbench/evidence.md#phase-174-midi-import-default). Program Settings.** Persisted MIDI import group default with per-dialog override. Audio input, driver options, utility paths and device qualification remain open.
 - **Phase 175. Editor integrations.** Complete Code Repository destinations, contextual help, snippets and evaluation behavior across focused editors.
 - **Phase 176. Utility panels.** Cover File Manager project transfers, additional audio formats, SoundFont workflows and keyboard navigation.
 - **Phase 177. Project lifecycle.** Exercise recent projects, example management, asset relocation, file conflicts and shutdown with pending drafts across several windows.

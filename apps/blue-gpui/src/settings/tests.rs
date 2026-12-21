@@ -250,3 +250,22 @@ fn realtime_driver_and_device_draft_only_commit_on_apply(cx: &mut TestAppContext
     cx.update(|cx| super::store::install_at(path, cx));
     cx.read(|cx| assert_eq!(super::runtime_preferences(cx), next));
 }
+
+#[gpui::test]
+fn midi_import_default_applies_and_cancel_discards(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    click(&mut view, "settings-midi");
+    click(&mut view, "settings-midi-import-sound-object");
+    assert!(cx.read(|cx| settings.read(cx).draft(cx).midi_import_sound_object));
+    assert!(!cx.read(current).midi_import_sound_object);
+    click(&mut view, "settings-cancel");
+    assert!(!cx.read(|cx| settings.read(cx).draft(cx).midi_import_sound_object));
+    click(&mut view, "settings-midi-import-sound-object");
+    click(&mut view, "settings-apply");
+    cx.update(|cx| super::store::install_at(path, cx));
+    assert!(cx.read(current).midi_import_sound_object);
+}
