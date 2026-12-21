@@ -182,6 +182,7 @@ pub enum EditError {
     DuplicateScoreTarget,
     MixedScoreSurfaces,
     InconsistentSelectionMove,
+    ObjectiveDurationUnavailable,
     InvalidScoreClipboard,
     ClipboardLayerOutOfRange,
     InvalidPlacementBounds,
@@ -465,7 +466,8 @@ impl fmt::Display for EditError {
             Self::DuplicateScoreTarget => "Score selection contains a duplicate target",
             Self::MixedScoreSurfaces => "Score selection must stay in one visible timeline",
             Self::InconsistentSelectionMove => "Score selection must move by one layer offset",
-            Self::InvalidScoreClipboard => "Invalid GenericScore clipboard contents",
+            Self::ObjectiveDurationUnavailable => "Cannot measure the selected SoundObject without additional resources or a runtime.",
+            Self::InvalidScoreClipboard => "Invalid SoundObject clipboard contents",
             Self::ClipboardLayerOutOfRange => "Not enough layers to paste the score selection",
             Self::InvalidPlacementBounds => {
                 "Placement must have a finite nonnegative start and a positive span"

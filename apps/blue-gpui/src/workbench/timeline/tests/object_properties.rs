@@ -131,7 +131,10 @@ fn inspect_group_then_edit_children_and_restore_keys(cx: &mut TestAppContext) {
     click(&mut view, SECOND);
     assert!(view.debug_bounds("timeline-back").is_none());
     assert!(view.debug_bounds(NAME).is_some());
-    assert!(cx.read(|cx| editor.read(cx).score_selection().is_empty()));
+    assert_eq!(
+        cx.read(|cx| editor.read(cx).score_selection().to_vec()),
+        [original.to_opaque_id()]
+    );
     assert_eq!(cx.read(name), "Nested");
     replace_field(&mut view, NAME, "Variation");
     assert!(!token.load(Ordering::Acquire));

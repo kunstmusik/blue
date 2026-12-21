@@ -858,6 +858,37 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     if (selectionTarget && selectionLayer) {
       const { document, revision } = project.patch(null, {});
       const clipboard = project.copyScoreSelection([selectionTarget]);
+      const selection = { document, revision };
+      project.applySelection({
+        ...selection,
+        op: { type: 'setSubjectiveDurationToObjective', targets: [selectionTarget] },
+      });
+      project.applySelection({
+        ...selection,
+        op: { type: 'replaceWithBuffer', targets: [selectionTarget], clipboard },
+      });
+      project.applySelection({
+        ...selection,
+        op: { type: 'convertToMachine', target: selectionTarget },
+      });
+      project.applySelection({
+        ...selection,
+        op: { type: 'pasteAsPolyObject', layer: selectionLayer, start: 1, clipboard },
+      });
+      project.applySelection({
+        ...selection,
+        op: {
+          type: 'pasteBsbAsMachine',
+          layer: selectionLayer,
+          start: 1,
+          clipboard: project.copyLibraryInstrument(project.instrumentTargets()[0]!.id),
+        },
+      });
+      project.applySelection({
+        ...selection,
+        // @ts-expect-error Score clipboards are not instruments.
+        op: { type: 'pasteBsbAsMachine', layer: selectionLayer, start: 1, clipboard },
+      });
       project.applySelection({
         document,
         revision,

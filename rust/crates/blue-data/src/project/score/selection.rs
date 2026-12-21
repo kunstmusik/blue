@@ -1,5 +1,7 @@
 //! Atomic edits of placed phrases and shared SoundObject definitions.
 mod clipboard;
+mod machines;
+mod replacement;
 mod transform;
 pub use transform::SelectionTransform;
 
@@ -59,6 +61,26 @@ clipboard_fields!(SelectionMove {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SelectionEdit {
+    SetSubjectiveDurationToObjective {
+        targets: Vec<String>,
+    },
+    ConvertToMachine {
+        target: String,
+    },
+    PasteBsbAsMachine {
+        layer: String,
+        start: f64,
+        clipboard: crate::project::InstrumentClipboard,
+    },
+    PasteAsPolyObject {
+        layer: String,
+        start: f64,
+        clipboard: ScoreClipboard,
+    },
+    ReplaceWithBuffer {
+        targets: Vec<String>,
+        clipboard: ScoreClipboard,
+    },
     Transform {
         targets: Vec<String>,
         #[serde(deserialize_with = "named")]
@@ -107,6 +129,13 @@ impl SelectionEdit {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Transform { transform, .. } => transform.label(),
+            Self::SetSubjectiveDurationToObjective { .. } => {
+                "Set Subjective Time to Objective Time"
+            }
+            Self::ConvertToMachine { .. } => "Convert to Machine",
+            Self::PasteBsbAsMachine { .. } => "Paste BSB As Machine",
+            Self::PasteAsPolyObject { .. } => "Paste as PolyObject",
+            Self::ReplaceWithBuffer { .. } => "Replace with SoundObject in Buffer",
             Self::ConvertToPolyObject { .. } => "Convert to PolyObject",
             Self::Move { .. } => "Move Score Objects",
             Self::Remove { .. } => "Remove Score Objects",
@@ -159,6 +188,7 @@ enum Inverse {
         remove: Arc<[NodeId]>,
         restore: Arc<[Detached]>,
     },
+    Duration(Arc<[transform::DurationEdit]>),
     Move(Arc<[Relocation]>),
     Remove(Arc<[NodeId]>),
     Restore(Arc<[Detached]>),
@@ -229,6 +259,17 @@ impl Surface {
 }
 
 impl ProjectDocument {
+    pub fn score_selection_placement_key(&self, target: &str) -> Option<PlacementKey> {
+        let key = target_key(
+            &self.document,
+            target.strip_prefix("placement:").unwrap_or(target),
+        )?;
+        let path = self.identities.score_path(key, Kind::Placement)?;
+        let object = selection_object(&self.current.as_ref()?.score, &path).ok()?;
+        (placement_target_id(&self.document, key, object) == target)
+            .then(|| PlacementKey::new(&Arc::from(self.document.as_str()), key))
+    }
+
     pub fn selection_patch(&self, op: SelectionEdit) -> SelectionPatch {
         SelectionPatch {
             document: self.document.clone(),
@@ -246,6 +287,31 @@ impl ProjectDocument {
         let index = &mut self.identities;
         let document = &self.document;
         let (inverse, change) = match action {
+            SelectionAction::Edit(SelectionEdit::SetSubjectiveDurationToObjective { targets }) => {
+                let (sources, _) =
+                    resolve_selection(score, index, document, targets.iter().map(String::as_str))?;
+                let plan = transform::prepare_objective_durations(score, &sources)?;
+                if plan.is_empty() {
+                    return Ok(None);
+                }
+                duration_change(score, index, document, &plan)
+            }
+            SelectionAction::Edit(SelectionEdit::ConvertToMachine { target }) => {
+                machines::convert(score, index, document, target)?
+            }
+            SelectionAction::Edit(SelectionEdit::PasteBsbAsMachine {
+                layer,
+                start,
+                clipboard,
+            }) => machines::paste_bsb(project, index, document, layer, *start, clipboard)?,
+            SelectionAction::Edit(SelectionEdit::PasteAsPolyObject {
+                layer,
+                start,
+                clipboard,
+            }) => replacement::paste_group(score, index, document, layer, *start, clipboard)?,
+            SelectionAction::Edit(SelectionEdit::ReplaceWithBuffer { targets, clipboard }) => {
+                replacement::replace_selection(score, index, document, targets, clipboard)?
+            }
             SelectionAction::Edit(SelectionEdit::Transform { targets, transform }) => {
                 let (sources, _) =
                     resolve_selection(score, index, document, targets.iter().map(String::as_str))?;
@@ -254,7 +320,7 @@ impl ProjectDocument {
                     return Ok(None);
                 }
                 let inverse = relocate(score, index, &plan);
-                let targets = target_ids(document, sources.iter().map(|s| s.key));
+                let targets = target_ids(score, index, document, sources.iter().map(|s| s.key));
                 (
                     Inverse::Move(inverse.into()),
                     SelectionChange::Moved { targets },
@@ -275,7 +341,8 @@ impl ProjectDocument {
                     return Ok(None);
                 }
                 let inverse = relocate(score, index, &plan);
-                let targets = target_ids(document, source.iter().map(|item| item.key));
+                let targets =
+                    target_ids(score, index, document, source.iter().map(|item| item.key));
                 (
                     Inverse::Move(inverse.into()),
                     SelectionChange::Moved { targets },
@@ -284,6 +351,9 @@ impl ProjectDocument {
             SelectionAction::Edit(SelectionEdit::Remove { targets }) => {
                 let (source, _) =
                     resolve_selection(score, index, document, targets.iter().map(String::as_str))?;
+                for item in &source {
+                    require_removable(selection_object(score, &item.path)?)?;
+                }
                 let keys = source.iter().map(|item| item.key).collect::<Vec<_>>();
                 remove(score, index, document, &keys)
             }
@@ -293,8 +363,12 @@ impl ProjectDocument {
                 start,
             }) => {
                 let layer = parse_layer(document, layer)?;
-                let copies = clipboard.prepare_paste(score, index, layer, *start)?;
-                let keys = index.allocate_placements(copies.len())?;
+                let copies = clipboard.prepare_paste(score, index, document, layer, *start)?;
+                let keys = index.allocate_score_branches(
+                    copies
+                        .iter()
+                        .map(|(_, object)| ScoreNode(ScoreNodeKind::Placement(object))),
+                )?;
                 let mut added = Vec::with_capacity(copies.len());
                 for ((layer, object), keys) in copies.into_iter().zip(keys) {
                     added.push(keys.id());
@@ -310,7 +384,7 @@ impl ProjectDocument {
                         },
                     );
                 }
-                let targets = target_ids(document, added.iter().copied());
+                let targets = target_ids(score, index, document, added.iter().copied());
                 (
                     Inverse::Remove(added.into()),
                     SelectionChange::Added { targets },
@@ -360,9 +434,11 @@ impl ProjectDocument {
                 Inverse::Replace { remove, restore } => {
                     transform::replace(score, index, document, remove, restore)
                 }
+                Inverse::Duration(plan) => duration_change(score, index, document, plan),
                 Inverse::Move(plan) => {
                     let inverse = relocate(score, index, plan);
-                    let targets = target_ids(document, plan.iter().map(|step| step.key));
+                    let targets =
+                        target_ids(score, index, document, plan.iter().map(|step| step.key));
                     (
                         Inverse::Move(inverse.into()),
                         SelectionChange::Moved { targets },
@@ -395,6 +471,33 @@ impl ProjectDocument {
                 }
             },
         };
+        // Per-resource checks cannot see the remaining document-wide XML
+        // and diagnostic-path budgets. Roll back an oversized splice before
+        // publishing its history entry. Allocated identities never rewind.
+        if matches!(
+            action,
+            SelectionAction::Edit(
+                SelectionEdit::ReplaceWithBuffer { .. }
+                    | SelectionEdit::PasteAsPolyObject { .. }
+                    | SelectionEdit::Paste { .. }
+                    | SelectionEdit::ConvertToPolyObject { .. }
+                    | SelectionEdit::PasteBsbAsMachine { .. }
+                    | SelectionEdit::ConvertToMachine { .. }
+            )
+        ) && project.checked_save_xml().is_err()
+        {
+            match &inverse {
+                Inverse::Replace { remove, restore } => {
+                    transform::replace(&mut project.score, index, document, remove, restore);
+                }
+                Inverse::Remove(keys) => {
+                    remove(&mut project.score, index, document, keys);
+                }
+                _ => unreachable!("creation and replacement always record the added keys"),
+            }
+            index.debug_validate(project);
+            return Err(EditError::LayerXmlLimit);
+        }
         index.debug_validate(project);
         *action = SelectionAction::History(SelectionHistory(inverse));
         Ok(Some(ChangeKind::Selection(change)))
@@ -438,8 +541,51 @@ fn placement_target_id(document: &str, key: NodeId, object: &Object) -> String {
     }
 }
 
-fn target_ids(document: &str, keys: impl Iterator<Item = NodeId>) -> Vec<String> {
-    keys.map(|key| key.score_target_id(document)).collect()
+fn target_ids(
+    score: &Score,
+    index: &IdentityIndex,
+    document: &str,
+    keys: impl Iterator<Item = NodeId>,
+) -> Vec<String> {
+    keys.map(|key| {
+        let path = index
+            .score_path(key, Kind::Placement)
+            .expect("attached selection key");
+        placement_target_id(
+            document,
+            key,
+            score
+                .placed_object(&path)
+                .expect("attached selection object"),
+        )
+    })
+    .collect()
+}
+
+fn duration_change(
+    score: &mut Score,
+    index: &IdentityIndex,
+    document: &str,
+    plan: &[transform::DurationEdit],
+) -> (Inverse, SelectionChange) {
+    let inverse = transform::swap_durations(score, index, plan);
+    let targets = target_ids(score, index, document, plan.iter().map(|change| change.key));
+    (
+        Inverse::Duration(inverse.into()),
+        SelectionChange::Moved { targets },
+    )
+}
+
+pub(super) fn selection_object<'a>(
+    score: &'a Score,
+    path: &[usize],
+) -> Result<&'a Object, EditError> {
+    if score.in_pattern_group(path) {
+        return Err(EditError::PatternPlacement);
+    }
+    score
+        .placed_object(path)
+        .ok_or(EditError::MissingScoreTarget)
 }
 
 pub(super) fn parse_layer(document: &str, layer: &str) -> Result<NodeId, EditError> {
@@ -474,7 +620,11 @@ fn resolve_selection<'a>(
     let mut selection = Vec::new();
     let mut seen = HashSet::new();
     for (input, target) in targets.enumerate() {
-        let key = target_key(document, target).ok_or(EditError::InvalidScoreTarget)?;
+        let key = target_key(
+            document,
+            target.strip_prefix("placement:").unwrap_or(target),
+        )
+        .ok_or(EditError::InvalidScoreTarget)?;
         if !seen.insert(key) {
             return Err(EditError::DuplicateScoreTarget);
         }
@@ -484,7 +634,10 @@ fn resolve_selection<'a>(
         let path = index
             .score_path(key, Kind::Placement)
             .ok_or(EditError::MissingScoreTarget)?;
-        score.generic_object(&path)?;
+        let object = selection_object(score, &path)?;
+        if placement_target_id(document, key, object) != target {
+            return Err(EditError::InvalidScoreTarget);
+        }
         selection.push(Source {
             key,
             layer,
@@ -499,6 +652,14 @@ fn resolve_selection<'a>(
     }
     selection.sort_by(|a, b| a.path.cmp(&b.path));
     Ok((selection, surface))
+}
+
+fn require_removable(object: &Object) -> Result<(), EditError> {
+    if matches!(object.content, Content::Generic(_)) || object.can_remove_structure() {
+        Ok(())
+    } else {
+        Err(EditError::LinkedScoreStructure)
+    }
 }
 
 fn prepare_move(
@@ -527,7 +688,11 @@ fn prepare_move(
         if layer != source.layer {
             require_destination(score, &path)?;
         }
-        let fields = score.generic_placement(&source.path)?;
+        let object = selection_object(score, &source.path)?;
+        if layer != source.layer {
+            library::validate_placement_references(score, &path, object)?;
+        }
+        let fields = &object.basic;
         let start = coordinate_at(fields.start, fields.start.beats + delta, false, context)?;
         checked_end(start.beats, fields.duration.beats, context)?;
         changed |= layer != source.layer || start != fields.start;

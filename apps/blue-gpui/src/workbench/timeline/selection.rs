@@ -1,7 +1,7 @@
 //! Hit testing and commands for the visible score surface.
 use super::*;
 use crate::workbench::library_transfer::{self, Transfer};
-use blue_data::project::LayerKey;
+use blue_data::project::{InstrumentClipboard, LayerKey};
 use blue_host::libraries::LibraryType;
 use std::{cell::RefCell, rc::Rc};
 
@@ -12,7 +12,24 @@ pub(in crate::workbench) enum ScoreClipboardRequest {
     Copy,
     Cut,
     Delete,
-    Paste { layer: String, start: f64 },
+    Paste {
+        layer: String,
+        start: f64,
+        generation: u64,
+    },
+    PasteAsPolyObject {
+        layer: String,
+        start: f64,
+        generation: u64,
+    },
+    ReplaceWithBuffer {
+        generation: u64,
+    },
+    PasteBsbAsMachine {
+        layer: String,
+        start: f64,
+        value: Box<Transfer>,
+    },
     PasteLibrary(Box<LibraryPaste>),
 }
 
@@ -57,6 +74,7 @@ pub(super) struct BarHit {
     pub(super) target: String,
     pub(super) start: f64,
     pub(super) duration: f64,
+    pub(super) accepts_track: bool,
     pub(super) bounds: Bounds<Pixels>,
 }
 
@@ -64,6 +82,7 @@ pub(super) struct BarHit {
 pub(super) struct ScoreRow {
     pub(super) layer: LayerKey,
     pub(super) eligible: bool,
+    pub(super) track: bool,
     pub(super) bounds: Bounds<Pixels>,
     pub(super) bars: Vec<BarHit>,
 }
@@ -78,6 +97,7 @@ impl ScoreLayout {
         &self,
         layer: LayerKey,
         eligible: bool,
+        track: bool,
         bars: Vec<BarHit>,
     ) -> impl IntoElement + use<> {
         let rows = self.0.clone();
@@ -86,6 +106,7 @@ impl ScoreLayout {
                 rows.borrow_mut().push(ScoreRow {
                     layer,
                     eligible,
+                    track,
                     bounds,
                     bars: bars
                         .into_iter()
@@ -123,6 +144,12 @@ pub(super) fn spanning(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
     }
 }
 
+pub(super) fn object_selection_target(item: &TimelineObject) -> String {
+    item.target
+        .clone()
+        .unwrap_or_else(|| item.key.to_opaque_id())
+}
+
 impl Timeline {
     pub(super) fn visible_selection(&self, cx: &App) -> Vec<String> {
         let mut selected = self.project.read(cx).score_selection().to_vec();
@@ -143,7 +170,7 @@ impl Timeline {
                             .any(|l| {
                                 l.objects
                                     .iter()
-                                    .any(|object| object.target.as_ref() == Some(id))
+                                    .any(|object| object_selection_target(object) == *id)
                             })
                     })
             });
@@ -202,9 +229,53 @@ impl Timeline {
             return Some(ScoreClipboardRequest::Paste {
                 layer: point.layer.clone(),
                 start: point.start,
+                generation: library_transfer::generation(cx),
             });
         }
         self.library_paste(point, library_transfer::current(cx)?, true, window, cx)
+    }
+
+    pub(super) fn paste_as_poly_command(
+        &self,
+        point: &PastePoint,
+        cx: &App,
+    ) -> Option<ScoreClipboardRequest> {
+        let project = self.project.read(cx);
+        let document = &project.transport()?.patch.document;
+        (self.placement_mode()
+            && self.paste_layer_visible(&point.layer)
+            && project.has_score_clipboard()
+            && library_transfer::allows_score_clipboard(document, cx))
+        .then(|| ScoreClipboardRequest::PasteAsPolyObject {
+            layer: point.layer.clone(),
+            start: point.start,
+            generation: library_transfer::generation(cx),
+        })
+    }
+
+    pub(super) fn paste_bsb_command(
+        &self,
+        point: &PastePoint,
+        cx: &App,
+    ) -> Option<ScoreClipboardRequest> {
+        let project = self.project.read(cx);
+        let document = &project.transport()?.patch.document;
+        let value = library_transfer::current(cx)?;
+        if self.placement_mode()
+            && self.paste_layer_visible(&point.layer)
+            && value.kind == LibraryType::Instrument
+            && value.can_paste_into(document)
+            && InstrumentClipboard::from_library_xml(&value.xml)
+                .is_ok_and(|instrument| instrument.is_blue_synth_builder())
+        {
+            Some(ScoreClipboardRequest::PasteBsbAsMachine {
+                layer: point.layer.clone(),
+                start: point.start,
+                value: Box::new(value),
+            })
+        } else {
+            None
+        }
     }
 
     pub(super) fn accepts_library_paste(&self, value: &Transfer, cx: &App) -> bool {
@@ -297,7 +368,10 @@ impl Timeline {
         if targets.is_empty()
             && !matches!(
                 request,
-                ScoreClipboardRequest::Paste { .. } | ScoreClipboardRequest::PasteLibrary(_)
+                ScoreClipboardRequest::Paste { .. }
+                    | ScoreClipboardRequest::PasteAsPolyObject { .. }
+                    | ScoreClipboardRequest::PasteBsbAsMachine { .. }
+                    | ScoreClipboardRequest::PasteLibrary(_)
             )
         {
             return;
@@ -390,7 +464,11 @@ impl Timeline {
         };
         if let Some(request) = request {
             cx.stop_propagation();
-            self.clipboard_command(request, self.visible_selection(cx), cx);
+            let selected = self.visible_selection(cx);
+            // A partly hidden selection must not silently edit only the visible rows.
+            if selected.len() == self.project.read(cx).score_selection().len() {
+                self.clipboard_command(request, selected, cx);
+            }
         }
     }
 }

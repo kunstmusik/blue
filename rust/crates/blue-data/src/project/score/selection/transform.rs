@@ -1,6 +1,6 @@
 //! ScoreTimeCanvas transforms operate on beat positions. Retain authored
 //! coordinate units and atomically validate every destination before mutation.
-use super::super::{SoundLayer, structure::NewPlacement};
+use super::super::{SoundLayer, nodes::ScoreNodeMut, structure::NewPlacement};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,7 +47,7 @@ impl SelectionTransform {
         let mut min_center = f64::INFINITY;
         let mut max_center = 0.0f64;
         for source in sources {
-            let fields = score.generic_placement(&source.path)?;
+            let fields = &selection_object(score, &source.path)?.basic;
             let start = fields.start.beats;
             let duration = fields.duration.beats;
             first = first.min(start);
@@ -103,6 +103,80 @@ impl SelectionTransform {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DurationEdit {
+    pub(super) key: NodeId,
+    duration: Coordinate,
+}
+
+pub(super) fn prepare_objective_durations(
+    score: &Score,
+    sources: &[Source],
+) -> Result<Vec<DurationEdit>, EditError> {
+    let mut edits = Vec::with_capacity(sources.len());
+    let mut changed = false;
+    for source in sources {
+        let object = selection_object(score, &source.path)?;
+        let original = object.basic.duration;
+        let beats = match &object.content {
+            Content::Generic(_) | Content::Poly(_) => score
+                .objective_note_duration(object)
+                .map_err(|_| EditError::ObjectiveDurationUnavailable)?
+                .ok_or(EditError::InvalidPlacementBounds)?,
+            Content::Instance(id) if id != "null" => score
+                .library
+                .iter()
+                .find(|(key, _)| key == id)
+                .ok_or(EditError::MissingSharedSoundObject)?
+                .1
+                .duration(),
+            _ => original.beats,
+        };
+        let start = object.basic.start.beats;
+        checked_end(start, beats, &score.context)?;
+        // Match the Electron command's threshold before converting back to an
+        // authored discrete duration such as frames or ticks.
+        let duration = if (original.beats - beats).abs() < 1e-9 {
+            original
+        } else {
+            coordinate_at(original, beats, true, &score.context)?
+        };
+        checked_end(start, duration.beats, &score.context)?;
+        changed |= duration != original;
+        // The selection projection uses the plan keys on both apply and replay.
+        edits.push(DurationEdit {
+            key: source.key,
+            duration,
+        });
+    }
+    if !changed {
+        edits.clear();
+    }
+    Ok(edits)
+}
+
+pub(super) fn swap_durations(
+    score: &mut Score,
+    index: &IdentityIndex,
+    edits: &[DurationEdit],
+) -> Vec<DurationEdit> {
+    edits
+        .iter()
+        .map(|edit| {
+            let path = index
+                .score_path(edit.key, Kind::Placement)
+                .expect("validated placement key");
+            let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
+                unreachable!("validated placement slot");
+            };
+            DurationEdit {
+                key: edit.key,
+                duration: std::mem::replace(&mut object.basic.duration, edit.duration),
+            }
+        })
+        .collect()
+}
+
 pub(super) fn group(
     score: &mut Score,
     index: &mut IdentityIndex,
@@ -119,7 +193,7 @@ pub(super) fn group(
     let mut start = f64::INFINITY;
     let mut rows = std::collections::BTreeMap::new();
     for source in &sources {
-        let object = score.generic_object(&source.path)?;
+        let object = selection_object(score, &source.path)?;
         start = start.min(object.start());
         checked_end(object.start(), object.duration(), &score.context)?;
         let row = rows
@@ -131,7 +205,8 @@ pub(super) fn group(
     let Content::Poly(poly) = &mut object.content else {
         unreachable!()
     };
-    // Keep every intervening row, including rows with no selected placements.
+    // Keep intervening rows. The bounds come from the existing score surface
+    // after resolving every selection key, never a user-supplied row index.
     let first = *rows.first_key_value().expect("validated selection").0;
     let last = *rows.last_key_value().expect("validated selection").0;
     poly.layers = (first..=last)
@@ -154,7 +229,7 @@ pub(super) fn group(
         }
     }
     object.basic.duration = Coordinate::beats(duration);
-    library::validate_placement(score, &path, &object)?;
+    library::validate_placement_references(score, &path, &object)?;
     let keys = index.allocate_score_branch(ScoreNode(ScoreNodeKind::Placement(&object)))?;
     let mut original = sources
         .iter()

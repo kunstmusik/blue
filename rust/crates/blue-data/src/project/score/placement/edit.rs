@@ -81,9 +81,20 @@ impl ProjectDocument {
         target: &str,
         edit: PlacementEdit,
     ) -> Result<Option<(f64, f64)>, EditError> {
-        let path = self.placement_path(target)?;
         let score = &self.current.as_ref().ok_or(EditError::NoProject)?.score;
-        let before = PlacementBounds::from_fields(score.generic_placement(&path)?);
+        let fields = if let (Some(id), PlacementEdit::Move { .. }) =
+            (target.strip_prefix("placement:"), edit)
+        {
+            let path = self.placement_path(id)?;
+            let object = super::super::selection::selection_object(score, &path)?;
+            if matches!(object.content, super::super::Content::Generic(_)) {
+                return Err(EditError::InvalidScoreTarget);
+            }
+            &object.basic
+        } else {
+            score.generic_placement(&self.placement_path(target)?)?
+        };
+        let before = PlacementBounds::from_fields(fields);
         let after = before.edited(edit, &score.context)?;
         Ok((after != before).then_some((after.start.beats, after.duration.beats)))
     }

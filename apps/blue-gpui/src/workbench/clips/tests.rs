@@ -400,3 +400,67 @@ fn clips_pastes_audio_copied_from_a_focused_root_score_track(cx: &mut TestAppCon
         assert_eq!(document.keyed_score_timeline()[0].layers[0].clips.len(), 1);
     });
 }
+
+#[gpui::test]
+fn copying_a_track_instance_keeps_both_score_and_clips_paste(cx: &mut TestAppContext) {
+    const PROJECT: &str = r#"<blueData>
+        <soundObjectLibrary><soundObject type="GenericScore" objRefId="phrase">
+            <name>Phrase</name><subjectiveDuration>2</subjectiveDuration><score>i1 0 2 440 .2</score>
+        </soundObject></soundObjectLibrary>
+        <score><trackLayerGroup name="Group" uniqueId="group"><tracks>
+            <track name="Music" uniqueId="music"><soundObject type="blue.soundObject.Instance">
+                <subjectiveDuration>2</subjectiveDuration><soundObjectReference soundObjectLibraryID="phrase"/>
+            </soundObject></track>
+        </tracks></trackLayerGroup></score>
+    </blueData>"#;
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let project = cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        project.clone()
+    });
+    let at = view.debug_bounds("timeline-block-0-0-0").unwrap().center();
+    view.simulate_mouse_move(at, None, Modifiers::default());
+    view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    click(&mut view, "score-copy");
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        let document = &editor.transport().unwrap().patch.document;
+        assert!(editor.has_score_clipboard());
+        assert!(super::library_transfer::allows_score_clipboard(
+            document, cx
+        ));
+        let bin = cx.try_global::<super::BinClipboard>().unwrap();
+        assert_eq!(&bin.document, document);
+        assert_eq!(bin.generation, super::library_transfer::generation(cx));
+        assert!(bin.xml.contains("soundObjectLibraryID=\"phrase\""));
+    });
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::Clips, window, cx)
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "clips-create-scene");
+    let slot = view.debug_bounds("clips-slot-0-0").unwrap().center();
+    view.simulate_mouse_down(slot, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(slot, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    click(&mut view, "clips-menu-Paste");
+    cx.read(|cx| {
+        let snapshot = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .clips_snapshot()
+            .unwrap();
+        assert!(matches!(
+            snapshot.scenes[0].cells[0].content,
+            ClipsCellContent::Clip { .. }
+        ));
+    });
+}

@@ -488,7 +488,7 @@ fn automation_ids(object: &Object) -> Vec<&str> {
     ids
 }
 
-fn has_instance(node: ScoreNode<'_>) -> bool {
+pub(in crate::project::score) fn has_instance(node: ScoreNode<'_>) -> bool {
     matches!(
         node.0,
         ScoreNodeKind::Placement(Object {
@@ -530,7 +530,10 @@ fn read_object(xml: &str, context: &TimeContext) -> Result<(Object, Element), Ed
     decode_object(node, context)
 }
 
-fn decode_object(mut node: Element, context: &TimeContext) -> Result<(Object, Element), EditError> {
+pub(in crate::project::score) fn decode_object(
+    mut node: Element,
+    context: &TimeContext,
+) -> Result<(Object, Element), EditError> {
     if node.name != "soundObject" {
         return Err(EditError::InvalidSoundObjectXml);
     }

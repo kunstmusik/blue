@@ -1349,3 +1349,41 @@ Blue SHALL save a nonempty valid processor draft as a named preset with independ
 
 - **WHEN** a user saves a preset and cancels the containing dialog
 - **THEN** the preset remains available, the attached chain remains unchanged and undo restores the previous preset
+
+### Requirement: SoundObject selection geometry and measurement
+
+Blue SHALL support shift, reverse, alignment, Follow the Leader and grouping on compatible SoundObject selections, and set subjective duration from validated objective measurements.
+
+#### Scenario: Mixed selection
+
+- **WHEN** several compatible placements move together
+- **THEN** their content and stable keys survive the move and its inverse
+
+#### Scenario: Measurement failure
+
+- **WHEN** any selected object cannot yield a finite positive duration without a missing dependency
+- **THEN** the whole measurement fails without publishing an edit
+
+#### Scenario: Unchanged measurement
+
+- **WHEN** all durations already match
+- **THEN** history and redo remain intact
+
+### Requirement: SoundObject clipboard replacement and grouped paste
+
+Blue SHALL support replacement from a single SoundObject in the clipboard and paste multiple compatible entries as one PolyObject.
+
+#### Scenario: Single buffer entry
+
+- **WHEN** one entry replaces several valid targets
+- **THEN** all destinations retain their timing with independent replacement branches in one undo step
+
+#### Scenario: Grouped paste
+
+- **WHEN** the source rows have a gap
+- **THEN** the pasted group preserves that gap and relative starts
+
+#### Scenario: Invalid payload
+
+- **WHEN** the destination does not accept the content or an identity reference cannot be resolved
+- **THEN** no existing object is removed

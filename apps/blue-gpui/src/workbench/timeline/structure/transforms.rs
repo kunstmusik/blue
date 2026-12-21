@@ -14,6 +14,9 @@ pub(super) struct SelectionMenu {
     targets: Vec<String>,
     poly_layer: Option<String>,
     minimum: f64,
+    pub(super) removable: bool,
+    convert_machine: Option<(String, &'static str)>,
+    replacement: Option<u64>,
 }
 
 impl Timeline {
@@ -21,6 +24,7 @@ impl Timeline {
         &self,
         targets: &[String],
         poly_layer: Option<String>,
+        cx: &App,
     ) -> Option<SelectionMenu> {
         let unique: HashSet<_> = targets.iter().map(String::as_str).collect();
         if unique.is_empty() || unique.len() != targets.len() {
@@ -31,6 +35,8 @@ impl Timeline {
         // Inside a PolyObject, sections() exposes just that object's layers.
         let mut found = 0;
         let mut minimum = f64::INFINITY;
+        let mut removable = true;
+        let mut convert_machine = None;
         for section in self.sections().into_iter().filter(|s| s.placement_enabled) {
             for layer in section
                 .layers
@@ -38,22 +44,103 @@ impl Timeline {
                 .filter(|layer| layer.accepts_new_phrase)
             {
                 for object in &layer.objects {
-                    if object
-                        .target
-                        .as_deref()
-                        .is_some_and(|id| unique.contains(id))
-                    {
+                    let id = selection::object_selection_target(object);
+                    if unique.contains(id.as_str()) {
                         minimum = minimum.min(object.start_beat);
                         found += 1;
+                        removable &= object.target.is_some() || object.can_remove_object;
+                        if targets.len() == 1 {
+                            let kind = object.kind.rsplit('.').next().unwrap_or(object.kind);
+                            let confirmation = match kind {
+                                "PythonObject" => Some(
+                                    "The Machine will use the Python source for score generation. Conversion drops the Process on Load setting and leaves the source unexecuted.",
+                                ),
+                                "External" => Some(
+                                    "The Machine will use the command and input text for score generation. Conversion drops External command syntax settings and leaves the command unexecuted.",
+                                ),
+                                _ => None,
+                            };
+                            convert_machine = confirmation.map(|message| (id, message));
+                        }
                     }
                 }
             }
         }
-        (found == unique.len() && minimum.is_finite()).then(|| SelectionMenu {
+        if found != unique.len() || !minimum.is_finite() {
+            return None;
+        }
+        let project = self.project.read(cx);
+        let replacement = project.transport().and_then(|transport| {
+            let clipboard = project.score_clipboard()?;
+            (clipboard.entries.len() == 1
+                && library_transfer::allows_score_clipboard(&transport.patch.document, cx)
+                && project.history().is_some_and(|history| {
+                    history
+                        .document()
+                        .can_replace_score_selection(targets, clipboard)
+                }))
+            .then(|| library_transfer::generation(cx))
+        });
+        Some(SelectionMenu {
             targets: targets.to_vec(),
-            poly_layer,
+            poly_layer: poly_layer.filter(|_| removable),
             minimum,
+            removable,
+            convert_machine,
+            replacement,
         })
+    }
+
+    fn confirm_machine_conversion(
+        &mut self,
+        owner: &SelectionOwner,
+        target: String,
+        message: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !owner.matches(self, window, cx) {
+            return;
+        }
+        drop(self.structure_popup.take());
+        self.structure_generation += 1;
+        let mut owner = owner.clone();
+        owner.generation = self.structure_generation;
+        let host = window.window_handle();
+        cx.defer(move |cx| {
+            _ = host.update(cx, |_, window, cx| {
+                let Some(timeline) = owner.timeline.upgrade() else {
+                    return;
+                };
+                if !owner.matches(timeline.read(cx), window, cx) {
+                    return;
+                }
+                let response = window.prompt(
+                    PromptLevel::Warning,
+                    "Convert to Machine?",
+                    Some(message),
+                    &["Convert", "Cancel"],
+                    cx,
+                );
+                window
+                    .spawn(cx, async move |cx| {
+                        if response.await == Ok(0) {
+                            _ = cx.update(|window, cx| {
+                                _ = owner.timeline.update(cx, |timeline, cx| {
+                                    timeline.selection_choice(
+                                        &owner,
+                                        SelectionEdit::ConvertToMachine { target },
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+            });
+        });
+        cx.notify();
     }
 
     fn selection_choice(
@@ -137,6 +224,40 @@ impl SelectionMenu {
                 },
             ));
         }
+        if let Some((target, message)) = self.convert_machine {
+            let owner = owner.clone();
+            menu = menu.item(
+                PopupMenuItem::element(|_, _| {
+                    div()
+                        .debug_selector(|| "score-convert-machine".into())
+                        .child("Convert to Machine")
+                })
+                .accessibility_label("Convert to Machine")
+                .on_click(move |_, window, cx| {
+                    _ = owner.timeline.update(cx, |timeline, cx| {
+                        timeline.confirm_machine_conversion(
+                            &owner,
+                            target.clone(),
+                            message,
+                            window,
+                            cx,
+                        );
+                    });
+                }),
+            );
+        }
+        if let Some(clipboard_generation) = self.replacement {
+            menu = menu.item(clipboard_item(
+                "Replace with SoundObject in Buffer",
+                ScoreClipboardRequest::ReplaceWithBuffer {
+                    generation: clipboard_generation,
+                },
+                self.targets.clone(),
+                timeline.clone(),
+                scope.clone(),
+                generation,
+            ));
+        }
         if self.targets.len() > 1 {
             let transform = |op| SelectionEdit::Transform {
                 targets: self.targets.clone(),
@@ -192,6 +313,13 @@ impl SelectionMenu {
                 });
         }
 
+        let objective = owner.item(
+            "Set Subjective Time to Objective Time",
+            "score-set-objective-duration",
+            SelectionEdit::SetSubjectiveDurationToObjective {
+                targets: self.targets.clone(),
+            },
+        );
         menu.item(
             PopupMenuItem::element(|_, _| {
                 div()
@@ -211,6 +339,7 @@ impl SelectionMenu {
                 });
             }),
         )
+        .item(objective)
     }
 }
 

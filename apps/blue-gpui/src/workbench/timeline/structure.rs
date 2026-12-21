@@ -38,14 +38,10 @@ pub(super) enum StructureMenu {
         poly: bool,
         track: bool,
     },
-    Placement {
-        target: String,
-        eligible: bool,
-        removable: bool,
-    },
     Object {
         target: String,
         eligible: bool,
+        removable: bool,
         poly_layer: Option<String>,
     },
     TrackClip {
@@ -56,18 +52,13 @@ pub(super) enum StructureMenu {
 enum Choices {
     Create(
         Vec<(&'static str, StructureEdit)>,
-        Option<ScoreClipboardRequest>,
+        Vec<(&'static str, ScoreClipboardRequest)>,
         Option<(String, f64)>,
     ),
-    Placement {
-        target: String,
-        copyable: bool,
-        removable: bool,
-        clips_copyable: bool,
-    },
     Object {
         targets: Vec<String>,
-        eligible: bool,
+        copyable: bool,
+        removable: bool,
         transforms: Option<transforms::SelectionMenu>,
     },
     TrackClip {
@@ -454,31 +445,6 @@ impl Timeline {
                     return;
                 }
                 let choices = match &target {
-                    StructureMenu::Placement {
-                        target,
-                        eligible,
-                        removable,
-                    } => {
-                        let copyable = *eligible
-                            && s.project.read(cx).history().is_some_and(|history| {
-                                history.document().placed_sound_object_xml(target).is_ok()
-                            });
-                        let clips_copyable = s.clips_copy_source(target).is_some();
-                        if !copyable
-                            && !*removable
-                            && !clips_copyable
-                            && s.freeze_mode(target, window, cx).is_none()
-                            && s.object_processor_scope(target, window, cx).is_none()
-                        {
-                            return;
-                        }
-                        Choices::Placement {
-                            target: target.clone(),
-                            copyable,
-                            removable: *removable,
-                            clips_copyable,
-                        }
-                    }
                     StructureMenu::Layer {
                         layer,
                         pattern,
@@ -494,9 +460,18 @@ impl Timeline {
                         let start = t.snap_creation_beat_at_scale(raw, axis.pixels_per_beat());
                         let paste =
                             s.paste_point(axis, layer.clone(), event.position.x, window, cx);
-                        let request = paste
-                            .as_ref()
-                            .and_then(|point| s.paste_command(point, window, cx));
+                        let mut requests = Vec::new();
+                        if let Some(point) = &paste {
+                            if let Some(command) = s.paste_command(point, window, cx) {
+                                requests.push(("Paste", command));
+                            }
+                            if *poly && let Some(command) = s.paste_as_poly_command(point, cx) {
+                                requests.push(("Paste as PolyObject", command));
+                            }
+                            if let Some(command) = s.paste_bsb_command(point, cx) {
+                                requests.push(("Paste BSB As Machine", command));
+                            }
+                        }
                         let mut options = vec![(
                             "GenericScore",
                             StructureEdit::Create {
@@ -607,7 +582,7 @@ impl Timeline {
                                 },
                             ),
                         ]);
-                        Choices::Create(options, request, track.then(|| (layer.clone(), start)))
+                        Choices::Create(options, requests, track.then(|| (layer.clone(), start)))
                     }
                     StructureMenu::TrackClip { target } => {
                         if s.clips_copy_source(target).is_none() {
@@ -620,26 +595,35 @@ impl Timeline {
                     StructureMenu::Object {
                         target,
                         eligible,
+                        removable,
                         poly_layer,
                     } => {
                         let selected = s.visible_selection(cx);
                         let targets = if selected.contains(target) {
+                            if selected.len() != scope.selection.len() {
+                                return;
+                            }
                             selected
                         } else {
                             vec![target.clone()]
                         };
-                        let transforms = if *eligible
-                            && (!scope.selection.contains(target)
-                                || scope.selection.len() == targets.len())
-                        {
-                            s.selection_transforms(&targets, poly_layer.clone())
+                        let transforms = eligible
+                            .then(|| s.selection_transforms(&targets, poly_layer.clone(), cx))
+                            .flatten();
+                        let copyable =
+                            transforms.is_some() || s.clips_copy_source(target).is_some();
+                        let removable = if targets.len() == 1 {
+                            *removable
                         } else {
-                            None
+                            transforms
+                                .as_ref()
+                                .is_some_and(|selection| selection.removable)
                         };
                         Choices::Object {
                             targets,
-                            eligible: *eligible,
                             transforms,
+                            copyable,
+                            removable,
                         }
                     }
                 };
@@ -673,7 +657,7 @@ impl Timeline {
                     popup: popup.downgrade(),
                     targets: match &choices {
                         Choices::Create(..) => vec![],
-                        Choices::Placement { target, .. } | Choices::TrackClip { target } => {
+                        Choices::TrackClip { target } => {
                             vec![target.clone()]
                         }
                         Choices::Object { targets, .. } => targets.clone(),
@@ -792,36 +776,6 @@ impl Timeline {
                 )
             };
             match choices {
-                Choices::Placement {
-                    target,
-                    copyable,
-                    removable,
-                    clips_copyable,
-                } => {
-                    let menu = if removable {
-                        menu.item(item(
-                            "Remove",
-                            StructureEdit::Delete {
-                                target: target.clone(),
-                            },
-                        ))
-                    } else {
-                        menu
-                    };
-                    let menu = processors(freeze(menu, &target), &target);
-                    let menu = copy_to_clips(menu, &target, cx);
-                    if !copyable && !clips_copyable {
-                        return menu;
-                    }
-                    let targets = [target];
-                    if removable && copyable {
-                        menu.separator()
-                            .item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
-                            .item(clipboard("Cut", ScoreClipboardRequest::Cut, &targets))
-                    } else {
-                        menu.item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
-                    }
-                }
                 Choices::TrackClip { target } => {
                     let menu = audio::clip_media_items(
                         menu,
@@ -864,53 +818,62 @@ impl Timeline {
                         ),
                         None => menu,
                     };
-                    match paste {
-                        Some(request) => menu.separator().item(clipboard("Paste", request, &[])),
-                        None => menu,
+                    if paste.is_empty() {
+                        menu
+                    } else {
+                        paste
+                            .into_iter()
+                            .fold(menu.separator(), |menu, (label, request)| {
+                                menu.item(clipboard(label, request, &[]))
+                            })
                     }
                 }
                 Choices::Object {
                     targets,
-                    eligible,
+                    copyable,
+                    removable,
                     transforms,
                 } => {
-                    let menu = if targets.len() == 1 {
-                        let target = targets[0].clone();
-                        let menu = menu
-                            .item(item(
-                                "Duplicate",
-                                StructureEdit::Duplicate {
-                                    target: target.clone(),
-                                },
-                            ))
-                            .separator()
-                            .item(item(
+                    let mut menu = menu;
+                    if let [target] = targets.as_slice() {
+                        if !target.starts_with("placement:") {
+                            menu = menu
+                                .item(item(
+                                    "Duplicate",
+                                    StructureEdit::Duplicate {
+                                        target: target.clone(),
+                                    },
+                                ))
+                                .separator();
+                        }
+                        if removable {
+                            menu = menu.item(item(
                                 "Remove",
                                 StructureEdit::Delete {
                                     target: target.clone(),
                                 },
                             ));
-                        processors(freeze(menu, &target), &target)
-                    } else {
-                        menu.item(clipboard("Remove", ScoreClipboardRequest::Delete, &targets))
-                    };
-                    let menu = if let Some(actions) = transforms {
-                        actions.items(menu, &timeline, &menu_scope, generation, window, cx)
-                    } else {
-                        menu
-                    };
-                    if eligible {
-                        let menu = if let [target] = targets.as_slice() {
-                            copy_to_clips(menu, target, cx)
-                        } else {
-                            menu
-                        };
-                        menu.separator()
-                            .item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
-                            .item(clipboard("Cut", ScoreClipboardRequest::Cut, &targets))
-                    } else {
-                        menu
+                        }
+                        menu = processors(freeze(menu, target), target);
+                        menu = copy_to_clips(menu, target, cx);
+                    } else if removable {
+                        menu =
+                            menu.item(clipboard("Remove", ScoreClipboardRequest::Delete, &targets));
                     }
+                    if let Some(actions) = transforms {
+                        menu = actions.items(menu, &timeline, &menu_scope, generation, window, cx);
+                    }
+                    if copyable {
+                        menu = menu.separator().item(clipboard(
+                            "Copy",
+                            ScoreClipboardRequest::Copy,
+                            &targets,
+                        ));
+                    }
+                    if removable && copyable {
+                        menu = menu.item(clipboard("Cut", ScoreClipboardRequest::Cut, &targets));
+                    }
+                    menu
                 }
             }
         })
@@ -949,7 +912,23 @@ fn clipboard_item(
     scope: StructureScope,
     generation: u64,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+    let selector = match &request {
+        ScoreClipboardRequest::PasteAsPolyObject { .. } => "score-paste-polyobject",
+        ScoreClipboardRequest::PasteBsbAsMachine { .. } => "score-paste-bsb-as-machine",
+        ScoreClipboardRequest::ReplaceWithBuffer { .. } => "score-replace-with-buffer",
+        ScoreClipboardRequest::Copy => "score-copy",
+        ScoreClipboardRequest::Paste { .. } => "score-paste",
+        _ => "",
+    };
+    let item = if selector.is_empty() {
+        PopupMenuItem::new(label)
+    } else {
+        PopupMenuItem::element(move |_, _| {
+            div().debug_selector(move || selector.into()).child(label)
+        })
+        .accessibility_label(label)
+    };
+    item.on_click(move |_, window, cx| {
         let _ = timeline.update(cx, |s, cx| {
             if s.structure_generation == generation && s.structure_current(&scope, window, cx) {
                 s.structure_generation += 1;

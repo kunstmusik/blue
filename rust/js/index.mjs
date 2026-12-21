@@ -301,6 +301,10 @@ export class BlueProject {
     return JSON.parse(this.#current().copyInstrument(target));
   }
 
+  copyLibraryInstrument(target) {
+    return JSON.parse(this.#current().copyLibraryInstrument(target));
+  }
+
   applyArrangement(patch) {
     const opcode = patch?.op?.type === 'opcode';
     const input = opcode

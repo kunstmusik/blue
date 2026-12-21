@@ -14,6 +14,7 @@ export interface ProjectBindings {
     exportBsbPreset(target: string, path: string): string;
     copyBsbWidgets(target: string, widgets: string): string;
     copyInstrument(target: string): string;
+    copyLibraryInstrument(target: string): string;
     applyArrangement(input: string): string;
     projectProperties(): string;
     applyProjectProperties(patch: string): boolean;
@@ -910,6 +911,7 @@ export interface LayerPatch {
 export type ClipboardTimeBase = 'BEATS' | 'SECONDS' | 'FRAME' | 'TIME' | 'BBT' | 'BBST' | 'BBF';
 
 export interface ScoreClipboard {
+  linkedDocument?: string;
   entries: {
     layerOffset: number;
     startOffset: number;
@@ -929,6 +931,11 @@ export type SelectionTransform =
   | { kind: 'alignLeft' | 'alignCenter' | 'alignRight' | 'followTheLeader' | 'reverse' }
   | { kind: 'shift'; beats: number };
 export type SelectionEdit =
+  | { type: 'setSubjectiveDurationToObjective'; targets: string[] }
+  | { type: 'convertToMachine'; target: string }
+  | { type: 'pasteBsbAsMachine'; layer: string; start: number; clipboard: InstrumentClipboard }
+  | { type: 'replaceWithBuffer'; targets: string[]; clipboard: ScoreClipboard }
+  | { type: 'pasteAsPolyObject'; layer: string; start: number; clipboard: ScoreClipboard }
   | { type: 'transform'; targets: string[]; transform: SelectionTransform }
   | { type: 'convertToPolyObject'; targets: string[]; layer: string }
   | { type: 'move'; moves: SelectionMove[]; delta: number }
@@ -2003,6 +2010,7 @@ export class BlueProject {
   copyBsbWidgets(target: string, widgets: readonly string[]): string;
   /** Copy a GenericInstrument by stable target into an independent snapshot. */
   copyInstrument(target: string): InstrumentClipboard;
+  copyLibraryInstrument(target: string): InstrumentClipboard;
   /** Commit a revision-bound assignment edit and return its effect, or null when unchanged. */
   applyArrangement(patch: ArrangementPatch): ArrangementChange | null;
   projectCode(field: ProjectCodeField): string;

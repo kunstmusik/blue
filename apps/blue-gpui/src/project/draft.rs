@@ -412,9 +412,14 @@ impl ProjectEditor {
             Target::Score(id) => self.selected_score() == Some(id.as_str()),
             Target::Object(key) => self.inspected_object() == Some(key),
             Target::TrackClip(id) => self.selected_track_clip() == Some(id.as_str()),
-            Target::Scores(ids) => ids
-                .first()
-                .is_none_or(|id| self.selected_score() == Some(id.as_str())),
+            Target::Scores(ids) => ids.first().is_none_or(|id| {
+                if id.starts_with("placement:") {
+                    self.inspected_object()
+                        .is_some_and(|key| key.to_opaque_id() == *id)
+                } else {
+                    self.selected_score() == Some(id.as_str())
+                }
+            }),
             Target::Instrument(id) => self.selected_instrument() == Some(id.as_str()),
         }
     }
@@ -432,15 +437,20 @@ impl ProjectEditor {
                     .history()
                     .is_some_and(|h| h.document().object_properties(&key.to_opaque_id()).is_ok()),
                 Target::Scores(ids) => {
-                    let mut available: std::collections::HashSet<_> =
-                        self.session.targets.iter().map(|score| &score.id).collect();
-                    ids.iter().all(|id| available.remove(id))
+                    let mut seen = std::collections::HashSet::new();
+                    ids.iter()
+                        .all(|id| seen.insert(id) && self.score_selection_target_exists(id))
                 }
                 Target::Instrument(id) => self
                     .instruments()
                     .iter()
                     .any(|instrument| instrument.id == *id),
             }
+    }
+
+    fn score_selection_target_exists(&self, id: &str) -> bool {
+        self.history()
+            .is_some_and(|h| h.document().score_selection_placement_key(id).is_some())
     }
 
     fn selection(&self, target: Target, cx: &App) -> Selection {
@@ -508,7 +518,13 @@ impl ProjectEditor {
         if let Target::Object(key) = target {
             // Revealing a covered editor for the same object preserves its
             // cached projection and selection. Commits refresh it separately.
-            if self.matches_target(target) {
+            let id = key.to_opaque_id();
+            let selected = if self.score_selection_target_exists(&id) {
+                vec![id]
+            } else {
+                Vec::new()
+            };
+            if self.matches_target(target) && self.session.selected == selected {
                 return;
             }
             // Only a confirmed discard may reset the previous text buffer.
@@ -516,18 +532,18 @@ impl ProjectEditor {
                 self.reset_draft(window, cx);
             }
             self.inspection = self.inspect(key, None);
-            self.session.selected.clear();
+            self.session.selected = selected;
             self.revision += 1;
             cx.notify();
             return;
-        }
-        if matches!(target, Target::Scores(_) | Target::Score(_)) {
-            self.inspection = None;
         }
         if let Target::Scores(ids) = target {
             // A marquee and Shift-click leave keyboard focus on the score.
             // Clearing selection alone must never replace an unsaved buffer.
             let switch = !self.matches_target(target);
+            if ids.first().is_none_or(|id| !id.starts_with("placement:")) {
+                self.inspection = None;
+            }
             self.session.selected.clone_from(ids);
             if switch {
                 self.restore_score_selection(None, window, cx);
@@ -536,6 +552,9 @@ impl ProjectEditor {
                 cx.notify();
             }
             return;
+        }
+        if matches!(target, Target::Score(_)) {
+            self.inspection = None;
         }
         if !self.matches_target(target) {
             self.build_draft(Some(target), None, window, cx);
@@ -631,12 +650,16 @@ impl ProjectEditor {
         {
             let key = self
                 .history()
-                .and_then(|h| h.document().structure_placement_key(target));
-            self.session.selected.clear();
+                .and_then(|h| h.document().score_selection_placement_key(target));
             self.reset_draft(window, cx);
-            if let Some(key) = key {
+            self.inspection = key.as_ref().and_then(|key| self.inspect(key, None));
+            if self.session.selected.len() == 1
+                && let Some(key) = key
+                && self.inspection.is_some()
+            {
                 cx.emit(self.selection(Target::Object(key), cx));
             }
+            cx.notify();
             return;
         }
         let primary = self
@@ -681,10 +704,13 @@ impl ProjectEditor {
             | StructureChange::LayerMoved { .. }
             | StructureChange::LayerRemoved { .. } => {
                 // Removing a parent also detaches all selected descendants.
-                let available = |id: &str| self.session.targets.iter().any(|item| item.id == id);
                 let removed_selection = self.inspection.is_none()
-                    && self.selected_score().is_some_and(|id| !available(id));
-                self.session.selected.retain(|id| available(id));
+                    && self
+                        .selected_score()
+                        .is_some_and(|id| !self.score_selection_target_exists(id));
+                let mut selected = std::mem::take(&mut self.session.selected);
+                selected.retain(|id| self.score_selection_target_exists(id));
+                self.session.selected = selected;
                 self.reset_draft(window, cx);
                 if removed_selection && let Some(selected) = self.selected_score() {
                     self.session.selected = vec![selected.to_owned()];

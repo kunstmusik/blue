@@ -26,6 +26,7 @@ enum Press {
         hit: PlacementHit,
         handle: Handle,
         shift: bool,
+        click_count: usize,
         editable: bool,
     },
     Marquee {
@@ -72,6 +73,7 @@ pub(super) struct PlacementGesture {
 impl PlacementGesture {
     fn current(&self, timeline: &Timeline, window: &Window, cx: &App) -> bool {
         let project = timeline.project.read(cx);
+
         self.focus.is_focused(window)
             && self.path == timeline.path
             && self.space.rem == window.rem_size()
@@ -184,7 +186,7 @@ impl PlacementGesture {
         let mut placements = HashMap::new();
         for (i, source) in sources {
             let destination = self.rows.get(i.checked_add_signed(offset)?)?;
-            if !destination.eligible {
+            if !destination.eligible || (destination.track && !source.accepts_track) {
                 return None;
             }
             let geometry = match document
@@ -217,7 +219,7 @@ impl PlacementGesture {
         if !changed {
             return None;
         }
-        if offset == 0 && placements.len() == 1 {
+        if !hit.target.starts_with("placement:") && offset == 0 && placements.len() == 1 {
             let moved = placements.remove(&hit.target)?;
             return Some(Preview::Placement {
                 edit: PlacementEdit::Move {
@@ -246,6 +248,8 @@ impl PlacementGesture {
 pub(super) struct PlacementHit {
     pub(super) target: String,
     pub(super) layer: Option<LayerKey>,
+    key: PlacementKey,
+    nested: bool,
     pub(super) axis: Axis,
     pub(super) left: f32,
     pub(super) width: f32,
@@ -255,16 +259,19 @@ pub(super) struct PlacementHit {
 impl PlacementHit {
     pub(super) fn new(
         target: String,
+        object: (PlacementKey, bool),
         layer: Option<LayerKey>,
         axis: Axis,
         left: f32,
         width: f32,
-        start: f64,
-        duration: f64,
+        (start, duration): (f64, f64),
     ) -> Self {
+        let (key, nested) = object;
         Self {
             target,
             layer,
+            key,
+            nested,
             axis,
             left,
             width,
@@ -282,7 +289,11 @@ impl Timeline {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let project = self.project.read(cx);
-        let edge = EDGE.min(hit.width / 3.);
+        let edge = if hit.target.starts_with("placement:") {
+            0.
+        } else {
+            EDGE.min(hit.width / 3.)
+        };
         let prev = self.placement.is_some();
         let base = project.transport().map(|t| t.patch.clone());
         let path = self.path.clone();
@@ -294,16 +305,17 @@ impl Timeline {
             && (start + duration).is_finite();
         el.cursor_pointer()
             .when(can_drag, |el| {
-                el.cursor_move().children([true, false].map(|left| {
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .when(left, |el| el.left_0())
-                        .when(!left, |el| el.right_0())
-                        .w(rems(edge))
-                        .cursor_ew_resize()
-                }))
+                el.cursor_move()
+                    .children([true, false].into_iter().filter(|_| edge > 0.).map(|left| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .when(left, |el| el.left_0())
+                            .when(!left, |el| el.right_0())
+                            .w(rems(edge))
+                            .cursor_ew_resize()
+                    }))
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -319,11 +331,32 @@ impl Timeline {
                     {
                         return;
                     }
+                    // A plain press on another object must resolve the editor's
+                    // pending draft before focus changes can invalidate the
+                    // captured transport revision. Shift and selected groups
+                    // keep the release-bound gesture.
+                    if hit.target.starts_with("placement:") && !e.modifiers.shift {
+                        if hit.nested && e.click_count == 2 {
+                            cx.emit(Navigate(Some(hit.key.clone())));
+                            return;
+                        }
+                        let project = s.project.read(cx);
+                        if !project.score_selection().contains(&hit.target)
+                            && project.history().is_some_and(|h| {
+                                h.document().object_properties(&hit.target).is_ok()
+                            })
+                        {
+                            cx.emit(InspectObject(hit.key.clone()));
+                            return;
+                        }
+                    }
                     let rem = window.rem_size();
                     let x = (e.position.x - s.scroll.bounds().left() - s.scroll.offset().x) / rem
                         - hit.axis.header
                         - hit.left;
-                    let handle = if x < edge {
+                    let handle = if edge == 0. {
+                        Handle::Body
+                    } else if x < edge {
                         Handle::Left
                     } else if x >= hit.width - edge {
                         Handle::Right
@@ -336,6 +369,7 @@ impl Timeline {
                             hit: hit.clone(),
                             handle,
                             shift: e.modifiers.shift,
+                            click_count: e.click_count,
                             editable,
                         },
                         hit.axis,
@@ -536,50 +570,64 @@ impl Timeline {
                     },
                 }));
             }
-            _ => match &g.press {
-                Press::Block { hit, shift, .. } if !g.dragged => {
-                    if *shift && hit.layer.is_some() {
-                        let selected = toggle(self.visible_selection(cx), hit.target.clone());
-                        cx.emit(SelectScores(selected));
-                    } else if g.selection.len() < 2 || !g.selection.contains(&hit.target) {
-                        cx.emit(PickScore(hit.target.clone()));
+            _ => {
+                match &g.press {
+                    Press::Block {
+                        hit,
+                        shift,
+                        click_count,
+                        ..
+                    } if !g.dragged => {
+                        if *shift && hit.layer.is_some() {
+                            let selected = toggle(self.visible_selection(cx), hit.target.clone());
+                            cx.emit(SelectScores(selected));
+                        } else if hit.nested && *click_count == 2 {
+                            cx.emit(Navigate(Some(hit.key.clone())));
+                        } else if g.selection.len() < 2 || !g.selection.contains(&hit.target) {
+                            if !hit.target.starts_with("placement:") {
+                                cx.emit(PickScore(hit.target.clone()));
+                            } else if self.project.read(cx).history().is_some_and(|h| {
+                                h.document().object_properties(&hit.target).is_ok()
+                            }) {
+                                cx.emit(InspectObject(hit.key.clone()));
+                            } else {
+                                cx.emit(SelectScores(vec![hit.target.clone()]));
+                            }
+                        }
                     }
+                    Press::Marquee { additive, paste } => {
+                        if !g.dragged {
+                            self.paste_point.clone_from(paste);
+                        }
+                        let mut selected = if *additive {
+                            self.visible_selection(cx)
+                        } else {
+                            vec![]
+                        };
+                        if let Some(Preview::Marquee(bounds)) = g.preview {
+                            g.append_marquee_hits(bounds, &mut selected);
+                        }
+                        if selected != g.selection
+                            || self.project.read(cx).inspected_object().is_some()
+                            || self.project.read(cx).selected_track_clip().is_some()
+                        {
+                            cx.emit(SelectScores(selected));
+                        }
+                    }
+                    _ => {}
                 }
-                Press::Marquee { additive, paste } => {
-                    if !g.dragged {
-                        self.paste_point.clone_from(paste);
-                    }
-                    let mut selected = if *additive {
-                        self.visible_selection(cx)
-                    } else {
-                        vec![]
-                    };
-                    if let Some(Preview::Marquee(bounds)) = g.preview {
-                        g.append_marquee_hits(bounds, &mut selected);
-                    }
-                    if selected != g.selection
-                        || self.project.read(cx).inspected_object().is_some()
-                        || self.project.read(cx).selected_track_clip().is_some()
-                    {
-                        cx.emit(SelectScores(selected));
-                    }
-                }
-                _ => {}
-            },
+            }
         }
         cx.notify();
     }
 
     pub(super) fn placement_bounds(&self, item: &TimelineObject) -> (f64, f64) {
+        let id = object_selection_target(item);
         let geometry = match self.placement.as_ref().and_then(|g| g.preview.as_ref()) {
             Some(Preview::Placement {
                 target, geometry, ..
-            }) if item.target.as_ref() == Some(target) => Some(*geometry),
-            Some(Preview::Group { placements, .. }) => item
-                .target
-                .as_ref()
-                .and_then(|target| placements.get(target))
-                .map(|p| p.geometry),
+            }) if id == *target => Some(*geometry),
+            Some(Preview::Group { placements, .. }) => placements.get(&id).map(|p| p.geometry),
             _ => None,
         };
         geometry.map_or((item.start_beat, item.duration_beats), |g| {
@@ -593,9 +641,8 @@ impl Timeline {
         else {
             return None;
         };
-        item.target
-            .as_ref()
-            .and_then(|target| placements.get(target))
+        placements
+            .get(&object_selection_target(item))
             .map(|p| &p.layer)
     }
 

@@ -417,7 +417,11 @@ Enable **Use Seed** for RandomAdd and RandomMultiply before rendering. The seed 
 
 ### Score selection transforms
 
-Select GenericScore phrases on one score surface with Shift-click. Right-click a selected phrase to align starts, centers or ends, follow the leader, reverse start positions, shift by signed beats or group the phrases in a PolyObject. Shift refuses positions before zero. Each applied command is one undo step. Grouping creates new nested identities. Undo restores the original objects and their identities.
+Shift-click SoundObjects on one score surface to select a group. Right-click a selected object to align starts, centers or ends, follow the leader, reverse start positions, shift by signed beats or group the objects in a PolyObject. Shift refuses positions before zero. Each applied command is one undo step. Grouping creates new nested identities. Undo restores the original objects and their identities.
+
+**Set Subjective Time to Objective Time** measures GenericScore notes, host-free PolyObjects and linked definitions. Other objects retain their duration. Copy one SoundObject to replace compatible placements while keeping their timing. **Paste as PolyObject** preserves gaps between rows.
+
+Use **Convert to Machine** on a Python or External object to transfer its source without running it. Python On Load and External syntax settings do not transfer. Copy a BlueSynthBuilder instrument and use **Paste BSB As Machine** to create an independent audio Machine with fixed initial controls.
 
 ### Edit piano roll notes
 

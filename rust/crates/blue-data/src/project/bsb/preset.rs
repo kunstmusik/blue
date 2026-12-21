@@ -1,7 +1,7 @@
 //! Preset order and selections are durable. Values use JavaScript UTF-16 key order.
 pub(in crate::project) mod author;
 use super::{Element, Result, Writer};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub(in crate::project) enum Preset {
@@ -19,6 +19,45 @@ pub(in crate::project) enum Preset {
 }
 
 impl Preset {
+    pub(in crate::project) fn reserve_dropdown_settings(&self, ids: &mut HashSet<String>) {
+        match self {
+            Self::Value { settings, .. } => {
+                ids.extend(
+                    settings
+                        .iter()
+                        .filter_map(|(_, value)| value.strip_prefix("id:").map(str::to_owned)),
+                );
+            }
+            Self::Group { children, .. } => {
+                for child in children {
+                    child.reserve_dropdown_settings(ids);
+                }
+            }
+        }
+    }
+
+    pub(in crate::project) fn rekey_dropdown_settings(
+        &mut self,
+        replacements: &HashMap<String, HashMap<String, String>>,
+    ) {
+        match self {
+            Self::Value { settings, .. } => {
+                for (key, value) in settings {
+                    if let Some(id) = value.strip_prefix("id:")
+                        && let Some(next) = replacements.get(key).and_then(|ids| ids.get(id))
+                    {
+                        *value = format!("id:{next}");
+                    }
+                }
+            }
+            Self::Group { children, .. } => {
+                for child in children {
+                    child.rekey_dropdown_settings(replacements);
+                }
+            }
+        }
+    }
+
     pub(in crate::project) fn read(node: &Element) -> Result<Self> {
         let mut ids = HashSet::new();
         let mut selections = Vec::new();

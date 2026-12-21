@@ -815,6 +815,46 @@ fn score_object_test_notes(
 }
 
 impl Score {
+    /// Measure the raw phrase or fully generated PolyObject without a host.
+    /// This bypasses the project's render range and enclosing processors.
+    pub(super) fn objective_note_duration(
+        &self,
+        object: &Object,
+    ) -> Result<Option<f64>, CompileError> {
+        let (notes, origin) = match &object.content {
+            Content::Generic(text) => (
+                FieldBudget::new().parse_score(
+                    &events::objective_score(text),
+                    InstrumentSyntax::ObjectiveDuration,
+                )?,
+                0.,
+            ),
+            Content::Poly(_) => {
+                let mut session = Session::default();
+                let mut generation = Generation {
+                    next: Some(1),
+                    lines: render_lines::LineResources::new(Some(
+                        crate::project::TableNumbers::empty(),
+                    )),
+                    ..Generation::standalone(&mut session)
+                };
+                // The Objective Duration command measures all unmuted rows in
+                // the selected PolyObject, including rows that are not soloed.
+                let notes = self.generate(object, -1., -1., Some(false), &mut generation)?;
+                (notes, object.basic.start.beats)
+            }
+            _ => unreachable!("only GenericScore and PolyObject are measured"),
+        };
+        if notes.is_empty() {
+            return Ok(None);
+        }
+        let mut end = f64::NEG_INFINITY;
+        for note in notes {
+            end = end.max(finite(note.start + note.duration)?);
+        }
+        finite(end - origin).map(Some)
+    }
+
     pub(in crate::project) fn render_notes(
         &self,
         start: f64,

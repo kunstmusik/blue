@@ -6,7 +6,7 @@ use super::{
     timeline::{ClipboardCommand, LibraryPaste, ScoreClipboardRequest},
 };
 use crate::style::{palette, unit};
-use blue_data::project::{ProjectDocument, SelectionEdit, StructureEdit};
+use blue_data::project::{InstrumentClipboard, ProjectDocument, SelectionEdit};
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
     component::{
@@ -54,76 +54,66 @@ impl Workbench {
         use ScoreClipboardRequest::*;
         let mut copied = None;
         let mut detached = None;
+        let mut bin_copy = None;
         let operation = match request {
             Copy | Cut | Delete => {
                 let single = match command.targets.as_slice() {
                     [target] => Some(target.as_str()),
                     _ => None,
                 };
-                let structural = single.filter(|target| target.starts_with("placement:"));
                 if !matches!(request, Delete) {
-                    if structural.is_none() {
-                        match doc.copy_score_selection(&command.targets) {
-                            Ok(contents) => copied = Some(contents),
-                            Err(error) => {
-                                if matches!(request, Copy)
-                                    && let Some(xml) = single
-                                        .and_then(|target| doc.copy_track_item_xml(target).ok())
-                                {
-                                    super::clips::copy_clipboard(
-                                        command.document.clone(),
-                                        xml.into(),
-                                        blue_data::project::ClipMode::OneShot,
-                                        cx,
-                                    );
-                                } else {
-                                    files::alert(&error.to_string(), window, cx);
-                                }
-                                return;
-                            }
-                        }
-                    }
-                    if let Some(target) = single {
-                        match doc.placed_sound_object_xml(target) {
-                            Ok(xml) => {
+                    match doc.copy_score_selection(&command.targets) {
+                        Ok(contents) => copied = Some(contents),
+                        Err(error) => {
+                            // A FrozenSoundObject can be a standalone resource even
+                            // though destructive structural editing is unavailable.
+                            // Don't attach a previous local Score clipboard to it.
+                            if matches!(request, Copy)
+                                && let Some(target) = single
+                                && let Ok(xml) = doc.placed_sound_object_xml(target)
+                            {
                                 let name = source
                                     .read(cx)
                                     .copied_name(target)
                                     .unwrap_or_else(|| "SoundObject".into());
-                                let mut value =
+                                library_transfer::copy(
                                     Transfer::detached(LibraryType::SoundObject, name, xml)
-                                        .restrict_project_paste(command.document.clone());
-                                value.score_document =
-                                    copied.as_ref().map(|_| command.document.clone());
-                                detached = Some(value);
+                                        .restrict_project_paste(command.document.clone()),
+                                    cx,
+                                );
+                            } else if matches!(request, Copy)
+                                && let Some(xml) =
+                                    single.and_then(|target| doc.copy_track_item_xml(target).ok())
+                            {
+                                super::clips::copy_clipboard(
+                                    command.document.clone(),
+                                    xml.into(),
+                                    blue_data::project::ClipMode::OneShot,
+                                    cx,
+                                );
+                            } else {
+                                files::alert(&error.to_string(), window, cx);
                             }
-                            Err(error) if structural.is_some() => {
-                                if matches!(request, Copy)
-                                    && let Ok(xml) = doc.copy_track_item_xml(target)
-                                {
-                                    super::clips::copy_clipboard(
-                                        command.document.clone(),
-                                        xml.into(),
-                                        blue_data::project::ClipMode::OneShot,
-                                        cx,
-                                    );
-                                } else {
-                                    files::alert(&error.to_string(), window, cx);
-                                }
-                                return;
-                            }
-                            Err(_) => {}
+                            return;
+                        }
+                    }
+                    if let Some(target) = single {
+                        if let Ok(xml) = doc.placed_sound_object_xml(target) {
+                            let name = source
+                                .read(cx)
+                                .copied_name(target)
+                                .unwrap_or_else(|| "SoundObject".into());
+                            let mut value = Transfer::detached(LibraryType::SoundObject, name, xml)
+                                .restrict_project_paste(command.document.clone());
+                            value.score_document = Some(command.document.clone());
+                            detached = Some(value);
+                        } else {
+                            bin_copy = doc.copy_track_item_xml(target).ok();
                         }
                     }
                 }
                 if matches!(request, Copy) {
                     None
-                } else if let Some(target) = structural {
-                    Some(ProjectOperation::Structure(doc.structure_patch(
-                        StructureEdit::Delete {
-                            target: target.to_owned(),
-                        },
-                    )))
                 } else {
                     Some(ProjectOperation::Selection(doc.selection_patch(
                         SelectionEdit::Remove {
@@ -132,18 +122,76 @@ impl Workbench {
                     )))
                 }
             }
-            Paste { layer, start } => {
+            Paste {
+                layer,
+                start,
+                generation,
+            }
+            | PasteAsPolyObject {
+                layer,
+                start,
+                generation,
+            } => {
+                if *generation != library_transfer::generation(cx) {
+                    return;
+                }
                 let Some(clipboard) = editor
                     .score_clipboard()
                     .filter(|_| library_transfer::allows_score_clipboard(&command.document, cx))
                 else {
                     return;
                 };
-                Some(ProjectOperation::Selection(doc.selection_patch(
+                let edit = if matches!(request, Paste { .. }) {
                     SelectionEdit::Paste {
-                        clipboard: clipboard.clone(),
                         layer: layer.clone(),
                         start: *start,
+                        clipboard: clipboard.clone(),
+                    }
+                } else {
+                    SelectionEdit::PasteAsPolyObject {
+                        layer: layer.clone(),
+                        start: *start,
+                        clipboard: clipboard.clone(),
+                    }
+                };
+                Some(ProjectOperation::Selection(doc.selection_patch(edit)))
+            }
+            ReplaceWithBuffer { generation } => {
+                if *generation != library_transfer::generation(cx) {
+                    return;
+                }
+                let Some(clipboard) = editor.score_clipboard().filter(|clipboard| {
+                    clipboard.entries.len() == 1
+                        && library_transfer::allows_score_clipboard(&command.document, cx)
+                }) else {
+                    return;
+                };
+                Some(ProjectOperation::Selection(doc.selection_patch(
+                    SelectionEdit::ReplaceWithBuffer {
+                        targets: command.targets.clone(),
+                        clipboard: clipboard.clone(),
+                    },
+                )))
+            }
+            PasteBsbAsMachine {
+                layer,
+                start,
+                value,
+            } => {
+                if !library_transfer::is_current(value, cx)
+                    || !value.can_paste_into(&command.document)
+                    || value.kind != LibraryType::Instrument
+                {
+                    return;
+                }
+                let Ok(clipboard) = InstrumentClipboard::from_library_xml(&value.xml) else {
+                    return;
+                };
+                Some(ProjectOperation::Selection(doc.selection_patch(
+                    SelectionEdit::PasteBsbAsMachine {
+                        layer: layer.clone(),
+                        start: *start,
+                        clipboard,
                     },
                 )))
             }
@@ -186,6 +234,9 @@ impl Workbench {
                 library_transfer::clear(cx);
             }
             project.update(cx, |editor, cx| editor.set_score_clipboard(contents, cx));
+            if let Some(xml) = bin_copy {
+                super::clips::copy_with_score_clipboard(command.document.clone(), xml.into(), cx);
+            }
         }
         if let Some(value) = detached {
             library_transfer::copy(value, cx);

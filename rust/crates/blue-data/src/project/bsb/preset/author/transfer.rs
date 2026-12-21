@@ -1,5 +1,5 @@
 use super::{EditError, Element, MAX_EXPANDED_BYTES, Preset, Writer, tree, valid_identity};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(in crate::project) fn export(
     presets: Option<&Preset>,
@@ -21,22 +21,36 @@ pub(super) fn import(presets: &Preset, xml: &str, seed: &str) -> Result<Preset, 
         return Err(EditError::InvalidBsbPreset);
     }
     let mut copy = read(xml)?;
-    let ids = tree::ids(&copy);
+    rekey_copy(&mut copy, seed, &tree::ids(presets))?;
+    Ok(copy)
+}
+
+impl Preset {
+    /// Duplicate a whole tree into another builder, including group selections.
+    pub(in crate::project) fn rekey_copy(&mut self, seed: &str) -> Result<(), EditError> {
+        if !valid_identity(seed) {
+            return Err(EditError::InvalidBsbPreset);
+        }
+        rekey_copy(self, seed, &HashSet::new())
+    }
+}
+
+fn rekey_copy(copy: &mut Preset, seed: &str, existing: &HashSet<&str>) -> Result<(), EditError> {
+    let ids = tree::ids(copy);
     if ids.len().saturating_mul(seed.len()) > MAX_EXPANDED_BYTES {
         return Err(EditError::InvalidBsbPreset);
     }
-    let existing = tree::ids(presets);
     let mut next = 0;
     let mut replacements = HashMap::new();
-    reserve(&copy, seed, &mut next, &mut |old, new| {
+    reserve(copy, seed, &mut next, &mut |old, new| {
         if ids.contains(new.as_str()) || existing.contains(new.as_str()) {
             return Err(EditError::InvalidBsbPreset);
         }
         replacements.insert(old.to_owned(), new);
         Ok(())
     })?;
-    rekey(&mut copy, &replacements);
-    Ok(copy)
+    rekey(copy, &replacements);
+    Ok(())
 }
 
 fn read(xml: &str) -> Result<Preset, EditError> {

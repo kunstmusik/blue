@@ -7,6 +7,7 @@ use gpui_kit::{self as gpui, TestAppContext, VisualTestContext};
 use gpui_kit::{App, Entity, Modifiers, MouseButton};
 
 const FIRST: &str = "timeline-block-0-0-0";
+const SECOND: &str = "timeline-block-0-0-1";
 const SHIFT: &str = "score-shift-beats";
 
 fn two_phrases() -> String {
@@ -31,7 +32,11 @@ fn select(view: &mut VisualTestContext, timeline: &Entity<Timeline>, targets: Ve
 }
 
 fn open_menu(view: &mut VisualTestContext) {
-    let point = view.debug_bounds(FIRST).unwrap().center();
+    open_menu_at(view, FIRST);
+}
+
+fn open_menu_at(view: &mut VisualTestContext, selector: &'static str) {
+    let point = view.debug_bounds(selector).unwrap().center();
     view.simulate_mouse_move(point, None, Modifiers::default());
     view.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
     view.simulate_mouse_up(point, MouseButton::Right, Modifiers::default());
@@ -144,4 +149,150 @@ fn shift_checks_bounds_and_commits_only_for_the_captured_selection(cx: &mut Test
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+}
+
+fn mixed_objects() -> String {
+    SINE.replacen("</soundLayer>", concat!(
+        r#"<soundObject type="blue.soundObject.PythonObject">"#,
+        "<name>Python source</name><startTime>4</startTime><subjectiveDuration>2</subjectiveDuration>",
+        "<pythonCode>score = 'i1 0 2 440 .2'</pythonCode></soundObject></soundLayer>",
+    ), 1)
+}
+
+#[gpui::test]
+fn score_mixed_selection_can_align_and_group_without_losing_other_members(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &mixed_objects());
+    view.update(|window, _| window.activate_window());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let original = cx.read(|cx| root_objects(&project, cx));
+    let ids = original
+        .iter()
+        .map(super::selection::object_selection_target)
+        .collect::<Vec<_>>();
+    select(&mut view, &timeline, vec![ids[0].clone()]);
+    assert_eq!(
+        cx.read(|cx| project.read(cx).score_selection().to_vec()),
+        [ids[0].clone()]
+    );
+    let second = view.debug_bounds(SECOND).unwrap().center();
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    view.simulate_mouse_down(second, MouseButton::Left, shift);
+    view.simulate_mouse_up(second, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| project.read(cx).score_selection().to_vec()),
+        [ids[1].clone(), ids[0].clone()]
+    );
+
+    open_menu_at(&mut view, SECOND);
+    assert!(view.debug_bounds("score-convert-machine").is_none());
+    assert!(view.debug_bounds("score-set-objective-duration").is_some());
+    click(&mut view, "score-follow-leader");
+    let moved = cx.read(|cx| root_objects(&project, cx));
+    assert_eq!(
+        moved.iter().map(|row| row.start_beat).collect::<Vec<_>>(),
+        [0., 2.]
+    );
+    assert_eq!(moved[1].key, original[1].key);
+    assert_eq!(cx.read(|cx| project.read(cx).score_selection().len()), 2);
+
+    open_menu(&mut view);
+    click(&mut view, "score-convert-polyobject");
+    let grouped = cx.read(|cx| root_objects(&project, cx));
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[0].layers[0].objects[1].kind, original[1].kind);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), moved);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+}
+
+#[gpui::test]
+fn score_machine_conversion_rejects_cancelled_or_stale_confirmation(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &mixed_objects());
+    view.update(|window, _| window.activate_window());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let original = cx.read(|cx| root_objects(&project, cx));
+    let before = cx.read(|cx| project.read(cx).history().unwrap().document().revision());
+    let begin = |view: &mut VisualTestContext| {
+        open_menu_at(view, SECOND);
+        click(view, "score-convert-machine");
+    };
+    open_menu(&mut view);
+    assert!(view.debug_bounds("score-convert-machine").is_none());
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+
+    begin(&mut view);
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+    begin(&mut view);
+    select(
+        &mut view,
+        &timeline,
+        vec![original[0].target.clone().unwrap()],
+    );
+    cx.simulate_prompt_answer("Convert");
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().document().revision()),
+        before
+    );
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+
+    begin(&mut view);
+    cx.simulate_prompt_answer("Convert");
+    view.run_until_parked();
+    let converted = cx.read(|cx| root_objects(&project, cx));
+    assert_eq!(converted[1].kind, "blue.soundObject.Machine");
+    assert_eq!(converted[1].start_beat, original[1].start_beat);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+}
+
+#[gpui::test]
+fn score_copy_buffers_retain_non_generic_objects_for_replacement_and_grouped_paste(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, _, project, mut view) = setup(cx, &mixed_objects());
+    view.update(|window, _| window.activate_window());
+    let original = cx.read(|cx| root_objects(&project, cx));
+    open_menu(&mut view);
+    assert!(view.debug_bounds("score-replace-with-buffer").is_none());
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    open_menu_at(&mut view, SECOND);
+    click(&mut view, "score-copy");
+    assert!(cx.read(|cx| project.read(cx).has_score_clipboard()));
+    open_menu(&mut view);
+    click(&mut view, "score-replace-with-buffer");
+    let replaced = cx.read(|cx| root_objects(&project, cx));
+    assert_eq!(replaced[0].kind, original[1].kind);
+    assert_eq!(replaced[0].start_beat, original[0].start_beat);
+    assert_ne!(replaced[0].key, original[1].key);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| root_objects(&project, cx)), original);
+
+    let second = view.debug_bounds(SECOND).unwrap();
+    let point = gpui::point(second.right() + gpui::px(24.), second.center().y);
+    view.simulate_mouse_move(point, None, Modifiers::default());
+    view.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(point, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    click(&mut view, "score-paste-polyobject");
+    let pasted = cx.read(|cx| root_objects(&project, cx));
+    assert_eq!(pasted.len(), 3);
+    let group = pasted
+        .iter()
+        .find(|item| item.kind.ends_with("PolyObject"))
+        .unwrap();
+    assert_eq!(group.layers[0].objects[0].kind, original[1].kind);
 }

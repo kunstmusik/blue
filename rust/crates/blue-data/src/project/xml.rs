@@ -58,8 +58,8 @@ pub(super) const MAX_NODES: u32 = 350_000;
 const MAX_PATH_BYTES: usize = 24 * 1024 * 1024;
 
 impl Element {
-    pub fn parse(xml: &str) -> Result<Self> {
-        let doc = roxmltree::Document::parse_with_options(
+    pub(super) fn parsed_document(xml: &str) -> Result<roxmltree::Document<'_>> {
+        roxmltree::Document::parse_with_options(
             xml,
             roxmltree::ParsingOptions {
                 allow_dtd: false,
@@ -67,7 +67,11 @@ impl Element {
                 ..Default::default()
             },
         )
-        .map_err(|err| Issue::syntax(err.to_string(), err.pos()))?;
+        .map_err(|err| Issue::syntax(err.to_string(), err.pos()))
+    }
+
+    pub fn parse(xml: &str) -> Result<Self> {
+        let doc = Self::parsed_document(xml)?;
         let root = doc.root_element();
         let mut path_budget = MAX_PATH_BYTES;
         Self::build(

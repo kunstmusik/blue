@@ -78,7 +78,17 @@ fn cut_and_paste_keep_selection_on_their_history_steps(cx: &mut TestAppContext) 
         Some("Cut Score Objects")
     );
 
-    let paste = cx.read(|cx| request(&project, Request::Paste { layer, start: 2. }, cx));
+    let paste = cx.read(|cx| {
+        request(
+            &project,
+            Request::Paste {
+                layer,
+                start: 2.,
+                generation: crate::workbench::library_transfer::generation(cx),
+            },
+            cx,
+        )
+    });
     posting(&shell, &mut view, |cx| cx.emit(paste));
     let pasted = cx.read(active);
     assert_eq!(pasted.len(), 2);

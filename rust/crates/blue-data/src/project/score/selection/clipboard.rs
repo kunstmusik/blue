@@ -1,11 +1,12 @@
 use super::{
-    Score, Surface, clipboard_fields, layer_path, named, require_destination, resolve_selection,
+    Score, ScoreNode, ScoreNodeKind, Surface, clipboard_fields, layer_path, library, named,
+    require_destination, require_removable, resolve_selection, selection_object,
 };
 use crate::project::{
     EditError, ProjectDocument,
     editing::identity::{IdentityIndex, NodeId},
     score::{
-        GENERIC_SCORE, Object,
+        Object,
         placement::{
             Coordinate,
             edit::{checked_end, coordinate_for_beat},
@@ -14,7 +15,31 @@ use crate::project::{
     xml::{Element, Writer},
 };
 
-clipboard_fields!(ScoreClipboard { entries: Vec<ScoreClipboardEntry> });
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreClipboard {
+    pub entries: Vec<ScoreClipboardEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_document: Option<String>,
+}
+impl<'de> serde::Deserialize<'de> for ScoreClipboard {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fields {
+            entries: Vec<ScoreClipboardEntry>,
+            linked_document: Option<String>,
+        }
+        let Fields {
+            entries,
+            linked_document,
+        } = named(deserializer)?;
+        Ok(Self {
+            entries,
+            linked_document,
+        })
+    }
+}
 clipboard_fields!(ScoreClipboardEntry {
     layer_offset: u32,
     start_offset: f64,
@@ -38,8 +63,13 @@ impl ProjectDocument {
         let first_row = surface.row(sources[0].layer)?;
         let mut phrases = Vec::with_capacity(sources.len());
         let mut first_beat = f64::INFINITY;
+        let mut linked_document = None;
         for source in &sources {
-            let object = score.generic_object(&source.path)?;
+            let object = selection_object(score, &source.path)?;
+            require_removable(object)?;
+            if library::has_instance(ScoreNode(ScoreNodeKind::Placement(object))) {
+                linked_document = Some(self.document.to_string());
+            }
             let start = object.basic.start.beats;
             checked_end(start, object.basic.duration.beats, &score.context)?;
             first_beat = first_beat.min(start);
@@ -60,7 +90,7 @@ impl ProjectDocument {
                 let mut object = object.clone();
                 object.basic.start = Coordinate::beats(start_offset);
                 object.basic.duration = Coordinate::beats(duration_beats);
-                let mut writer = Writer::default();
+                let mut writer = Writer::for_effect_transfer();
                 object.write(&mut writer, None);
                 Ok(ScoreClipboardEntry {
                     layer_offset,
@@ -72,7 +102,10 @@ impl ProjectDocument {
                 })
             })
             .collect::<Result<_, _>>()?;
-        Ok(ScoreClipboard { entries })
+        Ok(ScoreClipboard {
+            entries,
+            linked_document,
+        })
     }
 }
 
@@ -81,6 +114,7 @@ impl ScoreClipboard {
         &self,
         score: &Score,
         index: &IdentityIndex,
+        document: &str,
         layer: NodeId,
         start: f64,
     ) -> Result<Vec<(NodeId, Object)>, EditError> {
@@ -109,10 +143,12 @@ impl ScoreClipboard {
                 .ok_or(EditError::ClipboardLayerOutOfRange)?;
             let path = layer_path(index, destination)?;
             require_destination(score, &path)?;
-            let object = entry.phrase(score, start)?;
-            if !score.accepts_phrase_depth(&path, object.basic.chain.phrase_xml_depth()) {
-                return Err(EditError::LayerXmlLimit);
-            }
+            let object = entry.phrase(
+                score,
+                start,
+                self.linked_document.as_deref() == Some(document),
+            )?;
+            library::validate_placement_references(score, &path, &object)?;
             copies.push((destination, object));
         }
         Ok(copies)
@@ -120,7 +156,12 @@ impl ScoreClipboard {
 }
 
 impl ScoreClipboardEntry {
-    fn phrase(&self, score: &Score, anchor: f64) -> Result<Object, EditError> {
+    pub(super) fn phrase(
+        &self,
+        score: &Score,
+        anchor: f64,
+        allow_links: bool,
+    ) -> Result<Object, EditError> {
         let invalid = EditError::InvalidScoreClipboard;
         if !self.start_offset.is_finite()
             || self.start_offset < 0.
@@ -132,39 +173,20 @@ impl ScoreClipboardEntry {
             return Err(invalid);
         }
         let node = Element::parse(&self.xml).map_err(|_| invalid)?;
-        if node.name != "soundObject" || node.attr("type") != Some(GENERIC_SCORE) {
-            return Err(invalid);
-        }
-        // The project loader can fill legacy defaults. The detached format
-        // requires the singleton fields that the clipboard writer supplies.
-        let fields = [
-            "startTime",
-            "subjectiveDuration",
-            "name",
-            "backgroundColor",
-            "timeBehavior",
-            "repeatPoint",
-            "noteProcessorChain",
-            "score",
-        ];
-        node.shape(&["type"], &fields, &[]).map_err(|_| invalid)?;
-        if node.children.len() != fields.len()
-            || ["startTime", "subjectiveDuration"]
-                .iter()
-                .any(|field| node.one(field).and_then(|field| field.attr("type")) != Some("BEATS"))
-        {
-            return Err(invalid);
-        }
         let context = &score.context;
-        let mut warnings = Vec::new();
-        let mut object =
-            Object::read(&node, false, false, context, &mut warnings).map_err(|_| invalid)?;
-        if !warnings.is_empty()
+        let (mut object, _) = library::decode_object(node, context).map_err(|_| invalid)?;
+        // Only the complete canonical resource emitted by copy is accepted.
+        // Legacy defaults and migration warnings must never hide missing data.
+        let mut writer = Writer::for_effect_transfer();
+        object.write(&mut writer, None);
+        if writer.finish() != self.xml
             || object.basic.start != Coordinate::beats(self.start_offset)
             || object.basic.duration != Coordinate::beats(self.duration_beats)
+            || (!allow_links && library::has_instance(ScoreNode(ScoreNodeKind::Placement(&object))))
         {
             return Err(invalid);
         }
+        require_removable(&object)?;
 
         object.basic.start = coordinate_for_beat(
             &self.start_time_base,

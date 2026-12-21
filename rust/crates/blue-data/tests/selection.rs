@@ -669,3 +669,307 @@ fn an_explicit_empty_score_survives_clipboard_copy_and_paste() {
             .any(|target| target.id == targets[0] && target.text.is_empty())
     );
 }
+
+#[test]
+fn mixed_clipboard_paste_and_grouped_paste_keep_gaps_and_rekey_descendants() {
+    let source = fixture().replacen(
+        "</soundLayer>\n    </soundObject>",
+        r#"</soundLayer><soundLayer name="Gap"/>
+        <soundLayer name="Annotations">
+          <soundObject type="Comment">
+            <name>Clipboard caption</name><startTime>5</startTime>
+            <subjectiveDuration type="SECONDS"><totalSeconds>0.5</totalSeconds></subjectiveDuration>
+            <commentText>Keep my text.</commentText>
+          </soundObject>
+        </soundLayer></soundObject>"#,
+        1,
+    );
+    let mut document = load(&source);
+    let initial = document.keyed_score_timeline();
+    let before = save(&document);
+    let layers = &initial[0].layers;
+    let root = &layers[0];
+    let nested = &root.objects[1];
+    let child = &nested.layers[0].objects[0];
+    let caption = &layers[2].objects[0];
+    let track = initial[1].layers[0].key.to_opaque_id();
+
+    let clipboard = document
+        .copy_score_selection(&[caption.key.to_opaque_id(), nested.key.to_opaque_id()])
+        .unwrap();
+    assert!(clipboard.linked_document.is_none());
+    assert_eq!(
+        clipboard
+            .entries
+            .iter()
+            .map(|entry| (entry.layer_offset, entry.start_offset))
+            .collect::<Vec<_>>(),
+        [(0, 0.), (2, 3.)]
+    );
+    let clipboard: ScoreClipboard =
+        serde_json::from_value(serde_json::to_value(&clipboard).unwrap()).unwrap();
+
+    let revision = document.revision();
+    let mut excessive_gap = clipboard.clone();
+    excessive_gap.entries[1].layer_offset = u32::MAX;
+    for (op, expected) in [
+        (
+            SelectionEdit::PasteAsPolyObject {
+                layer: root.key.to_opaque_id(),
+                start: 8.,
+                clipboard: excessive_gap,
+            },
+            EditError::InvalidScoreClipboard,
+        ),
+        (
+            SelectionEdit::PasteAsPolyObject {
+                layer: track,
+                start: 8.,
+                clipboard: clipboard.clone(),
+            },
+            EditError::TrackPolyObject,
+        ),
+    ] {
+        assert_eq!(selection(&mut document, op).unwrap_err(), expected);
+    }
+    assert_eq!(document.revision(), revision);
+    assert_eq!(save(&document), before);
+
+    let pasted = selection(
+        &mut document,
+        SelectionEdit::Paste {
+            clipboard: clipboard.clone(),
+            layer: root.key.to_opaque_id(),
+            start: 8.,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let direct = document.keyed_score_timeline();
+    let direct_xml = save(&document);
+    let pasted_poly = direct[0].layers[0].objects.last().unwrap();
+    let pasted_caption = direct[0].layers[2].objects.last().unwrap();
+    assert!(direct[0].layers[1].objects.is_empty());
+    assert_eq!(
+        (pasted_poly.start_beat, pasted_caption.start_beat),
+        (8., 11.)
+    );
+    assert_eq!(pasted_caption.duration_beats, 0.5);
+    assert_eq!(pasted_caption.name, caption.name);
+    assert_ne!(pasted_poly.key, nested.key);
+    assert_ne!(pasted_poly.layers[0].objects[0].key, child.key);
+    assert_ne!(pasted_caption.key, caption.key);
+    assert!(direct_xml.contains("Keep my text."));
+    assert!(direct_xml.contains(r#"<subjectiveDuration type="SECONDS">"#));
+
+    let grouped = selection(
+        &mut document,
+        SelectionEdit::PasteAsPolyObject {
+            clipboard,
+            layer: root.key.to_opaque_id(),
+            start: 12.,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let final_timeline = document.keyed_score_timeline();
+    let group = final_timeline[0].layers[0].objects.last().unwrap();
+    assert_eq!((group.start_beat, group.duration_beats), (12., 3.5));
+    assert_eq!(group.layers.len(), 3);
+    assert!(group.layers[1].objects.is_empty());
+    let inner = &group.layers[0].objects[0];
+    let caption_in_group = &group.layers[2].objects[0];
+    assert_eq!((inner.start_beat, caption_in_group.start_beat), (0., 3.));
+    assert_eq!(caption_in_group.name, caption.name);
+    assert_ne!(inner.key, pasted_poly.key);
+    assert_ne!(
+        inner.layers[0].objects[0].key,
+        pasted_poly.layers[0].objects[0].key
+    );
+    let grouped_xml = save(&document);
+    assert_eq!(save(&load(&grouped_xml)), grouped_xml);
+
+    let redo_group = document.replay(&grouped.inverse).unwrap();
+    assert_eq!(document.keyed_score_timeline(), direct);
+    assert_eq!(save(&document), direct_xml);
+    let redo_paste = document.replay(&pasted.inverse).unwrap();
+    assert_eq!(document.keyed_score_timeline(), initial);
+    assert_eq!(save(&document), before);
+    document.replay(&redo_paste.inverse).unwrap();
+    document.replay(&redo_group.inverse).unwrap();
+    assert_eq!(document.keyed_score_timeline(), final_timeline);
+    assert_eq!(save(&document), grouped_xml);
+}
+
+#[test]
+fn linked_replacement_preserves_units_and_restores_track_clip_interleaving() {
+    let fixture = fixture().replacen(
+        "<score>",
+        r#"<soundObjectLibrary><soundObject type="GenericScore" objRefId="shared">
+          <name>Shared definition</name><score>i1 0 1 770 0.1</score>
+        </soundObject></soundObjectLibrary><score>"#,
+        1,
+    ).replacen(
+        "</soundLayer>\n    </soundObject>",
+        r#"<soundObject type="Instance">
+           <name>Linked buffer</name><startTime>6</startTime><subjectiveDuration>1</subjectiveDuration>
+           <soundObjectReference soundObjectLibraryID="shared"/>
+        </soundObject></soundLayer></soundObject>"#,
+        1,
+    );
+    let mut document = load(&fixture);
+    let initial = document.keyed_score_timeline();
+    let before = save(&document);
+    let root = &initial[0].layers[0];
+    let track = &initial[1].layers[0];
+    let copied = &root.objects[2];
+    let nested = &root.objects[1];
+    let alpha = &track.objects[0];
+    let beta = &track.objects[1];
+    let targets = vec![alpha.target.clone().unwrap(), nested.key.to_opaque_id()];
+    let clipboard = document
+        .copy_score_selection(&[copied.key.to_opaque_id()])
+        .unwrap();
+    assert!(clipboard.linked_document.is_some());
+    assert!(document.can_replace_score_selection(&targets, &clipboard));
+    let definition = document.project_sound_object_xml("shared").unwrap();
+    assert_eq!(document.project_sound_objects()[0].linked_instance_count, 1);
+    in_order(
+        &before,
+        &[
+            "opening.wav",
+            "Mixed Alpha",
+            "middle.wav",
+            "Mixed Beta",
+            "closing.wav",
+        ],
+    );
+
+    let paste = SelectionEdit::Paste {
+        clipboard: clipboard.clone(),
+        layer: root.key.to_opaque_id(),
+        start: 8.,
+    };
+    let mut foreign = ProjectDocument::default();
+    assert!(foreign.load_xml(&fixture, "foreign.blue", "foreign").ok);
+    let foreign_timeline = foreign.keyed_score_timeline();
+    let foreign_root = &foreign_timeline[0].layers[0];
+    let foreign_before = save(&foreign);
+    let foreign_targets = vec![foreign_root.objects[0].target.clone().unwrap()];
+    assert!(!foreign.can_replace_score_selection(&foreign_targets, &clipboard));
+    assert_eq!(
+        selection(
+            &mut foreign,
+            SelectionEdit::ReplaceWithBuffer {
+                targets: foreign_targets,
+                clipboard: clipboard.clone(),
+            }
+        )
+        .unwrap_err(),
+        EditError::InvalidScoreClipboard,
+    );
+    assert_eq!(
+        selection(
+            &mut foreign,
+            SelectionEdit::Paste {
+                clipboard: clipboard.clone(),
+                layer: foreign_root.key.to_opaque_id(),
+                start: 8.,
+            }
+        )
+        .unwrap_err(),
+        EditError::InvalidScoreClipboard,
+    );
+    assert_eq!(save(&foreign), foreign_before);
+
+    // The nested PolyObject is a legal source, but its type is invalid on
+    // this Track. No selected placement should be consumed.
+    let poly = document
+        .copy_score_selection(&[nested.key.to_opaque_id()])
+        .unwrap();
+    assert!(!document.can_replace_score_selection(&targets, &poly));
+    assert_eq!(
+        selection(
+            &mut document,
+            SelectionEdit::ReplaceWithBuffer {
+                targets: targets.clone(),
+                clipboard: poly,
+            }
+        )
+        .unwrap_err(),
+        EditError::TrackPolyObject,
+    );
+    assert_eq!(save(&document), before);
+
+    let replace = SelectionEdit::ReplaceWithBuffer { targets, clipboard };
+    let stale = document.selection_patch(replace.clone());
+    let replacement = selection(&mut document, replace.clone()).unwrap().unwrap();
+    assert!(matches!(
+        document.submit(ProjectOperation::Selection(stale)),
+        Err(EditError::StaleRevision),
+    ));
+    assert_eq!(
+        selection(&mut document, replace).unwrap_err(),
+        EditError::MissingScoreTarget,
+    );
+    let after = document.keyed_score_timeline();
+    let root_after = &after[0].layers[0];
+    let track_after = &after[1].layers[0];
+    let link_on_root = &root_after.objects[1];
+    let link_on_track = &track_after.objects[0];
+    assert_eq!(root_after.objects[2].key, copied.key);
+    assert_eq!(track_after.objects[1].key, beta.key);
+    assert_eq!(track_after.audio_clip_count, track.audio_clip_count);
+    for (link, old) in [(link_on_root, nested), (link_on_track, alpha)] {
+        assert_eq!(link.name, copied.name);
+        assert_eq!(
+            (link.start_beat, link.duration_beats),
+            (old.start_beat, old.duration_beats)
+        );
+        assert_ne!(link.key, old.key);
+        assert!(link.layers.is_empty());
+    }
+    assert_eq!(
+        document.project_sound_object_xml("shared").unwrap(),
+        definition
+    );
+    assert_eq!(document.project_sound_objects()[0].linked_instance_count, 3);
+    let replaced_xml = save(&document);
+    let track_xml = replaced_xml
+        .split_once(r#"uniqueId="mixed""#)
+        .unwrap()
+        .1
+        .split_once("</track>")
+        .unwrap()
+        .0;
+    in_order(
+        track_xml,
+        &[
+            "opening.wav",
+            "Linked buffer",
+            "middle.wav",
+            "Mixed Beta",
+            "closing.wav",
+        ],
+    );
+    assert!(track_xml.contains("<frameNumber>44100</frameNumber>"));
+    assert!(track_xml.contains(r#"<subjectiveDuration type="SECONDS">"#));
+    assert_eq!(save(&load(&replaced_xml)), replaced_xml);
+
+    let redo = document.replay(&replacement.inverse).unwrap();
+    assert_eq!(document.keyed_score_timeline(), initial);
+    assert_eq!(save(&document), before);
+    assert_eq!(document.project_sound_objects()[0].linked_instance_count, 1);
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(document.keyed_score_timeline(), after);
+    assert_eq!(save(&document), replaced_xml);
+
+    let pasted = selection(&mut document, paste).unwrap().unwrap();
+    assert!(matches!(
+        pasted.kind,
+        ChangeKind::Selection(SelectionChange::Added { .. })
+    ));
+    assert_eq!(document.project_sound_objects()[0].linked_instance_count, 4);
+    document.replay(&pasted.inverse).unwrap();
+    assert_eq!(save(&document), replaced_xml);
+}

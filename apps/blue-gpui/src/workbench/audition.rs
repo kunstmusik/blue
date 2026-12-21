@@ -54,6 +54,9 @@ fn targets_for(project: &crate::project::ProjectEditor) -> Vec<String> {
     if let Some(id) = project.selected_track_clip() {
         return vec![id.to_owned()];
     }
+    if project.score_selection().len() > 1 {
+        return project.score_selection().to_vec();
+    }
     match project.inspected_object() {
         Some(key) => vec![key.to_opaque_id()],
         None => project.score_selection().to_vec(),

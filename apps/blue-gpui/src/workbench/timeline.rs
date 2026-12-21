@@ -689,10 +689,7 @@ impl Timeline {
             };
         }
         self.project.read(cx).inspected_object() == Some(&item.key)
-            || item
-                .target
-                .as_deref()
-                .is_some_and(|id| highlighted.contains(id))
+            || highlighted.contains(selection::object_selection_target(item).as_str())
     }
 
     fn block(
@@ -712,11 +709,11 @@ impl Timeline {
             axis, rem, layout, ..
         } = *paint;
         let (start, duration) = self.placement_bounds(item);
-        let placement_target = item.target.clone().filter(|_| {
-            self.placement_mode()
-                && placement_enabled
-                && self.project.read(cx).transport().is_some()
-        });
+        let placement_target = (self.placement_mode()
+            && placement_enabled
+            && (item.target.is_some() || layer.is_some())
+            && self.project.read(cx).transport().is_some())
+        .then(|| selection::object_selection_target(item));
         let placement_available = placement_target.is_some();
         let copy_focused = self.is_track_copy_target(&item.key.to_opaque_id(), cx);
         let copy_track_item = self.path.is_empty()
@@ -784,6 +781,7 @@ impl Timeline {
             ))
             .when(
                 self.placement_mode()
+                    && self.structure_popup.is_none()
                     && self
                         .paste_dialog
                         .upgrade()
@@ -795,12 +793,12 @@ impl Timeline {
                     el,
                     PlacementHit::new(
                         target,
+                        (item.key.clone(), nested),
                         layer,
                         axis,
                         bounds.left() / rem,
                         bounds.size.width / rem,
-                        start,
-                        duration,
+                        (start, duration),
                     ),
                     layout,
                     cx,
@@ -987,6 +985,7 @@ impl Timeline {
                         layout.measure_row(
                             layer.key.clone(),
                             layer.accepts_new_phrase,
+                            self.track_addresses.contains_key(&layer.key.to_opaque_id()),
                             objects
                                 .iter()
                                 .zip(&lanes)
@@ -995,9 +994,13 @@ impl Timeline {
                                         return None;
                                     }
                                     Some(BarHit {
-                                        target: item.target.clone()?,
+                                        target: selection::object_selection_target(item),
                                         start: item.start_beat,
                                         duration: item.duration_beats,
+                                        accepts_track: !matches!(
+                                            item.kind.rsplit('.').next().unwrap_or(item.kind),
+                                            "PolyObject" | "AudioFile"
+                                        ),
                                         bounds: bounds(object_bounds(item), *lane),
                                     })
                                 })
@@ -1023,29 +1026,22 @@ impl Timeline {
                         } else {
                             block
                         };
-                        match (&scope, &item.target) {
-                            (Some(scope), Some(target)) => self.structure_menu(
-                                block,
-                                scope,
-                                StructureMenu::Object {
-                                    target: target.clone(),
-                                    eligible: layer.accepts_new_phrase,
-                                    poly_layer: layer
-                                        .accepts_new_poly_object
-                                        .then(|| layer.key.to_opaque_id()),
-                                },
-                                cx,
-                            ),
-                            (Some(scope), None)
-                                if layer.accepts_new_phrase || item.can_remove_object =>
+                        match &scope {
+                            Some(scope)
+                                if item.target.is_some()
+                                    || layer.accepts_new_phrase
+                                    || item.can_remove_object =>
                             {
                                 self.structure_menu(
                                     block,
                                     scope,
-                                    StructureMenu::Placement {
-                                        target: item.key.to_opaque_id(),
+                                    StructureMenu::Object {
+                                        target: selection::object_selection_target(item),
                                         eligible: layer.accepts_new_phrase,
-                                        removable: item.can_remove_object,
+                                        removable: item.target.is_some() || item.can_remove_object,
+                                        poly_layer: layer
+                                            .accepts_new_poly_object
+                                            .then(|| layer.key.to_opaque_id()),
                                     },
                                     cx,
                                 )

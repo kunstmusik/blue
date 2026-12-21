@@ -97,6 +97,28 @@ pub(super) fn copy_clipboard(
     cx: &mut App,
 ) {
     let generation = library_transfer::reserve(cx);
+    set_bin_clipboard(generation, document, xml, mode, cx);
+}
+
+pub(super) fn copy_with_score_clipboard(document: String, xml: Rc<str>, cx: &mut App) {
+    // The Score copy already superseded older transfers. Keep this local bin
+    // transfer on the same generation without reserving the library clipboard.
+    set_bin_clipboard(
+        library_transfer::generation(cx),
+        document,
+        xml,
+        blue_data::project::ClipMode::OneShot,
+        cx,
+    );
+}
+
+fn set_bin_clipboard(
+    generation: u64,
+    document: String,
+    xml: Rc<str>,
+    mode: blue_data::project::ClipMode,
+    cx: &mut App,
+) {
     cx.set_global(BinClipboard {
         generation,
         document,

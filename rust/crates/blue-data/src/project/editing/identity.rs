@@ -108,7 +108,10 @@ impl DetachedKeys {
         })
     }
 
-    fn score_node(node: ScoreNode<'_>, next: &mut u64) -> Result<Self, EditError> {
+    pub(in crate::project) fn score_node(
+        node: ScoreNode<'_>,
+        next: &mut u64,
+    ) -> Result<Self, EditError> {
         let mut branch = Self::allocate(node.kind(), next)?;
         branch.children = node
             .children()
@@ -448,17 +451,6 @@ impl IdentityIndex {
             nodes
                 .clone()
                 .map(|node| DetachedKeys::score_node(node, next))
-                .collect()
-        })
-    }
-
-    pub(in crate::project) fn allocate_placements(
-        &self,
-        count: usize,
-    ) -> Result<Vec<DetachedKeys>, EditError> {
-        self.allocate(|next| {
-            (0..count)
-                .map(|_| DetachedKeys::allocate(Kind::Placement, next))
                 .collect()
         })
     }

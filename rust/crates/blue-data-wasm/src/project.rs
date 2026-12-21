@@ -79,6 +79,15 @@ impl Project {
         Ok(serde_json::to_string(&self.0.copy_instrument(target)?)?)
     }
 
+    /// Export a detached library instrument, including BSB controls and presets.
+    #[wasm_bindgen(js_name=copyLibraryInstrument)]
+    pub fn copy_library_instrument(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(
+            &self.0.copy_library_instrument(target)?,
+        )?)
+    }
+
     /// Apply a revision-bound assignment edit. Return its JSON result or null.
     #[wasm_bindgen(js_name=applyArrangement)]
     pub fn apply_arrangement(&mut self, patch: &str) -> Result<String, JsError> {

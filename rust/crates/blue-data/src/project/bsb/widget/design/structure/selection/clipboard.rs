@@ -43,6 +43,43 @@ impl Widget {
         self.rekey_resource_copy(seed, ids, DropdownIds::Preserve)
     }
 
+    pub(in crate::project) fn rekey_machine_copy(
+        &mut self,
+        seed: &str,
+        ids: &mut HashSet<String>,
+        presets: Option<&mut Preset>,
+    ) -> Result<(), EditError> {
+        let Some(presets) = presets else {
+            return self.rekey_detached_copy(seed, ids);
+        };
+        presets.reserve_dropdown_settings(ids);
+        let mut previous = Vec::new();
+        walk(self, &mut |widget| {
+            if let Settings::Dropdown(menu) = &widget.settings {
+                previous.extend(menu.items.iter().map(|item| item.id.clone()));
+            }
+        });
+        self.rekey_detached_copy(seed, ids)?;
+        let mut previous = previous.into_iter();
+        let mut replacements: HashMap<String, HashMap<String, String>> = HashMap::new();
+        walk(self, &mut |widget| {
+            if let Settings::Dropdown(menu) = &widget.settings {
+                // Rekeying preserves the traversal and order of each menu.
+                let ids = previous.by_ref().take(menu.items.len());
+                if !widget.meta.name.is_empty() {
+                    replacements
+                        .entry(widget.meta.name.clone())
+                        .or_default()
+                        .extend(ids.zip(menu.items.iter().map(|item| item.id.clone())));
+                } else {
+                    ids.for_each(drop);
+                }
+            }
+        });
+        presets.rekey_dropdown_settings(&replacements);
+        presets.rekey_copy(seed)
+    }
+
     fn rekey_resource_copy(
         &mut self,
         seed: &str,

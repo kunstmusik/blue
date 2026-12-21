@@ -260,6 +260,69 @@ fn self_target(token: &str) -> bool {
         })
 }
 
+// Objective duration considers only authored note statements, as Electron's
+// getNotes does. This reader does not evaluate Csound directives or macros.
+pub(super) fn objective_score(text: &str) -> String {
+    let mut notes = String::new();
+    let mut statement = None;
+    let mut quoted = false;
+    let mut cursor = 0;
+    while cursor < text.len() {
+        let tail = &text[cursor..];
+        let ch = tail.chars().next().expect("nonempty suffix");
+        if !quoted && (ch == ';' || tail.starts_with("//")) {
+            cursor += tail.find('\n').map_or(tail.len(), |line| line + 1);
+        } else if !quoted && tail.starts_with("/*") {
+            let end = tail[2..].find("*/").map_or(tail.len(), |close| close + 4);
+            cursor += end;
+            if !tail[..end].contains('\n') {
+                continue;
+            }
+        } else if ch == '\n' {
+            cursor += 1;
+            if text
+                .as_bytes()
+                .get(cursor)
+                .is_some_and(|next| matches!(*next, b'0'..=b'9' | b'.' | b'"'))
+            {
+                if statement == Some('i') {
+                    notes.push(' ');
+                }
+                continue;
+            }
+        } else {
+            let len = if quoted
+                && ch == '\\'
+                && tail
+                    .as_bytes()
+                    .get(1)
+                    .is_some_and(|next| matches!(*next, b'"' | b'\\'))
+            {
+                2
+            } else {
+                if ch == '"' {
+                    quoted = !quoted;
+                }
+                ch.len_utf8()
+            };
+            if ch > ' ' && statement.is_none() {
+                statement = Some(ch);
+            }
+            if statement == Some('i') {
+                notes.push_str(&tail[..len]);
+            }
+            cursor += len;
+            continue;
+        }
+        if statement == Some('i') {
+            notes.push('\n');
+        }
+        statement = None;
+        quoted = false;
+    }
+    notes
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum InstrumentSyntax {
     Numeric,
@@ -267,6 +330,7 @@ pub(super) enum InstrumentSyntax {
     PianoRoll,
     PianoAudition,
     Track,
+    ObjectiveDuration,
 }
 
 impl FieldBudget {
@@ -281,13 +345,19 @@ impl FieldBudget {
     ) -> Result<Vec<Note>, CompileError> {
         let named = matches!(
             syntax,
-            InstrumentSyntax::PianoRoll | InstrumentSyntax::PianoAudition | InstrumentSyntax::Track
+            InstrumentSyntax::PianoRoll
+                | InstrumentSyntax::PianoAudition
+                | InstrumentSyntax::Track
+                | InstrumentSyntax::ObjectiveDuration
         );
-        let audition = syntax == InstrumentSyntax::PianoAudition;
+        let quoted_fields = matches!(
+            syntax,
+            InstrumentSyntax::PianoAudition | InstrumentSyntax::ObjectiveDuration
+        );
         let mut notes: Vec<Note> = Vec::new();
         let mut relative = false;
         for (index, line) in text.lines().enumerate() {
-            let line = if audition {
+            let line = if quoted_fields {
                 audition_without_comment(line)
             } else {
                 strip_comment(line, named)
@@ -319,8 +389,12 @@ impl FieldBudget {
             if line.len() > MAX_SCORE_EVENT_BYTES {
                 return Err(CompileError::new(PATH, "Score event exceeds 16 MiB."));
             }
-            let raw = fields(line.strip_prefix('i').ok_or_else(invalid)?, named, audition)
-                .ok_or_else(invalid)?;
+            let raw = fields(
+                line.strip_prefix('i').ok_or_else(invalid)?,
+                named,
+                quoted_fields,
+            )
+            .ok_or_else(invalid)?;
             self.charge(raw.len(), raw.iter().map(String::len).sum())?;
             let mut tokens = raw.into_iter();
             let mut instrument = tokens.next().ok_or_else(invalid)?;
@@ -360,11 +434,14 @@ impl FieldBudget {
             }
             if !(valid_instrument(&instrument)
                 || syntax == InstrumentSyntax::Machine && self_target(&instrument)
-                || syntax == InstrumentSyntax::Track && symbolic_instrument(&instrument)
+                || matches!(
+                    syntax,
+                    InstrumentSyntax::Track | InstrumentSyntax::ObjectiveDuration
+                ) && symbolic_instrument(&instrument)
                 || named && quoted_instrument(&instrument).is_some_and(|(_, tail)| tail.is_empty()))
                 || !fields.iter().all(|s| {
                     valid_field(s)
-                        || audition
+                        || quoted_fields
                             && quoted_audition_field(s).is_some_and(|(_, tail)| tail.is_empty())
                 })
             {
