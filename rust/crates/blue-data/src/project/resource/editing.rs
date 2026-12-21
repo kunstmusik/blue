@@ -235,6 +235,13 @@ impl Resource {
                 }
                 fields
             }
+            Payload::Instrument(instrument) if instrument.blue_x7.is_some() => {
+                let voice = instrument.blue_x7.as_ref().expect("checked above");
+                vec![
+                    Field::new(Name, "name", &voice.name),
+                    Field::new(Comments, "comment", &voice.comment),
+                ]
+            }
             Payload::Effect(effect) => vec![
                 Field::new(Name, "name", &effect.name),
                 Field::new(EffectInputs, "numIns", effect.inputs.to_string()),

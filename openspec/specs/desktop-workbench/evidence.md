@@ -1265,3 +1265,13 @@ BAR and AUTO regression cases check nearest and floor snaps across 6/8 and 7/8, 
 The matched dark-mode macOS captures use the sine fixture at 1200 × 768, 2× display scale and 100% app zoom. Both use the dark Score popup. The GPUI Export row is visible below Convert to PolyObject. The captured Electron menu extends beyond the initial scroll area and includes more editing commands. GPUI has the Score Object Editor dock already open for this selection. The native save panel itself was exercised with a simulated picker.
 
 The three desktop export tests and the focused native compound-meter regression passed. Review found a GenericScore-only route, a standalone meter mismatch and a stale prompt race. The route uses the placement key, validates before the picker and holds ownership through staging.
+
+## Phase 168 Detached BlueX7 library metadata
+
+Electron opens its BlueX7 voice editor from the [instrument library](../../../packages/blue-app/src/renderer/components/libraries/editors/InstrumentLibraryEditor.tsx). GPUI exposes the voice Name and Comments through its existing revision-checked detached editor. The library row label remains independent of the voice name. Both fields are editable in the portable tests. The headless GPUI test switches between same-name items and checks that an uncommitted draft stays with its own item and that the source project XML is unchanged.
+
+Electron's voice interface was reviewed in source. Side-by-side qualification and detached voice controls, structured SoundObject and effect editors, and embedded UDO authoring remain open.
+
+An opt-in desktop check used the existing library helper with a disposable SQLite profile. It saved BlueX7 Comments through the normal worker and reloaded via the production content path. The same-name peer retained its XML and revision.
+
+The native and desktop drafts and the opt-in SQLite regression passed. Independent review traced the normal authoring and storage path.

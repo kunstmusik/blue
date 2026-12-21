@@ -694,3 +694,167 @@ fn library_script_drafts_keep_identity_content_and_project_state_independent(
         assert!(!project.read(cx).history().unwrap().dirty());
     });
 }
+
+#[gpui::test]
+fn blue_x7_library_item_restores_draft_by_identity(cx: &mut TestAppContext) {
+    use blue_data::project::{
+        ArrangementEdit, ProjectDocument, ProjectOperation, ResourceFieldKey,
+    };
+
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(test_support::SINE, "voice.blue", "voice").ok);
+    let add = doc.arrangement_patch(ArrangementEdit::AddBlueX7 {});
+    doc.submit(ProjectOperation::Arrangement(add)).unwrap();
+    let voice = doc
+        .instrument_targets()
+        .into_iter()
+        .find(|target| target.kind == "blue.orchestra.BlueX7")
+        .unwrap();
+    let source = doc.copy_library_instrument(&voice.id).unwrap();
+    let xml = source.xml();
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let mut a = super::tests::user_node();
+    a.library_type = LibraryType::Instrument;
+    a.display_name = "Same voice".into();
+    let mut b = a.clone();
+    b.id = "another-voice".into();
+    let select = |view: &mut VisualTestContext, node: Node| {
+        let item = view.update(|window, cx| {
+            shell.update(cx, |owner, cx| {
+                owner.present_item(
+                    fixture_content(node, ResourceKind::Instrument, xml),
+                    window,
+                    cx,
+                );
+                owner.library_panels().unwrap().item.clone()
+            })
+        });
+        view.run_until_parked();
+        item
+    };
+    let first = select(&mut view, a.clone());
+    comments(&first, &mut view, "Independent voice notes");
+    assert!(cx.read(|cx| first.read(cx).dirty(cx)));
+    let second = select(&mut view, b);
+    assert!(!cx.read(|cx| second.read(cx).dirty(cx)));
+    let restored = select(&mut view, a);
+    let edited = cx.read(|cx| {
+        let item = restored.read(cx);
+        assert!(item.dirty(cx));
+        let draft = item.draft.as_ref().unwrap();
+        let values = draft.values(cx);
+        assert!(values.contains(&(ResourceFieldKey::Comments, "Independent voice notes".into())));
+        item.content
+            .as_ref()
+            .unwrap()
+            .model
+            .as_ref()
+            .unwrap()
+            .resource
+            .edited_xml(&values)
+            .unwrap()
+    });
+    assert_eq!(
+        edited,
+        xml.replace(
+            "<comment></comment>",
+            "<comment>Independent voice notes</comment>"
+        )
+    );
+    assert_eq!(doc.copy_library_instrument(&voice.id).unwrap().xml(), xml);
+}
+
+#[gpui::test]
+#[ignore = "uses the built Node helper and a disposable SQLite profile"]
+fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestAppContext) {
+    use blue_data::project::{
+        ArrangementEdit, ProjectDocument, ProjectOperation, ResourceFieldKey,
+    };
+    use blue_host::libraries::{Client, Profile, Runtime};
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    let mut project = ProjectDocument::default();
+    assert!(project.load_xml(test_support::SINE, "source", "source").ok);
+    let edit =
+        ProjectOperation::Arrangement(project.arrangement_patch(ArrangementEdit::AddBlueX7 {}));
+    project.submit(edit).unwrap().unwrap();
+    let id = project
+        .instrument_targets()
+        .into_iter()
+        .find(|v| v.kind == "blue.orchestra.BlueX7")
+        .unwrap()
+        .id;
+    let xml = project
+        .copy_library_instrument(&id)
+        .unwrap()
+        .xml()
+        .to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::discover().unwrap();
+    let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
+    let (mut client, _) = Client::open(
+        &runtime,
+        &profile,
+        std::time::Duration::from_secs(15),
+        Arc::default(),
+    )
+    .unwrap();
+    let root = client.get_root(LibraryType::Instrument).unwrap();
+    let first = client
+        .create_item(LibraryType::Instrument, &root.id, "Same", &xml)
+        .unwrap();
+    let other = client
+        .create_item(LibraryType::Instrument, &root.id, "Same", &xml)
+        .unwrap();
+    let other_before = client.get_item_payload(&other.id).unwrap().payload_xml;
+    let load = |node: Node, payload| {
+        let event = super::Preview {
+            node,
+            payload,
+            breadcrumb: vec![],
+        };
+        let mut future = Box::pin(super::user_content(&event));
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(content) => content,
+            Poll::Pending => panic!("library content unexpectedly yielded"),
+        }
+    };
+    let original = load(first.clone(), client.get_item_payload(&first.id).unwrap());
+    assert!(original.model.is_some(), "{:?}", original.warning);
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let item = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let panels = owner.library_panels().unwrap();
+            panels.user.update(cx, |user, _| {
+                user.use_disposable(runtime.clone(), profile.clone())
+            });
+            owner.present_item(original, window, cx);
+            panels.item.clone()
+        })
+    });
+    view.run_until_parked();
+    comments(&item, &mut view, "Library voice notes");
+    view.update(|window, cx| item.update(cx, |item, cx| item.save(window, cx)));
+    view.run_until_parked();
+    cx.read(|cx| assert!(!item.read(cx).dirty(cx), "{:?}", item.read(cx).notice));
+    let fresh = client.get_node(&first.id).unwrap();
+    assert_eq!(fresh.revision, first.revision + 1);
+    let reopened = load(fresh, client.get_item_payload(&first.id).unwrap());
+    let fields = reopened.model.unwrap().resource.editor_fields();
+    assert!(
+        fields
+            .iter()
+            .any(|f| f.key == ResourceFieldKey::Comments && f.value == "Library voice notes")
+    );
+    assert_eq!(
+        client.get_item_payload(&other.id).unwrap().payload_xml,
+        other_before
+    );
+    assert_eq!(client.get_node(&other.id).unwrap().revision, other.revision);
+}

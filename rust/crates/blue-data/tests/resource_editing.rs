@@ -660,3 +660,53 @@ fn edited_standalone_object_transfers_to_a_project_with_an_independent_payload()
         Ok(transferred.as_str())
     );
 }
+
+#[test]
+fn blue_x7_library_metadata_edits_preserve_voice_and_independent_source() {
+    use ResourceFieldKey::{Comments, Name};
+    use blue_data::project::{ArrangementEdit, ProjectDocument, ProjectOperation};
+
+    let mut project = ProjectDocument::default();
+    let report = project.load_xml(
+        include_str!("../../../fixtures/sine.blue"),
+        "source",
+        "source",
+    );
+    assert!(report.ok, "{report:?}");
+    let operation =
+        ProjectOperation::Arrangement(project.arrangement_patch(ArrangementEdit::AddBlueX7 {}));
+    project.submit(operation).unwrap().unwrap();
+    let target = project
+        .instrument_targets()
+        .into_iter()
+        .find(|item| item.kind == "blue.orchestra.BlueX7")
+        .unwrap();
+    let transfer = project.copy_library_instrument(&target.id).unwrap();
+    let original = read(ResourceKind::Instrument, transfer.xml());
+    let before = original.save_xml();
+    let edited = original
+        .edited_xml(&[
+            (Name, "Independent & voice".into()),
+            (Comments, "line one\nline two".into()),
+        ])
+        .unwrap();
+    let reopened = read(ResourceKind::Instrument, &edited);
+    assert_eq!(field(&reopened, Name), "Independent & voice");
+    assert_eq!(field(&reopened, Comments), "line one\nline two");
+    assert_eq!(
+        edited,
+        before
+            .replace(
+                "<name>BlueX7</name>",
+                "<name>Independent &amp; voice</name>"
+            )
+            .replace(
+                "<comment></comment>",
+                "<comment>line one\nline two</comment>"
+            )
+    );
+    assert_eq!(original.save_xml(), before);
+    assert_eq!(reopened.edited_xml(&[]).unwrap(), edited);
+    assert!(original.edited_xml(&[(Name, "bad\0name".into())]).is_err());
+    assert_eq!(original.save_xml(), before);
+}
