@@ -197,6 +197,17 @@ pub enum EditError {
     InvalidScoreLinePoints,
     InvalidScoreLineEndpoints,
     InvalidZakSpace,
+    InvalidJMaskSeed,
+    InvalidJMaskParameters,
+    InvalidJMaskGenerator,
+    InvalidTrackerDimensions,
+    TrackerGridLimit,
+    InvalidTrackerColumn,
+    InvalidTrackerCell {
+        track: usize,
+        step: usize,
+        column: usize,
+    },
     ObjectTimeBehaviorUnavailable,
     InvalidObjectColor,
     InvalidObjectTime,
@@ -454,6 +465,15 @@ impl fmt::Display for EditError {
             Self::InvalidScoreLinePoints => "Line points must be ordered and within the editor bounds",
             Self::InvalidScoreLineEndpoints => "Line endpoints must respect the boundary and linkage settings",
             Self::InvalidZakSpace => "Zak space must be a nonnegative 32-bit integer",
+            Self::InvalidJMaskSeed => "JMask seed must be a safe decimal integer",
+            Self::InvalidJMaskParameters => "JMask requires instrument, start and duration parameters",
+            Self::InvalidJMaskGenerator => "JMask needs finite generator values, ordered random bounds and a positive start increment",
+            Self::InvalidTrackerDimensions => "Tracker grid dimensions must match the track and row contents",
+            Self::TrackerGridLimit => "Tracker grid exceeds the editing size limit",
+            Self::InvalidTrackerColumn => "Tracker column requires a valid numeric range and scale",
+            Self::InvalidTrackerCell { track, step, column } => {
+                return write!(f, "Invalid Tracker value in track {}, step {}, column {}", track + 1, step + 1, column + 1);
+            }
             Self::ObjectTimeBehaviorUnavailable => "Time behavior is unavailable for this SoundObject",
             Self::InvalidObjectColor => "Object color must be a signed or unsigned 32-bit integer",
             Self::InvalidObjectTime => "Invalid score object time",

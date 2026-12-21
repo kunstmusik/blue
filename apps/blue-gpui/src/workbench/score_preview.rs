@@ -6,6 +6,7 @@ use crate::{
 };
 use blue_data::project::{
     PatternGridPatch, PianoRollPatch, ProjectDocument, ProjectEdit, ProjectOperation,
+    SoundObjectPatch,
 };
 use gpui_kit::{
     component::{
@@ -26,6 +27,7 @@ pub(crate) enum EditorKind {
     Generic,
     Pattern,
     PianoRoll,
+    SoundObject,
 }
 
 #[derive(Clone)]
@@ -38,6 +40,20 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    pub(super) fn sound_object(
+        binding: &crate::project::SoundObjectBinding,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
+        Self {
+            kind: EditorKind::SoundObject,
+            target: binding.target.clone(),
+            revision: binding.revision,
+            host: window.window_handle(),
+            root: crate::window_content_id(window, cx),
+        }
+    }
+
     pub(crate) fn emit<T: EventEmitter<Self>>(
         kind: EditorKind,
         target: &str,
@@ -74,6 +90,7 @@ enum Draft {
     Text(String),
     Pattern(PatternGridPatch),
     PianoRoll(PianoRollPatch),
+    SoundObject(SoundObjectPatch),
 }
 
 impl Draft {
@@ -88,6 +105,7 @@ impl Draft {
             )),
             Self::Pattern(patch) => ProjectOperation::PatternGrid(patch),
             Self::PianoRoll(patch) => ProjectOperation::PianoRoll(patch),
+            Self::SoundObject(patch) => ProjectOperation::SoundObject(patch),
         }
     }
 }
@@ -137,6 +155,9 @@ impl Workbench {
             EditorKind::PianoRoll => project
                 .inspected_piano_roll()
                 .is_some_and(|binding| binding.roll.id == request.target),
+            EditorKind::SoundObject => project
+                .inspected_sound_object()
+                .is_some_and(|binding| binding.target == request.target),
         };
         let document = project.history()?.document();
         (selected && document.revision() == request.revision)
@@ -171,6 +192,11 @@ impl Workbench {
                 .read(cx)
                 .prepare_properties(cx)
                 .map(|draft| draft.map(Draft::PianoRoll)),
+            EditorKind::SoundObject => panel
+                .sound_object
+                .read(cx)
+                .prepare(cx)
+                .map(|draft| draft.map(Draft::SoundObject)),
         }
     }
 

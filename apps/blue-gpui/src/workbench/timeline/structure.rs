@@ -564,6 +564,20 @@ impl Timeline {
                                     start,
                                 },
                             ),
+                            (
+                                "JMask",
+                                StructureEdit::CreateJMask {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ),
+                            (
+                                "TrackerObject",
+                                StructureEdit::CreateTrackerObject {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ),
                         ]);
                         Choices::Create(options, request, track.then(|| (layer.clone(), start)))
                     }

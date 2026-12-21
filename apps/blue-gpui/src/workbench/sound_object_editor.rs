@@ -1,5 +1,6 @@
 //! Text drafts and pane lifetime for the selected placed SoundObject.
 mod lines;
+mod sequencers;
 mod view;
 
 use crate::{
@@ -24,6 +25,8 @@ pub(super) struct Scope {
 
 pub(super) enum Request {
     Apply(Scope),
+    Test(Scope),
+    CommitContent(Scope, SoundObjectContent),
     Browse(Scope),
     CommitLine {
         scope: Scope,
@@ -111,6 +114,7 @@ pub(crate) struct SoundObjectEditor {
     project: Entity<ProjectEditor>,
     draft: Option<Draft>,
     lines: Option<lines::LineState>,
+    sequencer: Option<sequencers::State>,
     viewport: CodeViewport,
     host: AnyWindowHandle,
     inputs_host: AnyWindowHandle,
@@ -137,12 +141,16 @@ impl SoundObjectEditor {
             super::listeners::follow_project(cx, &project, |view| view.host, Self::sync_project);
         let editor = cx.weak_entity();
         let escape = cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key == "enter" && event.keystroke.modifiers == Modifiers::default() {
+                _ = editor.update(cx, |editor, cx| editor.submit_sequence_field(window, cx));
+                return;
+            }
             if event.keystroke.key != "escape" || event.keystroke.modifiers != Modifiers::default()
             {
                 return;
             }
             _ = editor.update(cx, |editor, cx| {
-                if editor.cancel_line_edit(window, cx) {
+                if editor.cancel_line_edit(window, cx) || editor.cancel_sequence_field(window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -166,6 +174,7 @@ impl SoundObjectEditor {
             project,
             draft: None,
             lines: None,
+            sequencer: None,
             viewport: CodeViewport::default(),
             host: window.window_handle(),
             inputs_host: window.window_handle(),
@@ -227,6 +236,9 @@ impl SoundObjectEditor {
         if self.sync_line_project(next.as_ref(), editable_changed, window, cx) {
             return;
         }
+        if self.sync_sequencer(next.as_ref(), editable_changed, window, cx) {
+            return;
+        }
         let Some(draft) = &self.draft else {
             if next.is_some() {
                 self.reset(window, cx, None);
@@ -282,6 +294,12 @@ impl SoundObjectEditor {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>, focus_command: Option<bool>) {
         self.notice = None;
         self.inputs_host = window.window_handle();
+        if self.reset_sequencer(window, cx) {
+            self.lines = None;
+            self.draft = None;
+            cx.notify();
+            return;
+        }
         if self.reset_lines(window, cx) {
             self.draft = None;
             cx.notify();
@@ -303,8 +321,10 @@ impl SoundObjectEditor {
                         ..
                     } => (score_text, syntax_type.eq_ignore_ascii_case("Csound")),
                     SoundObjectContent::LineObject { .. }
-                    | SoundObjectContent::ZakLineObject { .. } => {
-                        unreachable!("curve editors use their own inputs")
+                    | SoundObjectContent::ZakLineObject { .. }
+                    | SoundObjectContent::JMask { .. }
+                    | SoundObjectContent::TrackerObject { .. } => {
+                        unreachable!("structured editors use their own inputs")
                     }
                 };
                 let comment = matches!(binding.content, SoundObjectContent::Comment { .. });
@@ -444,17 +464,23 @@ impl SoundObjectEditor {
     }
 
     pub(crate) fn has_draft(&self, cx: &App) -> bool {
-        self.line_fields_changed(cx) || self.draft.as_ref().is_some_and(|draft| draft.changed(cx))
+        self.line_fields_changed(cx)
+            || self.sequencer.as_ref().is_some_and(|view| view.changed(cx))
+            || self.draft.as_ref().is_some_and(|draft| draft.changed(cx))
     }
 
     fn editor_binding(&self) -> Option<&Rc<SoundObjectBinding>> {
         self.lines
             .as_ref()
             .map(|view| &view.binding)
+            .or_else(|| self.sequencer.as_ref().map(|view| &view.binding))
             .or_else(|| self.draft.as_ref().map(|draft| &draft.binding))
     }
 
     pub(super) fn prepare(&self, cx: &App) -> Result<Option<SoundObjectPatch>, String> {
+        if let Some(view) = self.sequencer.as_ref() {
+            return self.prepare_sequence(view, cx);
+        }
         if self.lines.is_some() {
             return self.prepare_line_fields(cx);
         }

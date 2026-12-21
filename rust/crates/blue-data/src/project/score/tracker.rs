@@ -1,9 +1,12 @@
 //! Tracker grids retain every ordered cell, including historical surplus fields.
+pub(in crate::project) mod editing;
 use super::{Element, Issue, MAX_SAFE_INTEGER, Result, Writer};
 use crate::project::{
     midi::Scale,
     xml::{double, number},
 };
+
+const DEFAULT_NOTE_TEMPLATE: &str = "i <INSTR_ID> <START> <DUR> <pch> <db>";
 
 #[derive(Clone, Debug)]
 pub(super) struct Tracker {
@@ -175,7 +178,7 @@ impl Track {
         }
         Ok(Self {
             name: n.string_or("name", "")?,
-            template: n.string_or("noteTemplate", "i <INSTR_ID> <START> <DUR> <pch> <db>")?,
+            template: n.string_or("noteTemplate", DEFAULT_NOTE_TEMPLATE)?,
             instrument: n.string_or("instrumentId", "1")?,
             columns,
             notes,
@@ -253,58 +256,56 @@ impl Column {
         })
     }
     fn validate(&self, n: &Element, value: &str) -> Result<()> {
+        self.check_cell(value)
+            .map_err(|issue| issue.xml_issue(n, value))
+    }
+
+    fn check_cell(&self, value: &str) -> std::result::Result<(), CellIssue> {
         let token = value.trim();
         if token.is_empty() {
             return Ok(());
         }
-        let invalid = |msg, recovery| n.issue("value", None, Some(value), msg, recovery);
+        let integer = |min, max| {
+            token
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (min..=max).contains(n))
+        };
+        let number = || token.parse::<f64>().ok().filter(|n| n.is_finite());
         match self.kind {
             ColumnType::Pitch => {
                 if token.matches('.').count() != 1 {
-                    return Err(invalid(
-                        "Tracker pitch must use decimal pitch notation.",
-                        "Supply an octave.degree pitch.",
-                    ));
+                    return Err(CellIssue::Pitch);
                 }
-                n.parse_number(token, "#text")?;
+                number().ok_or(CellIssue::Number)?;
             }
             ColumnType::BluePitch => {
                 let (_, degree) = token
                     .split_once('.')
                     .filter(|(a, b)| a.parse::<i32>().is_ok() && b.parse::<i32>().is_ok())
-                    .ok_or_else(|| {
-                        invalid(
-                            "Blue pitch must contain integral octave and degree values.",
-                            "Supply an octave.degree pitch.",
-                        )
-                    })?;
+                    .ok_or(CellIssue::BluePitch)?;
                 if degree.len() > 1 && degree.starts_with('0') {
-                    return Err(invalid(
-                        "Blue pitch degrees use unpadded integers.",
-                        "Remove redundant degree zero padding.",
-                    ));
+                    return Err(CellIssue::PaddedDegree);
                 }
             }
             ColumnType::Midi => {
-                n.parse_int(token, "@val", 0, 127)?;
+                integer(0, 127).ok_or(CellIssue::Midi)?;
             }
             ColumnType::Numeric => {
                 let v = if self.integer {
-                    n.parse_int(token, "#text", -MAX_SAFE_INTEGER, MAX_SAFE_INTEGER)? as f64
+                    integer(-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER).ok_or(CellIssue::Integer)? as f64
                 } else {
-                    n.parse_number(token, "#text")?
+                    number().ok_or(CellIssue::Number)?
                 };
                 if self.ranged && (v < self.min || v > self.max) {
-                    return Err(invalid(
-                        "Tracker numeric cell is outside its column range.",
-                        "Supply a value within the declared column range.",
-                    ));
+                    return Err(CellIssue::Range);
                 }
             }
             ColumnType::Text => {}
         }
         Ok(())
     }
+
     fn write(&self, w: &mut Writer) {
         w.open("column", &[]);
         w.leaf("name", &self.name);
@@ -318,6 +319,72 @@ impl Column {
         w.close("column");
     }
 }
+enum CellIssue {
+    Pitch,
+    BluePitch,
+    PaddedDegree,
+    Midi,
+    Integer,
+    Number,
+    Range,
+}
+
+impl CellIssue {
+    fn xml_issue(self, node: &Element, value: &str) -> Box<Issue> {
+        let (member, message, recovery) = match self {
+            Self::Pitch => (
+                None,
+                "Tracker pitch must use decimal pitch notation.",
+                "Supply an octave.degree pitch.",
+            ),
+            Self::BluePitch => (
+                None,
+                "Blue pitch must contain integral octave and degree values.",
+                "Supply an octave.degree pitch.",
+            ),
+            Self::PaddedDegree => (
+                None,
+                "Blue pitch degrees use unpadded integers.",
+                "Remove redundant degree zero padding.",
+            ),
+            Self::Midi => (
+                Some("@val"),
+                "Expected an exact integer between 0 and 127.",
+                "Supply an integer within the supported range.",
+            ),
+            Self::Integer => {
+                // This diagnostic uses the XML reader's safe-integer limits.
+                return node.issue(
+                    "value",
+                    Some("#text"),
+                    Some(value.trim()),
+                    &format!(
+                        "Expected an exact integer between {} and {}.",
+                        -MAX_SAFE_INTEGER, MAX_SAFE_INTEGER
+                    ),
+                    "Supply an integer within the supported range.",
+                );
+            }
+            Self::Number => (
+                Some("#text"),
+                "Expected a complete finite numeric token.",
+                "Supply a finite decimal number without trailing content.",
+            ),
+            Self::Range => (
+                None,
+                "Tracker numeric cell is outside its column range.",
+                "Supply a value within the declared column range.",
+            ),
+        };
+        let value = if member.is_some() {
+            value.trim()
+        } else {
+            value
+        };
+        node.issue("value", member, Some(value), message, recovery)
+    }
+}
+
 impl Note {
     fn read(n: &Element, columns: &[Column], warnings: &mut Vec<Issue>) -> Result<Self> {
         n.shape(

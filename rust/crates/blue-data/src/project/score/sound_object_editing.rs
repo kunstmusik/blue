@@ -2,12 +2,14 @@
 //! does not resolve media, evaluate source code, or invoke a host.
 use super::{
     Content,
-    line_editing::{NamedScoreLine, ZakScoreLine, named_list, prepare_named, prepare_zak},
+    jmask::{JMask, editing::JMaskContent},
+    line_editing::{NamedScoreLine, ZakScoreLine, prepare_named, prepare_zak},
     nodes::ScoreNodeMut,
+    tracker::editing::TrackerContent,
 };
 use crate::project::{
     ChangeKind, EditError, ProjectDocument,
-    operation::{named, named_patch},
+    operation::{named, named_list, named_patch},
     valid_text,
 };
 use serde::{Deserialize, Serialize};
@@ -41,6 +43,14 @@ pub enum SoundObjectContent {
         zak_space: i64,
         #[serde(deserialize_with = "named_list")]
         lines: Vec<ZakScoreLine>,
+    },
+    JMask {
+        #[serde(deserialize_with = "named")]
+        settings: JMaskContent,
+    },
+    TrackerObject {
+        #[serde(deserialize_with = "named")]
+        grid: TrackerContent,
     },
 }
 
@@ -80,11 +90,17 @@ impl SoundObjectContent {
                     })
                     .collect(),
             },
+            Content::JMask(jmask) => Self::JMask {
+                settings: jmask.editor_content(),
+            },
+            Content::Tracker(tracker) => Self::TrackerObject {
+                grid: tracker.editor_content(),
+            },
             _ => return Err(EditError::UnsupportedSoundObjectContent),
         })
     }
 
-    fn prepare(&self, previous: &Self) -> Result<Content, EditError> {
+    fn prepare(&self, previous: &Self, source: &Content) -> Result<Content, EditError> {
         match (self, previous) {
             (Self::Comment { text }, Self::Comment { .. }) => {
                 check_text(&[text])?;
@@ -129,6 +145,17 @@ impl SoundObjectContent {
                     space: *zak_space,
                     lines: prepare_zak(lines, old)?,
                 })
+            }
+            (Self::JMask { settings }, Self::JMask { settings: old }) => Ok(Content::JMask(
+                JMask::prepare_editor_content(settings, old)?,
+            )),
+            (Self::TrackerObject { grid }, Self::TrackerObject { grid: old }) => {
+                let Content::Tracker(tracker) = source else {
+                    return Err(EditError::UnsupportedSoundObjectContent);
+                };
+                Ok(Content::Tracker(Box::new(
+                    tracker.prepare_editor_content(grid, old)?,
+                )))
             }
             _ => Err(EditError::UnsupportedSoundObjectContent),
         }
@@ -176,6 +203,12 @@ impl SoundObjectEdit {
                 content:
                     SoundObjectContent::LineObject { .. } | SoundObjectContent::ZakLineObject { .. },
             } => "Edit Line",
+            Self::SetContent {
+                content: SoundObjectContent::JMask { .. },
+            } => "Edit JMask",
+            Self::SetContent {
+                content: SoundObjectContent::TrackerObject { .. },
+            } => "Edit Tracker",
             Self::ReplaceAudioFileSource { .. } => "Replace Audio File",
         }
     }
@@ -242,6 +275,14 @@ impl ProjectDocument {
     ) -> Result<Option<ChangeKind>, EditError> {
         let path = self.sound_object_path(target)?;
         let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
+        if let SoundObjectAction::Edit(SoundObjectEdit::SetContent {
+            content: SoundObjectContent::TrackerObject { grid },
+        }) = action
+            && let Some((_, layer)) = path.split_last()
+            && !score.accepts_phrase_depth(layer, grid.xml_depth())
+        {
+            return Err(EditError::TrackerGridLimit);
+        }
         let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
             return Err(EditError::MissingSoundObjectTarget);
         };
@@ -251,7 +292,7 @@ impl ProjectDocument {
                 if *content == previous {
                     return Ok(None);
                 }
-                let replacement = content.prepare(&previous)?;
+                let replacement = content.prepare(&previous, &object.content)?;
                 // Decimal resolution can canonicalize to the value already authored.
                 if SoundObjectContent::capture(&replacement)? == previous {
                     return Ok(None);
@@ -280,8 +321,23 @@ impl ProjectDocument {
             SoundObjectAction::Restore(value) => (value.content.clone(), value.name.clone()),
         };
         let name = name.filter(|name| name != &object.basic.name);
+        let check_grid =
+            matches!(action, SoundObjectAction::Edit(_)) && matches!(content, Content::Tracker(_));
         let previous = mem::replace(&mut object.content, content);
         let name = name.map(|name| mem::replace(&mut object.basic.name, name));
+        if check_grid
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|project| project.checked_save_xml().is_err())
+        {
+            let score = &mut self.current.as_mut().expect("loaded project").score;
+            let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
+                unreachable!("content replacement retains path")
+            };
+            object.content = previous;
+            return Err(EditError::TrackerGridLimit);
+        }
         *action = SoundObjectAction::Restore(Arc::new(RestoredSoundObject {
             content: previous,
             name,

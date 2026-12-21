@@ -1025,3 +1025,135 @@ fn zak_lines_edit_channel_space_and_active_line(cx: &mut TestAppContext) {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].channel, 4);
 }
+
+#[gpui::test]
+fn jmask_creation_and_existing_block_reopen_a_scoped_draft(cx: &mut TestAppContext) {
+    use blue_data::project::{JMaskGenerator, SoundObjectContent};
+
+    let (dir, _, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down down down enter",
+    );
+    let initial = cx.read(|cx| selected_content(&project, cx));
+    assert!(matches!(initial.content, SoundObjectContent::JMask { .. }));
+
+    replace_field(&mut view, "jmask-value-0", "3");
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    choose(&mut view, "escape");
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    replace_field(&mut view, "jmask-value-0", "3");
+    choose(&mut view, "enter");
+
+    let edited = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(edited.target, initial.target);
+    assert_eq!(edited.revision, initial.revision + 1);
+    let SoundObjectContent::JMask { settings } = &edited.content else {
+        panic!("JMask")
+    };
+    assert_eq!(
+        settings.parameters[0].generator,
+        JMaskGenerator::Constant { value: 3. }
+    );
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        initial.content
+    );
+
+    replace_field(&mut view, "jmask-value-0", "invalid");
+    choose(&mut view, "enter");
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        initial.content
+    );
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    click(&mut view, "sequencer-cancel");
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        edited.content
+    );
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = std::fs::read_to_string(dir.path().join("score.blue")).unwrap();
+    let (_reopen, _, reopened, mut reopened_view) = setup(cx, &saved);
+    click(&mut reopened_view, FIRST);
+    assert_eq!(
+        cx.read(|cx| selected_content(&reopened, cx)).content,
+        edited.content
+    );
+    assert!(reopened_view.debug_bounds("jmask-editor").is_some());
+}
+
+#[gpui::test]
+fn tracker_grid_retains_prior_cells_through_undo_and_reopen(cx: &mut TestAppContext) {
+    use blue_data::project::SoundObjectContent;
+
+    let (dir, _, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down down down down enter",
+    );
+    let initial = cx.read(|cx| selected_content(&project, cx));
+    assert!(matches!(
+        initial.content,
+        SoundObjectContent::TrackerObject { .. }
+    ));
+
+    replace_field(&mut view, "tracker-steps", "8");
+    choose(&mut view, "enter");
+    click(&mut view, "tracker-add");
+    let with_track = cx.read(|cx| selected_content(&project, cx));
+    let cell = "tracker-cell-0-0-0";
+    click(&mut view, cell);
+    view.simulate_input("8.00");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), with_track);
+    choose(&mut view, "enter");
+    let entered = cx.read(|cx| selected_content(&project, cx));
+    let SoundObjectContent::TrackerObject { grid } = &entered.content else {
+        panic!("Tracker")
+    };
+    assert_eq!(grid.steps, 8);
+    assert_eq!(grid.tracks[0].notes[0].cells, ["8.00", ""]);
+
+    click(&mut view, "tracker-status-0-0");
+    let tied = cx.read(|cx| selected_content(&project, cx));
+    let SoundObjectContent::TrackerObject { grid } = &tied.content else {
+        panic!("Tracker")
+    };
+    assert!(grid.tracks[0].notes[0].tied);
+    assert_eq!(grid.tracks[0].notes[0].cells, ["8.00", ""]);
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        entered.content
+    );
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        tied.content
+    );
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+
+    let saved = std::fs::read_to_string(dir.path().join("score.blue")).unwrap();
+    let (_reopen, _, reopened, mut reopened_view) = setup(cx, &saved);
+    click(&mut reopened_view, FIRST);
+    assert!(reopened_view.debug_bounds("tracker-editor").is_some());
+    assert_eq!(
+        cx.read(|cx| selected_content(&reopened, cx)).content,
+        tied.content
+    );
+}

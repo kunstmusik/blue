@@ -67,9 +67,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let scope = match request {
-            Request::Apply(scope) | Request::Browse(scope) | Request::CommitLine { scope, .. } => {
-                scope
-            }
+            Request::Apply(scope)
+            | Request::Browse(scope)
+            | Request::Test(scope)
+            | Request::CommitContent(scope, _)
+            | Request::CommitLine { scope, .. } => scope,
         };
         if self.picking || !self.sound_object_is_current(view, scope, window, cx) {
             return;
@@ -92,6 +94,29 @@ impl Workbench {
             {
                 view.update(cx, |view, cx| view.line_commit_applied(*active, window, cx));
             }
+            return;
+        }
+        if let Request::CommitContent(_, content) = request {
+            if !view.read(cx).has_draft(cx) {
+                self.run_project_command(
+                    ProjectOperation::SoundObject(scope.binding.patch(
+                        SoundObjectEdit::SetContent {
+                            content: content.clone(),
+                        },
+                    ))
+                    .into(),
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        if matches!(request, Request::Test(_)) {
+            self.test_score_object(
+                &super::super::score_preview::Request::sound_object(&scope.binding, window, cx),
+                window,
+                cx,
+            );
             return;
         }
         if matches!(request, Request::Apply(_)) {

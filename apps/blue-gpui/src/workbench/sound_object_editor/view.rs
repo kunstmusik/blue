@@ -21,6 +21,9 @@ impl Render for SoundObjectEditor {
         if self.lines.is_some() {
             return base.child(self.render_lines(window, cx));
         }
+        if self.sequencer.is_some() {
+            return base.child(self.render_sequencer(window, cx));
+        }
         let Some(draft) = &self.draft else {
             return base;
         };
@@ -91,8 +94,11 @@ impl Render for SoundObjectEditor {
                 }
                 ("sound-object-external", "External Score")
             }
-            SoundObjectContent::LineObject { .. } | SoundObjectContent::ZakLineObject { .. } => {
-                unreachable!("curve editors use their own renderer")
+            SoundObjectContent::LineObject { .. }
+            | SoundObjectContent::ZakLineObject { .. }
+            | SoundObjectContent::JMask { .. }
+            | SoundObjectContent::TrackerObject { .. } => {
+                unreachable!("structured editors use their own renderer")
             }
         };
         base.child(header.when(dirty, |header| {

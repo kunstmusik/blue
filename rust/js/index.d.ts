@@ -836,6 +836,8 @@ export type StructureEdit =
   | { type: 'createExternal'; layer: string; start: number }
   | { type: 'createLineObject'; layer: string; start: number }
   | { type: 'createZakLineObject'; layer: string; start: number }
+  | { type: 'createJMask'; layer: string; start: number }
+  | { type: 'createTrackerObject'; layer: string; start: number }
   | { type: 'duplicate'; target: string }
   | { type: 'delete'; target: string }
   | { type: 'addGroup'; groupType: ScoreGroupType; index: number }
@@ -952,7 +954,9 @@ export interface ScoreObjectProperties {
     | 'audioFile'
     | 'external'
     | 'lineObject'
-    | 'zakLineObject';
+    | 'zakLineObject'
+    | 'jMask'
+    | 'trackerObject';
   /** Opaque signed 32-bit ARGB. */
   backgroundColor: number;
   start: ScoreObjectTime;
@@ -1028,13 +1032,68 @@ export interface ZakScoreLine {
   line: ScoreLine;
 }
 
+export type JMaskGenerationMode = 'legacy' | 'current';
+
+export type JMaskGenerator =
+  | { kind: 'constant'; value: number }
+  | { kind: 'random'; min: number; max: number };
+
+export interface JMaskParameter {
+  name: string;
+  visible: boolean;
+  generator: JMaskGenerator;
+}
+
+export interface JMaskContent {
+  seedUsed: boolean;
+  /** Decimal safe-integer text. */
+  seed: string;
+  generationMode: JMaskGenerationMode;
+  parameters: JMaskParameter[];
+}
+
+export type TrackerColumnKind = 'pitch' | 'bluePitch' | 'midi' | 'text' | 'numeric';
+
+export interface TrackerColumn {
+  name: string;
+  kind: TrackerColumnKind;
+  rangeMin: number;
+  rangeMax: number;
+  restrictedToInteger: boolean;
+  usingRange: boolean;
+  outputFrequency: boolean;
+  scale: MidiInputScale;
+}
+
+export interface TrackerRow {
+  tied: boolean;
+  off: boolean;
+  cells: string[];
+}
+
+export interface TrackerTrack {
+  name: string;
+  instrumentId: string;
+  noteTemplate: string;
+  columns: TrackerColumn[];
+  notes: TrackerRow[];
+}
+
+export interface TrackerContent {
+  stepsPerBeat: number;
+  steps: number;
+  tracks: TrackerTrack[];
+}
+
 /** Authored content; paths and external code are resolved only by an explicit host. */
 export type SoundObjectContent =
   | { kind: 'comment'; text: string }
   | { kind: 'audioFile'; filePath: string; csoundPostCode: string }
   | { kind: 'external'; commandLine: string; scoreText: string; syntaxType: string }
   | { kind: 'lineObject'; lines: NamedScoreLine[] }
-  | { kind: 'zakLineObject'; zakSpace: number; lines: ZakScoreLine[] };
+  | { kind: 'zakLineObject'; zakSpace: number; lines: ZakScoreLine[] }
+  | { kind: 'jMask'; settings: JMaskContent }
+  | { kind: 'trackerObject'; grid: TrackerContent };
 
 export type SoundObjectEdit =
   | { type: 'setContent'; content: SoundObjectContent }

@@ -390,6 +390,10 @@ Choose **Add SoundObject** on a Score layer and select Comment, External or Audi
 
 Add a LineObject or ZakLineObject, then use **+** in the line list. Click to add points, Alt-click to insert on the curve, drag to move and right-click to remove an interior point. Escape cancels a drag. Enter commits a field. Scroll the options row to reach Resolution and Color in narrow docks. Zak channel and space edits save to XML. Zak generation remains unavailable.
 
+### JMask and Tracker
+
+Add JMask or TrackerObject from a SoundObject layer. Select the object to edit parameters or the Tracker grid. JMask supports Constant and seeded uniform Random values. Tracker supports track settings, steps, cells, ties and note offs. Press Enter to submit a cell or Escape to discard its draft. Use Test to inspect supported score output.
+
 ### Edit piano roll notes
 
 With the Notes grid focused, use **Cmd/Ctrl+=** or **Cmd/Ctrl+-** to change horizontal magnification and **Cmd/Ctrl+Down** or **Cmd/Ctrl+Up** to increase or decrease row height. These dimensions save with the roll and support Undo. Application zoom stays unchanged.

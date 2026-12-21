@@ -29,6 +29,8 @@ pub enum ObjectPropertiesKind {
     External,
     LineObject,
     ZakLineObject,
+    JMask,
+    TrackerObject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -290,6 +292,8 @@ fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {
         Content::External { .. } => Ok(ObjectPropertiesKind::External),
         Content::Lines(_) => Ok(ObjectPropertiesKind::LineObject),
         Content::Zak { .. } => Ok(ObjectPropertiesKind::ZakLineObject),
+        Content::JMask(_) => Ok(ObjectPropertiesKind::JMask),
+        Content::Tracker(_) => Ok(ObjectPropertiesKind::TrackerObject),
         _ => Err(EditError::UnsupportedObjectProperties),
     }
 }

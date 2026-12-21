@@ -1,6 +1,8 @@
 //! Deterministic JMask generation, following the TypeScript generator order.
 //! Only inactive default modifiers are accepted. Compare them structurally so
 //! customized values are never replaced by defaults during a save.
+pub(in crate::project) mod editing;
+
 use super::super::{
     CompileError, blue_number,
     xml::{double, number},
@@ -85,6 +87,17 @@ fn same(a: &Element, b: &Element) -> bool {
 }
 
 impl JMask {
+    fn default_parameters() -> Vec<Parameter> {
+        ["Instrument ID", "Start", "Duration"]
+            .into_iter()
+            .map(|name| Parameter {
+                name: name.into(),
+                visible: true,
+                generator: Generator::Constant(1.),
+            })
+            .collect()
+    }
+
     pub fn read(n: &Element) -> Result<Self> {
         let seed = n
             .one("seed")
@@ -146,13 +159,7 @@ impl JMask {
                 });
             }
         } else {
-            for name in ["Instrument ID", "Start", "Duration"] {
-                fields.push(Parameter {
-                    name: name.into(),
-                    visible: true,
-                    generator: Generator::Constant(1.),
-                });
-            }
+            fields = Self::default_parameters();
         }
         if fields.len() < 3 {
             return Err(n.unsupported("JMask with fewer than three parameters"));
@@ -226,7 +233,7 @@ impl JMask {
         let mut start = 0.;
         let mut error = 0.;
         let mut score = String::new();
-        let mut count = 0;
+        let mut count = 0usize;
         while start < duration {
             let beat = blue_number(start);
             if self.mode == 2 && beat.parse::<f64>().unwrap() >= duration {
@@ -235,6 +242,15 @@ impl JMask {
             count += 1;
             if count > limit || !start.is_finite() {
                 return Err(CompileError::new(PATH, "JMask exceeds event capacity."));
+            }
+            // Event count alone does not bound a wide field list. Apply the
+            // Tracker expansion budget before building an unbounded score.
+            if count.saturating_mul(self.fields.len()) > 1_048_576 || score.len() > 64 * 1024 * 1024
+            {
+                return Err(CompileError::new(
+                    PATH,
+                    "JMask exceeds the field expansion limit.",
+                ));
             }
             let instrument = value(0)?.max(1.);
             score.push('i');
@@ -266,5 +282,21 @@ impl JMask {
             start = next;
         }
         Ok(score)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wide_masks_have_a_cumulative_field_budget() {
+        let mut mask = JMask::authored();
+        mask.fields[1].generator = Generator::Constant(0.001);
+        mask.fields.resize(1024, mask.fields[0].clone());
+        assert!(
+            mask.generate(4., 8192)
+                .unwrap_err()
+                .message
+                .contains("field expansion")
+        );
     }
 }

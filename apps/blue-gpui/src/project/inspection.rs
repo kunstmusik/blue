@@ -101,7 +101,9 @@ impl ProjectEditor {
             | ObjectPropertiesKind::AudioFile
             | ObjectPropertiesKind::External
             | ObjectPropertiesKind::LineObject
-            | ObjectPropertiesKind::ZakLineObject => {
+            | ObjectPropertiesKind::ZakLineObject
+            | ObjectPropertiesKind::JMask
+            | ObjectPropertiesKind::TrackerObject => {
                 ObjectEditor::Content(Rc::new(SoundObjectBinding {
                     document: self.draft.as_ref()?.base.document.clone(),
                     revision: doc.revision(),

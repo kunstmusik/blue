@@ -782,6 +782,8 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         { type: 'createExternal', layer: layer.key, start: 0 },
         { type: 'createLineObject', layer: layer.key, start: 0 },
         { type: 'createZakLineObject', layer: layer.key, start: 0 },
+        { type: 'createJMask', layer: layer.key, start: 0 },
+        { type: 'createTrackerObject', layer: layer.key, start: 0 },
         { type: 'addGroup', groupType: 'polyObject', index: 0 },
         { type: 'addGroup', groupType: 'track', index: 1 },
         { type: 'addGroup', groupType: 'patterns', index: 2 },
@@ -913,7 +915,9 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         kind !== 'audioFile' &&
         kind !== 'external' &&
         kind !== 'lineObject' &&
-        kind !== 'zakLineObject'
+        kind !== 'zakLineObject' &&
+        kind !== 'jMask' &&
+        kind !== 'trackerObject'
       )
         continue;
       const { document, revision } = project.patch(null, {});
@@ -933,6 +937,21 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
           line.resolution = 0.1;
           // @ts-expect-error a point must name x and y
           line.points.push([0, 0.5]);
+        }
+      }
+      if (content.kind === 'jMask') {
+        // @ts-expect-error decimal seeds are represented as strings, not numbers
+        content.settings.seed = 5;
+        // @ts-expect-error generators must be supported by the portable model
+        content.settings.parameters[0].generator = { kind: 'oscillator' };
+      }
+      if (content.kind === 'trackerObject') {
+        const track = content.grid.tracks[0];
+        if (track) {
+          const cells: string[] = track.notes[0].cells;
+          void cells;
+          // @ts-expect-error unsupported column kind
+          track.columns[0].kind = 'file';
         }
       }
       if (content.kind === 'audioFile') {

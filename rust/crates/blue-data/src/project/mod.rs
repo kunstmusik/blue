@@ -90,6 +90,9 @@ pub use score::automation_range::{
     AutomationRangePlacementPreview, AutomationRangePreview, AutomationRangeRow,
     AutomationRangeTransform, AutomationScaleEdge,
 };
+pub use score::jmask::editing::{
+    JMaskContent, JMaskGenerationMode, JMaskGenerator, JMaskParameter,
+};
 pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
 pub use score::line_editing::{NamedScoreLine, ScoreLine, ScoreLinePoint, ZakScoreLine};
 pub use score::object_properties::{
@@ -117,6 +120,9 @@ pub use score::structure::{
 pub use score::timeline::{
     KeyedTimelineClip, KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup,
     TimelineLayer, TimelineObject,
+};
+pub use score::tracker::editing::{
+    TrackerColumn, TrackerColumnKind, TrackerContent, TrackerRow, TrackerTrack,
 };
 pub use timing::{ObjectTimeBase, ScoreTimingEdit, ScoreTimingPatch, ScoreTimingView};
 mod tables;

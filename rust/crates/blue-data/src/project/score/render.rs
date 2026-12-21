@@ -569,7 +569,12 @@ impl crate::project::ProjectDocument {
             .ok_or_else(|| CompileError::new(PATH, "Selected score object not found."))?;
         if !matches!(
             object.content,
-            Content::Generic(_) | Content::Pattern(_) | Content::Piano(_) | Content::Poly(_)
+            Content::Generic(_)
+                | Content::Pattern(_)
+                | Content::Piano(_)
+                | Content::Poly(_)
+                | Content::JMask(_)
+                | Content::Tracker(_)
         ) {
             return Err(CompileError::new(
                 PATH,

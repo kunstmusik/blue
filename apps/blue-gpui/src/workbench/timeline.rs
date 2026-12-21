@@ -668,6 +668,8 @@ impl Timeline {
             "PatternObject" if placement_enabled => Some("Edit pattern"),
             "LineObject" if placement_enabled => Some("Edit lines"),
             "ZakLineObject" if placement_enabled => Some("Edit Zak lines"),
+            "JMask" if placement_enabled => Some("Edit JMask"),
+            "TrackerObject" if placement_enabled => Some("Edit tracker"),
             "Comment" if placement_enabled => Some("Edit comment"),
             "External" if placement_enabled => Some("Edit command and score"),
             "AudioFile" if placement_enabled => Some("Edit audio file"),

@@ -1,7 +1,12 @@
 //! Authored geometry shared by named and Zak score lines. XML readers retain
 //! historical values; stricter editor rules apply only to authored changes.
-use crate::project::{EditError, bsb::Line, mixer::Resolution, operation::named};
-use serde::{Deserialize, Deserializer, Serialize};
+use crate::project::{
+    EditError,
+    bsb::Line,
+    mixer::Resolution,
+    operation::{named, named_list},
+};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
@@ -41,21 +46,6 @@ pub struct ZakScoreLine {
     pub channel: i64,
     #[serde(deserialize_with = "named")]
     pub line: ScoreLine,
-}
-
-pub(super) fn named_list<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
-    struct Named<T>(#[serde(deserialize_with = "named")] T);
-
-    Ok(Vec::<Named<T>>::deserialize(d)?
-        .into_iter()
-        .map(|item| item.0)
-        .collect())
 }
 
 impl From<&Line> for ScoreLine {

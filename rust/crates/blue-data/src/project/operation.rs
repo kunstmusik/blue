@@ -52,6 +52,32 @@ pub(super) fn named_with_description<'de, D: Deserializer<'de>, T: Deserialize<'
     d.deserialize_map(Named(description, std::marker::PhantomData))
 }
 
+pub(super) fn named_list<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
+    struct Named<T>(#[serde(deserialize_with = "named")] T);
+
+    Ok(Vec::<Named<T>>::deserialize(d)?
+        .into_iter()
+        .map(|item| item.0)
+        .collect())
+}
+
+pub(super) fn string_enum<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::{IntoDeserializer, value::StringDeserializer};
+    let text = String::deserialize(d)?;
+    let deserializer: StringDeserializer<D::Error> = text.into_deserializer();
+    T::deserialize(deserializer)
+}
+
 // Preserve the public patch types and their field order while keeping their
 // named-only, strict envelope checks in one place.
 macro_rules! named_patch {

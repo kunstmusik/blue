@@ -236,7 +236,7 @@ fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
         )
         .replace(
             "      </soundLayer>\n    </soundObject>",
-            r#"        <soundObject type="blue.soundObject.JMask"><name>JMask</name></soundObject>
+            r#"        <soundObject type="blue.soundObject.FrozenSoundObject"><name>Frozen</name></soundObject>
       </soundLayer>
     </soundObject>"#,
         );
@@ -265,11 +265,11 @@ fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
         0xff12_3456_u32 as i32
     );
     let redo = document.replay(&change.inverse).unwrap();
-    let jmask = document.keyed_score_timeline()[0].layers[0].objects[2]
+    let frozen = document.keyed_score_timeline()[0].layers[0].objects[2]
         .key
         .to_opaque_id();
     assert_eq!(
-        document.object_properties(&jmask).unwrap_err(),
+        document.object_properties(&frozen).unwrap_err(),
         EditError::UnsupportedObjectProperties
     );
 
@@ -315,7 +315,7 @@ fn properties_reject_stale_wrong_or_unsupported_edits_and_preserve_redo() {
             EditError::InvalidObjectTime,
         ),
         (
-            &jmask,
+            &frozen,
             Edit::Rename {
                 name: "unsupported".into(),
             },

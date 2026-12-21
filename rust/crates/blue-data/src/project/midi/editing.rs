@@ -9,8 +9,8 @@ use crate::project::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MidiInputScale {
     pub name: String,
     pub base_frequency: f64,
@@ -63,26 +63,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 fn scale<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<MidiInputScale>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Fields {
-        name: String,
-        base_frequency: f64,
-        octave: f64,
-        ratios: Vec<f64>,
-    }
-    let Fields {
-        name,
-        base_frequency,
-        octave,
-        ratios,
-    } = named(d)?;
-    Ok(Some(MidiInputScale {
-        name,
-        base_frequency,
-        octave,
-        ratios,
-    }))
+    named(d).map(Some)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

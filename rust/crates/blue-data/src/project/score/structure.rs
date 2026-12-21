@@ -64,6 +64,14 @@ pub enum StructureEdit {
         layer: String,
         start: f64,
     },
+    CreateJMask {
+        layer: String,
+        start: f64,
+    },
+    CreateTrackerObject {
+        layer: String,
+        start: f64,
+    },
     Duplicate {
         target: String,
     },
@@ -111,6 +119,8 @@ impl StructureEdit {
             Self::CreateExternal { .. } => "Add External",
             Self::CreateLineObject { .. } => "Add LineObject",
             Self::CreateZakLineObject { .. } => "Add ZakLineObject",
+            Self::CreateJMask { .. } => "Add JMask",
+            Self::CreateTrackerObject { .. } => "Add TrackerObject",
             Self::Duplicate { .. } => "Duplicate GenericScore",
             Self::Delete { target } if target.starts_with("placement:") => "Remove SoundObject",
             Self::Delete { .. } => "Delete GenericScore",
@@ -182,6 +192,8 @@ pub(super) enum NewPlacement {
     External,
     LineObject,
     ZakLineObject,
+    JMask,
+    TrackerObject,
 }
 
 impl NewPlacement {
@@ -191,7 +203,8 @@ impl NewPlacement {
                 2
             }
             Self::PianoRoll | Self::PatternObject => 3,
-            Self::LineObject | Self::ZakLineObject => 2,
+            Self::LineObject | Self::ZakLineObject | Self::TrackerObject => 2,
+            Self::JMask => 6,
         }
     }
 
@@ -269,6 +282,18 @@ impl NewPlacement {
                     lines: Vec::new(),
                 },
             ),
+            Self::JMask => (
+                "JMask",
+                TimeBehavior::Scale,
+                None,
+                Content::JMask(super::jmask::JMask::authored()),
+            ),
+            Self::TrackerObject => (
+                "TrackerObject",
+                TimeBehavior::Repeat,
+                Some(Coordinate::beats(16.)),
+                Content::Tracker(Box::new(super::tracker::Tracker::authored())),
+            ),
         };
         Object {
             basic: SoundObjectFields {
@@ -308,6 +333,8 @@ impl Object {
                 | Content::External { .. }
                 | Content::Lines(_)
                 | Content::Zak { .. }
+                | Content::JMask(_)
+                | Content::Tracker(_)
         )
     }
 
@@ -477,6 +504,17 @@ impl ProjectDocument {
                     layer,
                     *start,
                     NewPlacement::ZakLineObject,
+                )?,
+                StructureEdit::CreateJMask { layer, start } => {
+                    create(score, index, document, layer, *start, NewPlacement::JMask)?
+                }
+                StructureEdit::CreateTrackerObject { layer, start } => create(
+                    score,
+                    index,
+                    document,
+                    layer,
+                    *start,
+                    NewPlacement::TrackerObject,
                 )?,
                 StructureEdit::Duplicate { target } => {
                     let (_, layer_key, slot) = locate(index, document, target)?;
