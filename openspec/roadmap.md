@@ -2,7 +2,9 @@
 
 Use [current capabilities](specs/) for behavior, [active changes](changes/) for scope and [delivery](delivery.md) for the workflow. Review this page when a capability lands or priorities change. Keep detailed plans in their changes and verification in capability evidence. The sequence below is provisional and never authorizes edits or commits by itself.
 
-For the current priorities see [After Phase 128](#after-phase-128) and [parallel platform work](#parallel-platform-work).
+**Migration goal.** A composer can open an existing Electron composition in Rust, continue editing, save, reopen in either application and produce equivalent audio without losing authored data. Keep Electron as the release default until a separate decision.
+
+See [Phases 161–165](#next-acceptance-checks), [parity tracking and CI](#parity-tracking-and-ci-by-phase-165), [provisional Phases 166–180](#provisional-phases-166180) and [parallel platform work](#parallel-platform-work).
 
 ## Starting point
 
@@ -220,7 +222,7 @@ Track direct Score creation, editing and playback separately from library editin
 
 ## After Phase 128
 
-Start with Phase 128.5 and the everyday composition work in 129–134. Run [platform qualification](#parallel-platform-work) alongside them. At `e54ee28da`, the [Electron inventory](electron-parity.md) covers 26 matching panel IDs and 14 direct Score creation choices. Counting rows with an exact status cell gives 111 with **Partial** and 11 with **Open**. A row can describe several capabilities. Use these counts to find missing workflows, never as a completion percentage.
+The initial sequence paired Phase 128.5 and everyday composition in 129–134 with [platform qualification](#parallel-platform-work). At `e54ee28da`, the [Electron inventory](electron-parity.md) covers 26 matching panel IDs and 14 direct Score creation choices. Counting rows with an exact status cell gives 111 with **Partial** and 11 with **Open**. A row can describe several capabilities. Use these counts to find missing workflows, never as a completion percentage.
 
 ### Feature completion standard
 
@@ -229,6 +231,8 @@ Use Electron's entry point and behavior for each workflow. Assess creation and e
 - **Verified** requires linked results with revision, input, platform and observed behavior. Use the inventory's Checked cell for the specific verified case.
 - **Intentionally different** explains the user-visible difference and rationale.
 - **Deferred** records the reason and a named follow-up.
+- **Missing** identifies an applicable Electron behavior known to be absent.
+- **Unverified** records what still needs observation and how to check it.
 - **Not applicable** identifies a dimension the workflow does not use.
 
 Keep partial, unknown and open cells visible until the applicable cases have a disposition. Separate builds, simulated interaction, physical devices, captured signal and audible results. A registered panel or a committed phase establishes only the scope it actually exercises.
@@ -293,17 +297,57 @@ Keep the [workflow inventory](electron-parity.md) and [platform results](specs/r
 - **[Phase 158](specs/desktop-workbench/evidence.md#phase-158-snippet-destination-and-draft-protection).** Capture selected code in a dedicated Add to Code Repository form. Choose a destination and preserve drafts through conflicts and frame closure.
 - **[Phase 159](specs/desktop-workbench/evidence.md#phase-159-ftable-clipboard-and-reopen).** Match FTable Converter clipboard and reopen behavior. Check BOM, newline variants, validation and separate windows.
 - **[Phase 160](specs/desktop-workbench/evidence.md#phase-160-library-instrument-render).** Trace a disposable Unified Libraries instrument through transfer to a project, undo, save, reload, CSD and offline audio. Keep library persistence distinct from project history.
-- **Phase 161.** Extend the library workflow to a structured instrument and its embedded UDOs. Verify binding identity, preset behavior, independent copies and recovery.
-- **Phase 162.** Compare Score and dock defaults, constrained menus, layer header heights and beat spacing using the same study as Phase 156. Separate visual corrections from layout migration.
-- **Phase 163.** Complete JMask table gestures and graph editing, then independently qualify random draw behavior and Heap order with deterministic comparisons.
-- **Phase 164.** Recheck scheduled playback and media using small tempo changes, ramps and replacement cases. Expand qualified profiles only with real PCM and teardown evidence.
-- **Phase 165.** Reassess per-project generation and the desktop workflow inventory. Keep script grants case-specific, external execution deferred and release selection a separate decision.
+
+### Next acceptance checks
+
+- **Phase 161. Structured library round trip.** Extend [the GenericInstrument render](specs/desktop-workbench/evidence.md#phase-160-library-instrument-render) to a BlueSynthBuilder instrument with nested groups, presets and embedded UDOs. Paste two same-name copies. Check that each binding resolves to its own parameter, preset recall affects only its owner and UDO references survive undo, redo and save/reload. Exercise recovery after an interrupted transfer. Reopen in both applications and verify the expected sound in offline PCM while the library original stays unchanged.
+- **Phase 162. Score and dock defaults.** Repeat [the Phase 156 study](specs/desktop-workbench/evidence.md#phase-156-project-menus-and-shortcuts) with matched Electron and GPUI captures at normal and constrained sizes and multiple zoom levels. Compare fresh and restored layouts, layer header heights, beat spacing, transport alignment, menu reachability and keyboard navigation. Test saved layout migration independently from visual fixes.
+- **Phase 163. JMask.** Complete table and graph gestures, including cancellation, undo and save/reopen. Use controlled draws to compare random consumption and Heap order independently against Electron before and after reload.
+- **Phase 164. Scheduled media.** Compare overlapping sources under small tempo changes and ramps with measured offline PCM. Replace a source during playback, cancel preparation and verify stale readers cannot publish. Check teardown and replay before expanding supported profiles.
+- **Phase 165. Compatibility review.** Record observed outcomes and link evidence for every bundled project and workflow. For each unresolved dimension, identify the blocker for failures or the reason a check remains unrun, then name the next check. Record original and canonical XML, host-free generation, authorized host generation, desktop compilation, playback and offline audio independently. Preserve the [per-project regression manifest](specs/csd-generation/evidence.md#bundled-project-generation) and case-specific script grants.
+
+At `b1224fa29`, all 77 distinct originals across 134 paths loaded. Of those originals, 27 generated both CSD profiles without a host. [Three reviewed Java cases](specs/host-execution/evidence.md#phase-129-project-compatibility) generated both profiles. The other 38 Java candidates (41 total) were unrun. Nine more projects had an External first diagnostic and remain deferred. A first diagnostic can hide further blockers.
+
+### Parity tracking and CI by Phase 165
+
+At `b1224fa29`, the [inventory](electron-parity.md) had an unresolved dimension in all 69 workflow rows and all 50 matrix rows. All 50 UI/keys cells and the [cumulative scenario](electron-parity.md#cumulative-desktop-acceptance) were Partial. Counting only the two Open entries misses both incomplete implementations and gaps in verification.
+
+1. Add `node --test scripts/check-electron-parity.test.mjs` to the existing governance tests and run `node scripts/check-electron-parity.mjs` against the real inventory in [Rust CI](../.github/workflows/rust.yml). Test broken evidence links and anchors, invalid dispositions and missing reasons or follow-ups. Fail on invalid records while allowing honestly documented gaps.
+2. Update the inventory and checker together using the [completion standard](#feature-completion-standard). Preserve mixed cases and split out unverified dimensions when migrating Partial cells. Tag platform release blockers separately from enhancements. Distinguish source inspection, builds, simulated interactions, physical hardware, captured audio and listening checks.
+
+### Provisional phases 166–180
+
+Use the Phase 165 findings to set priorities. Before expanding the Workbench, review ownership of affected state, workers and teardown. Split independently testable work into separate OpenSpec changes.
+
+#### Composing and exchanging projects
+
+- **Phase 166. Score authoring.** Exercise time units, subdivision grids, compound meters and snapping across meter changes. Complete remaining selection transforms, host-assisted PolyObject duration and export. Verify timing after reopen.
+- **Phase 167. BSB controls and geometry.** Cover bank counts, dropdown editing, line controls and XY presentation. Compare configured and drawn sizes, native font metrics, nested group minimums derived from children plus padding, and hit testing at multiple zoom levels.
+- **Phase 168. Specialized library editors.** Expand BlueX7, structured SoundObject, effect and embedded UDO editing. Verify independent transfers beyond Phase 161, including reload and recovery.
+- **Phase 169. Audio editing.** Check waveform boundary handles at fine sample resolution and seconds/beats displays. Extend missing-media discovery to Frozen objects and library assets. Confirm relinked sources after reopening.
+- **Phase 170. Rendering.** Qualify additional formats, advanced render commands and external player configuration separately. Extend Freeze progress, cancellation and reversible coverage to additional object families.
+
+#### Live performance and desktop workflows
+
+- **Phase 171. Clips.** Compare Check Playback, expanded editors, media and parameterized instrument graphs. Verify launches and stopping against actual output.
+- **Phase 172. Blue Live.** Expand inline editing and managed triggering. Exercise Track-owned voices, shared audition handoff and release on cancellation.
+- **Phase 173. Live mixer and Orchestra.** Qualify pan, pre-fader sends, additional replacement types, parameterized effects and routing changes individually. Require measured audio, rejected updates without partial publication and recovery for each capability.
+- **Phase 174. Program Settings.** Verify audio input, driver-specific options, utility paths and persistent MIDI import preferences after restart and when devices are unavailable.
+- **Phase 175. Editor integrations.** Complete Code Repository destinations, contextual help, snippets and evaluation behavior across focused editors.
+- **Phase 176. Utility panels.** Cover File Manager project transfers, additional audio formats, SoundFont workflows and keyboard navigation.
+- **Phase 177. Project lifecycle.** Exercise recent projects, example management, asset relocation, file conflicts and shutdown with pending drafts across several windows.
+
+#### Desktop qualification
+
+- **Phase 178. Visual and interaction audit.** Match Electron captures and interactions across all 26 panels, menus, shortcuts, dialogs, docking and zoom. Complete the cumulative New Project scenario through the actual UI, from authoring through reopen, replay, verified WAV and cancellation. Identify Electron limitations and any steps that still require typed setup separately.
+- **Phase 179. Performance and long sessions.** Compare Electron and Rust on the same machine and projects. Measure cold and warm startup, load time, memory, timeline and dense editor latency, large BSB and Piano Roll edits, history growth, compile-to-audio, stop/replay, live controls, render throughput and cancellation. Repeat project and worker retirement and check that console teardown stays responsive. Keep timing opt-in and deterministic workload checks in ordinary tests. Revisit structural sharing only where measurements justify it. Avoid refactors based on file size alone.
+- **Phase 180. Migration decision review.** Reassess the composition round trip, remaining platform release blockers, rollback and Rust release-candidate eligibility. Record separate decisions for release selection and Electron archival. External command permissions, MCP writes and runtime tools, and production Blue Share authorization each require separate approval.
 
 ### Parallel platform work
 
-Start alongside 128.5. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.
+Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.
 
-1. Confirm Linux and Windows results from the [configured jobs](../.github/workflows/rust.yml), fix build failures and verify the selected tests actually run on each system.
+1. Check the [configured Linux and Windows jobs](../.github/workflows/rust.yml) early. Fix build failures and verify the selected tests actually run on each system.
 2. Prioritize Windows managed engine loopback TCP using the [engine references](#engine-references). Qualify startup, loss, stop/replay, child teardown, controls, meters and scheduling.
 3. Connect loss-aware Linux and Windows MIDI input in GPUI. Optional host discovery alone does not enable input. Check disconnect, rapid replug, held-note release and explicit reconnect. Compare the current macOS backend with `midir` on real hardware before retiring handwritten CoreMIDI.
 4. Qualify Linux and Windows packaging separately. Track libzmq qualification, Windows file identity, native BSB fonts and geometry, and window management independently.
@@ -323,7 +367,7 @@ Keep Electron and GPUI on the same writable `blue_libraries.sqlite` and profile 
 
 - Measure large-project open and save before changing I/O and keep conflict checks at publication. Reconsider Electron archival after feature parity.
 
-- Electron accepts a project containing only project properties and an opcode list. Rust currently requires an arrangement and a Score with a layer group. Check absent versus explicitly empty sections against historical projects and both loaders before changing those diagnostics. The shared UDO study includes an empty arrangement and one Score layer.
+- Preserve [Phase 81.5 Score authoring](specs/project-editing/evidence.md#phase-815-score-authoring) behavior. An absent arrangement loads empty. After checking for a historical root PolyObject to migrate, the loader seeds a group and layer if the Score is still absent. An explicitly empty Score stays empty. Keep the [native regression](../rust/crates/blue-data/tests/score_layout.rs) and [parity cases](../rust/parity/structure20.mjs) in sync.
 - App zoom is implemented. Controlled visible latency, physical keyboard and display checks remain open under `add-app-zoom`. Check active changes before scheduling. See [desktop verification](specs/desktop-workbench/evidence.md).
 - Keep [XML round trips](specs/project-xml/evidence.md#bundled-project-inventory), [CSD generation](specs/csd-generation/evidence.md#bundled-project-generation), editing support and real playback separate. A passing import cannot prove the other three.
 - Keep external execution and audio explicit. Revisit broader project permissions after the workbench reaches Electron parity. Reassess WASM replay limits with a real consumer. Replacing Electron release jobs requires a separate decision and [distribution review](../LICENSING.md#rust-dependency-and-bundle-review).
