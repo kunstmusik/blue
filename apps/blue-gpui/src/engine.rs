@@ -371,6 +371,10 @@ impl Player {
         true
     }
 
+    pub(crate) fn preparing(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn active(&self) -> bool {
         self.pending.is_some() || self.run.is_some() || self.server.is_some()
     }

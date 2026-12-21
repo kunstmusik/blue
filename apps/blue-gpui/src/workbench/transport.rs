@@ -126,6 +126,20 @@ fn launcher_fence(status: Option<&LauncherStatus>) -> Option<(u64, Option<u64>)>
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RenderStopRequest {
+    player: Option<u64>,
+    launcher: Option<(u64, Option<u64>)>,
+    action: RenderStopAction,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenderStopAction {
+    PlayOrJoin,
+    Resume(RuntimePauseControl),
+    Stop,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Cue {
     Previous,
@@ -295,8 +309,69 @@ impl Workbench {
         })
     }
 
+    pub(super) fn render_stop_request(&self, cx: &App) -> Option<RenderStopRequest> {
+        let player = self.player.read(cx);
+        if !matches!(self.playback, Playback::Project(_))
+            || self.offline.is_some()
+            || !self.can_toggle_playback(cx)
+            || player.preparing()
+            || player.transport_pending()
+        {
+            return None;
+        }
+        let status = player.clips_status();
+        let state = status.and_then(|status| status.state.as_ref());
+        let action = if let Some(resume) = self
+            .runtime_pause_control(cx)
+            .filter(|request| request.action == RuntimePauseAction::Resume)
+        {
+            RenderStopAction::Resume(resume)
+        } else if !player.active() || self.joinable_run(cx).is_some() {
+            RenderStopAction::PlayOrJoin
+        } else if status.is_some()
+            && state.is_none_or(|state| {
+                matches!(
+                    state.transport,
+                    ScheduledTransport::Parked | ScheduledTransport::Completed
+                )
+            })
+        {
+            // Leave startup and retirement to their existing owners. A parked
+            // input-only owner has no Score to join.
+            return None;
+        } else {
+            RenderStopAction::Stop
+        };
+        Some(RenderStopRequest {
+            player: player.transport_fence(),
+            launcher: launcher_fence(status),
+            action,
+        })
+    }
+
+    pub(super) fn render_stop(
+        &mut self,
+        request: RenderStopRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !Self::owns_window(window, cx)
+            || self.project_has_modal(window, cx)
+            || self.render_stop_request(cx) != Some(request)
+        {
+            return;
+        }
+        match request.action {
+            RenderStopAction::PlayOrJoin => self.play_or_join(window, cx),
+            RenderStopAction::Resume(resume) => self.control_runtime_pause(resume, window, cx),
+            RenderStopAction::Stop => self.stop_transport(cx),
+        }
+    }
+
     pub(super) fn cue(&mut self, cue: Cue, window: &mut Window, cx: &mut Context<Self>) {
-        if cue != Cue::Follow && !self.settle_timeline_edits(window, cx) {
+        if cue != Cue::Follow
+            && (self.project_has_modal(window, cx) || !self.settle_timeline_edits(window, cx))
+        {
             return;
         }
         let Playback::Project(project) = &self.playback else {

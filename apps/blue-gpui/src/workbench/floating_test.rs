@@ -262,6 +262,132 @@ fn child_close_reveals_the_same_draft_and_cancelled_parent_close_keeps_frames(
 }
 
 #[gpui::test]
+fn close_project_from_floating_code_keeps_other_project_and_honors_cancel(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let (other, _other_view) = open(cx, Input::from(ProjectEditor::untitled()));
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let (draft, other_window) = child.update(|w, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |editor, cx| {
+            editor.set_value("", w, cx);
+            editor.focus(w, cx);
+        });
+        (draft, other.read(cx).main_window)
+    });
+    child.run_until_parked();
+    let close_project = if cfg!(target_os = "macos") {
+        "cmd-shift-w"
+    } else {
+        "ctrl-shift-w"
+    };
+    child.simulate_keystrokes("[ ]");
+    assert_eq!(cx.read(|cx| draft.read(cx).value().to_string()), "[]");
+    child.simulate_keystrokes(close_project);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 3);
+        assert_eq!(draft.read(cx).value().as_ref(), "[]");
+    });
+    child.simulate_keystrokes(close_project);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows()), vec![other_window]);
+}
+
+#[gpui::test]
+fn detached_shortcuts_respect_the_owning_project_modal(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let modal = main.update(|window, cx| {
+        let input = cx
+            .new(|cx| gpui::component::input::InputState::new(window, cx).default_value("i1 0 1"));
+        let field = input.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            use gpui::ParentElement;
+            dialog
+                .title("Unsaved snippet")
+                .child(gpui::component::input::Input::new(&field))
+        });
+        input
+    });
+    let range = |cx: &App| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        project.read(cx).transport().unwrap().patch.clone()
+    };
+    let before = cx.read(range);
+    main.run_until_parked();
+    let initial = cx.read(|cx| shell.read(cx).render_stop_request(cx).unwrap());
+    child.simulate_keystrokes("f9");
+    child.dispatch_action(crate::ToggleLoop);
+    child.dispatch_action(crate::CloseProject);
+    child.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    main.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert_eq!(modal.read(cx).value().as_ref(), "i1 0 1");
+        assert_eq!(range(cx), before);
+        assert!(shell.read(cx).render_stop_request(cx) == Some(initial));
+        window.close_dialog(cx);
+    });
+    main.run_until_parked();
+    child.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog.title("Draft")));
+    main.dispatch_action(crate::CloseProject);
+    main.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+}
+
+#[gpui::test]
+fn render_stop_project_excludes_standalone_csd(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let (shell, _view) = open(
+        cx,
+        Input::Editor {
+            name: "Standalone.csd".into(),
+            text: String::new(),
+            directory: None,
+        },
+    );
+    cx.read(|cx| {
+        assert!(shell.read(cx).can_toggle_playback(cx));
+        assert!(shell.read(cx).render_stop_request(cx).is_none());
+    });
+}
+
+#[gpui::test]
+fn queued_f9_from_floating_code_cannot_replace_a_new_transport(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let (player, token) = child.update(|window, cx| {
+        assert!(window.is_action_available(&crate::RenderStopProject, cx));
+        assert!(window.dispatch_keystroke(gpui::Keystroke::parse("f9").unwrap(), cx));
+        let player = shell.read(cx).player.clone();
+        let pending = player.update(cx, |player, cx| {
+            cx.notify();
+            player.prepare()
+        });
+        (player, pending)
+    });
+    child.run_until_parked();
+    assert!(cx.read(|cx| player.read(cx).preparing()));
+    assert!(!token.load(Ordering::Acquire));
+}
+
+#[gpui::test]
 fn save_keeps_the_caret_in_the_replaced_floating_score_buffer(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
     let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));

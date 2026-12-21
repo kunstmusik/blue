@@ -49,9 +49,11 @@ gpui::actions!(
         ImportOrcSco,
         ImportMidiFile,
         OpenDemo,
+        CloseProject,
         CloseWindow,
         SaveAsProject,
         ToggleCsd,
+        RenderStopProject,
         AuditionScoreObjects,
         ToggleFollow,
         ToggleFollowOnStart,
@@ -182,6 +184,16 @@ fn bind_actions(cx: &mut App) {
             None,
         ),
         KeyBinding::new(RUN_KEY, ToggleCsd, None),
+        KeyBinding::new("f9", RenderStopProject, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-l"
+            } else {
+                "ctrl-l"
+            },
+            ToggleLoop,
+            None,
+        ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-shift-a"
@@ -204,6 +216,15 @@ fn bind_actions(cx: &mut App) {
         KeyBinding::new(new, NewProject, None),
         KeyBinding::new(open, OpenProject, None),
         KeyBinding::new(close, CloseWindow, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-w"
+            } else {
+                "ctrl-shift-w"
+            },
+            CloseProject,
+            None,
+        ),
         KeyBinding::new(save, SaveProject, None),
         KeyBinding::new(save_as, SaveAsProject, None),
         KeyBinding::new(apply, ApplyProject, None),

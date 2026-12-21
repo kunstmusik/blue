@@ -431,7 +431,7 @@ layer group sources and library references are separate.
 
 Choose **Test** in GenericScore, PianoRoll, PatternObject, PolyObject, Machine, JMask or Tracker to inspect generated score text without starting playback. GenericScore and JMask also accept **Cmd/Ctrl+T**. Tracker keeps its Tie shortcut. Scripted objects need their authorized runtimes. External Test reports that commands are unavailable.
 
-Select SoundObjects in the Score and choose **Playback → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. A selection inside a scaled or repeated parent keeps its timeline timing. Stop active playback and release live input first. If Project Audio is idle, you can choose **Render separately** to let audition use the device. Project Audio resumes after the audition finishes if the project is still current. **Stop** keeps it off. A single Track AudioClip can also be auditioned with an authorized recording. Pattern layer sources remain unavailable for this command.
+Select SoundObjects in the Score and choose **Project → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. A selection inside a scaled or repeated parent keeps its timeline timing. Stop active playback and release live input first. If Project Audio is idle, you can choose **Render separately** to let audition use the device. Project Audio resumes after the audition finishes if the project is still current. **Stop** keeps it off. A single Track AudioClip can also be auditioned with an authorized recording. Pattern layer sources remain unavailable for this command.
 
 For individual notes, turn on **Project Audio** and press a pitch in the Piano Roll header. Release the pointer or press Escape to end the note. This requires an instrument available to Project Audio.
 
@@ -615,12 +615,15 @@ PolyObjects show local beats and leave the project range alone.
 The transport groups Previous Marker, Next Marker, Rewind, Play, Stop,
 Follow (**F**) and Loop on the left. The marker buttons fall back to the
 beginning and end of the score. Rewind clears the selection and returns to
-beat zero. Use the **Playback** menu when high zoom hides a control.
-**Project Audio** and **All Notes Off** are disabled until shared engine
-sessions and Blue Live are available.
+beat zero. Use the **Project** menu when high zoom hides a control.
+With Score focused, use `[` and `]` for previous and next marker.
+Cmd/Ctrl+L toggles Loop. Shift+Cmd/Ctrl+W closes the owning project,
+including from a floating panel. Cmd/Ctrl+W closes the current window.
 
 - **Play** starts the committed range. **Stop** also cancels pending generation.
   Cmd+R on macOS or Ctrl+R elsewhere toggles playback.
+  F9 starts, joins or stops project playback and resumes a paused run.
+  Pending starts and disk renders ignore F9.
 - **Follow** keeps the orange playhead in view. Toggle it with Cmd+Shift+F or
   Ctrl+Shift+F. This setting belongs to the window.
 - **Loop** starts a fresh pass after a natural completion with positive progress

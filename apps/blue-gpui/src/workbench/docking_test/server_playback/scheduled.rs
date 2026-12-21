@@ -343,6 +343,16 @@ fn toolbar_pauses_parks_and_replays_the_same_powered_owner(cx: &mut TestAppConte
     let replay = wait(cx, Playing);
     assert_eq!(replay.0, owner);
     assert_ne!(replay.1, token);
+    click_transport(cx, "blue-play");
+    assert_eq!(wait(cx, Paused).1, replay.1);
+    cx.simulate_keystrokes("f9");
+    assert_eq!(wait(cx, Playing).1, replay.1);
+    cx.simulate_keystrokes("f9");
+    assert_eq!(wait(cx, Parked).0, owner);
+    cx.simulate_keystrokes("f9");
+    let via_f9 = wait(cx, Playing);
+    assert_eq!(via_f9.0, owner);
+    assert_ne!(via_f9.1, replay.1);
     click_transport(cx, "blue-audio");
     assert_eq!(&fs::read(pcm).unwrap()[..8], b"BLUEMAST");
 }

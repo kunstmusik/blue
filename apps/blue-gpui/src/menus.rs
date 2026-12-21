@@ -13,10 +13,10 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-pub(crate) const PLAYBACK_MENU: &str = "Playback";
+pub(crate) const PROJECT_MENU: &str = "Project";
 pub(crate) const FOLLOW_ON_START: &str = "Enable follow playback on render start";
-pub(crate) const FOLLOW_PLAYBACK: &str = "Follow Playback";
-pub(crate) const LOOP_RENDERING: &str = "Loop Rendering";
+pub(crate) const FOLLOW_PLAYBACK: &str = "Follow playback by scrolling score";
+pub(crate) const LOOP_RENDERING: &str = "Toggle Loop Rendering";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PlaybackChecks {
@@ -55,11 +55,11 @@ pub(crate) fn sync_native(checks: PlaybackChecks, cx: &mut App) {
     }
 }
 
-pub(crate) fn application() -> [Menu; 10] {
+pub(crate) fn application() -> [Menu; 9] {
     with_checks(PlaybackChecks::default())
 }
 
-fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
+fn with_checks(checks: PlaybackChecks) -> [Menu; 9] {
     [
         Menu::new("Blue").items([
             MenuItem::action("About Blue", crate::ShowAbout),
@@ -83,12 +83,6 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
             MenuItem::action("Apply Project Edits", crate::ApplyProject),
             MenuItem::action("Discard Draft", crate::DiscardProject),
         ]),
-        Menu::new("Project").items([
-            MenuItem::action("Generate CSD to Screen", crate::ShowDiskCsd),
-            MenuItem::action("Generate Realtime CSD to Screen", crate::ShowRealtimeCsd),
-            MenuItem::action("Generate CSD to File", crate::ExportGeneratedCsd),
-            MenuItem::action("Add Marker", crate::AddMarker),
-        ]),
         Menu::new("View").items([
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
@@ -100,20 +94,27 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
             MenuItem::action("Toggle Bottom Dock", crate::ToggleBottomDock),
             MenuItem::action("Toggle Right Dock", crate::ToggleRightDock),
         ]),
-        Menu::new(PLAYBACK_MENU).items([
+        Menu::new(PROJECT_MENU).items([
+            MenuItem::action("Generate CSD to Screen", crate::ShowDiskCsd),
+            MenuItem::action("Generate Realtime CSD to Screen", crate::ShowRealtimeCsd),
+            MenuItem::action("Generate CSD to File", crate::ExportGeneratedCsd),
+            MenuItem::action("Render/Stop Project", crate::RenderStopProject),
             MenuItem::action("Play, Pause, Resume or Stop", crate::ToggleCsd),
             MenuItem::action("Audition ScoreObjects", crate::AuditionScoreObjects),
             MenuItem::separator(),
-            MenuItem::action("Previous Marker", crate::PreviousMarker),
-            MenuItem::action("Next Marker", crate::NextMarker),
-            MenuItem::action("Rewind to Start", crate::Rewind),
             MenuItem::action(FOLLOW_PLAYBACK, crate::ToggleFollow).checked(checks.follow),
             MenuItem::action(FOLLOW_ON_START, crate::ToggleFollowOnStart)
                 .checked(checks.follow_on_start),
-            MenuItem::action(LOOP_RENDERING, crate::ToggleLoop).checked(checks.looping),
             MenuItem::separator(),
-            MenuItem::action("Edit Tempo Map…", crate::EditTempoMap),
-            MenuItem::action("Edit Time Signature Map…", crate::EditMeterMap),
+            MenuItem::action("Navigate to Next Marker", crate::NextMarker),
+            MenuItem::action("Navigate to Previous Marker", crate::PreviousMarker),
+            MenuItem::action("Rewind to Start", crate::Rewind),
+            MenuItem::separator(),
+            MenuItem::action("Edit Tempo Map...", crate::EditTempoMap),
+            MenuItem::action("Edit Time Signature Map...", crate::EditMeterMap),
+            MenuItem::action("Add Marker", crate::AddMarker),
+            MenuItem::separator(),
+            MenuItem::action(LOOP_RENDERING, crate::ToggleLoop).checked(checks.looping),
         ]),
         Menu::new("Script").items([
             MenuItem::action(
@@ -207,13 +208,12 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
     for (index, id, title) in [
         (1, "blue-file", "File"),
         (2, "blue-edit", "Edit"),
-        (3, "blue-project", "Project"),
-        (4, "blue-view", "View"),
-        (5, "blue-playback", PLAYBACK_MENU),
-        (6, "blue-script", "Script"),
-        (7, "blue-tools", "Tools"),
-        (8, "blue-window", "Window"),
-        (9, "blue-help", "Help"),
+        (3, "blue-view", "View"),
+        (4, "blue-project", PROJECT_MENU),
+        (5, "blue-script", "Script"),
+        (6, "blue-tools", "Tools"),
+        (7, "blue-window", "Window"),
+        (8, "blue-help", "Help"),
     ] {
         let title = if compact { "Menu" } else { title };
         let commands = commands.clone();

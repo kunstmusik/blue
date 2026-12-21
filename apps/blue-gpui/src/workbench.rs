@@ -848,6 +848,20 @@ impl Workbench {
         crate::window_content_id(window, cx) == Some(cx.entity_id())
     }
 
+    // A detached editor can route a shortcut through the main frame while a
+    // different frame still owns a modal draft. Check at command delivery.
+    fn project_has_modal(&self, window: &mut Window, cx: &mut App) -> bool {
+        window.has_active_dialog(cx)
+            || self.control_frames().into_iter().any(|handle| {
+                handle != window.window_handle()
+                    && handle
+                        .update(cx, |_, sibling, cx| {
+                            !self.owns_control_frame(sibling, cx) || sibling.has_active_dialog(cx)
+                        })
+                        .unwrap_or(true)
+            })
+    }
+
     fn owns_project_window(&self, window: &Window, cx: &Context<Self>) -> bool {
         Self::owns_window(window, cx) || self.frames.owns_content(window, cx)
     }
@@ -1589,6 +1603,11 @@ impl Render for Workbench {
                     this.import_midi(window, cx);
                 }))
             })
+            .when(self.can_close_project(), |el| {
+                el.on_action(cx.listener(|this, _: &crate::CloseProject, window, cx| {
+                    this.close_project(window, cx);
+                }))
+            })
             .on_action(cx.listener(|this, _: &crate::CloseWindow, window, cx| {
                 this.close(window, cx);
             }))
@@ -1700,6 +1719,15 @@ impl Render for Workbench {
             .when(self.can_toggle_playback(cx), |el| {
                 el.on_action(
                     cx.listener(|this, _: &ToggleCsd, window, cx| this.toggle_csd(window, cx)),
+                )
+            })
+            .when(self.render_stop_request(cx).is_some(), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &crate::RenderStopProject, window, cx| {
+                        if let Some(request) = this.render_stop_request(cx) {
+                            this.render_stop(request, window, cx);
+                        }
+                    }),
                 )
             })
             .when(editable, |el| {

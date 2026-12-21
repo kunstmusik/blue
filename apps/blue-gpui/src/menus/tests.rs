@@ -104,11 +104,11 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
             },
         ),
         (
-            "blue-playback",
+            "blue-project",
             if compact {
-                "up up up up up up enter"
+                "up up up up up up up enter"
             } else {
-                "up enter"
+                "down enter"
             },
         ),
         (
@@ -300,7 +300,7 @@ fn native_checks_update_without_reinstalling_menus(cx: &mut TestAppContext) {
             let menus = cx.get_menus().unwrap();
             let playback = menus
                 .iter()
-                .find(|menu| menu.name == super::PLAYBACK_MENU)
+                .find(|menu| menu.name == super::PROJECT_MENU)
                 .unwrap();
             let checked = |label: &str| {
                 playback

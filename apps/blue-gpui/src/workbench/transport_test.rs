@@ -127,6 +127,76 @@ fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn score_marker_and_loop_shortcuts_keep_character_input_local(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    let range = |cx: &App| project.read(cx).transport().unwrap().patch.range;
+    view.update(|window, cx| {
+        shell
+            .read(cx)
+            .timeline
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .surface_focus()
+            .focus(window, cx);
+    });
+    view.run_until_parked();
+    view.simulate_keystrokes("]");
+    assert_eq!(cx.read(range).start, 1.);
+    view.simulate_keystrokes("]");
+    assert_eq!(cx.read(range).start, 3.);
+    view.simulate_keystrokes("[");
+    assert_eq!(cx.read(range).start, 1.);
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-l"
+    } else {
+        "ctrl-l"
+    });
+    assert!(cx.read(range).looping);
+
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    let draft = view.update(|window, cx| {
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        draft
+    });
+    view.run_until_parked();
+    let before = cx.read(range);
+    view.simulate_keystrokes("[ ]");
+    assert_eq!(cx.read(|cx| draft.read(cx).value().to_string()), "[]");
+    assert_eq!(cx.read(range), before);
+}
+
+#[gpui::test]
+fn f9_keeps_pending_preparation_and_shift_f9_distinct(cx: &mut TestAppContext) {
+    let (_dir, shell, _project, mut view) = setup(cx);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let token = view.update(|window, cx| {
+        for (action, shift) in [
+            (&crate::RenderStopProject as &dyn gpui::Action, false),
+            (&crate::RenderAndPlay, true),
+        ] {
+            assert!(window.bindings_for_action(action).iter().any(|binding| {
+                let keys = binding.keystrokes();
+                keys.len() == 1 && keys[0].key() == "f9" && keys[0].modifiers().shift == shift
+            }));
+        }
+        player.update(cx, |p, cx| {
+            cx.notify();
+            p.prepare()
+        })
+    });
+    view.run_until_parked();
+    view.simulate_keystrokes("f9");
+    assert!(!token.load(Ordering::Acquire));
+    assert!(cx.read(|cx| player.read(cx).preparing()));
+}
+
+#[gpui::test]
 fn cancelled_save_as_restores_loop_after_redraw(cx: &mut TestAppContext) {
     let (_dir, _shell, project, mut view) = setup(cx);
     let looping = |cx: &App| project.read(cx).transport().unwrap().patch.range.looping;
@@ -379,8 +449,8 @@ fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
             p.prepare()
         })
     });
-    for label in ["Previous Marker", "Rewind to Start"] {
-        menu(&mut view, "Playback", label);
+    for label in ["Navigate to Previous Marker", "Rewind to Start"] {
+        menu(&mut view, "Project", label);
         assert_eq!(cx.read(patch), initial);
         assert!(!token.load(Ordering::Acquire));
     }
@@ -389,8 +459,8 @@ fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
         editor.update(cx, |e, cx| e.set_value("i1 0 1 222", window, cx));
     });
     view.run_until_parked();
-    for label in ["Next Marker", "Loop Rendering"] {
-        menu(&mut view, "Playback", label);
+    for label in ["Navigate to Next Marker", "Toggle Loop Rendering"] {
+        menu(&mut view, "Project", label);
         assert_eq!(cx.read(patch), initial);
         assert!(cx.read(|cx| project.read(cx).pending(cx)));
         assert!(!token.load(Ordering::Acquire));
@@ -398,17 +468,17 @@ fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
     menu(&mut view, "Edit", "Discard Draft");
     assert!(!cx.read(|cx| project.read(cx).pending(cx)));
     assert!(!token.load(Ordering::Acquire));
-    menu(&mut view, "Playback", "Next Marker");
+    menu(&mut view, "Project", "Navigate to Next Marker");
     assert_eq!(cx.read(patch).range.start, 1.);
     assert!(token.load(Ordering::Acquire));
-    menu(&mut view, "Playback", "Rewind to Start");
+    menu(&mut view, "Project", "Rewind to Start");
     assert_eq!(cx.read(patch).range, initial.range);
 }
 
 #[gpui::test]
 fn add_marker_uses_the_render_start_or_displayed_clock(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx);
-    menu(&mut view, "Playback", "Next Marker");
+    menu(&mut view, "Project", "Navigate to Next Marker");
     menu(&mut view, "Project", "Add Marker");
     let last = || {
         cx.read(|cx| {
@@ -474,7 +544,7 @@ fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppCont
     assert!(view.debug_bounds("output-status").is_some());
     menu(&mut view, "View", "Toggle Bottom Dock");
     assert!(!open(Bottom));
-    menu(&mut view, "Playback", "Next Marker");
+    menu(&mut view, "Project", "Navigate to Next Marker");
     assert_eq!(
         cx.read(|cx| project.read(cx).transport().unwrap().patch.range.start),
         1.

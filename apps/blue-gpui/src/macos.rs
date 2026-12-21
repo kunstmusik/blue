@@ -1,7 +1,7 @@
 //! AppKit integration for native menu state and the Dock Quit guard.
 use crate::{
     Workbench,
-    menus::{PLAYBACK_MENU, PlaybackChecks},
+    menus::{PROJECT_MENU, PlaybackChecks},
 };
 use gpui_kit::AsyncApp;
 use objc2::{
@@ -19,7 +19,7 @@ pub(crate) fn sync_playback_checks(checks: PlaybackChecks) {
     let application = NSApplication::sharedApplication(main_thread);
     let Some(playback) = application
         .mainMenu()
-        .and_then(|menu| menu.itemWithTitle(&NSString::from_str(PLAYBACK_MENU)))
+        .and_then(|menu| menu.itemWithTitle(&NSString::from_str(PROJECT_MENU)))
         .and_then(|item| item.submenu())
     else {
         return;

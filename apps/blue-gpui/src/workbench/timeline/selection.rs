@@ -420,6 +420,26 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let modifiers = event.keystroke.modifiers;
+        let active_gesture = self.placement.is_some()
+            || self.layer_activity.is_some()
+            || self.marker_activity.is_some();
+        if !modifiers.modified() && !active_gesture && self.placement_focus.is_focused(window) {
+            let action: Option<Box<dyn Action>> = match event.keystroke.key.as_str() {
+                "[" => Some(Box::new(crate::PreviousMarker)),
+                "]" => Some(Box::new(crate::NextMarker)),
+                _ => None,
+            };
+            if let Some(action) = action {
+                cx.stop_propagation();
+                let focus = self.placement_focus.clone();
+                window.defer(cx, move |window, cx| {
+                    if focus.is_focused(window) {
+                        window.dispatch_action(action, cx);
+                    }
+                });
+                return;
+            }
+        }
         if self.track_copy_focus.is_focused(window) {
             if self.placement_mode()
                 && self.curve_host(window, cx)
@@ -442,12 +462,7 @@ impl Timeline {
         }
         // Marker and layer fields also live in this pane. Only the score
         // surface itself owns these shortcuts.
-        if !self.placement_mode()
-            || !self.placement_focus.is_focused(window)
-            || self.placement.is_some()
-            || self.layer_activity.is_some()
-            || self.marker_activity.is_some()
-        {
+        if !self.placement_mode() || !self.placement_focus.is_focused(window) || active_gesture {
             return;
         }
         let request = match (modifiers.secondary(cx), event.keystroke.key.as_str()) {

@@ -164,13 +164,30 @@ pub(super) struct FrameRoute {
 
 impl FrameRoute {
     pub(super) fn defer(&self, action: Box<dyn Action>, cx: &mut App) {
+        let render_stop = if action.as_any().is::<crate::RenderStopProject>() {
+            let Some(request) = self
+                .owner
+                .upgrade()
+                .and_then(|owner| owner.read(cx).render_stop_request(cx))
+            else {
+                return;
+            };
+            Some(request)
+        } else {
+            None
+        };
         let route = self.clone();
         // A reveal may target this same frame. Release its window before
         // dispatch so the destination is free to update and activate it.
-        cx.defer(move |cx| route.dispatch(action.as_ref(), cx));
+        cx.defer(move |cx| route.dispatch(action.as_ref(), render_stop, cx));
     }
 
-    fn dispatch(self, action: &dyn Action, cx: &mut App) {
+    fn dispatch(
+        self,
+        action: &dyn Action,
+        render_stop: Option<super::transport::RenderStopRequest>,
+        cx: &mut App,
+    ) {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -190,7 +207,9 @@ impl FrameRoute {
             if window_content_id(window, cx) != Some(owner.entity_id()) {
                 return;
             }
-            if action.as_any().is::<crate::CloseWindow>() {
+            if let Some(request) = render_stop {
+                owner.update(cx, |owner, cx| owner.render_stop(request, window, cx));
+            } else if action.as_any().is::<crate::CloseWindow>() {
                 owner.update(cx, |owner, cx| {
                     if effect {
                         owner.close_effect(self.frame, window, cx)
@@ -261,6 +280,7 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
             owner.can_reset_console(super::PanelKey::PythonConsole, cx),
             Box::new(crate::ReinitializeJython),
         ),
+        (owner.can_close_project(), Box::new(crate::CloseProject)),
         (history.is_some(), Box::new(SaveProject)),
         (history.is_some(), Box::new(SaveAsProject)),
         (owner.can_export_project(cx), Box::new(crate::RenderToDisk)),
@@ -289,6 +309,10 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         (pending, Box::new(ApplyProject)),
         (pending, Box::new(DiscardProject)),
         (owner.can_toggle_playback(cx), Box::new(ToggleCsd)),
+        (
+            owner.render_stop_request(cx).is_some(),
+            Box::new(crate::RenderStopProject),
+        ),
         (
             owner.can_audition(cx),
             Box::new(crate::AuditionScoreObjects),

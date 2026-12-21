@@ -6,7 +6,7 @@ use gpui_kit::{component::WindowExt, *};
 pub(crate) use sources::{Prepared, Request, open_source, show_examples};
 use std::{future::Future, path::PathBuf};
 
-fn items() -> [MenuItem; 17] {
+fn items() -> [MenuItem; 18] {
     [
         MenuItem::action("New Project", crate::NewProject),
         MenuItem::action("Open for Editing…", crate::OpenProject),
@@ -24,6 +24,7 @@ fn items() -> [MenuItem; 17] {
         MenuItem::action("Render to Disk and Play", crate::RenderAndPlay),
         MenuItem::action("Render to Disk and Open", crate::RenderAndOpen),
         MenuItem::separator(),
+        MenuItem::action("Close Project", crate::CloseProject),
         MenuItem::action("Close Window", crate::CloseWindow),
     ]
 }
@@ -157,6 +158,20 @@ impl Workbench {
             Playback::Editor(s, _) | Playback::SourceOnly(s) => {
                 s.update(cx, |s, cx| s.should_close(window, cx))
             }
+        }
+    }
+
+    pub(super) fn can_close_project(&self) -> bool {
+        matches!(self.playback, Playback::Project(_))
+    }
+
+    pub(super) fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_close_project()
+            && Self::owns_window(window, cx)
+            && !self.project_has_modal(window, cx)
+        {
+            window.activate_window();
+            self.close(window, cx);
         }
     }
 
