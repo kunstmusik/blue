@@ -201,3 +201,9 @@ Across Phases 166–170, full desktop verification passed with 1,255 ordinary te
 All three opt-in Freeze tests passed with the same engine, including batch rollback, stale completion and the retained Frozen playback WAV.
 
 The opt-in AIFF and Freeze regressions passed. Review tightened AIFF chunk validation, normalized the staging suffix and corrected format-independent diagnostics.
+
+## Phase 173 Live Balance Output
+
+Read Electron's runtime-parameter-sync.ts and the existing GPUI binding and history paths. The opt-in desktop test uses the actual Blue Engine and Csound 7 with paced null audio. It measures stereo PCM through ordinary project Play before editing Balance, hard right, Undo to center, Redo, refusal of an out-of-range value, and a separate replay. At hard right the left energy is below 0.1% of right. Center and Undo retain signal in both channels. Refusal keeps the hard-right audio, and replay stays right. The test passed with 44.1 kHz output using the local debug engine.
+
+The workflow qualifies typed Balance position commands and recorded PCM. Pointer gestures, pan mode/law/boost, other replacement types, live pre-fader sends, parameterized effects, combined routing and physical output remain open.

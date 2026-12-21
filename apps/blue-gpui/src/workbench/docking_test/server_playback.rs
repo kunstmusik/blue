@@ -781,3 +781,127 @@ outs aTone, aTone * 0.5</instrumentText>
         }
     }
 }
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn live_pan_history_and_rejected_value_reach_pcm_and_replay(cx: &mut TestAppContext) {
+    use blue_data::project::{MixerChannelKind, MixerEdit, MixerPanControl, ProjectOperation};
+
+    let xml = STUDY.replace("<mixer>", "<mixer panningEnabled=\"true\">");
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("pan.pcm");
+    let player = capture(&shell, cx, &pcm);
+    let source = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .mixer_channel_id_at(MixerChannelKind::Source, Some(0))
+            .unwrap()
+    });
+    let wait = |cx: &mut VisualTestContext, target: f64| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            drive(cx);
+            let (active, elapsed, log) = cx.update(|_, cx| {
+                let p = player.read(cx);
+                (p.active(), p.elapsed(), p.messages())
+            });
+            assert!(
+                active && Instant::now() < deadline,
+                "waiting at {elapsed:?}: {log}"
+            );
+            if let Some(at) = elapsed
+                && at >= target
+            {
+                break at;
+            }
+        }
+    };
+    click_transport(cx, "blue-play");
+    wait(cx, 0.5);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            let doc = project.read(cx).history().unwrap().document();
+            let op = ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetPanValue {
+                target: source.clone(),
+                control: MixerPanControl::Position,
+                value: 1.,
+            }));
+            assert!(shell.apply_project_command(op.into(), window, cx));
+        })
+    });
+    wait(cx, 1.5);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Undo, window, cx));
+        })
+    });
+    wait(cx, 2.5);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Redo, window, cx));
+        })
+    });
+    wait(cx, 3.5);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            let doc = project.read(cx).history().unwrap().document();
+            let op = ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetPanValue {
+                target: source.clone(),
+                control: MixerPanControl::Position,
+                value: 2.,
+            }));
+            assert!(!shell.apply_project_command(op.into(), window, cx));
+        })
+    });
+    let (status, log, _) = finish(&player, cx, 6.1);
+    assert_eq!(status, "Finished", "{log}");
+    let balance = |path: &Path, elapsed: f64| {
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(&bytes[..8], b"BLUEMAST");
+        assert_eq!(
+            u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+            RATE as u32
+        );
+        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+        let first = 16 + ((elapsed - 0.05) * RATE as f64).round() as usize * 16;
+        let mut energy = [0.; 2];
+        for frame in bytes[first..first + RATE / 10 * 16].as_chunks::<16>().0 {
+            for (sum, sample) in energy.iter_mut().zip(frame.as_chunks::<8>().0) {
+                let value = f64::from_le_bytes(*sample);
+                assert!(value.is_finite());
+                *sum += value * value;
+            }
+        }
+        energy
+    };
+    let centered = balance(&pcm, 0.3);
+    assert!(centered[0] > 1. && centered[1] > 0.1, "{centered:?}");
+    let right = balance(&pcm, 1.2);
+    assert!(right[1] > 0.1 && right[0] < right[1] * 0.001, "{right:?}");
+    let restored = balance(&pcm, 2.2);
+    assert!(restored[0] > 1. && restored[1] > 0.1, "{restored:?}");
+    for at in [3.2, 4.2] {
+        let right = balance(&pcm, at);
+        assert!(right[1] > 0.1 && right[0] < right[1] * 0.001, "{right:?}");
+    }
+    let replay = dir.path().join("pan-replay.pcm");
+    capture(&shell, cx, &replay);
+    click_transport(cx, "blue-play");
+    let (status, log, _) = finish(&player, cx, 6.1);
+    assert_eq!(status, "Finished", "{log}");
+    let right = balance(&replay, 0.5);
+    assert!(right[1] > 0.1 && right[0] < right[1] * 0.001, "{right:?}");
+}
