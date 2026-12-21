@@ -256,6 +256,107 @@ mod tests {
     }
 
     #[test]
+    fn standalone_preview_stages_only_validated_audio_and_survives_source_replacement() {
+        let root = Directory::new();
+        let staging = Directory::new();
+        let filename = if cfg!(windows) {
+            "my sample.wav"
+        } else {
+            "my \"sample\".wav"
+        };
+        let path = root.0.join(filename);
+        let mut original = stereo_wav();
+        original[4..8].copy_from_slice(&56_u32.to_le_bytes());
+        original.splice(12..12, b"JUNK\x04\0\0\0test".iter().copied());
+        fs::write(&path, &original).unwrap();
+
+        let preview = crate::prepare_audio_preview(&path, &staging.0, Default::default()).unwrap();
+        assert_eq!(preview.bytes, original.len() as u64);
+        assert_eq!(preview.sample_rate, 4);
+        assert_eq!(preview.waveform.duration_seconds, 0.5);
+        assert_eq!(
+            preview.waveform.channels[1],
+            vec![(0.5, 0.5), (-0.25, -0.25)]
+        );
+        fs::write(&path, b"replaced").unwrap();
+        assert_eq!(
+            fs::read(staging.0.join(crate::AUDIO_PREVIEW_WAV)).unwrap(),
+            stereo_wav()
+        );
+    }
+
+    #[test]
+    fn standalone_preview_rejects_compressed_input_and_cancellation() {
+        let root = Directory::new();
+        let staging = Directory::new();
+        let path = root.0.join("compressed.wav");
+        let mut wav = stereo_wav();
+        wav[20..22].copy_from_slice(&6_u16.to_le_bytes());
+        fs::write(&path, wav).unwrap();
+        assert_eq!(
+            crate::prepare_audio_preview(&path, &staging.0, Default::default())
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            crate::prepare_audio_preview(
+                &path,
+                &staging.0,
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))
+            )
+            .err()
+            .unwrap()
+            .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(!staging.0.join(crate::AUDIO_PREVIEW_WAV).exists());
+    }
+
+    #[test]
+    fn standalone_preview_rejects_nonfinite_samples_outside_the_waveform_scan() {
+        let root = Directory::new();
+        let path = root.0.join("float.wav");
+
+        for (bits, nonfinite) in [
+            (32_u16, f32::NAN.to_le_bytes().to_vec()),
+            (32, f32::NEG_INFINITY.to_le_bytes().to_vec()),
+            (64, f64::NAN.to_le_bytes().to_vec()),
+            (64, f64::INFINITY.to_le_bytes().to_vec()),
+        ] {
+            let staging = Directory::new();
+            let mut wav = stereo_wav();
+            let payload = (MAX_SCAN_BYTES + READ_BYTES) as u32;
+            let frame_bytes = bits / 4;
+            wav.truncate(44);
+            wav[4..8].copy_from_slice(&(payload + 36).to_le_bytes());
+            wav[20..22].copy_from_slice(&3_u16.to_le_bytes());
+            wav[28..32].copy_from_slice(&(4 * u32::from(frame_bytes)).to_le_bytes());
+            wav[32..34].copy_from_slice(&frame_bytes.to_le_bytes());
+            wav[34..36].copy_from_slice(&bits.to_le_bytes());
+            wav[40..44].copy_from_slice(&payload.to_le_bytes());
+            // Place the invalid value in the right channel of the first frame.
+            // The larger payload forces the waveform scan to skip that frame.
+            wav.resize(44 + nonfinite.len(), 0);
+            wav.extend_from_slice(&nonfinite);
+            fs::write(&path, wav).unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(44 + u64::from(payload))
+                .unwrap();
+
+            let error = crate::prepare_audio_preview(&path, &staging.0, Default::default())
+                .err()
+                .expect("non-finite samples must prevent preview");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("non-finite WAV samples"));
+        }
+    }
+
+    #[test]
     fn reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant() {
         let root = Directory::new();
         let path = root.0.join("sample.wav");

@@ -35,12 +35,15 @@ pub(crate) mod sound_object_editor;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 mod arrangement;
+mod audio_player;
 mod blue_live;
 mod bsb;
 mod effects;
+mod file_manager;
 pub(crate) mod files;
 mod keyboard;
 mod markers_panel;
+mod media_tools;
 mod midi;
 mod midi_import;
 mod mixer;
@@ -49,6 +52,7 @@ mod opcode_drafts;
 mod opcodes;
 mod orchestra;
 mod scratch_pad;
+mod soundfont_viewer;
 mod undo_history;
 use crate::style::unit;
 use orchestra::Orchestra;
@@ -245,6 +249,7 @@ enum EditOwner<'a> {
 
 pub struct Workbench {
     main_window: AnyWindowHandle,
+    media_tools: Option<media_tools::MediaTools>,
     frames: frames::Frames,
     preferences: preferences::Preferences,
     extents: [DockExtent; 3],
@@ -662,6 +667,9 @@ impl Workbench {
                 cx,
             ));
         }
+        let media_tools = timeline.is_some().then(|| {
+            media_tools::MediaTools::install(&mut right, &mut bottom, window.window_handle(), cx)
+        });
         let groups = [
             (DockPlacement::Center, center),
             (DockPlacement::Right, right),
@@ -707,6 +715,7 @@ impl Workbench {
         }
         let mut this = Self {
             main_window: window.window_handle(),
+            media_tools,
             frames: Default::default(),
             preferences: Default::default(),
             extents: Self::default_extents(&playback, cx),

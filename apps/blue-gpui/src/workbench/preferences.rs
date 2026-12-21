@@ -44,6 +44,7 @@ pub(super) struct Preferences {
     restoring: bool,
     reveal: std::cell::Cell<Option<PanelId>>,
     focus: std::cell::Cell<Option<PanelId>>,
+    pub(super) focus_file: Option<std::path::PathBuf>,
     last: Option<Layout>,
 }
 
@@ -437,7 +438,8 @@ impl Workbench {
         if let Some(id) = self.preferences.focus.take()
             && let Some(pane) = self.pane_by_id(id)
         {
-            self.activate_panel(pane.read(cx).key, window, cx);
+            let file = self.preferences.focus_file.take();
+            self.activate_panel_with_file(pane.read(cx).key, file, window, cx);
         }
     }
 
@@ -503,6 +505,7 @@ impl Workbench {
         self.preferences.restoring = false;
         self.preferences.reveal.set(None);
         self.preferences.focus.set(None);
+        self.preferences.focus_file = None;
         self.layout(window, cx);
         if self.preferences.ready {
             // Defaults depend on project contents. Preserve that distinction

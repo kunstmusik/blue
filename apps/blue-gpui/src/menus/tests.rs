@@ -180,6 +180,8 @@ fn window_menu_has_only_registered_commands() {
                 PanelKey::ScratchPad,
                 PanelKey::Properties,
                 PanelKey::Libraries,
+                PanelKey::AudioPlayer,
+                PanelKey::SoundFontViewer,
                 PanelKey::Markers,
                 PanelKey::UndoHistory,
                 PanelKey::MidiInput,
@@ -193,6 +195,7 @@ fn window_menu_has_only_registered_commands() {
                 PanelKey::Output,
                 PanelKey::Mixer,
                 PanelKey::VirtualKeyboard,
+                PanelKey::FileManager,
             ],
         ),
     ];

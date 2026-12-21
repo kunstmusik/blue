@@ -974,6 +974,7 @@ impl Workbench {
     }
 
     pub(super) fn reset_frames(&mut self, cx: &mut App) {
+        self.reset_media_tools(cx);
         self.frames.pending.clear();
         self.frames.restoring.clear();
         self.frames.closed.clear();

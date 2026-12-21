@@ -24,6 +24,9 @@ pub(crate) enum PanelKey {
     ScratchPad,
     Markers,
     UndoHistory,
+    AudioPlayer,
+    SoundFontViewer,
+    FileManager,
     MidiInput,
     VirtualKeyboard,
     Generated,
@@ -38,7 +41,7 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -56,10 +59,13 @@ impl PanelKey {
         Self::Output,
         Self::Mixer,
         Self::Libraries,
+        Self::AudioPlayer,
+        Self::SoundFontViewer,
         Self::Markers,
         Self::UndoHistory,
         Self::MidiInput,
         Self::VirtualKeyboard,
+        Self::FileManager,
         Self::ProjectSounds,
         Self::LibraryItem,
     ];
@@ -88,6 +94,9 @@ impl PanelKey {
             Self::BlueLive => "BlueLiveTopComponent",
             Self::Clips => "ClipsTopComponent",
             Self::ScratchPad => "ScratchPadTopComponent",
+            Self::AudioPlayer => "AudioFilePlayerTopComponent",
+            Self::SoundFontViewer => "SoundFontViewerTopComponent",
+            Self::FileManager => "BlueFileManagerTopComponent",
             Self::Markers => "MarkersTopComponent",
             Self::UndoHistory => "UndoHistoryTopComponent",
             Self::MidiInput => "MidiInputPanelTopComponent",
@@ -116,6 +125,9 @@ impl PanelKey {
             Self::BlueLive => "Blue Live",
             Self::Clips => "Clips",
             Self::ScratchPad => "Scratch Pad",
+            Self::AudioPlayer => "Audio File Player",
+            Self::SoundFontViewer => "SoundFont Viewer",
+            Self::FileManager => "File Manager",
             Self::Markers => "Markers",
             Self::UndoHistory => "Undo History",
             Self::MidiInput => "MIDI Input",
@@ -147,15 +159,19 @@ impl PanelKey {
             | Self::Generated
             | Self::Source => DockPlacement::Center,
             Self::ScratchPad
+            | Self::AudioPlayer
+            | Self::SoundFontViewer
             | Self::Markers
             | Self::UndoHistory
             | Self::MidiInput
             | Self::Properties
             | Self::Libraries
             | Self::ProjectSounds => DockPlacement::Right,
-            Self::VirtualKeyboard | Self::ScoreEditor | Self::Output | Self::Mixer => {
-                DockPlacement::Bottom
-            }
+            Self::FileManager
+            | Self::VirtualKeyboard
+            | Self::ScoreEditor
+            | Self::Output
+            | Self::Mixer => DockPlacement::Bottom,
         }
     }
 
@@ -179,6 +195,9 @@ impl PanelKey {
                 | Self::Clips
                 | Self::Properties
                 | Self::Mixer
+                | Self::AudioPlayer
+                | Self::SoundFontViewer
+                | Self::FileManager
                 | Self::ScratchPad
                 | Self::Markers
                 | Self::UndoHistory
@@ -275,6 +294,9 @@ impl PanelKey {
                 }
             }
             Self::Clips
+            | Self::AudioPlayer
+            | Self::SoundFontViewer
+            | Self::FileManager
             | Self::UndoHistory
             | Self::MidiInput
             | Self::VirtualKeyboard
@@ -301,6 +323,9 @@ impl PanelKey {
             Self::BlueLive => Box::new(crate::ShowBlueLive),
             Self::Clips => Box::new(crate::ShowClips),
             Self::ScratchPad => Box::new(crate::ShowScratchPad),
+            Self::FileManager => Box::new(crate::ShowFileManager),
+            Self::AudioPlayer => Box::new(crate::ShowAudioPlayer),
+            Self::SoundFontViewer => Box::new(crate::ShowSoundFontViewer),
             Self::Markers => Box::new(crate::ShowMarkers),
             Self::UndoHistory => Box::new(crate::ShowUndoHistory),
             Self::MidiInput => Box::new(crate::ShowMidiInput),
@@ -378,6 +403,7 @@ impl Workbench {
         self.sync_drag_origins(cx);
         self.locations.remember(self.area.read(cx));
         self.retire_closed_libraries(cx);
+        self.sync_media_tools(cx);
         self.midi_presentation_changed(cx);
         self.cancel_keyboard(cx);
         self.score_panel_layout_changed(cx);
@@ -411,6 +437,16 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.activate_panel_with_file(key, None, window, cx);
+    }
+
+    pub(super) fn activate_panel_with_file(
+        &mut self,
+        key: PanelKey,
+        file: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.pane_for(key, cx) else {
             return;
         };
@@ -430,12 +466,18 @@ impl Workbench {
             }
         }
         let id = tab.entity_id().into();
-        if self.queue_reveal(id, true) || self.reveal_floating(id, true, cx) {
+        self.preferences.focus_file = None;
+        if self.queue_reveal(id, true) {
+            self.preferences.focus_file = file;
+            return;
+        }
+        if self.reveal_floating_with_file(id, true, file.clone(), cx) {
             return;
         }
         self.show_panel(id, window, cx);
         window.activate_window();
         self.focus_panel(id, window, cx);
+        self.load_panel_file(id, file, window, cx);
     }
 
     pub(super) fn focus_panel(&self, id: PanelId, window: &mut Window, cx: &mut App) {
@@ -461,6 +503,10 @@ impl Workbench {
                 .library_panels()
                 .map(|panels| panels.focus(key, window, cx)),
             (PanelKey::BlueLive, _) => self.blue_live.as_ref().map(|view| view.focus_handle(cx)),
+            (PanelKey::SoundFontViewer | PanelKey::FileManager, _) => self
+                .media_tools
+                .as_ref()
+                .and_then(|tools| tools.focus(key, cx)),
             (PanelKey::VirtualKeyboard, _) => {
                 self.keyboard.as_ref().map(|view| view.focus_handle(cx))
             }
@@ -542,6 +588,16 @@ impl Workbench {
     // A child window may itself be dispatching the command. Defer until
     // both windows are available, then check that this is still its host.
     pub(super) fn reveal_floating(&self, id: PanelId, focus: bool, cx: &mut App) -> bool {
+        self.reveal_floating_with_file(id, focus, None, cx)
+    }
+
+    fn reveal_floating_with_file(
+        &self,
+        id: PanelId,
+        focus: bool,
+        file: Option<std::path::PathBuf>,
+        cx: &mut App,
+    ) -> bool {
         let Some((handle, area)) = self.frames.host(id) else {
             return false;
         };
@@ -579,7 +635,10 @@ impl Workbench {
                 });
                 if focus {
                     window.activate_window();
-                    owner.update(cx, |owner, cx| owner.focus_panel(id, window, cx));
+                    owner.update(cx, |owner, cx| {
+                        owner.focus_panel(id, window, cx);
+                        owner.load_panel_file(id, file, window, cx);
+                    });
                 }
             });
         });

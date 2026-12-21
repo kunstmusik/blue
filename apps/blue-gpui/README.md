@@ -576,6 +576,20 @@ The server reports processed audio frames. The device buffer can delay
 audible output relative to the playhead. See [engine setup](#play-audio)
 if a project or its meters cannot start.
 
+### Inspect recordings and SoundFonts
+
+In an editable project, choose **Window → Output → File Manager**. Expand a
+folder, save a favorite or refresh a listing. Double-click a WAV file to start
+an independent preview or an SF2 file to inspect its instruments and presets.
+Both tools are also available from **Window → Properties**.
+
+**Audio File Player** supports mono and stereo PCM or floating-point WAV.
+Use the waveform to seek. Pause and resume restart playback from the selected
+position. Loop can leave a gap between passes. Close the tab to stop the
+preview and release its temporary copy. Previewing a file grants no project
+access to its folder. **SoundFont Viewer** reads header data and supports
+copying values. It does not synthesize the selected preset.
+
 ### Use Scratch Pad and Undo History
 
 Open **Window → Properties → Scratch Pad** with F5 for multiline project notes.

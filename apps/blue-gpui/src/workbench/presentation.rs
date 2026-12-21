@@ -344,6 +344,7 @@ impl Workbench {
     ) {
         if self.rails.read(cx).open == Some(id) && self.settle_editor_drafts(window, cx) {
             self.release_rail(id, cx);
+            self.sync_media_tools(cx);
             self.notify_activity(id, false, cx);
             self.score_panel_layout_changed(cx);
         }

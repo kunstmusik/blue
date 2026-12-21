@@ -267,6 +267,7 @@ pub struct Player {
     #[cfg(test)]
     pub(crate) test_capture_path: Option<PathBuf>,
     position: Option<f64>,
+    finished_with_progress: bool,
     pending: Option<Arc<AtomicBool>>,
     // Only background workers lock this. A replay waits for the preceding
     // helper's teardown, including cancellation and reaping the child.
@@ -353,6 +354,10 @@ impl Player {
         self.position
     }
 
+    pub(crate) fn finished_with_progress(&self) -> bool {
+        self.finished_with_progress
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_elapsed(&mut self, seconds: Option<f64>) {
         self.position = seconds;
@@ -425,6 +430,7 @@ impl Player {
             self.test_meter_frame = None;
         }
         self.position = None;
+        self.finished_with_progress = false;
         if let Some(pending) = self.pending.take() {
             pending.store(true, Ordering::Release);
             self.outcome = Some("Stopped".into());
@@ -494,6 +500,7 @@ impl Player {
             return;
         }
         self.failed = false;
+        self.finished_with_progress = false;
         self.reset_messages();
         let meters = layout.map(|layout| (layout, next_run()));
         let launch = executable().and_then(|path| {
@@ -569,13 +576,15 @@ impl Player {
                 if pass.draining() {
                     return;
                 }
+                let complete_clock = pass.progress.seconds().is_some_and(|s| s > 0.)
+                    && pass.readers.iter().all(|reader| reader.is_finished());
                 if !exit.success() {
                     self.fail(format!("blue-engine exited with {exit}"));
                 } else if !run.looping {
+                    // A short run can report progress only after the last active poll.
+                    self.finished_with_progress = complete_clock;
                     self.outcome = Some("Finished".into());
-                } else if !pass.progress.seconds().is_some_and(|s| s > 0.)
-                    || pass.readers.iter().any(|r| !r.is_finished())
-                {
+                } else if !complete_clock {
                     self.fail("Loop stopped. No complete playback clock. Check the render range and update Blue Engine.".into());
                 } else {
                     let meters = pass.meters.as_ref().and_then(MeterPass::next);
@@ -760,6 +769,34 @@ mod tests {
             player.poll();
             assert!(!player.active() && player.failed, "{script}");
             assert_eq!(player.elapsed(), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_shot_final_clock_is_available_even_without_an_active_poll() {
+        for (script, finished_with_progress) in [
+            ("exit 0", false),
+            ("echo BLUE_PROGRESS 0", false),
+            ("echo BLUE_PROGRESS 1", true),
+            ("echo BLUE_PROGRESS 1; exit 1", false),
+        ] {
+            let mut player = fake_loop(script);
+            let run = player.run.as_mut().unwrap();
+            run.looping = false;
+            run.process.child.wait().unwrap();
+            for reader in run.process.readers.drain(..) {
+                reader.join().unwrap();
+            }
+            player.poll();
+            assert!(!player.active(), "{script}");
+            assert_eq!(
+                player.finished_with_progress(),
+                finished_with_progress,
+                "{script}"
+            );
+            player.stop();
+            assert!(!player.finished_with_progress());
         }
     }
 

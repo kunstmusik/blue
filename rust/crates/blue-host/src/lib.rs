@@ -1,20 +1,23 @@
 //! Native opt-in project host. One compilation owns all requested runtimes.
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
 pub mod engine;
+pub mod file_manager;
 mod java;
 pub mod libraries;
 mod media;
 #[cfg(feature = "physical-midi")]
 pub mod midi;
 pub mod midi_import;
+pub mod soundfont;
 use blue_data::project::{
     CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest, ProjectDocument,
     RenderCsdResult,
 };
 pub use java::{JavaConfig, test_python_instrument};
 pub use media::{
-    AudioWaveform, PreparedTrackMedia, TrackAudioFile, TrackMediaPreparationError, observe_audio,
-    prepare_track_media, read_track_waveform, select_track_audio,
+    AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedTrackMedia, TrackAudioFile,
+    TrackMediaPreparationError, observe_audio, prepare_audio_preview, prepare_track_media,
+    read_track_waveform, select_track_audio,
 };
 #[cfg(feature = "javascript")]
 use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};
