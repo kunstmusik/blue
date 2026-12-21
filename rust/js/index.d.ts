@@ -73,6 +73,10 @@ export interface ProjectBindings {
     detachedProjectSoundObjectXml(id: string): string;
     placedSoundObjectXml(target: string): string;
     applySelection(input: string): string;
+    noteProcessorChain(target: string): string;
+    noteProcessorCount(target: string): number;
+    noteProcessorPresets(): string;
+    applyNoteProcessors(patch: string): boolean;
     scoreObjectProperties(target: string): string;
     scoreObjectPropertiesTargets(): string;
     applyScoreObjectProperties(input: string): boolean;
@@ -943,6 +947,46 @@ export interface ScoreObjectTime {
   /** Local position or span in beats, even when authored in another unit. */
   beats: number;
   timeBase: ScoreObjectTimeBase;
+}
+
+export type NoteProcessorTarget =
+  | { kind: 'score' }
+  | { kind: 'group' | 'layer' | 'placement'; target: string };
+
+export type NoteProcessorTuning =
+  | { kind: 'embedded'; scale: MidiInputScale }
+  | { kind: 'external'; filename: string; baseFrequency?: number | null };
+
+export type NoteProcessor =
+  | {
+      kind: 'add' | 'multiply' | 'inversion' | 'pitchAdd' | 'pitchInversion';
+      field: number;
+      value: number;
+    }
+  | { kind: 'equals'; field: number; value: string }
+  | { kind: 'switch'; first: number; second: number }
+  | { kind: 'tuning'; field: number; tuning: NoteProcessorTuning }
+  | { kind: 'retrograde' }
+  | { kind: 'rotate'; index: number }
+  | { kind: 'subList'; start: number; end: number }
+  | { kind: 'python'; code: string };
+
+export interface NoteProcessorPreset {
+  name: string;
+  processors: NoteProcessor[];
+}
+
+export type NoteProcessorEdit = {
+  type: 'replace';
+  processors: NoteProcessor[];
+  savePreset?: string | null;
+};
+
+export interface NoteProcessorPatch {
+  document: string;
+  revision: number;
+  target: NoteProcessorTarget;
+  op: NoteProcessorEdit;
 }
 
 export interface ScoreObjectProperties {
@@ -1860,6 +1904,10 @@ export class BlueProject {
   detachedProjectSoundObjectXml(id: string): string;
   placedSoundObjectXml(target: string): string;
   applySelection(patch: SelectionPatch): SelectionChange | null;
+  noteProcessorChain(target: NoteProcessorTarget): NoteProcessor[];
+  noteProcessorCount(target: NoteProcessorTarget): number;
+  noteProcessorPresets(): NoteProcessorPreset[];
+  applyNoteProcessors(patch: NoteProcessorPatch): boolean;
   scoreObjectProperties(target: string): ScoreObjectProperties;
   scoreObjectPropertiesTargets(): ScoreObjectProperties[];
   applyScoreObjectProperties(patch: ScoreObjectPropertiesPatch): boolean;

@@ -402,6 +402,10 @@ Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the v
 
 Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load together. Apply commits both values. Escape discards the draft. Test reports that an external runtime is required. It does not execute the script or change runtime permissions.
 
+### Note processors
+
+Use the Root chevron or the N control on an eligible group or layer, or right-click a supported object and choose Edit Note Processors. Add and reorder rows to set generation order. Copy, Cut and Paste work across processor dialogs. Import appends an existing project preset. Save As stages a named preset. Save commits the chain and optional preset together. Cancel leaves both unchanged.
+
 ### Edit piano roll notes
 
 With the Notes grid focused, use **Cmd/Ctrl+=** or **Cmd/Ctrl+-** to change horizontal magnification and **Cmd/Ctrl+Down** or **Cmd/Ctrl+Up** to increase or decrease row height. These dimensions save with the roll and support Undo. Application zoom stays unchanged.

@@ -1,0 +1,317 @@
+use blue_data::project::{
+    ChangeKind, EditError, MidiInputScale, NoteProcessor as Processor, NoteProcessorEdit,
+    NoteProcessorKind, NoteProcessorPatch, NoteProcessorTarget as Target, NoteProcessorTuning,
+    ProjectDocument, ProjectOperation,
+};
+use serde_json::json;
+
+const PROJECT: &str = include_str!("../../../fixtures/targets.blue");
+
+fn load(xml: &str) -> ProjectDocument {
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(xml, "processors.blue", "processors");
+    assert!(report.ok, "{report:?}");
+    doc
+}
+
+fn xml(doc: &ProjectDocument) -> String {
+    doc.project().unwrap().checked_save_xml().unwrap()
+}
+
+fn patch(
+    doc: &ProjectDocument,
+    target: Target,
+    processors: Vec<Processor>,
+    save_preset: Option<&str>,
+) -> NoteProcessorPatch {
+    doc.note_processor_patch(
+        target,
+        NoteProcessorEdit::Replace {
+            processors,
+            save_preset: save_preset.map(str::to_owned),
+        },
+    )
+}
+
+fn add(value: f64) -> Processor {
+    Processor::Add { field: 4, value }
+}
+
+#[test]
+fn scopes_preserve_order_and_change_only_the_targeted_phrases() {
+    let mut doc = load(PROJECT);
+    let timeline = doc.keyed_score_timeline();
+    let group = &timeline[0];
+    let outer = &group.layers[0];
+    let group_target = Target::Group {
+        target: group.key.to_opaque_id(),
+    };
+    let layer_target = Target::Layer {
+        target: outer.key.to_opaque_id(),
+    };
+    let phrase = Target::Placement {
+        target: outer.objects[0].key.to_opaque_id(),
+    };
+    let nested_group = Target::Group {
+        target: outer.objects[1].key.to_opaque_id(),
+    };
+    let nested_phrase = Target::Placement {
+        target: outer.objects[1].layers[0].objects[0].key.to_opaque_id(),
+    };
+    let original = xml(&doc);
+    let chain = vec![
+        Processor::Multiply {
+            field: 4,
+            value: 2.,
+        },
+        add(10.),
+    ];
+    let first = doc
+        .submit(ProjectOperation::NoteProcessors(patch(
+            &doc,
+            phrase.clone(),
+            chain.clone(),
+            None,
+        )))
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.kind, ChangeKind::NoteProcessors);
+    assert_eq!(doc.note_processor_chain(&phrase).unwrap(), chain);
+    assert_eq!(doc.note_processor_count(&nested_phrase).unwrap(), 0);
+    let result = doc.to_csd().unwrap();
+    assert!(result.contains("\t890\t0.2"));
+    assert!(result.contains("\t550\t0.2"));
+
+    let scoped = [
+        (layer_target.clone(), 5.),
+        (nested_group.clone(), 7.),
+        (group_target.clone(), 11.),
+        (Target::Score, 13.),
+    ];
+    let mut history = vec![first];
+    for (target, delta) in &scoped {
+        let edit = patch(&doc, target.clone(), vec![add(*delta)], None);
+        history.push(
+            doc.submit(ProjectOperation::NoteProcessors(edit))
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(doc.note_processor_chain(target).unwrap(), [add(*delta)]);
+    }
+    assert_eq!(doc.note_processor_count(&phrase).unwrap(), 2);
+    assert_eq!(doc.note_processor_count(&nested_phrase).unwrap(), 0);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+    let saved = xml(&doc);
+    let reopened = load(&saved);
+    assert_eq!(reopened.to_csd().unwrap(), doc.to_csd().unwrap());
+    assert_eq!(xml(&reopened), saved);
+    for change in history.iter().rev() {
+        doc.replay(&change.inverse).unwrap();
+    }
+    assert_eq!(xml(&doc), original);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+}
+
+#[test]
+fn preset_save_and_chain_replace_publish_as_one_reversible_edit() {
+    let mut doc = load(PROJECT);
+    let baseline = doc.history_state();
+    let initial = xml(&doc);
+    let first = doc
+        .submit(ProjectOperation::NoteProcessors(patch(
+            &doc,
+            Target::Score,
+            vec![add(1.)],
+            Some("Bright"),
+        )))
+        .unwrap()
+        .unwrap();
+    let original = xml(&doc);
+    let same = patch(&doc, Target::Score, vec![add(1.)], Some("Bright"));
+    assert!(
+        doc.submit(ProjectOperation::NoteProcessors(same))
+            .unwrap()
+            .is_none()
+    );
+    let changed = doc
+        .submit(ProjectOperation::NoteProcessors(patch(
+            &doc,
+            Target::Score,
+            vec![add(2.)],
+            Some("Bright"),
+        )))
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.note_processor_presets()[0].processors, [add(2.)]);
+    let overwritten = doc.replay(&changed.inverse).unwrap();
+    assert_eq!(xml(&doc), original);
+    assert_eq!(doc.note_processor_presets()[0].processors, [add(1.)]);
+    let added = doc.replay(&first.inverse).unwrap();
+    assert!(doc.note_processor_presets().is_empty());
+    assert_eq!(doc.history_state(), baseline);
+    assert_eq!(xml(&doc), initial);
+    let redo = doc.replay(&added.inverse).unwrap();
+    doc.replay(&overwritten.inverse).unwrap();
+    assert_eq!(doc.note_processor_chain(&Target::Score).unwrap(), [add(2.)]);
+    assert_eq!(doc.note_processor_presets()[0].processors, [add(2.)]);
+    assert!(doc.replay(&redo.inverse).is_err());
+}
+
+#[test]
+fn preserving_tuning_and_retained_sublist_when_other_rows_change() {
+    let payload = r#"<noteProcessorChain>
+      <noteProcessor type="blue.noteProcessor.TuningProcessor"><pfield>4</pfield><scale>legacy.scl</scale><baseFrequency>442</baseFrequency></noteProcessor>
+      <noteProcessor type="blue.noteProcessor.TuningProcessor"><pfield>5</pfield><scale><scaleName>Legacy</scaleName><octave>2</octave><ratios>1 1.5</ratios></scale></noteProcessor>
+      <noteProcessor type="blue.noteProcessor.SubListProcessor"><start>3</start><end>2</end></noteProcessor>
+      <noteProcessor type="blue.noteProcessor.EqualsProcessor"><pfield>5</pfield><value>  2.00  </value></noteProcessor>
+    </noteProcessorChain>"#;
+    let mut doc = load(&PROJECT.replacen("<score>", &format!("<score>{payload}"), 1));
+    let original = doc.note_processor_chain(&Target::Score).unwrap();
+    assert!(matches!(&original[0], Processor::Tuning {
+        field: 4, tuning: NoteProcessorTuning::External { filename, base_frequency: Some(442.) },
+    } if filename == "legacy.scl"));
+    assert!(matches!(&original[1], Processor::Tuning {
+        field: 5, tuning: NoteProcessorTuning::Embedded { scale },
+    } if scale.name == "Legacy" && scale.ratios == [1., 1.5]));
+    let mut changed = original.clone();
+    changed.swap(0, 1);
+    changed.push(add(3.));
+    let op = patch(&doc, Target::Score, changed.clone(), Some("Legacy"));
+    let history = doc
+        .submit(ProjectOperation::NoteProcessors(op))
+        .unwrap()
+        .unwrap();
+    let canonical = xml(&doc);
+    let reopened = load(&canonical);
+    assert_eq!(
+        reopened.note_processor_chain(&Target::Score).unwrap(),
+        changed
+    );
+    assert_eq!(reopened.note_processor_presets()[0].processors, changed);
+    doc.replay(&history.inverse).unwrap();
+    assert_eq!(doc.note_processor_chain(&Target::Score).unwrap(), original);
+}
+
+#[test]
+fn track_layer_and_pattern_group_are_eligible_but_wrong_kinds_are_rejected() {
+    let mut input = PROJECT.to_owned();
+    let end = input.rfind("</score>").unwrap();
+    input.insert_str(end, r#"<trackLayerGroup uniqueId="tracks"><tracks><track uniqueId="track1"/></tracks></trackLayerGroup><patternsLayerGroup name="Patterns"><patternBeatsLength>4</patternBeatsLength><patternLayers/></patternsLayerGroup>"#);
+    let mut doc = load(&input);
+    let groups = doc.keyed_score_timeline();
+    let track_group = Target::Group {
+        target: groups[1].key.to_opaque_id(),
+    };
+    let track_layer = Target::Layer {
+        target: groups[1].layers[0].key.to_opaque_id(),
+    };
+    let pattern_group = Target::Group {
+        target: groups[2].key.to_opaque_id(),
+    };
+    assert_eq!(
+        doc.note_processor_count(&track_group).unwrap_err(),
+        EditError::UnsupportedNoteProcessorTarget
+    );
+    assert_eq!(
+        doc.note_processor_count(&Target::Layer {
+            target: groups[0].key.to_opaque_id()
+        })
+        .unwrap_err(),
+        EditError::InvalidNoteProcessorTarget
+    );
+    for target in [track_layer, pattern_group] {
+        let check = patch(&doc, target.clone(), vec![add(2.)], None);
+        assert!(
+            doc.submit(ProjectOperation::NoteProcessors(check))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(doc.note_processor_chain(&target).unwrap(), [add(2.)]);
+    }
+}
+
+#[test]
+fn defaults_round_trip_and_bad_wire_and_parameters_leave_the_document_unchanged() {
+    let mut doc = load(PROJECT);
+    let baseline = xml(&doc);
+    let revision = doc.revision();
+    for processor in [
+        Processor::Add {
+            field: 0,
+            value: 1.,
+        },
+        Processor::Multiply {
+            field: 4,
+            value: f64::NAN,
+        },
+        Processor::Equals {
+            field: 4,
+            value: "N/A".into(),
+        },
+        Processor::SubList { start: 2, end: 1 },
+        Processor::Tuning {
+            field: 3,
+            tuning: NoteProcessorTuning::Embedded {
+                scale: MidiInputScale::default(),
+            },
+        },
+        Processor::Tuning {
+            field: 4,
+            tuning: NoteProcessorTuning::External {
+                filename: "test.scl".into(),
+                base_frequency: Some(0.),
+            },
+        },
+        Processor::Python { code: "\0".into() },
+    ] {
+        let invalid = patch(&doc, Target::Score, vec![processor], None);
+        assert_eq!(
+            doc.submit(ProjectOperation::NoteProcessors(invalid))
+                .unwrap_err(),
+            EditError::InvalidNoteProcessor { index: 0 }
+        );
+    }
+    let invalid = patch(&doc, Target::Score, vec![add(1.)], Some("   "));
+    assert_eq!(
+        doc.submit(ProjectOperation::NoteProcessors(invalid))
+            .unwrap_err(),
+        EditError::InvalidNoteProcessorPresetName
+    );
+    assert_eq!(xml(&doc), baseline);
+    assert_eq!(doc.revision(), revision);
+    let all = NoteProcessorKind::ALL
+        .map(NoteProcessorKind::authored)
+        .to_vec();
+    let input = patch(&doc, Target::Score, all.clone(), None);
+    let wire = serde_json::to_value(input.clone()).unwrap();
+    assert_eq!(
+        serde_json::from_value::<NoteProcessorPatch>(wire.clone()).unwrap(),
+        input
+    );
+    for (pointer, value) in [
+        ("/target", json!(["score"])),
+        (
+            "/op/processors/0",
+            json!({"kind":"retrograde","extra":true}),
+        ),
+        (
+            "/op/processors/0",
+            json!({"kind":"tuning","field":4,"tuning":["external","test.scl",null]}),
+        ),
+    ] {
+        let mut malformed = wire.clone();
+        *malformed.pointer_mut(pointer).unwrap() = value;
+        assert!(serde_json::from_value::<NoteProcessorPatch>(malformed).is_err());
+    }
+    doc.submit(ProjectOperation::NoteProcessors(input))
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.note_processor_chain(&Target::Score).unwrap(), all);
+    assert_eq!(
+        load(&xml(&doc))
+            .note_processor_chain(&Target::Score)
+            .unwrap(),
+        all
+    );
+    assert!(doc.to_csd().is_err()); // No Python processor evaluator was granted.
+}

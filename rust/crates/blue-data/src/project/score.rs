@@ -33,7 +33,7 @@ mod patterns;
 pub(super) mod piano;
 pub(super) mod placement;
 use group::Group;
-mod processors;
+pub(super) mod processors;
 mod render;
 use generators::PatternGrid;
 use processors::Chain;

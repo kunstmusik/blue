@@ -1028,6 +1028,33 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         op: { type: 'setContent', content: ['comment', 'text'] },
       });
     }
+    {
+      const target = { kind: 'score' } as const;
+      const count: number = project.noteProcessorCount(target);
+      const processors = project.noteProcessorChain(target);
+      if (count !== processors.length) throw new Error('Count differs from chain');
+      const { document, revision } = project.patch(null, {});
+      const changed: boolean = project.applyNoteProcessors({
+        document,
+        revision,
+        target,
+        op: { type: 'replace', processors },
+      });
+      if (changed) throw new Error('Reapplying the same processors changed the project');
+      project.applyNoteProcessors({
+        document,
+        revision,
+        target,
+        op: { type: 'replace', processors, savePreset: 'Template' },
+      });
+      project.applyNoteProcessors({
+        document,
+        revision,
+        target,
+        // @ts-expect-error Equals retains a complete numeric token as text
+        op: { type: 'replace', processors: [{ kind: 'equals', field: 4, value: 2 }] },
+      });
+    }
     for (const { id } of project.patternGridTargets()) {
       const { document, revision } = project.patch(null, {});
       const patch = { document, revision, target: id };

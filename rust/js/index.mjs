@@ -647,6 +647,30 @@ export class BlueProject {
     return changed;
   }
 
+  noteProcessorChain(target) {
+    return JSON.parse(this.#current().noteProcessorChain(JSON.stringify(target)));
+  }
+
+  noteProcessorCount(target) {
+    return this.#current().noteProcessorCount(JSON.stringify(target));
+  }
+
+  noteProcessorPresets() {
+    return JSON.parse(this.#current().noteProcessorPresets());
+  }
+
+  applyNoteProcessors(patch) {
+    const input = JSON.stringify(patch, (_key, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new TypeError('Note processor edits require finite numbers');
+      }
+      return value;
+    });
+    const changed = this.#current().applyNoteProcessors(input);
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   scoreObjectProperties(target) {
     return JSON.parse(this.#current().scoreObjectProperties(target));
   }

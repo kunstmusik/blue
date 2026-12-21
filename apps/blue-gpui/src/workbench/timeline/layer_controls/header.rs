@@ -166,17 +166,14 @@ impl Timeline {
                         self.layer_toggle(&controls, LayerToggle::Solo, cx),
                     ])
                     .when(!matches!(context, LayerContext::Pattern), |el| {
-                        el.when(axis.header >= HEADER, |el| {
-                            // The reference leaves this slot for the note processor control.
-                            el.child(div().w(unit(24.)).flex_none())
-                        })
-                        .children(self.automation_button(
-                            position,
-                            layer,
-                            scope.as_ref(),
-                            compact,
-                            cx,
-                        ))
+                        el.child(self.layer_processor_control(layer, scope.is_some(), cx))
+                            .children(self.automation_button(
+                                position,
+                                layer,
+                                scope.as_ref(),
+                                compact,
+                                cx,
+                            ))
                     }),
             )
             .when(

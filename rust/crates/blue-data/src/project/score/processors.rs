@@ -1,4 +1,5 @@
 //! Note processors and named presets. Presets are templates, never applied implicitly.
+pub(in crate::project) mod editing;
 mod tuning;
 use super::super::xml::number;
 use super::{Element, PROCESSORS, Result, Writer};

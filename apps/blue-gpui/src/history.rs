@@ -290,6 +290,7 @@ impl ProjectHistory {
             | ChangeKind::PatternGrid
             | ChangeKind::PianoRoll
             | ChangeKind::SoundObject
+            | ChangeKind::NoteProcessors
             | ChangeKind::PatternRows { .. }
             | ChangeKind::Layer
             | ChangeKind::Marker

@@ -10,6 +10,29 @@ pub(in crate::project::score) enum Tuning {
 }
 
 impl Tuning {
+    pub(in crate::project::score) fn default_scale() -> Scale {
+        Scale {
+            base: 261.626,
+            // Live TS TuningProcessor uses 2^(i/12) directly, unlike the
+            // cumulative default Scale ratios. Freeze binary64 for WASM.
+            ratios: vec![
+                1.,
+                1.0594630943592953,
+                1.122462048309373,
+                1.189207115002721,
+                1.2599210498948732,
+                1.3348398541700344,
+                std::f64::consts::SQRT_2,
+                1.4983070768766815,
+                1.5874010519681994,
+                1.681792830507429,
+                1.7817974362806785,
+                1.8877486253633868,
+            ],
+            ..Scale::default()
+        }
+    }
+
     pub(super) fn read(p: &Element) -> Result<Self> {
         let top = p.one("baseFrequency");
         let base = top.map(Element::number).transpose()?;
@@ -25,26 +48,7 @@ impl Tuning {
             ));
         }
         let mut scale = match p.one("scale") {
-            None => Scale {
-                base: 261.626,
-                // Live TS TuningProcessor uses 2^(i/12) directly, unlike the
-                // cumulative default Scale ratios. Freeze binary64 for WASM.
-                ratios: vec![
-                    1.,
-                    1.0594630943592953,
-                    1.122462048309373,
-                    1.189207115002721,
-                    1.2599210498948732,
-                    1.3348398541700344,
-                    std::f64::consts::SQRT_2,
-                    1.4983070768766815,
-                    1.5874010519681994,
-                    1.681792830507429,
-                    1.7817974362806785,
-                    1.8877486253633868,
-                ],
-                ..Scale::default()
-            },
+            None => Self::default_scale(),
             Some(node) if node.children.is_empty() => {
                 let filename = node.text()?;
                 if filename.trim().is_empty() {

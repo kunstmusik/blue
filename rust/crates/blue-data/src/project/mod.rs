@@ -113,6 +113,10 @@ pub use score::piano::{
     PianoRollProjection, PianoRollTarget, PianoRollZoom,
 };
 pub use score::placement::{PlacementEdit, PlacementPatch, TimeBehavior};
+pub use score::processors::editing::{
+    NoteProcessor, NoteProcessorEdit, NoteProcessorKind, NoteProcessorPatch, NoteProcessorPreset,
+    NoteProcessorTarget, NoteProcessorTuning,
+};
 pub use score::script_editing::ScoreScriptLanguage;
 pub use score::selection::{
     ScoreClipboard, ScoreClipboardEntry, SelectionChange, SelectionEdit, SelectionMove,

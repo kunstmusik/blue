@@ -62,6 +62,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::PatternGrid(p) => p.op.label(),
             ProjectOperation::PianoRoll(p) => p.op.label(),
             ProjectOperation::SoundObject(p) => p.op.label(),
+            ProjectOperation::NoteProcessors(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
             ProjectOperation::Freeze(p) => p.label(),
             ProjectOperation::Selection(p) => p.op.label(),

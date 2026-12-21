@@ -500,6 +500,36 @@ impl Project {
         Ok(serde_json::to_string(&change)?)
     }
 
+    /// Read a detached chain in authored processing order.
+    #[wasm_bindgen(js_name=noteProcessorChain)]
+    pub fn note_processor_chain(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        let target = serde_json::from_str(target)?;
+        Ok(serde_json::to_string(
+            &self.0.note_processor_chain(&target)?,
+        )?)
+    }
+
+    #[wasm_bindgen(js_name=noteProcessorCount)]
+    pub fn note_processor_count(&self, target: &str) -> Result<usize, JsError> {
+        self.current()?;
+        let target = serde_json::from_str(target)?;
+        Ok(self.0.note_processor_count(&target)?)
+    }
+
+    #[wasm_bindgen(js_name=noteProcessorPresets)]
+    pub fn note_processor_presets(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.note_processor_presets())?)
+    }
+
+    /// Apply a revision-bound chain and optional named preset edit.
+    #[wasm_bindgen(js_name=applyNoteProcessors)]
+    pub fn apply_note_processors(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::NoteProcessors(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Return a detached property snapshot for a stable placement target.
     #[wasm_bindgen(js_name=scoreObjectProperties)]
     pub fn score_object_properties(&self, target: &str) -> Result<String, JsError> {

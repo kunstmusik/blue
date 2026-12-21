@@ -131,7 +131,7 @@ where
     T::deserialize(String::deserialize(d)?.into_deserializer())
 }
 
-fn empty_edit<'de, D: Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+pub(super) fn empty_edit<'de, D: Deserializer<'de>>(d: D) -> Result<(), D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fields {}

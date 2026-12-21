@@ -944,7 +944,9 @@ impl Workbench {
             Command::Apply | Command::Save | Command::SaveAs(_) => true,
             Command::Operation(operation, _) => match operation.as_ref() {
                 ProjectOperation::PianoRoll(_) => !self.piano_property_draft(cx),
-                ProjectOperation::Transport(_) | ProjectOperation::ScoreTiming(_) => false,
+                ProjectOperation::Transport(_)
+                | ProjectOperation::ScoreTiming(_)
+                | ProjectOperation::NoteProcessors(_) => false,
                 _ => true,
             },
             _ => false,

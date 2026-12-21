@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { BlueProject } from '@blue/project-wasm';
+
+const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
+
+test(
+  'edits scoped processor chains and detached named presets through WASM',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const project = new BlueProject(bindings);
+    t.after(() => project.close());
+    const xml = readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8');
+    assert.ok(project.load(xml, 'processors.blue', 'processors').ok);
+    const [group] = project.keyedScoreTimeline();
+    const [layer] = group.layers;
+    const [outer, nested] = layer.objects;
+    const target = { kind: 'placement', target: outer.key };
+    const other = { kind: 'placement', target: nested.layers[0].objects[0].key };
+    const patch = (processors, savePreset) => {
+      const { document, revision } = project.patch(null, {});
+      return { document, revision, target, op: { type: 'replace', processors, savePreset } };
+    };
+    assert.deepEqual(project.noteProcessorChain({ kind: 'group', target: group.key }), []);
+    assert.equal(project.noteProcessorCount({ kind: 'layer', target: layer.key }), 0);
+    const processors = [
+      { kind: 'multiply', field: 4, value: 2 },
+      { kind: 'add', field: 4, value: 10 },
+    ];
+    const change = patch(processors, 'Layer A');
+    const pending = project.compile();
+    assert.equal(project.applyNoteProcessors(change), true);
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(project.noteProcessorCount(target), 2);
+    assert.deepEqual(project.noteProcessorChain(target), processors);
+    assert.deepEqual(project.noteProcessorChain(other), []);
+    assert.deepEqual(project.noteProcessorPresets(), [{ name: 'Layer A', processors }]);
+    const detached = project.noteProcessorPresets();
+    detached[0].processors[0].field = 1;
+    assert.deepEqual(project.noteProcessorPresets(), [{ name: 'Layer A', processors }]);
+    assert.throws(() => project.applyNoteProcessors(change), /stale/i);
+
+    const revision = project.revision();
+    const beforeInvalid = project.saveXml();
+    const unchanged = project.compile();
+    for (const baseFrequency of [NaN, Infinity, -Infinity]) {
+      const tuning = { kind: 'external', filename: 'Scale.scl', baseFrequency };
+      assert.throws(
+        () => project.applyNoteProcessors(patch([{ kind: 'tuning', field: 4, tuning }])),
+        { name: 'TypeError', message: 'Note processor edits require finite numbers' },
+      );
+      assert.equal(project.revision(), revision);
+      assert.equal(project.saveXml(), beforeInvalid);
+    }
+    assert.equal(project.applyNoteProcessors(patch(processors, 'Layer A')), false);
+    assert.throws(
+      () => project.applyNoteProcessors(patch([{ kind: 'add', field: 0, value: 1 }])),
+      /invalid fields/i,
+    );
+    assert.throws(() => project.applyNoteProcessors(patch([['add', 4, 1]])));
+    const csd = await unchanged;
+    assert.match(csd, /\t890\t0\.2/);
+    const saved = project.saveXml();
+    assert.ok(project.load(saved, 'reopened.blue', 'reopened').ok);
+    assert.deepEqual(project.noteProcessorPresets(), [{ name: 'Layer A', processors }]);
+    assert.equal(project.saveXml(), saved);
+    assert.equal(await project.compile(), csd);
+  },
+);

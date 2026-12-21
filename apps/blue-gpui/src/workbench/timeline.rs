@@ -19,6 +19,7 @@ mod multi;
 pub(super) use multi::RangeRequest;
 use multi::{MultiLine, RangeItem, RangeLayout};
 pub(super) mod marks;
+mod note_processors;
 mod placement;
 mod ruler;
 mod selection;
@@ -1324,11 +1325,22 @@ impl Render for Timeline {
                                 .px_2()
                                 .truncate()
                                 .text_color(rgb(palette::LAYER_TEXT))
-                                .child(if section.name.is_empty() {
-                                    label.to_owned()
-                                } else {
-                                    format!("{label}  ·  {}", section.name)
-                                }),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(unit(4.))
+                                        .child(if section.name.is_empty() {
+                                            label.to_owned()
+                                        } else {
+                                            format!("{label}  ·  {}", section.name)
+                                        })
+                                        .children((!nested).then(|| &self.groups[g]).and_then(
+                                            |group| {
+                                                self.group_processor_control(group, editable, cx)
+                                            },
+                                        )),
+                                ),
                         )
                     })
                     .when(section.layers.is_empty(), |el| {
@@ -1428,11 +1440,7 @@ impl Render for Timeline {
                     // Only the breadcrumb may truncate. A narrow dock scrolls
                     // the complete toolbar so every mode remains reachable.
                     .child(self.mode_button_group(cx))
-                    .child(div().flex_1().min_w_0().ml_1().truncate().child(if nested {
-                        score_name
-                    } else {
-                        "Root".into()
-                    }))
+                    .child(self.processor_breadcrumb(score_name, nested, editable, cx))
                     .child(self.zoom_button(axis, false, cx))
                     .child(div().text_size(rems(0.75)).child(format!(
                         "{}×",

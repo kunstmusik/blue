@@ -464,6 +464,7 @@ impl Timeline {
                             && !*removable
                             && !clips_copyable
                             && s.freeze_mode(target, window, cx).is_none()
+                            && s.object_processor_scope(target, window, cx).is_none()
                         {
                             return;
                         }
@@ -712,6 +713,32 @@ impl Timeline {
                     }),
                 )
             };
+            let processors = |menu: PopupMenu, target: &str| {
+                let Some(dialog) = timeline.upgrade().and_then(|timeline| {
+                    timeline.read(cx).object_processor_scope(target, window, cx)
+                }) else {
+                    return menu;
+                };
+                let timeline = timeline.clone();
+                let guard = menu_scope.clone();
+                menu.item(
+                    PopupMenuItem::element(|_, _| {
+                        div()
+                            .debug_selector(|| "score-object-note-processors".into())
+                            .child("Edit Note Processors")
+                    })
+                    .accessibility_label("Edit Note Processors")
+                    .on_click(move |_, window, cx| {
+                        let _ = timeline.update(cx, |timeline, cx| {
+                            if timeline.structure_generation == generation
+                                && timeline.structure_current(&guard, window, cx)
+                            {
+                                timeline.show_note_processors(dialog.clone(), window, cx);
+                            }
+                        });
+                    }),
+                )
+            };
             let menu = menu.min_w(window.rem_size() * 11.);
             let freeze = |menu: PopupMenu, target: &str| {
                 let Some(mode) = timeline
@@ -764,7 +791,7 @@ impl Timeline {
                     } else {
                         menu
                     };
-                    let menu = freeze(menu, &target);
+                    let menu = processors(freeze(menu, &target), &target);
                     let menu = copy_to_clips(menu, &target);
                     if !copyable && !clips_copyable {
                         return menu;
@@ -842,7 +869,7 @@ impl Timeline {
                                     target: target.clone(),
                                 },
                             ));
-                        freeze(menu, &target)
+                        processors(freeze(menu, &target), &target)
                     } else {
                         menu.item(clipboard("Remove", ScoreClipboardRequest::Delete, &targets))
                     };

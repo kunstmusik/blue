@@ -185,6 +185,14 @@ pub enum EditError {
     InvalidScoreClipboard,
     ClipboardLayerOutOfRange,
     InvalidPlacementBounds,
+    InvalidNoteProcessorTarget,
+    MissingNoteProcessorTarget,
+    UnsupportedNoteProcessorTarget,
+    InvalidNoteProcessor {
+        index: usize,
+    },
+    InvalidNoteProcessorPresetName,
+    NoteProcessorXmlLimit,
     InvalidObjectPropertiesTarget,
     MissingObjectPropertiesTarget,
     UnsupportedObjectProperties,
@@ -455,6 +463,14 @@ impl fmt::Display for EditError {
             Self::InvalidPlacementBounds => {
                 "Placement must have a finite nonnegative start and a positive span"
             }
+            Self::InvalidNoteProcessorTarget => "Invalid note processor target",
+            Self::MissingNoteProcessorTarget => "Note processor target no longer exists",
+            Self::UnsupportedNoteProcessorTarget => "This target has no editable note processor chain",
+            Self::InvalidNoteProcessor { index } => {
+                return write!(f, "Invalid fields for note processor {}", index + 1);
+            }
+            Self::InvalidNoteProcessorPresetName => "A processor preset needs a nonempty valid name",
+            Self::NoteProcessorXmlLimit => "Note processor chain exceeds the target's XML depth limit",
             Self::InvalidObjectPropertiesTarget => "Invalid object properties target",
             Self::MissingObjectPropertiesTarget => "Missing placed score object",
             Self::UnsupportedObjectProperties => {

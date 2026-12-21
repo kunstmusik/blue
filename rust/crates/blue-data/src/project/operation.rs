@@ -16,7 +16,8 @@ use super::{
     score::{
         automation_range::AutomationRangeAction, freeze::FreezeReplacement, layers::LayerAction,
         object_properties::ObjectPropertiesAction, pattern_grid::PatternGridAction,
-        piano::PianoRollAction, placement::PlacementAction, selection::SelectionAction,
+        piano::PianoRollAction, placement::PlacementAction,
+        processors::editing::NoteProcessorAction, selection::SelectionAction,
         sound_object_editing::SoundObjectAction, structure::StructureAction,
     },
     timing::TimingAction,
@@ -137,6 +138,7 @@ pub enum ProjectOperation {
     Layer(super::LayerPatch),
     Selection(super::SelectionPatch),
     ObjectProperties(super::ObjectPropertiesPatch),
+    NoteProcessors(super::NoteProcessorPatch),
     SoundObject(super::SoundObjectPatch),
     PatternGrid(PatternGridPatch),
     PianoRoll(PianoRollPatch),
@@ -177,6 +179,7 @@ pub enum ChangeKind {
     Selection(super::SelectionChange),
     Layer,
     ObjectProperties,
+    NoteProcessors,
     SoundObject,
     Freeze {
         text_target: Option<String>,
@@ -263,6 +266,10 @@ enum UndoOperation {
     Layer {
         target: String,
         action: LayerAction,
+    },
+    NoteProcessors {
+        target: super::NoteProcessorTarget,
+        action: NoteProcessorAction,
     },
     ObjectProperties {
         target: String,
@@ -399,6 +406,14 @@ impl ProjectOperation {
                 UndoOperation::Layer {
                     target: patch.target,
                     action: LayerAction::Edit(patch.op),
+                },
+            ),
+            Self::NoteProcessors(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::NoteProcessors {
+                    target: patch.target,
+                    action: NoteProcessorAction::Edit(patch.op),
                 },
             ),
             Self::ObjectProperties(patch) => (
@@ -549,6 +564,9 @@ impl ProjectDocument {
             } => self.swap_freeze(target, replacement)?,
             UndoOperation::Selection(action) => self.swap_selection(action)?,
             UndoOperation::Layer { target, action } => self.swap_layer(target, action)?,
+            UndoOperation::NoteProcessors { target, action } => {
+                self.swap_note_processors(target, action)?
+            }
             UndoOperation::ObjectProperties { target, action } => {
                 self.swap_object_property(target, action)?
             }
