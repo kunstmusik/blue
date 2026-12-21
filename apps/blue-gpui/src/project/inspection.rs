@@ -2,9 +2,9 @@
 //! Cache the selected editor projection once per revision, never per paint or player tick.
 use super::ProjectEditor;
 use blue_data::project::{
-    ChangeKind, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch, PatternGridProjection,
-    PatternRowChange, PianoNoteKey, PianoRollEdit, PianoRollPatch, PianoRollProjection,
-    PlacementKey, SoundObjectContent, SoundObjectEdit, SoundObjectPatch,
+    ChangeKind, MachineEdit, MachineSound, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch,
+    PatternGridProjection, PatternRowChange, PianoNoteKey, PianoRollEdit, PianoRollPatch,
+    PianoRollProjection, PlacementKey, SoundObjectContent, SoundObjectEdit, SoundObjectPatch,
 };
 use std::rc::Rc;
 
@@ -18,6 +18,7 @@ enum ObjectEditor {
     Pattern(Rc<PatternBinding>),
     PianoRoll(Rc<PianoRollBinding>),
     Content(Rc<SoundObjectBinding>),
+    Machine(Rc<MachineBinding>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +87,25 @@ impl SoundObjectBinding {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MachineBinding {
+    pub(crate) document: String,
+    pub(crate) revision: u32,
+    pub(crate) target: String,
+    pub(crate) sound: MachineSound,
+}
+
+impl MachineBinding {
+    pub(crate) fn patch(&self, edit: MachineEdit) -> SoundObjectPatch {
+        SoundObjectPatch {
+            document: self.document.clone(),
+            revision: self.revision,
+            target: self.target.clone(),
+            op: SoundObjectEdit::Machine { edit },
+        }
+    }
+}
+
 impl ProjectEditor {
     pub(super) fn inspect(
         &self,
@@ -96,6 +116,12 @@ impl ProjectEditor {
         let id = key.to_opaque_id();
         let editor = match doc.object_properties(&id).ok()?.kind {
             ObjectPropertiesKind::GenericScore => return None,
+            ObjectPropertiesKind::Machine => ObjectEditor::Machine(Rc::new(MachineBinding {
+                document: self.draft.as_ref()?.base.document.clone(),
+                revision: doc.revision(),
+                sound: doc.machine_sound(&id).ok()?,
+                target: id,
+            })),
             ObjectPropertiesKind::PolyObject => ObjectEditor::Group,
             ObjectPropertiesKind::Comment
             | ObjectPropertiesKind::AudioFile
@@ -164,6 +190,13 @@ impl ProjectEditor {
     pub(crate) fn inspected_sound_object(&self) -> Option<Rc<SoundObjectBinding>> {
         match &self.inspection.as_ref()?.editor {
             ObjectEditor::Content(binding) => Some(binding.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn inspected_machine(&self) -> Option<Rc<MachineBinding>> {
+        match &self.inspection.as_ref()?.editor {
+            ObjectEditor::Machine(binding) => Some(binding.clone()),
             _ => None,
         }
     }

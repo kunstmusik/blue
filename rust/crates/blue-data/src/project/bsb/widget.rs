@@ -569,6 +569,12 @@ impl Widget {
             _ => false,
         }
     }
+    pub(in crate::project) fn has_name(&self, name: &str) -> bool {
+        self.meta.name == name
+            || matches!(&self.settings, Settings::Group { children, .. }
+                if children.iter().any(|child| child.has_name(name)))
+    }
+
     /// Enabling a retained parameter must not implicitly change the interface on reload.
     pub(in crate::project) fn blocks_automation(&self, name: &str) -> bool {
         if let Settings::Group { children, .. } = &self.settings {

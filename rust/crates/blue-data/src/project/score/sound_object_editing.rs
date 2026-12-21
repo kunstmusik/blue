@@ -4,6 +4,7 @@ use super::{
     Content,
     jmask::{JMask, editing::JMaskContent},
     line_editing::{NamedScoreLine, ZakScoreLine, prepare_named, prepare_zak},
+    machine::editing::{MachineEdit, MachineUndo},
     nodes::ScoreNodeMut,
     tracker::editing::TrackerContent,
 };
@@ -178,6 +179,10 @@ fn check_text(fields: &[&str]) -> Result<(), EditError> {
     deny_unknown_fields
 )]
 pub enum SoundObjectEdit {
+    Machine {
+        #[serde(deserialize_with = "named")]
+        edit: MachineEdit,
+    },
     SetContent {
         #[serde(deserialize_with = "named")]
         content: SoundObjectContent,
@@ -210,6 +215,7 @@ impl SoundObjectEdit {
                 content: SoundObjectContent::TrackerObject { .. },
             } => "Edit Tracker",
             Self::ReplaceAudioFileSource { .. } => "Replace Audio File",
+            Self::Machine { edit } => edit.label(),
         }
     }
 }
@@ -232,6 +238,7 @@ named_patch! { SoundObjectPatch {
 pub(in crate::project) enum SoundObjectAction {
     Edit(SoundObjectEdit),
     Restore(Arc<RestoredSoundObject>),
+    RestoreMachine(MachineUndo),
 }
 
 #[derive(Debug)]
@@ -259,7 +266,7 @@ impl ProjectDocument {
         }
     }
 
-    fn sound_object_path(&self, target: &str) -> Result<Vec<usize>, EditError> {
+    pub(super) fn sound_object_path(&self, target: &str) -> Result<Vec<usize>, EditError> {
         self.placed_object_path(
             target,
             EditError::InvalidSoundObjectTarget,
@@ -274,16 +281,22 @@ impl ProjectDocument {
         action: &mut SoundObjectAction,
     ) -> Result<Option<ChangeKind>, EditError> {
         let path = self.sound_object_path(target)?;
-        let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
+        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+        let channels = match action {
+            SoundObjectAction::Edit(SoundObjectEdit::Machine {
+                edit: MachineEdit::SetParameterValue { .. },
+            }) => crate::project::bsb::editing::subchannels(project),
+            _ => Vec::new(),
+        };
         if let SoundObjectAction::Edit(SoundObjectEdit::SetContent {
             content: SoundObjectContent::TrackerObject { grid },
         }) = action
             && let Some((_, layer)) = path.split_last()
-            && !score.accepts_phrase_depth(layer, grid.xml_depth())
+            && !project.score.accepts_phrase_depth(layer, grid.xml_depth())
         {
             return Err(EditError::TrackerGridLimit);
         }
-        let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
+        let Some(ScoreNodeMut::Placement(object)) = project.score.node_mut(&path) else {
             return Err(EditError::MissingSoundObjectTarget);
         };
         let (content, name) = match action {
@@ -317,6 +330,23 @@ impl ProjectDocument {
                     },
                     Some(name.clone()),
                 )
+            }
+            SoundObjectAction::Edit(SoundObjectEdit::Machine { edit }) => {
+                let Content::Machine(machine) = &mut object.content else {
+                    return Err(EditError::UnsupportedSoundObjectContent);
+                };
+                let Some(saved) = machine.edit(edit, channels)? else {
+                    return Ok(None);
+                };
+                *action = SoundObjectAction::RestoreMachine(saved);
+                return Ok(Some(ChangeKind::SoundObject));
+            }
+            SoundObjectAction::RestoreMachine(saved) => {
+                let Content::Machine(machine) = &mut object.content else {
+                    return Err(EditError::UnsupportedSoundObjectContent);
+                };
+                machine.restore(saved);
+                return Ok(Some(ChangeKind::SoundObject));
             }
             SoundObjectAction::Restore(value) => (value.content.clone(), value.name.clone()),
         };

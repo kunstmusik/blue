@@ -578,6 +578,13 @@ impl Timeline {
                                     start,
                                 },
                             ),
+                            (
+                                "Machine",
+                                StructureEdit::CreateMachine {
+                                    layer: layer.clone(),
+                                    start,
+                                },
+                            ),
                         ]);
                         Choices::Create(options, request, track.then(|| (layer.clone(), start)))
                     }

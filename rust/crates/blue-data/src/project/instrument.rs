@@ -1,6 +1,7 @@
 pub(super) mod editing;
 mod envelope;
 mod library;
+pub(super) mod machine_controls;
 use super::blue_x7::{BLUE_X7, BlueX7};
 use super::bsb::{Interface, Preset};
 use super::mixer::Parameter;

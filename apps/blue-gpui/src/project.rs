@@ -2,7 +2,7 @@ mod details;
 mod draft;
 mod file;
 mod inspection;
-pub(crate) use inspection::{PatternBinding, PianoRollBinding, SoundObjectBinding};
+pub(crate) use inspection::{MachineBinding, PatternBinding, PianoRollBinding, SoundObjectBinding};
 mod media;
 pub(crate) use media::WaveformPreview;
 mod playback;

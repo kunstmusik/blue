@@ -1,6 +1,7 @@
 //! Machine is a TypeScript extension (MIT sound-objects/machine-xml.ts).
 //! Retain inactive script and template data. The timeline allocates private
 //! instruments for Audio placements and Both notes that target the Machine.
+pub(in crate::project) mod editing;
 use super::{Element, Issue, Result, Writer};
 
 use crate::project::instrument::GenericInstrument;
@@ -18,6 +19,19 @@ pub(super) struct Machine {
 }
 
 impl Machine {
+    pub(super) fn authored() -> Self {
+        Self {
+            template: GenericInstrument::authored_machine_template(),
+            output: "AUDIO".into(),
+            scripted: true,
+            language: "PYTHON".into(),
+            code: String::new(),
+            notes: String::new(),
+            command: String::new(),
+            comment: String::new(),
+        }
+    }
+
     pub fn read(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
         let mode = node.required("outputMode")?;
         if !matches!(mode.text()?, "SCORE" | "AUDIO" | "BOTH") {

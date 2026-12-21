@@ -1157,3 +1157,126 @@ fn tracker_grid_retains_prior_cells_through_undo_and_reopen(cx: &mut TestAppCont
         tied.content
     );
 }
+
+#[gpui::test]
+fn machine_creation_edits_output_and_retains_inactive_notes(cx: &mut TestAppContext) {
+    use blue_data::project::MachineOutput;
+
+    let (_dir, _, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down down down down down enter",
+    );
+    let selected = |cx: &App| {
+        project
+            .read(cx)
+            .inspected_machine()
+            .expect("selected Machine")
+    };
+    assert_eq!(cx.read(selected).sound.output, MachineOutput::Audio);
+    let output = |view: &mut VisualTestContext, selector: &'static str| {
+        click(view, "machine-output");
+        click(view, selector);
+    };
+    output(&mut view, "machine-output-Score");
+    click(&mut view, "machine-tab-score");
+    click(&mut view, "machine-score-mode");
+    click(&mut view, "machine-score-mode-Note text");
+    if !cx.read(selected).sound.edit_enabled {
+        click(&mut view, "machine-edit-code");
+    }
+    replace_field(&mut view, "machine-note-text", "i1 0 1");
+    click(&mut view, "machine-apply");
+    let edited = cx.read(selected);
+    assert_eq!(edited.sound.note_text, "i1 0 1");
+
+    output(&mut view, "machine-output-Audio");
+    assert!(view.debug_bounds("machine-tab-score").is_none());
+    assert_eq!(cx.read(selected).sound.note_text, "i1 0 1");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(selected).sound, edited.sound);
+}
+
+#[gpui::test]
+fn machine_private_automation_keeps_same_parameter_id_in_sibling_untouched(
+    cx: &mut TestAppContext,
+) {
+    let machine = |start| {
+        format!(
+            r#"<soundObject type="Machine"><outputMode>AUDIO</outputMode>
+        <startTime>{start}</startTime><subjectiveDuration>2</subjectiveDuration>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name>
+          <instrumentText>kGain = &lt;gain&gt;</instrumentText>
+          <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="slider">
+              <objectName>gain</objectName><automationAllowed>true</automationAllowed><value>0.25</value>
+            </bsbObject>
+          </bsbObject></graphicInterface>
+          <parameterList><parameter uniqueId="same" name="gain" min="0" max="1" value="0.25" automationEnabled="true">
+            <line min="0" max="1" version="2"><linePoint x="0" y="0"/><linePoint x="1" y="1"/></line>
+          </parameter></parameterList>
+        </instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="JAVASCRIPT"><code/><noteText/><commandLine/></scoreGeneration>
+        <comment/></soundObject>"#
+        )
+    };
+    let xml = EMPTY.replace(
+        r#"<soundLayer name="Layer 1"/>"#,
+        &format!(
+            r#"<soundLayer name="Layer 1">{}{}</soundLayer>"#,
+            machine(0),
+            machine(4)
+        ),
+    );
+    let (dir, shell, project, mut view) = setup(cx, &xml);
+    view.update(|window, _| window.activate_window());
+    let pair = |cx: &App| {
+        let project = project.read(cx);
+        let doc = project.history().unwrap().document();
+        let placements = doc.keyed_score_timeline();
+        let first = placements[0].layers[0].objects[0].key.to_opaque_id();
+        let second = placements[0].layers[0].objects[1].key.to_opaque_id();
+        (
+            doc.machine_sound(&first).unwrap(),
+            doc.machine_sound(&second).unwrap(),
+        )
+    };
+    let original = cx.read(pair);
+    assert_eq!(original.0.parameters[0].id, original.1.parameters[0].id);
+    click(&mut view, FIRST);
+    click(&mut view, "machine-tab-automation");
+    view.update(|window, cx| {
+        let area = shell.read(cx).area.clone();
+        area.update(cx, |area, cx| {
+            area.set_dock_size(DockPlacement::Bottom, px(480.), window, cx)
+        });
+    });
+    view.run_until_parked();
+    replace_field(&mut view, "machine-automation-points", "0, 0.5\n1, 0.25");
+    assert_eq!(cx.read(pair), original);
+    click(&mut view, "machine-cancel");
+    assert_eq!(cx.read(pair), original);
+    replace_field(&mut view, "machine-automation-points", "0, 0.5\n1, 0.25");
+    click(&mut view, "machine-apply");
+
+    let changed = cx.read(pair);
+    assert_eq!(changed.0.parameters[0].points[1].y, 0.25);
+    assert_eq!(changed.1, original.1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(pair), original);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(pair), changed);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = std::fs::read_to_string(dir.path().join("score.blue")).unwrap();
+    let (_reopen, _, reopened, mut reopened_view) = setup(cx, &saved);
+    click(&mut reopened_view, SECOND);
+    assert_eq!(
+        cx.read(|cx| reopened.read(cx).inspected_machine().unwrap().sound.clone()),
+        original.1
+    );
+}

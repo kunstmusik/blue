@@ -521,6 +521,13 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Read the placement-scoped Machine editor and its private controls.
+    #[wasm_bindgen(js_name=machineSound)]
+    pub fn machine_sound(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.machine_sound(target)?)?)
+    }
+
     /// Read the authored payload of a directly placed SoundObject.
     #[wasm_bindgen(js_name=soundObjectContent)]
     pub fn sound_object_content(&self, target: &str) -> Result<String, JsError> {

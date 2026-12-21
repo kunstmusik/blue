@@ -18,6 +18,9 @@ impl Render for SoundObjectEditor {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(palette::CANVAS));
+        if self.machine.is_some() {
+            return base.child(self.render_machine(window, cx));
+        }
         if self.lines.is_some() {
             return base.child(self.render_lines(window, cx));
         }

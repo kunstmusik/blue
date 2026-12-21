@@ -94,7 +94,8 @@ pub struct AutomationCurve {
 }
 
 impl AutomationCurve {
-    pub(in crate::project) fn from_snapshot(curve: &str, resolution: &str) -> Self {
+    /// Reconstruct interpolation from stored curve and decimal resolution text.
+    pub fn from_snapshot(curve: &str, resolution: &str) -> Self {
         Self {
             curve: Curve::from_name(curve).unwrap_or_default(),
             resolution: Resolution::decimal(resolution).unwrap_or_default(),
@@ -145,6 +146,21 @@ impl Curve {
 }
 
 impl Automation {
+    pub(in crate::project) fn swap_line_metadata(
+        &mut self,
+        enabled: &mut bool,
+        curve: &mut Curve,
+        resolution: &mut Resolution,
+    ) {
+        std::mem::swap(&mut self.enabled, enabled);
+        std::mem::swap(&mut self.curve, curve);
+        std::mem::swap(&mut self.resolution, resolution);
+    }
+
+    pub(in crate::project) fn stored_curve(&self) -> (Curve, &Resolution) {
+        (self.curve, &self.resolution)
+    }
+
     pub fn curve_name(&self) -> &'static str {
         self.curve.name()
     }

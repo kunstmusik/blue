@@ -245,3 +245,387 @@ fn preflight_finds_a_scaled_away_source_before_window_filtering() {
     let muted = xml.replace("<soundLayer>", "<soundLayer muted=\"true\">");
     assert!(load(&muted).to_csd().is_ok());
 }
+
+fn edit(
+    doc: &mut ProjectDocument,
+    target: &str,
+    edit: blue_data::project::MachineEdit,
+) -> Result<Option<blue_data::project::ProjectChange>, blue_data::project::EditError> {
+    use blue_data::project::{ProjectOperation, SoundObjectEdit};
+    doc.submit(ProjectOperation::SoundObject(doc.sound_object_patch(
+        target.into(),
+        SoundObjectEdit::Machine { edit },
+    )))
+}
+
+fn targets(doc: &ProjectDocument) -> Vec<String> {
+    use blue_data::project::ObjectPropertiesKind;
+    doc.object_properties_targets()
+        .into_iter()
+        .filter(|target| target.kind == ObjectPropertiesKind::Machine)
+        .map(|target| target.id)
+        .collect()
+}
+
+#[test]
+fn editable_private_lanes_keep_same_ids_isolated_across_csd_history_and_reload() {
+    use blue_data::project::{ChangeKind, EditError, MachineEdit, ScoreLinePoint};
+
+    let mut doc = load(&layer(&(machine("0") + &machine("1"))));
+    let keys = targets(&doc);
+    let first = &keys[0];
+    let second = &keys[1];
+    let original = doc.machine_sound(first).unwrap();
+    let original_second = doc.machine_sound(second).unwrap();
+    assert_eq!(original.parameters[0].id, original_second.parameters[0].id);
+    assert!(!original.parameters[0].value_editable);
+    let before = doc.to_realtime_playback_csd().unwrap();
+    let disk_before = doc.to_disk_csd().unwrap();
+    let baseline = doc.history_state();
+    let revision = doc.revision();
+    assert_eq!(
+        edit(
+            &mut doc,
+            first,
+            MachineEdit::SetParameterValue {
+                parameter: "same".into(),
+                value: 0.75
+            }
+        )
+        .unwrap_err(),
+        EditError::BsbAutomation
+    );
+    let edited = MachineEdit::SetAutomation {
+        parameter: "same".into(),
+        enabled: true,
+        curve: "STEP".into(),
+        resolution: "0.10".into(),
+        points: vec![
+            ScoreLinePoint { x: 0., y: 0. },
+            ScoreLinePoint { x: 0.5, y: 0.25 },
+            ScoreLinePoint { x: 1., y: 0. },
+        ],
+    };
+    let change = edit(&mut doc, first, edited.clone()).unwrap().unwrap();
+    assert_eq!(change.kind, ChangeKind::SoundObject);
+    assert_eq!(doc.revision(), revision + 1);
+    assert_eq!(doc.machine_sound(second).unwrap(), original_second);
+    let sound = doc.machine_sound(first).unwrap();
+    assert_eq!(sound.parameters[0].curve, "STEP");
+    assert_eq!(sound.parameters[0].resolution, "0.10");
+    assert_eq!(sound.parameters[0].points[1].y, 0.2);
+    let after = doc.to_realtime_playback_csd().unwrap();
+    assert_eq!(after.parameters[0].points, [(0., 0.), (1., 0.2), (2., 0.)]);
+    assert_eq!(after.parameters[1].points, before.parameters[1].points);
+    assert_eq!(
+        after.parameters[1].unique_id,
+        before.parameters[1].unique_id
+    );
+    assert_ne!(doc.to_disk_csd().unwrap(), disk_before);
+    assert!(edit(&mut doc, first, edited).unwrap().is_none());
+
+    let saved = doc.project().unwrap().checked_save_xml().unwrap();
+    let undo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.history_state(), baseline);
+    assert_eq!(doc.machine_sound(first).unwrap(), original);
+    assert_eq!(
+        doc.to_realtime_playback_csd().unwrap().csd_text,
+        before.csd_text
+    );
+    let rejected = MachineEdit::SetAutomation {
+        parameter: "same".into(),
+        enabled: true,
+        curve: "LINEAR".into(),
+        resolution: "-1".into(),
+        points: vec![ScoreLinePoint { x: 1.5, y: 0.4 }],
+    };
+    let unchanged = doc.revision();
+    assert_eq!(
+        edit(&mut doc, first, rejected).unwrap_err(),
+        EditError::InvalidMachineAutomation
+    );
+    assert_eq!(doc.revision(), unchanged);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), saved);
+
+    let reopened = load(&saved);
+    let reopened_keys = targets(&reopened);
+    assert_eq!(reopened.machine_sound(&reopened_keys[0]).unwrap(), sound);
+    assert_eq!(
+        reopened.machine_sound(&reopened_keys[1]).unwrap(),
+        original_second
+    );
+}
+
+#[test]
+fn changing_only_the_automation_resolution_snaps_the_retained_points() {
+    use blue_data::project::MachineEdit;
+
+    let voice = machine("0").replace(
+        r#"<linePoint x="0.5" y="1"/>"#,
+        r#"<linePoint x="0.5" y="0.25"/>"#,
+    );
+    let mut doc = load(&layer(&voice));
+    let key = &targets(&doc)[0];
+    let original = doc.machine_sound(key).unwrap();
+    let lane = &original.parameters[0];
+    let operation = MachineEdit::SetAutomation {
+        parameter: lane.id.clone(),
+        enabled: lane.enabled,
+        curve: lane.curve.clone(),
+        resolution: "0.10".into(),
+        points: lane.points.clone(),
+    };
+    let change = edit(&mut doc, key, operation.clone()).unwrap().unwrap();
+    let snapped = doc.machine_sound(key).unwrap();
+    assert_eq!(snapped.parameters[0].points[1].y, 0.2);
+    let revision = doc.revision();
+    assert!(edit(&mut doc, key, operation).unwrap().is_none());
+    assert_eq!(doc.revision(), revision);
+    let saved = doc.project().unwrap().checked_save_xml().unwrap();
+    let reopened = load(&saved);
+    assert_eq!(
+        reopened.machine_sound(&targets(&reopened)[0]).unwrap(),
+        snapped
+    );
+    let undone = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.machine_sound(key).unwrap(), original);
+    doc.replay(&undone.inverse).unwrap();
+    assert_eq!(doc.machine_sound(key).unwrap(), snapped);
+}
+
+#[test]
+fn enabling_a_short_private_lane_initializes_its_endpoints_and_is_reversible() {
+    use blue_data::project::{MachineEdit, ScoreLinePoint};
+
+    let points = r#"<linePoint x="0" y="0"/><linePoint x="0.5" y="1"/><linePoint x="1" y="0"/>"#;
+    for (short, expected) in [
+        ("", [(0., 1.), (1., 1.)]),
+        (
+            r#"<linePoint x="0.25" y="0.75"/>"#,
+            [(0.25, 0.75), (1., 0.75)],
+        ),
+        (r#"<linePoint x="1" y="0.75"/>"#, [(0., 0.75), (1., 0.75)]),
+    ] {
+        let voice = machine("0").replace(points, short).replace(
+            r#"value="0.25" automationEnabled="true""#,
+            r#"value="1.5" automationEnabled="false""#,
+        );
+        let mut doc = load(&layer(&voice));
+        let key = &targets(&doc)[0];
+        let original = doc.machine_sound(key).unwrap();
+        let lane = &original.parameters[0];
+        let operation = MachineEdit::SetAutomation {
+            parameter: lane.id.clone(),
+            enabled: true,
+            curve: lane.curve.clone(),
+            resolution: lane.resolution.clone(),
+            points: lane.points.clone(),
+        };
+        let change = edit(&mut doc, key, operation).unwrap().unwrap();
+        let seeded = doc.machine_sound(key).unwrap();
+        assert!(seeded.parameters[0].enabled);
+        assert_eq!(seeded.parameters[0].value, lane.value);
+        assert_eq!(
+            seeded.parameters[0].points,
+            expected.map(|(x, y)| ScoreLinePoint { x, y })
+        );
+        let undone = doc.replay(&change.inverse).unwrap();
+        assert_eq!(doc.machine_sound(key).unwrap(), original);
+        doc.replay(&undone.inverse).unwrap();
+        assert_eq!(doc.machine_sound(key).unwrap(), seeded);
+    }
+}
+
+#[test]
+fn editing_one_xy_axis_does_not_overwrite_the_other_manual_parameter() {
+    use blue_data::project::{EditError, MachineEdit};
+
+    let voice = machine("0")
+        .replace("BSBHSlider", "BSBXYController")
+        .replace(r#"uniqueId="slider""#, r#"uniqueId="pad" version="2""#)
+        .replace("<value>0.25</value>", "<xValue>0.25</xValue><yValue>0.5</yValue>")
+        .replace(r#"name="gain""#, r#"name="gainX""#)
+        .replace(r#"automationEnabled="true""#, r#"automationEnabled="false""#)
+        .replace(
+            "</parameterList>",
+            r#"<parameter uniqueId="other" name="gainY" min="0" max="1" value="0.75" automationEnabled="false"/></parameterList>"#,
+        );
+    let mut doc = load(&layer(&voice));
+    let key = &targets(&doc)[0];
+    let original = doc.machine_sound(key).unwrap();
+    assert!(!original.parameters[0].value_editable);
+    assert!(original.parameters[1].value_editable);
+    let operation = MachineEdit::SetParameterValue {
+        parameter: "same".into(),
+        value: 0.8,
+    };
+    let revision = doc.revision();
+    assert_eq!(
+        edit(&mut doc, key, operation.clone()).unwrap_err(),
+        EditError::InvalidMachineParameter
+    );
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.machine_sound(key).unwrap(), original);
+
+    edit(
+        &mut doc,
+        key,
+        MachineEdit::SetParameterValue {
+            parameter: "other".into(),
+            value: 0.6,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(doc.machine_sound(key).unwrap().parameters[0].value_editable);
+    let changed = edit(&mut doc, key, operation).unwrap().unwrap();
+    let sound = doc.machine_sound(key).unwrap();
+    assert_eq!(sound.parameters[0].value, 0.8);
+    assert_eq!(sound.parameters[1].value, 0.6);
+    doc.replay(&changed.inverse).unwrap();
+    assert_eq!(doc.machine_sound(key).unwrap().parameters[1].value, 0.6);
+}
+
+#[test]
+fn machine_settings_preserve_inactive_buffers_and_manual_widgets_replay_independently() {
+    use blue_data::project::{
+        EditError, MachineEdit, MachineLanguage, MachineOutput, MachineScoreMode,
+        MachineTextChange, MachineTextField,
+    };
+    let mut doc = load(&layer(
+        &(machine("0") + &machine("1"))
+            .replace("automationEnabled=\"true\"", "automationEnabled=\"false\""),
+    ));
+    let keys = targets(&doc);
+    let first = &keys[0];
+    let second = doc.machine_sound(&keys[1]).unwrap();
+    let old_xml = doc.project().unwrap().checked_save_xml().unwrap();
+    let changed = edit(
+        &mut doc,
+        first,
+        MachineEdit::SetParameterValue {
+            parameter: "same".into(),
+            value: 0.75,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(doc.machine_sound(first).unwrap().parameters[0].value, 0.8);
+    assert_eq!(doc.machine_sound(&keys[1]).unwrap(), second);
+    let redo = doc.replay(&changed.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), old_xml);
+    doc.replay(&redo.inverse).unwrap();
+
+    let text = |field, value: &str| MachineTextChange {
+        field,
+        value: value.into(),
+    };
+    let fields = edit(
+        &mut doc,
+        first,
+        MachineEdit::SetTexts {
+            changes: vec![
+                text(MachineTextField::Code, "script source"),
+                text(MachineTextField::NoteText, "i1 0 1 440 0.05"),
+                text(MachineTextField::CommandLine, "optional command"),
+                text(MachineTextField::Comment, "separate comment"),
+            ],
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let draft = doc.machine_sound(first).unwrap();
+    let scoped = edit(
+        &mut doc,
+        first,
+        MachineEdit::SetConfiguration {
+            output: MachineOutput::Score,
+            score_mode: MachineScoreMode::CsoundScore,
+            language: MachineLanguage::External,
+            edit_enabled: false,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let sound = doc.machine_sound(first).unwrap();
+    assert_eq!(sound.instrument_text, draft.instrument_text);
+    assert_eq!(sound.code, "script source");
+    assert_eq!(sound.command_line, "optional command");
+    assert_eq!(sound.comment, "separate comment");
+    assert!(!sound.edit_enabled);
+    assert!(doc.to_csd().unwrap().contains("\t440\t0.05"));
+    let previous = doc.revision();
+    assert_eq!(
+        edit(
+            &mut doc,
+            first,
+            MachineEdit::SetTexts {
+                changes: vec![
+                    text(MachineTextField::Code, "correct"),
+                    text(MachineTextField::Comment, "\0"),
+                ]
+            }
+        )
+        .unwrap_err(),
+        EditError::InvalidProjectText
+    );
+    assert_eq!(doc.revision(), previous);
+    assert_eq!(doc.machine_sound(first).unwrap(), sound);
+    doc.replay(&scoped.inverse).unwrap();
+    assert_eq!(doc.machine_sound(first).unwrap(), draft);
+    doc.replay(&fields.inverse).unwrap();
+    assert!(doc.machine_sound(first).unwrap().code.is_empty());
+}
+
+#[test]
+fn machine_creation_keeps_identity_and_both_refuses_a_reserved_widget() {
+    use blue_data::project::{
+        EditError, MachineEdit, MachineLanguage, MachineOutput, MachineScoreMode, ProjectOperation,
+        StructureEdit,
+    };
+
+    let mut doc = load(SINE);
+    let layer = doc.keyed_score_timeline()[0].layers[0].key.to_opaque_id();
+    let created = doc
+        .submit(ProjectOperation::Structure(doc.structure_patch(
+            StructureEdit::CreateMachine { layer, start: 1. },
+        )))
+        .unwrap()
+        .unwrap();
+    let id = targets(&doc)[0].clone();
+    let sound = doc.machine_sound(&id).unwrap();
+    assert_eq!(sound.output, MachineOutput::Audio);
+    assert_eq!(sound.score_mode, MachineScoreMode::Script);
+    assert_eq!(sound.language, MachineLanguage::Python);
+    assert_eq!(sound.interface.preset_tree.unwrap().name, "Presets");
+    let undo = doc.replay(&created.inverse).unwrap();
+    assert!(doc.machine_sound(&id).is_err());
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(targets(&doc), [id]);
+
+    let mut reserved = load(&self::layer(&machine("0").replace(
+        "<objectName>gain</objectName>",
+        "<objectName>MACHINE_ID</objectName>",
+    )));
+    let id = targets(&reserved)[0].clone();
+    let before = reserved.project().unwrap().checked_save_xml().unwrap();
+    assert_eq!(
+        edit(
+            &mut reserved,
+            &id,
+            MachineEdit::SetConfiguration {
+                output: MachineOutput::Both,
+                score_mode: MachineScoreMode::CsoundScore,
+                language: MachineLanguage::Python,
+                edit_enabled: false,
+            }
+        )
+        .unwrap_err(),
+        EditError::ReservedMachineControl
+    );
+    assert_eq!(
+        reserved.project().unwrap().checked_save_xml().unwrap(),
+        before
+    );
+}

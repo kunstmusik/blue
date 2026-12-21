@@ -661,6 +661,10 @@ export class BlueProject {
     return changed;
   }
 
+  machineSound(target) {
+    return JSON.parse(this.#current().machineSound(target));
+  }
+
   soundObjectContent(target) {
     return JSON.parse(this.#current().soundObjectContent(target));
   }

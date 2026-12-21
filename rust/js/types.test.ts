@@ -910,6 +910,50 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       });
     }
     for (const { id, kind } of project.scoreObjectPropertiesTargets()) {
+      if (kind !== 'machine') continue;
+      const { document, revision } = project.patch(null, {});
+      const patch = { document, revision, target: id };
+      const machine = project.machineSound(id);
+      const changed: boolean = project.applySoundObject({
+        ...patch,
+        op: {
+          type: 'machine',
+          edit: {
+            type: 'setConfiguration',
+            output: machine.output,
+            scoreMode: machine.scoreMode,
+            language: machine.language,
+            editEnabled: machine.editEnabled,
+          },
+        },
+      });
+      if (changed) throw new Error('Reapplying the same Machine configuration changed the project');
+      const parameter = machine.parameters[0];
+      if (parameter) {
+        const editable: boolean = parameter.valueEditable;
+        void editable;
+        project.applySoundObject({
+          ...patch,
+          op: {
+            type: 'machine',
+            edit: {
+              type: 'setAutomation',
+              parameter: parameter.id,
+              enabled: parameter.enabled,
+              curve: parameter.curve,
+              resolution: parameter.resolution,
+              points: parameter.points,
+            },
+          },
+        });
+      }
+      project.applySoundObject({
+        ...patch,
+        // @ts-expect-error internal inverses cannot cross the public edit boundary
+        op: { type: 'machine', edit: { type: 'restore' } },
+      });
+    }
+    for (const { id, kind } of project.scoreObjectPropertiesTargets()) {
       if (
         kind !== 'comment' &&
         kind !== 'audioFile' &&

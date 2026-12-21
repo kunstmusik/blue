@@ -394,6 +394,10 @@ Add a LineObject or ZakLineObject, then use **+** in the line list. Click to add
 
 Add JMask or TrackerObject from a SoundObject layer. Select the object to edit parameters or the Tracker grid. JMask supports Constant and seeded uniform Random values. Tracker supports track settings, steps, cells, ties and note offs. Press Enter to submit a cell or Escape to discard its draft. Use Test to inspect supported score output.
 
+### Machine and private automation
+
+Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the visible tabs. Changing output retains inactive code. For a private parameter, use Automation and enter one position and value per line, separated by a comma. Apply commits the draft. Cancel discards it. The Interface tab accepts supported manual values. Automated controls follow their own Machine curve on the next render.
+
 ### Edit piano roll notes
 
 With the Notes grid focused, use **Cmd/Ctrl+=** or **Cmd/Ctrl+-** to change horizontal magnification and **Cmd/Ctrl+Down** or **Cmd/Ctrl+Up** to increase or decrease row height. These dimensions save with the roll and support Undo. Application zoom stays unchanged.

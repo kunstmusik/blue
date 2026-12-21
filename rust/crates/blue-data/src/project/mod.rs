@@ -95,6 +95,10 @@ pub use score::jmask::editing::{
 };
 pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
 pub use score::line_editing::{NamedScoreLine, ScoreLine, ScoreLinePoint, ZakScoreLine};
+pub use score::machine::editing::{
+    MachineEdit, MachineLanguage, MachineOutput, MachineParameter, MachineScoreMode, MachineSound,
+    MachineTextChange, MachineTextField,
+};
 pub use score::object_properties::{
     ObjectProperties, ObjectPropertiesKind, ObjectPropertiesPatch, ObjectPropertyEdit, ObjectTime,
 };

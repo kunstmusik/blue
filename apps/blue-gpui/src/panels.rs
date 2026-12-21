@@ -145,7 +145,10 @@ impl Render for ScoreEditor {
         if p.inspected_piano_roll().is_some() {
             return panel.child(self.piano_roll.clone());
         }
-        if p.inspected_sound_object().is_some() || self.sound_object.read(cx).has_draft(cx) {
+        if p.inspected_sound_object().is_some()
+            || p.inspected_machine().is_some()
+            || self.sound_object.read(cx).has_draft(cx)
+        {
             return panel.child(self.sound_object.clone());
         }
         if p.inspected_pattern().is_some() {

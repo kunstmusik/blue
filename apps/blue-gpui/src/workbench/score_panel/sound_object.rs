@@ -1,7 +1,7 @@
 //! Workbench owns text publication and the native AudioFile chooser.
 use super::super::{
     Playback, ProjectOperation, Workbench, files,
-    sound_object_editor::{Request, Scope, SoundObjectEditor},
+    sound_object_editor::{Request, Scope, SoundObjectEditor, machine::Action},
 };
 use blue_data::project::{SoundObjectContent, SoundObjectEdit};
 use gpui_kit::*;
@@ -66,7 +66,34 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Request::Machine(scope, action) = request {
+            if self.picking
+                || !self.owns_project_window(window, cx)
+                || !self
+                    .score_panel()
+                    .is_some_and(|panel| panel.sound_object == *view)
+                || !view.read(cx).machine_scope_current(scope, window, cx)
+            {
+                return;
+            }
+            match action {
+                Action::Apply => {
+                    self.settle_sound_object(window, cx);
+                }
+                Action::Commit(edit) => {
+                    if !view.read(cx).has_draft(cx) {
+                        self.run_project_command(
+                            ProjectOperation::SoundObject(scope.binding.patch(edit.clone())).into(),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+            return;
+        }
         let scope = match request {
+            Request::Machine(..) => unreachable!("Machine request is handled separately"),
             Request::Apply(scope)
             | Request::Browse(scope)
             | Request::Test(scope)

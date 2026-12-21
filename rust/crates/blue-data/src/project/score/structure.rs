@@ -68,6 +68,10 @@ pub enum StructureEdit {
         layer: String,
         start: f64,
     },
+    CreateMachine {
+        layer: String,
+        start: f64,
+    },
     CreateTrackerObject {
         layer: String,
         start: f64,
@@ -121,6 +125,7 @@ impl StructureEdit {
             Self::CreateZakLineObject { .. } => "Add ZakLineObject",
             Self::CreateJMask { .. } => "Add JMask",
             Self::CreateTrackerObject { .. } => "Add TrackerObject",
+            Self::CreateMachine { .. } => "Add Machine",
             Self::Duplicate { .. } => "Duplicate GenericScore",
             Self::Delete { target } if target.starts_with("placement:") => "Remove SoundObject",
             Self::Delete { .. } => "Delete GenericScore",
@@ -194,6 +199,7 @@ pub(super) enum NewPlacement {
     ZakLineObject,
     JMask,
     TrackerObject,
+    Machine,
 }
 
 impl NewPlacement {
@@ -205,6 +211,7 @@ impl NewPlacement {
             Self::PianoRoll | Self::PatternObject => 3,
             Self::LineObject | Self::ZakLineObject | Self::TrackerObject => 2,
             Self::JMask => 6,
+            Self::Machine => 5,
         }
     }
 
@@ -288,6 +295,12 @@ impl NewPlacement {
                 None,
                 Content::JMask(super::jmask::JMask::authored()),
             ),
+            Self::Machine => (
+                "Machine",
+                TimeBehavior::Scale,
+                None,
+                Content::Machine(Box::new(super::machine::Machine::authored())),
+            ),
             Self::TrackerObject => (
                 "TrackerObject",
                 TimeBehavior::Repeat,
@@ -331,6 +344,7 @@ impl Object {
                 | Content::Comment(_)
                 | Content::Audio { .. }
                 | Content::External { .. }
+                | Content::Machine(_)
                 | Content::Lines(_)
                 | Content::Zak { .. }
                 | Content::JMask(_)
@@ -507,6 +521,9 @@ impl ProjectDocument {
                 )?,
                 StructureEdit::CreateJMask { layer, start } => {
                     create(score, index, document, layer, *start, NewPlacement::JMask)?
+                }
+                StructureEdit::CreateMachine { layer, start } => {
+                    create(score, index, document, layer, *start, NewPlacement::Machine)?
                 }
                 StructureEdit::CreateTrackerObject { layer, start } => create(
                     score,

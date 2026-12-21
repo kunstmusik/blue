@@ -76,6 +76,7 @@ export interface ProjectBindings {
     scoreObjectProperties(target: string): string;
     scoreObjectPropertiesTargets(): string;
     applyScoreObjectProperties(input: string): boolean;
+    machineSound(target: string): string;
     soundObjectContent(target: string): string;
     applySoundObject(input: string): boolean;
     applyAudioClip(input: string): boolean;
@@ -838,6 +839,7 @@ export type StructureEdit =
   | { type: 'createZakLineObject'; layer: string; start: number }
   | { type: 'createJMask'; layer: string; start: number }
   | { type: 'createTrackerObject'; layer: string; start: number }
+  | { type: 'createMachine'; layer: string; start: number }
   | { type: 'duplicate'; target: string }
   | { type: 'delete'; target: string }
   | { type: 'addGroup'; groupType: ScoreGroupType; index: number }
@@ -956,7 +958,8 @@ export interface ScoreObjectProperties {
     | 'lineObject'
     | 'zakLineObject'
     | 'jMask'
-    | 'trackerObject';
+    | 'trackerObject'
+    | 'machine';
   /** Opaque signed 32-bit ARGB. */
   backgroundColor: number;
   start: ScoreObjectTime;
@@ -1095,7 +1098,77 @@ export type SoundObjectContent =
   | { kind: 'jMask'; settings: JMaskContent }
   | { kind: 'trackerObject'; grid: TrackerContent };
 
+export type MachineOutput = 'AUDIO' | 'SCORE' | 'BOTH';
+export type MachineScoreMode = 'CSOUND_SCORE' | 'SCRIPT';
+export type MachineLanguage = 'PYTHON' | 'JAVASCRIPT' | 'CLOJURE' | 'EXTERNAL';
+
+export type MachineTextField =
+  | 'code'
+  | 'noteText'
+  | 'commandLine'
+  | 'instrumentText'
+  | 'alwaysOn'
+  | 'globalOrc'
+  | 'globalSco'
+  | 'comment';
+
+export interface MachineTextChange {
+  field: MachineTextField;
+  value: string;
+}
+
+export interface MachineParameter {
+  id: string;
+  name: string;
+  enabled: boolean;
+  value: number;
+  min: number;
+  max: number;
+  curve: 'LINEAR' | 'STEP' | 'EXPONENTIAL';
+  resolution: string;
+  points: ScoreLinePoint[];
+  valueEditable: boolean;
+}
+
+export interface MachineSound {
+  output: MachineOutput;
+  scoreMode: MachineScoreMode;
+  language: MachineLanguage;
+  editEnabled: boolean;
+  code: string;
+  noteText: string;
+  commandLine: string;
+  instrumentText: string;
+  alwaysOn: string;
+  globalOrc: string;
+  globalSco: string;
+  comment: string;
+  interface: BsbInterface;
+  parameters: MachineParameter[];
+}
+
+export type MachineEdit =
+  | {
+      type: 'setConfiguration';
+      output: MachineOutput;
+      scoreMode: MachineScoreMode;
+      language: MachineLanguage;
+      editEnabled: boolean;
+    }
+  | ({ type: 'setText' } & MachineTextChange)
+  | { type: 'setTexts'; changes: MachineTextChange[] }
+  | { type: 'setParameterValue'; parameter: string; value: number }
+  | {
+      type: 'setAutomation';
+      parameter: string;
+      enabled: boolean;
+      curve: MachineParameter['curve'];
+      resolution: string;
+      points: ScoreLinePoint[];
+    };
+
 export type SoundObjectEdit =
+  | { type: 'machine'; edit: MachineEdit }
   | { type: 'setContent'; content: SoundObjectContent }
   | { type: 'replaceAudioFileSource'; filePath: string; name: string };
 
@@ -1782,6 +1855,7 @@ export class BlueProject {
   scoreObjectProperties(target: string): ScoreObjectProperties;
   scoreObjectPropertiesTargets(): ScoreObjectProperties[];
   applyScoreObjectProperties(patch: ScoreObjectPropertiesPatch): boolean;
+  machineSound(target: string): MachineSound;
   soundObjectContent(target: string): SoundObjectContent;
   applySoundObject(patch: SoundObjectPatch): boolean;
   applyAudioClip(patch: AudioClipPatch): boolean;
