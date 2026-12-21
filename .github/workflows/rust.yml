@@ -114,3 +114,39 @@ jobs:
         run: 'node ../../rust/toolchain.mjs gpui test --locked --features physical-midi,gpui-kit/test-support -- workbench::midi::'
       - name: Check the desktop app without an audio device
         run: node ../../rust/dev.mjs ui-verify
+
+  gpui-cross-platform:
+    name: GPUI build and headless workflows (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/blue-gpui
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Linux desktop build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Report the checked-in desktop toolchain
+        run: rustc -vV
+      # On Windows, the renderer uses fxc.exe from the runner's Windows SDK.
+      - name: Build the desktop binary
+        run: cargo build --locked --bin blue-gpui
+      - name: Test project files, authoring and layout using simulated windows
+        run: |
+          set -o pipefail
+          cargo test --locked --bin blue-gpui --features gpui-kit/test-support -- --exact \
+            engine::server::tests::managed_transport_is_checked_before_endpoint_discovery \
+            workbench::files_test::welcome_new_project_saves_and_reopens_blank \
+            workbench::orchestra_test::rows::blank_project_can_author_its_first_instrument_and_score \
+            workbench::preferences::tests::fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history \
+            | tee "$RUNNER_TEMP/desktop-tests.log"
+          grep -F "test result: ok. 4 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"

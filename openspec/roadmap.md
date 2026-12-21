@@ -207,14 +207,14 @@ Track direct Score creation, editing and playback separately from library editin
 - [Phase 125](specs/desktop-workbench/evidence.md#phase-125-code-utilities) covers script consoles, Code Repository and Csound utilities.
 - [Phase 126](specs/desktop-workbench/evidence.md#phase-126-local-controls) covers OSC and MCP.
 - [Phase 127](specs/desktop-workbench/evidence.md#phase-127-track-clip-preview-and-scheduled-excerpts) adds selected Track clip preview and scheduled original-speed excerpts. Multiple readers, scheduled stretching and live source replacement remain open.
-- Phase 128 qualifies supported platforms and cumulative desktop workflows. Run physical MIDI, audio, zoom and multi-display checks earlier as hardware permits.
+- [Phase 128](specs/desktop-workbench/evidence.md#phase-128-desktop-qualification) adds a desktop build and headless test matrix and verifies metered replay and rendering on macOS. Confirm Linux and Windows results on native runners. Physical MIDI, audio, zoom and multi-display checks remain open.
 
 ### Engine references
 
 - Extend [shared Score and Clips](../specs/129-shared-score-clips-playback/contracts/engine.md) in separate changes for parameterized scores and mixer bindings, track-free stock Score, prepared media and Track ownership, then Clip launching and handoffs. Prove parked transport, pause, device ownership and performed audio through release. Keep Blue Live and audition decisions separate.
 - Extend [live effects](../specs/130-live-mixer-effects/contracts/mixer-revision.md), [Orchestra replacement](../specs/131-dynamic-orchestra-crud/contracts/engine.md) and [routing](../specs/132-dynamic-mixer-routing/contracts/engine.md) beyond the initial Phase 100–102 profiles. An effect needs a qualified insertion site. Replacing an instrument needs a compatible shared session and reserved definitions. Routing needs the mixer contract and its own routing and automation capabilities. Require real audio, rejection and recovery for each.
 
-- For Windows, qualify the engine server over Electron’s loopback TCP transport. Verify startup, stop/replay, process ownership, controls, meters and scheduling. Diagnose unsupported platforms before library discovery. Qualify or distribute a reviewed libzmq build before relaxing the exact 4.3.5 requirement.
+- For Windows, qualify the engine server over Electron’s loopback TCP transport. Verify startup, stop/replay, process ownership, controls, meters and scheduling. Preserve early platform diagnostics before library discovery. Qualify or distribute a reviewed libzmq build before relaxing the exact 4.3.5 requirement.
 
 ### Post-parity — Native Unified Library storage and migrations
 

@@ -1,5 +1,6 @@
 use super::stereo_pcm16;
 use crate::{
+    engine::MeterObservation,
     project::ProjectEditor,
     test_support,
     welcome::Welcome,
@@ -7,7 +8,7 @@ use crate::{
         Playback, Workbench,
         docking_test::{
             click_transport as click,
-            server_playback::{capture, drive, finish},
+            server_playback::{capture, drive, finish_observing},
         },
         offline::Workers,
     },
@@ -94,7 +95,13 @@ fn author_instrument(view: &mut VisualTestContext, project: &Entity<ProjectEdito
         let id = p.instruments()[0].arrangement_id.clone();
         let body = p.draft.as_ref().unwrap().body.clone().unwrap();
         body.update(cx, |body, cx| {
-            body.set_value("aTone poscil 0.08, p4\nout aTone, aTone", window, cx);
+            // Route through the enabled mixer so the replay meter and PCM
+            // observe the same authored signal.
+            body.set_value(
+                "aTone poscil 0.08, p4\nblueMixerOut aTone, aTone",
+                window,
+                cx,
+            );
             body.focus(window, cx);
         });
         id
@@ -494,7 +501,17 @@ fn compose_from_welcome_save_reopen_play_and_render(cx: &mut TestAppContext) {
     let replay = temp.path().join("replay.pcm");
     capture(&shell, &mut view, &replay);
     click(&mut view, "blue-play");
-    let (status, log, _) = finish(&player, &mut view, 3.);
+    // Welcome now follows Electron's metered mixer default. Require a
+    // genuine non-silent meter packet on replay as well as captured PCM.
+    let mut signal = false;
+    let (status, log, _) = finish_observing(&player, &mut view, 3., |meters| match meters {
+        MeterObservation::Unavailable { .. } => {}
+        MeterObservation::Data(frame) => {
+            signal |= frame.lanes.iter().any(|lane| lane.peak > 0.01);
+        }
+        other => panic!("Expected metered replay, got {other:?}"),
+    });
+    assert!(signal, "No meter signal during replay: {log}");
     assert_eq!(status, "Finished", "{log}");
     let pcm = fs::read(&replay).unwrap();
     assert!(pcm.len() > 16);

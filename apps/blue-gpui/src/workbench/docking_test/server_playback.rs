@@ -74,16 +74,24 @@ pub(in crate::workbench) fn finish(
     cx: &mut VisualTestContext,
     limit: f64,
 ) -> (String, String, f64) {
+    finish_observing(player, cx, limit, |meters| {
+        assert!(matches!(meters, MeterObservation::Unmetered));
+    })
+}
+
+pub(in crate::workbench) fn finish_observing(
+    player: &Entity<Player>,
+    cx: &mut VisualTestContext,
+    limit: f64,
+    mut observe: impl FnMut(MeterObservation),
+) -> (String, String, f64) {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut last = 0.;
     loop {
         let (active, elapsed, status, log) = cx.update(|_, cx| {
             let player = player.read(cx);
             if player.elapsed().is_some() {
-                assert!(matches!(
-                    player.consume_meters(),
-                    MeterObservation::Unmetered
-                ));
+                observe(player.consume_meters());
             }
             (
                 player.active(),

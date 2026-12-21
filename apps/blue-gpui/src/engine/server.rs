@@ -116,10 +116,24 @@ struct Endpoint {
 
 impl Endpoint {
     fn open() -> Result<Self, String> {
-        Ok(Self {
-            engine: executable().map_err(|error| error.to_string())?,
-            zmq: library()?,
+        Self::discover(cfg!(any(target_os = "macos", target_os = "linux")), || {
+            Ok(Self {
+                engine: executable().map_err(|error| error.to_string())?,
+                zmq: library()?,
+            })
         })
+    }
+
+    // Check managed IPC before either lookup. Standalone CSD and disk
+    // rendering launch a separate process and do not use this endpoint.
+    fn discover(
+        supported: bool,
+        lookup: impl FnOnce() -> Result<Self, String>,
+    ) -> Result<Self, String> {
+        if !supported {
+            return Err(EngineError::UnsupportedPlatform.to_string());
+        }
+        lookup()
     }
 
     fn configure(
@@ -694,6 +708,22 @@ impl Player {
 mod tests {
     use super::*;
     use blue_data::project::ProjectDocument;
+
+    #[test]
+    fn managed_transport_is_checked_before_endpoint_discovery() {
+        let result = Endpoint::discover(false, || panic!("unexpected engine discovery"));
+        assert_eq!(
+            result.err(),
+            Some(EngineError::UnsupportedPlatform.to_string())
+        );
+        let lookup = Endpoint::discover(true, || Err("missing executable".into()));
+        assert_eq!(lookup.err().as_deref(), Some("missing executable"));
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        assert_eq!(
+            Endpoint::open().err(),
+            Some(EngineError::UnsupportedPlatform.to_string())
+        );
+    }
 
     fn playback(xml: &str) -> Request {
         let mut doc = ProjectDocument::default();

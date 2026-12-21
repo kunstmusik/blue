@@ -1185,6 +1185,12 @@ open "target/Blue GPUI.app"
 
 ## Checks
 
+To run the opt-in authoring, replay and WAV render check from the repository root on macOS with Csound 7, set `BLUE_ENGINE_PATH` and `BLUE_ZMQ_LIBRARY` to the absolute paths of the engine executable and libzmq 4.3.5. This test uses a disposable project and null audio.
+
+```sh
+node rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- --ignored compose_from_welcome_save_reopen_play_and_render --test-threads=1
+```
+
 From the root, `pnpm rust:ui:verify` or `node rust/dev.mjs ui-verify` runs the locked desktop CI checks, including ordinary tests, formatting, Clippy and builds in both default and zoom-probe configurations. Use `pnpm rust:ui:test <filter>` during editing. No reference build or audio device is needed.
 
 For editor changes use [session ownership](../../docs/modularization.md#rust-and-gpui-ownership), the [Electron comparison procedure](../../DESIGN.md#gpui-ports) and the [delivery checklist](../../openspec/delivery.md).
