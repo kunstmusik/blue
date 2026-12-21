@@ -85,13 +85,18 @@ pub(super) fn preferred_port(service: Service, text: &str) -> Option<u16> {
 
 impl Settings {
     fn start_control(&mut self, service: Service, cx: &mut Context<Self>) {
-        if controls::status(service, cx).port.is_some() {
-            return;
-        }
         let Some(port) = self.controls.port(service, cx) else {
             return;
         };
         let mut ports = cx.try_global::<ControlPorts>().copied().unwrap_or_default();
+        if controls::status(service, cx).port.is_some() {
+            if service == Service::Osc && controls::restart_osc(port, cx) {
+                ports.osc = port;
+                cx.set_global(ports);
+            }
+            cx.notify();
+            return;
+        }
         match service {
             Service::Osc => ports.osc = port,
             Service::Mcp => {
@@ -110,13 +115,25 @@ impl Settings {
         let field = self.controls.field(service);
         let valid = self.controls.port(service, cx).is_some();
         let show_invalid = !valid && !field.read(cx).is_composing();
+        let can_start = valid && (!running || service == Service::Osc);
+        let start_label = if running && service == Service::Osc {
+            "Restart"
+        } else {
+            "Start"
+        };
+        let port_help = match service {
+            Service::Osc => "Use Start or Restart to apply the port for this session.",
+            Service::Mcp => {
+                "Start and Stop take effect immediately for this app session. The port is used at the next Start."
+            }
+        };
         let osc_preferred = cx.try_global::<ControlPorts>().map(|ports| ports.osc);
         let note = match service {
             Service::Osc => {
                 "OSC listens for local UDP messages. If the port is busy, Blue tries a higher port."
             }
             Service::Mcp => {
-                "MCP provides a read-only summary of the selected project. Clients connect with a bearer credential."
+                "MCP reads the selected project’s summary and score object metadata. Clients connect with a bearer credential."
             }
         };
         div()
@@ -153,20 +170,20 @@ impl Settings {
                         .flex_col()
                         .gap(unit(8.))
                         .child(muted("Open an editable project before starting. Switching projects stops the service."))
-                        .child(muted("Start and Stop take effect immediately for this app session. The port is used at the next Start."))
+                        .child(muted(port_help))
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .gap(unit(8.))
                                 .child(
-                                    action("settings-control-start", "Start", true, valid && !running)
-                                        .when(valid && !running, |button| {
+                                    action("settings-control-start", start_label, true, can_start)
+                                        .when(can_start, |button| {
                                             button.on_click(cx.listener(move |this, _, _, cx| {
                                                 this.start_control(service, cx);
                                             }))
                                         })
-                                        .a11y_disabled(!valid || running),
+                                        .a11y_disabled(!can_start),
                                 )
                                 .child(
                                     action("settings-control-stop", "Stop", false, running)
@@ -356,7 +373,7 @@ const OSC_MESSAGES: [OscMessages; 2] = [
     (
         "Score",
         &[
-            ("/score/play", "Start a fresh regular-score performance."),
+            ("/score/play", "Start or join Score playback."),
             ("/score/stop", "Stop score playback."),
             ("/score/rewind", "Move the playhead to the beginning."),
             ("/score/markerNext", "Move to the next marker."),

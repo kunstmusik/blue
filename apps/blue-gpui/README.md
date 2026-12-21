@@ -679,7 +679,9 @@ and its GFDL notice.
 
 Select an editable project and open **Settings → OSC** or **Settings → MCP**.
 Choose a port and press **Start**. The status shows the address in use.
-Start and Stop take effect immediately, independently of Apply or Cancel.
+Use **Restart** to change an active OSC port. If binding fails, the previous
+listener stays active. Restarting on the same port clears queued input.
+Start, Restart and Stop take effect immediately, independently of Apply or Cancel.
 Changing projects or quitting stops both services. Neither starts automatically.
 
 OSC accepts unauthenticated UDP messages from local programs on this computer.
@@ -690,10 +692,14 @@ up to 31 higher ports.
 MCP clients use the displayed loopback HTTP endpoint and a bearer credential.
 **Copy Credential** puts the current secret on the system clipboard. Keep it
 private and use Stop to revoke it. A new Start issues a new credential.
-The only tool, `get_project_summary`, exposes committed project metadata
+The read-only tool `get_project_summary` exposes committed project metadata
 including notes and the file path, instrument names and layer information.
-It cannot run code, control playback or edit a project. Summaries over
-64 KiB are refused.
+Use `list_score_objects` with a `layer` containing a summary's `layerGroupPath`
+and `layerIndex` to inspect placement names, types and timing. Supply both
+`start` and `end` for a half-open beat range. Use `offset` and `limit`
+(default 100, maximum 500) for paging. Check the receipt before combining
+pages. Requests exceeding the response budget can require a smaller page.
+Neither tool can run code, control playback or edit a project.
 
 ### Inspect recordings and SoundFonts
 

@@ -6,6 +6,7 @@ mod rpc;
 #[cfg(test)]
 mod tests;
 
+pub use rpc::{Query, ScoreLayerLocator, ScoreObjectsQuery};
 use serde_json::Value;
 use std::fmt::Write;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
@@ -20,7 +21,7 @@ const CONNECTION_LIMIT: Duration = Duration::from_secs(3);
 const CONNECTION_WORKERS: usize = 4;
 const PROJECT_LIMIT: Duration = Duration::from_secs(1);
 
-type Summary = Result<Value, String>;
+type InspectionResult = Result<Value, String>;
 
 /// Owns a loopback listener and the credential for this instance.
 pub struct Server {
@@ -74,7 +75,7 @@ impl Server {
         &self.credential
     }
 
-    /// Returns a live request for the active project's committed summary.
+    /// Returns a live request for inspection of the active committed project.
     pub fn next_request(&self) -> Option<Request> {
         let request = self.pending.try_recv().ok()?;
         (Instant::now() < request.expires).then_some(request)
@@ -95,12 +96,17 @@ impl Drop for Server {
 
 /// A single reply channel. The worker discards replies that arrive after expiry.
 pub struct Request {
+    query: Query,
     expires: Instant,
-    reply: SyncSender<Summary>,
+    reply: SyncSender<InspectionResult>,
 }
 
 impl Request {
-    /// Report the summary as a JSON object, or a short user-facing tool error.
+    pub fn query(&self) -> &Query {
+        &self.query
+    }
+
+    /// Report the result as a JSON object, or a short user-facing tool error.
     pub fn respond(self, result: Result<Value, String>) {
         if Instant::now() < self.expires {
             let _ = self.reply.try_send(result);
@@ -157,10 +163,11 @@ fn handle_connection(
     let response = match connection.read_request(port, credential) {
         Ok(body) => match rpc::dispatch(&body) {
             rpc::Action::Respond(response) => response,
-            rpc::Action::GetProjectSummary(id) => {
+            rpc::Action::Inspect { id, query } => {
                 let expires = deadline.min(Instant::now() + PROJECT_LIMIT);
-                let summary = request_summary(pending, expires, stop);
-                rpc::summary_response(id, summary)
+                let subject = query.subject();
+                let result = request_project(pending, query, expires, stop);
+                rpc::inspection_response(id, subject, result)
             }
         },
         Err(error) => error,
@@ -168,21 +175,31 @@ fn handle_connection(
     connection.write_response(response);
 }
 
-fn request_summary(pending: &SyncSender<Request>, expires: Instant, stop: &AtomicBool) -> Summary {
+fn request_project(
+    pending: &SyncSender<Request>,
+    query: Query,
+    expires: Instant,
+    stop: &AtomicBool,
+) -> InspectionResult {
+    let subject = query.subject();
     let (reply, response) = mpsc::sync_channel(1);
     pending
-        .try_send(Request { expires, reply })
-        .map_err(|_| "The project summary is busy. Try again.".to_owned())?;
+        .try_send(Request {
+            query,
+            expires,
+            reply,
+        })
+        .map_err(|_| format!("The {subject} is busy. Try again."))?;
     while Instant::now() < expires && !stop.load(Ordering::Acquire) {
         match response.try_recv() {
             Ok(summary @ Err(_)) => return summary,
             Ok(Ok(summary)) if summary.is_object() => return Ok(summary),
-            Ok(Ok(_)) => return Err("The project summary is unavailable.".into()),
+            Ok(Ok(_)) => return Err(format!("The {subject} is unavailable.")),
             Err(TryRecvError::Disconnected) => {
-                return Err("The project summary is unavailable.".into());
+                return Err(format!("The {subject} is unavailable."));
             }
             Err(TryRecvError::Empty) => thread::park_timeout(POLL_INTERVAL),
         }
     }
-    Err("The project summary request expired.".into())
+    Err(format!("The {subject} request expired."))
 }

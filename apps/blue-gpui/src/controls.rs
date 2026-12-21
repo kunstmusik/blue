@@ -152,6 +152,52 @@ pub(crate) fn start(service: Service, preferred: u16, cx: &mut App) {
     cx.refresh_windows();
 }
 
+pub(crate) fn restart_osc(preferred: u16, cx: &mut App) -> bool {
+    restart_osc_with(preferred, cx, osc::Server::start)
+}
+
+fn restart_osc_with(
+    preferred: u16,
+    cx: &mut App,
+    bind: impl FnOnce(u16) -> Result<osc::Server, String>,
+) -> bool {
+    let s = cx.default_global::<Services>();
+    let Some(current) = &s.osc else {
+        return false;
+    };
+    if s.target
+        .as_ref()
+        .and_then(|target| target.owner.upgrade())
+        .is_none()
+    {
+        clear(cx);
+        return false;
+    }
+    let result = if preferred == current.port() {
+        current.discard_pending();
+        let _ = current.take_diagnostic();
+        Ok(None)
+    } else {
+        // Bind first so a failed restart cannot stop the running listener.
+        bind(preferred).map(Some)
+    };
+    let success = match result {
+        Ok(replacement) => {
+            if let Some(server) = replacement {
+                s.osc = Some(server);
+            }
+            s.osc_error = None;
+            true
+        }
+        Err(error) => {
+            s.osc_error = Some(error);
+            false
+        }
+    };
+    cx.refresh_windows();
+    success
+}
+
 pub(crate) fn stop(service: Service, cx: &mut App) {
     let s = cx.default_global::<Services>();
     match service {
@@ -182,6 +228,10 @@ fn poll(token: &Rc<()>, cx: &mut App) -> bool {
     let Some(target) = s.target.clone() else {
         return false;
     };
+    let Some(owner) = target.owner.upgrade() else {
+        clear(cx);
+        return false;
+    };
     let request = s.mcp.as_ref().and_then(mcp::Server::next_request);
     let command = s.osc.as_ref().and_then(osc::Server::next_command);
     if let Some(error) = s.osc.as_ref().and_then(osc::Server::take_diagnostic)
@@ -197,10 +247,6 @@ fn poll(token: &Rc<()>, cx: &mut App) -> bool {
     if command.is_some() {
         cx.global_mut::<Services>().osc_received += 1;
     }
-    let Some(owner) = target.owner.upgrade() else {
-        clear(cx);
-        return false;
-    };
     // A modal in another window can still own an uncommitted operation.
     let allow_command = command.is_some() && {
         let frames = owner.read(cx).control_frames();
@@ -221,7 +267,12 @@ fn poll(token: &Rc<()>, cx: &mut App) -> bool {
                 return false;
             }
             if let Some(request) = request {
-                request.respond(owner.read(cx).control_summary(cx));
+                let workbench = owner.read(cx);
+                let response = match request.query() {
+                    mcp::Query::ProjectSummary => workbench.control_summary(cx),
+                    mcp::Query::ScoreObjects(query) => workbench.control_score_objects(query, cx),
+                };
+                request.respond(response);
             }
             if allow_command && let Some(command) = command {
                 owner.update(cx, |view, cx| view.osc_command(command, window, cx));

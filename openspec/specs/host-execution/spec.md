@@ -416,3 +416,17 @@ Blue SHALL migrate an eligible existing codeRepository.xml exactly once into the
 
 - **WHEN** the legacy source is malformed or another writer intervenes
 - **THEN** existing content remains intact and retry is explicit
+
+### Requirement: Read-only Score layer inspection
+
+Blue SHALL expose bounded paginated metadata for committed direct objects of a requested layer via the existing authenticated MCP service.
+
+#### Scenario: Inspect
+
+- **WHEN** a client selects a valid layer and beat window
+- **THEN** the response orders objects by time then authored order and excludes code bodies
+
+#### Scenario: Invalid locator
+
+- **WHEN** the layer cannot be resolved
+- **THEN** no other layer is substituted

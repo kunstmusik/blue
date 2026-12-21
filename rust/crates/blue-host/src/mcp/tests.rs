@@ -84,14 +84,18 @@ fn negotiates_lists_and_returns_a_read_only_summary() {
     let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
     let result = parse(rpc(&server, list));
     let tools = result["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[1]["name"], "list_score_objects");
+    assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
     assert_eq!(tools[0]["name"], "get_project_summary");
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert!(server.next_request().is_none());
 
     let socket = send(&server, &headers(&server, "POST", "/mcp", SUMMARY), SUMMARY);
     let data = json!({"title": "Loopback test", "instrumentCount": 3});
-    next_request(&server).respond(Ok(data.clone()));
+    let request = next_request(&server);
+    assert_eq!(request.query(), &Query::ProjectSummary);
+    request.respond(Ok(data.clone()));
     let response = parse(receive(socket));
     assert_eq!(response["id"], 7);
     let result = &response["result"];
@@ -215,9 +219,14 @@ fn a_full_summary_queue_rejects_only_the_competing_request() {
     let (reply, first) = mpsc::sync_channel(1);
     let stop = AtomicBool::new(false);
     let expires = Instant::now() + PROJECT_LIMIT;
-    send.try_send(Request { expires, reply }).unwrap();
+    send.try_send(Request {
+        query: Query::ProjectSummary,
+        expires,
+        reply,
+    })
+    .unwrap();
     assert_eq!(
-        request_summary(&send, expires, &stop).unwrap_err(),
+        request_project(&send, Query::ProjectSummary, expires, &stop).unwrap_err(),
         "The project summary is busy. Try again."
     );
     pending
@@ -226,7 +235,7 @@ fn a_full_summary_queue_rejects_only_the_competing_request() {
         .respond(Ok(json!({"title":"first"})));
     assert_eq!(first.recv().unwrap().unwrap()["title"], "first");
     thread::scope(|scope| {
-        let retry = scope.spawn(|| request_summary(&send, expires, &stop));
+        let retry = scope.spawn(|| request_project(&send, Query::ProjectSummary, expires, &stop));
         pending
             .recv_timeout(PROJECT_LIMIT)
             .unwrap()
@@ -367,4 +376,58 @@ fn measure_partial_body_and_stop_latency() {
 
         eprintln!("idle={idle:?} behind_stalled={behind_stalled:?} shutdown={shutdown:?}");
     }
+}
+
+#[test]
+fn score_objects_dispatches_a_bounded_metadata_request() {
+    let server = Server::start(0).unwrap();
+    let layer = json!({"layerGroupPath": [0, 1, 2], "layerIndex": 3});
+    let call = |arguments| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 19,
+            "method": "tools/call",
+            "params": { "name": "list_score_objects", "arguments": arguments }
+        })
+        .to_string()
+    };
+    for bad in [
+        json!({"layer": {"layerGroupPath": [], "layerIndex": 0}}),
+        json!({"layer": {"layerGroupPath": [0, 1], "layerIndex": 0}}),
+        json!({"layer": {"layerGroupPath": [10001], "layerIndex": 0}}),
+        json!({"layer": {"layerGroupPath": [0], "layerIndex": -1}}),
+        json!({"layer": layer, "start": 1}),
+        json!({"layer": layer, "start": null, "end": 4}),
+        json!({"layer": layer, "start": -1, "end": 2}),
+        json!({"layer": layer, "start": 4, "end": 4}),
+        json!([layer]),
+        json!({"layer": [[0], 0]}),
+        json!({"layer": layer, "limit": 501}),
+        json!({"layer": layer, "offset": 9_007_199_254_740_992u64}),
+        json!({"layer": layer, "includeText": true}),
+        json!({"layer": layer, "projectPath": "other.blue"}),
+    ] {
+        assert_eq!(parse(rpc(&server, &call(bad)))["error"]["code"], -32602);
+        assert!(server.next_request().is_none());
+    }
+
+    let body = call(json!({"layer": layer, "start": 0, "end": 4, "offset": 2}));
+    let socket = send(&server, &headers(&server, "POST", "/mcp", &body), &body);
+    let request = next_request(&server);
+    assert_eq!(
+        request.query(),
+        &Query::ScoreObjects(ScoreObjectsQuery {
+            layer: ScoreLayerLocator {
+                layer_group_path: vec![0, 1, 2],
+                layer_index: 3
+            },
+            start: Some(0.),
+            end: Some(4.),
+            offset: 2,
+            limit: 100,
+        })
+    );
+    let page = json!({"receipt": {"revision": 7}, "objects": [], "nextOffset": null});
+    request.respond(Ok(page.clone()));
+    assert_eq!(parse(receive(socket))["result"]["structuredContent"], page);
 }

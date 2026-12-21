@@ -1,9 +1,13 @@
 use super::{Playback, Workbench};
-use blue_data::project::TimelineLayer;
+use crate::history::ProjectHistory;
+use blue_data::project::{ScoreLayerInspectionError, TimelineLayer};
+use blue_host::mcp::ScoreObjectsQuery;
 use gpui_kit::{AnyWindowHandle, App, Context, Window};
 use serde_json::{Value, json};
 
 const TOO_LARGE: &str = "Project exceeds the local inspection limit.";
+const MAX_SCORE_LAYER_OBJECTS: usize = 50_000;
+const MAX_SCORE_PAGE_NAME_BYTES: usize = 64 * 1024;
 const UNAVAILABLE: &str = "No editable project is selected.";
 
 impl Workbench {
@@ -76,8 +80,7 @@ impl Workbench {
             )?;
         }
         let result = json!({
-            "receipt": { "documentId":doc.document_id(), "revision":doc.revision(),
-                "stateId":format!("{}:{}",doc.document_id(),history.applied_entry_id()) },
+            "receipt": receipt(history),
             "title":props.title, "author":props.author, "notes":props.notes,
             "projectPath":path.map(|p|p.to_string_lossy()), "isDirty":dirty,"saveState":state,
             "instruments":instruments, "soundLayers":layers,
@@ -87,6 +90,83 @@ impl Workbench {
         }
         Ok(result)
     }
+
+    pub(crate) fn control_score_objects(
+        &self,
+        query: &ScoreObjectsQuery,
+        cx: &App,
+    ) -> Result<Value, String> {
+        let Playback::Project(editor) = &self.playback else {
+            return Err(UNAVAILABLE.into());
+        };
+        let history = editor.read(cx).history().ok_or(UNAVAILABLE)?;
+        let layer = &query.layer;
+        let mut entries = history
+            .document()
+            .score_layer_entries(
+                &layer.layer_group_path,
+                layer.layer_index,
+                MAX_SCORE_LAYER_OBJECTS,
+            )
+            .map_err(|error| match error {
+                ScoreLayerInspectionError::MissingLayer => "The score layer was not found.",
+                ScoreLayerInspectionError::TooManyObjects => TOO_LARGE,
+                ScoreLayerInspectionError::InvalidTiming => "Score layer timing is unavailable.",
+            })?;
+        if let (Some(start), Some(end)) = (query.start, query.end) {
+            entries.retain(|entry| {
+                let position = entry.start_beat;
+                position < end
+                    && if entry.duration_beats <= 0. {
+                        position >= start
+                    } else {
+                        position + entry.duration_beats > start
+                    }
+            });
+        }
+        entries.sort_unstable_by(|left, right| {
+            // Timing is finite. Equal authored starts, including signed zero,
+            // retain their placement order.
+            left.start_beat
+                .partial_cmp(&right.start_beat)
+                .unwrap()
+                .then_with(|| left.object_index.cmp(&right.object_index))
+        });
+        let mut name_bytes = 0;
+        let mut objects = Vec::new();
+        for entry in entries.iter().skip(query.offset).take(query.limit) {
+            name_bytes += entry.name.len();
+            if name_bytes > MAX_SCORE_PAGE_NAME_BYTES {
+                return Err("The score object list exceeds the response limit.".into());
+            }
+            objects.push(json!({
+                "locator": {
+                    "layerGroupPath": layer.layer_group_path,
+                    "layerIndex": layer.layer_index,
+                    "objectIndex": entry.object_index,
+                },
+                "type": entry.kind.rsplit('.').next().unwrap_or("Unknown"),
+                "name": entry.name,
+                "start": entry.start_beat,
+                "duration": entry.duration_beats,
+            }));
+        }
+        let next = query.offset.saturating_add(objects.len());
+        Ok(json!({
+            "receipt": receipt(history),
+            "objects": objects,
+            "nextOffset": (next < entries.len()).then_some(next),
+        }))
+    }
+}
+
+fn receipt(history: &ProjectHistory) -> Value {
+    let doc = history.document();
+    json!({
+        "documentId": doc.document_id(),
+        "revision": doc.revision(),
+        "stateId": format!("{}:{}", doc.document_id(), history.applied_entry_id()),
+    })
 }
 
 fn append_layers(

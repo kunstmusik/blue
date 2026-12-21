@@ -113,7 +113,95 @@ pub struct PolyObjectChild {
     pub duration_beats: f64,
 }
 
+/// An authored placement's metadata, without body text or references to media.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreLayerEntry<'a> {
+    pub object_index: usize,
+    pub kind: &'static str,
+    pub name: &'a str,
+    pub start_beat: f64,
+    pub duration_beats: f64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScoreLayerInspectionError {
+    MissingLayer,
+    TooManyObjects,
+    InvalidTiming,
+}
+
 impl ProjectDocument {
+    /// Read one layer. Entry indices account for the authored interleaving of Track clips.
+    /// Group paths start at a score root and alternate layer and PolyObject indices.
+    pub fn score_layer_entries(
+        &self,
+        group_path: &[usize],
+        layer_index: usize,
+        scan_limit: usize,
+    ) -> Result<Vec<ScoreLayerEntry<'_>>, ScoreLayerInspectionError> {
+        use crate::time::{TimeDuration, TimeInput, TimePosition};
+        use ScoreLayerInspectionError::{InvalidTiming, MissingLayer, TooManyObjects};
+
+        let score = &self.current.as_ref().ok_or(MissingLayer)?.score;
+        if group_path.len() % 2 != 1
+            || (group_path.len() > 1
+                && !matches!(
+                    score.node(&group_path[..1]).map(|node| node.0),
+                    Some(ScoreNodeKind::Group(Group::Poly(_)))
+                ))
+        {
+            return Err(MissingLayer);
+        }
+        let mut path = group_path.to_vec();
+        path.push(layer_index);
+        let node = score.node(&path).ok_or(MissingLayer)?;
+        let layer = match node.0 {
+            ScoreNodeKind::Layer(layer) => layer,
+            ScoreNodeKind::Pattern(_) => return Ok(vec![]),
+            _ => return Err(MissingLayer),
+        };
+        if node.child_count() > scan_limit {
+            return Err(TooManyObjects);
+        }
+        let mut entries = Vec::with_capacity(node.child_count());
+        for (placement, object) in layer.objects.iter().enumerate() {
+            let clips_before = layer
+                .audio
+                .partition_point(|(before, _)| *before <= placement);
+            entries.push(ScoreLayerEntry {
+                object_index: placement + clips_before,
+                kind: object.kind(),
+                name: &object.basic.name,
+                start_beat: object.basic.start.beats,
+                duration_beats: object.basic.duration.beats,
+            });
+        }
+        for (clip_index, (before, clip)) in layer.audio.iter().enumerate() {
+            let (start, duration) = clip.authored_placement();
+            let context = score.time_context();
+            let start = context
+                .resolve(TimeInput::Position(TimePosition(start)), None)
+                .map_err(|_| InvalidTiming)?;
+            let duration = context
+                .resolve(TimeInput::Duration(TimeDuration(duration)), None)
+                .map_err(|_| InvalidTiming)?;
+            entries.push(ScoreLayerEntry {
+                object_index: before + clip_index,
+                kind: "blue.soundObject.AudioClip",
+                name: clip.name(),
+                start_beat: start.beats,
+                duration_beats: duration.beats,
+            });
+        }
+        if entries
+            .iter()
+            .any(|entry| !entry.start_beat.is_finite() || !entry.duration_beats.is_finite())
+        {
+            return Err(InvalidTiming);
+        }
+        Ok(entries)
+    }
+
     /// Read only the selected PolyObject's immediate child placements.
     pub fn poly_object_children(&self, target: &str) -> Option<Vec<PolyObjectChild>> {
         use crate::project::editing::{identity::Kind, target_key};
