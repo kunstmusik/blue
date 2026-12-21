@@ -20,6 +20,23 @@ pub use placement::{
     ClipsPlacementPatch, ClipsPlacementPreview, ClipsPlacementRequest, ClipsPlacementRow,
 };
 
+/// Category of a selected clip's shared-playback blocker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClipCheckKind {
+    EmptyScene,
+    Track,
+    Sound,
+    AudioUnsupported,
+}
+
+/// A diagnostic for one selected clip. Project-wide blockers are returned as errors.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClipCheckDiagnostic {
+    pub clip_id: String,
+    pub kind: ClipCheckKind,
+    pub message: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Clips {
     grid: ClipLaunchQuantization,
@@ -99,6 +116,45 @@ impl Clips {
                 )
             })
             .filter(|id| id.starts_with("blue-scene-") || id.starts_with("blue-clip-"))
+    }
+
+    /// Resolve only the requested scene and occupied clips, by authored ID.
+    pub(super) fn check_items(
+        &self,
+        scene_id: &str,
+        clip_id: Option<&str>,
+    ) -> std::result::Result<Vec<LaunchItem<'_>>, &'static str> {
+        let scene = self
+            .scenes
+            .iter()
+            .find(|scene| scene.id == scene_id)
+            .ok_or("The scene no longer exists.")?;
+        let items: Vec<_> = scene
+            .cells
+            .iter()
+            .filter_map(|cell| {
+                let clip = cell.clip.as_ref()?;
+                if clip_id.is_some_and(|id| id != clip.id) {
+                    return None;
+                }
+                let sound = match &clip.item {
+                    Item::Sound(object) => Some(object.as_ref()),
+                    Item::Audio(_) => None,
+                };
+                Some((
+                    cell.group.as_str(),
+                    cell.track.as_str(),
+                    scene.name.as_str(),
+                    clip.id.as_str(),
+                    clip.mode,
+                    sound,
+                ))
+            })
+            .collect();
+        if clip_id.is_some() && items.is_empty() {
+            return Err("The clip no longer exists in this scene.");
+        }
+        Ok(items)
     }
 
     pub(super) fn launch_items(&self) -> impl Iterator<Item = LaunchItem<'_>> {

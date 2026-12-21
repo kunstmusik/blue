@@ -8,7 +8,7 @@ pub(super) mod transfer;
 mod view;
 pub(super) use view::Drag;
 
-use super::{PanelKey, Workbench, files, library_transfer};
+use super::{PaneActivity, PanelKey, Workbench, files, library_transfer};
 use crate::style::unit;
 use crate::{
     engine::Player,
@@ -54,6 +54,7 @@ enum Action {
     Transfer(ClipsSlot, transfer::Source),
     Choose(ClipsSlot, String, bool),
     Place(transfer::Placement),
+    CheckPlayback(String, Option<String>),
     Copy(ClipsSlot, String, bool),
 }
 
@@ -137,6 +138,10 @@ pub(super) struct Clips {
     projection_error: Option<String>,
     modal: ModalPresence,
     selected: Option<Target>,
+    check_generation: u64,
+    check_task: Option<Task<()>>,
+    check_presentation: Option<Subscription>,
+    check_busy: bool,
     focus: FocusHandle,
     target_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -164,6 +169,10 @@ impl Clips {
             projection_error: None,
             modal,
             selected: None,
+            check_generation: 0,
+            check_task: None,
+            check_presentation: None,
+            check_busy: false,
             focus: cx.focus_handle().tab_stop(true),
             target_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -273,6 +282,118 @@ impl Clips {
             })
     }
 
+    fn check_playback(
+        &mut self,
+        scope: Scope,
+        scene: String,
+        clip: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.player.read(cx).active() || self.check_busy {
+            return;
+        }
+        let Some(document) = self
+            .project
+            .read(cx)
+            .history()
+            .map(|history| history.document().clone())
+        else {
+            return;
+        };
+        let Some(pane) = self
+            .owner
+            .upgrade()
+            .and_then(|owner| owner.read(cx).pane_for(PanelKey::Clips, cx))
+        else {
+            return;
+        };
+        self.check_presentation =
+            Some(cx.subscribe(&pane, |this, _, activity: &PaneActivity, _| {
+                if !activity.0 {
+                    this.check_generation = this.check_generation.wrapping_add(1);
+                }
+            }));
+        self.check_generation = self.check_generation.wrapping_add(1);
+        let generation = self.check_generation;
+        let transport_epoch = self.player.read(cx).transport_epoch();
+        let selection = self.selected.clone();
+        let host = scope.window;
+        let scene_view = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.scenes.iter().find(|s| s.id == scene));
+        let scene_name: String = scene_view
+            .map_or(scene.as_str(), |s| s.name.as_str())
+            .chars()
+            .take(256)
+            .collect();
+        let mut names = std::collections::HashMap::new();
+        if let (Some(snapshot), Some(scene_view)) = (&self.snapshot, scene_view) {
+            let tracks: std::collections::HashMap<_, _> = snapshot
+                .tracks
+                .iter()
+                .map(|t| {
+                    (
+                        (t.group_id.as_str(), t.track_id.as_str()),
+                        t.track_name.as_str(),
+                    )
+                })
+                .collect();
+            for cell in &scene_view.cells {
+                if let ClipsCellContent::Clip { id, name, .. } = &cell.content {
+                    if clip.as_ref().is_some_and(|wanted| wanted != id) {
+                        continue;
+                    }
+                    let track = tracks
+                        .get(&(cell.group_id.as_str(), cell.track_id.as_str()))
+                        .copied()
+                        .unwrap_or(cell.track_id.as_str());
+                    let track: String = track.chars().take(256).collect();
+                    let name: String = name.chars().take(256).collect();
+                    names.insert(id.clone(), format!("{scene_name} / {track} / {name}"));
+                }
+            }
+        }
+        let label = clip
+            .as_ref()
+            .and_then(|id| names.get(id))
+            .cloned()
+            .unwrap_or(scene_name);
+        self.check_busy = true;
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        self.check_task = Some(cx.spawn(async move |view, cx| {
+            let result = executor.spawn(async move { document.check_clip_playback(&scene, clip.as_deref()) }).await;
+            let delivered = host.update(cx, |_, window, cx| {
+                let Some(view) = view.upgrade() else { return; };
+                view.update(cx, |this, cx| {
+                    this.check_busy = false;
+                    cx.notify();
+                    if this.check_generation != generation || this.selected != selection || !this.current(&scope, window, cx) || this.player.read(cx).active() || this.player.read(cx).transport_epoch() != transport_epoch { return; }
+                    let message = match result {
+                        Ok(reasons) if reasons.is_empty() => "No supported-clip problems found. Csound compilation, full Score and media checks are deferred until launch.".to_owned(),
+                        Ok(reasons) => {
+                            let truncated = reasons.len() > 64;
+                            let mut lines: Vec<_> = reasons.into_iter().take(64).map(|reason| format!("{}: {}", names.get(&reason.clip_id).map(String::as_str).filter(|name| !name.is_empty()).unwrap_or(&label), reason.message.chars().take(1024).collect::<String>())).collect();
+                            if truncated { lines.push("Additional diagnostics omitted.".into()); }
+                            lines.join("\n").chars().take(16384).collect()
+                        },
+                        Err(error) => error.to_string(),
+                    };
+                    let label: String = label.chars().take(256).collect();
+                    let message: String = message.chars().take(16384).collect();
+                    this.player.update(cx, |player, cx| player.report_input(format!("Check Playback — {label}\n{message}\n"), cx));
+                    if let Some(owner) = this.owner.upgrade() {
+                        owner.update(cx, |owner, cx| owner.show_output(window, cx));
+                    }
+                });
+            });
+            if delivered.is_err() {
+                let _ = view.update(cx, |this, cx| { this.check_busy = false; cx.notify(); });
+            }
+        }));
+    }
+
     fn act(
         &mut self,
         scope: &Scope,
@@ -283,12 +404,17 @@ impl Clips {
         if !self.current(scope, window, cx) {
             return false;
         }
+        if let Action::CheckPlayback(scene, clip) = &action {
+            self.check_playback(scope.clone(), scene.clone(), clip.clone(), cx);
+            return true;
+        }
         let p = self.project.read(cx);
         let Some(history) = p.history() else {
             return false;
         };
         let doc = history.document();
         let command = match action {
+            Action::CheckPlayback(..) => unreachable!(),
             Action::Edit(edit) => Command::from(ProjectOperation::Clips(doc.clips_patch(edit))),
             Action::AddTrack => {
                 let groups = doc.keyed_score_timeline();
@@ -620,6 +746,7 @@ impl Clips {
 
     fn select(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.target_focus, cx);
+        self.check_generation = self.check_generation.wrapping_add(1);
         self.selected = Some(target);
         cx.notify();
     }

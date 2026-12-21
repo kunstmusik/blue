@@ -24,10 +24,10 @@ pub use bsb::{
 };
 mod clips;
 pub use clips::{
-    ClipLaunchMode, ClipLaunchQuantization, ClipLibrarySource, ClipMode, ClipSoundType, ClipsCell,
-    ClipsCellContent, ClipsEdit, ClipsExpected, ClipsPatch, ClipsPlacementPatch,
-    ClipsPlacementPreview, ClipsPlacementRequest, ClipsPlacementRow, ClipsScene, ClipsSlot,
-    ClipsSnapshot, ClipsTrack,
+    ClipCheckDiagnostic, ClipCheckKind, ClipLaunchMode, ClipLaunchQuantization, ClipLibrarySource,
+    ClipMode, ClipSoundType, ClipsCell, ClipsCellContent, ClipsEdit, ClipsExpected, ClipsPatch,
+    ClipsPlacementPatch, ClipsPlacementPreview, ClipsPlacementRequest, ClipsPlacementRow,
+    ClipsScene, ClipsSlot, ClipsSnapshot, ClipsTrack,
 };
 mod code;
 pub use code::{ProjectCodeField, ProjectCodePatch};

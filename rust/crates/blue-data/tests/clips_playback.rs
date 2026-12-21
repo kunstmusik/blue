@@ -133,6 +133,11 @@ fn launcher_preflights_short_loops_and_rolling_attack_budgets() {
     ] {
         let doc = load(&replace_low_bin(duration, notes));
         let error = doc.prepare_clip_score().unwrap_err();
+        let check = doc.check_clip_playback("loop", Some("low")).unwrap();
+        assert!(
+            check.iter().any(|issue| issue.message.contains(diagnostic)),
+            "{check:?}"
+        );
         for expected in ["Launcher", "First", "Loop", "low", diagnostic] {
             assert!(error.message.contains(expected), "{error}");
         }
@@ -167,4 +172,42 @@ fn launcher_checks_the_combined_score_attack_budget_before_publication() {
         "{error}"
     );
     assert!(doc.to_runtime_score_csd(true).is_ok());
+}
+
+#[test]
+fn playback_check_only_inspects_the_requested_bin_or_scene() {
+    let doc = load(&PROJECT.replace("i1 0 3.9 440", "i2 0 3.9 440"));
+    assert!(
+        doc.check_clip_playback("loop", Some("low"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        doc.check_clip_playback("loop", Some("high")).unwrap().len(),
+        1
+    );
+    assert_eq!(doc.check_clip_playback("loop", None).unwrap().len(), 1);
+    assert!(doc.check_clip_playback("loop", Some("missing")).is_err());
+    assert!(doc.check_clip_playback("missing", None).is_err());
+}
+
+#[test]
+fn clip_check_limits_aggregate_selected_events() {
+    let notes: String = (0..4097)
+        .map(|i| format!("i1 {} 0.0005 220 0.12\n", i as f64 * 0.0009))
+        .collect();
+    let xml = PROJECT
+        .replace("i1 0 3.9 220 0.12", &notes)
+        .replace("i1 0 3.9 440 0.12", &notes);
+    let doc = load(&xml);
+    assert!(
+        doc.check_clip_playback("loop", Some("low"))
+            .unwrap()
+            .is_empty()
+    );
+    let errors = doc.check_clip_playback("loop", None).unwrap();
+    assert!(
+        errors.iter().any(|e| e.message.contains("8192 events")),
+        "{errors:?}"
+    );
 }

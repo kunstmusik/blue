@@ -30,8 +30,8 @@ pub(super) enum TransportAction {
 
 #[derive(Default)]
 pub(super) struct Playback {
-    status: Option<Rc<LauncherStatus>>,
-    preparing: bool,
+    pub(super) status: Option<Rc<LauncherStatus>>,
+    pub(super) preparing: bool,
     started_run: Option<u64>,
     scenes: VecDeque<SceneRequest>,
     flight: Option<Flight>,

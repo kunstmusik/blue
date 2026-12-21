@@ -443,6 +443,11 @@ impl Player {
         cx.notify();
     }
 
+    /// Observe transport replacement even while idle.
+    pub(crate) fn transport_epoch(&self) -> u64 {
+        self.transport_epoch
+    }
+
     pub(crate) fn transport_fence(&self) -> Option<u64> {
         self.active().then_some(self.transport_epoch)
     }

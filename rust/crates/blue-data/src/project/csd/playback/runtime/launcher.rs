@@ -4,8 +4,8 @@ use super::{
     CompileError, ProjectDocument, RenderCsdResult, ScheduledTempoPoint,
     scheduled::{MAX_DUE_EVENTS_PER_BLOCK, MAX_ENGINE_FRAME},
 };
-use crate::project::ClipMode;
-use std::collections::HashMap;
+use crate::project::{ClipCheckDiagnostic, ClipCheckKind, ClipMode};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,6 +149,105 @@ fn qualify_event_timing(
 }
 
 impl ProjectDocument {
+    /// Inspect only the requested Clips target without starting playback or executing scripts.
+    /// A successful check does not guarantee that Csound or the complete shared graph will compile.
+    pub fn check_clip_playback(
+        &self,
+        scene_id: &str,
+        clip_id: Option<&str>,
+    ) -> Result<Vec<ClipCheckDiagnostic>, CompileError> {
+        let error = |message| CompileError::new("/blueData/clips", message);
+        let data = self.compilable()?;
+        let clips = data
+            .clips
+            .as_ref()
+            .ok_or_else(|| error("The scene no longer exists."))?;
+        let items = clips.check_items(scene_id, clip_id).map_err(error)?;
+        if items.is_empty() {
+            return Ok(vec![ClipCheckDiagnostic {
+                clip_id: String::new(),
+                kind: ClipCheckKind::EmptyScene,
+                message: "This scene has no occupied clips.".into(),
+            }]);
+        }
+        let graph = self.scheduled_graph()?;
+        let sample_rate = data
+            .properties
+            .sample_rate
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| error("Invalid shared playback sample rate."))?;
+        let block_frames = data
+            .properties
+            .ksmps
+            .trim()
+            .parse::<u32>()
+            .map(f64::from)
+            .map_err(|_| error("Invalid shared playback control period."))?;
+        let frames_per_beat = sample_rate * 60. / graph.tempo[0].bpm;
+        if !frames_per_beat.is_finite() || frames_per_beat <= 0. {
+            return Err(error(
+                "Shared playback transport exceeds the engine frame range.",
+            ));
+        }
+        let mut budget = 8192_usize;
+        let tracks: HashSet<_> = data
+            .score
+            .clip_track_labels()
+            .map(|(group, track, _, _)| (group, track))
+            .collect();
+        let mut diagnostics = Vec::new();
+        for (group, track, _, id, mode, sound) in items {
+            let result = if !tracks.contains(&(group, track)) {
+                Err((
+                    ClipCheckKind::Track,
+                    "The clip references an unavailable Track.".to_owned(),
+                ))
+            } else if let Some(object) = sound {
+                data.score
+                    .launch_events(object, graph.target, graph.required_fields)
+                    .map_err(|e| (ClipCheckKind::Sound, e.message))
+                    .and_then(|(length, events)| {
+                        if !valid_frame(length * frames_per_beat) || length * frames_per_beat <= 0.
+                        {
+                            return Err((
+                                ClipCheckKind::Sound,
+                                "Clip duration exceeds the engine frame range.".to_owned(),
+                            ));
+                        }
+                        qualify_event_timing(
+                            &events,
+                            frames_per_beat,
+                            block_frames,
+                            (mode == ClipMode::Loop).then_some(length),
+                        )
+                        .map_err(|message| (ClipCheckKind::Sound, message.to_owned()))?;
+                        budget = budget.checked_sub(events.len()).ok_or_else(|| {
+                            (
+                                ClipCheckKind::Sound,
+                                "Shared playback exceeds 8192 events.".to_owned(),
+                            )
+                        })?;
+                        Ok(())
+                    })
+            } else {
+                Err((
+                    ClipCheckKind::AudioUnsupported,
+                    "Audio clips are not supported by shared playback; media was not inspected."
+                        .to_owned(),
+                ))
+            };
+            if let Err((kind, message)) = result {
+                diagnostics.push(ClipCheckDiagnostic {
+                    clip_id: id.to_owned(),
+                    kind,
+                    message,
+                });
+            }
+        }
+        Ok(diagnostics)
+    }
+
     /// Cheap admission hint. The worker validates every bin and the Score
     /// before publishing a shared performance.
     pub fn has_launch_items(&self) -> bool {

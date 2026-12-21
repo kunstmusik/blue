@@ -464,3 +464,27 @@ fn copying_a_track_instance_keeps_both_score_and_clips_paste(cx: &mut TestAppCon
         ));
     });
 }
+
+#[gpui::test]
+fn check_playback_is_reachable_and_does_not_start_audio(cx: &mut TestAppContext) {
+    let xml = SINE.replace(
+        "</blueData>",
+        r##"<clips version="1"><scene id="check" name="Check" color="#404040"/></clips></blueData>"##,
+    );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    let player = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::Clips, window, cx);
+            shell.player.clone()
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "clips-scene-actions-0");
+    click(&mut view, "clips-menu-Check Playback");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let player = player.read(cx);
+        assert!(!player.active());
+        assert!(player.messages().contains("Check Playback"));
+    });
+}

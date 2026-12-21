@@ -519,7 +519,13 @@ impl Clips {
             })
     }
 
-    fn scene_actions(&self, scene_id: &str, row: usize, view: &ClipsSnapshot) -> Vec<Entry> {
+    fn scene_actions(
+        &self,
+        scene_id: &str,
+        row: usize,
+        view: &ClipsSnapshot,
+        cx: &App,
+    ) -> Vec<Entry> {
         let mut entries = vec![
             (
                 "Edit scene…".into(),
@@ -532,6 +538,12 @@ impl Clips {
                 }),
             ),
         ];
+        if !self.player.read(cx).active() && !self.check_busy {
+            entries.push((
+                "Check Playback".into(),
+                Action::CheckPlayback(scene_id.into(), None),
+            ));
+        }
         let move_before = |scene: Option<&ClipsScene>| {
             Action::Edit(ClipsEdit::MoveScene {
                 scene_id: scene_id.into(),
@@ -578,7 +590,7 @@ impl Clips {
             label: scene.name.clone(),
         };
         let weak = cx.weak_entity();
-        let entries = self.scene_actions(&scene.id, row, view);
+        let entries = self.scene_actions(&scene.id, row, view, cx);
         let context_entries = entries.clone();
         let context_scope = scope.clone();
         let context_view = weak.clone();
@@ -754,6 +766,12 @@ impl Clips {
         {
             let clip_id = id.clone();
             let target = slot.clone();
+            if !self.player.read(cx).active() && !self.check_busy {
+                entries.push((
+                    "Check Playback".into(),
+                    Action::CheckPlayback(target.scene_id.clone(), Some(clip_id.clone())),
+                ));
+            }
             entries.push((
                 "Edit clip…".into(),
                 Action::Open(form::Seed::Clip(target.clone(), clip_id.clone())),
