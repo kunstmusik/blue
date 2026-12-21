@@ -284,7 +284,20 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 - **[Phase 154](specs/desktop-workbench/evidence.md#phase-154-blue-share-account-isolation).** A. Verify Blue Share account lifecycle and isolation with controlled fixtures. B. Qualify production behavior separately with explicit authorization for external actions.
 - **[Phase 155](specs/desktop-workbench/evidence.md#phase-155-local-control-and-score-inspection).** A. Compare OSC behavior. B. Verify MCP coverage and lifecycle. Keep writes and execution subject to a separate decision.
 - **[Phase 156](specs/desktop-workbench/evidence.md#phase-156-project-menus-and-shortcuts).** A. Compare matched Electron and GPUI captures at ordinary and constrained sizes and zoom. B. Check menus, shortcuts and focus across frames. C. Repeat complete workflows with the same inputs.
-- **Phase 157.** A. Reconcile per-project outcomes, inventory dispositions and platform evidence. B. Review migration readiness, release risks and rollback. Keep release defaults unchanged pending a separate decision. Preserve the [post-parity sequence](#post-parity--native-unified-library-storage-and-migrations) and defer broader tooling and archival decisions.
+- **[Phase 157](specs/rust-development/evidence.md#phase-157-desktop-migration-assessment).** A. Reconcile per-project outcomes, inventory dispositions and platform evidence. B. Review migration readiness, release risks and rollback. Keep release defaults unchanged pending a separate decision. Preserve the [post-parity sequence](#post-parity--native-unified-library-storage-and-migrations) and defer broader tooling and archival decisions.
+
+### After the migration review
+
+Keep the [workflow inventory](electron-parity.md) and [platform results](specs/rust-development/platforms.md) current. Run `node scripts/check-electron-parity.mjs` to identify unresolved cells. Prioritize workflows that turn a saved edit into a verifiable sound. Keep each slice independently reviewable.
+
+- **Phase 158.** Capture selected code in a dedicated Add to Code Repository form. Choose a destination and preserve drafts through conflicts and frame closure.
+- **Phase 159.** Match FTable Converter clipboard and reopen behavior. Check BOM, newline variants, validation and separate windows.
+- **Phase 160.** Trace a disposable Unified Libraries instrument through transfer to a project, undo, save, reload, CSD and offline audio. Keep library persistence distinct from project history.
+- **Phase 161.** Extend the library workflow to a structured instrument and its embedded UDOs. Verify binding identity, preset behavior, independent copies and recovery.
+- **Phase 162.** Compare Score and dock defaults, constrained menus, layer header heights and beat spacing using the same study as Phase 156. Separate visual corrections from layout migration.
+- **Phase 163.** Complete JMask table gestures and graph editing, then independently qualify random draw behavior and Heap order with deterministic comparisons.
+- **Phase 164.** Recheck scheduled playback and media using small tempo changes, ramps and replacement cases. Expand qualified profiles only with real PCM and teardown evidence.
+- **Phase 165.** Reassess per-project generation and the desktop workflow inventory. Keep script grants case-specific, external execution deferred and release selection a separate decision.
 
 ### Parallel platform work
 
