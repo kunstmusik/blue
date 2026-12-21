@@ -17,11 +17,7 @@ fn digits(text: &str) -> Option<u32> {
 
 impl BlueData {
     pub fn table_numbers(&self) -> TableNumbers {
-        let mut numbers = TableNumbers {
-            used: BTreeSet::new(),
-            instrument_tables: BTreeSet::new(),
-            next: 1,
-        };
+        let mut numbers = TableNumbers::empty();
         // Match the public TypeScript allocator's unsigned Score syntax.
         for line in self.tables.lines() {
             if let Some(id) = line
@@ -71,12 +67,16 @@ impl BlueData {
 }
 
 impl TableNumbers {
-    fn global_reservations(score: &str, orchestra: &str) -> Self {
-        let mut globals = Self {
+    pub(super) fn empty() -> Self {
+        Self {
             used: BTreeSet::new(),
             instrument_tables: BTreeSet::new(),
             next: 1,
-        };
+        }
+    }
+
+    fn global_reservations(score: &str, orchestra: &str) -> Self {
+        let mut globals = Self::empty();
         globals.reserve_score(&active_code(score));
         globals.reserve_orchestra(orchestra, true);
         globals

@@ -35,6 +35,32 @@ fn load(xml: &str) -> ProjectDocument {
 }
 
 #[test]
+fn poly_test_allocates_private_line_tables_on_each_preview() {
+    let xml = placed(&format!(
+        r#"<soundObject type="PolyObject"><subjectiveDuration>2</subjectiveDuration>
+        <timeBehavior>2</timeBehavior><soundLayer name="Curves">{}</soundLayer></soundObject>"#,
+        zak(0.).replace(
+            r#"version="2"/>"#,
+            r#"version="2"><linePoint x="0" y="0"/><linePoint x="1" y="1"/></zakline>"#
+        )
+    ));
+    let doc = load(&xml);
+    let before = doc.project().unwrap().checked_save_xml().unwrap();
+    let key = doc.keyed_score_timeline()[0].layers[0].objects[1]
+        .key
+        .to_opaque_id();
+    for _ in 0..2 {
+        let notes = doc.test_score_object(&key).unwrap();
+        let tables: Vec<_> = notes
+            .lines()
+            .map(|n| n.split_whitespace().next_back().unwrap())
+            .collect();
+        assert_eq!(tables, ["1", "2"]);
+    }
+    assert_eq!(doc.project().unwrap().checked_save_xml().unwrap(), before);
+}
+
+#[test]
 fn clips_each_curve_at_its_placement_phase_and_reuses_its_resources() {
     let xml = range(&placed(&(zak(0.) + &zak(1.))), 0.5, 1.5).replace(
         "</blueData>",

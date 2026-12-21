@@ -11,7 +11,7 @@ use super::{
 const PATH: &str = "/blueData/score/soundObject/soundLayer/soundObject/score";
 // Use the TypeScript runtime score event capacity for the compiler's
 // repeat work budget, including candidates discarded at window boundaries.
-const MAX_REPEAT_EVENTS: usize = 8192;
+pub(super) const MAX_REPEAT_EVENTS: usize = 8192;
 
 #[derive(Clone)]
 struct AudioEnvelope {
@@ -609,8 +609,15 @@ impl crate::project::ProjectDocument {
     /// Available for the native score object editors without an external runtime.
     pub fn test_score_object(&self, target: &str) -> Result<String, CompileError> {
         let (score, object) = self.score_object_for_test(target)?;
-        if let Content::Script { .. } = object.content {
-            return Err(external_runtime_required(object));
+        match &object.content {
+            Content::Script { .. } => return Err(external_runtime_required(object)),
+            Content::External { .. } => {
+                return Err(CompileError::new(
+                    PATH,
+                    "External commands are unavailable in Score Object Test.",
+                ));
+            }
+            _ => {}
         }
         if !matches!(
             object.content,
@@ -620,6 +627,7 @@ impl crate::project::ProjectDocument {
                 | Content::Poly(_)
                 | Content::JMask(_)
                 | Content::Tracker(_)
+                | Content::Machine(_)
         ) {
             return Err(CompileError::new(
                 PATH,
@@ -710,7 +718,14 @@ fn score_object_test_notes(
     object: &Object,
     session: &mut Session<'_>,
 ) -> Result<String, CompileError> {
-    let mut generation = Generation::standalone(session);
+    // Test owns empty local instrument and table namespaces, as in Electron's
+    // CompileData for Test. Any private Machine instruments stay in the preview.
+    let mut generation = Generation {
+        next: Some(1),
+        lines: render_lines::LineResources::new(Some(crate::project::TableNumbers::empty())),
+        envelope_allowed: matches!(&object.content, Content::Machine(machine) if machine.output == "AUDIO"),
+        ..Generation::standalone(session)
+    };
     let notes = score.generate(object, 0., -1., None, &mut generation)?;
     Ok(notes
         .iter()
@@ -909,7 +924,12 @@ impl Score {
             } else {
                 (pos, start, end)
             };
-            if finite(at + duration)? <= left || (right > left && at >= right) {
+            let natural_end = finite(at + duration)?;
+            let placement_end = match &child.content {
+                Content::Poly(poly) => poly.audition.render_end.unwrap_or(natural_end),
+                _ => natural_end,
+            };
+            if placement_end <= left || (right > left && at >= right) {
                 continue;
             }
             if let Some(lines) = self.line_source(child)? {
@@ -1477,12 +1497,20 @@ impl Score {
                 generation.beat_origin = group_start;
                 generation.lines.absolute_zak &= !transformed;
                 let solo = global_solo.unwrap_or_else(|| group.has_solo());
+                length_override = group.audition.source_span;
+                // The render window is in transformed beats. Apply it after
+                // generating the retained children in their original clock.
+                let (source_start, source_end) = if length_override.is_some() {
+                    (0., -1.)
+                } else {
+                    (start, end)
+                };
                 let mut notes = vec![];
                 for layer in &group.layers {
                     if layer.muted || (solo && !layer.solo) {
                         continue;
                     }
-                    let local = self.layer_notes(layer, start, end, generation)?;
+                    let local = self.layer_notes(layer, source_start, source_end, generation)?;
                     append(&mut notes, local)?;
                 }
                 generation.beat_origin = origin;

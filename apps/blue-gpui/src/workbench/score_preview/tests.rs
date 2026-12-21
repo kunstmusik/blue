@@ -1,4 +1,6 @@
-use super::{Completion, Draft, EditorKind, Job, Playback, Request, ScriptRuntime, Workbench};
+use super::{
+    Completion, Draft, EditorKind, Job, Playback, Request, ScriptRuntime, TestScope, Workbench,
+};
 use crate::{
     Input,
     project::ProjectEditor,
@@ -193,7 +195,7 @@ fn begin_script_test(view: &mut VisualTestContext, shell: &Entity<Workbench>) ->
                 .read(cx)
                 .scope(window, cx)
                 .unwrap();
-            let request = Request::sound_object(&scope, window, cx);
+            let request = Request::sound_object(&TestScope::Content(scope), window, cx);
             owner.begin_score_test(&request, window, cx).unwrap()
         })
     })
@@ -209,7 +211,7 @@ fn java_disabled_score_test_reports_the_grant_and_keeps_the_project_clean(cx: &m
         let preview = &owner.score_panel().unwrap().score_test;
         let text = preview.editor.borrow().as_ref().unwrap().upgrade().unwrap();
         assert_eq!(text.read(cx).value().as_ref(), super::JAVA_DISABLED);
-        assert!(!preview.script_running());
+        assert!(!preview.object_running());
         let Playback::Project(project) = &owner.playback else {
             panic!("expected a project");
         };
@@ -229,7 +231,7 @@ fn java_grant_does_not_enable_javascript_test(cx: &mut TestAppContext) {
         let preview = &owner.score_panel().unwrap().score_test;
         let text = preview.editor.borrow().as_ref().unwrap().upgrade().unwrap();
         assert_eq!(text.read(cx).value().as_ref(), super::JAVASCRIPT_DISABLED);
-        assert!(!preview.script_running());
+        assert!(!preview.object_running());
         assert!(!owner.player.read(cx).active());
     });
 }
@@ -285,7 +287,7 @@ fn stale_javascript_completion_cannot_replace_the_next_test(cx: &mut TestAppCont
             owner.complete_score_test(&stale, Ok("stale".into()), window, cx);
             assert!(!window.has_active_dialog(cx));
             assert!(!current.ticket.load(Ordering::Acquire));
-            assert!(owner.score_panel().unwrap().score_test.script_running());
+            assert!(owner.score_panel().unwrap().score_test.object_running());
         });
     });
 }
@@ -331,7 +333,7 @@ fn script_test_retires_previous_draft_and_does_not_commit_current_draft(cx: &mut
         shell.update(cx, |owner, cx| {
             owner.complete_score_test(&old, Ok("stale".into()), window, cx);
             assert!(!window.has_active_dialog(cx));
-            assert!(owner.score_panel().unwrap().score_test.script_running());
+            assert!(owner.score_panel().unwrap().score_test.object_running());
             owner.complete_score_test(&current, Ok("i1\t0.0\t2\t777".into()), window, cx);
             assert!(window.has_active_dialog(cx));
             let Playback::Project(project) = &owner.playback else {
@@ -375,7 +377,7 @@ fn script_test_cancels_on_selection_docking_and_window_close(cx: &mut TestAppCon
         shell.update(cx, |owner, cx| {
             owner.complete_score_test(&main_test, Ok("wrong window".into()), window, cx);
             assert!(!window.has_active_dialog(cx));
-            assert!(owner.score_panel().unwrap().score_test.script_running());
+            assert!(owner.score_panel().unwrap().score_test.object_running());
         });
         window.remove_window();
     });
@@ -396,7 +398,7 @@ fn script_test_cancel_and_replaced_workbench_ignore_delayed_result(cx: &mut Test
         shell.update(cx, |owner, cx| {
             owner.complete_score_test(&cancelled, Ok("cancelled".into()), window, cx);
             assert!(!window.has_active_dialog(cx));
-            assert!(owner.score_panel().unwrap().score_test.script_running());
+            assert!(owner.score_panel().unwrap().score_test.object_running());
         });
         crate::replace_project(
             ProjectEditor::open(dir.path().join("scripts.blue"), true),
@@ -410,7 +412,7 @@ fn script_test_cancel_and_replaced_workbench_ignore_delayed_result(cx: &mut Test
         shell.update(cx, |owner, cx| {
             owner.complete_score_test(&replaced, Ok("replaced".into()), window, cx);
             assert!(!window.has_active_dialog(cx));
-            assert!(!owner.score_panel().unwrap().score_test.script_running());
+            assert!(!owner.score_panel().unwrap().score_test.object_running());
         });
     });
 }
@@ -456,4 +458,118 @@ fn stopping_selection_audition_during_preparation_prevents_late_start(cx: &mut T
     });
     view.run_until_parked();
     cx.read(|cx| assert!(!shell.read(cx).player.read(cx).active()));
+}
+
+fn preview_text(view: &mut VisualTestContext, shell: &Entity<Workbench>) -> String {
+    view.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        let state = &shell.read(cx).score_panel().unwrap().score_test;
+        let preview = state.editor.borrow().as_ref().unwrap().upgrade().unwrap();
+        preview.read(cx).value().to_string()
+    })
+}
+
+#[gpui::test]
+fn poly_header_test_respects_its_selected_children_and_can_cancel(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+    click(&mut view, "timeline-block-0-0-1");
+    assert!(view.debug_bounds("poly-object-editor").is_some());
+    let completion = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let editor = owner.score_panel().unwrap().sound_object.read(cx);
+            let scope = TestScope::Poly(editor.poly_scope(window, cx).unwrap());
+            let request = Request::sound_object(&scope, window, cx);
+            owner.begin_score_test(&request, window, cx).unwrap().1
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "poly-score-test");
+    assert!(completion.ticket.load(Ordering::Acquire));
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.complete_score_test(&completion, Ok("late".into()), window, cx);
+        });
+        assert!(!window.has_active_dialog(cx));
+    });
+
+    click(&mut view, "poly-score-test");
+    assert_eq!(preview_text(&mut view, &shell), "i1\t2.0\t2\t550\t0.2");
+    cx.read(|cx| assert!(!shell.read(cx).player.read(cx).active()));
+}
+
+#[gpui::test]
+fn machine_shortcut_accepts_the_pending_score_and_keeps_it_out_of_history(cx: &mut TestAppContext) {
+    let xml = SINE.replace("blue.soundObject.GenericScore", "Machine").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        r#"<outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><instrumentText>out 0</instrumentText></instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON">
+        <code/><noteText>i1 0 2 440</noteText><commandLine/>
+        </scoreGeneration><comment/>"#,
+    );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    view.update(|window, _| window.activate_window());
+    click(&mut view, "timeline-block-0-0-0");
+    click(&mut view, "machine-tab-score");
+    click(&mut view, "machine-note-text");
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("i1 0 2 765");
+    view.run_until_parked();
+
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-t"
+    } else {
+        "ctrl-t"
+    });
+    view.run_until_parked();
+    assert_eq!(preview_text(&mut view, &shell), "i1\t0.0\t2\t765");
+    cx.read(|cx| {
+        let owner = shell.read(cx);
+        assert!(!owner.player.read(cx).active());
+        let Playback::Project(project) = &owner.playback else {
+            panic!("expected project");
+        };
+        assert_eq!(project.read(cx).history().unwrap().document().revision(), 0);
+        assert!(
+            owner
+                .score_panel()
+                .unwrap()
+                .sound_object
+                .read(cx)
+                .has_draft(cx)
+        );
+    });
+}
+
+#[gpui::test]
+fn external_score_test_shows_the_unavailable_runtime(cx: &mut TestAppContext) {
+    for (command, text, enabled) in [
+        ("unused", "unused", true),
+        ("unused", "", true),
+        ("", "unused", true),
+        (" ", " ", false),
+    ] {
+        let xml = SINE.replace("GenericScore", "External").replace(
+            "<score>i1 0 2 440 0.2</score>",
+            &format!("<commandLine>{command}</commandLine><text>{text}</text>"),
+        );
+        let (_dir, shell, mut view) = open_score(cx, &xml, true);
+        click(&mut view, "timeline-block-0-0-0");
+        click(&mut view, "external-score-test");
+        assert_eq!(
+            view.update(|window, cx| window.has_active_dialog(cx)),
+            enabled
+        );
+        if enabled {
+            assert!(
+                preview_text(&mut view, &shell)
+                    .contains("External commands are unavailable in Score Object Test.")
+            );
+        }
+        cx.read(|cx| assert!(!shell.read(cx).player.read(cx).active()));
+    }
 }

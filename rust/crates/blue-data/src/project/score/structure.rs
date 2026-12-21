@@ -263,6 +263,7 @@ impl NewPlacement {
                     default_height_index: 0,
                     time_state: Default::default(),
                     layers: vec![SoundLayer::authored(None, 0)],
+                    audition: Default::default(),
                 }),
             ),
             Self::Comment => (

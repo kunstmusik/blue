@@ -128,8 +128,8 @@ pub use score::structure::{
     EditableScoreLayer, ScoreGroupType, StructureChange, StructureEdit, StructurePatch,
 };
 pub use score::timeline::{
-    KeyedTimelineClip, KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup,
-    TimelineLayer, TimelineObject,
+    KeyedTimelineClip, KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject,
+    PolyObjectChild, TimelineGroup, TimelineLayer, TimelineObject,
 };
 pub use score::tracker::editing::{
     TrackerColumn, TrackerColumnKind, TrackerContent, TrackerRow, TrackerTrack,

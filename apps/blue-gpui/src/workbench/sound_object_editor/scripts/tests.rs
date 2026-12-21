@@ -185,7 +185,7 @@ fn script_test_leaves_marked_text_uncommitted(cx: &mut TestAppContext) {
                 .unwrap_err()
                 .contains("Finish composing")
         );
-        assert!(!editor.read(cx).score_test.script_running());
+        assert!(!editor.read(cx).score_test.object_running());
     });
 }
 

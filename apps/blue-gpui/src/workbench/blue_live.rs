@@ -161,6 +161,10 @@ impl BlueLive {
         }
     }
 
+    pub(super) fn repeat_active(&self) -> bool {
+        self.repeat.is_some()
+    }
+
     pub(super) fn has_draft(&self, cx: &App) -> bool {
         self.number_dirty(cx)
             || self.code.as_ref().is_some_and(|draft| draft.dirty(cx))

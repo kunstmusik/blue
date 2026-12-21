@@ -186,6 +186,7 @@ impl SoundObjectEditor {
                                 {
                                     state.tab = tab;
                                     editor.presentation += 1;
+                                    editor.cancel_object_test(cx);
                                     cx.notify();
                                 }
                             }))
@@ -221,11 +222,7 @@ impl SoundObjectEditor {
                 );
         }
         bar = bar
-            .child(
-                button("machine-test", "Test")
-                    .disabled(true)
-                    .tooltip("Machine Score Object Test is unavailable"),
-            )
+            .child(self.test_button("machine-test", scope.clone().map(TestScope::Machine), cx))
             .child(choices(
                 "machine-output",
                 sound.output,
@@ -264,6 +261,16 @@ impl SoundObjectEditor {
             .min_h_0()
             .min_w_0()
             .text_size(unit(12.))
+            .on_key_down(
+                cx.listener(move |editor, event: &KeyDownEvent, window, cx| {
+                    if test_shortcut(&event.keystroke)
+                        && let Some(scope) = &scope
+                    {
+                        cx.stop_propagation();
+                        editor.test(&TestScope::Machine(scope.clone()), window, cx);
+                    }
+                }),
+            )
             .child(bar)
             .child(body)
     }
@@ -403,6 +410,7 @@ impl SoundObjectEditor {
                                 {
                                     state.instrument_field = mode;
                                     editor.presentation += 1;
+                                    editor.cancel_object_test(cx);
                                     cx.notify();
                                 }
                             }))

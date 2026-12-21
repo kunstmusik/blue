@@ -1,9 +1,9 @@
 //! Detached authored geometry. Nested rows keep their own local beat origin.
 use super::super::{BlueData, ProjectDocument};
-use super::Group;
 use super::layers::LayerMuteSoloAuthority;
 use super::nodes::{KeyedNode, ScoreNodeKind};
 use super::structure::NewPlacement;
+use super::{Content, Group};
 use crate::project::{AudioClipMediaView, ClipKey, GroupKey, LayerKey, PlacementKey};
 use serde::Serialize;
 use std::sync::Arc;
@@ -104,7 +104,48 @@ pub struct KeyedTimelineClip {
     pub media: AudioClipMediaView,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PolyObjectChild {
+    pub name: String,
+    pub kind: &'static str,
+    pub layer: String,
+    pub start_beat: f64,
+    pub duration_beats: f64,
+}
+
 impl ProjectDocument {
+    /// Read only the selected PolyObject's immediate child placements.
+    pub fn poly_object_children(&self, target: &str) -> Option<Vec<PolyObjectChild>> {
+        use crate::project::editing::{identity::Kind, target_key};
+
+        let project = self.current.as_ref()?;
+        let target = target.strip_prefix("placement:").unwrap_or(target);
+        let key = target_key(&self.document, target)?;
+        let path = self.identities.score_path(key, Kind::Placement)?;
+        let Content::Poly(poly) = &project.score.placed_object(&path)?.content else {
+            return None;
+        };
+        Some(
+            poly.layers
+                .iter()
+                .enumerate()
+                .flat_map(|(index, layer)| {
+                    layer.objects.iter().map(move |object| PolyObjectChild {
+                        name: object.basic.name.clone(),
+                        kind: object.kind(),
+                        layer: if layer.name.is_empty() {
+                            format!("Layer {}", index + 1)
+                        } else {
+                            layer.name.clone()
+                        },
+                        start_beat: object.basic.start.beats,
+                        duration_beats: object.basic.duration.beats,
+                    })
+                })
+                .collect(),
+        )
+    }
+
     pub fn keyed_score_timeline(&self) -> Vec<KeyedTimelineGroup> {
         let Some(project) = &self.current else {
             return vec![];

@@ -66,6 +66,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Request::Test(scope) = request {
+            if !self.picking
+                && self
+                    .score_panel()
+                    .is_some_and(|panel| panel.sound_object == *view)
+            {
+                self.test_score_object(
+                    &super::super::score_preview::Request::sound_object(scope, window, cx),
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
         if let Request::Machine(scope, action) = request {
             if self.picking
                 || !self.owns_project_window(window, cx)
@@ -118,10 +132,11 @@ impl Workbench {
             return;
         }
         let scope = match request {
-            Request::Machine(..) | Request::TrackClip(..) => unreachable!("handled separately"),
+            Request::Machine(..) | Request::TrackClip(..) | Request::Test(_) => {
+                unreachable!("handled separately")
+            }
             Request::Apply(scope)
             | Request::Browse(scope)
-            | Request::Test(scope)
             | Request::CommitContent(scope, _)
             | Request::CommitLine { scope, .. } => scope,
         };
@@ -161,14 +176,6 @@ impl Workbench {
                     cx,
                 );
             }
-            return;
-        }
-        if matches!(request, Request::Test(_)) {
-            self.test_score_object(
-                &super::super::score_preview::Request::sound_object(scope, window, cx),
-                window,
-                cx,
-            );
             return;
         }
         if matches!(request, Request::Apply(_)) {

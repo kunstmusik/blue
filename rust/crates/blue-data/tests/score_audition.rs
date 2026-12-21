@@ -31,19 +31,68 @@ fn range(document: &ProjectDocument) -> (f64, f64, bool) {
     )
 }
 
-fn pitches(document: &ProjectDocument) -> Vec<f64> {
-    document
-        .to_csd()
-        .unwrap()
-        .lines()
+fn events(document: &ProjectDocument) -> Vec<(f64, f64, f64)> {
+    score_events(&document.to_csd().unwrap())
+}
+
+fn score_events(csd: &str) -> Vec<(f64, f64, f64)> {
+    csd.lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             if fields.next()? != "i1" {
                 return None;
             }
-            fields.nth(2)?.parse().ok()
+            Some((
+                fields.next()?.parse().ok()?,
+                fields.next()?.parse().ok()?,
+                fields.next()?.parse().ok()?,
+            ))
         })
         .collect()
+}
+
+fn pitches(document: &ProjectDocument) -> Vec<f64> {
+    events(document)
+        .into_iter()
+        .map(|(_, _, pitch)| pitch)
+        .collect()
+}
+
+fn phrase(start: f64, duration: f64) -> String {
+    format!(
+        r#"<soundObject type="GenericScore"><name>Selected</name>
+        <startTime>{start}</startTime><subjectiveDuration>{duration}</subjectiveDuration>
+        <score>i1 0 {duration} 550 0.2</score></soundObject>"#
+    )
+}
+
+fn poly(start: f64, duration: f64, behavior: &str, repeat: Option<f64>, children: &str) -> String {
+    let repeat = repeat.map_or_else(String::new, |point| {
+        format!("<repeatPoint>{point}</repeatPoint>")
+    });
+    format!(
+        r#"<soundObject type="PolyObject"><name>Container</name>
+        <startTime>{start}</startTime><subjectiveDuration>{duration}</subjectiveDuration>
+        <timeBehavior>{behavior}</timeBehavior>{repeat}
+        <soundLayer name="Inner" muted="true" solo="true">{children}</soundLayer></soundObject>"#
+    )
+}
+
+fn nested_selection(source: ProjectDocument, parents: usize) -> Result<ProjectDocument, String> {
+    let timeline = source.keyed_score_timeline();
+    let mut object = &timeline[0].layers[0].objects[0];
+    for _ in 0..parents {
+        object = &object.layers[0].objects[0];
+    }
+    source.into_audition_snapshot(&[object.target.clone().unwrap()])
+}
+
+fn replace_score(objects: &str) -> ProjectDocument {
+    let (head, _) = XML.split_once("<score>").unwrap();
+    load(&format!(
+        r#"{head}<score><soundObject type="PolyObject">
+        <soundLayer name="Root">{objects}</soundLayer></soundObject></score></blueData>"#
+    ))
 }
 
 #[test]
@@ -105,7 +154,7 @@ fn selected_siblings_and_covered_descendants_play_once_in_timeline_order() {
 }
 
 #[test]
-fn duplicate_foreign_and_transformed_paths_report_an_error() {
+fn duplicate_and_foreign_paths_report_an_error() {
     let source = load(XML);
     let timeline = source.keyed_score_timeline();
     let id = timeline[0].layers[0].objects[0].target.clone().unwrap();
@@ -129,22 +178,205 @@ fn duplicate_foreign_and_transformed_paths_report_an_error() {
             .unwrap_err()
             .contains("different document")
     );
+}
 
-    let transformed = load(&XML.replace(
-        "<name>Nested</name>\n          <timeBehavior>2</timeBehavior>",
-        "<name>Nested</name>\n          <timeBehavior>0</timeBehavior>",
-    ));
-    let target = transformed.keyed_score_timeline()[0].layers[0].objects[1].layers[0].objects[0]
-        .target
+#[test]
+fn scaled_selection_uses_original_sibling_span_and_full_local_source() {
+    let children = format!(
+        r#"{}<soundObject type="PythonObject"><startTime>7</startTime>
+        <subjectiveDuration>1</subjectiveDuration><pythonCode>unselected</pythonCode>
+        </soundObject>"#,
+        phrase(3., 1.)
+    );
+    let source = replace_score(&poly(10., 4., "SCALE", None, &children));
+    let original = source.project().unwrap().checked_save_xml().unwrap();
+    let timeline = source.keyed_score_timeline();
+    let parent = &timeline[0].layers[0].objects[0];
+    let selected = &parent.layers[0].objects[0];
+
+    let audition = source
         .clone()
+        .into_audition_snapshot(&[selected.target.clone().unwrap()])
         .unwrap();
-    assert!(
-        transformed
-            .into_audition_snapshot(&[target])
-            .unwrap_err()
-            .contains("scaled or repeated")
+    assert_eq!(range(&audition), (11.5, 12., false));
+    assert_eq!(events(&audition), [(0., 0.5, 550.)]);
+    let playback = audition
+        .clone()
+        .compile_playback_with_host(
+            false,
+            &Default::default(),
+            CsdOptions::default(),
+            &mut |request| panic!("unselected source requested host: {request:?}"),
+        )
+        .unwrap();
+    assert_eq!(score_events(&playback.playback.csd_text), [(0., 0.5, 550.)]);
+    let snapshot_xml = audition.project().unwrap().checked_save_xml().unwrap();
+    assert!(!snapshot_xml.contains("unselected"));
+    assert_ne!(audition.document_id(), source.document_id());
+    assert_eq!(source.revision(), 0);
+    assert_eq!(
+        source.project().unwrap().checked_save_xml().unwrap(),
+        original
     );
 }
+
+#[test]
+fn default_repeat_period_tracks_the_original_child_span() {
+    let children = format!("{}{}", phrase(1., 1.), phrase(5., 1.));
+    let source = replace_score(&poly(2., 12., "REPEAT", None, &children));
+    let audition = nested_selection(source, 1).unwrap();
+    assert_eq!(range(&audition), (3., 10., false));
+    assert_eq!(events(&audition), [(0., 1., 550.), (6., 1., 550.)]);
+}
+
+#[test]
+fn repeat_clips_at_period_boundaries_and_the_partial_last_cycle() {
+    let source = replace_score(&poly(0., 9., "REPEAT", Some(4.), &phrase(0.5, 5.)));
+    let audition = nested_selection(source, 1).unwrap();
+    assert_eq!(range(&audition), (0.5, 9., false));
+    assert_eq!(
+        events(&audition),
+        [(0., 3.5, 550.), (4., 3.5, 550.), (8., 0.5, 550.)]
+    );
+}
+
+#[test]
+fn classic_repeat_keeps_late_overhang_through_unscaled_ancestors() {
+    let inner = poly(0., 9., "REPEAT_CLASSIC", Some(4.), &phrase(10., 1.));
+    let source = replace_score(&poly(6., 9., "NONE", None, &inner));
+    let audition = nested_selection(source, 2).unwrap();
+    assert_eq!(range(&audition), (16., 21., false));
+    assert_eq!(events(&audition), [(0., 1., 550.), (4., 1., 550.)]);
+    // The expanded overlap window is transient. The authored duration still
+    // determines the repeat and is the value serialized for each ancestor.
+    let saved = audition.project().unwrap().checked_save_xml().unwrap();
+    let xml = roxmltree::Document::parse(&saved).unwrap();
+    assert_eq!(
+        xml.descendants()
+            .filter(|node| node.has_tag_name("subjectiveDuration"))
+            .filter_map(|node| node.first_element_child()?.text()?.parse::<f64>().ok())
+            .filter(|beats| *beats == 9.)
+            .count(),
+        2,
+        "{saved}"
+    );
+}
+
+#[test]
+fn classic_parent_tail_uses_individual_inner_cycles() {
+    let inner = poly(0., 6., "REPEAT", Some(2.), &phrase(0., 1.));
+    let source = replace_score(&poly(8., 7., "REPEAT_CLASSIC", Some(4.), &inner));
+    let audition = nested_selection(source, 2).unwrap();
+    assert_eq!(range(&audition), (8., 15., false));
+    assert_eq!(
+        events(&audition),
+        [0., 2., 4., 4., 6.].map(|start| (start, 1., 550.))
+    );
+}
+
+#[test]
+fn classic_tail_stops_at_the_first_incomplete_selected_occurrence() {
+    let children = format!("{}{}", phrase(0.5, 3.5), phrase(1., 1.));
+    let source = replace_score(&poly(2., 7., "REPEAT_CLASSIC", Some(4.), &children));
+    let timeline = source.keyed_score_timeline();
+    let targets: Vec<_> = timeline[0].layers[0].objects[0].layers[0]
+        .objects
+        .iter()
+        .map(|object| object.target.clone().unwrap())
+        .collect();
+    let audition = source.into_audition_snapshot(&targets).unwrap();
+    assert_eq!(range(&audition), (2.5, 6., false));
+    assert_eq!(events(&audition), [(0., 3.5, 550.), (0.5, 1., 550.)]);
+}
+
+#[test]
+fn fractional_classic_cycles_keep_the_same_accumulated_offsets() {
+    let source = replace_score(&poly(0., 1., "REPEAT_CLASSIC", Some(0.1), &phrase(0., 0.2)));
+    let audition = nested_selection(source, 1).unwrap();
+    assert!((range(&audition).1 - 1.1).abs() < 1e-12);
+    let events = events(&audition);
+    assert_eq!(events.len(), 10);
+    assert!((events[9].0 - 0.9).abs() < 1e-12);
+}
+
+#[test]
+fn repeated_selection_can_have_no_playable_span() {
+    for (behavior, duration, start, length) in [
+        ("REPEAT", 12., 4., 1.),
+        ("REPEAT", 3., 3., 1.),
+        ("REPEAT", 0., 0., 1.),
+        ("REPEAT_CLASSIC", 4., 1., 5.),
+    ] {
+        let source = replace_score(&poly(
+            0.,
+            duration,
+            behavior,
+            Some(4.),
+            &phrase(start, length),
+        ));
+        assert!(
+            nested_selection(source, 1)
+                .unwrap_err()
+                .contains("no playable render range")
+        );
+    }
+}
+
+#[test]
+fn selected_parent_counts_once_per_repeat_even_with_a_covered_child() {
+    let inner = poly(0., 1., "NONE", None, &phrase(0., 1.));
+    let source = replace_score(&poly(0., 8192., "REPEAT", Some(1.), &inner));
+    let timeline = source.keyed_score_timeline();
+    let parent = &timeline[0].layers[0].objects[0].layers[0].objects[0];
+    let child = &parent.layers[0].objects[0];
+    let parent = parent.key.to_opaque_id();
+    for selection in [
+        vec![parent.clone()],
+        vec![parent, child.target.clone().unwrap()],
+    ] {
+        let audition = source.clone().into_audition_snapshot(&selection).unwrap();
+        assert_eq!(range(&audition), (0., 8192., false));
+        let rendered = events(&audition);
+        assert_eq!(rendered.len(), 8192);
+        assert_eq!(rendered.last(), Some(&(8191., 1., 550.)));
+    }
+}
+
+#[test]
+fn selected_parent_window_uses_authored_duration_with_a_late_child() {
+    let inner = poly(4., 1., "NONE", None, &phrase(0., 1.));
+    let source = replace_score(&poly(0., 1., "NONE", None, &inner));
+    let timeline = source.keyed_score_timeline();
+    let parent = &timeline[0].layers[0].objects[0];
+    let child = &parent.layers[0].objects[0];
+    for selection in [
+        vec![parent.key.to_opaque_id()],
+        vec![parent.key.to_opaque_id(), child.key.to_opaque_id()],
+    ] {
+        let audition = source.clone().into_audition_snapshot(&selection).unwrap();
+        assert_eq!(range(&audition), (0., 1., false));
+        let retained = audition.keyed_score_timeline();
+        let outer_layer = &retained[0].layers[0].objects[0].layers[0];
+        let inner_layer = &outer_layer.objects[0].layers[0];
+        assert!(!outer_layer.muted && !outer_layer.solo);
+        assert!(!inner_layer.muted && !inner_layer.solo);
+        assert_eq!(inner_layer.objects.len(), 1);
+    }
+}
+
+#[test]
+fn repeat_projection_honors_compiler_work_boundary() {
+    for duration in [8192., 8193.] {
+        let source = replace_score(&poly(0., duration, "REPEAT", Some(1.), &phrase(0., 1.)));
+        let result = nested_selection(source, 1);
+        if duration == 8192. {
+            assert_eq!(range(&result.unwrap()), (0., 8192., false));
+        } else {
+            assert!(result.unwrap_err().contains("8192 candidate events"));
+        }
+    }
+}
+
 #[test]
 fn selected_voices_keep_master_mute_and_mixer_tail() {
     let xml = include_str!("../../../fixtures/automation-gain.blue")

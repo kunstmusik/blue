@@ -187,6 +187,7 @@ impl Render for ScoreEditor {
         }
         if p.inspected_sound_object().is_some()
             || p.inspected_machine().is_some()
+            || p.inspected_poly().is_some()
             || self.sound_object.read(cx).has_track_clip()
             || self.sound_object.read(cx).has_draft(cx)
         {

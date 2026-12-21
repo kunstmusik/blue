@@ -12,7 +12,7 @@ use crate::{
 use blue_data::project::{EngineLiveState, EnginePlan, PreparedClipScore, ProjectDocument};
 use blue_host::engine::{
     ClipChange, ClipEntry, ClipGrid, ClipResultCode, ClipSessionState, ClipSource, ClipTicket,
-    DeliveryError, EngineConfig, EngineError, EngineSession,
+    DeliveryError, EngineConfig, EngineError, EngineSession, ScheduledTransport,
 };
 use gpui_kit::Context;
 use std::{
@@ -29,6 +29,7 @@ use std::{
 
 const REQUESTS: usize = 32;
 const REPORTS: usize = 64;
+const AUDITION_BUSY: &str = "Stop playback and release live input before auditioning.";
 
 #[derive(Clone, Debug)]
 pub(crate) enum LauncherChange {
@@ -39,6 +40,10 @@ pub(crate) enum LauncherChange {
 #[derive(Clone, Debug)]
 pub(crate) enum LauncherCommand {
     Power,
+    YieldAudition {
+        token: Arc<AtomicBool>,
+        reply: SyncSender<bool>,
+    },
     Scene {
         changes: Vec<LauncherChange>,
         grid: ClipGrid,
@@ -81,6 +86,26 @@ pub(crate) struct LauncherStatus {
     pub(crate) ordinary: bool,
     pub(crate) score_clock: Option<(f64, f64)>,
     pub(crate) score_end: Option<f64>,
+}
+
+impl LauncherStatus {
+    fn audition_fence(&self) -> Option<(u64, u64)> {
+        (self.powered
+            && !self.ordinary
+            && self.input.ready()
+            && self.state.as_ref().is_none_or(|state| {
+                state.transport == ScheduledTransport::Parked
+                    && !state.score_participating
+                    && state.tracks.iter().all(|track| {
+                        track.pending.is_none() && !matches!(track.source, ClipSource::Clip(_))
+                    })
+            })
+            && self.results.iter().all(|result| finished(result.code)))
+        .then_some((
+            self.run,
+            self.state.as_ref().map_or(0, |state| state.run_token),
+        ))
+    }
 }
 
 struct Job {
@@ -197,6 +222,67 @@ impl Handle {
 }
 
 impl Player {
+    pub(crate) fn audition_yield_fence(&self) -> Option<(u64, u64)> {
+        if self.pending.is_some() {
+            return None;
+        }
+        self.clips_status()?.audition_fence()
+    }
+
+    pub(crate) fn request_audition_yield(
+        &mut self,
+        fence: (u64, u64),
+    ) -> Result<(Arc<AtomicBool>, Receiver<bool>), String> {
+        if self.audition_yield_fence() != Some(fence) {
+            return Err(AUDITION_BUSY.into());
+        }
+        let run = self.server.as_ref().ok_or(AUDITION_BUSY)?;
+        let launcher = run.launcher.as_ref().ok_or(AUDITION_BUSY)?;
+        let token = Arc::new(AtomicBool::new(false));
+        let (reply, response) = sync_channel(1);
+        launcher
+            .requests
+            .try_send(Job {
+                observed_run: fence.1,
+                id: next_run(),
+                command: LauncherCommand::YieldAudition {
+                    token: token.clone(),
+                    reply,
+                },
+            })
+            .map_err(|_| AUDITION_BUSY.to_owned())?;
+        self.pending = Some(token.clone());
+        self.audition_restore = Some(token.clone());
+        if let Some(worker) = &run.worker {
+            worker.thread().unpark();
+        }
+        Ok((token, response))
+    }
+
+    pub(crate) fn finish_audition_yield(
+        &mut self,
+        token: &Arc<AtomicBool>,
+        accepted: bool,
+    ) -> bool {
+        if !self.is_preparing(token) || !self.owns_audition_restore(token) {
+            return false;
+        }
+        if !accepted {
+            self.pending = None;
+            self.audition_restore = None;
+            return true;
+        }
+        self.server = None;
+        self.live = None;
+        self.monitor = None;
+        self.position = None;
+        self.finished_with_progress = false;
+        self.failed = false;
+        self.reset_messages();
+        self.outcome = Some("Generating CSD…".into());
+        true
+    }
+
     pub(in crate::engine) fn accept_input_revision(&mut self, document: &ProjectDocument) -> bool {
         let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) else {
             return false;
@@ -225,6 +311,7 @@ impl Player {
         if self.active() {
             return Err("Stop the current performance before starting a new Clip owner.".into());
         }
+        self.audition_restore = None;
         self.failed = false;
         self.reset_messages();
         let startup = Startup {
@@ -325,6 +412,9 @@ impl Player {
         owner: u64,
         command: LauncherCommand,
     ) -> Result<u64, String> {
+        if self.pending.is_some() {
+            return Err("Project Audio is yielding to audition.".into());
+        }
         let run = self
             .server
             .as_mut()
@@ -420,7 +510,7 @@ impl Startup {
                         score.clone().into(),
                         configure(),
                         run,
-                        pending,
+                        &pending,
                         &published,
                         &token,
                         &self.log,
@@ -451,6 +541,19 @@ impl Startup {
                         return Err("Project Audio stopped unexpectedly.".into());
                     }
                     input.pump(&mut session, &self.log)?;
+                    if let Ok(Job {
+                        observed_run: 0,
+                        command: LauncherCommand::YieldAudition { token, reply },
+                        ..
+                    }) = pending.try_recv()
+                    {
+                        if !token.load(Ordering::Acquire) && input.suspend_if_idle() {
+                            drop(session);
+                            let _ = reply.try_send(true);
+                            return Ok(());
+                        }
+                        let _ = reply.try_send(false);
+                    }
                     thread::park_timeout(Duration::from_millis(8));
                 }
                 return Ok(());
@@ -474,7 +577,7 @@ impl Startup {
             let config = Endpoint::open()?.configure(token.clone(), self.directory.clone(), None);
             #[cfg(test)]
             let config = capture_config(config, self.capture_path.clone());
-            perform(score, config, run, pending, &published, &token, &self.log)
+            perform(score, config, run, &pending, &published, &token, &self.log)
         })();
         match (attempt, self.ordinary) {
             (Ok(()), _) => Ok(()),
@@ -554,7 +657,7 @@ fn perform(
     score: PreparedClipScore,
     config: EngineConfig,
     run: u64,
-    pending: Receiver<Job>,
+    pending: &Receiver<Job>,
     published: &Mutex<LauncherStatus>,
     cancelled: &AtomicBool,
     log: &Log,
@@ -641,6 +744,18 @@ fn perform(
 
         match pending.try_recv() {
             Ok(job) => {
+                if let LauncherCommand::YieldAudition { token, reply } = &job.command {
+                    if !token.load(Ordering::Acquire)
+                        && status.audition_fence() == Some((run, job.observed_run))
+                        && input.as_ref().is_some_and(Performer::suspend_if_idle)
+                    {
+                        drop(session);
+                        let _ = reply.try_send(true);
+                        return Ok(());
+                    }
+                    let _ = reply.try_send(false);
+                    continue;
+                }
                 let initial = std::mem::take(&mut first);
                 if initial && matches!(job.command, LauncherCommand::Power) {
                     continue;
@@ -833,7 +948,9 @@ fn submit(
             session.stop_clip(binding.track_key, binding.instance_id)
         }
         LauncherCommand::StopAll(grid) => session.stop_all_clips(*grid),
-        LauncherCommand::Power => Err(DeliveryError::Fenced),
+        LauncherCommand::Power | LauncherCommand::YieldAudition { .. } => {
+            Err(DeliveryError::Fenced)
+        }
         LauncherCommand::PlayScore => session.play_shared_score(),
         LauncherCommand::Return(tracks, grid) => session.return_tracks(tracks, *grid),
         LauncherCommand::Seek(beat) => session.seek_shared_score(*beat),
@@ -1011,6 +1128,53 @@ mod tests {
     }
 
     #[test]
+    fn audition_yield_keeps_input_and_transport_fenced_and_stop_revokes_the_reply() {
+        let doc = document();
+        let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
+        pending.try_recv().unwrap();
+        observe_run(&mut handle, 0);
+        let performer = Performer::new(handle.latest.input.clone());
+        {
+            let state = Arc::get_mut(handle.latest.state.as_mut().unwrap()).unwrap();
+            state.score_participating = true;
+        }
+        assert!(handle.latest.audition_fence().is_none());
+        Arc::get_mut(handle.latest.state.as_mut().unwrap())
+            .unwrap()
+            .score_participating = false;
+        let port = handle.latest.input.lease().unwrap();
+        let press = port.press(1, 440., 0.1).unwrap();
+        assert!(!performer.suspend_if_idle());
+        assert!(port.ready());
+        drop(press);
+
+        let mut player = Player::default();
+        player.server = Some(Run {
+            schedule: None,
+            audition: None,
+            launcher: Some(handle),
+            cancelled: Arc::default(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        let fence = player.audition_yield_fence().unwrap();
+        let (token, response) = player.request_audition_yield(fence).unwrap();
+        assert!(player.command_clips_for(&doc, fence.0, launch()).is_err());
+        let LauncherCommand::YieldAudition { reply, .. } = pending.try_recv().unwrap().command
+        else {
+            panic!("expected the handoff before any competing transport");
+        };
+        player.stop();
+        assert!(token.load(Ordering::Acquire));
+        reply.try_send(true).unwrap();
+        assert!(response.try_recv().unwrap());
+        assert!(!player.finish_audition_yield(&token, true));
+        assert!(!player.take_audition_restore(&token));
+        assert!(!player.active());
+    }
+
+    #[test]
     #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
     fn launcher_worker_publishes_adoption_then_reaps_on_cancel() {
         verify_launch(false);
@@ -1043,7 +1207,7 @@ mod tests {
                 score,
                 config,
                 run,
-                pending,
+                &pending,
                 &published,
                 &cancelled,
                 &Log::default(),

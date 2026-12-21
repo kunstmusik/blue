@@ -4,8 +4,8 @@ use super::ProjectEditor;
 use blue_data::project::{
     ChangeKind, MachineEdit, MachineSound, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch,
     PatternGridProjection, PatternRowChange, PianoNoteKey, PianoRollEdit, PianoRollPatch,
-    PianoRollProjection, PlacementKey, ProjectDocument, SoundObjectContent, SoundObjectEdit,
-    SoundObjectPatch,
+    PianoRollProjection, PlacementKey, PolyObjectChild, ProjectDocument, SoundObjectContent,
+    SoundObjectEdit, SoundObjectPatch,
 };
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ pub(super) struct Inspection {
 }
 
 enum ObjectEditor {
-    Group,
+    Group(Rc<PolyBinding>),
     Pattern(Rc<PatternBinding>),
     PianoRoll(Rc<PianoRollBinding>),
     Content(Rc<SoundObjectBinding>),
@@ -88,6 +88,11 @@ impl SoundObjectBinding {
     }
 }
 
+pub(crate) struct PolyBinding {
+    pub(crate) target: String,
+    pub(crate) children: Vec<PolyObjectChild>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MachineBinding {
     pub(crate) document: String,
@@ -123,7 +128,10 @@ impl ProjectEditor {
                 sound: doc.machine_sound(&id).ok()?,
                 target: id,
             })),
-            ObjectPropertiesKind::PolyObject => ObjectEditor::Group,
+            ObjectPropertiesKind::PolyObject => ObjectEditor::Group(Rc::new(PolyBinding {
+                children: doc.poly_object_children(&id)?,
+                target: id,
+            })),
             ObjectPropertiesKind::Comment
             | ObjectPropertiesKind::AudioFile
             | ObjectPropertiesKind::External
@@ -170,8 +178,18 @@ impl ProjectEditor {
 
     pub(super) fn refresh_inspection(&mut self, change: Option<&ChangeKind>) {
         if let Some(inspection) = &self.inspection
-            && (!matches!(inspection.editor, ObjectEditor::Group)
-                || matches!(change, Some(ChangeKind::Structure(_))))
+            && (!matches!(inspection.editor, ObjectEditor::Group(_))
+                || matches!(
+                    change,
+                    Some(
+                        ChangeKind::Structure(_)
+                            | ChangeKind::Selection(_)
+                            | ChangeKind::Layer
+                            | ChangeKind::ObjectProperties
+                            | ChangeKind::Placement
+                            | ChangeKind::ScoreTiming
+                    )
+                ))
         {
             self.inspection = self.inspect(&inspection.key, change);
         }
@@ -202,6 +220,13 @@ impl ProjectEditor {
         }
     }
 
+    pub(crate) fn inspected_poly(&self) -> Option<Rc<PolyBinding>> {
+        match &self.inspection.as_ref()?.editor {
+            ObjectEditor::Group(binding) => Some(binding.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn inspected_machine(&self) -> Option<Rc<MachineBinding>> {
         match &self.inspection.as_ref()?.editor {
             ObjectEditor::Machine(binding) => Some(binding.clone()),
@@ -210,11 +235,7 @@ impl ProjectEditor {
     }
 
     pub(crate) fn has_object_editor(&self) -> bool {
-        self.selected_track_clip().is_some()
-            || self
-                .inspection
-                .as_ref()
-                .is_some_and(|i| !matches!(i.editor, ObjectEditor::Group))
+        self.selected_track_clip().is_some() || self.inspection.is_some()
     }
 
     pub(crate) fn inspected_object(&self) -> Option<&PlacementKey> {

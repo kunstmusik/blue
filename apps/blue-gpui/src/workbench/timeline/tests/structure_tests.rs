@@ -1039,6 +1039,16 @@ fn jmask_creation_and_existing_block_reopen_a_scoped_draft(cx: &mut TestAppConte
 
     replace_field(&mut view, "jmask-value-0", "3");
     assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    let test_key = if cfg!(target_os = "macos") {
+        "cmd-t"
+    } else {
+        "ctrl-t"
+    };
+    choose(&mut view, test_key);
+    assert!(view.debug_bounds("generated-score-preview").is_some());
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    choose(&mut view, "escape");
+
     choose(&mut view, "escape");
     assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
     replace_field(&mut view, "jmask-value-0", "3");
@@ -1063,6 +1073,14 @@ fn jmask_creation_and_existing_block_reopen_a_scoped_draft(cx: &mut TestAppConte
     );
 
     replace_field(&mut view, "jmask-value-0", "invalid");
+    click(&mut view, "sequencer-test");
+    assert!(view.debug_bounds("generated-score-preview").is_some());
+    assert_eq!(
+        cx.read(|cx| selected_content(&project, cx)).content,
+        initial.content
+    );
+    choose(&mut view, "escape");
+
     choose(&mut view, "enter");
     assert_eq!(
         cx.read(|cx| selected_content(&project, cx)).content,
@@ -1122,6 +1140,11 @@ fn tracker_grid_retains_prior_cells_through_undo_and_reopen(cx: &mut TestAppCont
     };
     assert_eq!(grid.steps, 8);
     assert_eq!(grid.tracks[0].notes[0].cells, ["8.00", ""]);
+
+    click(&mut view, "sequencer-test");
+    assert!(view.debug_bounds("generated-score-preview").is_some());
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), entered);
+    choose(&mut view, "escape");
 
     click(&mut view, "tracker-status-0-0");
     let tied = cx.read(|cx| selected_content(&project, cx));

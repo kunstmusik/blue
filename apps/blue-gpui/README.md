@@ -379,9 +379,9 @@ layer group sources and library references are separate.
 
 ### Test or audition a Score Object
 
-Choose **Test** in GenericScore, PianoRoll or PatternObject to inspect the generated score text without starting playback. In a GenericScore editor you can also use **Cmd/Ctrl+T**.
+Choose **Test** in GenericScore, PianoRoll, PatternObject, PolyObject, Machine, JMask or Tracker to inspect generated score text without starting playback. GenericScore and JMask also accept **Cmd/Ctrl+T**. Tracker keeps its Tie shortcut. Scripted objects need their authorized runtimes. External Test reports that commands are unavailable.
 
-Select SoundObjects in the Score and choose **Playback → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. Stop the launcher or Project Audio first. A single Track AudioClip can also be auditioned with an authorized recording. Pattern layer sources and scaled or repeated parent groups remain unavailable for this command.
+Select SoundObjects in the Score and choose **Playback → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. A selection inside a scaled or repeated parent keeps its timeline timing. Stop active playback and release live input first. If Project Audio is idle, you can choose **Render separately** to let audition use the device. Project Audio resumes after the audition finishes if the project is still current. **Stop** keeps it off. A single Track AudioClip can also be auditioned with an authorized recording. Pattern layer sources remain unavailable for this command.
 
 For individual notes, turn on **Project Audio** and press a pitch in the Piano Roll header. Release the pointer or press Escape to end the note. This requires an instrument available to Project Audio.
 

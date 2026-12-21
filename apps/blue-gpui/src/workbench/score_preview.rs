@@ -1,5 +1,5 @@
 //! A score test reads an isolated snapshot and never starts a playback run.
-use super::{Playback, Workbench, sound_object_editor::Scope};
+use super::{Playback, Workbench, sound_object_editor::TestScope};
 use crate::{
     csound,
     project::ProjectEditor,
@@ -45,15 +45,15 @@ pub(crate) struct Request {
     revision: u32,
     host: AnyWindowHandle,
     root: Option<EntityId>,
-    scope: Option<Scope>,
+    scope: Option<TestScope>,
 }
 
 impl Request {
-    pub(super) fn sound_object(scope: &Scope, window: &Window, cx: &App) -> Self {
+    pub(super) fn sound_object(scope: &TestScope, window: &Window, cx: &App) -> Self {
         Self {
             kind: EditorKind::SoundObject,
-            target: scope.binding.target.clone(),
-            revision: scope.binding.revision,
+            target: scope.target().to_owned(),
+            revision: scope.revision(),
             host: window.window_handle(),
             root: crate::window_content_id(window, cx),
             scope: Some(scope.clone()),
@@ -149,14 +149,10 @@ impl ScriptRuntime {
     }
 }
 
-struct ScriptTest {
-    scope: Scope,
-    runtime: ScriptRuntime,
-}
-
 struct Run {
     ticket: Arc<AtomicBool>,
-    script: Option<ScriptTest>,
+    scope: Option<TestScope>,
+    runtime: Option<ScriptRuntime>,
     _closed: Subscription,
 }
 
@@ -228,35 +224,35 @@ impl State {
         self.modal.borrow().strong_count() > 0
     }
 
-    pub(super) fn script_running(&self) -> bool {
+    pub(super) fn object_running(&self) -> bool {
         self.running
             .borrow()
             .as_ref()
-            .is_some_and(|run| run.script.is_some())
+            .is_some_and(|run| run.scope.is_some())
     }
 
-    pub(super) fn script_ticket(&self) -> Option<Arc<AtomicBool>> {
+    pub(super) fn object_ticket(&self) -> Option<Arc<AtomicBool>> {
         self.running
             .borrow()
             .as_ref()
-            .filter(|run| run.script.is_some())
+            .filter(|run| run.scope.is_some())
             .map(|run| run.ticket.clone())
     }
 
-    pub(super) fn cancel_script_ticket(&self, ticket: &Arc<AtomicBool>) -> bool {
+    pub(super) fn cancel_object_ticket(&self, ticket: &Arc<AtomicBool>) -> bool {
         self.retire(ticket).is_some()
     }
 
-    pub(super) fn cancel_script_unless(
+    pub(super) fn cancel_object_unless(
         &self,
-        keep: impl FnOnce(&Scope, &ScriptRuntime) -> bool,
+        keep: impl FnOnce(&TestScope, Option<&ScriptRuntime>) -> bool,
     ) -> bool {
         let mut running = self.running.borrow_mut();
-        if running
-            .as_ref()
-            .and_then(|run| run.script.as_ref())
-            .is_some_and(|script| !keep(&script.scope, &script.runtime))
-        {
+        if running.as_ref().is_some_and(|run| {
+            run.scope
+                .as_ref()
+                .is_some_and(|scope| !keep(scope, run.runtime.as_ref()))
+        }) {
             running.take();
             true
         } else {
@@ -316,7 +312,7 @@ impl Workbench {
                 self.score_panel()
                     .zip(request.scope.as_ref())
                     .is_some_and(|(panel, scope)| {
-                        panel.sound_object.read(cx).current(scope, window, cx)
+                        scope.current(panel.sound_object.read(cx), window, cx)
                     })
             }
         };
@@ -383,17 +379,14 @@ impl Workbench {
                 return None;
             }
         };
-        let script = if let Some(scope) = &request.scope
+        let runtime = if let Some(TestScope::Content(scope)) = &request.scope
             && let SoundObjectContent::Script { language, .. } = &scope.binding.content
         {
             let Playback::Project(project) = &self.playback else {
                 return None;
             };
             match ScriptRuntime::granted(*language, project.read(cx)) {
-                Ok(runtime) => Some(ScriptTest {
-                    scope: scope.clone(),
-                    runtime,
-                }),
+                Ok(runtime) => Some(runtime),
                 Err(message) => {
                     show(Err(message.into()), state, window, cx);
                     return None;
@@ -408,7 +401,7 @@ impl Workbench {
             snapshot,
             target: request.target.clone(),
             draft: draft.clone(),
-            runtime: script.as_ref().map(|script| script.runtime.clone()),
+            runtime: runtime.clone(),
             ticket: ticket.clone(),
         };
         let completion = Completion {
@@ -429,10 +422,11 @@ impl Workbench {
         });
         state.running.replace(Some(Run {
             ticket,
-            script,
+            scope: request.scope.clone(),
+            runtime,
             _closed: closed,
         }));
-        if state.script_running() {
+        if state.object_running() {
             panel.sound_object.update(cx, |_, cx| cx.notify());
         }
         Some((job, completion))
@@ -452,12 +446,12 @@ impl Workbench {
         let Some(run) = state.retire(&completion.ticket) else {
             return;
         };
-        if run.script.is_some() {
+        if run.scope.is_some() {
             panel.sound_object.update(cx, |_, cx| cx.notify());
         }
-        let same_grant = run.script.as_ref().is_none_or(|script| {
+        let same_grant = run.runtime.as_ref().is_none_or(|runtime| {
             matches!(&self.playback, Playback::Project(project)
-                if script.runtime.matches_grant(project.read(cx)))
+                if runtime.matches_grant(project.read(cx)))
         });
         if !run.ticket.load(Ordering::Acquire)
             && same_grant

@@ -1,6 +1,7 @@
-use super::{capture, editable, finish, open_input};
-use crate::{test_support::SINE, workbench::Playback};
-use gpui_kit::{self as gpui, Modifiers, TestAppContext};
+use super::{capture, drive, editable, finish, open_input};
+use crate::{engine::Player, test_support::SINE, workbench::Playback};
+use gpui_kit::{self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext};
+use std::time::{Duration, Instant};
 
 #[gpui::test]
 #[ignore = "requires the managed engine and paced null PCM"]
@@ -56,6 +57,157 @@ fn audition_plays_only_the_selected_voice_without_changing_the_project(cx: &mut 
     };
     assert!(tone(440.) > 0.1 && tone(880.) < 0.001, "{status}: {log}");
     assert_eq!(view.update(|_, cx| state(cx)), before);
+}
+
+fn wait_for_handoff(
+    view: &mut VisualTestContext,
+    player: &Entity<Player>,
+    ready: impl Fn(&Player) -> bool,
+) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !view.update(|_, cx| ready(player.read(cx))) {
+        view.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(
+                !player.failed && Instant::now() < until,
+                "{}",
+                player.messages()
+            );
+        });
+        drive(view);
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn parked_project_audio_yields_and_rearms_only_for_a_current_audition(cx: &mut TestAppContext) {
+    // Keep the scheduled profile but limit the tested selection to two beats.
+    let fixture = include_str!("../../../../../../rust/fixtures/scheduled-piano-roll.blue");
+    let first = fixture.find("<pianoNote>").unwrap();
+    let end = fixture.rfind("</pianoNote>").unwrap() + "</pianoNote>".len();
+    let note = "<pianoNote><start>0</start><duration>2</duration><octave>8</octave><scaleDegree>0</scaleDegree></pianoNote>";
+    let xml = format!("{}{note}{}", &fixture[..first], &fixture[end..]).replace(
+        "<csoundBeats>32</csoundBeats>",
+        "<csoundBeats>2</csoundBeats>",
+    );
+    let (dir, _, input) = editable(&xml);
+    let (shell, view) = open_input(cx, input);
+    let player = capture(&shell, view, &dir.path().join("parked.pcm"));
+    let parked =
+        |view: &mut VisualTestContext| view.update(|_, cx| player.read(cx).audition_yield_fence());
+    super::click_transport(view, "blue-audio");
+    wait_for_handoff(view, &player, |p| p.audition_yield_fence().is_some());
+    let original = parked(view).unwrap();
+    let block = view.debug_bounds("timeline-block-0-0-0").unwrap();
+    view.simulate_click(block.center(), Modifiers::default());
+    view.run_until_parked();
+
+    view.dispatch_action(crate::AuditionScoreObjects);
+    view.run_until_parked();
+    assert_eq!(
+        view.pending_prompt().unwrap().0,
+        "Render selection separately?"
+    );
+    view.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert_eq!(parked(view), Some(original));
+
+    view.dispatch_action(crate::AuditionScoreObjects);
+    view.run_until_parked();
+    view.update(|_, cx| shell.update(cx, |shell, cx| shell.stop_playback(cx)));
+    view.simulate_prompt_answer("Render separately");
+    view.run_until_parked();
+    view.update(|_, cx| assert!(!player.read(cx).active()));
+
+    super::click_transport(view, "blue-audio");
+    wait_for_handoff(view, &player, |p| p.audition_yield_fence().is_some());
+    let yielded = parked(view).unwrap();
+    let previous_input = view.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .input
+            .lease()
+            .unwrap()
+    });
+    let audition = dir.path().join("yielded-audition.pcm");
+    view.update(|_, cx| player.update(cx, |p, _| p.test_capture_path = Some(audition.clone())));
+    view.dispatch_action(crate::AuditionScoreObjects);
+    view.run_until_parked();
+    view.simulate_prompt_answer("Render separately");
+    view.run_until_parked();
+    wait_for_handoff(view, &player, |p| {
+        p.clips_status().is_none() && p.elapsed().is_some()
+    });
+    assert!(!previous_input.ready());
+    let selection = |view: &mut VisualTestContext| {
+        view.update(|_, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                unreachable!()
+            };
+            let editor = project.read(cx);
+            (
+                editor.editor_revision(),
+                editor.history().unwrap().document().revision(),
+                (
+                    editor.score_selection().to_vec(),
+                    editor.inspected_object().cloned(),
+                ),
+            )
+        })
+    };
+    let before = selection(view);
+    view.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        project.clone().update(cx, |editor, cx| {
+            assert!(editor.clear_for_navigation(window, cx))
+        });
+    });
+    view.run_until_parked();
+    let after = selection(view);
+    assert_ne!(after.0, before.0);
+    assert_eq!(after.1, before.1);
+    assert_ne!(after.2, before.2);
+    view.update(|_, cx| {
+        player.update(cx, |p, _| {
+            p.test_capture_path = Some(dir.path().join("rearmed.pcm"))
+        })
+    });
+    wait_for_handoff(view, &player, |p| {
+        p.audition_yield_fence()
+            .is_some_and(|ready| ready.0 != yielded.0)
+    });
+    assert!(!previous_input.ready());
+    let samples = std::fs::read(&audition).unwrap();
+    assert_eq!(&samples[..8], b"BLUEMAST");
+    assert!(
+        samples[16..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .any(|frame| { f64::from_le_bytes(frame[..8].try_into().unwrap()).abs() > 0.1 })
+    );
+
+    let block = view.debug_bounds("timeline-block-0-0-0").unwrap();
+    view.simulate_click(block.center(), Modifiers::default());
+    view.dispatch_action(crate::AuditionScoreObjects);
+    view.run_until_parked();
+    view.simulate_prompt_answer("Render separately");
+    view.run_until_parked();
+    wait_for_handoff(view, &player, |p| {
+        p.clips_status().is_none() && p.elapsed().is_some()
+    });
+    super::click_transport(view, "blue-stop");
+    for _ in 0..5 {
+        drive(view);
+    }
+    view.update(|_, cx| {
+        let p = player.read(cx);
+        assert!(!p.active() && !p.audition_handoff_active());
+    });
 }
 
 #[gpui::test]

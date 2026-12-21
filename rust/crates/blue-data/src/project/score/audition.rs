@@ -1,6 +1,9 @@
 //! Isolate selected Score placements in a detached playback document.
 //! The project orchestra, global score and mixer remain the playback context.
-use super::{Content, Coordinate, Group, Object, SoundLayer, TimeBehavior};
+use super::{
+    AuditionTiming, Content, Group, Object, PolyObject, SoundLayer, TimeBehavior,
+    render::MAX_REPEAT_EVENTS,
+};
 use crate::project::{
     ProjectDocument,
     editing::{
@@ -41,14 +44,18 @@ struct Span {
 }
 
 impl Span {
-    fn add(range: &mut Option<Self>, next: Self) {
-        *range = Some(match *range {
-            Some(before) => Self {
-                start: before.start.min(next.start),
-                end: before.end.max(next.end),
-            },
-            None => next,
-        });
+    fn new(start: f64, end: f64) -> Result<Self, String> {
+        if !start.is_finite() || !end.is_finite() {
+            return Err("Selected Score Objects do not have a finite render range.".into());
+        }
+        Ok(Self { start, end })
+    }
+
+    fn union(self, next: Self) -> Self {
+        Self {
+            start: self.start.min(next.start),
+            end: self.end.max(next.end),
+        }
     }
 }
 
@@ -161,7 +168,8 @@ impl ProjectDocument {
         }
 
         let project = self.current.as_mut().ok_or("No project is loaded.")?;
-        let mut range = None;
+        let mut range: Option<Span> = None;
+        let mut repeat_budget = MAX_REPEAT_EVENTS;
         for (slot, mut group) in std::mem::take(&mut project.score.groups)
             .into_iter()
             .enumerate()
@@ -169,17 +177,17 @@ impl ProjectDocument {
             let Some(selection) = selected.child(slot) else {
                 continue;
             };
-            let span = match &mut group {
+            let spans = match &mut group {
                 Group::Poly(root) => {
                     if root.basic.start.beats != 0. {
                         return Err(
                             "Audition of an offset top-level PolyObject is unavailable.".into()
                         );
                     }
-                    retain_object(root, selection, 0., true)?
+                    retain_object(root, selection, f64::INFINITY, true, &mut repeat_budget)?
                 }
                 Group::Tracks { layers, .. } if !selection.whole => {
-                    retain_layers(layers, selection, 0.)?
+                    retain_layers(layers, selection, f64::INFINITY, &mut repeat_budget)?
                 }
                 Group::Tracks { .. } => {
                     return Err(
@@ -191,8 +199,8 @@ impl ProjectDocument {
                     return Err("Audition of Pattern layer sources is unavailable.".into());
                 }
             };
-            if let Some(span) = span {
-                Span::add(&mut range, span);
+            for span in spans {
+                range = Some(range.map_or(span, |previous| previous.union(span)));
             }
             project.score.groups.push(group);
         }
@@ -204,9 +212,10 @@ impl ProjectDocument {
 fn retain_layers(
     layers: &mut Vec<SoundLayer>,
     selection: &Selection,
-    origin: f64,
-) -> Result<Option<Span>, String> {
-    let mut range = None;
+    before: f64,
+    repeat_budget: &mut usize,
+) -> Result<Vec<Span>, String> {
+    let mut spans = vec![];
     for (slot, mut layer) in std::mem::take(layers).into_iter().enumerate() {
         let Some(pick) = selection.child(slot) else {
             continue;
@@ -218,51 +227,176 @@ fn retain_layers(
             let Some(pick) = pick.child(slot) else {
                 continue;
             };
-            if let Some(span) = retain_object(&mut object, pick, origin, false)? {
-                Span::add(&mut range, span);
-            }
+            spans.extend(retain_object(
+                &mut object,
+                pick,
+                before,
+                false,
+                repeat_budget,
+            )?);
             layer.objects.push(object);
         }
         layers.push(layer);
     }
-    Ok(range)
+    Ok(spans)
 }
 
 fn retain_object(
     object: &mut Object,
     selection: &Selection,
-    origin: f64,
+    before: f64,
     root: bool,
-) -> Result<Option<Span>, String> {
-    let start = origin + object.basic.start.beats;
-    let end = start + object.basic.duration.beats;
-    if !start.is_finite() || !end.is_finite() {
+    repeat_budget: &mut usize,
+) -> Result<Vec<Span>, String> {
+    let timing = &object.basic;
+    let start = timing.start.beats;
+    let duration = timing.duration.beats;
+    let authored = Span::new(start, start + duration)?;
+    if matches!(object.content, Content::Comment(_)) {
+        return Ok(vec![]);
+    }
+    if selection.whole && !root {
+        if let Content::Poly(poly) = &mut object.content {
+            // Selecting a parent retains all descendants for playback. Its
+            // authored span counts once, even if a child was also requested.
+            unmute_selected_poly(poly);
+        }
+        return Ok((duration > 0. && start < before)
+            .then_some(authored)
+            .into_iter()
+            .collect());
+    }
+    let Content::Poly(poly) = &mut object.content else {
+        return Ok(vec![]);
+    };
+
+    // Derive the pre-transform extent from the original graph. Like Electron's
+    // audition-project.ts, this never generates an unselected object for timing.
+    let source_span = if timing.behavior == TimeBehavior::None {
+        0.
+    } else {
+        authored_child_span(poly)?
+    };
+    let scale = if timing.behavior == TimeBehavior::Scale && source_span > 0. {
+        duration / source_span
+    } else {
+        1.
+    };
+    if !scale.is_finite() {
         return Err("Selected Score Objects do not have a finite render range.".into());
     }
-    let mut span = None;
-    if let Content::Poly(poly) = &mut object.content {
-        // Removing children changes the source span for these transforms.
-        // Keep this change on the time-preserving path until the compiler can
-        // preserve the original span and all repeated occurrence boundaries.
-        if object.basic.behavior != TimeBehavior::None {
-            return Err("Audition through scaled or repeated PolyObjects is unavailable.".into());
+    let repeat = (source_span > 0.
+        && matches!(
+            timing.behavior,
+            TimeBehavior::Repeat | TimeBehavior::RepeatClassic
+        ))
+    .then(|| {
+        timing
+            .repeat
+            .map(|point| point.beats)
+            .filter(|point| *point > 0.)
+            .unwrap_or(source_span)
+    });
+    let clipped = timing.behavior == TimeBehavior::Repeat;
+    let limit = if scale > 0. {
+        (before - start) / scale
+    } else {
+        f64::INFINITY
+    };
+    let mut child_limit = limit;
+    if let Some(period) = repeat {
+        if clipped {
+            child_limit = limit.min(duration).min(period);
+        } else if duration <= period {
+            child_limit = limit.min(duration);
         }
-        span = retain_layers(&mut poly.layers, selection, start)?;
-        if !root
-            && let Some(children) = span
-            && children.end > end
-        {
-            // The renderer gates the parent before reaching its children.
-            // The detached unscaled parent must include an authored overhang.
-            object.basic.duration = Coordinate::beats(children.end - start);
+    }
+    let mut spans = retain_layers(&mut poly.layers, selection, child_limit, repeat_budget)?;
+    if let Some(period) = repeat {
+        spans = repeat_spans(spans, period, duration, clipped, limit, repeat_budget)?;
+    }
+    let mut latest = authored.end;
+    for span in &mut spans {
+        *span = Span::new(start + scale * span.start, start + scale * span.end)?;
+        latest = latest.max(span.end);
+    }
+    spans.retain(|span| span.end > span.start);
+    poly.audition = AuditionTiming {
+        source_span: (timing.behavior != TimeBehavior::None).then_some(source_span),
+        render_end: (latest > authored.end).then_some(latest),
+    };
+    Ok(spans)
+}
+
+fn unmute_selected_poly(poly: &mut PolyObject) {
+    for layer in &mut poly.layers {
+        layer.muted = false;
+        layer.solo = false;
+        for child in &mut layer.objects {
+            if let Content::Poly(inner) = &mut child.content {
+                unmute_selected_poly(inner);
+            }
         }
-    } else if matches!(object.content, Content::Comment(_)) {
-        return Ok(None);
     }
-    if selection.whole && !root && end > start {
-        Span::add(&mut span, Span { start, end });
+}
+
+fn authored_child_span(poly: &PolyObject) -> Result<f64, String> {
+    poly.layers
+        .iter()
+        .flat_map(|layer| &layer.objects)
+        .try_fold(0_f64, |latest, child| {
+            let start = child.basic.start.beats;
+            let span = Span::new(start, start + child.basic.duration.beats)?;
+            Ok(latest.max(span.end))
+        })
+}
+
+fn repeat_spans(
+    mut source: Vec<Span>,
+    period: f64,
+    duration: f64,
+    clipped: bool,
+    before: f64,
+    budget: &mut usize,
+) -> Result<Vec<Span>, String> {
+    if source.is_empty() {
+        return Ok(source);
     }
-    Ok(span)
+    source.sort_by(|a, b| a.start.partial_cmp(&b.start).expect("finite span"));
+    let mut output = vec![];
+    let mut offset = 0.;
+    while offset + source[0].start < before && (!clipped || offset < duration) {
+        // Charge even candidates discarded by the cycle boundary. Use the
+        // compiler's work limit across the projection, including nested repeats.
+        *budget = budget
+            .checked_sub(source.len())
+            .ok_or("Audition repeat exceeds 8192 candidate events.")?;
+        let next = offset + period;
+        if !next.is_finite() || next <= offset {
+            return Err("Audition repeat period cannot advance to the next cycle.".into());
+        }
+        let last = next >= duration;
+        let boundary = next.min(duration);
+        for span in &source {
+            let start = offset + span.start;
+            if start >= before || (clipped && start >= boundary) {
+                break;
+            }
+            if !clipped && last && span.end > duration - offset {
+                break;
+            }
+            let end = offset + span.end;
+            output.push(Span::new(
+                start,
+                if clipped { end.min(boundary) } else { end },
+            )?);
+        }
+        if last {
+            break;
+        }
+        offset = next;
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

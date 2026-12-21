@@ -269,6 +269,7 @@ pub struct Player {
     position: Option<f64>,
     finished_with_progress: bool,
     pending: Option<Arc<AtomicBool>>,
+    audition_restore: Option<Arc<AtomicBool>>,
     // Only background workers lock this. A replay waits for the preceding
     // helper's teardown, including cancellation and reaping the child.
     pub(crate) generation: Arc<Mutex<()>>,
@@ -343,6 +344,24 @@ impl Player {
             return false;
         }
         self.stop();
+        true
+    }
+
+    pub(crate) fn owns_audition_restore(&self, token: &Arc<AtomicBool>) -> bool {
+        self.audition_restore
+            .as_ref()
+            .is_some_and(|owner| Arc::ptr_eq(owner, token))
+    }
+
+    pub(crate) fn audition_handoff_active(&self) -> bool {
+        self.audition_restore.is_some()
+    }
+
+    pub(crate) fn take_audition_restore(&mut self, token: &Arc<AtomicBool>) -> bool {
+        if self.active() || !self.owns_audition_restore(token) {
+            return false;
+        }
+        self.audition_restore = None;
         true
     }
 
@@ -431,6 +450,7 @@ impl Player {
         }
         self.position = None;
         self.finished_with_progress = false;
+        self.audition_restore = None;
         if let Some(pending) = self.pending.take() {
             pending.store(true, Ordering::Release);
             self.outcome = Some("Stopped".into());

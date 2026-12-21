@@ -33,6 +33,11 @@ impl Render for SoundObjectEditor {
         if self.sequencer.is_some() {
             return base.child(self.render_sequencer(window, cx));
         }
+        if self.draft.is_none()
+            && let Some(binding) = self.project.read(cx).inspected_poly()
+        {
+            return base.child(self.render_poly(&binding, window, cx));
+        }
         let Some(draft) = &self.draft else {
             return base;
         };
@@ -101,10 +106,33 @@ impl Render for SoundObjectEditor {
                                 ),
                         );
                 }
+                let can_test = draft.command.as_ref().is_some_and(|command| {
+                    command
+                        .read(cx)
+                        .text()
+                        .chunks()
+                        .flat_map(str::chars)
+                        .any(|c| !c.is_whitespace())
+                }) || draft
+                    .code
+                    .read(cx)
+                    .text()
+                    .chunks()
+                    .flat_map(str::chars)
+                    .any(|c| !c.is_whitespace());
+                header = header.child(
+                    self.test_button(
+                        "external-score-test",
+                        self.rendered_scope(&binding, presentation, window, cx)
+                            .filter(|scope| can_test && self.current(scope, window, cx))
+                            .map(TestScope::Content),
+                        cx,
+                    ),
+                );
                 ("sound-object-external", "External Score")
             }
             SoundObjectContent::Script { language, .. } => {
-                header = self.script_toolbar(header, draft, *language, readonly, cx);
+                header = self.script_toolbar(header, draft, *language, readonly, window, cx);
                 let label = match language {
                     ScoreScriptLanguage::Python => "Python Score",
                     ScoreScriptLanguage::JavaScript => "JavaScript Score",
@@ -123,16 +151,7 @@ impl Render for SoundObjectEditor {
         let script = matches!(binding.content, SoundObjectContent::Script { .. });
         base.when(script, |base| {
             base.on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-                let key = &event.keystroke;
-                if key.key == "t"
-                    && !key.modifiers.shift
-                    && !key.modifiers.alt
-                    && if cfg!(target_os = "macos") {
-                        key.modifiers.platform && !key.modifiers.control
-                    } else {
-                        key.modifiers.control && !key.modifiers.platform
-                    }
-                {
+                if test_shortcut(&event.keystroke) {
                     cx.stop_propagation();
                     view.test_script(&test_binding, presentation, window, cx);
                 }
@@ -193,6 +212,103 @@ impl Render for SoundObjectEditor {
 }
 
 impl SoundObjectEditor {
+    fn render_poly(&self, binding: &Rc<PolyBinding>, window: &Window, cx: &Context<Self>) -> Div {
+        let children = &binding.children;
+        let row = |cells: [String; 5]| {
+            div()
+                .flex()
+                .items_center()
+                .gap(unit(8.))
+                .px(unit(8.))
+                .py(unit(3.))
+                .border_b_1()
+                .border_color(rgb(palette::SURFACE_EDGE))
+                .children(cells.into_iter().enumerate().map(|(column, cell)| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(matches!(column, 2 | 3), |cell| cell.text_right())
+                        .child(cell)
+                }))
+        };
+        div()
+            .debug_selector(|| "poly-object-editor".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .text_size(unit(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(unit(8.))
+                    .px(unit(8.))
+                    .py(unit(4.))
+                    .bg(rgb(palette::PANEL_HEADER))
+                    .border_b_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .when(!children.is_empty(), |header| {
+                        header.child(div().text_color(rgb(palette::MUTED)).child(format!(
+                            "{} {} across layers",
+                            children.len(),
+                            if children.len() == 1 {
+                                "object"
+                            } else {
+                                "objects"
+                            }
+                        )))
+                    })
+                    .child(div().flex_1())
+                    .child(self.test_button(
+                        "poly-score-test",
+                        self.poly_scope(window, cx).map(TestScope::Poly),
+                        cx,
+                    )),
+            )
+            .when(children.is_empty(), |view| {
+                view.child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(palette::MUTED))
+                        .child("PolyObject is empty"),
+                )
+            })
+            .when(!children.is_empty(), |view| {
+                view.child(
+                    row(["Name", "Type", "Start", "Duration", "Layer"].map(str::to_owned))
+                        .bg(rgb(palette::PANEL_HEADER))
+                        .text_color(rgb(palette::MUTED)),
+                )
+                .child(
+                    div()
+                        .id("poly-score-children")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(children.iter().map(|child| {
+                            row([
+                                child.name.clone(),
+                                child
+                                    .kind
+                                    .rsplit('.')
+                                    .next()
+                                    .unwrap_or(child.kind)
+                                    .to_owned(),
+                                format!("{:.2}", child.start_beat),
+                                format!("{:.2}", child.duration_beats),
+                                child.layer.clone(),
+                            ])
+                        })),
+                )
+            })
+    }
+
     fn audio_tab(&self, code: bool, cx: &Context<Self>) -> Div {
         let (id, label) = if code {
             ("sound-object-audio-code-tab", "Csound")

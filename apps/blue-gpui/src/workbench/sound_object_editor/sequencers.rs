@@ -195,6 +195,15 @@ impl SoundObjectEditor {
             &input,
             window,
             move |view, input, event, window, cx| {
+                if matches!(event, InputEvent::Change)
+                    && view
+                        .sequencer
+                        .as_ref()
+                        .and_then(|state| state.field(key))
+                        .is_some_and(|field| field.input.entity_id() == id)
+                {
+                    view.cancel_object_test(cx);
+                }
                 if matches!(event, InputEvent::PressEnter { shift: false, .. })
                     && !input.read(cx).is_composing()
                     && view
@@ -209,7 +218,12 @@ impl SoundObjectEditor {
                 }
             },
         );
-        let changed = cx.observe(&input, |_, _, cx| cx.notify());
+        let changed = cx.observe(&input, |view, input, cx| {
+            if input.read(cx).is_composing() {
+                view.cancel_object_test(cx);
+            }
+            cx.notify();
+        });
         DraftField {
             key,
             original,
@@ -308,7 +322,16 @@ impl SoundObjectEditor {
         let changes = self.sequence_controls(&scope, editable, dirty, cx);
         match &state.binding.content {
             SoundObjectContent::JMask { settings } => {
+                let test = scope.clone().map(TestScope::Content);
                 self.jmask_view(settings, state, scope, editable, changes, cx)
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                        if test_shortcut(&event.keystroke)
+                            && let Some(scope) = &test
+                        {
+                            cx.stop_propagation();
+                            view.test(scope, window, cx);
+                        }
+                    }))
             }
             SoundObjectContent::TrackerObject { grid } => {
                 self.tracker_view(grid, state, scope, editable, changes, cx)
@@ -325,7 +348,7 @@ impl SoundObjectEditor {
         cx: &Context<Self>,
     ) -> Div {
         let apply = scope.clone();
-        let test = scope.clone();
+        let test = scope.clone().filter(|_| editable).map(TestScope::Content);
         let presentation = self.presentation;
         div()
             .flex()
@@ -356,19 +379,7 @@ impl SoundObjectEditor {
                         })),
                 )
             })
-            .child(
-                button("sequencer-test", "Test")
-                    .tooltip("Test generated score")
-                    .disabled(!editable)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(scope) = &test
-                            && view.current(scope, window, cx)
-                        {
-                            cx.emit(Request::Test(scope.clone()));
-                        }
-                    })),
-            )
+            .child(self.test_button("sequencer-test", test, cx))
     }
 }
 

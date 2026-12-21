@@ -1304,6 +1304,16 @@ struct PolyObject {
     default_height_index: i64,
     time_state: TimeState,
     layers: Vec<SoundLayer>,
+    audition: AuditionTiming,
+}
+
+/// Disposable audition metadata. Authored timing and XML stay independent.
+#[derive(Clone, Copy, Debug, Default)]
+struct AuditionTiming {
+    /// Original child span in local beats before pruning a transformed group.
+    source_span: Option<f64>,
+    /// End including an overhang, in the parent layer's beats.
+    render_end: Option<f64>,
 }
 
 impl PolyObject {
@@ -1367,6 +1377,7 @@ impl PolyObject {
             default_height_index: shared.or(current).unwrap_or(0),
             time_state,
             layers,
+            audition: Default::default(),
         })
     }
 

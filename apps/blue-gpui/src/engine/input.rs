@@ -182,6 +182,17 @@ impl Performer {
         }
     }
 
+    pub(super) fn suspend_if_idle(&self) -> bool {
+        self.active == 0
+            && self.port.0.lock().is_ok_and(|mut queue| {
+                if !queue.accepting || queue.panic || !queue.jobs.is_empty() {
+                    return false;
+                }
+                queue.accepting = false;
+                true
+            })
+    }
+
     // Release starts a tail. Continue reading until each voice has a
     // terminal receipt, including when no new key has been pressed.
     fn observe(&mut self, owner: u64, disposition: ManagedInputDisposition) {

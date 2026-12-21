@@ -60,6 +60,7 @@ struct CodeField {
     input: Entity<EditorState>,
     clean: String,
     _observe: Subscription,
+    _change: Subscription,
 }
 
 impl CodeField {
@@ -247,12 +248,29 @@ impl SoundObjectEditor {
                     }
                 });
                 let clean = input.read(cx).text().to_string();
-                let observe = cx.observe(&input, |_, _, cx| cx.notify());
+                let id = input.entity_id();
+                let change = cx.subscribe(&input, move |editor, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && editor
+                            .machine
+                            .as_ref()
+                            .is_some_and(|state| state.field(key).input.entity_id() == id)
+                    {
+                        editor.cancel_object_test(cx);
+                    }
+                });
+                let observe = cx.observe(&input, |editor, input, cx| {
+                    if input.read(cx).is_composing() {
+                        editor.cancel_object_test(cx);
+                    }
+                    cx.notify();
+                });
                 CodeField {
                     key,
                     input,
                     clean,
                     _observe: observe,
+                    _change: change,
                 }
             })
             .collect();
@@ -271,6 +289,16 @@ impl SoundObjectEditor {
                     &input,
                     window,
                     move |editor, input, event, window, cx| {
+                        if matches!(event, InputEvent::Change)
+                            && editor.machine.as_ref().is_some_and(|state| {
+                                state
+                                    .controls
+                                    .iter()
+                                    .any(|field| field.input.entity_id() == id)
+                            })
+                        {
+                            editor.cancel_object_test(cx);
+                        }
                         if matches!(event, InputEvent::PressEnter { .. })
                             && !input.read(cx).is_composing()
                             && editor.machine.as_ref().is_some_and(|state| {
@@ -286,7 +314,12 @@ impl SoundObjectEditor {
                         }
                     },
                 );
-                let observe = cx.observe(&input, |_, _, cx| cx.notify());
+                let observe = cx.observe(&input, |editor, input, cx| {
+                    if input.read(cx).is_composing() {
+                        editor.cancel_object_test(cx);
+                    }
+                    cx.notify();
+                });
                 Control {
                     parameter,
                     input,

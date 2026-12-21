@@ -1,9 +1,54 @@
-//! Audition owns a detached score and an ordinary Player preparation token.
-//! Never publish the detached CSD, host observations or live edit bindings
-//! into the full project.
+//! Audition owns a detached score and one Player request. An idle powered
+//! launcher can yield its device with consent and worker confirmation.
 use super::{Playback, Workbench, sound_object_editor::track_clip::Scope as ClipPreview};
-use gpui_kit::{App, Context, Window, component::WindowExt};
-use std::sync::{Arc, atomic::Ordering};
+use crate::{
+    engine::LauncherCommand,
+    project::{PlaybackScope, ProjectEditor},
+};
+use gpui_kit::{App, Context, Entity, PromptLevel, Window, component::WindowExt};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
+    },
+    time::Duration,
+};
+
+const AUDIO_BUSY: &str = "Stop playback and release live input before auditioning.";
+
+struct Audition {
+    project: Entity<ProjectEditor>,
+    scope: PlaybackScope,
+    epoch: u64,
+    targets: Vec<String>,
+    preview: Option<ClipPreview>,
+    requires_clean_drafts: bool,
+}
+
+impl Audition {
+    fn project_current(&self, shell: &Workbench, window: &Window, cx: &Context<Workbench>) -> bool {
+        Workbench::owns_window(window, cx)
+            && matches!(&shell.playback, Playback::Project(current) if current == &self.project)
+            && self.project.read(cx).playback_scope().as_ref() == Some(&self.scope)
+    }
+
+    fn current(&self, shell: &Workbench, window: &mut Window, cx: &mut Context<Workbench>) -> bool {
+        self.project_current(shell, window, cx)
+            && self.project.read(cx).editor_revision() == self.epoch
+            && shell.offline.is_none()
+            && !window.has_active_dialog(cx)
+            && self
+                .preview
+                .as_ref()
+                .is_none_or(|p| shell.clip_preview_current(p, window, cx))
+            && (!self.requires_clean_drafts
+                || (!shell.competing_project_draft(cx) && !shell.timeline_renaming(cx)))
+            && !self.project.read(cx).pending(cx)
+            && !self.project.read(cx).prompt_active()
+            && targets_for(self.project.read(cx)) == self.targets
+    }
+}
 
 fn targets_for(project: &crate::project::ProjectEditor) -> Vec<String> {
     if let Some(id) = project.selected_track_clip() {
@@ -100,24 +145,28 @@ impl Workbench {
         let Playback::Project(project) = &self.playback else {
             return;
         };
-        if self.player.read(cx).clips_status().is_some() {
-            super::files::alert(
-                "Stop Project Audio or the launcher before auditioning a selection.",
-                window,
-                cx,
-            );
+        if self.player.read(cx).audition_handoff_active() {
             return;
         }
         let project = project.clone();
+        let shared = self.player.read(cx).clips_status().is_some();
+        if shared && self.audition_yield_fence(cx).is_none() {
+            super::files::alert(AUDIO_BUSY, window, cx);
+            return;
+        }
         let targets = targets_for(project.read(cx));
         let is_clip = project.read(cx).selected_track_clip().is_some();
-        if is_clip {
+        if shared || is_clip {
             if project.read(cx).pending(cx)
                 || self.competing_project_draft(cx)
                 || self.timeline_renaming(cx)
             {
                 super::files::alert(
-                    "Apply or discard pending edits before previewing the AudioClip.",
+                    if is_clip {
+                        "Apply or discard pending edits before previewing the AudioClip."
+                    } else {
+                        "Apply or discard pending edits before auditioning with Project Audio."
+                    },
                     window,
                     cx,
                 );
@@ -138,17 +187,144 @@ impl Workbench {
         if editor.prompt_active() || editor.pending(cx) || targets_for(editor) != targets {
             return;
         }
-        let (Some(scope), Some((mut host, document))) =
-            (editor.playback_scope(), editor.disk_snapshot())
-        else {
+        let Some(scope) = editor.playback_scope() else {
             return;
         };
-        let token = self.player.update(cx, |player, cx| {
+        let request = Audition {
+            project,
+            scope,
+            epoch,
+            targets,
+            preview,
+            requires_clean_drafts: shared || is_clip,
+        };
+        if !shared {
+            self.start_audition(request, None, window, cx);
+            return;
+        }
+        let Some(fence) = self.audition_yield_fence(cx) else {
+            super::files::alert(AUDIO_BUSY, window, cx);
+            return;
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Render selection separately?",
+            Some("Temporarily close project audio to render the selection?"),
+            &["Cancel", "Render separately"],
+            cx,
+        );
+        cx.spawn_in(window, async move |shell, cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = cx.update(|window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.yield_for_audition(request, fence, window, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn audition_yield_fence(&self, cx: &App) -> Option<(u64, u64)> {
+        if self
+            .blue_live
+            .as_ref()
+            .is_some_and(|view| view.read(cx).repeat_active())
+        {
+            return None;
+        }
+        self.player.read(cx).audition_yield_fence()
+    }
+
+    fn yield_for_audition(
+        &mut self,
+        request: Audition,
+        fence: (u64, u64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !request.current(self, window, cx) || self.audition_yield_fence(cx) != Some(fence) {
+            return;
+        }
+        let (token, reply) = match self.player.update(cx, |player, cx| {
+            let request = player.request_audition_yield(fence)?;
             cx.notify();
-            player.prepare()
+            Ok::<_, String>(request)
+        }) {
+            Ok(request) => request,
+            Err(error) => {
+                super::files::alert(&error, window, cx);
+                return;
+            }
+        };
+        cx.spawn_in(window, async move |shell, cx| {
+            let accepted = loop {
+                if token.load(Ordering::Acquire) {
+                    return;
+                }
+                match reply.try_recv() {
+                    Ok(accepted) => break accepted,
+                    Err(TryRecvError::Disconnected) => break false,
+                    Err(TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await
+                    }
+                }
+            };
+            let _ = cx.update(|window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    let current = shell.player.update(cx, |player, cx| {
+                        let current = player.finish_audition_yield(&token, accepted);
+                        if current {
+                            cx.notify();
+                        }
+                        current
+                    });
+                    if !current {
+                        return;
+                    }
+                    if accepted {
+                        shell.start_audition(request, Some(token), window, cx);
+                    } else if request.current(shell, window, cx) {
+                        super::files::alert(AUDIO_BUSY, window, cx);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn start_audition(
+        &mut self,
+        request: Audition,
+        yielded: Option<Arc<AtomicBool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = request
+            .current(self, window, cx)
+            .then(|| request.project.read(cx).disk_snapshot())
+            .flatten();
+        let Some((mut host, document)) = snapshot else {
+            if let Some(token) = yielded {
+                self.player.update(cx, |player, cx| {
+                    player.finish_preparation(&token, &Ok(()));
+                    cx.notify();
+                });
+                self.restore_audition_audio(&request, &token, window, cx);
+            }
+            return;
+        };
+        let restore = yielded.is_some();
+        let token = yielded.unwrap_or_else(|| {
+            self.player.update(cx, |player, cx| {
+                cx.notify();
+                player.prepare()
+            })
         });
         let jobs = self.player.read(cx).generation.clone();
-        let selection = targets.clone();
+        let selection = request.targets.clone();
         host.cancelled = token.clone();
         let worker = cx.background_executor().spawn(async move {
             let doc = document.into_audition_snapshot(&selection)?;
@@ -169,33 +345,98 @@ impl Workbench {
         cx.spawn_in(window, async move |shell, cx| {
             let result = worker.await;
             let _ = cx.update(|window, cx| {
-                let _=shell.update(cx,|shell,cx| {
-                let valid = Self::owns_window(window, cx)
-                    && shell.offline.is_none()
-                    && preview.as_ref().is_none_or(|p| shell.clip_preview_current(p,window,cx))
-                    && (!is_clip || (!shell.competing_project_draft(cx) && !shell.timeline_renaming(cx)))
-                    && !token.load(Ordering::Acquire)
-                    && matches!(&shell.playback, Playback::Project(current) if current==&project)
-                    && project.read(cx).editor_revision()==epoch
-                    && !project.read(cx).pending(cx)
-                    && !project.read(cx).prompt_active()
-                    && targets_for(project.read(cx)) == targets
-                    && project.read(cx).playback_scope().as_ref() == Some(&scope);
-                shell.player.update(cx, |player, cx| {
-                    if !valid {
-                        if player.cancel_preparation(&token) {
+                let _ = shell.update(cx, |shell, cx| {
+                    let valid =
+                        !token.load(Ordering::Acquire) && request.current(shell, window, cx);
+                    shell.player.update(cx, |player, cx| {
+                        if !valid {
+                            let current = if restore {
+                                player.finish_preparation(&token, &Ok(()))
+                            } else {
+                                player.cancel_preparation(&token)
+                            };
+                            if current {
+                                cx.notify();
+                            }
+                        } else if player.finish_preparation(&token, &result) {
+                            if let Ok((plan, transport)) = result {
+                                player.start_audition(
+                                    plan,
+                                    transport,
+                                    request.scope.directory(),
+                                    cx,
+                                );
+                            }
                             cx.notify();
                         }
-                    } else if player.finish_preparation(&token, &result) {
-                        if let Ok((plan,transport)) = result {
-                            player.start_audition(plan,transport,scope.directory(),cx);
-                        }
-                        cx.notify();
-                    }
+                    });
                 });
             });
-            });
+            if restore {
+                loop {
+                    let waiting = cx
+                        .update(|window, cx| {
+                            shell
+                                .update(cx, |shell, cx| {
+                                    let player = shell.player.read(cx);
+                                    if !player.owns_audition_restore(&token) {
+                                        return false;
+                                    }
+                                    if player.active() {
+                                        return true;
+                                    }
+                                    shell.restore_audition_audio(&request, &token, window, cx);
+                                    false
+                                })
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if !waiting {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                }
+            }
         })
         .detach();
+    }
+
+    fn restore_audition_audio(
+        &mut self,
+        request: &Audition,
+        token: &Arc<AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .player
+            .update(cx, |player, _| player.take_audition_restore(token))
+            || !request.project_current(self, window, cx)
+            || self.offline.is_some()
+        {
+            return;
+        }
+        let Some(history) = request.project.read(cx).history() else {
+            return;
+        };
+        let document = history.document().clone();
+        let outcome = self.player.update(cx, |player, cx| {
+            let diagnostic = player.failed.then(|| player.messages().to_string());
+            player.start_clips(
+                document,
+                request.scope.directory(),
+                LauncherCommand::Power,
+                cx,
+            )?;
+            if let Some(diagnostic) = diagnostic {
+                player.report_input(diagnostic, cx);
+            }
+            Ok::<_, String>(())
+        });
+        if let Err(error) = outcome {
+            super::files::alert(&error, window, cx);
+        }
     }
 }

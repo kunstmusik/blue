@@ -252,7 +252,7 @@ Treat each numbered phase as a scheduling group. Each letter below calls for a s
 - **[Phase 131](specs/desktop-workbench/evidence.md#phase-131-zak-lines).** A. Compare ZakLineObject CSD, clipping and timing with Electron on native Rust and WASM. B. Verify audition against the generated events and engine output.
 - **[Phase 132](specs/desktop-workbench/evidence.md#phase-132-java-score-preview).** A. Verify initialization, isolation, lifecycle and reset of the authorized Python and Clojure interpreters. B. Exercise SoundObject Test separately for each language, including failures and recovery.
 - **[Phase 133](specs/desktop-workbench/evidence.md#phase-133-isolated-javascript).** The owner authorized a narrow [Principle IV](constitution.md#iv-host-owned-external-runtimes-and-engine-isolation) amendment. Trusted projects can use --javascript for SoundObject Test, instrument and score generation and an independent console with reset. Keep External commands deferred to a separate permissions decision.
-- **Phase 134.** A. Complete Score Object Test coverage by family and check transformed ancestors. B. Verify audition and shared playback handoff, including stop, interruption and release. Keep blocked runtimes visible.
+- **[Phase 134](specs/desktop-workbench/evidence.md#phase-134-selection-preview-and-audition).** A. Complete Score Object Test coverage by family and check transformed ancestors. B. Verify audition and shared playback handoff, including stop, interruption and release. Keep blocked runtimes visible.
 
 ### Musical editors
 

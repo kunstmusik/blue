@@ -8,14 +8,16 @@ mod view;
 
 use crate::{
     panels::CodeViewport,
-    project::{ProjectEditor, SoundObjectBinding},
+    project::{PolyBinding, ProjectEditor, SoundObjectBinding},
 };
 use blue_data::project::{SoundObjectContent, SoundObjectEdit, SoundObjectPatch};
 use gpui_kit::{
     component::{
-        WindowExt,
+        Disableable, WindowExt,
+        button::Button,
         input::{EditorState, InputEvent, TextareaState},
     },
+    prelude::FluentBuilder,
     *,
 };
 use std::rc::Rc;
@@ -29,9 +31,70 @@ pub(super) struct Scope {
     presentation: u64,
 }
 
+#[derive(Clone)]
+pub(super) struct PolyScope {
+    binding: Rc<PolyBinding>,
+    revision: u32,
+    host: AnyWindowHandle,
+    root: EntityId,
+    prompt: Option<u64>,
+    presentation: u64,
+}
+
+#[derive(Clone)]
+pub(super) enum TestScope {
+    Content(Scope),
+    Machine(machine::Scope),
+    Poly(PolyScope),
+}
+
+impl TestScope {
+    pub(super) fn target(&self) -> &str {
+        match self {
+            Self::Content(scope) => &scope.binding.target,
+            Self::Machine(scope) => &scope.binding.target,
+            Self::Poly(scope) => &scope.binding.target,
+        }
+    }
+
+    pub(super) fn revision(&self) -> u32 {
+        match self {
+            Self::Content(scope) => scope.binding.revision,
+            Self::Machine(scope) => scope.binding.revision,
+            Self::Poly(scope) => scope.revision,
+        }
+    }
+
+    pub(super) fn current(&self, view: &SoundObjectEditor, window: &Window, cx: &App) -> bool {
+        match self {
+            Self::Content(scope) => view.current(scope, window, cx),
+            Self::Machine(scope) => view.machine_scope_current(scope, window, cx),
+            Self::Poly(scope) => view.poly_scope(window, cx).is_some_and(|current| {
+                Rc::ptr_eq(&scope.binding, &current.binding)
+                    && scope.revision == current.revision
+                    && scope.host == current.host
+                    && scope.root == current.root
+                    && scope.prompt == current.prompt
+                    && scope.presentation == current.presentation
+            }),
+        }
+    }
+}
+
+fn test_shortcut(key: &Keystroke) -> bool {
+    key.key == "t"
+        && !key.modifiers.shift
+        && !key.modifiers.alt
+        && if cfg!(target_os = "macos") {
+            key.modifiers.platform && !key.modifiers.control
+        } else {
+            key.modifiers.control && !key.modifiers.platform
+        }
+}
+
 pub(super) enum Request {
     Apply(Scope),
-    Test(Scope),
+    Test(TestScope),
     Machine(machine::Scope, machine::Action),
     TrackClip(track_clip::Scope, track_clip::Action),
     CommitContent(Scope, SoundObjectContent),
@@ -187,12 +250,12 @@ impl SoundObjectEditor {
                     return;
                 }
                 if editor.scope(window, cx).is_some()
-                    && editor.score_test.script_running()
+                    && editor.score_test.object_running()
                     && editor.draft.as_ref().is_some_and(|draft| {
                         !draft.composing(cx) && draft.code.focus_handle(cx).is_focused(window)
                     })
                 {
-                    editor.cancel_script_test(cx);
+                    editor.cancel_object_test(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -249,7 +312,7 @@ impl SoundObjectEditor {
             self.host = host;
             self.visible = visible;
             self.presentation += 1;
-            self.cancel_script_test(cx);
+            self.cancel_object_test(cx);
             self.cancel_line_drag();
             self.observe_audio(cx);
             self.prioritize_track_waveform(cx);
@@ -261,7 +324,7 @@ impl SoundObjectEditor {
         if self.inspector_pending != pending {
             self.inspector_pending = pending;
             if pending {
-                self.cancel_script_test(cx);
+                self.cancel_object_test(cx);
             }
             cx.notify();
         }
@@ -282,8 +345,9 @@ impl SoundObjectEditor {
         let project = self.project.read(cx);
         let next = project.inspected_sound_object();
         let editable = project.can_set_range(cx);
-        if self.score_test.cancel_script_unless(|scope, runtime| {
-            runtime.matches_grant(project) && self.current(scope, window, cx)
+        if self.score_test.cancel_object_unless(|scope, runtime| {
+            runtime.is_none_or(|runtime| runtime.matches_grant(project))
+                && scope.current(self, window, cx)
         }) {
             cx.notify();
         }
@@ -304,6 +368,8 @@ impl SoundObjectEditor {
         let Some(draft) = &self.draft else {
             if next.is_some() || self.project.read(cx).inspected_machine().is_some() {
                 self.reset(window, cx, None);
+            } else if self.project.read(cx).inspected_poly().is_some() {
+                cx.notify();
             }
             return;
         };
@@ -356,7 +422,7 @@ impl SoundObjectEditor {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>, focus_command: Option<bool>) {
         // Replacing inputs invalidates their requests even on the same placement.
         self.presentation += 1;
-        self.cancel_script_test(cx);
+        self.cancel_object_test(cx);
         self.notice = None;
         self.inputs_host = window.window_handle();
         if self.reset_machine(window, cx) {
@@ -437,11 +503,14 @@ impl SoundObjectEditor {
                 };
                 let mut events = vec![cx.observe(&code, |view, editor, cx| {
                     if editor.read(cx).is_composing() {
-                        view.cancel_script_test(cx);
+                        view.cancel_object_test(cx);
                     }
                     cx.notify();
                 })];
-                if matches!(binding.content, SoundObjectContent::Script { .. }) {
+                if matches!(
+                    binding.content,
+                    SoundObjectContent::Script { .. } | SoundObjectContent::External { .. }
+                ) {
                     let id = code.entity_id();
                     events.push(cx.subscribe(&code, move |view, _, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change)
@@ -450,18 +519,32 @@ impl SoundObjectEditor {
                                 .as_ref()
                                 .is_some_and(|draft| draft.code.entity_id() == id)
                         {
-                            view.cancel_script_test(cx);
+                            view.cancel_object_test(cx);
                         }
                     }));
                 }
                 if let Some(input) = &command {
-                    events.push(cx.observe(input, |_, _, cx| cx.notify()));
+                    events.push(cx.observe(input, |view, input, cx| {
+                        if input.read(cx).is_composing() {
+                            view.cancel_object_test(cx);
+                        }
+                        cx.notify();
+                    }));
                     let id = input.entity_id();
                     events.push(super::listeners::listen(
                         cx,
                         input,
                         window,
                         move |view, input, event, window, cx| {
+                            if matches!(event, InputEvent::Change)
+                                && view
+                                    .draft
+                                    .as_ref()
+                                    .and_then(|draft| draft.command.as_ref())
+                                    .is_some_and(|current| current.entity_id() == id)
+                            {
+                                view.cancel_object_test(cx);
+                            }
                             if matches!(event, InputEvent::PressEnter { shift: false, .. })
                                 && !input.read(cx).is_composing()
                                 && view
@@ -564,8 +647,67 @@ impl SoundObjectEditor {
         }));
     }
 
-    fn cancel_script_test(&self, cx: &mut Context<Self>) {
-        if self.score_test.cancel_script_unless(|_, _| false) {
+    pub(super) fn poly_scope(&self, window: &Window, cx: &App) -> Option<PolyScope> {
+        if !self.visible
+            || self.host != window.window_handle()
+            || self.inspector_pending
+            || self.has_draft(cx)
+        {
+            return None;
+        }
+        let project = self.project.read(cx);
+        if !project.can_set_range(cx) {
+            return None;
+        }
+        Some(PolyScope {
+            binding: project.inspected_poly()?,
+            revision: project.history()?.document().revision(),
+            host: self.host,
+            root: crate::window_content_id(window, cx)?,
+            prompt: project.prompt_epoch(),
+            presentation: self.presentation,
+        })
+    }
+
+    fn test_button(
+        &self,
+        id: &'static str,
+        scope: Option<TestScope>,
+        cx: &Context<Self>,
+    ) -> Button {
+        let (target, revision) = scope
+            .as_ref()
+            .map_or(("", 0), |scope| (scope.target(), scope.revision()));
+        let running = self.score_test.object_ticket();
+        super::score_preview::button(id, target, revision)
+            .when(running.is_some(), |button| {
+                button.label("Cancel Test").tooltip("Cancel score test")
+            })
+            .disabled(scope.is_none())
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if let Some(scope) = &scope {
+                    if !scope.current(view, window, cx) {
+                        return;
+                    }
+                    if let Some(ticket) = &running {
+                        if view.score_test.cancel_object_ticket(ticket) {
+                            cx.notify();
+                        }
+                    } else {
+                        view.test(scope, window, cx);
+                    }
+                }
+            }))
+    }
+
+    fn test(&self, scope: &TestScope, window: &Window, cx: &mut Context<Self>) {
+        if !self.score_test.object_running() && scope.current(self, window, cx) {
+            cx.emit(Request::Test(scope.clone()));
+        }
+    }
+
+    fn cancel_object_test(&self, cx: &mut Context<Self>) {
+        if self.score_test.cancel_object_unless(|_, _| false) {
             cx.notify();
         }
     }

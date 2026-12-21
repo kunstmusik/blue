@@ -251,3 +251,105 @@ fn empty_output_and_invalid_score_are_different_results() {
         }
     }
 }
+
+fn first_placement(document: &ProjectDocument) -> String {
+    document.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id()
+}
+
+#[test]
+fn poly_test_preserves_selected_placement_timing_and_lists_only_immediate_children() {
+    let child = SINE
+        .split_once(r#"<soundObject type="blue.soundObject.GenericScore">"#)
+        .unwrap()
+        .1
+        .split_once("</soundObject>")
+        .unwrap()
+        .0;
+    let source = SINE
+        .replace(
+            r#"<soundObject type="blue.soundObject.GenericScore">"#,
+            r#"<soundObject type="blue.soundObject.PolyObject">
+        <name>Group</name><startTime>5</startTime><subjectiveDuration>4</subjectiveDuration>
+        <timeBehavior>2</timeBehavior><soundLayer name="Inner">
+        <soundObject type="blue.soundObject.GenericScore">"#,
+        )
+        .replace(
+            &format!("{child}</soundObject>"),
+            &format!("{child}</soundObject></soundLayer></soundObject>"),
+        );
+    let doc = load(&source);
+    let target = first_placement(&doc);
+    let children = doc.poly_object_children(&target).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].name, "Sine Phrase");
+    assert_eq!(children[0].layer, "Inner");
+    assert_eq!(children[0].duration_beats, 2.);
+    assert_eq!(
+        doc.test_score_object(&target).unwrap(),
+        "i1\t5.0\t2\t440\t0.2"
+    );
+
+    let source = source.replace("GenericScore", "PythonObject").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        "<pythonCode>unused</pythonCode>",
+    );
+    let doc = load(&source);
+    assert!(
+        doc.test_score_object(&first_placement(&doc))
+            .unwrap_err()
+            .message
+            .contains("PythonObject requires an external score runtime")
+    );
+}
+
+#[test]
+fn machine_tests_use_private_voice_ids_and_refuse_scripted_score() {
+    let source = SINE.replace("blue.soundObject.GenericScore", "Machine").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        r#"<outputMode>BOTH</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><instrumentText>out 0</instrumentText></instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON">
+        <code>unused</code><noteText>i&lt;MACHINE_ID&gt;.5 0 1 440</noteText><commandLine/>
+        </scoreGeneration><comment/>"#,
+    );
+    let doc = load(&source);
+    let target = first_placement(&doc);
+    let before = doc.project().unwrap().save_xml();
+    assert_eq!(doc.test_score_object(&target).unwrap(), "i1.5\t0.0\t2\t440");
+    assert_eq!(doc.project().unwrap().save_xml(), before);
+    assert_eq!(doc.revision(), 0);
+
+    let doc = load(&source.replace("CSOUND_SCORE", "SCRIPT"));
+    assert!(
+        doc.test_score_object(&first_placement(&doc))
+            .unwrap_err()
+            .message
+            .contains("Machine requires the PYTHON runtime")
+    );
+    let doc = load(
+        &source
+            .replace("CSOUND_SCORE", "SCRIPT")
+            .replace("BOTH", "AUDIO"),
+    );
+    assert_eq!(
+        doc.test_score_object(&first_placement(&doc)).unwrap(),
+        "i1\t0.0\t2"
+    );
+}
+
+#[test]
+fn external_test_is_blocked_before_host_dispatch() {
+    let source = SINE.replace("GenericScore", "External").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        "<commandLine>unused</commandLine><text>unused</text>",
+    );
+    let doc = load(&source);
+    assert_eq!(
+        doc.test_score_object(&first_placement(&doc))
+            .unwrap_err()
+            .message,
+        "External commands are unavailable in Score Object Test."
+    );
+}
