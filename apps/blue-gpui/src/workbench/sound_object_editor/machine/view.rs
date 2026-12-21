@@ -5,7 +5,6 @@ use gpui_kit::{
         Disableable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
@@ -155,7 +154,7 @@ impl SoundObjectEditor {
         let state = self.machine.as_ref().expect("Machine state");
         let sound = &state.binding.sound;
         let scope = track_scope(self, window, cx);
-        let dirty = state.changed(cx);
+        let dirty = self.machine_dirty(cx);
         let editable = scope.is_some();
         let presentation = self.presentation;
         let mut bar = toolbar()
@@ -174,19 +173,21 @@ impl SoundObjectEditor {
                         let scope = scope.clone();
                         button
                             .debug_selector(move || id.into())
-                            .disabled(tab == Tab::Udo || !editable || (dirty && tab != state.tab))
-                            .when(tab == Tab::Udo, |button| {
-                                button.tooltip("Machine UDO editing is unavailable")
-                            })
+                            .disabled(!editable || (dirty && tab != state.tab))
                             .on_click(cx.listener(move |editor, _, window, cx| {
                                 if let Some(scope) = &scope
                                     && editor.machine_scope_current(scope, window, cx)
                                     && !editor.machine_dirty(cx)
                                     && let Some(state) = &mut editor.machine
                                 {
+                                    if let Some(draft) = &mut state.automation {
+                                        draft.cancel_drag();
+                                    }
                                     state.tab = tab;
                                     editor.presentation += 1;
                                     editor.cancel_object_test(cx);
+                                    editor.sync_machine_mount(cx);
+                                    editor.sync_machine_opcodes(None, window, cx);
                                     cx.notify();
                                 }
                             }))
@@ -242,13 +243,22 @@ impl SoundObjectEditor {
             ));
 
         let body = match state.tab {
-            Tab::Interface => interface(state, editable, cx),
+            Tab::Interface => div()
+                .id("machine-private-interface")
+                .debug_selector(|| "machine-private-interface".into())
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(self.machine_surface.clone())
+                .into_any_element(),
             Tab::Score => self.machine_score(state, &scope, cx).into_any_element(),
             Tab::Instrument => self
                 .machine_instrument(state, &scope, cx)
                 .into_any_element(),
             Tab::Automation => self.machine_automation(state, &scope, cx),
-            Tab::Udo => div().into_any_element(),
+            Tab::Udo => self.machine_udo_view(state, &scope, cx).into_any_element(),
             Tab::Comments => self
                 .machine_code(state, MachineTextField::Comment, editable)
                 .into_any_element(),
@@ -275,7 +285,7 @@ impl SoundObjectEditor {
             .child(body)
     }
 
-    fn edit_code_control(
+    pub(super) fn edit_code_control(
         &self,
         state: &State,
         scope: &Option<Scope>,
@@ -436,61 +446,4 @@ impl SoundObjectEditor {
             .element_with(&field.input, label, |editor| editor.readonly(!editable))
             .debug_selector(move || id.into())
     }
-}
-
-fn interface(state: &State, editable: bool, cx: &App) -> AnyElement {
-    let active = state
-        .controls
-        .iter()
-        .find(|control| control.changed(cx))
-        .map(|control| control.parameter);
-    let parameters = &state.binding.sound.parameters;
-    div()
-        .id("machine-private-interface")
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .overflow_y_scroll()
-        .bg(rgb(palette::SURFACE))
-        .p(unit(8.))
-        .when(parameters.is_empty(), |view| {
-            view.text_color(rgb(palette::MUTED))
-                .child("No private controls.")
-        })
-        .children(parameters.iter().enumerate().map(|(index, parameter)| {
-            let name = if parameter.name.is_empty() {
-                parameter.id.clone()
-            } else {
-                parameter.name.clone()
-            };
-            let input = state
-                .controls
-                .iter()
-                .find(|control| control.parameter == index);
-            div()
-                .flex()
-                .items_center()
-                .gap(unit(8.))
-                .py(unit(3.))
-                .child(div().min_w(unit(86.)).child(name))
-                .child(if let Some(input) = input {
-                    div()
-                        .w(unit(88.))
-                        .debug_selector(move || format!("machine-control-{index}"))
-                        .child(
-                            Input::new(&input.input)
-                                .readonly(!editable || active.is_some_and(|active| active != index))
-                                .h(unit(23.)),
-                        )
-                } else {
-                    div()
-                        .text_color(rgb(palette::MUTED))
-                        .child(if parameter.enabled {
-                            "Automated".to_owned()
-                        } else {
-                            parameter.value.to_string()
-                        })
-                })
-        }))
-        .into_any_element()
 }

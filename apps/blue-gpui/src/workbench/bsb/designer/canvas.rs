@@ -112,7 +112,14 @@ impl BsbSurface {
                         }
                         let zoom = scale(window.rem_size());
                         draw_grid(grid, bounds, zoom, window);
-                        paint::paint(&preview, bounds.origin, zoom, None, None, window, cx);
+                        paint::paint(
+                            &preview,
+                            bounds.origin,
+                            zoom,
+                            paint::Overlay::default(),
+                            window,
+                            cx,
+                        );
                         draw_selection(&preview, &selection, bounds.origin, zoom, window);
                         if let Some(r) = marquee {
                             let a = Bounds::new(

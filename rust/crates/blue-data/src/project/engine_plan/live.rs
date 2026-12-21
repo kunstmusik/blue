@@ -39,6 +39,7 @@ pub struct EngineLiveState {
     revision: u32,
     parameters: Vec<AutomationParameter>,
     writable: HashMap<(String, String), EngineControl>,
+    has_private_controls: bool,
     automation: AutomationProjection,
     gates: Option<Vec<u8>>,
 }
@@ -159,7 +160,14 @@ impl EnginePlan {
             .collect();
         let mut writable = HashMap::new();
         let mut automation = AutomationProjection::new(self);
+        let mut has_private_controls = false;
         for (binding, compiled) in self.controls.iter().zip(&self.playback.parameters) {
+            if compiled.private.is_some() {
+                // Private score render instances belong to this pass. They
+                // are not writable from the current authored owner catalog.
+                has_private_controls = true;
+                continue;
+            }
             let p = by_id
                 .remove(binding.parameter_id.as_str())
                 .ok_or(LiveControlError::BindingChanged)?;
@@ -187,6 +195,7 @@ impl EnginePlan {
             revision: document.revision,
             parameters,
             writable,
+            has_private_controls,
             automation,
             gates,
         })
@@ -298,7 +307,8 @@ impl EngineLiveState {
     /// Whether the editable project has controls, gates or automation that
     /// need the ordinary engine's live writer for this playback pass.
     pub fn requires_ordinary_writer(&self) -> bool {
-        !self.writable.is_empty()
+        self.has_private_controls
+            || !self.writable.is_empty()
             || self.gates.is_some()
             || self.parameters.iter().any(|p| p.enabled)
     }

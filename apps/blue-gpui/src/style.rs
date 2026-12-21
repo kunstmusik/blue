@@ -48,6 +48,8 @@ pub(crate) mod palette {
     pub(crate) const CURVE_ALERT: u32 = 0xef4444;
     pub(crate) const CURVE_DEFAULT: u32 = 0x808080;
     pub(crate) const CURVE_POINT: u32 = 0x05070d;
+    // The first selected line in Electron's EditableLineCanvas.
+    pub(crate) const MACHINE_ENVELOPE: u32 = 0x20dd00;
     pub(crate) const AUTOMATION_LOCAL: u32 = 0x4ade80;
     pub(crate) const AUTOMATION_ELSEWHERE: u32 = 0xfb923c;
     pub(crate) const DIALOG_SCRIM: u32 = 0x000000;

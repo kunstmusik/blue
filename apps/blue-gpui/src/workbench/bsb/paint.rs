@@ -14,12 +14,18 @@ const TRACK: u32 = 0x3f6696;
 const SOFT_BORDER: u32 = palette::DIVIDER;
 const FAINT_BORDER: u32 = palette::FAINT_DIVIDER;
 
+#[derive(Default)]
+pub(super) struct Overlay<'a> {
+    pub drag: Option<(usize, &'a Placed)>,
+    pub lines: Option<&'a [usize]>,
+    pub automation: Option<&'a super::machine::Preview>,
+}
+
 pub(super) fn paint(
     layout: &Layout,
     origin: Point<Pixels>,
     scale: f32,
-    preview: Option<(usize, std::rc::Rc<Placed>)>,
-    lines: Option<&[usize]>,
+    overlay: Overlay<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -31,13 +37,16 @@ pub(super) fn paint(
         cx,
     };
     for (index, item) in layout.items.iter().enumerate() {
-        let item = preview
-            .as_ref()
-            .filter(|(i, _)| *i == index)
-            .map_or(item, |(_, p)| p.as_ref());
-        if canvas.bounds(item.outer).intersects(&clip) {
-            // Edit mode does not own a performance line selection.
-            canvas.widget(item, lines.and_then(|l| l.get(index).copied()));
+        if !canvas.bounds(item.outer).intersects(&clip) {
+            continue;
+        }
+        let line = overlay.lines.and_then(|lines| lines.get(index).copied());
+        if let Some((_, preview)) = overlay.drag.filter(|(active, _)| *active == index) {
+            canvas.widget(preview, line);
+        } else if let Some(automation) = overlay.automation {
+            canvas.widget(&automation.item(item), line);
+        } else {
+            canvas.widget(item, line);
         }
     }
 }

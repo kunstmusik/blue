@@ -1,3 +1,5 @@
+mod envelope;
+
 use super::*;
 use crate::style::{palette, unit};
 use blue_data::project::{AutomationCurve, MachineParameter, ScoreLinePoint};
@@ -11,6 +13,8 @@ use gpui_kit::component::{
 pub(super) struct Draft {
     pub(super) parameter: MachineParameter,
     enabled: bool,
+    graph_focus: FocusHandle,
+    drag: Option<envelope::Drag>,
     curve: String,
     resolution: Entity<InputState>,
     points: Entity<TextareaState>,
@@ -39,6 +43,8 @@ impl Draft {
         let points_changed = cx.observe(&points, |_, _, cx| cx.notify());
         Self {
             enabled: parameter.enabled,
+            graph_focus: cx.focus_handle().tab_stop(true),
+            drag: None,
             curve: parameter.curve.clone(),
             parameter: parameter.clone(),
             resolution,
@@ -47,6 +53,10 @@ impl Draft {
             _resolution_changed: resolution_changed,
             _points_changed: points_changed,
         }
+    }
+
+    pub(super) fn cancel_drag(&mut self) -> bool {
+        self.drag.take().is_some()
     }
 
     pub(super) fn changed(&self, cx: &App) -> bool {
@@ -225,8 +235,6 @@ impl SoundObjectEditor {
                         )
                     })
             });
-        let displayed = parse(&draft.points.read(cx).text().to_string())
-            .unwrap_or_else(|_| draft.parameter.points.clone());
         div()
             .id("machine-automation")
             .overflow_y_scroll()
@@ -235,8 +243,17 @@ impl SoundObjectEditor {
             .flex_col()
             .min_h_0()
             .min_w_0()
+            .child(beat_ruler(self.project.read(cx).history().and_then(
+                |history| {
+                    history
+                        .document()
+                        .machine_timeline_range(&state.binding.target)
+                },
+            )))
+            .child(self.machine_automation_graph(draft, scope, cx))
             .child(
                 view::toolbar()
+                    .child("Automation")
                     .child(select)
                     .child(enabled)
                     .child(curve)
@@ -252,12 +269,6 @@ impl SoundObjectEditor {
                             ),
                     ),
             )
-            .child(plot(
-                displayed,
-                draft.parameter.min,
-                draft.parameter.max,
-                AutomationCurve::from_snapshot(&draft.curve, &draft.resolution.read(cx).value()),
-            ))
             .child(
                 div()
                     .flex_none()
@@ -279,6 +290,32 @@ impl SoundObjectEditor {
             )
             .into_any_element()
     }
+}
+
+// Show the score range where a single clock exists. Nested or repeated
+// placements fall back to their local normalized envelope coordinates.
+fn beat_ruler(range: Option<(f64, f64)>) -> Div {
+    let (start, end) = range.unwrap_or((0., 1.));
+    div()
+        .flex_none()
+        .h(unit(24.))
+        .flex()
+        .items_end()
+        .justify_between()
+        .overflow_hidden()
+        .bg(rgb(palette::PANEL_HEADER))
+        .border_b_1()
+        .border_color(rgb(palette::BORDER))
+        .text_size(unit(10.))
+        .text_color(rgb(palette::MUTED))
+        .children((0..=6).map(|index| {
+            let beat = start + (end - start) * f64::from(index) / 6.;
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(format!("{beat:.2}"))
+        }))
 }
 
 fn parameter_name(parameter: &MachineParameter) -> String {
@@ -318,64 +355,6 @@ fn segment<'a>(
         })
         .filter(|point| point.x.is_finite() && point.y.is_finite())
         .chain(std::iter::once(*to))
-}
-
-fn plot(points: Vec<ScoreLinePoint>, min: f64, max: f64, curve: AutomationCurve) -> Div {
-    div()
-        .px(unit(8.))
-        .py(unit(6.))
-        .flex_none()
-        .h(unit(126.))
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, (), window, _| {
-                    window.paint_quad(fill(bounds, rgb(palette::FIELD_BACKGROUND)));
-                    for i in 0..=4 {
-                        let x = bounds.left() + (bounds.size.width - px(1.)) * (i as f32 / 4.);
-                        window.paint_quad(fill(
-                            Bounds::new(point(x, bounds.top()), size(px(1.), bounds.size.height)),
-                            rgb(palette::BORDER),
-                        ));
-                    }
-                    let span = max - min;
-                    let position = |sample: &ScoreLinePoint| {
-                        let phase = sample.x.clamp(0., 1.) as f32;
-                        let y = if span > 0. && span.is_finite() {
-                            ((sample.y - min) / span).clamp(0., 1.) as f32
-                        } else {
-                            0.5
-                        };
-                        Point::new(
-                            bounds.left() + bounds.size.width * phase,
-                            bounds.bottom() - bounds.size.height * y,
-                        )
-                    };
-                    if let Some(first) = points.first() {
-                        let mut line = PathBuilder::stroke(px(1.5));
-                        line.move_to(position(first));
-                        for pair in points.windows(2) {
-                            for sample in segment(&pair[0], &pair[1], &curve) {
-                                line.line_to(position(&sample));
-                            }
-                        }
-                        if let Ok(path) = line.build() {
-                            window.paint_path(path, rgb(palette::PRIMARY));
-                        }
-                        for sample in &points {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    position(sample) - point(px(2.), px(2.)),
-                                    size(px(4.), px(4.)),
-                                ),
-                                rgb(palette::PRIMARY),
-                            ));
-                        }
-                    }
-                },
-            )
-            .size_full(),
-        )
 }
 
 #[cfg(test)]

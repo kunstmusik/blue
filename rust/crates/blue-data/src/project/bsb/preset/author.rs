@@ -20,7 +20,7 @@ const MAX_EXPANDED_BYTES: usize = 24 * 1024 * 1024;
 
 /// Preset paths index the ordered list of folders and values within the
 /// revision captured by the enclosing project operation. The root is `[]`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",

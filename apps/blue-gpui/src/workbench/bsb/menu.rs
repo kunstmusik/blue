@@ -18,6 +18,7 @@ use std::rc::Rc;
 struct MenuScope {
     view: WeakEntity<BsbSurface>,
     binding: Binding,
+    machine_phase: Option<f64>,
     host: AnyWindowHandle,
     root: EntityId,
 }
@@ -29,19 +30,21 @@ impl MenuScope {
         let owner = s.owner.upgrade()?;
         let before = s.binding.clone()?;
         let source = s.source.clone();
-        if (source.is_effect() && !s.current(&before, window, cx))
+        if (source.fixed_target() && !s.current(&before, window, cx))
             || !source.settle(&owner, window, cx)
         {
             return None;
         }
         let s = surface.read(cx);
         let binding = s.live_binding(cx)?;
-        if s.binding.as_ref()?.target != binding.target || (source.is_effect() && binding != before)
+        if s.binding.as_ref()?.target != binding.target
+            || (source.fixed_target() && binding != before)
         {
             return None;
         }
         Some(Self {
             view: view.clone(),
+            machine_phase: s.machine_phase(&binding, cx),
             binding,
             host: window.window_handle(),
             root: crate::window_content_id(window, cx)?,
@@ -69,7 +72,15 @@ impl MenuScope {
                 && crate::window_content_id(window, cx) == Some(scope.root)
             {
                 let _ = scope.view.update(cx, |s, cx| {
-                    s.submit(&scope.binding, edit.clone(), window, cx)
+                    if let Some(op) = s.operation_at_phase(
+                        &scope.binding,
+                        edit.clone(),
+                        scope.machine_phase,
+                        window,
+                        cx,
+                    ) {
+                        s.emit_edit(&scope.binding, op, None, window, cx);
+                    }
                 });
             }
         })
@@ -164,9 +175,12 @@ impl MenuScope {
 
 impl BsbSurface {
     pub(super) fn choice_buttons(&self, layout: Rc<Layout>, cx: &Context<Self>) -> Vec<AnyElement> {
+        if self.machine_readonly(cx) {
+            return Vec::new();
+        }
         let mut controls = Vec::new();
         let mut triggers: Vec<Rect> = Vec::new();
-        let effect_binding = self.binding.as_ref().filter(|_| self.source.is_effect());
+        let fixed_binding = self.binding.as_ref().filter(|_| self.source.fixed_target());
         for (index, item) in layout.items.iter().enumerate() {
             let label = match &item.widget.kind {
                 BsbKind::Dropdown { binding, items, .. }
@@ -202,7 +216,7 @@ impl BsbSurface {
             triggers.push(r);
             let view = cx.weak_entity();
             let list = layout.clone();
-            let effect_binding = effect_binding.cloned();
+            let fixed_binding = fixed_binding.cloned();
             let control = div()
                 .absolute()
                 .left(unit(r.x))
@@ -222,7 +236,7 @@ impl BsbSurface {
                             let Some(scope) = MenuScope::open(&view, window, cx) else {
                                 return menu;
                             };
-                            if effect_binding.as_ref().is_some_and(|b| b != &scope.binding) {
+                            if fixed_binding.as_ref().is_some_and(|b| b != &scope.binding) {
                                 return menu;
                             }
                             let widget = &list.items[index].widget;
@@ -288,6 +302,7 @@ impl BsbSurface {
 
     pub(super) fn preset_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
+        let read_only = self.machine_readonly(cx);
         let interface = self.interface.clone();
 
         let selected = interface.as_ref().and_then(|i| {
@@ -319,6 +334,7 @@ impl BsbSurface {
                     .text_color(rgb(palette::BRIGHT))
                     .text_size(unit(13.))
                     .accessibility_label("Presets")
+                    .disabled(read_only)
                     .child("Presets")
                     .child(Icon::new(IconName::ChevronDown).size(unit(12.)))
                     .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
@@ -348,8 +364,8 @@ impl BsbSurface {
                     .text_size(unit(13.))
                     .child("Update")
                     .accessibility_label("Update")
-                    .disabled(update.is_none())
-                    .when(update.is_none(), |button| button.opacity(0.5))
+                    .disabled(read_only || update.is_none())
+                    .when(read_only || update.is_none(), |button| button.opacity(0.5))
                     .on_click(move |_, window, cx| {
                         let (Some(id), Some(scope)) =
                             (&update, MenuScope::open(&updater, window, cx))

@@ -72,6 +72,12 @@ pub(super) struct OpcodeSelection {
 enum OpcodeOwner {
     Project,
     Instrument(Option<String>),
+    Machine {
+        target: String,
+        host: AnyWindowHandle,
+        root: EntityId,
+        active: Rc<Cell<bool>>,
+    },
     Effect {
         draft: EntityId,
         host: AnyWindowHandle,
@@ -128,6 +134,24 @@ impl OpcodePanel {
     pub(super) fn new_instrument(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
         let owner =
             OpcodeOwner::Instrument(Self::selected_instrument(project.read(cx)).map(str::to_owned));
+        let state = Self::load(project.read(cx), &owner);
+        Self::with_owner(project, owner, state, cx)
+    }
+
+    pub(in crate::workbench) fn new_machine(
+        project: Entity<ProjectEditor>,
+        target: String,
+        host: AnyWindowHandle,
+        root: EntityId,
+        active: Rc<Cell<bool>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let owner = OpcodeOwner::Machine {
+            target,
+            host,
+            root,
+            active,
+        };
         let state = Self::load(project.read(cx), &owner);
         Self::with_owner(project, owner, state, cx)
     }
@@ -226,6 +250,7 @@ impl OpcodePanel {
         match owner {
             OpcodeOwner::Project => document.project_opcode_state(),
             OpcodeOwner::Instrument(Some(target)) => document.instrument_opcode_state(target).ok(),
+            OpcodeOwner::Machine { target, .. } => document.machine_opcode_state(target).ok(),
             OpcodeOwner::Instrument(None) | OpcodeOwner::Effect { .. } => None,
         }
     }
@@ -239,7 +264,7 @@ impl OpcodePanel {
     pub(super) fn instrument_target(&self) -> Option<&str> {
         match &self.owner {
             OpcodeOwner::Instrument(target) => target.as_deref(),
-            OpcodeOwner::Project | OpcodeOwner::Effect { .. } => None,
+            OpcodeOwner::Project | OpcodeOwner::Machine { .. } | OpcodeOwner::Effect { .. } => None,
         }
     }
 
@@ -248,6 +273,16 @@ impl OpcodePanel {
             OpcodeOwner::Project => true,
             OpcodeOwner::Instrument(target) => {
                 target.as_deref() == Self::selected_instrument(self.project.read(cx))
+            }
+            OpcodeOwner::Machine { target, active, .. } => {
+                active.get()
+                    && self
+                        .project
+                        .read(cx)
+                        .inspected_machine()
+                        .is_some_and(|binding| {
+                            binding.target == *target && binding.sound.edit_enabled
+                        })
             }
             OpcodeOwner::Effect { open, .. } => open.get(),
         }
@@ -264,6 +299,7 @@ impl OpcodePanel {
                 OpcodeOwner::Instrument(_) => {
                     self.project.read(cx).instrument_tab() == InstrumentTab::Udo
                 }
+                OpcodeOwner::Machine { .. } => !self.preview_visible(),
                 OpcodeOwner::Effect { .. } => {
                     self.effect_tab == EffectTab::Visible && !self.preview_visible()
                 }
@@ -276,11 +312,24 @@ impl OpcodePanel {
 
     fn owns_window(&self, window: &Window, cx: &App) -> bool {
         match &self.owner {
-            OpcodeOwner::Effect { host, root, .. } => {
+            OpcodeOwner::Machine { host, root, .. } | OpcodeOwner::Effect { host, root, .. } => {
                 *host == window.window_handle()
                     && Some(*root) == crate::window_content_id(window, cx)
             }
             _ => true,
+        }
+    }
+
+    pub(super) fn resume_machine(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let OpcodeOwner::Machine {
+            host, root, active, ..
+        } = &mut self.owner
+            && let Some(current) = crate::window_content_id(window, cx)
+        {
+            *host = window.window_handle();
+            *root = current;
+            active.set(true);
+            cx.notify();
         }
     }
 
@@ -347,7 +396,7 @@ impl OpcodePanel {
         }
         let source = match self.owner {
             OpcodeOwner::Project => Source::Project,
-            OpcodeOwner::Instrument(_) => Source::Instrument,
+            OpcodeOwner::Instrument(_) | OpcodeOwner::Machine { .. } => Source::Instrument,
             OpcodeOwner::Effect { .. } => Source::Effect,
         };
         let mut definitions: Vec<_> = state
@@ -701,6 +750,8 @@ impl OpcodePanel {
         } else if self.owner_is_current(cx) {
             let state = Self::load(self.project.read(cx), &self.owner);
             self.rebase(state, true, window, cx);
+        } else if matches!(self.owner, OpcodeOwner::Machine { .. }) {
+            self.rebase(None, true, window, cx);
         } else {
             self.rebind_instrument(window, cx);
         }
@@ -744,6 +795,8 @@ impl OpcodePanel {
                 self.deactivate(cx);
                 self.dismiss_preview(window, cx);
                 cx.notify();
+            } else if matches!(self.owner, OpcodeOwner::Machine { .. }) {
+                self.rebase(None, false, window, cx);
             } else {
                 self.rebind_instrument(window, cx);
             }

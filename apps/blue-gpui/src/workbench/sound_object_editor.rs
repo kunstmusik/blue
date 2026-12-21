@@ -210,6 +210,7 @@ pub(crate) struct SoundObjectEditor {
     lines: Option<lines::LineState>,
     sequencer: Option<sequencers::State>,
     machine: Option<machine::State>,
+    machine_surface: Entity<super::bsb::BsbSurface>,
     track_clip: Option<track_clip::State>,
     viewport: CodeViewport,
     host: AnyWindowHandle,
@@ -230,6 +231,8 @@ pub(crate) struct SoundObjectEditor {
 impl SoundObjectEditor {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
+        owner: WeakEntity<super::Workbench>,
+        player: &Entity<crate::engine::Player>,
         score_test: Rc<super::score_preview::State>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -282,6 +285,21 @@ impl SoundObjectEditor {
                 }
             });
         });
+        let machine_editor = cx.weak_entity();
+        let machine_surface = cx.new(|cx| {
+            super::bsb::BsbSurface::machine(project.clone(), owner, machine_editor, player, cx)
+        });
+        let mut field_pending = false;
+        cx.observe(&machine_surface, move |view, surface, cx| {
+            let pending = surface.read(cx).pending_field(cx);
+            if pending {
+                view.cancel_object_test(cx);
+            }
+            if std::mem::replace(&mut field_pending, pending) != pending {
+                cx.notify();
+            }
+        })
+        .detach();
         let mut view = Self {
             project,
             score_test,
@@ -289,6 +307,7 @@ impl SoundObjectEditor {
             lines: None,
             sequencer: None,
             machine: None,
+            machine_surface,
             track_clip: None,
             viewport: CodeViewport::default(),
             host: window.window_handle(),
@@ -319,8 +338,11 @@ impl SoundObjectEditor {
             self.host = host;
             self.visible = visible;
             self.presentation += 1;
+            self.suspend_machine_opcodes(cx);
             self.cancel_object_test(cx);
             self.cancel_line_drag();
+            self.cancel_machine_automation_drag();
+            self.sync_machine_mount(cx);
             self.observe_audio(cx);
             self.prioritize_track_waveform(cx);
             cx.notify();
@@ -330,7 +352,13 @@ impl SoundObjectEditor {
     pub(super) fn set_inspector_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
         if self.inspector_pending != pending {
             self.inspector_pending = pending;
+            if self.machine.is_some() {
+                self.presentation += 1;
+                self.suspend_machine_opcodes(cx);
+                self.sync_machine_mount(cx);
+            }
             if pending {
+                self.cancel_machine_automation_drag();
                 self.cancel_object_test(cx);
             }
             cx.notify();
@@ -432,13 +460,18 @@ impl SoundObjectEditor {
         self.cancel_object_test(cx);
         self.notice = None;
         self.inputs_host = window.window_handle();
+        self.machine_surface.update(cx, |surface, cx| {
+            surface.cancel_field(cx);
+        });
         if self.reset_machine(window, cx) {
             self.lines = None;
             self.sequencer = None;
             self.draft = None;
+            self.sync_machine_mount(cx);
             cx.notify();
             return;
         }
+        self.sync_machine_mount(cx);
         if self.reset_sequencer(window, cx) {
             self.lines = None;
             self.draft = None;

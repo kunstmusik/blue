@@ -140,10 +140,12 @@ impl BsbSurface {
 
     pub(super) fn edit_toggle(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let active = self.designer.active;
+        let readonly = self.machine_readonly(cx);
         div()
             .id("bsb-edit-mode")
             .debug_selector(|| "bsb-edit-mode".into())
-            .cursor_pointer()
+            .when(!readonly, |toggle| toggle.cursor_pointer())
+            .when(readonly, |toggle| toggle.opacity(0.5))
             .flex_none()
             .flex()
             .items_center()
@@ -195,6 +197,23 @@ impl BsbSurface {
                 }
                 s.cancel(cx);
                 let active = !s.designer.active;
+                if s.source.is_machine() {
+                    if let Some(scope) = s.machine_scope(&binding, window, cx) {
+                        let patch = scope.binding.patch(
+                            blue_data::project::MachineEdit::SetInterfaceEditEnabled {
+                                enabled: active,
+                            },
+                        );
+                        s.emit_edit(
+                            &binding,
+                            blue_data::project::ProjectOperation::SoundObject(patch),
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                    return;
+                }
                 if let Some(mode) = s.authored_instrument_modes.get_mut(&binding.target) {
                     *mode = active;
                 }

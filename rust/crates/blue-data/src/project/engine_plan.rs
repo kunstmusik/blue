@@ -83,7 +83,7 @@ pub struct EngineControl {
     pub min: f64,
     pub max: f64,
     pub policy: EngineControlPolicy,
-    /// Authored automation locks manual writes even for a fixed pass value.
+    /// Automated and pass-local private controls refuse manual writes.
     pub manual_locked: bool,
     pub resolution: String,
     pub value: f64,
@@ -195,9 +195,6 @@ impl ProjectDocument {
         let mut controls = Vec::with_capacity(playback.parameters.len());
         for playback in &playback.parameters {
             let id = &playback.unique_id;
-            let parameter = owners.remove(id).ok_or_else(|| {
-                binding_error(id, "no unique authored owner for the compiled binding")
-            })?;
             let channel = &playback.compilation_var_name;
             if channel.is_empty()
                 || channel.len() > 63
@@ -206,13 +203,33 @@ impl ProjectDocument {
             {
                 return Err(binding_error(id, "invalid or duplicate engine channel"));
             }
-            controls.push(EngineControl::bind(
-                parameter,
-                playback,
-                &clock,
-                data.render_start,
-                data.render_end,
-            )?);
+            let control = if let Some(private) = &playback.private {
+                if owners.contains_key(id) {
+                    return Err(binding_error(
+                        id,
+                        "private binding conflicts with an authored owner",
+                    ));
+                }
+                EngineControl::bind_private(
+                    playback,
+                    private.bounds,
+                    &private.resolution,
+                    &clock,
+                    (data.render_start, data.render_end),
+                )?
+            } else {
+                let parameter = owners.remove(id).ok_or_else(|| {
+                    binding_error(id, "no unique authored owner for the compiled binding")
+                })?;
+                EngineControl::bind(
+                    parameter,
+                    playback,
+                    &clock,
+                    data.render_start,
+                    data.render_end,
+                )?
+            };
+            controls.push(control);
         }
         if let Some(id) = owners.keys().min() {
             return Err(binding_error(id, "eligible owner has no compiled binding"));
@@ -274,7 +291,7 @@ impl EngineControl {
             ));
         }
         let automation = project_automation(
-            &parameter,
+            (&parameter).into(),
             playback.value,
             curve,
             resolution.value > 0.0,
@@ -295,44 +312,93 @@ impl EngineControl {
             automation,
         })
     }
+
+    fn bind_private(
+        playback: &PlaybackParameter,
+        bounds: (f64, f64),
+        exact: &str,
+        clock: &PassClock,
+        range: (f64, f64),
+    ) -> Result<Self, CompileError> {
+        let invalid = |reason| binding_error(&playback.unique_id, reason);
+        let curve = EngineCurve::from_name(playback.curve)
+            .ok_or_else(|| invalid("unknown private automation curve"))?;
+        let resolution = exact_resolution(exact)
+            .filter(|resolution| resolution.value == playback.resolution)
+            .ok_or_else(|| invalid("unsupported private resolution"))?;
+        let automation = project_automation(
+            AutomationLine {
+                bounds,
+                enabled: playback.automation_enabled,
+                points: &playback.points,
+            },
+            playback.value,
+            curve,
+            resolution.value > 0.,
+            clock,
+            range,
+        )
+        .map_err(invalid)?;
+        Ok(Self {
+            owner: playback.unique_id.clone(),
+            parameter_id: playback.unique_id.clone(),
+            channel: playback.compilation_var_name.clone(),
+            min: bounds.0,
+            max: bounds.1,
+            policy: EngineControlPolicy::NextNote,
+            manual_locked: true,
+            resolution: resolution.text,
+            value: playback.value,
+            automation,
+        })
+    }
+}
+
+struct AutomationLine<'a> {
+    bounds: (f64, f64),
+    enabled: bool,
+    points: &'a [(f64, f64)],
+}
+
+impl<'a> From<&'a AutomationParameter> for AutomationLine<'a> {
+    fn from(parameter: &'a AutomationParameter) -> Self {
+        Self {
+            bounds: (parameter.min, parameter.max),
+            enabled: parameter.enabled,
+            points: &parameter.points,
+        }
+    }
 }
 
 // Shared by startup and live publication so a natural repeat uses exactly
 // the definition and seed a fresh compile would produce on the same clock.
 fn project_automation(
-    parameter: &AutomationParameter,
+    line: AutomationLine<'_>,
     value: f64,
     curve: EngineCurve,
     quantized: bool,
     clock: &PassClock,
     (start, end): (f64, f64),
 ) -> Result<Option<EngineAutomation>, &'static str> {
-    let bounds = parameter.min..=parameter.max;
-    if !parameter.min.is_finite()
-        || !parameter.max.is_finite()
+    let (min, max) = line.bounds;
+    let bounds = min..=max;
+    if !min.is_finite()
+        || !max.is_finite()
         || !value.is_finite()
         || !bounds.contains(&value)
-        || parameter.points.iter().any(|&(beat, value)| {
+        || line.points.iter().any(|&(beat, value)| {
             !beat.is_finite() || !value.is_finite() || !bounds.contains(&value)
         })
-        || parameter.points.windows(2).any(|p| p[0].0 > p[1].0)
+        || line.points.windows(2).any(|p| p[0].0 > p[1].0)
     {
         return Err("invalid bounds, initial value or points");
     }
     // An enabled line without a projected definition retains automation
     // ownership of its fixed seed.
-    if !parameter.enabled || parameter.points.len() < 2 {
+    if !line.enabled || line.points.len() < 2 {
         return Ok(None);
     }
-    let automation = project_curve(
-        &parameter.points,
-        value,
-        curve,
-        quantized,
-        clock,
-        start,
-        end,
-    )?;
+    let automation = project_curve(line.points, value, curve, quantized, clock, start, end)?;
     if automation
         .as_ref()
         .is_some_and(|a| a.points.iter().any(|&(_, y)| !bounds.contains(&y)))

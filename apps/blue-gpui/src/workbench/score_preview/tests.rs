@@ -573,3 +573,86 @@ fn external_score_test_shows_the_unavailable_runtime(cx: &mut TestAppContext) {
         cx.read(|cx| assert!(!shell.read(cx).player.read(cx).active()));
     }
 }
+#[gpui::test]
+fn machine_javascript_test_observes_opt_in_and_previews_a_detached_draft(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("machine.blue");
+    let xml=SINE.replace("blue.soundObject.GenericScore", "Machine").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        r#"<outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><instrumentText>out 0</instrumentText></instrument>
+        <scoreGeneration mode="SCRIPT" languageType="JAVASCRIPT">
+        <code>score = 'i1 0 2 110'</code><noteText/><commandLine/>
+        </scoreGeneration><comment/>"#,
+    );
+    fs::write(&path, xml).unwrap();
+    for enabled in [false, true] {
+        let project = ProjectEditor::with_runtime(path.clone(), true, None, None);
+        let project = if enabled {
+            project.with_javascript()
+        } else {
+            project
+        };
+        let (shell, mut view) = open(cx, Input::from(project));
+        view.simulate_resize(size(px(1300.), px(920.)));
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+        click(&mut view, "timeline-block-0-0-0");
+        click(&mut view, "machine-tab-score");
+        click(&mut view, "machine-code");
+        let cancel_test = |view: &mut VisualTestContext| {
+            let (_, running) = view.update(|window, cx| {
+                shell.update(cx, |owner, cx| {
+                    let scope = owner
+                        .score_panel()
+                        .unwrap()
+                        .sound_object
+                        .read(cx)
+                        .machine_scope(window, cx)
+                        .unwrap();
+                    let request = Request::sound_object(&TestScope::Machine(scope), window, cx);
+                    owner.begin_score_test(&request, window, cx).unwrap()
+                })
+            });
+            view.simulate_keystrokes("escape");
+            view.run_until_parked();
+            assert!(running.ticket.load(Ordering::Acquire));
+            view.update(|window, cx| {
+                shell.update(cx, |owner, cx| {
+                    owner.complete_score_test(&running, Ok("late".into()), window, cx)
+                });
+                assert!(!window.has_active_dialog(cx));
+            });
+        };
+        if enabled {
+            cancel_test(&mut view);
+        }
+        view.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        view.simulate_input("score = 'i1 0 2 880'");
+        view.run_until_parked();
+        if enabled {
+            cancel_test(&mut view);
+        }
+        click(&mut view, "machine-test");
+        let output = preview_text(&mut view, &shell);
+        if enabled {
+            assert_eq!(output, "i1\t0.0\t2\t880");
+        } else {
+            assert!(output.contains(super::JAVASCRIPT_DISABLED), "{output}");
+        }
+        cx.read(|cx| {
+            let owner = shell.read(cx);
+            assert!(!owner.player.read(cx).active());
+            let Playback::Project(project) = &owner.playback else {
+                panic!("project")
+            };
+            assert_eq!(project.read(cx).history().unwrap().document().revision(), 0);
+            assert!(owner.sound_object_draft(cx));
+        });
+    }
+}

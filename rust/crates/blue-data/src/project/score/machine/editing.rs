@@ -1,13 +1,16 @@
 //! A Machine is edited through its placement. A template parameter ID is
 //! local to that placement, even when another Machine carries the same ID.
 mod controls;
+mod opcodes;
 
 use super::Machine;
 use crate::project::{
-    BsbInterface, EditError, ProjectDocument, ScoreLinePoint,
+    BsbEdit, BsbInterface, EditError, ProjectDocument, ProjectOpcodeEdit, ProjectOpcodeSnapshot,
+    ScoreLinePoint,
     bsb::editing::subchannels,
     instrument::machine_controls::MachineControlHistory,
     mixer::{Curve, Parameter, Resolution},
+    opcode::OpcodeListAction,
     score::Content,
     xml::valid_text,
 };
@@ -88,6 +91,14 @@ pub struct MachineTextChange {
     deny_unknown_fields
 )]
 pub enum MachineEdit {
+    Bsb {
+        #[serde(deserialize_with = "crate::project::operation::named")]
+        edit: Box<BsbEdit>,
+        phase: Option<f64>,
+    },
+    SetInterfaceEditEnabled {
+        enabled: bool,
+    },
     SetConfiguration {
         output: MachineOutput,
         score_mode: MachineScoreMode,
@@ -114,11 +125,17 @@ pub enum MachineEdit {
         #[serde(deserialize_with = "crate::project::operation::named_list")]
         points: Vec<ScoreLinePoint>,
     },
+    Opcode {
+        #[serde(deserialize_with = "crate::project::operation::named")]
+        edit: ProjectOpcodeEdit,
+    },
 }
 
 impl MachineEdit {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Bsb { edit, .. } => edit.label(),
+            Self::SetInterfaceEditEnabled { .. } => "Change Machine interface edit mode",
             Self::SetConfiguration { .. } => "Change Machine configuration",
             Self::SetText {
                 field: MachineTextField::Comment,
@@ -133,6 +150,7 @@ impl MachineEdit {
             Self::SetTexts { .. } => "Edit Machine text",
             Self::SetParameterValue { .. } => "Change Machine control",
             Self::SetAutomation { .. } => "Edit Machine automation",
+            Self::Opcode { .. } => "Edit Machine UDO",
         }
     }
 }
@@ -144,6 +162,7 @@ pub struct MachineSound {
     pub score_mode: MachineScoreMode,
     pub language: MachineLanguage,
     pub edit_enabled: bool,
+    pub interface_edit_enabled: bool,
     pub code: String,
     pub note_text: String,
     pub command_line: String,
@@ -154,6 +173,7 @@ pub struct MachineSound {
     pub comment: String,
     pub interface: BsbInterface,
     pub parameters: Vec<MachineParameter>,
+    pub opcodes: Vec<ProjectOpcodeSnapshot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -185,8 +205,10 @@ pub(in crate::project) struct MachineUndo(Inverse);
 #[derive(Clone, Debug)]
 enum Inverse {
     Configuration(Configuration),
+    InterfaceEditEnabled(bool),
     Texts(Vec<MachineTextChange>),
     Control(MachineControlHistory),
+    Opcode(OpcodeListAction),
     Automation {
         index: usize,
         enabled: bool,
@@ -198,17 +220,45 @@ enum Inverse {
 }
 
 impl ProjectDocument {
-    pub fn machine_sound(&self, target: &str) -> Result<MachineSound, EditError> {
-        let path = self.sound_object_path(target)?;
-        let project = self.project().ok_or(EditError::NoProject)?;
-        let object = project
-            .score
-            .placed_object(&path)
-            .ok_or(EditError::MissingSoundObjectTarget)?;
-        let Content::Machine(machine) = &object.content else {
-            return Err(EditError::UnsupportedSoundObjectContent);
+    fn machine_at(&self, target: &str) -> Result<&Machine, EditError> {
+        self.placed_machine(target).map(|(_, machine)| machine)
+    }
+    /// Top-level Machine bounds in score beats. A nested placement may
+    /// repeat or scale under an ancestor and has no single global range.
+    pub fn machine_timeline_range(&self, target: &str) -> Option<(f64, f64)> {
+        let path = self.sound_object_path(target).ok()?;
+        if path.len() != 3 {
+            return None;
+        }
+        let object = self.project()?.score.placed_object(&path)?;
+        let Content::Machine(_) = &object.content else {
+            return None;
         };
-        machine.editor_projection(subchannels(project))
+        let start = object.basic.start.beats;
+        let end = start + object.basic.duration.beats;
+        (start.is_finite() && end.is_finite() && start < end).then_some((start, end))
+    }
+    pub fn copy_machine_widgets(
+        &self,
+        target: &str,
+        widgets: &[String],
+    ) -> Result<String, EditError> {
+        self.machine_at(target)?
+            .template
+            .copy_machine_widgets(widgets)
+    }
+    pub fn export_machine_preset(&self, target: &str, path: &[usize]) -> Result<String, EditError> {
+        self.machine_at(target)?
+            .template
+            .export_machine_preset(path)
+    }
+    pub fn machine_sound(&self, target: &str) -> Result<MachineSound, EditError> {
+        let (key, machine) = self.placed_machine(target)?;
+        let project = self.project().ok_or(EditError::NoProject)?;
+        machine.editor_projection(
+            subchannels(project),
+            self.project_machine_opcodes(key, machine).opcodes,
+        )
     }
 }
 
@@ -235,7 +285,11 @@ impl Machine {
         }
     }
 
-    fn editor_projection(&self, channels: Vec<String>) -> Result<MachineSound, EditError> {
+    fn editor_projection(
+        &self,
+        channels: Vec<String>,
+        opcodes: Vec<ProjectOpcodeSnapshot>,
+    ) -> Result<MachineSound, EditError> {
         let Configuration {
             output,
             score_mode,
@@ -274,6 +328,7 @@ impl Machine {
             score_mode,
             language,
             edit_enabled,
+            interface_edit_enabled: self.template.machine_interface_editable(),
             code: self.code.clone(),
             note_text: self.notes.clone(),
             command_line: self.command.clone(),
@@ -284,6 +339,7 @@ impl Machine {
             comment: self.comment.clone(),
             interface,
             parameters,
+            opcodes,
         })
     }
 
@@ -306,6 +362,25 @@ impl Machine {
         channels: Vec<String>,
     ) -> Result<Option<MachineUndo>, EditError> {
         let inverse = match edit {
+            MachineEdit::Opcode { .. } => return Err(EditError::UnsupportedSoundObjectContent),
+            MachineEdit::Bsb { edit, phase } => {
+                return Ok(self
+                    .template
+                    .edit_machine_interface(
+                        &channels,
+                        edit,
+                        *phase,
+                        self.output == "BOTH",
+                        [&self.code, &self.notes],
+                    )?
+                    .map(|old| MachineUndo(Inverse::Control(old))));
+            }
+            MachineEdit::SetInterfaceEditEnabled { enabled } => {
+                if *enabled == self.template.machine_interface_editable() {
+                    return Ok(None);
+                }
+                Inverse::InterfaceEditEnabled(*enabled)
+            }
             MachineEdit::SetConfiguration {
                 output,
                 score_mode,
@@ -458,6 +533,7 @@ impl Machine {
 
     pub(in crate::project) fn restore(&mut self, saved: &mut MachineUndo) {
         match &mut saved.0 {
+            Inverse::Opcode(_) => unreachable!("Machine UDO restore requires placement row keys"),
             Inverse::Configuration(next) => {
                 let previous = self.configuration();
                 self.output = next.output.name().into();
@@ -466,6 +542,9 @@ impl Machine {
                 self.template
                     .swap_machine_code_editable(&mut next.edit_enabled);
                 *next = previous;
+            }
+            Inverse::InterfaceEditEnabled(enabled) => {
+                self.template.swap_machine_interface_editable(enabled);
             }
             Inverse::Texts(changes) => {
                 for change in changes {

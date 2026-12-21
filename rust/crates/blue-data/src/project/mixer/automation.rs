@@ -102,7 +102,9 @@ impl AutomationCurve {
         }
     }
 
-    pub(in crate::project) fn value_at(&self, points: &[(f64, f64)], time: f64) -> f64 {
+    /// Sample authored points in ascending time order. At an exact point,
+    /// return the stored value rather than the segment's one-sided limit.
+    pub fn value_at(&self, points: &[(f64, f64)], time: f64) -> f64 {
         evaluate_points(points, self.curve, &self.resolution, time)
     }
 

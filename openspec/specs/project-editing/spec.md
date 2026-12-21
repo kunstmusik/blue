@@ -1302,3 +1302,41 @@ Blue SHALL edit typed JMask generators and modifiers as one validated history op
 
 - **WHEN** a generator would exceed project XML depth or node limits
 - **THEN** publication fails and the previous state and redo remain available
+
+### Requirement: Placement-owned Machine BSB operations
+
+Blue SHALL apply interface and preset edits atomically to one Machine through typed project history. An automated value gesture requires an explicit normalized phase.
+
+#### Scenario: Coincident points
+
+- **WHEN** a control writes at a phase containing multiple points
+- **THEN** the last point takes the constrained value and earlier points remain unchanged
+
+#### Scenario: Invalid gesture
+
+- **WHEN** a phase is out of range or supplied for a structural edit
+- **THEN** the document, revision and history remain unchanged
+
+#### Scenario: Independent authoring flags
+
+- **WHEN** a user toggles Interface Edit Mode
+- **THEN** history and XML preserve the graphic interface flag without changing Edit Code
+
+### Requirement: Private Machine opcode authoring
+
+Blue SHALL allow editing the private opcode collection of an editable Machine through typed history and the UDO tab.
+
+#### Scenario: Edit code off
+
+- **WHEN** a Machine is locked
+- **THEN** private opcode edits are unavailable
+
+#### Scenario: Same names
+
+- **WHEN** two Machines have private definitions with the same name
+- **THEN** an edit changes only the addressed collection
+
+#### Scenario: Invalid operation
+
+- **WHEN** the source placement changed or an edit failed
+- **THEN** the project is unchanged

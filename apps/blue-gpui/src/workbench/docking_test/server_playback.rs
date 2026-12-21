@@ -747,3 +747,37 @@ fn live_curve_history_repeat_and_deferred_edit_keep_the_last_confirmed_sound(
     gain(&pcm, 0.25, -6.);
     click_transport(cx, "blue-stop");
 }
+#[gpui::test]
+#[ignore = "requires the managed Blue Engine with paced null PCM"]
+fn machine_private_automation_reaches_project_audio_and_replays(cx: &mut TestAppContext) {
+    let xml = crate::test_support::SINE
+        .replace("blue.soundObject.GenericScore", "Machine")
+        .replace("<score>i1 0 2 440 0.2</score>",r#"
+          <outputMode>AUDIO</outputMode>
+          <instrument type="blue.orchestra.BlueSynthBuilder">
+            <instrumentText>aTone poscil 0.16 * &lt;level&gt;, 440
+outs aTone, aTone * 0.5</instrumentText>
+            <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="slider">
+                <objectName>level</objectName><automationAllowed>true</automationAllowed><value>0.25</value>
+              </bsbObject>
+            </bsbObject></graphicInterface>
+            <parameterList><parameter uniqueId="level" name="level" min="0" max="1" value="0.25" automationEnabled="true">
+              <line min="0" max="1" version="2"><linePoint x="0" y="0.25"/><linePoint x="1" y="0.75"/></line>
+            </parameter></parameterList>
+          </instrument>
+          <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText/><commandLine/></scoreGeneration>
+          <comment/>"#);
+    let (dir, _, input) = editable(&xml);
+    let (shell, view) = open_input(cx, input);
+    for name in ["first.pcm", "replay.pcm"] {
+        let path = dir.path().join(name);
+        let player = capture(&shell, view, &path);
+        click_transport(view, "blue-play");
+        let (status, log, elapsed) = finish(&player, view, 2.2);
+        assert!(elapsed > 1.7, "{status} {log}");
+        for time in [0.25_f64, 1., 1.75] {
+            gain(&path, time, 20. * (0.25 + 0.25 * time).log10());
+        }
+    }
+}

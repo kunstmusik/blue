@@ -401,7 +401,9 @@ In Tracker, right-click a track header and choose **Edit Track Properties** to a
 
 ### Machine and private automation
 
-Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the visible tabs. Changing output retains inactive code. For a private parameter, use Automation and enter one position and value per line, separated by a comma. Apply commits the draft. Cancel discards it. The Interface tab accepts supported manual values. Automated controls follow their own Machine curve on the next render.
+Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the visible tabs. Changing output retains inactive code. **Interface** uses the same designer and presets as a BSB instrument. **Edit Mode** changes the layout. Turn it off to perform. **Edit Code** separately unlocks source and private UDO editing.
+
+On **Automation**, choose the parameter and enable it. Click to add a point or Alt-click to insert on the curve. Drag points to move them. Escape cancels a drag. For precise entry use one normalized position and value per line, separated by a comma, then **Apply**. In performance mode a gesture writes at the playhead or render start. Play again to hear the committed automation. **Test** previews score text without starting playback. Scripted scores require the corresponding trusted runtime. Escape during Test preserves the text draft.
 
 ### Scripted SoundObjects
 

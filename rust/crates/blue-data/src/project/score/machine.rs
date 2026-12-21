@@ -187,6 +187,18 @@ impl Machine {
             comment: node.string_or("comment", "")?,
         })
     }
+    pub(super) fn test_language(&self) -> Option<&'static str> {
+        if !self.scripted || self.output == "AUDIO" {
+            return None;
+        }
+        match self.language.as_str() {
+            "PYTHON" => Some("python"),
+            "CLOJURE" => Some("clojure"),
+            "JAVASCRIPT" => Some("javascript"),
+            _ => None,
+        }
+    }
+
     pub fn score(
         &self,
         host: &mut crate::project::host::Session<'_>,

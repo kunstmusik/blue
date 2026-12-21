@@ -10,6 +10,7 @@ use crate::project::{
         identity::{MixerEntryLocation, NodeId, allocate_id},
         target_key,
     },
+    instrument::GenericInstrument,
     mixer::Effect,
     operation::{named, named_patch},
     valid_text,
@@ -186,6 +187,8 @@ impl ProjectOpcodeDefinitionPatch {
 pub(in crate::project) const INSTRUMENT_OPCODE_PREFIX: &str = "instrument-opcode:";
 pub(in crate::project) const EFFECT_OPCODE_PREFIX: &str = "effect-opcode:";
 
+pub(in crate::project) const MACHINE_OPCODE_PREFIX: &str = "machine-opcode:";
+
 #[derive(Clone, Debug)]
 pub(in crate::project) enum ProjectOpcodeAction {
     Edit(ProjectOpcodeEdit),
@@ -224,6 +227,10 @@ pub(in crate::project) enum OpcodeOwner<'a> {
         project: &'a BlueData,
         slot: usize,
     },
+    Machine {
+        project: &'a BlueData,
+        instrument: &'a GenericInstrument,
+    },
     Effect {
         project: &'a BlueData,
         effect: &'a Effect,
@@ -241,6 +248,7 @@ impl OpcodeOwner<'_> {
                     .instrument
                     .opcodes
             }
+            Self::Machine { instrument, .. } => &instrument.opcodes,
             Self::Effect { effect, .. } => &effect.opcodes,
         }
     }
@@ -261,6 +269,11 @@ impl OpcodeOwner<'_> {
                 INSTRUMENT_OPCODE_PREFIX,
                 EditError::InvalidInstrumentOpcodeTarget,
                 EditError::MissingInstrumentOpcodeTarget,
+            ),
+            Self::Machine { .. } => (
+                MACHINE_OPCODE_PREFIX,
+                EditError::InvalidMachineOpcodeTarget,
+                EditError::MissingMachineOpcodeTarget,
             ),
             Self::Effect { .. } => (
                 EFFECT_OPCODE_PREFIX,
@@ -288,6 +301,10 @@ impl OpcodeOwner<'_> {
                 project,
                 slot: owner,
             } => references::guard_instrument(project, *owner, slot, replacement, renamed_to),
+            Self::Machine {
+                project,
+                instrument,
+            } => references::guard_machine(project, instrument, slot, replacement, renamed_to),
             Self::Effect {
                 effect, initial, ..
             } => references::guard_effect(effect, initial, slot, replacement, renamed_to),
@@ -309,6 +326,13 @@ impl OpcodeOwner<'_> {
                 let reserved = references::reserved_instrument_names(project, *slot, base);
                 first_available(base, |name| !reserved.contains(name))
             }
+            Self::Machine {
+                project,
+                instrument,
+            } => {
+                let reserved = references::reserved_machine_names(project, instrument, base);
+                first_available(base, |name| !reserved.contains(name))
+            }
             Self::Effect {
                 project,
                 effect,
@@ -322,14 +346,24 @@ impl OpcodeOwner<'_> {
     }
 
     fn guard_aliases(&self, prepare: impl FnOnce(&mut Vec<Opcode>)) -> Result<(), EditError> {
-        if let Self::Instrument { project, slot } = self
-            && project.assignment.iter().as_slice()[*slot].enabled
-        {
-            let mut candidate = self.opcodes().clone();
-            prepare(&mut candidate.0);
-            references::guard_instrument_aliases(project, *slot, &candidate)?;
+        match self {
+            Self::Instrument { project, slot }
+                if project.assignment.iter().as_slice()[*slot].enabled =>
+            {
+                let mut candidate = self.opcodes().clone();
+                prepare(&mut candidate.0);
+                references::guard_instrument_aliases(project, *slot, &candidate)
+            }
+            Self::Machine {
+                project,
+                instrument,
+            } => {
+                let mut candidate = instrument.opcodes.clone();
+                prepare(&mut candidate.0);
+                references::guard_machine_aliases(project, &instrument.opcodes, &candidate)
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn guard_insert_name(&self, name: &str) -> Result<(), EditError> {
@@ -338,6 +372,10 @@ impl OpcodeOwner<'_> {
             Self::Instrument { project, slot } => {
                 references::guard_instrument_insert(project, *slot, name)
             }
+            Self::Machine {
+                project,
+                instrument,
+            } => references::guard_machine_insert(project, instrument, name),
             Self::Effect { initial, .. } => references::guard_effect_insert(initial, name),
         }
     }
@@ -352,6 +390,9 @@ impl OpcodeOwner<'_> {
             if other.name.trim() == name {
                 if matches!(self, Self::Effect { .. }) {
                     return Some(EditError::DuplicateEffectOpcodeName);
+                }
+                if matches!(self, Self::Machine { .. }) {
+                    return Some(EditError::DuplicateMachineOpcodeName);
                 }
                 if signatures::same_callable(other, definition) {
                     return Some(EditError::DuplicateProjectOpcodeSignature);
@@ -487,6 +528,13 @@ impl OpcodeOwner<'_> {
                 if current.modern == modern {
                     return Ok(None);
                 }
+                if matches!(self, Self::Machine { .. })
+                    && rows.iter().enumerate().any(|(other, opcode)| {
+                        other != slot && opcode.name.trim() == current.name.trim()
+                    })
+                {
+                    return Err(EditError::DuplicateMachineOpcodeName);
+                }
                 let definition = conversion::convert(current)?;
                 self.guard_aliases(|rows| rows[slot] = definition.clone())?;
                 OpcodeListAction::Replace { key, definition }
@@ -500,7 +548,7 @@ impl OpcodeOwner<'_> {
                     return Ok(None);
                 }
                 references::guard_move(rows, slot, *to)?;
-                if matches!(self, Self::Instrument { .. })
+                if matches!(self, Self::Instrument { .. } | Self::Machine { .. })
                     && rows[slot.min(*to)..=slot.max(*to)].iter().any(|crossed| {
                         crossed != &rows[slot] && crossed.name.trim() == rows[slot].name.trim()
                     })
@@ -545,7 +593,7 @@ impl OpcodeOwner<'_> {
                     let value = value.trim();
                     if value != current.name.trim() {
                         if !signatures::opcode_name(value)
-                            || (matches!(self, Self::Instrument { .. })
+                            || (matches!(self, Self::Instrument { .. } | Self::Machine { .. })
                                 && names::is_generated_alias(value))
                         {
                             return Err(EditError::InvalidProjectOpcodeName);
@@ -586,6 +634,17 @@ impl OpcodeOwner<'_> {
                     })
                 {
                     return Err(EditError::DuplicateEffectOpcodeName);
+                }
+                // Private aliases are name-based. Preserve loaded overloads
+                // for display and comments, but do not create or edit an
+                // ambiguous callable by name within a Machine.
+                if matches!(self, Self::Machine { .. })
+                    && (renamed || signature_changed || current.code != definition.code)
+                    && rows.iter().enumerate().any(|(other, opcode)| {
+                        other != slot && opcode.name.trim() == definition.name.trim()
+                    })
+                {
+                    return Err(EditError::DuplicateMachineOpcodeName);
                 }
                 if (renamed || signature_changed)
                     && rows.iter().enumerate().any(|(other, opcode)| {

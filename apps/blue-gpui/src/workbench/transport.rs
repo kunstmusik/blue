@@ -499,6 +499,14 @@ impl Workbench {
         )
     }
 
+    pub(super) fn machine_playhead_clock(&self, target: &str, cx: &App) -> PlayheadClock {
+        if self.player.read(cx).machine_clock_active(target) {
+            self.playhead_clock(cx)
+        } else {
+            PlayheadClock::Idle
+        }
+    }
+
     pub(super) fn playhead_clock(&self, cx: &App) -> PlayheadClock {
         let player = self.player.read(cx);
         player.shared_score_beat().map_or_else(

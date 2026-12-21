@@ -629,3 +629,116 @@ fn machine_creation_keeps_identity_and_both_refuses_a_reserved_widget() {
         before
     );
 }
+#[test]
+fn machine_phase_writes_the_last_coincident_point_and_replays_only_one_owner() {
+    use blue_data::project::{BsbEdit, MachineEdit};
+    let first = machine("2")
+        .replace(
+            "automationEnabled=",
+            r#"bdresolution="0.25" automationEnabled="#,
+        )
+        .replace(
+            r#"<linePoint x="0.5" y="1"/>"#,
+            r#"<linePoint x="0.5" y="0.25"/><linePoint x="0.5" y="1"/>"#,
+        );
+    let mut doc = load(&layer(&(first + &machine("1"))));
+    let ids = targets(&doc);
+    let target = &ids[0];
+    let before = doc.project().unwrap().save_xml();
+    let other = doc.machine_sound(&ids[1]).unwrap();
+    assert_eq!(doc.machine_timeline_range(target), Some((2., 4.)));
+    let gesture = |phase| MachineEdit::Bsb {
+        edit: Box::new(BsbEdit::SetValue {
+            widget: "slider".into(),
+            value: 0.75,
+        }),
+        phase,
+    };
+    for phase in [None, Some(f64::NAN), Some(-0.01), Some(1.01)] {
+        assert!(edit(&mut doc, target, gesture(phase)).is_err());
+        assert_eq!(doc.revision(), 0);
+        assert_eq!(doc.project().unwrap().save_xml(), before);
+    }
+    let change = edit(&mut doc, target, gesture(Some(0.5))).unwrap().unwrap();
+    let after = doc.machine_sound(target).unwrap();
+    let points = &after.parameters[0].points;
+    assert_eq!(points.len(), 4);
+    assert_eq!((points[1].y, points[2].y), (0.25, 0.75));
+    assert_eq!(after.parameters[0].value, 0.8);
+    assert_eq!(doc.machine_sound(&ids[1]).unwrap(), other);
+    let revision = doc.revision();
+    assert!(
+        edit(&mut doc, target, gesture(Some(0.5)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(doc.revision(), revision);
+    let saved = doc.project().unwrap().checked_save_xml().unwrap();
+    let fresh = load(&saved);
+    assert_eq!(fresh.machine_sound(&targets(&fresh)[0]).unwrap(), after);
+    assert_eq!(fresh.to_disk_csd().unwrap(), doc.to_disk_csd().unwrap());
+    let undo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), before);
+    doc.replay(&undo.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    assert_eq!(targets(&doc), ids);
+}
+
+#[test]
+fn machine_interface_edit_mode_is_independent_and_reversible() {
+    use blue_data::project::{MachineEdit, MachineLanguage, MachineOutput, MachineScoreMode};
+
+    let voice = machine("0").replace(
+        "type=\"blue.orchestra.BlueSynthBuilder\"",
+        "type=\"blue.orchestra.BlueSynthBuilder\" editEnabled=\"false\"",
+    );
+    let mut doc = load(&layer(&(voice + &machine("3"))));
+    let keys = targets(&doc);
+    let first = &keys[0];
+    let original = doc.machine_sound(first).unwrap();
+    let sibling = doc.machine_sound(&keys[1]).unwrap();
+    let csd = doc.to_disk_csd().unwrap();
+    assert!(original.interface_edit_enabled);
+    assert!(!original.edit_enabled);
+
+    let toggle = MachineEdit::SetInterfaceEditEnabled { enabled: false };
+    let change = edit(&mut doc, first, toggle.clone()).unwrap().unwrap();
+    let edited = doc.machine_sound(first).unwrap();
+    assert!(!edited.interface_edit_enabled);
+    assert!(!edited.edit_enabled);
+    assert_eq!(doc.machine_sound(&keys[1]).unwrap(), sibling);
+    assert_eq!(doc.to_disk_csd().unwrap(), csd);
+    let revision = doc.revision();
+    assert!(edit(&mut doc, first, toggle).unwrap().is_none());
+    assert_eq!(doc.revision(), revision);
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(doc.machine_sound(first).unwrap(), original);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.machine_sound(first).unwrap(), edited);
+
+    edit(
+        &mut doc,
+        first,
+        MachineEdit::SetConfiguration {
+            output: MachineOutput::Audio,
+            score_mode: MachineScoreMode::CsoundScore,
+            language: MachineLanguage::JavaScript,
+            edit_enabled: true,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let code_editable = doc.machine_sound(first).unwrap();
+    assert!(code_editable.edit_enabled);
+    assert!(!code_editable.interface_edit_enabled);
+    let restored = load(&doc.project().unwrap().checked_save_xml().unwrap());
+    let restored_targets = targets(&restored);
+    assert_eq!(
+        restored.machine_sound(&restored_targets[0]).unwrap(),
+        code_editable
+    );
+    assert_eq!(
+        restored.machine_sound(&restored_targets[1]).unwrap(),
+        sibling
+    );
+}

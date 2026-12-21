@@ -38,6 +38,7 @@ fn fresh_id() -> String {
 fn observe_host<V: 'static>(
     owner: &Entity<Workbench>,
     surface: &Entity<BsbSurface>,
+    panel: PanelKey,
     window: &mut Window,
     cx: &mut Context<V>,
     changed: fn(&mut V, &mut Window, &mut Context<V>),
@@ -45,7 +46,7 @@ fn observe_host<V: 'static>(
     let rails = owner.read(cx).rails.clone();
     let area = owner
         .read(cx)
-        .pane_for(PanelKey::Orchestra, cx)
+        .pane_for(panel, cx)
         .and_then(|pane| {
             rails
                 .read(cx)
@@ -98,6 +99,7 @@ impl BsbSurface {
                 };
                 self.cancel(cx);
                 let source = cx.entity();
+                let panel = self.source.dock_panel();
                 let folder = matches!(action, Action::AddFolder);
                 let form = cx.new(|cx| {
                     let input = cx.new(|cx| InputState::new(window, cx));
@@ -112,7 +114,7 @@ impl BsbSurface {
                         },
                     );
                     let host_observers =
-                        observe_host(&owner, &source, window, cx, NamePrompt::changed);
+                        observe_host(&owner, &source, panel, window, cx, NamePrompt::changed);
                     NamePrompt {
                         source: source.downgrade(),
                         _host_observers: host_observers,

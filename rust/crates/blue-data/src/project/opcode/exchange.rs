@@ -186,6 +186,7 @@ impl ProjectDocument {
         let target = match owner {
             None => OpcodeOwner::Project(project),
             Some(id) if id.starts_with("instrument:") => self.instrument_opcode_owner(id)?.1,
+            Some(id) if id.starts_with("placement:") => self.machine_opcode_owner(id)?.1,
             Some(id) => self.effect_opcode_owner(id)?.1,
         };
         target.prepare_copy(definition)

@@ -38,7 +38,7 @@ pub struct BsbGrid {
     pub snap: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BsbPosition {
     pub widget: String,
     pub x: i64,
@@ -59,7 +59,7 @@ impl<'de> Deserialize<'de> for BsbPosition {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",

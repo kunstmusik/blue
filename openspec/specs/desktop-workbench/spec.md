@@ -2360,3 +2360,36 @@ Blue SHALL provide focused Tracker note entry, octave adjustment, navigation and
 
 - **WHEN** an ordinary text field has focus
 - **THEN** grid commands do not consume its text
+
+### Requirement: Private Machine interface controls
+
+Blue SHALL render the placement-owned BSB interface using the shared layout and route eligible edits and preset recall through typed history.
+
+#### Scenario: Same private IDs
+
+- **WHEN** two placements use the same widget and parameter IDs
+- **THEN** an edit updates only the selected placement
+
+#### Scenario: Preset recall
+
+- **WHEN** a valid preset is recalled and undone
+- **THEN** the widget bindings and generated output follow history
+
+#### Scenario: Cancellation
+
+- **WHEN** a gesture is interrupted by selection or a stale frame
+- **THEN** no update reaches another placement
+
+### Requirement: Machine automation point gestures
+
+Blue SHALL support placement-local point gestures and retain the correct phase and parameter throughout each gesture.
+
+#### Scenario: Gesture end
+
+- **WHEN** a value or point drag finishes
+- **THEN** the result is one undoable edit to the intended parameter
+
+#### Scenario: Cancel
+
+- **WHEN** the gesture is cancelled or loses its target
+- **THEN** the original values are retained

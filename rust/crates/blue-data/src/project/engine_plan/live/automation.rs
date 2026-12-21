@@ -80,7 +80,7 @@ impl AutomationProjection {
             parameter.manual.unwrap_or(parameter.fixed)
         };
         let definition = project_automation(
-            parameter,
+            parameter.into(),
             value,
             curve,
             evaluation.is_quantized(),

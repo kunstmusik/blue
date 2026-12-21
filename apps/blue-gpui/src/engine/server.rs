@@ -12,8 +12,13 @@ use blue_host::engine::{
 };
 use scheduled::Schedule;
 
+struct AuditionClock {
+    transport: blue_data::project::Transport,
+    targets: Vec<String>,
+}
+
 pub(super) struct Run {
-    audition: Option<blue_data::project::Transport>,
+    audition: Option<AuditionClock>,
     schedule: Option<Schedule>,
     launcher: Option<launcher::Handle>,
     cancelled: Arc<AtomicBool>,
@@ -579,10 +584,25 @@ impl Player {
         Some((run.cancelled.clone(), self.elapsed().is_some()))
     }
 
+    /// The transport bar also follows detached auditions. A private Machine
+    /// may only write against an observed clock that includes this placement.
+    pub(crate) fn machine_clock_active(&self, target: &str) -> bool {
+        let Some(run) = &self.server else {
+            return false;
+        };
+        if let Some(audition) = &run.audition {
+            return audition.targets.iter().any(|id| id == target) && self.elapsed().is_some();
+        }
+        // The current shared launcher admits no Machine voices. Project
+        // Audio plays them through the ordinary Score pass.
+        !self.clips_active() && self.elapsed().is_some()
+    }
+
     pub(crate) fn start_audition(
         &mut self,
         plan: Arc<EnginePlan>,
         transport: blue_data::project::Transport,
+        targets: Vec<String>,
         cwd: Option<&Path>,
         cx: &mut Context<Self>,
     ) {
@@ -591,7 +611,7 @@ impl Player {
         }
         self.start_plan((None, plan), (None, None), cwd, false, None, cx);
         if let Some(run) = self.server.as_mut() {
-            run.audition = Some(transport);
+            run.audition = Some(AuditionClock { transport, targets });
         }
     }
 
@@ -748,9 +768,16 @@ mod tests {
         player.set_test_elapsed(Some(0.));
         assert!(player.score_follow_session().unwrap().1);
 
-        player.server.as_mut().unwrap().audition = crate::project::ProjectEditor::untitled()
-            .transport()
-            .cloned();
+        assert!(player.machine_clock_active("placement:A"));
+        player.server.as_mut().unwrap().audition = Some(AuditionClock {
+            transport: crate::project::ProjectEditor::untitled()
+                .transport()
+                .unwrap()
+                .clone(),
+            targets: vec!["placement:B".into()],
+        });
+        assert!(!player.machine_clock_active("placement:A"));
+        assert!(player.machine_clock_active("placement:B"));
         assert!(player.score_follow_session().is_none());
         player.stop();
         assert!(player.score_follow_session().is_none());

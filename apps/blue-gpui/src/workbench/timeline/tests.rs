@@ -1419,3 +1419,5 @@ mod structure_tests;
 mod layer_tests;
 
 mod note_processors_tests;
+
+mod machine_interface_tests;

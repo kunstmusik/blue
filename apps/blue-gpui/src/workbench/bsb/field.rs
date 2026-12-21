@@ -29,6 +29,7 @@ const STALE_EFFECT: &str = "The project changed during this effect edit. Focus t
 
 struct Scope {
     binding: Binding,
+    machine_phase: Option<f64>,
     host: AnyWindowHandle,
     root: EntityId,
 }
@@ -315,6 +316,35 @@ impl BsbSurface {
             .map(|document| self.bound_operation(document, &binding, edit)))
     }
 
+    /// The score editor can prepare this input for Apply, Save or Test
+    /// without publishing it or changing the field's focus.
+    pub(in crate::workbench) fn prepare_machine_field(
+        &self,
+        cx: &App,
+    ) -> Result<Option<blue_data::project::MachineEdit>, &'static str> {
+        let Some(field) = &self.field else {
+            return Ok(None);
+        };
+        if !self.source.is_machine() || !self.pending_field(cx) {
+            return Ok(None);
+        }
+        if !self.matches_binding(&field.scope.binding, cx) {
+            return Err("The Machine interface changed. Cancel the edit to reload it.");
+        }
+        let input = field.input.read(cx);
+        if input.is_composing() {
+            return Err(COMPOSING);
+        }
+        Ok(field.entry.edit(&input.text().to_string())?.map(|edit| {
+            blue_data::project::MachineEdit::Bsb {
+                phase: super::machine::supports_phase(&edit)
+                    .then_some(field.scope.machine_phase)
+                    .flatten(),
+                edit: Box::new(edit),
+            }
+        }))
+    }
+
     /// Draft supplies its candidate while holding its update borrow.
     pub(in crate::workbench) fn prepare_definition_field(
         &mut self,
@@ -408,6 +438,7 @@ impl BsbSurface {
         item: &Placed,
         pos: (f32, f32),
         event: &MouseDownEvent,
+        machine_phase: Option<f64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -442,6 +473,7 @@ impl BsbSurface {
         window.prevent_default();
         cx.stop_propagation();
         let scope = Scope {
+            machine_phase,
             binding,
             host: window.window_handle(),
             root,
@@ -489,6 +521,7 @@ impl BsbSurface {
         self.cancel(cx);
         self.begin_field(
             Scope {
+                machine_phase: None,
                 binding,
                 root,
                 host: window.window_handle(),
@@ -513,11 +546,13 @@ impl BsbSurface {
     ) {
         // The performance field and a Score rename both commit on blur.
         // Keep the original owner until it finishes or the user cancels.
-        if matches!(self.source, super::Source::Effect { .. })
-            && self
-                .owner
-                .upgrade()
-                .is_some_and(|owner| owner.read(cx).timeline_renaming(cx))
+        if matches!(
+            self.source,
+            super::Source::Effect { .. } | super::Source::Machine { .. }
+        ) && self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).timeline_renaming(cx))
         {
             return;
         }
@@ -548,7 +583,10 @@ impl BsbSurface {
                     InputEvent::Change => {
                         let dirty = this.field_dirty(cx);
                         let field = this.field.as_mut().unwrap();
-                        if field.announced_dirty != dirty || field.invalid {
+                        if this.source.is_machine()
+                            || field.announced_dirty != dirty
+                            || field.invalid
+                        {
                             field.announced_dirty = dirty;
                             field.invalid = false;
                             cx.notify();

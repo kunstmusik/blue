@@ -314,11 +314,28 @@ impl ProjectDocument {
         target: &str,
         action: &mut SoundObjectAction,
     ) -> Result<Option<ChangeKind>, EditError> {
+        if let SoundObjectAction::Edit(SoundObjectEdit::Machine {
+            edit: MachineEdit::Opcode { edit },
+        }) = action
+        {
+            let Some(mut saved) = self.prepare_machine_opcode(target, edit)? else {
+                return Ok(None);
+            };
+            self.swap_machine_opcode(target, &mut saved, true)?;
+            *action = SoundObjectAction::RestoreMachine(saved);
+            return Ok(Some(ChangeKind::SoundObject));
+        }
+        if let SoundObjectAction::RestoreMachine(saved) = action
+            && saved.is_opcode()
+        {
+            self.swap_machine_opcode(target, saved, false)?;
+            return Ok(Some(ChangeKind::SoundObject));
+        }
         let path = self.sound_object_path(target)?;
         let project = self.current.as_mut().ok_or(EditError::NoProject)?;
         let channels = match action {
             SoundObjectAction::Edit(SoundObjectEdit::Machine {
-                edit: MachineEdit::SetParameterValue { .. },
+                edit: MachineEdit::SetParameterValue { .. } | MachineEdit::Bsb { .. },
             }) => crate::project::bsb::editing::subchannels(project),
             _ => Vec::new(),
         };
@@ -369,9 +386,20 @@ impl ProjectDocument {
                 let Content::Machine(machine) = &mut object.content else {
                     return Err(EditError::UnsupportedSoundObjectContent);
                 };
-                let Some(saved) = machine.edit(edit, channels)? else {
+                let Some(mut saved) = machine.edit(edit, channels)? else {
                     return Ok(None);
                 };
+                if matches!(edit, MachineEdit::Bsb { .. }) && project.checked_save_xml().is_err() {
+                    let Some(ScoreNodeMut::Placement(object)) = project.score.node_mut(&path)
+                    else {
+                        unreachable!("Machine edit keeps placement")
+                    };
+                    let Content::Machine(machine) = &mut object.content else {
+                        unreachable!("Machine edit keeps type")
+                    };
+                    machine.restore(&mut saved);
+                    return Err(EditError::InvalidBsbDesign);
+                }
                 *action = SoundObjectAction::RestoreMachine(saved);
                 return Ok(Some(ChangeKind::SoundObject));
             }

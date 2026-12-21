@@ -25,6 +25,7 @@ impl Render for SoundObjectEditor {
             return base.child(clip);
         }
         if self.machine.is_some() {
+            self.resume_machine_opcodes(window, cx);
             return base.child(self.render_machine(window, cx));
         }
         if self.lines.is_some() {

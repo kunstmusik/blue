@@ -42,6 +42,16 @@ impl<'a> ScoreNode<'a> {
         }
     }
 
+    pub(in crate::project) fn machine_opcode_count(self) -> usize {
+        match self.0 {
+            ScoreNodeKind::Placement(Object {
+                content: Content::Machine(machine),
+                ..
+            }) => machine.template.opcodes.len(),
+            _ => 0,
+        }
+    }
+
     pub(in crate::project) fn child_count(self) -> usize {
         match self.0 {
             ScoreNodeKind::Group(Group::Patterns(patterns)) => patterns.rows.len(),

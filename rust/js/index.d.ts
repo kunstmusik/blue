@@ -1335,6 +1335,7 @@ export interface MachineSound {
   scoreMode: MachineScoreMode;
   language: MachineLanguage;
   editEnabled: boolean;
+  interfaceEditEnabled: boolean;
   code: string;
   noteText: string;
   commandLine: string;
@@ -1345,9 +1346,12 @@ export interface MachineSound {
   comment: string;
   interface: BsbInterface;
   parameters: MachineParameter[];
+  opcodes: ProjectOpcodeSnapshot[];
 }
 
 export type MachineEdit =
+  | { type: 'setInterfaceEditEnabled'; enabled: boolean }
+  | { type: 'bsb'; edit: BsbEdit; phase?: number | null }
   | {
       type: 'setConfiguration';
       output: MachineOutput;
@@ -1365,7 +1369,8 @@ export type MachineEdit =
       curve: MachineParameter['curve'];
       resolution: string;
       points: ScoreLinePoint[];
-    };
+    }
+  | { type: 'opcode'; edit: ProjectOpcodeDefinitionEdit };
 
 export type SoundObjectEdit =
   | { type: 'machine'; edit: MachineEdit }

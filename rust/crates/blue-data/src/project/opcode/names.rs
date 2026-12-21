@@ -249,6 +249,86 @@ fn merge(
     renames
 }
 
+/// Compare the shared names published by a Machine against the static
+/// orchestra prefix. The compiler rewrites that Machine's local uses when a
+/// declaration becomes equivalent to one already emitted under another name.
+pub(super) fn affected_machine_exports(
+    project: &BlueData,
+    current: &OpcodeList,
+    candidate: &OpcodeList,
+) -> Vec<String> {
+    let mut prefix = project.opcodes.clone();
+    let mut counter = 0;
+    for instrument in project
+        .assignment
+        .iter()
+        .filter(|assignment| assignment.enabled)
+        .map(|assignment| &assignment.instrument)
+        .chain(
+            project
+                .score
+                .track_instruments()
+                .map(|(_, instrument)| instrument)
+                .filter(|instrument| instrument.enabled()),
+        )
+    {
+        merge(
+            &mut prefix,
+            &mut instrument.opcodes.clone(),
+            &mut counter,
+            Aliases::Authored,
+        );
+    }
+    let start = prefix.0.len();
+    let mut before = prefix.clone();
+    let mut previous_counter = counter;
+    merge(
+        &mut before,
+        &mut current.clone(),
+        &mut previous_counter,
+        Aliases::Private,
+    );
+    merge(
+        &mut prefix,
+        &mut candidate.clone(),
+        &mut counter,
+        Aliases::Private,
+    );
+    // A render may use either ordering or omit a voice. Guard both sides
+    // of a new equivalence, since either declaration could disappear. A
+    // previously coalesced declaration can also capture a later export.
+    let voices = project.machine_instruments();
+    let old = &before.0[start..];
+    let new = &prefix.0[start..];
+    let mut affected = HashSet::new();
+    for (from, to) in [(old, new), (new, old)] {
+        for op in from {
+            if to
+                .iter()
+                .any(|row| row.name == op.name && equivalent(row, op))
+            {
+                continue;
+            }
+            if !to.iter().any(|row| row.name == op.name) {
+                affected.insert(op.name.clone());
+            }
+            for voice in &voices {
+                if std::ptr::eq(current, &voice.opcodes) {
+                    continue;
+                }
+                for row in &voice.opcodes.0 {
+                    if row.name != op.name && equivalent(row, op) {
+                        affected.insert(op.name.clone());
+                        affected.insert(row.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    affected.retain(|name| !name.is_empty());
+    affected.into_iter().collect()
+}
+
 pub(super) fn append_effect(
     master: &mut OpcodeList,
     local: &OpcodeList,

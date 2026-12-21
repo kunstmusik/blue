@@ -363,6 +363,7 @@ impl Workbench {
                                 player.start_audition(
                                     plan,
                                     transport,
+                                    request.targets.clone(),
                                     request.scope.directory(),
                                     cx,
                                 );

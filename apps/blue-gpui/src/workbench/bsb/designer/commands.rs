@@ -32,7 +32,7 @@ struct Target {
     selection: Vec<String>,
 }
 
-use super::super::{Clipboard, CutContent, CutSelection};
+use super::super::{Clipboard, CutContent};
 
 #[derive(Clone)]
 enum Command {
@@ -299,11 +299,7 @@ impl BsbSurface {
                 let Some(document) = self.document(cx) else {
                     return false;
                 };
-                let copied = if self.source.is_effect() {
-                    document.copy_effect_widgets(&binding.target, &widgets)
-                } else {
-                    document.copy_bsb_widgets(&binding.target, &widgets)
-                };
+                let copied = self.copy_widgets(&binding, &widgets, cx);
                 match copied {
                     Ok(xml) => {
                         if key == "x" {
@@ -312,7 +308,13 @@ impl BsbSurface {
                                 &binding,
                                 BsbEdit::RemoveWidgets { widgets },
                             );
-                            cx.emit(CutSelection(op, CutContent::Widgets(xml)));
+                            self.emit_edit(
+                                &binding,
+                                op,
+                                Some(CutContent::Widgets(xml)),
+                                window,
+                                cx,
+                            );
                         } else {
                             cx.set_global(Clipboard(xml));
                         }

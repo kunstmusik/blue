@@ -2,7 +2,10 @@
 //! cannot assign an overload safely, so protect every same-name definition.
 use super::{
     Opcode, OpcodeList,
-    names::{AssignmentCandidate, AuthoredBindings, BindingOwner, active_code, authored_bindings},
+    names::{
+        AssignmentCandidate, AuthoredBindings, BindingOwner, active_code, affected_machine_exports,
+        authored_bindings,
+    },
     signatures::modern_inputs,
 };
 use crate::project::{
@@ -66,6 +69,61 @@ pub(super) fn guard_instrument(
         if owner.enabled && !has_name(&project.opcodes, name) {
             guard_export(project, Some(owner_slot), name)?;
         }
+    }
+    Ok(())
+}
+
+pub(super) fn guard_machine(
+    project: &BlueData,
+    instrument: &GenericInstrument,
+    selected: usize,
+    replacement: Option<&Opcode>,
+    renamed_to: Option<&str>,
+) -> Result<(), EditError> {
+    let old = instrument.opcodes.0[selected].name.trim();
+    let mut scan = References::new(old, renamed_to);
+    scan.instrument_code(instrument, None);
+    scan.other_definitions(&instrument.opcodes, selected, replacement);
+    scan.check()?;
+    for name in [Some(old), renamed_to].into_iter().flatten() {
+        if !has_name(&project.opcodes, name) {
+            guard_export(project, None, name)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn guard_machine_aliases(
+    project: &BlueData,
+    current: &OpcodeList,
+    candidate: &OpcodeList,
+) -> Result<(), EditError> {
+    for name in affected_machine_exports(project, current, candidate) {
+        guard_export(project, None, name.trim())?;
+    }
+    Ok(())
+}
+
+pub(super) fn reserved_machine_names(
+    project: &BlueData,
+    instrument: &GenericInstrument,
+    base: &str,
+) -> HashSet<String> {
+    reserved_names(project, &instrument.opcodes, None, base, |scan| {
+        visit_instrument_code(instrument, None, scan);
+    })
+}
+
+pub(super) fn guard_machine_insert(
+    project: &BlueData,
+    instrument: &GenericInstrument,
+    name: &str,
+) -> Result<(), EditError> {
+    let mut scan = References::new(name, None);
+    scan.instrument(instrument, None);
+    known_reference(scan.check())?;
+    if !has_name(&project.opcodes, name) {
+        known_reference(guard_export(project, None, name))?;
     }
     Ok(())
 }

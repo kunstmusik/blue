@@ -150,13 +150,7 @@ impl BsbSurface {
             return;
         };
         let project = self.project.read(cx);
-        let Some(history) = project.history() else {
-            return;
-        };
-        let xml = match history
-            .document()
-            .export_bsb_preset(&request.binding.target, &path)
-        {
+        let xml = match self.export_preset_at(&request.binding, &path, cx) {
             Ok(xml) => xml,
             Err(error) => {
                 alert(&format!("Failed to export presets: {error}"), window, cx);

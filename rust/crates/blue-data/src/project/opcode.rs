@@ -18,8 +18,8 @@ use super::{
 use std::borrow::Cow;
 
 pub(super) use definition_editing::{
-    EFFECT_OPCODE_PREFIX, INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner,
-    ProjectOpcodeAction,
+    EFFECT_OPCODE_PREFIX, INSTRUMENT_OPCODE_PREFIX, MACHINE_OPCODE_PREFIX, OpcodeListAction,
+    OpcodeOwner, ProjectOpcodeAction,
 };
 pub use definition_editing::{ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeStyle};
 pub(super) use editing::ProjectOpcodeText;

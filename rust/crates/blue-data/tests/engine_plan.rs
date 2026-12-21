@@ -460,3 +460,115 @@ fn a_late_first_point_never_extrapolates_a_gain_spike() {
         [(0., -6.), (1., -6.), (2., -96.)]
     );
 }
+
+#[test]
+fn machine_private_controls_bind_the_prepared_pass_and_stay_out_of_live_writes() {
+    use blue_data::project::LiveControlError;
+
+    let machine = |start, enabled| {
+        format!(
+            r#"<soundObject type="Machine">
+      <startTime>{start}</startTime><subjectiveDuration>2</subjectiveDuration><timeBehavior>2</timeBehavior>
+      <outputMode>AUDIO</outputMode>
+      <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name>
+        <instrumentText>kGain = &lt;gain&gt;</instrumentText>
+        <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="slider">
+            <objectName>gain</objectName><automationAllowed>true</automationAllowed><value>0.25</value>
+          </bsbObject>
+        </bsbObject></graphicInterface>
+        <parameterList><parameter uniqueId="same" name="gain" min="0" max="1" value="0.25" bdresolution="0.2500" automationEnabled="{enabled}">
+          <line min="0" max="1" version="2"><linePoint x="0" y="0"/><linePoint x="1" y="1"/></line>
+        </parameter></parameterList>
+      </instrument>
+      <scoreGeneration mode="CSOUND_SCORE" languageType="JAVASCRIPT"><code/><noteText/><commandLine/></scoreGeneration><comment/>
+    </soundObject>"#
+        )
+    };
+    let baseline = load(GAIN);
+    let public_count = baseline
+        .to_realtime_playback_csd()
+        .unwrap()
+        .parameters
+        .len();
+    let collision = format!("private:{public_count}");
+    let delayed = machine(1, true);
+    let linear = delayed.replace(r#"bdresolution="0.2500""#, r#"bdresolution="-1""#);
+    let xml = GAIN.replace("study-gain", &collision).replace(
+        r#"<soundLayer name="Layer 2"/>"#,
+        &format!(
+            r#"<soundLayer name="Layer 2">{}{}</soundLayer>"#,
+            linear,
+            machine(4, false),
+        ),
+    );
+    let doc = load(&xml);
+    let playback = doc.to_realtime_playback_csd().unwrap();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let catalog = doc.automation_snapshot();
+    assert_eq!(
+        catalog.parameters.len(),
+        baseline.automation_snapshot().parameters.len()
+    );
+    assert_eq!(
+        serde_json::to_value(&plan.playback).unwrap(),
+        serde_json::to_value(&playback).unwrap(),
+    );
+    let (public, private) = plan.controls.split_at(public_count);
+    let public = public
+        .iter()
+        .find(|control| control.parameter_id == collision)
+        .unwrap();
+    let [automated, fixed] = private else {
+        panic!("two generated controls");
+    };
+    assert_eq!(automated.parameter_id, format!("{collision}_"));
+    assert_eq!(fixed.parameter_id, format!("private:{}", public_count + 1));
+    for control in [automated, fixed] {
+        assert_eq!((control.min, control.max), (0., 1.));
+        assert_eq!(control.policy, EngineControlPolicy::NextNote);
+        assert!(control.manual_locked);
+        assert!(matches!(
+            plan.manual_preview(&doc, &control.owner, &control.parameter_id, 0.5),
+            Err(LiveControlError::Unsupported),
+        ));
+    }
+    assert_eq!(automated.resolution, "-1");
+    assert_eq!(fixed.resolution, "0.2500");
+    let points = &automated.automation.as_ref().unwrap().points;
+    assert!(
+        points
+            .iter()
+            .any(|&(time, value)| time == 3. && value == 1.)
+    );
+    assert_eq!(fixed.value, 0.25);
+    assert!(fixed.automation.is_none());
+
+    let live = plan.live_state(&doc).unwrap();
+    assert!(live.requires_ordinary_writer());
+    let fader = live
+        .manual_preview(&public.owner, &public.parameter_id, -12.)
+        .unwrap();
+    let repeated = plan.restage(&[fader], None).unwrap();
+    let repeated_public = repeated
+        .controls
+        .iter()
+        .find(|control| control.parameter_id == collision)
+        .unwrap();
+    assert_eq!(repeated_public.value, -12.);
+    assert_eq!(&repeated.controls[public_count..], private);
+
+    let quantized = load(&xml.replace(&linear, &machine(0, true)))
+        .to_realtime_engine_plan()
+        .unwrap();
+    assert_eq!(quantized.controls[public_count].resolution, "0.2500");
+    assert!(quantized.controls[public_count].automation.is_some());
+    let refused = load(&xml.replace(&linear, &delayed))
+        .to_realtime_engine_plan()
+        .unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains("quantized automation has no authored start value")
+    );
+}

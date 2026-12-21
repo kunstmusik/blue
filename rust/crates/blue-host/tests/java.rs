@@ -433,3 +433,37 @@ time.sleep(30)"#,
     }
     fs::remove_dir_all(dir).unwrap();
 }
+#[test]
+#[ignore = "requires BLUE_JAVA_JAR"]
+fn machine_test_runs_only_the_active_score_language() {
+    let options = enabled(env::temp_dir());
+    let config = options.java.as_ref().unwrap();
+    for (language, code) in [
+        ("PYTHON", "score = 'i1 0 %d 330' % blueDuration"),
+        (
+            "CLOJURE",
+            r#"(def score (str "i1 0 " (int blueDuration) " 330"))"#,
+        ),
+    ] {
+        let xml = SINE.replace("blue.soundObject.GenericScore", "Machine").replace(SCORE,&format!(r#"
+        <outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><instrumentText>out 0</instrumentText></instrument>
+        <scoreGeneration mode="SCRIPT" languageType="{language}">
+        <code>{code}</code><noteText>inactive</noteText><commandLine/>
+        </scoreGeneration><comment/>"#));
+        let doc = load(&xml);
+        let before = doc.project().unwrap().save_xml();
+        assert_eq!(
+            test_score_object(
+                &doc,
+                &score_test_target(&doc),
+                config,
+                options.cancelled.clone()
+            )
+            .unwrap(),
+            "i1\t0.0\t2\t330"
+        );
+        assert_eq!(doc.project().unwrap().save_xml(), before);
+        assert_eq!(doc.revision(), 0);
+    }
+}

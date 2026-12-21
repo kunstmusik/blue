@@ -341,10 +341,10 @@ impl Player {
     }
 
     pub(crate) fn shared_score_beat(&self) -> Option<f64> {
-        if let Some(transport) = &self.server.as_ref()?.audition {
+        if let Some(audition) = &self.server.as_ref()?.audition {
             return self
                 .elapsed()
-                .map(|elapsed| transport.bounded_playhead(elapsed).0);
+                .map(|elapsed| audition.transport.bounded_playhead(elapsed).0);
         }
         let snapshot = self.clips_status()?.state.as_ref()?;
         snapshot.score_participating.then_some(snapshot.beat)

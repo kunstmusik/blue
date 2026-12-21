@@ -73,6 +73,16 @@ pub struct PlaybackParameter {
     pub resolution: f64,
     /// Ordered (beat, value) points. These are disposable copies.
     pub points: Vec<(f64, f64)>,
+    #[serde(skip)]
+    pub(in crate::project) private: Option<PrivateControl>,
+}
+
+/// Qualified only for the generated pass. These domains come from the
+/// compiled instrument copies, after their private lines are transformed.
+#[derive(Clone, Debug)]
+pub(in crate::project) struct PrivateControl {
+    pub(in crate::project) bounds: (f64, f64),
+    pub(in crate::project) resolution: String,
 }
 
 impl PlaybackParameter {
@@ -92,6 +102,7 @@ impl PlaybackParameter {
             curve: automation.curve_name(),
             resolution: automation.resolution(),
             points: automation.points.clone(),
+            private: None,
             value: if automation.enabled {
                 automation.value_at(start)
             } else {
@@ -401,14 +412,20 @@ impl BlueData {
                 while !used.insert(id.clone()) {
                     id.push('_');
                 }
-                result.parameters.push(PlaybackParameter::control(
+                let source = p.control();
+                let mut parameter = PlaybackParameter::control(
                     index,
                     &id,
-                    &p.name,
-                    p.automation.fixed,
-                    &p.automation,
+                    source.name,
+                    source.automation.fixed,
+                    source.automation,
                     self.render_start,
-                ));
+                );
+                parameter.private = Some(PrivateControl {
+                    bounds: source.bounds,
+                    resolution: source.automation.resolution_text().into(),
+                });
+                result.parameters.push(parameter);
             }
         }
         Ok(())

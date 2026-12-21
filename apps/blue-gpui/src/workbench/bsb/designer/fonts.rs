@@ -52,8 +52,12 @@ struct DockLocation {
     slideout: bool,
 }
 
-fn dock_location(owner: &Workbench, cx: &App) -> Option<(DockLocation, Entity<DockArea>)> {
-    let id = owner.pane_for(PanelKey::Orchestra, cx)?.entity_id().into();
+fn dock_location(
+    owner: &Workbench,
+    panel: PanelKey,
+    cx: &App,
+) -> Option<(DockLocation, Entity<DockArea>)> {
+    let id = owner.pane_for(panel, cx)?.entity_id().into();
     let rails = owner.rails.read(cx);
     let area = rails
         .host(id)
@@ -90,7 +94,8 @@ impl Scope {
             && surface.current(&self.target.binding, window, cx)
             && self.dock.as_ref().is_none_or(|expected| {
                 surface.owner.upgrade().is_some_and(|owner| {
-                    dock_location(owner.read(cx), cx).is_some_and(|(dock, _)| &dock == expected)
+                    dock_location(owner.read(cx), surface.source.dock_panel(), cx)
+                        .is_some_and(|(dock, _)| &dock == expected)
                 })
             })
     }
@@ -175,7 +180,8 @@ fn open(
             (None, WatchHost::Definition(draft))
         }
         _ => {
-            let Some((dock, area)) = dock_location(owner.read(cx), cx) else {
+            let Some((dock, area)) = dock_location(owner.read(cx), surface.source.dock_panel(), cx)
+            else {
                 return;
             };
             (Some(dock), WatchHost::Instrument { owner, area })

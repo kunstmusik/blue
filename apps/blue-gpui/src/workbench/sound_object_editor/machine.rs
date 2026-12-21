@@ -1,9 +1,11 @@
 //! Machine drafts stay with the inspected placement and its private controls.
 mod automation;
+mod opcodes;
 mod view;
 
 use super::*;
 use crate::project::MachineBinding;
+use crate::workbench::bsb::{BsbSurface, MachineMount};
 use blue_data::project::{
     MachineEdit, MachineLanguage, MachineOutput, MachineScoreMode, MachineTextChange,
     MachineTextField,
@@ -22,6 +24,11 @@ pub(in crate::workbench) struct Scope {
 pub(in crate::workbench) enum Action {
     Apply,
     Commit(MachineEdit),
+    OpcodeList {
+        edit: blue_data::project::ProjectOpcodeEdit,
+        select: Option<usize>,
+        cut: Option<blue_data::project::OpcodeDefinition>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,28 +77,13 @@ impl CodeField {
     }
 }
 
-struct Control {
-    parameter: usize,
-    input: Entity<InputState>,
-    clean: String,
-    _observe: Subscription,
-    _submit: Subscription,
-}
-
-impl Control {
-    fn changed(&self, cx: &App) -> bool {
-        let input = self.input.read(cx);
-        input.is_composing() || input.value().as_ref() != self.clean
-    }
-}
-
 pub(super) struct State {
     binding: Rc<MachineBinding>,
     tab: Tab,
     code: Vec<CodeField>,
     instrument_field: MachineTextField,
-    controls: Vec<Control>,
     automation: Option<automation::Draft>,
+    opcodes: Option<opcodes::Mount>,
 }
 
 impl State {
@@ -104,11 +96,14 @@ impl State {
 
     fn changed(&self, cx: &App) -> bool {
         self.code.iter().any(|field| field.changed(cx))
-            || self.controls.iter().any(|control| control.changed(cx))
             || self
                 .automation
                 .as_ref()
                 .is_some_and(|draft| draft.changed(cx))
+            || self
+                .opcodes
+                .as_ref()
+                .is_some_and(|mount| mount.panel.read(cx).dirty(cx))
     }
 
     fn edit(&self, cx: &App) -> Result<MachineEdit, String> {
@@ -126,35 +121,64 @@ impl State {
         if !changes.is_empty() {
             return Ok(MachineEdit::SetTexts { changes });
         }
-        if let Some(draft) = self.automation.as_ref().filter(|draft| draft.changed(cx)) {
-            return draft.edit(cx);
+        if let Some(mount) = &self.opcodes
+            && let Some(patch) = mount.panel.read(cx).prepare_draft(cx)?
+        {
+            return Ok(MachineEdit::Opcode { edit: patch.edit });
         }
-        let mut changed = self.controls.iter().filter(|control| control.changed(cx));
-        let control = changed.next().ok_or("No Machine edit is pending.")?;
-        if changed.next().is_some() {
-            return Err("Apply one Machine control at a time.".into());
-        }
-        let input = control.input.read(cx);
-        if input.is_composing() {
-            return Err("Finish composing the Machine value first.".into());
-        }
-        let value = input
-            .value()
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .ok_or("Enter a finite number for the Machine control.")?;
-        Ok(MachineEdit::SetParameterValue {
-            parameter: self.binding.sound.parameters[control.parameter].id.clone(),
-            value,
-        })
+        self.automation
+            .as_ref()
+            .filter(|draft| draft.changed(cx))
+            .ok_or("No Machine edit is pending.")?
+            .edit(cx)
     }
 }
 
 impl SoundObjectEditor {
     pub(in crate::workbench) fn machine_dirty(&self, cx: &App) -> bool {
         self.machine.as_ref().is_some_and(|state| state.changed(cx))
+            || self.machine_surface.read(cx).pending_field(cx)
+    }
+
+    pub(in crate::workbench) fn machine_surface(&self) -> &Entity<BsbSurface> {
+        &self.machine_surface
+    }
+
+    pub(super) fn sync_machine_mount(&self, cx: &mut Context<Self>) {
+        let mount = self.machine.as_ref().map(|state| MachineMount {
+            binding: state.binding.clone(),
+            epoch: self.presentation,
+            active: self.visible && state.tab == Tab::Interface && !self.inspector_pending,
+        });
+        self.machine_surface
+            .update(cx, |surface, cx| surface.set_machine_mount(mount, cx));
+    }
+
+    pub(in crate::workbench) fn machine_bsb_scope(
+        &self,
+        binding: &Rc<MachineBinding>,
+        epoch: u64,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Scope> {
+        let state = self.machine.as_ref()?;
+        if self.presentation != epoch
+            || !Rc::ptr_eq(&state.binding, binding)
+            || state.tab != Tab::Interface
+            || state.changed(cx)
+        {
+            return None;
+        }
+        track_scope(self, window, cx)
+    }
+
+    pub(in crate::workbench) fn machine_bsb_apply_scope(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Scope> {
+        let state = self.machine.as_ref()?;
+        self.machine_bsb_scope(&state.binding, self.presentation, window, cx)
     }
 
     pub(super) fn sync_machine(
@@ -173,13 +197,19 @@ impl SoundObjectEditor {
             && self.inputs_host == window.window_handle()
         {
             if editable_changed {
+                self.cancel_machine_automation_drag();
+                self.presentation += 1;
+                self.sync_machine_mount(cx);
                 cx.notify();
             }
-        } else if state.changed(cx) {
-            // A competing edit never silently retargets or destroys the draft.
-            cx.notify();
         } else {
-            self.reset(window, cx, None);
+            self.cancel_machine_automation_drag();
+            if self.machine_dirty(cx) {
+                // A competing edit never silently retargets or destroys the draft.
+                cx.notify();
+            } else {
+                self.reset(window, cx, None);
+            }
         }
         true
     }
@@ -274,74 +304,28 @@ impl SoundObjectEditor {
                 }
             })
             .collect();
-        let controls = binding
-            .sound
-            .parameters
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| parameter.value_editable)
-            .map(|(parameter, data)| {
-                let clean = data.value.to_string();
-                let input = cx.new(|cx| InputState::new(window, cx).default_value(clean.clone()));
-                let id = input.entity_id();
-                let submit = crate::workbench::listeners::listen(
-                    cx,
-                    &input,
-                    window,
-                    move |editor, input, event, window, cx| {
-                        if matches!(event, InputEvent::Change)
-                            && editor.machine.as_ref().is_some_and(|state| {
-                                state
-                                    .controls
-                                    .iter()
-                                    .any(|field| field.input.entity_id() == id)
-                            })
-                        {
-                            editor.cancel_object_test(cx);
-                        }
-                        if matches!(event, InputEvent::PressEnter { .. })
-                            && !input.read(cx).is_composing()
-                            && editor.machine.as_ref().is_some_and(|state| {
-                                state.tab == Tab::Interface
-                                    && state.controls.iter().any(|field| {
-                                        field.input.entity_id() == id && field.changed(cx)
-                                    })
-                            })
-                            && let Some(scope) = editor.machine_scope(window, cx)
-                            && editor.machine_scope_current(&scope, window, cx)
-                        {
-                            cx.emit(Request::Machine(scope, Action::Apply));
-                        }
-                    },
-                );
-                let observe = cx.observe(&input, |editor, input, cx| {
-                    if input.read(cx).is_composing() {
-                        editor.cancel_object_test(cx);
-                    }
-                    cx.notify();
-                });
-                Control {
-                    parameter,
-                    input,
-                    clean,
-                    _observe: observe,
-                    _submit: submit,
-                }
-            })
-            .collect();
+        let selected_udo = previous.as_ref().and_then(|last| {
+            last.opcodes
+                .as_ref()?
+                .panel
+                .read(cx)
+                .selected_key()
+                .map(str::to_owned)
+        });
         self.presentation += 1;
         self.machine = Some(State {
             binding,
             tab,
             code,
             instrument_field,
-            controls,
             automation,
+            opcodes: None,
         });
+        self.sync_machine_opcodes(selected_udo.as_deref(), window, cx);
         true
     }
 
-    fn machine_scope(&self, window: &Window, cx: &App) -> Option<Scope> {
+    pub(in crate::workbench) fn machine_scope(&self, window: &Window, cx: &App) -> Option<Scope> {
         if !self.visible || self.host != window.window_handle() {
             return None;
         }
@@ -381,7 +365,8 @@ impl SoundObjectEditor {
         state: &State,
         cx: &App,
     ) -> Result<Option<SoundObjectPatch>, String> {
-        if !state.changed(cx) {
+        let surface = self.machine_surface.read(cx);
+        if !self.machine_dirty(cx) {
             return Ok(None);
         }
         let project = self.project.read(cx);
@@ -393,7 +378,20 @@ impl SoundObjectEditor {
         {
             return Err("The Machine placement changed. Cancel the edit to reload it.".into());
         }
-        Ok(Some(state.binding.patch(state.edit(cx)?)))
+        let edit = if surface.pending_field(cx) {
+            if state.changed(cx) {
+                return Err(
+                    "Finish the pending Machine edit before applying an interface value.".into(),
+                );
+            }
+            let Some(edit) = surface.prepare_machine_field(cx)? else {
+                return Ok(None);
+            };
+            edit
+        } else {
+            state.edit(cx)?
+        };
+        Ok(Some(state.binding.patch(edit)))
     }
 
     pub(super) fn cancel_machine_edit(
@@ -404,23 +402,32 @@ impl SoundObjectEditor {
         if !self.visible || self.host != window.window_handle() {
             return false;
         }
-        let focused = self.machine.as_ref().is_some_and(|state| {
-            state.changed(cx)
-                && (state.code.iter().any(|field| {
-                    field.input.focus_handle(cx).is_focused(window)
-                        && !field.input.read(cx).is_composing()
-                }) || state.controls.iter().any(|control| {
-                    control.input.focus_handle(cx).is_focused(window)
-                        && !control.input.read(cx).is_composing()
-                }) || state
-                    .automation
-                    .as_ref()
-                    .is_some_and(|draft| draft.focused(window, cx)))
-        });
-        if focused {
-            self.reset(window, cx, None);
+        if self.cancel_focused_machine_automation(window, cx) {
+            return true;
         }
-        focused
+        let Some(state) = &self.machine else {
+            return false;
+        };
+        let focused = state.code.iter().any(|field| {
+            field.input.focus_handle(cx).is_focused(window) && !field.input.read(cx).is_composing()
+        }) || state
+            .automation
+            .as_ref()
+            .is_some_and(|draft| draft.focused(window, cx));
+        if !focused {
+            return false;
+        }
+        // Escape retires the detached Test first. Keep even an unsaved
+        // draft intact so a second Test can use it after cancellation.
+        if self.score_test.object_running() {
+            self.cancel_object_test(cx);
+            return true;
+        }
+        if !state.changed(cx) {
+            return false;
+        }
+        self.reset(window, cx, None);
+        true
     }
 }
 

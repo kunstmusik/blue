@@ -287,3 +287,29 @@ fn queued_work_cannot_publish_incomplete_score_or_instrument_output() {
             .contains("iamp = p5 * 1")
     );
 }
+#[test]
+fn javascript_machine_test_requires_a_grant_and_keeps_the_private_voice_local() {
+    let xml = include_str!("../../../../fixtures/sine.blue").replace("blue.soundObject.GenericScore", "Machine").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        r#"<outputMode>BOTH</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><instrumentText>out 0</instrumentText></instrument>
+        <scoreGeneration mode="SCRIPT" languageType="JAVASCRIPT">
+        <code>var count = (count || 0) + 1; score = 'i&lt;MACHINE_ID&gt;.5 0 ' + blueDuration + ' ' + count;</code>
+        <noteText/><commandLine/></scoreGeneration><comment/>"#,
+    );
+    let mut document = ProjectDocument::default();
+    assert!(document.load_xml(&xml, "synthetic", "test").ok);
+    let target = document.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    let before = document.project().unwrap().save_xml();
+    assert!(test_javascript_score_object(&document, &target, &Options::default()).is_err());
+    for _ in 0..2 {
+        assert_eq!(
+            test_javascript_score_object(&document, &target, &granted()).unwrap(),
+            "i1.5\t0.0\t2\t1"
+        );
+    }
+    assert_eq!(document.project().unwrap().save_xml(), before);
+    assert_eq!(document.revision(), 0);
+}

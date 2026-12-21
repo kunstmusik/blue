@@ -18,7 +18,7 @@ use widget::Widget;
 
 #[derive(Clone, Debug)]
 pub(super) struct Interface {
-    editable: bool,
+    pub(super) editable: bool,
     width: i64,
     height: i64,
     style: String,

@@ -166,8 +166,17 @@ impl ScorePanel {
         let piano_roll =
             cx.new(|cx| PianoRollEditor::new(project.clone(), player.clone(), dock, window, cx));
         let score_test = Rc::new(score_preview::State::default());
-        let sound_object =
-            cx.new(|cx| SoundObjectEditor::new(project.clone(), score_test.clone(), window, cx));
+        let owner = cx.weak_entity();
+        let sound_object = cx.new(|cx| {
+            SoundObjectEditor::new(
+                project.clone(),
+                owner,
+                player,
+                score_test.clone(),
+                window,
+                cx,
+            )
+        });
         let editor = cx.new(|cx| {
             ScoreEditor::new(
                 project.clone(),
@@ -182,6 +191,19 @@ impl ScorePanel {
             id,
             cx,
             Workbench::request_sound_object,
+        ));
+        let machine_surface = sound_object.read(cx).machine_surface().clone();
+        subscriptions.push(Workbench::subscribe_panel(
+            &machine_surface,
+            id,
+            cx,
+            Workbench::request_machine_interface,
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
+            &machine_surface,
+            id,
+            cx,
+            Workbench::finish_machine_interface_field,
         ));
         subscriptions.extend([
             Workbench::subscribe_panel(&editor, id, cx, |this, _, request, window, cx| {

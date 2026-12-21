@@ -948,6 +948,29 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       const { document, revision } = project.patch(null, {});
       const patch = { document, revision, target: id };
       const machine = project.machineSound(id);
+      const gesture = { type: 'setValue' as const, widget: 'slider', value: 0.5 };
+      project.applySoundObject({
+        ...patch,
+        op: { type: 'machine', edit: { type: 'bsb', edit: gesture, phase: 0.5 } },
+      });
+      project.applySoundObject({
+        ...patch,
+        // @ts-expect-error Machine phases are numeric.
+        op: { type: 'machine', edit: { type: 'bsb', edit: gesture, phase: '0.5' } },
+      });
+
+      project.applySoundObject({
+        ...patch,
+        op: {
+          type: 'machine',
+          edit: { type: 'setInterfaceEditEnabled', enabled: machine.interfaceEditEnabled },
+        },
+      });
+      project.applySoundObject({
+        ...patch,
+        // @ts-expect-error Match the XML graphic-interface flag with a boolean.
+        op: { type: 'machine', edit: { type: 'setInterfaceEditEnabled', enabled: 'true' } },
+      });
       const changed: boolean = project.applySoundObject({
         ...patch,
         op: {
@@ -962,6 +985,21 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         },
       });
       if (changed) throw new Error('Reapplying the same Machine configuration changed the project');
+      const opcode = machine.opcodes[0];
+      if (opcode) {
+        project.applySoundObject({
+          ...patch,
+          op: {
+            type: 'machine',
+            edit: { type: 'opcode', edit: { kind: 'edit', id: opcode.id, code: opcode.code } },
+          },
+        });
+        project.applySoundObject({
+          ...patch,
+          // @ts-expect-error an opcode definition edit requires a named object
+          op: { type: 'machine', edit: { type: 'opcode', edit: ['remove', opcode.id] } },
+        });
+      }
       const parameter = machine.parameters[0];
       if (parameter) {
         const editable: boolean = parameter.valueEditable;

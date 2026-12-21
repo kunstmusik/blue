@@ -665,19 +665,29 @@ impl crate::project::ProjectDocument {
         host: &'a mut crate::project::CompileHost<'a>,
     ) -> Result<String, CompileError> {
         let (score, object) = self.score_object_for_test(target)?;
-        let Content::Script {
-            field,
-            code,
-            on_load,
-            ..
-        } = &object.content
-        else {
-            return Err(CompileError::new(
-                PATH,
-                format!("Script Test is unavailable for {}.", object.kind()),
-            ));
+        let (language, initializer) = match &object.content {
+            Content::Script {
+                field,
+                code,
+                on_load,
+                ..
+            } => (
+                render_host::language(field),
+                on_load.then_some(code.as_str()),
+            ),
+            Content::Machine(machine) => (
+                machine
+                    .test_language()
+                    .ok_or_else(|| external_runtime_required(object))?,
+                None,
+            ),
+            _ => {
+                return Err(CompileError::new(
+                    PATH,
+                    format!("Script Test is unavailable for {}.", object.kind()),
+                ));
+            }
         };
-        let language = render_host::language(field);
         if !languages.contains(&language) {
             return Err(external_runtime_required(object));
         }
@@ -686,7 +696,7 @@ impl crate::project::ProjectDocument {
             python_processor: language != "javascript",
             ..Session::default()
         };
-        if *on_load {
+        if let Some(code) = initializer {
             object.basic.chain.check_dependencies(&session)?;
             session.script(
                 PATH,

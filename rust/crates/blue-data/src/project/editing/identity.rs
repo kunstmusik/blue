@@ -117,6 +117,7 @@ impl DetachedKeys {
         branch.note_keys = (0..node.piano_note_count())
             .map(|_| allocate_id(next))
             .collect::<Result<_, _>>()?;
+        branch.opcode_keys = allocate_opcode_keys(next, node.machine_opcode_count())?;
         Ok(branch)
     }
 }
@@ -675,6 +676,21 @@ impl IdentityIndex {
             .opcode_keys
     }
 
+    pub(in crate::project) fn machine_opcodes(&self, placement: NodeId) -> &[NodeId] {
+        &self.nodes[&placement].opcode_keys
+    }
+
+    pub(in crate::project) fn machine_opcodes_mut(
+        &mut self,
+        placement: NodeId,
+    ) -> &mut Vec<NodeId> {
+        &mut self
+            .nodes
+            .get_mut(&placement)
+            .expect("resolved Machine placement")
+            .opcode_keys
+    }
+
     pub(in crate::project) fn assignments(&self) -> &[NodeId] {
         &self.assignments
     }
@@ -805,7 +821,7 @@ impl IdentityIndex {
             parent: Option<NodeId>,
             slot: usize,
             seen: &mut HashSet<NodeId>,
-            live_notes: &mut usize,
+            live_score_rows: &mut usize,
         ) {
             let record = &index.nodes[&id];
             assert!(seen.insert(id));
@@ -815,20 +831,37 @@ impl IdentityIndex {
             );
             assert_eq!(record.children.len(), model.child_count());
             assert_eq!(record.note_keys.len(), model.piano_note_count());
-            for &key in &record.note_keys {
+            assert_eq!(record.opcode_keys.len(), model.machine_opcode_count());
+            for &key in record.note_keys.iter().chain(&record.opcode_keys) {
                 assert!(seen.insert(key));
             }
-            *live_notes += record.note_keys.len();
+            *live_score_rows += record.note_keys.len() + record.opcode_keys.len();
             for (slot, (child, child_id)) in model.children().zip(&record.children).enumerate() {
-                visit(index, child, *child_id, Some(id), slot, seen, live_notes);
+                visit(
+                    index,
+                    child,
+                    *child_id,
+                    Some(id),
+                    slot,
+                    seen,
+                    live_score_rows,
+                );
             }
         }
 
         let mut seen = HashSet::new();
-        let mut live_notes = 0;
+        let mut live_score_rows = 0;
         assert_eq!(self.groups.len(), project.score.group_nodes().len());
         for (slot, (group, id)) in project.score.group_nodes().zip(&self.groups).enumerate() {
-            visit(self, group, *id, None, slot, &mut seen, &mut live_notes);
+            visit(
+                self,
+                group,
+                *id,
+                None,
+                slot,
+                &mut seen,
+                &mut live_score_rows,
+            );
         }
         assert_eq!(self.assignments.len(), project.assignment.iter().len());
         let mut live_instrument_opcodes = 0;
@@ -909,7 +942,7 @@ impl IdentityIndex {
         }
         assert_eq!(
             self.nodes.len()
-                + live_notes
+                + live_score_rows
                 + live_channels
                 + live_entries
                 + live_effect_opcodes

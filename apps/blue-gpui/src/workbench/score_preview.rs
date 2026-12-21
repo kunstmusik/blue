@@ -6,8 +6,9 @@ use crate::{
     style::{palette, unit},
 };
 use blue_data::project::{
-    PatternGridPatch, PianoRollPatch, ProjectDocument, ProjectEdit, ProjectOperation,
-    ScoreScriptLanguage, SoundObjectContent, SoundObjectPatch,
+    MachineLanguage, MachineOutput, MachineScoreMode, PatternGridPatch, PianoRollPatch,
+    ProjectDocument, ProjectEdit, ProjectOperation, ScoreScriptLanguage, SoundObjectContent,
+    SoundObjectPatch,
 };
 use gpui_kit::{
     component::{
@@ -379,13 +380,35 @@ impl Workbench {
                 return None;
             }
         };
-        let runtime = if let Some(TestScope::Content(scope)) = &request.scope
-            && let SoundObjectContent::Script { language, .. } = &scope.binding.content
-        {
+        let language = match &request.scope {
+            Some(TestScope::Content(scope)) => match &scope.binding.content {
+                SoundObjectContent::Script { language, .. } => Some(*language),
+                _ => None,
+            },
+            Some(TestScope::Machine(scope)) => {
+                // Configuration changes commit immediately. The snapshot may
+                // additionally carry a pending text or automation patch.
+                let sound = &scope.binding.sound;
+                if sound.output == MachineOutput::Audio
+                    || sound.score_mode != MachineScoreMode::Script
+                {
+                    None
+                } else {
+                    match sound.language {
+                        MachineLanguage::Python => Some(ScoreScriptLanguage::Python),
+                        MachineLanguage::Clojure => Some(ScoreScriptLanguage::Clojure),
+                        MachineLanguage::JavaScript => Some(ScoreScriptLanguage::JavaScript),
+                        MachineLanguage::External => None,
+                    }
+                }
+            }
+            _ => None,
+        };
+        let runtime = if let Some(language) = language {
             let Playback::Project(project) = &self.playback else {
                 return None;
             };
-            match ScriptRuntime::granted(*language, project.read(cx)) {
+            match ScriptRuntime::granted(language, project.read(cx)) {
                 Ok(runtime) => Some(runtime),
                 Err(message) => {
                     show(Err(message.into()), state, window, cx);

@@ -39,6 +39,7 @@ impl Frame {
 pub(super) struct Drag {
     pub(super) frame: Frame,
     binding: Binding,
+    machine_phase: Option<f64>,
     pub(super) index: usize,
     pub(super) preview: Rc<Placed>,
     edit: Option<BsbEdit>,
@@ -93,7 +94,10 @@ impl Drag {
         if matches!(self.sounding, Sounding::Unavailable) {
             return;
         }
-        if surface.source.is_definition() || !surface.project.read(cx).can_set_range(cx) {
+        if surface.source.is_definition()
+            || surface.source.is_machine()
+            || !surface.project.read(cx).can_set_range(cx)
+        {
             self.sounding = Sounding::Unavailable;
             return;
         }
@@ -180,7 +184,7 @@ impl BsbSurface {
             let (Some(surface), Some(owner)) = (receiver.upgrade(), owner.upgrade()) else {
                 return;
             };
-            if source.is_effect() {
+            if source.fixed_target() {
                 let Some(binding) = surface.read(cx).binding.clone() else {
                     return;
                 };
@@ -257,8 +261,12 @@ impl BsbSurface {
         else {
             return;
         };
+        let phase = self.machine_phase(&binding, cx);
+        let preview = self.machine_preview(phase);
+        let sampled = preview.as_ref().map(|preview| preview.item(item));
+        let item = sampled.as_deref().unwrap_or(item);
         let right = event.button == MouseButton::Right;
-        if !right && self.press_field(item, pos, event, window, cx) {
+        if !right && self.press_field(item, pos, event, phase, window, cx) {
             return;
         }
         let (kind, focus) = match &item.widget.kind {
@@ -303,6 +311,7 @@ impl BsbSurface {
         cx.stop_propagation();
         window.focus(&focus, cx);
         let mut drag = Drag {
+            machine_phase: phase,
             binding,
             frame,
             index,
@@ -348,9 +357,10 @@ impl BsbSurface {
             drag.update(p, modifiers, release);
             if release {
                 if let Some(edit) = drag.edit
-                    && let Some(op) = self.operation(&drag.binding, edit, window, cx)
+                    && let Some(op) =
+                        self.operation_at_phase(&drag.binding, edit, drag.machine_phase, window, cx)
                 {
-                    cx.emit(op);
+                    self.emit_edit(&drag.binding, op, None, window, cx);
                     if let Sounding::Active(preview) = drag.sounding {
                         // Workbench can replace this lease with a committed
                         // value. Orchestra forwards the operation in another
@@ -387,6 +397,13 @@ impl BsbSurface {
         let Some(item) = self.layout.as_ref().and_then(|l| l.items.get(stop.index)) else {
             return;
         };
+        let Some(binding) = self.binding.clone() else {
+            return;
+        };
+        let phase = self.machine_phase(&binding, cx);
+        let preview = self.machine_preview(phase);
+        let sampled = preview.as_ref().map(|preview| preview.item(item));
+        let item = sampled.as_deref().unwrap_or(item);
         let key = event.keystroke.key.as_str();
         let edit = match item.widget.kind {
             BsbKind::CheckBox { selected, .. } if matches!(key, "space" | "enter") => {
@@ -397,9 +414,11 @@ impl BsbSurface {
             }
             _ => numeric::key(item, stop.part, key, m.shift),
         };
-        if let (Some(binding), Some(edit)) = (self.binding.clone(), edit) {
+        if let Some(edit) = edit {
             cx.stop_propagation();
-            self.submit(&binding, edit, window, cx);
+            if let Some(op) = self.operation_at_phase(&binding, edit, phase, window, cx) {
+                self.emit_edit(&binding, op, None, window, cx);
+            }
         }
     }
 

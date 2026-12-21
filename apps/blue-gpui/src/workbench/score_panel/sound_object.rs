@@ -1,6 +1,9 @@
 //! Workbench owns text publication and the native AudioFile chooser.
 use super::super::{
-    Playback, ProjectOperation, Workbench, files,
+    Playback, ProjectOperation, Workbench,
+    bsb::{BsbSurface, MachineOperation},
+    files,
+    orchestra::FinishField,
     sound_object_editor::{Request, Scope, SoundObjectEditor, machine::Action},
 };
 use blue_data::project::{SoundObjectContent, SoundObjectEdit};
@@ -45,7 +48,10 @@ impl Workbench {
         };
         let patch = match view.read(cx).prepare(cx) {
             Ok(Some(patch)) => patch,
-            Ok(None) => return true,
+            Ok(None) => {
+                return !view.read(cx).machine_surface().read(cx).pending_field(cx)
+                    || self.discard_sound_object(window, cx);
+            }
             Err(error) => {
                 files::alert(&error, window, cx);
                 return false;
@@ -57,6 +63,58 @@ impl Workbench {
         // Canonical decimals and numeric no-ops can leave raw field text
         // different even when submission succeeded. Refresh in its own frame.
         !view.read(cx).has_draft(cx) || self.discard_sound_object(window, cx)
+    }
+
+    pub(super) fn finish_machine_interface_field(
+        &mut self,
+        surface: &Entity<BsbSurface>,
+        finish: &FinishField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picking || !self.score_panel_in(window, cx) {
+            return;
+        }
+        let Some(panel) = self.score_panel() else {
+            return;
+        };
+        let editor = panel.sound_object.read(cx);
+        if editor.machine_surface() == surface
+            && surface.read(cx).field_id() == Some(finish.0)
+            && editor.machine_bsb_apply_scope(window, cx).is_some()
+        {
+            self.settle_sound_object(window, cx);
+        }
+    }
+
+    pub(super) fn request_machine_interface(
+        &mut self,
+        surface: &Entity<BsbSurface>,
+        request: &MachineOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picking || !self.score_panel_in(window, cx) {
+            return;
+        }
+        let Some(panel) = self.score_panel() else {
+            return;
+        };
+        let editor = panel.sound_object.read(cx);
+        if editor.machine_surface() != surface
+            || !editor.machine_scope_current(&request.scope, window, cx)
+            || self.competing_project_draft(cx)
+            || self.timeline_renaming(cx)
+        {
+            return;
+        }
+        if self.run_project_command(
+            ProjectOperation::SoundObject(request.patch.clone()).into(),
+            window,
+            cx,
+        ) {
+            request.publish_cut(cx);
+        }
     }
 
     pub(super) fn request_sound_object(
@@ -101,6 +159,32 @@ impl Workbench {
                             window,
                             cx,
                         );
+                    }
+                }
+                Action::OpcodeList { edit, select, cut } => {
+                    if !view.read(cx).has_draft(cx)
+                        && self.run_project_command(
+                            ProjectOperation::SoundObject(scope.binding.patch(
+                                blue_data::project::MachineEdit::Opcode { edit: edit.clone() },
+                            ))
+                            .into(),
+                            window,
+                            cx,
+                        )
+                    {
+                        if let Some(definition) = cut {
+                            super::super::opcodes::Clipboard(definition.clone()).publish(cx);
+                        }
+                        if let Some(slot) = select {
+                            view.update(cx, |editor, cx| {
+                                editor.select_machine_opcode_after_edit(
+                                    &scope.binding.target,
+                                    *slot,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
                     }
                 }
             }

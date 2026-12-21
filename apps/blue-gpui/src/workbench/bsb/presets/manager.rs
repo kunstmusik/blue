@@ -3,7 +3,7 @@
 mod tree;
 mod view;
 
-use super::super::{Binding, BsbSurface, CutContent, CutSelection, PresetClipboard as Clipboard};
+use super::super::{Binding, BsbSurface, CutContent, PresetClipboard as Clipboard};
 use crate::{style::unit, workbench::files::alert};
 use blue_data::project::{BsbEdit, BsbPresetEdit, BsbPresetNode};
 use gpui_kit::{
@@ -37,8 +37,10 @@ pub(super) fn open(surface: &mut BsbSurface, window: &mut Window, cx: &mut Conte
     }
     surface.cancel(cx);
     let source = cx.entity();
+    let panel = surface.source.dock_panel();
     let manager = cx.new(|cx| {
-        let subscriptions = super::observe_host(&owner, &source, window, cx, Manager::refresh);
+        let subscriptions =
+            super::observe_host(&owner, &source, panel, window, cx, Manager::refresh);
         let activation = cx.observe_window_activation(window, |manager, window, cx| {
             if !window.is_window_active() {
                 manager.stop_drag(window, cx);
@@ -290,8 +292,7 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let source = self.source.upgrade()?;
-        let document = source.read(cx).project.read(cx).history()?.document();
-        match document.export_bsb_preset(&self.binding.target, path) {
+        match source.read(cx).export_preset_at(&self.binding, path, cx) {
             Ok(xml) => Some(xml),
             Err(error) => {
                 alert(&error.to_string(), window, cx);
@@ -477,7 +478,13 @@ impl Manager {
                     };
                     let _ = self.source.update(cx, |surface, cx| {
                         if let Some(op) = surface.operation(&self.binding, edit, window, cx) {
-                            cx.emit(CutSelection(op, CutContent::Presets(xml)));
+                            surface.emit_edit(
+                                &self.binding,
+                                op,
+                                Some(CutContent::Presets(xml)),
+                                window,
+                                cx,
+                            );
                         }
                     });
                     return;

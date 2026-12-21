@@ -30,6 +30,7 @@ impl Render for OpcodePanel {
         let id = match self.owner {
             OpcodeOwner::Project => "project-opcodes",
             OpcodeOwner::Instrument(_) => "instrument-opcodes",
+            OpcodeOwner::Machine { .. } => "machine-opcodes",
             OpcodeOwner::Effect { .. } => "effect-opcodes",
         };
         self.split
@@ -53,6 +54,7 @@ impl OpcodePanel {
         let (label, empty) = match self.owner {
             OpcodeOwner::Project => ("Project UDOs", "This project has no UDOs."),
             OpcodeOwner::Instrument(_) => ("Instrument UDOs", "This instrument has no UDOs."),
+            OpcodeOwner::Machine { .. } => ("Machine UDOs", "This Machine has no private UDOs."),
             OpcodeOwner::Effect { .. } => ("Effect UDOs", "This effect has no UDOs."),
         };
         let rows = self

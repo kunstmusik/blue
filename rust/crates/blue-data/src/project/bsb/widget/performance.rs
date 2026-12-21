@@ -21,7 +21,21 @@ impl Widget {
         channels: &[String],
         edit: &BsbEdit,
     ) -> Result<bool, EditError> {
+        self.edit_with_phase(parameters, presets, channels, edit, None)
+    }
+
+    // Ordinary performance edits never write to automated parameters. A Machine
+    // gesture explicitly supplies the placement-local phase captured on press.
+    pub(in crate::project) fn edit_with_phase(
+        &mut self,
+        parameters: &mut [Parameter],
+        presets: &mut Option<Preset>,
+        channels: &[String],
+        edit: &BsbEdit,
+        phase: Option<f64>,
+    ) -> Result<bool, EditError> {
         let mut context = EditContext {
+            phase,
             bindings: Bindings::new(self, parameters),
             parameters,
             channels,
@@ -80,6 +94,7 @@ impl Widget {
 }
 
 struct EditContext<'a> {
+    phase: Option<f64>,
     bindings: Bindings,
     parameters: &'a mut [Parameter],
     channels: &'a [String],
@@ -95,8 +110,32 @@ impl EditContext<'_> {
     ) -> Result<bool, EditError> {
         let parameter = self.bindings.resolve(name, suffix, true)?;
         if let Some(index) = parameter {
+            let (min, max) = self.parameters[index].control().bounds;
             let automation = &mut self.parameters[index].automation;
             if automation.enabled {
+                if let Some(phase) = self.phase {
+                    // A control has its own resolution. The stored envelope can
+                    // use a different one and must already match XML reload.
+                    let value = automation
+                        .stored_curve()
+                        .1
+                        .normalize_line_value(next, min, max);
+                    if !value.is_finite() {
+                        return Err(EditError::InvalidMachineAutomation);
+                    }
+                    let points = &mut automation.points;
+                    let index = points.partition_point(|point| point.0 <= phase);
+                    // Preserve a discontinuity and replace the effective (last)
+                    // point at this phase, as in Electron editMachinePoint.
+                    let changed = if index > 0 && points[index - 1].0 == phase {
+                        std::mem::replace(&mut points[index - 1].1, value) != value
+                    } else {
+                        points.insert(index, (phase, value));
+                        true
+                    };
+                    let fixed_changed = std::mem::replace(&mut automation.fixed, next) != next;
+                    return Ok(changed || fixed_changed || authored_changed);
+                }
                 if authored_changed {
                     return Err(EditError::BsbAutomation);
                 }
