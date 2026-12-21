@@ -153,6 +153,87 @@ fn java_test_refuses_other_runtime_families_before_dispatch() {
 }
 
 #[test]
+fn javascript_test_keeps_its_callbacks_on_the_selected_placement() {
+    use blue_data::project::{HostReply, HostRequest};
+
+    let source = SINE
+        .replace(
+            "GenericScore\"",
+            "JavaScriptObject\" onLoadProcessable=\"true\"",
+        )
+        .replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<javaScriptCode>selected</javaScriptCode>",
+        )
+        .replace(
+            "</soundLayer>",
+            r#"<soundObject type="blue.soundObject.PythonObject" onLoadProcessable="true">
+                <name>Another script</name><pythonCode>unrelated</pythonCode>
+                </soundObject></soundLayer>"#,
+        );
+    let doc = load(&source);
+    let before = doc.project().unwrap().save_xml();
+    let timeline = doc.keyed_score_timeline();
+    let items = &timeline[0].layers[0].objects;
+    let id = items[0].key.to_opaque_id();
+    assert!(doc.test_score_object(&id).is_err());
+    let mut phases = Vec::new();
+    let result = doc.test_javascript_score_object_with_host(&id, &mut |request| {
+        let HostRequest::Script {
+            language,
+            phase,
+            code,
+            duration,
+            command,
+        } = request
+        else {
+            panic!("unexpected request: {request:?}");
+        };
+        assert_eq!(language, "javascript");
+        assert_eq!(code, "selected");
+        assert_eq!(duration, 2.);
+        assert!(command.is_none());
+        phases.push(phase);
+        Ok(HostReply::Text {
+            text: "i1 0 2 660".into(),
+        })
+    });
+    assert_eq!(result.unwrap(), "i1\t0.0\t2\t660");
+    assert_eq!(phases, ["onLoad", "score"]);
+    assert_eq!(doc.project().unwrap().save_xml(), before);
+    assert_eq!(doc.revision(), 0);
+
+    let other = items[1].key.to_opaque_id();
+    assert!(
+        doc.test_javascript_score_object_with_host(&other, &mut |_| panic!(
+            "Java runtime dispatched"
+        ))
+        .is_err()
+    );
+
+    let processor = source.replace(
+        "</javaScriptCode>",
+        r#"</javaScriptCode><noteProcessorChain>
+            <noteProcessor type="blue.noteProcessor.PythonProcessor"><code>unused</code></noteProcessor>
+            </noteProcessorChain>"#,
+    );
+    let doc = load(&processor);
+    let placement = doc.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    let error = doc
+        .test_javascript_score_object_with_host(&placement, &mut |_| {
+            panic!("processor dependency was not checked before initialization")
+        })
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("PythonProcessor requires a Python host")
+    );
+}
+
+#[test]
 fn empty_output_and_invalid_score_are_different_results() {
     for (source, success) in [("; no score", true), ("i1 0 1 440\ni1 0", false)] {
         let xml = SINE.replace(

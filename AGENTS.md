@@ -48,7 +48,7 @@ Prefer existing abstractions and maintained cross-platform Rust libraries for na
 - Prefer functional design in Rust. Give deterministic domain calculations explicit inputs and outputs. Keep mutation local to a clear owner, validate before publication and pass immutable values across components and workers where practical. Hosts own I/O and lifecycle. Start with standard collections. Explain the measured need and licensing impact before adding a dependency.
 - Name new modules and tests for behavior. Share fixtures at their owning boundary and keep deterministic work counts in ordinary tests. Keep timing opt-in.
 - Reuse contracts at their existing owner. Extract a helper when callers share an invariant and the helper provides a focused test seam. Keep mechanical moves reviewable separately from behavior changes.
-- Keep script execution and audio opt-in. Follow [Principle IV](openspec/constitution.md#iv-host-owned-external-runtimes-and-engine-isolation) for project Play on a private Blue Engine server, standalone CSD and independent project grants. Invalidate stale playback on replacement.
+- Keep script execution and audio opt-in. Follow [Principle IV](openspec/constitution.md#iv-host-owned-external-runtimes-and-engine-isolation) for project Play on a private Blue Engine server, standalone CSD and independent project grants. Invalidate stale playback on replacement. Desktop JavaScript requires its own trusted-project grant and a bounded cancellable native VM without Node or host services.
 
 ## Delivery
 

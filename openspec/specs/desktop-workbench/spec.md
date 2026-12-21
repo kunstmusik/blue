@@ -2262,3 +2262,31 @@ Blue SHALL use current draft source and On Load settings without editing the pro
 
 - **WHEN** the test target is no longer current
 - **THEN** no preview appears for the new selection
+
+### Requirement: JavaScript score test
+
+Blue SHALL test only the selected JavaScript placement and its initialization in a fresh granted session.
+
+#### Scenario: Current placement
+
+- **WHEN** the user requests Test on an authorized placement
+- **THEN** only that placement runs and a read-only score appears
+
+#### Scenario: Retirement
+
+- **WHEN** the placement changes or the request is cancelled
+- **THEN** no late result can replace the current preview
+
+### Requirement: Project JavaScript console
+
+Blue SHALL evaluate one command at a time in an isolated project console and support reset.
+
+#### Scenario: State
+
+- **WHEN** the user evaluates two commands in one authorized console
+- **THEN** the second command can read the first command’s definitions
+
+#### Scenario: Reset
+
+- **WHEN** the user resets during evaluation
+- **THEN** the previous session cannot publish further results or share bindings with the new session

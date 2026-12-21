@@ -77,6 +77,7 @@ gpui::actions!(
         ShowJavaScriptConsole,
         ShowPythonConsole,
         ShowClojureConsole,
+        ReinitializeJavaScript,
         ReinitializeJython,
         OpenCodeRepository,
         OpenFTableConverter,
@@ -292,16 +293,18 @@ fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Inpu
     let usage = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "Usage: [--edit-project] [--java-jar PATH] [--audio-root PATH] FILE.blue or FILE.csd. Only enable Java for a trusted project.",
+            "Usage: [--edit-project] [--java-jar PATH] [--javascript] [--audio-root PATH] FILE.blue or FILE.csd. Only enable scripts for a trusted .blue project.",
         )
     };
     let mut edit = false;
     let mut java = None;
+    let mut javascript = false;
     let mut audio_root = None;
     let mut path = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--edit-project") if !edit => edit = true,
+            Some("--javascript") if !javascript => javascript = true,
             Some("--java-jar") if java.is_none() => {
                 let jar = args.next().ok_or_else(usage)?;
                 if jar.is_empty() || jar.to_string_lossy().starts_with("--") {
@@ -326,7 +329,7 @@ fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Inpu
             _ => return Err(usage()),
         }
     }
-    if !edit && java.is_none() && audio_root.is_none() {
+    if !edit && !javascript && java.is_none() && audio_root.is_none() {
         return open_input(path);
     }
     let path = path.ok_or_else(usage)?;
@@ -336,12 +339,13 @@ fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Inpu
     {
         return Err(usage());
     }
-    Ok(Input::from(project::ProjectEditor::with_runtime(
-        std::path::absolute(path)?,
-        edit,
-        java,
-        audio_root,
-    )))
+    let editor =
+        project::ProjectEditor::with_runtime(std::path::absolute(path)?, edit, java, audio_root);
+    Ok(Input::from(if javascript {
+        editor.with_javascript()
+    } else {
+        editor
+    }))
 }
 
 fn startup_input(args: impl Iterator<Item = OsString>) -> std::io::Result<Option<Input>> {

@@ -37,6 +37,8 @@ notice rust/LICENSE-blue-data-MIT Blue-data-MIT.txt
 notice rust/licenses/roxmltree-MIT.txt roxmltree-MIT.txt
 notice rust/licenses/ego-tree-ISC.txt ego-tree-ISC.txt
 notice rust/licenses/foldhash-Zlib.txt foldhash-Zlib.txt
+notice rust/licenses/rquickjs-MIT.txt rquickjs-MIT.txt
+notice rust/licenses/quickjs-ng-MIT.txt quickjs-ng-MIT.txt
 notice rust/licenses/code-repository.txt code-repository.txt
 notice rust/licenses/local-control.txt local-control.txt
 notice rust/licenses/physical-midi-MIT.txt physical-midi-MIT.txt

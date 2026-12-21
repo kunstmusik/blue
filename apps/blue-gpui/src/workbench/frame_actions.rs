@@ -253,7 +253,11 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         ),
         (project.is_some(), Box::new(crate::ImportMidiFile)),
         (
-            owner.can_reset_python(cx),
+            owner.can_reset_console(super::PanelKey::JavaScriptConsole, cx),
+            Box::new(crate::ReinitializeJavaScript),
+        ),
+        (
+            owner.can_reset_console(super::PanelKey::PythonConsole, cx),
             Box::new(crate::ReinitializeJython),
         ),
         (history.is_some(), Box::new(SaveProject)),

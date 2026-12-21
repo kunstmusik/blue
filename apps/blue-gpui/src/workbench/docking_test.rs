@@ -558,6 +558,100 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
     assert_eq!(std::fs::read_to_string(path).unwrap(), SINE);
 }
 
+#[gpui::test]
+#[ignore = "requires the managed engine and paced null PCM"]
+fn authorized_javascript_score_and_instrument_play_through_project_audio(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scripted.blue");
+    std::fs::write(
+        &path,
+        include_str!("../../../../rust/fixtures/scripted.blue"),
+    )
+    .unwrap();
+    let input = crate::parse_input(
+        [
+            "--javascript".into(),
+            "--edit-project".into(),
+            path.into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let (shell, view) = open_input(cx, input);
+    let pcm = dir.path().join("scripted.pcm");
+    let player = server_playback::capture(&shell, view, &pcm);
+    click_transport(view, "blue-play");
+    let (status, log, _) = server_playback::finish(&player, view, 4.5);
+    assert_eq!(status, "Finished", "{log}");
+    let data = std::fs::read(pcm).unwrap();
+    assert_eq!(&data[..8], b"BLUEMAST");
+    let rate = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+    // The initializer runs before score generation. Both scripts must see
+    // counter=2 for this pitch and gain.
+    let samples = data[16..].as_chunks::<16>().0;
+    let mut tone = (0_f64, 0_f64);
+    for (i, frame) in samples[rate / 4..rate / 2].iter().enumerate() {
+        let value = f64::from_le_bytes(frame[..8].try_into().unwrap());
+        let phase = std::f64::consts::TAU * 440. * i as f64 / rate as f64;
+        tone.0 += value * phase.cos();
+        tone.1 += value * phase.sin();
+    }
+    let magnitude = tone.0.hypot(tone.1) * 8. / rate as f64;
+    assert!((magnitude - 0.2).abs() < 0.01, "{magnitude}: {log}");
+}
+
+#[test]
+fn javascript_grant_is_scoped_and_compiles_the_score_and_instrument_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trusted.blue");
+    let xml = include_str!("../../../../rust/fixtures/scripted.blue");
+    std::fs::write(&path, xml).unwrap();
+    let open = |grant: bool| {
+        let mut args = vec!["--edit-project".into()];
+        if grant {
+            args.push("--javascript".into());
+        }
+        args.push(path.clone().into_os_string());
+        let crate::Input::Project(editor) = crate::parse_input(args.into_iter()).unwrap() else {
+            panic!()
+        };
+        editor
+    };
+    let denied = open(false);
+    let (options, doc) = denied.disk_snapshot().unwrap();
+    assert!(!options.javascript);
+    assert!(
+        blue_host::compile(&doc, false, &options)
+            .unwrap_err()
+            .contains("disabled")
+    );
+    let granted = open(true);
+    assert!(granted.javascript_enabled());
+    assert!(granted.csd().is_none());
+    let (options, doc) = granted.disk_snapshot().unwrap();
+    assert!(options.javascript && options.java.is_none() && options.audio_root.is_none());
+    for disk in [false, true] {
+        let text = blue_host::compile(&doc, disk, &options).unwrap();
+        assert!(text.contains("iamp = p5 * 1"), "{text}");
+        assert!(text.contains("i1\t0.0\t2\t440"), "{text}");
+    }
+    let bad = xml.replace(
+        "instrument = 'ifreq",
+        "throw new Error('broken'); instrument = 'ifreq",
+    );
+    std::fs::write(&path, bad).unwrap();
+    let (options, doc) = open(true).disk_snapshot().unwrap();
+    assert!(
+        blue_host::compile(&doc, true, &options)
+            .unwrap_err()
+            .contains("broken")
+    );
+    assert!(!granted.reload_from_disk().unwrap().javascript_enabled());
+    std::fs::write(&path, xml).unwrap();
+    let (options, doc) = open(true).disk_snapshot().unwrap();
+    assert!(blue_host::compile(&doc, true, &options).is_ok());
+}
+
 #[test]
 fn edit_requires_exactly_one_blue_path() {
     for args in [
@@ -566,6 +660,9 @@ fn edit_requires_exactly_one_blue_path() {
         vec!["--audio-root", ".", "--audio-root", ".", "test.blue"],
         vec!["--audio-root", ".", "test.csd"],
         vec!["--audio-root", "Cargo.toml", "test.blue"],
+        vec!["--javascript"],
+        vec!["--javascript", "--javascript", "test.blue"],
+        vec!["--javascript", "test.csd"],
         vec!["--java-jar"],
         vec!["--java-jar", "blue-java.jar", "test.csd"],
         vec!["--java-jar", "--edit-project", "test.blue"],

@@ -637,6 +637,25 @@ impl crate::project::ProjectDocument {
         target: &str,
         host: &'a mut crate::project::CompileHost<'a>,
     ) -> Result<String, CompileError> {
+        self.test_script_score_object(target, &["python", "clojure"], host)
+    }
+
+    /// Generate notes in the caller's isolated JavaScript host for one placement.
+    /// Run only the selected object's marked On Load and score phases.
+    pub fn test_javascript_score_object_with_host<'a>(
+        &self,
+        target: &str,
+        host: &'a mut crate::project::CompileHost<'a>,
+    ) -> Result<String, CompileError> {
+        self.test_script_score_object(target, &["javascript"], host)
+    }
+
+    fn test_script_score_object<'a>(
+        &self,
+        target: &str,
+        languages: &[&str],
+        host: &'a mut crate::project::CompileHost<'a>,
+    ) -> Result<String, CompileError> {
         let (score, object) = self.score_object_for_test(target)?;
         let Content::Script {
             field,
@@ -647,16 +666,16 @@ impl crate::project::ProjectDocument {
         else {
             return Err(CompileError::new(
                 PATH,
-                format!("Java Test is unavailable for {}.", object.kind()),
+                format!("Script Test is unavailable for {}.", object.kind()),
             ));
         };
         let language = render_host::language(field);
-        if !matches!(language, "python" | "clojure") {
+        if !languages.contains(&language) {
             return Err(external_runtime_required(object));
         }
         let mut session = Session {
             callback: Some(host),
-            python_processor: true,
+            python_processor: language != "javascript",
             ..Session::default()
         };
         if *on_load {

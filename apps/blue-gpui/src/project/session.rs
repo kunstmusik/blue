@@ -91,6 +91,7 @@ pub(crate) struct ProjectSession {
     file: ProjectFile,
     source_directory: Option<SourceDirectory>,
     java: Option<blue_host::JavaConfig>,
+    pub(super) javascript: bool,
     pub(super) audio_root: Option<PathBuf>,
     pub(super) transport: Option<Transport>,
     pub(super) markers: Option<MarkerState>,
@@ -179,6 +180,7 @@ impl ProjectSession {
             file,
             source_directory,
             java: None,
+            javascript: false,
             audio_root: None,
             transport: None,
             markers: None,
@@ -291,6 +293,13 @@ impl ProjectSession {
         }
     }
 
+    pub(super) fn authorize_javascript(&mut self) {
+        if self.document().is_some() && self.path().is_some() {
+            self.javascript = true;
+            self.replace_generation(None);
+        }
+    }
+
     pub(super) fn java_enabled(&self) -> bool {
         self.java.is_some()
     }
@@ -300,12 +309,13 @@ impl ProjectSession {
     }
 
     pub(super) fn host_enabled(&self) -> bool {
-        self.java_enabled() || self.audio_root.is_some()
+        self.javascript || self.java_enabled() || self.audio_root.is_some()
     }
 
     pub(super) fn host_options(&self) -> Option<blue_host::Options> {
         self.host_enabled().then(|| blue_host::Options {
             java: self.java.clone(),
+            javascript: self.javascript,
             audio_root: self.audio_root.clone(),
             ..Default::default()
         })
@@ -489,6 +499,7 @@ impl ProjectSession {
         if retargeted {
             self.source_directory = None;
             self.java = None;
+            self.javascript = false;
             self.audio_root = None;
             if !committed {
                 self.replace_generation(None);
@@ -1000,6 +1011,7 @@ mod tests {
         fs::write(&taken, "other").unwrap();
         let mut session =
             ProjectSession::open(file.clone(), true, Some(dir.path().join("java.jar")), None);
+        session.authorize_javascript();
         let original = base(&session);
         session
             .execute(text(&original, "First"), None, || {})
@@ -1026,6 +1038,7 @@ mod tests {
         assert_eq!(session.path(), Some(file.as_path()));
         assert_eq!(session.csd.as_deref(), Some("latest Java CSD"));
         assert!(session.java_enabled());
+        assert!(session.javascript);
         assert!(session.history().unwrap().dirty());
 
         let mut stops = 0;
@@ -1041,6 +1054,7 @@ mod tests {
         assert_eq!(session.path(), Some(copy.as_path()));
         assert_eq!(fs::read_to_string(&copy).unwrap(), xml(&session));
         assert!(!session.java_enabled());
+        assert!(!session.javascript);
         assert_ne!(session.csd.as_deref(), Some("latest Java CSD"));
         assert!(!session.history().unwrap().dirty());
         assert_eq!(base(&session).revision, first.revision);

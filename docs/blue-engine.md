@@ -7,8 +7,10 @@ project through an ordinary Blue Engine server. The project session captures
 the document, revision, range, directory and grants. One cancellable
 [host compilation](../rust/crates/blue-host/src/lib.rs) produces the Score,
 controls, automation, effective clock and optional Mixer bindings. This
-includes Play requests without host grants. Java and local WAV access are
-independent project grants. GPUI has no JavaScript execution.
+includes Play requests without host grants. Java, JavaScript and local WAV access are
+independent project grants. Only use `--javascript` with trusted projects. The
+native host runs a bounded QuickJS VM on a worker, without Node or host APIs.
+This in-process VM shares the application process.
 
 1. [Player](../apps/blue-gpui/src/engine.rs) owns the run. Its background
    worker uses the [native host adapter](../rust/crates/blue-host/src/engine.rs)

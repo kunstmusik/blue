@@ -2,6 +2,7 @@
 use super::{Playback, Workbench, sound_object_editor::Scope};
 use crate::{
     csound,
+    project::ProjectEditor,
     style::{palette, unit},
 };
 use blue_data::project::{
@@ -27,6 +28,7 @@ use std::{
 };
 
 const JAVA_DISABLED: &str = "Java is disabled for this project. Open a trusted project with --java-jar to test this SoundObject.";
+const JAVASCRIPT_DISABLED: &str = "JavaScript is disabled for this project. Open a trusted project with --javascript to test this SoundObject.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditorKind {
@@ -115,14 +117,46 @@ impl Draft {
     }
 }
 
-struct JavaTest {
+#[derive(Clone)]
+pub(super) enum ScriptRuntime {
+    Java(blue_host::JavaConfig),
+    JavaScript,
+}
+
+impl ScriptRuntime {
+    fn granted(
+        language: ScoreScriptLanguage,
+        project: &ProjectEditor,
+    ) -> Result<Self, &'static str> {
+        match language {
+            ScoreScriptLanguage::Python | ScoreScriptLanguage::Clojure => project
+                .java_config()
+                .cloned()
+                .map(Self::Java)
+                .ok_or(JAVA_DISABLED),
+            ScoreScriptLanguage::JavaScript => project
+                .javascript_enabled()
+                .then_some(Self::JavaScript)
+                .ok_or(JAVASCRIPT_DISABLED),
+        }
+    }
+
+    pub(super) fn matches_grant(&self, project: &ProjectEditor) -> bool {
+        match self {
+            Self::Java(config) => project.java_config() == Some(config),
+            Self::JavaScript => project.javascript_enabled(),
+        }
+    }
+}
+
+struct ScriptTest {
     scope: Scope,
-    config: blue_host::JavaConfig,
+    runtime: ScriptRuntime,
 }
 
 struct Run {
     ticket: Arc<AtomicBool>,
-    java: Option<JavaTest>,
+    script: Option<ScriptTest>,
     _closed: Subscription,
 }
 
@@ -143,7 +177,7 @@ struct Job {
     snapshot: ProjectDocument,
     target: String,
     draft: Option<Draft>,
-    java: Option<blue_host::JavaConfig>,
+    runtime: Option<ScriptRuntime>,
     ticket: Arc<AtomicBool>,
 }
 
@@ -158,12 +192,23 @@ impl Job {
                 .submit(operation)
                 .map_err(|error| error.to_string())?;
         }
-        if let Some(config) = self.java {
-            blue_host::test_score_object(&self.snapshot, &self.target, &config, self.ticket)
-        } else {
-            self.snapshot
+        match self.runtime {
+            Some(ScriptRuntime::Java(config)) => {
+                blue_host::test_score_object(&self.snapshot, &self.target, &config, self.ticket)
+            }
+            Some(ScriptRuntime::JavaScript) => blue_host::test_javascript_score_object(
+                &self.snapshot,
+                &self.target,
+                &blue_host::Options {
+                    javascript: true,
+                    cancelled: self.ticket,
+                    ..Default::default()
+                },
+            ),
+            None => self
+                .snapshot
                 .test_score_object(&self.target)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string()),
         }
     }
 }
@@ -187,14 +232,14 @@ impl State {
         self.running
             .borrow()
             .as_ref()
-            .is_some_and(|run| run.java.is_some())
+            .is_some_and(|run| run.script.is_some())
     }
 
     pub(super) fn script_ticket(&self) -> Option<Arc<AtomicBool>> {
         self.running
             .borrow()
             .as_ref()
-            .filter(|run| run.java.is_some())
+            .filter(|run| run.script.is_some())
             .map(|run| run.ticket.clone())
     }
 
@@ -204,13 +249,13 @@ impl State {
 
     pub(super) fn cancel_script_unless(
         &self,
-        keep: impl FnOnce(&Scope, &blue_host::JavaConfig) -> bool,
+        keep: impl FnOnce(&Scope, &ScriptRuntime) -> bool,
     ) -> bool {
         let mut running = self.running.borrow_mut();
         if running
             .as_ref()
-            .and_then(|run| run.java.as_ref())
-            .is_some_and(|java| !keep(&java.scope, &java.config))
+            .and_then(|run| run.script.as_ref())
+            .is_some_and(|script| !keep(&script.scope, &script.runtime))
         {
             running.take();
             true
@@ -338,26 +383,22 @@ impl Workbench {
                 return None;
             }
         };
-        let java = if let Some(scope) = request.scope.as_ref().filter(|scope| {
-            matches!(
-                scope.binding.content,
-                SoundObjectContent::Script {
-                    language: ScoreScriptLanguage::Python | ScoreScriptLanguage::Clojure,
-                    ..
-                }
-            )
-        }) {
+        let script = if let Some(scope) = &request.scope
+            && let SoundObjectContent::Script { language, .. } = &scope.binding.content
+        {
             let Playback::Project(project) = &self.playback else {
                 return None;
             };
-            let Some(config) = project.read(cx).java_config().cloned() else {
-                show(Err(JAVA_DISABLED.into()), state, window, cx);
-                return None;
-            };
-            Some(JavaTest {
-                scope: scope.clone(),
-                config,
-            })
+            match ScriptRuntime::granted(*language, project.read(cx)) {
+                Ok(runtime) => Some(ScriptTest {
+                    scope: scope.clone(),
+                    runtime,
+                }),
+                Err(message) => {
+                    show(Err(message.into()), state, window, cx);
+                    return None;
+                }
+            }
         } else {
             None
         };
@@ -367,7 +408,7 @@ impl Workbench {
             snapshot,
             target: request.target.clone(),
             draft: draft.clone(),
-            java: java.as_ref().map(|java| java.config.clone()),
+            runtime: script.as_ref().map(|script| script.runtime.clone()),
             ticket: ticket.clone(),
         };
         let completion = Completion {
@@ -388,7 +429,7 @@ impl Workbench {
         });
         state.running.replace(Some(Run {
             ticket,
-            java,
+            script,
             _closed: closed,
         }));
         if state.script_running() {
@@ -411,12 +452,12 @@ impl Workbench {
         let Some(run) = state.retire(&completion.ticket) else {
             return;
         };
-        if run.java.is_some() {
+        if run.script.is_some() {
             panel.sound_object.update(cx, |_, cx| cx.notify());
         }
-        let same_grant = run.java.as_ref().is_none_or(|java| {
+        let same_grant = run.script.as_ref().is_none_or(|script| {
             matches!(&self.playback, Playback::Project(project)
-                if project.read(cx).java_config() == Some(&java.config))
+                if script.runtime.matches_grant(project.read(cx)))
         });
         if !run.ticket.load(Ordering::Acquire)
             && same_grant

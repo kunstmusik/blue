@@ -107,7 +107,7 @@ An explicit native verification run SHALL start a separate compatible server, pl
 
 ### Requirement: Authorized compilation for project playback
 
-A desktop Play request SHALL prepare the ordinary Score, runtime parameter bindings and requested meter bindings from the same committed project and authorized host session. Existing Java and audio grants MUST remain independent and project-scoped. The desktop MUST NOT gain JavaScript access.
+A desktop Play request SHALL prepare the ordinary Score, runtime parameter bindings and requested meter bindings from the same committed project and authorized host session. Java, JavaScript and audio grants MUST remain independent and project-scoped. Desktop JavaScript MUST require an explicit grant and use a bounded, cancellable native session without access to host services.
 
 #### Scenario: Play without host services or meters
 
@@ -186,3 +186,31 @@ Blue SHALL evaluate only the selected Python or Clojure object and its enabled O
 
 - **WHEN** a project has no Java grant
 - **THEN** no helper starts and Test provides a diagnostic
+
+### Requirement: Bounded project JavaScript sessions
+
+Blue SHALL require a separate explicit JavaScript grant for a trusted project and isolate the native VM from host services.
+
+#### Scenario: No implicit authorization
+
+- **WHEN** a project is opened normally or only Java or local audio was granted
+- **THEN** no JavaScript runs
+
+#### Scenario: Exhaustion
+
+- **WHEN** a script exceeds a limit or the request is cancelled
+- **THEN** the operation fails without publishing a partial program and the next fresh session works
+
+### Requirement: JavaScript instrument compilation in desktop projects
+
+Blue SHALL compile the enabled JavaScript instrument in the authorized project session and preserve its generated orchestra text.
+
+#### Scenario: Generated orchestra
+
+- **WHEN** a granted instrument emits orchestra code
+- **THEN** the desktop compile uses the result in the selected instrument
+
+#### Scenario: Failure
+
+- **WHEN** instrument generation fails
+- **THEN** the user gets a diagnostic and the previous result cannot play

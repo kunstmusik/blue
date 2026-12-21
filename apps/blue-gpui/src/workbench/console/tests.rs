@@ -1,13 +1,18 @@
-use super::{Console, HISTORY_LIMIT, History, Language, NO_JAVA, NO_JAVASCRIPT, Worker};
+use super::{
+    Console, ConsoleWorker, HISTORY_LIMIT, History, Kind, Language, NO_JAVA, NO_JAVASCRIPT,
+};
 use crate::project::ProjectEditor;
 use crate::test_support::{SINE, init};
-use blue_host::ConsoleLanguage;
 use gpui_kit as gpui;
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Entity, Focusable as _, TestAppContext, VisualTestContext,
-    component::input::Paste, px, size,
+    AppContext as _, ClipboardItem, Entity, Focusable as _, Modifiers, TestAppContext,
+    VisualTestContext, component::input::Paste, px, size,
 };
-use std::sync::atomic::Ordering;
+use std::{
+    sync::atomic::Ordering,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn history_preserves_unsent_draft_and_bounds_retained_commands() {
@@ -36,16 +41,24 @@ fn history_preserves_unsent_draft_and_bounds_retained_commands() {
 fn open_console(
     cx: &mut TestAppContext,
     language: Language,
-    grant: bool,
+    java: bool,
+    javascript: bool,
 ) -> (tempfile::TempDir, Entity<Console>, VisualTestContext) {
     init(cx);
     let directory = tempfile::tempdir().unwrap();
     let project = directory.path().join("console.blue");
     std::fs::write(&project, SINE).unwrap();
-    let jar = grant.then(|| directory.path().join("unused.jar"));
+    let jar = java.then(|| directory.path().join("unused.jar"));
     let mut console = None;
     let handle = cx.open_window(size(px(620.), px(200.)), |window, cx| {
-        let project = cx.new(|_| ProjectEditor::with_runtime(project, true, jar, None));
+        let project = cx.new(|_| {
+            let editor = ProjectEditor::with_runtime(project, true, jar, None);
+            if javascript {
+                editor.with_javascript()
+            } else {
+                editor
+            }
+        });
         let view = cx.new(|cx| Console::new(language, project, window, cx));
         view.update(cx, |view, cx| {
             view.set_host(Some(window.window_handle()), cx)
@@ -59,15 +72,13 @@ fn open_console(
 }
 
 #[gpui::test]
-fn javascript_with_a_java_grant_and_python_without_one_do_not_start_workers(
-    cx: &mut TestAppContext,
-) {
-    for (language, grant, diagnostic) in [
-        (Language::JavaScript, true, NO_JAVASCRIPT),
-        (Language::Python, false, NO_JAVA),
-        (Language::Clojure, false, NO_JAVA),
+fn a_grant_for_one_language_does_not_start_another_console_worker(cx: &mut TestAppContext) {
+    for (language, java, javascript, diagnostic) in [
+        (Language::JavaScript, true, false, NO_JAVASCRIPT),
+        (Language::Python, false, true, NO_JAVA),
+        (Language::Clojure, false, true, NO_JAVA),
     ] {
-        let (_directory, console, mut frame) = open_console(cx, language, grant);
+        let (_directory, console, mut frame) = open_console(cx, language, java, javascript);
         frame.update(|window, cx| {
             console.update(cx, |view, cx| {
                 assert_eq!(view.unavailable(), Some(diagnostic));
@@ -85,15 +96,15 @@ fn javascript_with_a_java_grant_and_python_without_one_do_not_start_workers(
 
 #[gpui::test]
 fn detached_reply_is_ignored_and_reopen_starts_clean(cx: &mut TestAppContext) {
-    let (_directory, console, mut frame) = open_console(cx, Language::Python, true);
+    let (_directory, console, mut frame) = open_console(cx, Language::Python, true, false);
     frame.update(|window, cx| {
         console.update(cx, |view, cx| {
             assert!(view.worker.is_none());
-            let config = view.scope.as_ref().unwrap().java.clone().unwrap();
+            let grant = view.scope.as_ref().unwrap().grant.clone().unwrap();
             // Create an idle worker with no script submitted, then drive its
             // completion seam to deterministically simulate delayed delivery.
-            let worker = Worker::new(ConsoleLanguage::Python, config).unwrap();
-            let ticket = worker.cancel.clone();
+            let worker = ConsoleWorker::start(grant).unwrap();
+            let ticket = worker.ticket().clone();
             view.worker = Some(worker);
             view.busy = true;
             view.input
@@ -131,7 +142,7 @@ fn pasted_commands_preserve_source_through_enter_and_history(cx: &mut TestAppCon
     const PASTED: &str = "# café\r\nif True:\r\n\tprint('indent')";
     const NEXT_LINE: &str = "print('next')";
     const DRAFT: &str = "print('draft')";
-    let (_directory, console, mut frame) = open_console(cx, Language::Python, true);
+    let (_directory, console, mut frame) = open_console(cx, Language::Python, true, false);
     frame.update(|window, cx| {
         window.focus(&console.focus_handle(cx), cx);
         cx.write_to_clipboard(ClipboardItem::new_string(PASTED.into()));
@@ -174,4 +185,158 @@ fn pasted_commands_preserve_source_through_enter_and_history(cx: &mut TestAppCon
     });
     frame.simulate_keystrokes("down");
     frame.update(|_, cx| assert_eq!(console.read(cx).input.read(cx).text(), DRAFT));
+}
+
+fn submit_javascript(console: &Entity<Console>, frame: &mut VisualTestContext, code: &str) {
+    frame.update(|window, cx| {
+        console.update(cx, |view, cx| {
+            assert_eq!(view.unavailable(), None);
+            view.input
+                .update(cx, |input, cx| input.set_value(code, window, cx));
+            view.submit(window, cx);
+            assert!(view.busy);
+        });
+    });
+}
+
+fn wait_for_javascript(console: &Entity<Console>, frame: &mut VisualTestContext) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while frame.update(|_, cx| console.read(cx).busy) {
+        assert!(
+            Instant::now() < deadline,
+            "JavaScript console response timed out"
+        );
+        thread::yield_now();
+        frame.executor().advance_clock(Duration::from_millis(25));
+        frame.run_until_parked();
+    }
+}
+
+fn rendered_line(console: &Console, kind: Kind, text: &str) -> bool {
+    console.transcript.iter().any(|(line_kind, line)| {
+        std::mem::discriminant(line_kind) == std::mem::discriminant(&kind) && line.as_ref() == text
+    })
+}
+
+#[gpui::test]
+fn javascript_console_keeps_definitions_and_output_inside_the_granted_panel(
+    cx: &mut TestAppContext,
+) {
+    let (dir, console, mut frame) = open_console(cx, Language::JavaScript, false, true);
+    let (_other_dir, other, mut other_frame) = open_console(cx, Language::JavaScript, false, true);
+    frame.update(|_, cx| assert!(console.read(cx).worker.is_none()));
+    submit_javascript(
+        &console,
+        &mut frame,
+        "let pitch = 440; print('created'); console.warn('warning'); pitch",
+    );
+    wait_for_javascript(&console, &mut frame);
+    frame.update(|_, cx| {
+        let console = console.read(cx);
+        assert!(rendered_line(console, Kind::Output, "created"));
+        assert!(rendered_line(console, Kind::Error, "warning"));
+        assert!(rendered_line(console, Kind::Output, "440"));
+    });
+
+    submit_javascript(&console, &mut frame, "pitch + 220");
+    wait_for_javascript(&console, &mut frame);
+    submit_javascript(&other, &mut other_frame, "typeof pitch");
+    wait_for_javascript(&other, &mut other_frame);
+    frame.update(|_, cx| {
+        let primary = console.read(cx);
+        assert!(rendered_line(primary, Kind::Output, "660"));
+        assert!(rendered_line(other.read(cx), Kind::Output, "undefined"));
+        assert!(!primary.project.read(cx).history().unwrap().dirty());
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("console.blue")).unwrap(),
+        SINE
+    );
+}
+
+#[gpui::test]
+fn javascript_console_reset_retires_an_active_evaluation_and_uses_a_fresh_session(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, console, mut frame) = open_console(cx, Language::JavaScript, false, true);
+    submit_javascript(&console, &mut frame, "var oldValue = 7");
+    wait_for_javascript(&console, &mut frame);
+    submit_javascript(
+        &console,
+        &mut frame,
+        "console.log('result from the retired worker'); while (true) {}",
+    );
+    let old = frame.update(|_, cx| console.read(cx).worker.as_ref().unwrap().ticket().clone());
+    let reset = frame.debug_bounds("repl-reset").unwrap();
+    frame.simulate_click(reset.center(), Modifiers::default());
+    frame.run_until_parked();
+    assert!(old.load(Ordering::Acquire));
+    frame.update(|_, cx| {
+        let view = console.read(cx);
+        assert!(!view.busy);
+        assert!(view.worker.is_none());
+    });
+
+    submit_javascript(&console, &mut frame, "typeof oldValue");
+    frame.update(|_, cx| {
+        console.update(cx, |view, cx| {
+            let current = view.worker.as_ref().unwrap().ticket().clone();
+            view.complete(&old, Err("late JavaScript response".into()), cx);
+            assert!(std::sync::Arc::ptr_eq(
+                &current,
+                view.worker.as_ref().unwrap().ticket()
+            ));
+        });
+    });
+    wait_for_javascript(&console, &mut frame);
+    frame.update(|_, cx| {
+        let view = console.read(cx);
+        assert!(rendered_line(view, Kind::Output, "undefined"));
+        assert!(!rendered_line(
+            view,
+            Kind::Error,
+            "late JavaScript response"
+        ));
+        assert!(!rendered_line(
+            view,
+            Kind::Output,
+            "result from the retired worker"
+        ));
+    });
+}
+
+#[gpui::test]
+fn reopening_without_javascript_grant_clears_the_console_and_ignores_pending_results(
+    cx: &mut TestAppContext,
+) {
+    let (dir, console, mut frame) = open_console(cx, Language::JavaScript, false, true);
+    let path = dir.path().join("console.blue");
+    submit_javascript(&console, &mut frame, "var oldValue = 7; while (true) {}");
+    let old = frame.update(|_, cx| {
+        let view = console.read(cx);
+        let project = view.project.clone();
+        let old = view.worker.as_ref().unwrap().ticket().clone();
+        project.update(cx, |project, cx| {
+            *project = ProjectEditor::with_runtime(path, true, None, None);
+            cx.notify();
+        });
+        old
+    });
+    frame.run_until_parked();
+    frame.update(|window, cx| {
+        console.update(cx, |view, cx| {
+            assert!(old.load(Ordering::Acquire));
+            assert_eq!(view.unavailable(), Some(NO_JAVASCRIPT));
+            assert!(view.worker.is_none());
+            assert!(!view.busy);
+            assert!(view.history.commands.is_empty());
+            assert!(view.transcript.is_empty());
+            view.complete(&old, Err("stale".into()), cx);
+            view.input
+                .update(cx, |input, cx| input.set_value("1 + 1", window, cx));
+            view.submit(window, cx);
+            assert!(view.worker.is_none());
+            assert!(view.transcript.is_empty());
+        });
+    });
 }

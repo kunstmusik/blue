@@ -5,6 +5,8 @@ pub mod code_repository;
 pub mod engine;
 pub mod file_manager;
 mod java;
+#[cfg(feature = "javascript")]
+mod javascript;
 pub mod libraries;
 #[cfg(feature = "local-control")]
 pub mod mcp;
@@ -23,15 +25,13 @@ pub use java::{
     ConsoleEvaluation, ConsoleLanguage, JavaConfig, JavaConsole, test_python_instrument,
     test_score_object,
 };
+#[cfg(feature = "javascript")]
+pub use javascript::{JavaScriptConsole, test_javascript_instrument, test_javascript_score_object};
 pub use media::{
     AUDIO_PREVIEW_WAV, AudioPreview, AudioWaveform, PreparedTrackMedia, TrackAudioFile,
     TrackMediaPreparationError, observe_audio, prepare_audio_preview, prepare_track_media,
     read_track_waveform, select_track_audio,
 };
-#[cfg(feature = "javascript")]
-use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};
-#[cfg(feature = "javascript")]
-use std::time::Instant;
 use std::{
     collections::HashMap,
     fs::File,
@@ -169,7 +169,7 @@ fn generate<T>(
 ) -> Result<T, String> {
     options.check()?;
     #[cfg(feature = "javascript")]
-    let mut js = None;
+    let mut js = javascript::Session::default();
     let mut java = java::Session::default();
     let result = compile(
         options.java.is_some(),
@@ -178,23 +178,8 @@ fn generate<T>(
             options.check()?;
             match request {
                 #[cfg(feature = "javascript")]
-                HostRequest::Script {
-                    language,
-                    phase,
-                    code,
-                    duration,
-                    ..
-                } if language == "javascript" => {
-                    if !options.javascript {
-                        return Err("JavaScript disabled".into());
-                    }
-                    let session = match &js {
-                        Some(session) => session,
-                        None => js.insert(JavaScript::new().map_err(|e| e.to_string())?),
-                    };
-                    session
-                        .run(&phase, code, duration, options)
-                        .map(|text| HostReply::Text { text })
+                request if matches!(&request, HostRequest::Script { language, .. } if language == "javascript") => {
+                    js.resolve(request, options)
                 }
                 HostRequest::Audio { path } => media.audio(&path, options),
                 request => java.resolve(doc, request, options.java.as_ref(), &options.cancelled),
@@ -204,65 +189,6 @@ fn generate<T>(
     drop(java);
     options.check()?;
     result.map_err(|e| e.to_string())
-}
-
-#[cfg(feature = "javascript")]
-struct JavaScript {
-    context: Context,
-    runtime: Runtime,
-}
-
-#[cfg(feature = "javascript")]
-impl JavaScript {
-    fn new() -> rquickjs::Result<Self> {
-        let runtime = Runtime::new()?;
-        runtime.set_memory_limit(64 * 1024 * 1024);
-        // Standard language intrinsics only. Never install a module loader or host globals.
-        let context = Context::full(&runtime)?;
-        Ok(Self { context, runtime })
-    }
-
-    fn run(
-        &self,
-        phase: &str,
-        code: String,
-        duration: f64,
-        options: &Options,
-    ) -> Result<String, String> {
-        let deadline = Instant::now() + options.timeout.min(MAX_TIME);
-        let cancelled = options.cancelled.clone();
-        self.runtime.set_interrupt_handler(Some(Box::new(move || {
-            cancelled.load(Ordering::Acquire) || Instant::now() >= deadline
-        })));
-        let result = self.context.with(|ctx| {
-            let (name, setup) = if phase == "instrument" {
-                ("instrument", "var instrument = '';".to_owned())
-            } else {
-                (
-                    "score",
-                    format!("var blueDuration = {duration}; var score = '';"),
-                )
-            };
-            for source in [setup, code] {
-                let mut eval = EvalOptions::default();
-                eval.strict = false;
-                ctx.eval_with_options::<(), _>(source, eval)
-                    .catch(&ctx)
-                    .map_err(|e| e.to_string())?;
-            }
-            ctx.globals()
-                .get::<_, Option<Coerced<String>>>(name)
-                .catch(&ctx)
-                .map(|value| value.map_or_else(String::new, |s| s.0))
-                .map_err(|e| e.to_string())
-        });
-        self.runtime.set_interrupt_handler(None);
-        options.check()?;
-        if Instant::now() >= deadline {
-            return Err("JavaScript timed out".into());
-        }
-        result
-    }
 }
 
 fn resolve_audio_path(root: &Path, path: impl AsRef<Path>) -> io::Result<PathBuf> {

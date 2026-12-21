@@ -592,7 +592,7 @@ open a trusted project with `--edit-project --java-jar /path/to/blue-java.jar`.
 Submitted code runs with your account's permissions. Each console has its own
 interpreter. Enter runs the command, Shift+Enter starts another line, and
 Up/Down browse history. Closing the panel or moving it to another window
-retires the interpreter. JavaScript execution is disabled.
+retires the interpreter. For JavaScript, use the [independent JavaScript grant](#play-a-trusted-javascript-project).
 
 ### Set application defaults
 
@@ -763,8 +763,7 @@ Choose **+ Add → Python Instrument** or **JavaScript Instrument** to author
 script source. Each has local **UDO**, **Global Orc**, **Global Sco** and
 **Comments** tabs. Opening, changing or transferring an instrument does
 not run its code. For a trusted Python instrument, see [Test and Java playback](#play-a-trusted-java-project).
-JavaScript generation requires an external host such as the
-[opt-in Rust CLI](../../rust/README.md#trusted-java-projects).
+[JavaScript generation](#play-a-trusted-javascript-project) shares the current compile’s interpreter with the score.
 
 Use **+ Add → BlueX7** to create a DX7 voice. Choose **Voice & Global** for the
 algorithm and operator switches, **Operators** or **Pitch Envelope** for envelopes,
@@ -1074,6 +1073,20 @@ processing remain unsupported.
 
 With audio access enabled, a single fixed-tempo Track clip can use a prepared reader for an authorized mono or stereo WAV up to 64 MiB. Blue checks the file again before playback. If it changes during preparation, press Play again to use the new recording. Live Mixer controls and meters continue to use ordinary playback.
 
+## Play a trusted JavaScript project
+
+For a trusted file, launch from the repository root with
+
+```sh
+pnpm rust:ui --edit-project --javascript /path/to/trusted.blue
+```
+
+The grant applies only to this project. It is never saved. Revert, opening another file, or saving under a new path clears it. Omit `--edit-project` for read-only playback. Java and audio access require separate grants. Blue uses an in-process QuickJS interpreter, so only enable it for trusted code. Csound receives the generated text during rendering.
+
+Each compile starts fresh and shares definitions between initialization, score and instruments. **Test** in a JavaScript SoundObject runs only its current draft, including its enabled Process on Load, in a separate fresh interpreter. Select **Window → REPL → JavaScript Console** to keep definitions between commands. **Script → Reinitialize JavaScript Interpreter** resets the active project’s open console. Cancel retires its worker.
+
+JavaScript runs synchronously without Node, project globals, a module loader or host APIs. Queued Promise jobs are unsupported. Limits include 64 MiB of VM heap, a 256 KiB stack, 1 MiB per source or result, 16 MiB of combined generated text and at most 15 seconds per evaluation. The console accepts commands up to 16 KiB.
+
 ## Play a trusted Java project
 
 With Java 17+ and Maven installed, build Blue's separate helper. Enable it for one trusted project from the repository root.
@@ -1096,7 +1109,7 @@ In the Python instrument editor, **Test** or **Cmd/Ctrl+T** evaluates
 the current body with the same per-project Java grant. The result opens
 as read-only Csound text. Each Test starts a fresh helper, so project
 on-load definitions are unavailable in the preview. Cancel stops the
-helper and discards its result. JavaScript execution is unavailable.
+helper and discards its result.
 
 ## Perform with Blue Live
 

@@ -1,4 +1,12 @@
 <!-- Sync Impact Report
+6.1.0 to 7.0.0, 2026-12-20. The owner approved replacing Principle IV’s
+blanket desktop JavaScript prohibition so trusted projects can use scripted
+music and the console. Require an independent grant, bounded native VM
+and cancellation. No Node or external commands. Synchronized the OpenSpec
+configuration, host contract, contributor guidance and playback documentation.
+-->
+
+<!-- Sync Impact Report
 6.0.0 to 6.1.0, 2026-12-20. Principle IV now covers qualified ordinary
 server playback so GPUI can perform authored automation and report progress,
 completion and Mixer readings from the same committed snapshot. The expanded
@@ -109,8 +117,11 @@ plan.
 The GPUI host MUST own playback, temporary files and cleanup. Project Play MUST
 prepare the ordinary Score, initial controls, authored automation, playback clock
 and requested meter bindings from one committed snapshot in one cancellable compile
-session. Java and local audio grants MUST remain explicit, independent and scoped
-to the project. GPUI MUST NOT enable JavaScript execution. Native and JS execution
+session. Java, JavaScript and local audio grants MUST remain explicit, independent
+and scoped to the project. Desktop JavaScript MUST run only for a trusted project
+with its own grant, in an isolated native VM without a module loader, host services
+or Node. Bound time, input, output, heap and stack, support cancellation and retire
+stale sessions. This grants no external command access. Native and JS execution
 adapters own their per-compile sessions, capability checks and cancellation.
 
 For supported project playback, the GPUI host MUST launch and verify ownership
@@ -338,4 +349,4 @@ Code review MUST treat an unexplained MUST violation as blocking. A necessary ex
 documented in the change design with the rejected compliant alternative and
 MUST receive explicit project-owner approval.
 
-**Version**: 6.1.0 | **Ratified**: 2026-04-11 | **Last Amended**: 2026-12-20
+**Version**: 7.0.0 | **Ratified**: 2026-04-11 | **Last Amended**: 2026-12-20

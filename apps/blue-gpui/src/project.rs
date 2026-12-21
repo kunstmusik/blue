@@ -252,6 +252,15 @@ impl ProjectEditor {
         window.set_document_path(self.path());
     }
 
+    pub(crate) fn with_javascript(mut self) -> Self {
+        self.session.authorize_javascript();
+        self
+    }
+
+    pub(crate) fn javascript_enabled(&self) -> bool {
+        self.session.javascript
+    }
+
     pub fn java_enabled(&self) -> bool {
         self.session.java_enabled()
     }

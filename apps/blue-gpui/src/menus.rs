@@ -115,10 +115,13 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 10] {
             MenuItem::action("Edit Tempo Map…", crate::EditTempoMap),
             MenuItem::action("Edit Time Signature Map…", crate::EditMeterMap),
         ]),
-        Menu::new("Script").items([MenuItem::action(
-            "Reinitialize Jython Interpreter",
-            crate::ReinitializeJython,
-        )]),
+        Menu::new("Script").items([
+            MenuItem::action(
+                "Reinitialize JavaScript Interpreter",
+                crate::ReinitializeJavaScript,
+            ),
+            MenuItem::action("Reinitialize Jython Interpreter", crate::ReinitializeJython),
+        ]),
         Menu::new("Tools").items([
             MenuItem::action("Code Repository Editor", crate::OpenCodeRepository),
             MenuItem::action("Effects Library", crate::OpenEffectsLibrary),

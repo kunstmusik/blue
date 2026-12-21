@@ -1,4 +1,4 @@
-use super::{Completion, Draft, EditorKind, Job, Playback, Request, Workbench};
+use super::{Completion, Draft, EditorKind, Job, Playback, Request, ScriptRuntime, Workbench};
 use crate::{
     Input,
     project::ProjectEditor,
@@ -141,6 +141,12 @@ fn scripts() -> String {
           <startTime type="BEATS"><csoundBeats>2</csoundBeats></startTime>
           <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
           <clojureCode>(def score "i1 0 1 550")</clojureCode>
+        </soundObject>
+        <soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="false">
+          <name>Sine Phrase</name>
+          <startTime type="BEATS"><csoundBeats>3</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+          <javaScriptCode>score = 'i1 0 1 660';</javaScriptCode>
         </soundObject></soundLayer>"#,
     )
 }
@@ -149,16 +155,27 @@ fn open_script_score(
     cx: &mut TestAppContext,
     java: bool,
 ) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
+    open_script_score_with_grants(cx, java, false)
+}
+
+fn open_script_score_with_grants(
+    cx: &mut TestAppContext,
+    java: bool,
+    javascript: bool,
+) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
     init(cx);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scripts.blue");
     fs::write(&path, scripts()).unwrap();
     // The state-machine tests replace only the worker's response.
     let jar = java.then(|| dir.path().join("unused.jar"));
-    let (shell, mut view) = open(
-        cx,
-        Input::from(ProjectEditor::with_runtime(path, true, jar, None)),
-    );
+    let project = ProjectEditor::with_runtime(path, true, jar, None);
+    let project = if javascript {
+        project.with_javascript()
+    } else {
+        project
+    };
+    let (shell, mut view) = open(cx, Input::from(project));
     view.simulate_resize(size(px(1300.), px(920.)));
     view.update(|window, _| window.activate_window());
     view.run_until_parked();
@@ -202,6 +219,78 @@ fn java_disabled_score_test_reports_the_grant_and_keeps_the_project_clean(cx: &m
 }
 
 #[gpui::test]
+fn java_grant_does_not_enable_javascript_test(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_script_score(cx, true);
+    click(&mut view, "timeline-block-0-0-2");
+    click(&mut view, "score-script-test");
+    view.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        let owner = shell.read(cx);
+        let preview = &owner.score_panel().unwrap().score_test;
+        let text = preview.editor.borrow().as_ref().unwrap().upgrade().unwrap();
+        assert_eq!(text.read(cx).value().as_ref(), super::JAVASCRIPT_DISABLED);
+        assert!(!preview.script_running());
+        assert!(!owner.player.read(cx).active());
+    });
+}
+
+#[gpui::test]
+fn javascript_test_runs_the_current_draft_in_fresh_sessions(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_script_score_with_grants(cx, false, true);
+    click(&mut view, "timeline-block-0-0-2");
+    click(&mut view, "sound-object-script");
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("globalThis.runs = (globalThis.runs || 0) + 1;\nscore = 'i1 0 ' + blueDuration + ' ' + (776 + runs);");
+    view.run_until_parked();
+    click(&mut view, "score-script-process-on-load");
+    for _ in 0..2 {
+        click(&mut view, "score-script-test");
+        view.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            let owner = shell.read(cx);
+            let preview = &owner.score_panel().unwrap().score_test;
+            let output = preview.editor.borrow().as_ref().unwrap().upgrade().unwrap();
+            assert_eq!(output.read(cx).value().as_ref(), "i1\t3.0\t1\t778");
+            let Playback::Project(project) = &owner.playback else {
+                panic!("expected a project");
+            };
+            let project = project.read(cx);
+            assert!(project.java_config().is_none());
+            assert_eq!(project.history().unwrap().document().revision(), 0);
+            assert!(!project.history().unwrap().dirty());
+            assert!(owner.sound_object_draft(cx));
+            assert!(!owner.player.read(cx).active());
+        });
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn stale_javascript_completion_cannot_replace_the_next_test(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_script_score_with_grants(cx, false, true);
+    click(&mut view, "timeline-block-0-0-2");
+    let (job, stale) = begin_script_test(&mut view, &shell);
+    assert!(matches!(job.runtime, Some(ScriptRuntime::JavaScript)));
+    view.run_until_parked();
+    click(&mut view, "score-script-test");
+    assert!(stale.ticket.load(Ordering::Acquire));
+    let (_, current) = begin_script_test(&mut view, &shell);
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.complete_score_test(&stale, Ok("stale".into()), window, cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(!current.ticket.load(Ordering::Acquire));
+            assert!(owner.score_panel().unwrap().score_test.script_running());
+        });
+    });
+}
+
+#[gpui::test]
 fn script_test_retires_previous_draft_and_does_not_commit_current_draft(cx: &mut TestAppContext) {
     let (dir, shell, mut view) = open_script_score(cx, true);
     let (old_job, old) = begin_script_test(&mut view, &shell);
@@ -221,7 +310,10 @@ fn script_test_retires_previous_draft_and_does_not_commit_current_draft(cx: &mut
     assert!(old.ticket.load(Ordering::Acquire));
     click(&mut view, "score-script-process-on-load");
     let (job, current) = begin_script_test(&mut view, &shell);
-    assert_eq!(job.java.as_ref().unwrap().project_dir, dir.path());
+    let Some(ScriptRuntime::Java(config)) = &job.runtime else {
+        panic!("expected a Java Test");
+    };
+    assert_eq!(config.project_dir, dir.path());
     let Some(Draft::SoundObject(patch)) = &job.draft else {
         panic!("expected the script draft");
     };

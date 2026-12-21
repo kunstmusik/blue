@@ -7,7 +7,7 @@ mod view;
 mod worker;
 
 use crate::project::ProjectEditor;
-use blue_host::{ConsoleLanguage, JavaConfig};
+use blue_host::{ConsoleLanguage, JavaConfig, JavaScriptConsole, Options};
 use gpui_kit::{
     component::{
         WindowExt,
@@ -20,7 +20,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::TryRecvError,
+        mpsc::{Receiver, TryRecvError},
     },
     time::Duration,
 };
@@ -31,7 +31,8 @@ const HISTORY_LIMIT: usize = 100;
 const TRANSCRIPT_LIMIT: usize = 256;
 const NO_JAVA: &str =
     "Open a trusted project with --edit-project and --java-jar to enable this console.";
-const NO_JAVASCRIPT: &str = "JavaScript execution is disabled in Blue GPUI.";
+const NO_JAVASCRIPT: &str =
+    "Open a trusted project with --edit-project and --javascript to enable this console.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Language {
@@ -58,18 +59,78 @@ impl Language {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum Grant {
+    JavaScript,
+    Java(ConsoleLanguage, JavaConfig),
+}
+
 #[derive(PartialEq, Eq)]
 struct Scope {
     document: String,
-    java: Option<JavaConfig>,
+    grant: Option<Grant>,
 }
 
 impl Scope {
-    fn capture(project: &ProjectEditor) -> Option<Self> {
-        Some(Self {
-            document: project.transport()?.patch.document.clone(),
-            java: project.java_config().cloned(),
-        })
+    fn capture(project: &ProjectEditor, language: Language) -> Option<Self> {
+        let document = project.transport()?.patch.document.clone();
+        let grant = match language.native() {
+            Some(language) => project
+                .java_config()
+                .cloned()
+                .map(|config| Grant::Java(language, config)),
+            None => project.javascript_enabled().then_some(Grant::JavaScript),
+        };
+        Some(Self { document, grant })
+    }
+}
+
+enum ConsoleWorker {
+    Java(Worker),
+    JavaScript {
+        runtime: JavaScriptConsole,
+        ticket: Arc<AtomicBool>,
+    },
+}
+
+impl ConsoleWorker {
+    fn start(grant: Grant) -> Result<Self, String> {
+        match grant {
+            Grant::Java(language, config) => Worker::new(language, config).map(Self::Java),
+            Grant::JavaScript => {
+                let ticket = Arc::default();
+                let runtime = JavaScriptConsole::start(&Options {
+                    javascript: true,
+                    cancelled: Arc::clone(&ticket),
+                    ..Options::default()
+                })?;
+                Ok(Self::JavaScript { runtime, ticket })
+            }
+        }
+    }
+
+    fn ticket(&self) -> &Arc<AtomicBool> {
+        match self {
+            Self::Java(worker) => &worker.cancel,
+            Self::JavaScript { ticket, .. } => ticket,
+        }
+    }
+
+    fn submit(&self, code: String) -> Result<Receiver<Evaluation>, String> {
+        match self {
+            Self::Java(worker) => worker.submit(code),
+            Self::JavaScript { runtime, .. } => runtime.submit(code),
+        }
+    }
+}
+
+impl Drop for ConsoleWorker {
+    fn drop(&mut self) {
+        if let Self::JavaScript { ticket, .. } = self {
+            // Stop polling this panel's response and interrupt its worker.
+            // The VM is disposed by the native worker, never on the UI thread.
+            ticket.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -128,7 +189,7 @@ pub(super) struct Console {
     history: History,
     host: Option<AnyWindowHandle>,
     pending_clear: bool,
-    worker: Option<Worker>,
+    worker: Option<ConsoleWorker>,
     busy: bool,
     failed: bool,
     _subscriptions: [Subscription; 3],
@@ -146,7 +207,7 @@ impl Console {
                 .auto_grow(1, 6)
                 .submit_on_enter(true)
                 .placeholder(match language {
-                    Language::JavaScript => "",
+                    Language::JavaScript => "Try 1 + 1",
                     Language::Python => "Try print(blueProjectDir)",
                     Language::Clojure => "Try (+ 1 1)",
                 })
@@ -170,7 +231,7 @@ impl Console {
             }
         });
         let project_changed = cx.observe(&project, |this, _, cx| this.refresh_project(cx));
-        let scope = Scope::capture(project.read(cx));
+        let scope = Scope::capture(project.read(cx), language);
         let title = project_title(project.read(cx));
         Self {
             language,
@@ -210,6 +271,7 @@ impl Console {
     }
 
     pub(super) fn reset(&mut self, cx: &mut Context<Self>) {
+        self.refresh_project(cx);
         if self.host.is_none() || self.unavailable().is_some() {
             return;
         }
@@ -223,7 +285,7 @@ impl Console {
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
-        let scope = Scope::capture(project);
+        let scope = Scope::capture(project, self.language);
         let title = project_title(project);
         if self.scope != scope {
             self.retire();
@@ -273,19 +335,11 @@ impl Console {
     }
 
     pub(super) fn unavailable(&self) -> Option<&'static str> {
-        if self.language.native().is_none() {
-            Some(NO_JAVASCRIPT)
-        } else if self.scope.is_none() {
-            Some("No project loaded.")
-        } else if self
-            .scope
-            .as_ref()
-            .and_then(|scope| scope.java.as_ref())
-            .is_none()
-        {
-            Some(NO_JAVA)
-        } else {
-            None
+        match &self.scope {
+            None => Some("No project loaded."),
+            Some(scope) if scope.grant.is_some() => None,
+            Some(_) if self.language == Language::JavaScript => Some(NO_JAVASCRIPT),
+            Some(_) => Some(NO_JAVA),
         }
     }
 
@@ -335,10 +389,7 @@ impl Console {
         {
             return;
         }
-        let Some(language) = self.language.native() else {
-            return;
-        };
-        let Some(config) = self.scope.as_ref().and_then(|scope| scope.java.clone()) else {
+        let Some(grant) = self.scope.as_ref().and_then(|scope| scope.grant.clone()) else {
             return;
         };
         let input = self.input.read(cx);
@@ -354,7 +405,7 @@ impl Console {
             cx.notify();
             return;
         }
-        let response = self.submit_to_worker(language, config, code.clone());
+        let response = self.submit_to_worker(grant, code.clone());
         let (ticket, response) = match response {
             Ok(request) => request,
             Err(error) => {
@@ -393,15 +444,14 @@ impl Console {
 
     fn submit_to_worker(
         &mut self,
-        language: ConsoleLanguage,
-        config: JavaConfig,
+        grant: Grant,
         code: String,
-    ) -> Result<(Arc<AtomicBool>, std::sync::mpsc::Receiver<Evaluation>), String> {
+    ) -> Result<(Arc<AtomicBool>, Receiver<Evaluation>), String> {
         let worker = match &mut self.worker {
             Some(worker) => worker,
-            slot @ None => slot.insert(Worker::new(language, config)?),
+            slot @ None => slot.insert(ConsoleWorker::start(grant)?),
         };
-        Ok((worker.cancel.clone(), worker.submit(code)?))
+        Ok((Arc::clone(worker.ticket()), worker.submit(code)?))
     }
 
     fn complete(&mut self, ticket: &Arc<AtomicBool>, result: Evaluation, cx: &mut Context<Self>) {
@@ -412,7 +462,7 @@ impl Console {
             || !self
                 .worker
                 .as_ref()
-                .is_some_and(|worker| Arc::ptr_eq(ticket, &worker.cancel))
+                .is_some_and(|worker| Arc::ptr_eq(ticket, worker.ticket()))
         {
             return;
         }

@@ -159,6 +159,20 @@ fn compact_menu(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn script_menu_matches_interpreter_order_and_targets() {
+    let menus = super::application();
+    let script = menus.iter().find(|menu| menu.name == "Script").unwrap();
+    assert!(
+        matches!(&script.items[0], gpui::MenuItem::Action { name, action, .. }
+        if name == "Reinitialize JavaScript Interpreter" && action.as_any().is::<crate::ReinitializeJavaScript>())
+    );
+    assert!(
+        matches!(&script.items[1], gpui::MenuItem::Action { name, action, .. }
+        if name == "Reinitialize Jython Interpreter" && action.as_any().is::<crate::ReinitializeJython>())
+    );
+}
+
+#[test]
 fn window_menu_has_only_registered_commands() {
     let menus = super::application();
     let window = menus.iter().find(|menu| menu.name == "Window").unwrap();

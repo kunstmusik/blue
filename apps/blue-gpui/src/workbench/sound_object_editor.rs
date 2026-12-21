@@ -282,8 +282,8 @@ impl SoundObjectEditor {
         let project = self.project.read(cx);
         let next = project.inspected_sound_object();
         let editable = project.can_set_range(cx);
-        if self.score_test.cancel_script_unless(|scope, config| {
-            project.java_config() == Some(config) && self.current(scope, window, cx)
+        if self.score_test.cancel_script_unless(|scope, runtime| {
+            runtime.matches_grant(project) && self.current(scope, window, cx)
         }) {
             cx.notify();
         }

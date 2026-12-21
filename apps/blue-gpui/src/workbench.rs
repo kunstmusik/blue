@@ -815,9 +815,17 @@ impl Workbench {
         this
     }
 
-    fn can_reset_python(&self, cx: &App) -> bool {
+    fn reset_console(&self, panel: PanelKey, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.has_active_dialog(cx)
+            && let Some((_, view)) = self.consoles.iter().find(|(key, _)| *key == panel)
+        {
+            view.update(cx, |console, cx| console.reset(cx));
+        }
+    }
+
+    fn can_reset_console(&self, panel: PanelKey, cx: &App) -> bool {
         self.consoles.iter().any(|(key, view)| {
-            *key == PanelKey::PythonConsole
+            *key == panel
                 && view.read(cx).unavailable().is_none()
                 && self.open_tool_window(*key, cx).is_some()
         })
@@ -1435,17 +1443,20 @@ impl Render for Workbench {
                     }
                 }),
             )
-            .when(self.can_reset_python(cx), |el| {
+            .when(
+                self.can_reset_console(PanelKey::JavaScriptConsole, cx),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &crate::ReinitializeJavaScript, window, cx| {
+                            this.reset_console(PanelKey::JavaScriptConsole, window, cx);
+                        },
+                    ))
+                },
+            )
+            .when(self.can_reset_console(PanelKey::PythonConsole, cx), |el| {
                 el.on_action(
                     cx.listener(|this, _: &crate::ReinitializeJython, window, cx| {
-                        if !window.has_active_dialog(cx)
-                            && let Some((_, view)) = this
-                                .consoles
-                                .iter()
-                                .find(|(key, _)| *key == PanelKey::PythonConsole)
-                        {
-                            view.update(cx, |console, cx| console.reset(cx));
-                        }
+                        this.reset_console(PanelKey::PythonConsole, window, cx);
                     }),
                 )
             })

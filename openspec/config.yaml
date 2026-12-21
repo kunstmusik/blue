@@ -19,7 +19,8 @@ context: |
   Preserve existing pnpm, TypeScript comparison and WASM verification paths.
   GPUI Project Play uses one committed snapshot and a private, qualified Blue Engine
   server. Standalone CSD uses --run-csound. Keep Java and local audio grants
-  independent and project-scoped. JavaScript execution is unavailable to GPUI.
+  independent and project-scoped. Desktop JavaScript requires a separate
+  grant and an isolated bounded cancellable native VM without host services or Node.
 rules:
   proposal:
     - Identify affected users, changed capabilities, limits and compatibility impact.
