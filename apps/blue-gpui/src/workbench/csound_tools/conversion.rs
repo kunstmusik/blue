@@ -3,12 +3,20 @@
 use std::fmt::Write;
 
 pub(super) fn convert(score: &str) -> Result<String, String> {
+    // A browser textarea presents LF for pasted CRLF and CR. The native
+    // editor can retain the original separators, so normalize for conversion.
+    let normalized = score
+        .contains('\r')
+        .then(|| score.replace("\r\n", "\n").replace('\r', "\n"));
+    let score = normalized.as_deref().unwrap_or(score);
+    let score = score.strip_prefix('\u{feff}').unwrap_or(score);
+
     let mut output = String::new();
     for (index, line) in score.split('\n').enumerate() {
         if index > 0 {
             output.push('\n');
         }
-        if let Some(statement) = f_statement(line.trim_end_matches('\r').trim_start()) {
+        if let Some(statement) = f_statement(line.trim_start()) {
             convert_line(statement, &mut output)
                 .map_err(|message| format!("Line {}. {message}", index + 1))?;
         }
@@ -107,6 +115,18 @@ mod tests {
             "\ngi_\tftgen 0, 0, 1024, 10, 1\t; sine\n\ngi_\tftgen 0, 0, 512, 7, 0, 512, 1\n"
         );
         assert_eq!(convert("").unwrap(), "");
+    }
+
+    #[test]
+    fn converts_a_bom_prefixed_paste_with_mixed_line_endings() {
+        let input = "\u{feff}f1 0 1024 10 1\rf 2 0 512 7 0 512 1\r\n\n; footer";
+        let expected = "gi_\tftgen 0, 0, 1024, 10, 1\ngi_\tftgen 0, 0, 512, 7, 0, 512, 1\n\n";
+        assert_eq!(convert(input).unwrap(), expected);
+        assert!(
+            convert("f1 0 1024 10 1\r\r\nf 2 0 512")
+                .unwrap_err()
+                .starts_with("Line 3.")
+        );
     }
 
     #[test]

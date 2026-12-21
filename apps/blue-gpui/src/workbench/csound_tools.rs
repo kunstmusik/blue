@@ -28,13 +28,27 @@ const OPTIONS_TITLE: &str = ".csound7rc Editor";
 // Electron's app-field token for tool dialog editors.
 const TOOL_FIELD: u32 = 0x12122a;
 
-pub(super) fn converter(window: &mut Window, cx: &mut App) -> Option<AnyWeakEntity> {
+/// Scratch editors live with the workbench. Only the modal owns its dialog ID.
+#[derive(Clone)]
+pub(super) struct ConverterDraft {
+    input: Entity<EditorState>,
+    output: Entity<EditorState>,
+}
+
+pub(super) fn converter(
+    draft: &mut Option<ConverterDraft>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyWeakEntity> {
     let host = tool_host(window, cx)?;
-    let view = cx.new(|cx| Converter {
-        host,
-        dialog: None,
+    let draft = draft.get_or_insert_with(|| ConverterDraft {
         input: new_editor("e.g. f 1 0 1024 10 1", window, cx),
         output: new_editor("gi_ ftgen 0, 0, 1024, 10, 1", window, cx),
+    });
+    let view = cx.new(|_| Converter {
+        host,
+        dialog: None,
+        draft: draft.clone(),
         error: None,
     });
     let content = view.clone();
@@ -232,23 +246,23 @@ fn diagnostic(message: &str, error: bool) -> Div {
 struct Converter {
     host: ToolHost,
     dialog: Option<DialogId>,
-    input: Entity<EditorState>,
-    output: Entity<EditorState>,
+    draft: ConverterDraft,
     error: Option<String>,
 }
 
 impl Converter {
     fn composing(&self, cx: &App) -> bool {
-        self.input.read(cx).is_composing() || self.output.read(cx).is_composing()
+        self.draft.input.read(cx).is_composing() || self.draft.output.read(cx).is_composing()
     }
 
     fn convert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.host.owns(window, cx) || self.composing(cx) {
             return;
         }
-        self.error = match conversion::convert(&self.input.read(cx).value()) {
+        self.error = match conversion::convert(&self.draft.input.read(cx).value()) {
             Ok(result) => {
-                self.output
+                self.draft
+                    .output
                     .update(cx, |editor, cx| editor.replace_all(result, window, cx));
                 None
             }
@@ -279,7 +293,7 @@ impl Render for Converter {
         };
         body()
             .debug_selector(|| "ftable-converter".into())
-            .child(section("f-Statements (Input)", &self.input))
+            .child(section("f-Statements (Input)", &self.draft.input))
             .child(
                 footer().child(
                     button("convert-ftgen", "Convert to FTGEN", false, cx)
@@ -288,9 +302,9 @@ impl Render for Converter {
                 ),
             )
             .when_some(self.error.as_deref(), |body, error| {
-                body.child(diagnostic(error, true))
+                body.child(diagnostic(error, true).debug_selector(|| "ftable-error".into()))
             })
-            .child(section("ftgen Statements (Output)", &self.output))
+            .child(section("ftgen Statements (Output)", &self.draft.output))
             .child(
                 footer().child(button("close-converter", "Close", false, cx).on_click(
                     cx.listener(|view, _, window, cx| {

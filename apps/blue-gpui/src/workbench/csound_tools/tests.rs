@@ -1,6 +1,6 @@
 use super::{OptionsState, WindowExt, open_options};
 use crate::test_support;
-use gpui_kit::{self as gpui, Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::{self as gpui, ClipboardItem, Modifiers, TestAppContext, VisualTestContext};
 use std::fs;
 
 fn click(view: &mut VisualTestContext, id: &'static str) {
@@ -56,4 +56,78 @@ fn stale_save_keeps_the_options_draft_and_cancel_leaves_disk_alone(cx: &mut Test
     click(&mut view, "save-csound-options");
     view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
     assert_eq!(fs::read_to_string(path).unwrap(), draft);
+}
+
+#[gpui::test]
+fn converter_copies_multiline_results_and_keeps_editable_drafts_when_reopened(
+    cx: &mut TestAppContext,
+) {
+    const INPUT: &str = "\u{feff}f1 0 1024 10 1\rf 2 0 512 7 0 512 1\r\n";
+    const OUTPUT: &str = "gi_\tftgen 0, 0, 1024, 10, 1\ngi_\tftgen 0, 0, 512, 7, 0, 512, 1\n";
+    const MALFORMED: &str = "f 1 0 1024 10 1\nf 2 0 512";
+    const EDITED: &str = "gi_sine\tftgen 0, 0, 1024, 10, 1";
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let shortcut = |keys| format!("{modifier}-{keys}");
+
+    view.dispatch_action(crate::OpenFTableConverter);
+    view.run_until_parked();
+    let draft = cx.read(|cx| shell.read(cx).converter_draft.clone().unwrap());
+    view.update(|window, cx| {
+        draft.input.update(cx, |state, cx| state.focus(window, cx));
+        cx.write_to_clipboard(ClipboardItem::new_string(INPUT.into()));
+    });
+    view.simulate_keystrokes(&shortcut("v"));
+    view.run_until_parked();
+    click(&mut view, "convert-ftgen");
+    cx.read(|cx| assert_eq!(draft.output.read(cx).value().as_ref(), OUTPUT));
+
+    view.update(|window, cx| draft.output.update(cx, |state, cx| state.focus(window, cx)));
+    view.simulate_keystrokes(&format!("{} {}", shortcut("a"), shortcut("c")));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let copied = cx.read_from_clipboard().unwrap().text();
+        assert_eq!(copied.as_deref(), Some(OUTPUT));
+    });
+
+    view.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(EDITED.into())));
+    view.simulate_keystrokes(&shortcut("v"));
+    view.run_until_parked();
+    view.update(|window, cx| {
+        draft.input.update(cx, |state, cx| state.focus(window, cx));
+        cx.write_to_clipboard(ClipboardItem::new_string(MALFORMED.into()));
+    });
+    view.simulate_keystrokes(&format!("{} {}", shortcut("a"), shortcut("v")));
+    view.run_until_parked();
+    click(&mut view, "convert-ftgen");
+    assert!(view.debug_bounds("ftable-error").is_some());
+    cx.read(|cx| {
+        assert_eq!(draft.input.read(cx).value().as_ref(), MALFORMED);
+        assert_eq!(draft.output.read(cx).value().as_ref(), EDITED);
+    });
+
+    click(&mut view, "close-converter");
+    view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+    view.dispatch_action(crate::OpenFTableConverter);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        let reopened = shell.read(cx).converter_draft.as_ref().unwrap();
+        assert_eq!(reopened.input.read(cx).value().as_ref(), MALFORMED);
+        assert_eq!(reopened.output.read(cx).value().as_ref(), EDITED);
+    });
+
+    let (_second_dir, second, mut second_view) =
+        test_support::open_score(cx, test_support::SINE, true);
+    second_view.dispatch_action(crate::OpenFTableConverter);
+    second_view.run_until_parked();
+    cx.read(|cx| {
+        let independent = second.read(cx).converter_draft.as_ref().unwrap();
+        assert!(independent.input.read(cx).value().is_empty());
+        assert!(independent.output.read(cx).value().is_empty());
+    });
 }

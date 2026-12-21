@@ -655,7 +655,9 @@ review the selection, edit the name and choose a destination group. If another
 writer saves, reload groups and confirm the destination before adding again.
 
 **FTable Converter** converts score f-statements to ftgen
-text. **.csound7rc Editor** changes the selected user configuration file only
+text. Both editable fields survive closing the converter in this project window. A malformed row leaves the previous output intact.
+
+**.csound7rc Editor** changes the selected user configuration file only
 on Save. An external edit blocks replacement.
 
 Use **Window → REPL** in an editable project. To execute Python or Clojure,

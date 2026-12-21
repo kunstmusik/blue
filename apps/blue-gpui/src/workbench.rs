@@ -284,6 +284,7 @@ pub struct Workbench {
     project_panels: Option<ProjectPanels>,
     project_properties: Option<Entity<project_properties::ProjectProperties>>,
     clips_modal: clips::ModalPresence,
+    converter_draft: Option<csound_tools::ConverterDraft>,
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
@@ -781,6 +782,7 @@ impl Workbench {
             project_panels,
             project_properties,
             clips_modal,
+            converter_draft: None,
             playback,
             player,
             output,
@@ -1542,10 +1544,10 @@ impl Render for Workbench {
                 }),
             )
             .on_action(
-                cx.listener(|_, _: &crate::OpenFTableConverter, window, cx| {
+                cx.listener(|this, _: &crate::OpenFTableConverter, window, cx| {
                     window.activate_window();
                     if !window.has_active_dialog(cx) {
-                        let _ = csound_tools::converter(window, cx);
+                        let _ = csound_tools::converter(&mut this.converter_draft, window, cx);
                     }
                 }),
             )
