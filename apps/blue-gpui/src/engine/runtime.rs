@@ -184,7 +184,7 @@ fn decode_query(
     Ok(report)
 }
 
-fn read_stream(mut stream: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+fn read_stream(mut stream: impl Read, limit: usize, exceeded: &AtomicBool) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     match (&mut stream).take(limit as u64 + 1).read_to_end(&mut bytes) {
         Ok(_) => {}
@@ -194,6 +194,7 @@ fn read_stream(mut stream: impl Read, limit: usize) -> io::Result<Vec<u8>> {
         Err(error) => return Err(error),
     }
     if bytes.len() > limit {
+        exceeded.store(true, Ordering::Release);
         return Err(io::Error::other("Csound report exceeded its output limit."));
     }
     Ok(bytes)
@@ -211,14 +212,20 @@ fn collect(
     let (mut child, stdout, stderr) =
         output::spawn(command).map_err(|error| format!("Launch engine check: {error}"))?;
     let readers = Arc::new(AtomicBool::new(false));
+    let exceeded = Arc::new(AtomicBool::new(false));
     thread::scope(|scope| {
         let stdout = output::Output::new(stdout, &readers);
         let stderr = output::Output::new(stderr, &readers);
-        let stdout = scope.spawn(move || read_stream(stdout, MAX_REPORT_BYTES));
-        let stderr = scope.spawn(move || read_stream(stderr, output::LOG_LIMIT));
+        let out_exceeded = exceeded.clone();
+        let err_exceeded = exceeded.clone();
+        let stdout = scope.spawn(move || read_stream(stdout, MAX_REPORT_BYTES, &out_exceeded));
+        let stderr = scope.spawn(move || read_stream(stderr, output::LOG_LIMIT, &err_exceeded));
         let result = loop {
             if cancelled.load(Ordering::Acquire) {
                 break Err("Engine check cancelled.".into());
+            }
+            if exceeded.load(Ordering::Acquire) {
+                break Err("Csound report exceeded its output limit.".into());
             }
             if Instant::now() >= deadline {
                 break Err("Engine check timed out.".into());
@@ -301,26 +308,22 @@ mod tests {
     #[test]
     fn bounded_engine_report_uses_no_audio_and_handles_cancel_timeout_and_flood() {
         let token = Arc::new(AtomicBool::new(false));
-        let fake = |source| {
+        let fake = |source, timeout| {
             let mut cmd = Command::new("/bin/sh");
             cmd.args(["-c", source]);
-            collect(&mut cmd, &token, Duration::from_millis(500))
+            collect(&mut cmd, &token, timeout)
         };
-        let (status, stdout, stderr) = fake("printf report; printf diagnostic >&2").unwrap();
+        let (status, stdout, stderr) =
+            fake("printf report; printf diagnostic >&2", QUERY_TIMEOUT).unwrap();
         assert!(status.success());
         assert_eq!(stdout, b"report");
         assert_eq!(stderr, b"diagnostic");
-        assert!(
-            fake("exec /bin/sleep 10")
-                .unwrap_err()
-                .contains("timed out")
-        );
-        assert!(
-            fake("exec /usr/bin/head -c 262145 /dev/zero")
-                .unwrap_err()
-                .contains("limit")
-        );
+        let timeout_err = fake("exec /bin/sleep 10", Duration::from_millis(300)).unwrap_err();
+        assert!(timeout_err.contains("timed out"), "{timeout_err}");
+        let limit_err = fake("exec /usr/bin/head -c 262145 /dev/zero", QUERY_TIMEOUT).unwrap_err();
+        assert!(limit_err.contains("limit"), "{limit_err}");
         token.store(true, Ordering::Release);
-        assert!(fake("exit 9").unwrap_err().contains("cancelled"));
+        let cancel_err = fake("exit 9", QUERY_TIMEOUT).unwrap_err();
+        assert!(cancel_err.contains("cancelled"), "{cancel_err}");
     }
 }
