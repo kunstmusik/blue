@@ -488,3 +488,62 @@ fn check_playback_is_reachable_and_does_not_start_audio(cx: &mut TestAppContext)
         assert!(player.messages().contains("Check Playback"));
     });
 }
+
+#[gpui::test]
+fn clips_add_track_provisions_mixer_strip_in_audio_mode_and_round_trips(cx: &mut TestAppContext) {
+    let audio_no_tracks = SINE.replacen(
+        "  <score>",
+        r#"  <score trackLayerMuteSoloMode="audio">"#,
+        1,
+    );
+    assert!(audio_no_tracks.contains(r#"trackLayerMuteSoloMode="audio""#));
+    let (_dir, shell, mut view) = open_score(cx, &audio_no_tracks, true);
+    let project = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            let project = project.clone();
+            shell.activate_panel(PanelKey::Clips, window, cx);
+            project
+        })
+    });
+    view.run_until_parked();
+    let initial = cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        (doc.mixer_snapshot(), doc.project().unwrap().save_xml())
+    });
+    click(&mut view, "clips-add-track");
+    let added = cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        (doc.mixer_snapshot(), doc.project().unwrap().save_xml())
+    });
+    assert_eq!(added.0.channels.len(), initial.0.channels.len() + 1);
+    assert_eq!(added.0.channels[0].association, "blue-track-0");
+    assert_eq!(
+        added.0.channels[0].group_association.as_deref(),
+        Some("blue-track-group-0")
+    );
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Undo, window, cx))
+        })
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        assert_eq!(doc.project().unwrap().save_xml(), initial.1);
+        assert_eq!(doc.mixer_snapshot(), initial.0);
+    });
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Redo, window, cx))
+        })
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        assert_eq!(doc.project().unwrap().save_xml(), added.1);
+        assert_eq!(doc.mixer_snapshot(), added.0);
+    });
+}

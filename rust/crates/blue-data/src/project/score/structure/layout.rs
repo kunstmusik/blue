@@ -4,11 +4,11 @@ use crate::project::{
     BlueData, ChangeKind, EditError, GroupKey, LayerKey, ProjectDocument,
     clips::DetachedCells,
     editing::{
-        identity::{DetachedKeys, IdentityIndex, Kind, NodeId},
+        identity::{DetachedKeys, IdentityIndex, Kind, MixerChannelKeys, NodeId},
         target_key,
     },
     format::is_ecmascript_whitespace,
-    mixer::UNLINKED_ASSOCIATION,
+    mixer::{Channel, Mixer, MixerChannelSlot, UNLINKED_ASSOCIATION},
     score::{
         Content, DEFAULT_GENERIC_SCORE, Group, MuteSoloMode, Object, PolyObject, Score, SoundLayer,
         nodes::{ScoreNode, ScoreNodeKind},
@@ -33,6 +33,23 @@ pub enum ScoreGroupType {
 #[derive(Debug)]
 pub(in crate::project) struct DetachedLayout(Detached);
 
+#[derive(Clone, Debug)]
+struct DetachedTrackMixer {
+    group_index: usize,
+    source_index: usize,
+    created_group: Option<(String, Option<String>)>,
+    channel: Box<Channel>,
+    keys: MixerChannelKeys,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DetachMixerRef {
+    group_index: usize,
+    source_index: usize,
+    channel_key: NodeId,
+    remove_group: bool,
+}
+
 #[derive(Debug)]
 enum Detached {
     Group {
@@ -40,6 +57,11 @@ enum Detached {
         group: Group,
         keys: DetachedKeys,
         cells: DetachedCells,
+        mixer: Option<DetachedTrackMixer>,
+    },
+    DetachGroup {
+        key: NodeId,
+        mixer: Option<DetachMixerRef>,
     },
     GroupName {
         key: NodeId,
@@ -52,6 +74,11 @@ enum Detached {
         layer: Box<AuthoredLayer>,
         keys: DetachedKeys,
         cells: DetachedCells,
+        mixer: Option<DetachedTrackMixer>,
+    },
+    DetachLayer {
+        key: NodeId,
+        mixer: Option<DetachMixerRef>,
     },
 }
 
@@ -110,57 +137,147 @@ impl Layout<'_> {
 
     fn add_group(&mut self, kind: ScoreGroupType, slot: usize) -> Result<Transition, EditError> {
         insertion_slot(slot, self.project.score.groups.len())?;
-        let group = match kind {
-            ScoreGroupType::PolyObject => Score::authored_poly_group(),
-            ScoreGroupType::Patterns => Group::Patterns(Patterns {
-                name: "Patterns Layer Group".into(),
-                length: 4,
-                rows: vec![Row::authored()],
-                chain: Default::default(),
-            }),
+        let (group, planned_mixer) = match kind {
+            ScoreGroupType::PolyObject => (Score::authored_poly_group(), None),
+            ScoreGroupType::Patterns => (
+                Group::Patterns(Patterns {
+                    name: "Patterns Layer Group".into(),
+                    length: 4,
+                    rows: vec![Row::authored()],
+                    chain: Default::default(),
+                }),
+                None,
+            ),
             ScoreGroupType::Track => {
                 self.check_track_addition()?;
                 let id = self.available_track_id("blue-track-group")?;
                 let row = self.available_track_id("blue-track")?;
-                Group::Tracks {
-                    name: "Track Layer Group".into(),
-                    id,
-                    height: 0,
-                    layers: vec![SoundLayer::authored(Some(row), 0)],
-                }
+                let name = "Track Layer Group".to_owned();
+                let planned_mixer =
+                    if matches!(self.project.score.mute_solo_mode, MuteSoloMode::Audio) {
+                        let following_groups = self.project.score.groups[slot..].iter().filter_map(
+                            |group| match group {
+                                Group::Tracks { id, .. } => Some(id.as_str()),
+                                _ => None,
+                            },
+                        );
+                        let (group_index, source_index) = self
+                            .project
+                            .mixer
+                            .plan_track_group_channel(following_groups, &id, &row)?;
+                        let channel = Mixer::authored_track_channel(self.project, &row);
+                        Some((
+                            group_index,
+                            source_index,
+                            Some((name.clone(), Some(id.clone()))),
+                            Box::new(channel),
+                        ))
+                    } else {
+                        None
+                    };
+                (
+                    Group::Tracks {
+                        name,
+                        id,
+                        height: 0,
+                        layers: vec![SoundLayer::authored(Some(row), 0)],
+                    },
+                    planned_mixer,
+                )
             }
         };
-        let keys = self
-            .index
-            .allocate_score_branch(ScoreNode(ScoreNodeKind::Group(&group)))?;
-        Ok(self.attach_group(slot, group, keys))
+        let (keys, mixer_keys) = self.index.allocate_score_branch_with_mixer_channel(
+            ScoreNode(ScoreNodeKind::Group(&group)),
+            planned_mixer.is_some(),
+        )?;
+        let mixer = planned_mixer.map(|(group_index, source_index, created_group, channel)| {
+            DetachedTrackMixer {
+                group_index,
+                source_index,
+                created_group,
+                channel,
+                keys: mixer_keys.expect("allocated mixer channel key"),
+            }
+        });
+        Ok(self.attach_group(slot, group, keys, mixer))
     }
 
     fn add_layer(&mut self, group: &str, slot: usize) -> Result<Transition, EditError> {
         let (parent, group_slot) = self.group(group)?;
         let group = &self.project.score.groups[group_slot];
         insertion_slot(slot, ScoreNode(ScoreNodeKind::Group(group)).child_count())?;
-        let layer = match group {
+        let (layer, planned_mixer) = match group {
             Group::Poly(object) => {
                 let Content::Poly(poly) = &object.content else {
                     unreachable!("root PolyObject group");
                 };
-                AuthoredLayer::Sound(SoundLayer::authored(
+                (
+                    AuthoredLayer::Sound(SoundLayer::authored(
+                        None,
+                        preset(poly.default_height_index, 8),
+                    )),
                     None,
-                    preset(poly.default_height_index, 8),
-                ))
+                )
             }
-            Group::Tracks { height, .. } => {
+            Group::Tracks {
+                name,
+                id,
+                height,
+                layers,
+            } => {
                 self.check_track_addition()?;
-                AuthoredLayer::Sound(SoundLayer::authored(
-                    Some(self.available_track_id("blue-track")?),
-                    preset(*height, 9),
-                ))
+                let row = self.available_track_id("blue-track")?;
+                let planned_mixer =
+                    if matches!(self.project.score.mute_solo_mode, MuteSoloMode::Audio) {
+                        let following_groups = self.project.score.groups[group_slot + 1..]
+                            .iter()
+                            .filter_map(|group| match group {
+                                Group::Tracks { id, .. } => Some(id.as_str()),
+                                _ => None,
+                            });
+                        let following_tracks = layers[slot..]
+                            .iter()
+                            .filter_map(|layer| layer.id.as_deref());
+                        let (group_index, source_index, create_group) =
+                            self.project.mixer.plan_track_layer_channel(
+                                following_groups,
+                                id,
+                                following_tracks,
+                                &row,
+                            )?;
+                        if create_group && name == UNLINKED_ASSOCIATION {
+                            return Err(EditError::InvalidScoreGroupName);
+                        }
+                        let channel = Mixer::authored_track_channel(self.project, &row);
+                        Some((
+                            group_index,
+                            source_index,
+                            create_group.then(|| (name.clone(), Some(id.clone()))),
+                            Box::new(channel),
+                        ))
+                    } else {
+                        None
+                    };
+                (
+                    AuthoredLayer::Sound(SoundLayer::authored(Some(row), preset(*height, 9))),
+                    planned_mixer,
+                )
             }
-            Group::Patterns(_) => AuthoredLayer::Pattern(Row::authored()),
+            Group::Patterns(_) => (AuthoredLayer::Pattern(Row::authored()), None),
         };
-        let keys = self.index.allocate_score_branch(layer.node())?;
-        self.attach_layer(parent, group_slot, slot, layer, keys)
+        let (keys, mixer_keys) = self
+            .index
+            .allocate_score_branch_with_mixer_channel(layer.node(), planned_mixer.is_some())?;
+        let mixer = planned_mixer.map(|(group_index, source_index, created_group, channel)| {
+            DetachedTrackMixer {
+                group_index,
+                source_index,
+                created_group,
+                channel,
+                keys: mixer_keys.expect("allocated mixer channel key"),
+            }
+        });
+        self.attach_layer(parent, group_slot, slot, layer, keys, mixer)
     }
 
     fn remove_group(&mut self, target: &str) -> Result<Transition, EditError> {
@@ -191,6 +308,7 @@ impl Layout<'_> {
                 group,
                 keys,
                 cells,
+                mixer: None,
             }))),
             StructureChange::GroupRemoved {
                 target: target.into(),
@@ -234,6 +352,7 @@ impl Layout<'_> {
                 layer: Box::new(layer),
                 keys,
                 cells,
+                mixer: None,
             }))),
             StructureChange::LayerRemoved {
                 target: target.into(),
@@ -341,12 +460,43 @@ impl Layout<'_> {
                 group,
                 keys,
                 cells,
+                mixer,
             } => {
                 insertion_slot(*slot, self.project.score.groups.len())?;
                 self.check_detached(keys)?;
-                let restored = self.attach_group(*slot, group.clone(), keys.clone());
+                self.check_detached_mixer(mixer.as_ref())?;
+                let restored = self.attach_group(*slot, group.clone(), keys.clone(), mixer.clone());
                 self.restore_clip_cells(cells);
                 Ok(Some(restored))
+            }
+            Detached::DetachGroup { key, mixer } => {
+                let slot = self
+                    .group_slot(*key)
+                    .map_err(|_| EditError::HistoryStateMismatch)?;
+                let detached_mixer = self.detach_mixer(mixer.as_ref())?;
+                let cells = if let Group::Tracks { id, .. } = &self.project.score.groups[slot] {
+                    self.project
+                        .clips
+                        .as_mut()
+                        .map_or_else(DetachedCells::default, |clips| {
+                            clips.detach_track_cells(id, None)
+                        })
+                } else {
+                    DetachedCells::default()
+                };
+                let group = self.project.score.groups.remove(slot);
+                let keys = self.index.remove(*key).expect("resolved group");
+                let target = GroupKey::new(&Arc::from(self.document), *key).to_opaque_id();
+                Ok(Some((
+                    StructureAction::RestoreLayout(Arc::new(DetachedLayout(Detached::Group {
+                        slot,
+                        group,
+                        keys,
+                        cells,
+                        mixer: detached_mixer,
+                    }))),
+                    StructureChange::GroupRemoved { target },
+                )))
             }
             Detached::GroupName {
                 key,
@@ -369,32 +519,90 @@ impl Layout<'_> {
                 layer,
                 keys,
                 cells,
+                mixer,
             } => {
                 let group_slot = self.group_slot(*parent)?;
                 self.check_detached(keys)?;
+                self.check_detached_mixer(mixer.as_ref())?;
                 let restored = self.attach_layer(
                     *parent,
                     group_slot,
                     *slot,
                     layer.as_ref().clone(),
                     keys.clone(),
+                    mixer.clone(),
                 )?;
                 self.restore_clip_cells(cells);
                 Ok(Some(restored))
             }
+            Detached::DetachLayer { key, mixer } => {
+                let (group_slot, slot) = match self.index.score_path(*key, Kind::Layer).as_deref() {
+                    Some(&[group, slot]) => (group, slot),
+                    _ => return Err(EditError::HistoryStateMismatch),
+                };
+                let parent = self.index.groups()[group_slot];
+                let detached_mixer = self.detach_mixer(mixer.as_ref())?;
+                let cells = if let Group::Tracks { id, layers, .. } =
+                    &self.project.score.groups[group_slot]
+                {
+                    let track = layers[slot]
+                        .id
+                        .as_deref()
+                        .expect("Track has an XML identity");
+                    self.project
+                        .clips
+                        .as_mut()
+                        .map_or_else(DetachedCells::default, |clips| {
+                            clips.detach_track_cells(id, Some(track))
+                        })
+                } else {
+                    DetachedCells::default()
+                };
+                let layer = match Rows::of(&mut self.project.score.groups[group_slot]) {
+                    Rows::Sound(layers) => AuthoredLayer::Sound(layers.remove(slot)),
+                    Rows::Pattern(rows) => AuthoredLayer::Pattern(rows.remove(slot)),
+                };
+                let keys = self.index.remove(*key).expect("resolved layer");
+                let target = LayerKey::new(&Arc::from(self.document), *key).to_opaque_id();
+                Ok(Some((
+                    StructureAction::RestoreLayout(Arc::new(DetachedLayout(Detached::Layer {
+                        parent,
+                        slot,
+                        layer: Box::new(layer),
+                        keys,
+                        cells,
+                        mixer: detached_mixer,
+                    }))),
+                    StructureChange::LayerRemoved { target },
+                )))
+            }
         }
     }
 
-    fn attach_group(&mut self, slot: usize, group: Group, keys: DetachedKeys) -> Transition {
-        let target = GroupKey::new(&Arc::from(self.document), keys.id()).to_opaque_id();
+    fn attach_group(
+        &mut self,
+        slot: usize,
+        group: Group,
+        keys: DetachedKeys,
+        mixer: Option<DetachedTrackMixer>,
+    ) -> Transition {
+        let key = keys.id();
+        let target = GroupKey::new(&Arc::from(self.document), key).to_opaque_id();
         self.project.score.groups.insert(slot, group);
         self.index.insert(None, slot, keys);
-        (
-            StructureAction::Edit(StructureEdit::RemoveGroup {
+        let inverse = match mixer {
+            Some(mixer) => {
+                let detach = self.attach_mixer(mixer);
+                StructureAction::RestoreLayout(Arc::new(DetachedLayout(Detached::DetachGroup {
+                    key,
+                    mixer: Some(detach),
+                })))
+            }
+            None => StructureAction::Edit(StructureEdit::RemoveGroup {
                 group: target.clone(),
             }),
-            StructureChange::GroupAdded { target },
-        )
+        };
+        (inverse, StructureChange::GroupAdded { target })
     }
 
     fn attach_layer(
@@ -404,6 +612,7 @@ impl Layout<'_> {
         slot: usize,
         layer: AuthoredLayer,
         keys: DetachedKeys,
+        mixer: Option<DetachedTrackMixer>,
     ) -> Result<Transition, EditError> {
         let group = &mut self.project.score.groups[group_slot];
         insertion_slot(slot, ScoreNode(ScoreNodeKind::Group(group)).child_count())?;
@@ -412,14 +621,85 @@ impl Layout<'_> {
             (Rows::Pattern(rows), AuthoredLayer::Pattern(row)) => rows.insert(slot, row),
             _ => return Err(EditError::MissingLayerTarget),
         }
-        let target = LayerKey::new(&Arc::from(self.document), keys.id()).to_opaque_id();
+        let key = keys.id();
+        let target = LayerKey::new(&Arc::from(self.document), key).to_opaque_id();
         self.index.insert(Some(parent), slot, keys);
-        Ok((
-            StructureAction::Edit(StructureEdit::RemoveLayer {
+        let inverse = match mixer {
+            Some(mixer) => {
+                let detach = self.attach_mixer(mixer);
+                StructureAction::RestoreLayout(Arc::new(DetachedLayout(Detached::DetachLayer {
+                    key,
+                    mixer: Some(detach),
+                })))
+            }
+            None => StructureAction::Edit(StructureEdit::RemoveLayer {
                 layer: target.clone(),
             }),
-            StructureChange::LayerAdded { target },
-        ))
+        };
+        Ok((inverse, StructureChange::LayerAdded { target }))
+    }
+
+    fn attach_mixer(&mut self, mixer: DetachedTrackMixer) -> DetachMixerRef {
+        let remove_group = mixer.created_group.is_some();
+        let channel_key = mixer.keys.key;
+        self.project.mixer.insert_provisioned_track_channel(
+            mixer.group_index,
+            mixer.source_index,
+            mixer.created_group,
+            *mixer.channel,
+        );
+        self.index
+            .insert_mixer_source_channel(mixer.source_index, mixer.keys);
+        DetachMixerRef {
+            group_index: mixer.group_index,
+            source_index: mixer.source_index,
+            channel_key,
+            remove_group,
+        }
+    }
+
+    fn detach_mixer(
+        &mut self,
+        mixer: Option<&DetachMixerRef>,
+    ) -> Result<Option<DetachedTrackMixer>, EditError> {
+        let Some(mixer) = mixer else {
+            return Ok(None);
+        };
+        if self.index.mixer_channel_slot(mixer.channel_key)
+            != Some(MixerChannelSlot::Source(mixer.source_index))
+        {
+            return Err(EditError::HistoryStateMismatch);
+        }
+        let (channel, created_group) = self.project.mixer.remove_provisioned_track_channel(
+            mixer.group_index,
+            mixer.source_index,
+            mixer.remove_group,
+        )?;
+        let keys = self.index.remove_mixer_source_channel(mixer.source_index);
+        debug_assert_eq!(keys.key, mixer.channel_key);
+        Ok(Some(DetachedTrackMixer {
+            group_index: mixer.group_index,
+            source_index: mixer.source_index,
+            created_group,
+            channel: Box::new(channel),
+            keys,
+        }))
+    }
+
+    fn check_detached_mixer(&self, mixer: Option<&DetachedTrackMixer>) -> Result<(), EditError> {
+        let Some(mixer) = mixer else {
+            return Ok(());
+        };
+        if self.index.mixer_channel_slot(mixer.keys.key).is_some()
+            || !self.project.mixer.can_insert_provisioned_track_channel(
+                mixer.group_index,
+                mixer.source_index,
+                mixer.created_group.is_some(),
+            )
+        {
+            return Err(EditError::HistoryStateMismatch);
+        }
+        Ok(())
     }
 
     fn group(&self, target: &str) -> Result<(NodeId, usize), EditError> {
@@ -485,10 +765,6 @@ impl Layout<'_> {
     }
 
     fn available_track_id(&self, prefix: &str) -> Result<String, EditError> {
-        // A later mixer enable would make an unlinked Track lose its gate controls.
-        if matches!(self.project.score.mute_solo_mode, MuteSoloMode::Audio) {
-            return Err(EditError::TrackCreationNeedsMixer);
-        }
         let mut occupied: HashSet<_> = self.project.mixer.score_associations().collect();
         occupied.extend(
             self.project

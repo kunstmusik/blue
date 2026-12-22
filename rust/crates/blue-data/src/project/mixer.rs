@@ -190,6 +190,8 @@ impl Default for Channel {
         }
     }
 }
+pub(super) type GroupHeader = (String, Option<String>);
+
 #[derive(Clone, Debug, Default)]
 struct Group {
     association: Option<String>,
@@ -293,6 +295,205 @@ impl Mixer {
             }
         }
         found
+    }
+
+    pub(super) fn authored_track_channel(project: &super::BlueData, track_id: &str) -> Channel {
+        let mut channel = Channel {
+            name: String::new(),
+            association: track_id.to_owned(),
+            ..Channel::default()
+        };
+        let mut reserved = super::bsb::editing::project_binding_ids(project);
+        let mut fresh = (0..).map(|i| format!("mixer-track-{track_id}-parameter-{i}"));
+        channel.ids = std::array::from_fn(|_| {
+            fresh
+                .find(|id| reserved.insert(id.clone()))
+                .expect("finite binding set")
+        });
+        channel
+    }
+
+    pub(super) fn plan_track_group_channel<'a>(
+        &self,
+        following_group_ids: impl IntoIterator<Item = &'a str>,
+        group_id: &str,
+        track_id: &str,
+    ) -> std::result::Result<(usize, usize), EditError> {
+        if self.references_score_association(group_id)
+            || self.references_score_association(track_id)
+        {
+            return Err(EditError::InvalidMixerGroupAssociation);
+        }
+        let group_pos = self.next_linked_group_slot(following_group_ids);
+        let source_pos = if group_pos == 0 {
+            0
+        } else {
+            self.groups[group_pos - 1].end
+        };
+        Ok((group_pos, source_pos))
+    }
+
+    fn non_group_references_score_association(&self, id: &str) -> bool {
+        self.list_associations
+            .iter()
+            .filter_map(Option::as_deref)
+            .chain(
+                self.channels()
+                    .map(|(_, channel)| channel.association.as_str()),
+            )
+            .any(|candidate| candidate == id)
+    }
+
+    pub(super) fn plan_track_layer_channel<'a>(
+        &self,
+        following_group_ids: impl IntoIterator<Item = &'a str>,
+        group_id: &str,
+        following_track_ids: impl IntoIterator<Item = &'a str>,
+        track_id: &str,
+    ) -> std::result::Result<(usize, usize, bool), EditError> {
+        if self.references_score_association(track_id) {
+            return Err(EditError::InvalidMixerGroupAssociation);
+        }
+        let mut matches = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| group.association.as_deref() == Some(group_id))
+            .map(|(index, _)| index);
+        match (matches.next(), matches.next()) {
+            (Some(group_idx), None) => {
+                if self.non_group_references_score_association(group_id) {
+                    return Err(EditError::InvalidMixerGroupAssociation);
+                }
+                let start = if group_idx == 0 {
+                    0
+                } else {
+                    self.groups[group_idx - 1].end
+                };
+                let end = self.groups[group_idx].end;
+                let source_pos = following_track_ids
+                    .into_iter()
+                    .find_map(|id| (start..end).find(|&i| self.sources[i].association == id))
+                    .unwrap_or(end);
+                Ok((group_idx, source_pos, false))
+            }
+            (None, None) => {
+                if group_id == UNLINKED_ASSOCIATION || self.references_score_association(group_id) {
+                    return Err(EditError::InvalidMixerGroupAssociation);
+                }
+                let group_pos = self.next_linked_group_slot(following_group_ids);
+                let source_pos = if group_pos == 0 {
+                    0
+                } else {
+                    self.groups[group_pos - 1].end
+                };
+                Ok((group_pos, source_pos, true))
+            }
+            (_, Some(_)) => Err(EditError::InvalidMixerGroupAssociation),
+        }
+    }
+
+    fn next_linked_group_slot<'a>(
+        &self,
+        following_group_ids: impl IntoIterator<Item = &'a str>,
+    ) -> usize {
+        following_group_ids
+            .into_iter()
+            .find_map(|id| self.unique_group_slot(id))
+            .unwrap_or(self.groups.len())
+    }
+
+    pub(super) fn insert_provisioned_track_channel(
+        &mut self,
+        group_index: usize,
+        source_index: usize,
+        created_group: Option<GroupHeader>,
+        channel: Channel,
+    ) {
+        self.sources.insert(source_index, channel);
+        if let Some((name, association)) = created_group {
+            self.groups.insert(
+                group_index,
+                Group {
+                    association,
+                    name,
+                    end: source_index + 1,
+                },
+            );
+            for group in &mut self.groups[group_index + 1..] {
+                group.end += 1;
+            }
+        } else {
+            for group in &mut self.groups[group_index..] {
+                group.end += 1;
+            }
+        }
+    }
+
+    pub(super) fn remove_provisioned_track_channel(
+        &mut self,
+        group_index: usize,
+        source_index: usize,
+        remove_group: bool,
+    ) -> std::result::Result<(Channel, Option<GroupHeader>), EditError> {
+        if group_index >= self.groups.len() || source_index >= self.sources.len() {
+            return Err(EditError::HistoryStateMismatch);
+        }
+        let start = if group_index == 0 {
+            0
+        } else {
+            self.groups[group_index - 1].end
+        };
+        let end = self.groups[group_index].end;
+        if source_index < start || source_index >= end || (remove_group && end - start != 1) {
+            return Err(EditError::HistoryStateMismatch);
+        }
+        let channel = self.sources.remove(source_index);
+        if remove_group {
+            let group = self.groups.remove(group_index);
+            for remaining in &mut self.groups[group_index..] {
+                remaining.end -= 1;
+            }
+            Ok((channel, Some((group.name, group.association))))
+        } else {
+            for remaining in &mut self.groups[group_index..] {
+                remaining.end -= 1;
+            }
+            Ok((channel, None))
+        }
+    }
+
+    pub(super) fn can_insert_provisioned_track_channel(
+        &self,
+        group_index: usize,
+        source_index: usize,
+        creates_group: bool,
+    ) -> bool {
+        if source_index > self.sources.len() {
+            return false;
+        }
+        if creates_group {
+            if group_index > self.groups.len() {
+                return false;
+            }
+            let expected = if group_index == 0 {
+                0
+            } else {
+                self.groups[group_index - 1].end
+            };
+            source_index == expected
+        } else {
+            if group_index >= self.groups.len() {
+                return false;
+            }
+            let start = if group_index == 0 {
+                0
+            } else {
+                self.groups[group_index - 1].end
+            };
+            let end = self.groups[group_index].end;
+            (start..=end).contains(&source_index)
+        }
     }
 
     pub(super) fn validate_track_associations(

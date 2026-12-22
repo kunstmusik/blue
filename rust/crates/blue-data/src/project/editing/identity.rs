@@ -268,13 +268,53 @@ impl IdentityIndex {
         })
     }
 
+    pub(in crate::project) fn allocate_score_branch_with_mixer_channel(
+        &self,
+        node: ScoreNode<'_>,
+        with_mixer_channel: bool,
+    ) -> Result<(DetachedKeys, Option<MixerChannelKeys>), EditError> {
+        self.allocate(|next| {
+            let branch = DetachedKeys::score_node(node, next)?;
+            let channel = if with_mixer_channel {
+                Some(MixerChannelKeys {
+                    key: allocate_id(next)?,
+                    chains: Default::default(),
+                    effect_opcodes: Default::default(),
+                })
+            } else {
+                None
+            };
+            Ok((branch, channel))
+        })
+    }
+
     pub(in crate::project) fn insert_mixer_channel(&mut self, slot: usize, keys: MixerChannelKeys) {
+        self.insert_mixer_list_channel(slot, keys, false);
+    }
+
+    pub(in crate::project) fn insert_mixer_source_channel(
+        &mut self,
+        slot: usize,
+        keys: MixerChannelKeys,
+    ) {
+        self.insert_mixer_list_channel(slot, keys, true);
+    }
+
+    fn insert_mixer_list_channel(&mut self, slot: usize, keys: MixerChannelKeys, is_source: bool) {
         let entries = &mut self.mixer_entries;
-        entries.subs.insert(slot, keys.key);
-        for (i, &key) in entries.subs.iter().enumerate().skip(slot) {
-            entries
-                .channel_slots
-                .insert(key, MixerChannelSlot::Submix(i));
+        let list = if is_source {
+            &mut entries.sources
+        } else {
+            &mut entries.subs
+        };
+        list.insert(slot, keys.key);
+        for (i, &key) in list.iter().enumerate().skip(slot) {
+            let location = if is_source {
+                MixerChannelSlot::Source(i)
+            } else {
+                MixerChannelSlot::Submix(i)
+            };
+            entries.channel_slots.insert(key, location);
         }
         for (tap, chain) in MixerTap::ALL.into_iter().zip(&keys.chains) {
             for (index, &key) in chain.iter().enumerate() {
@@ -295,15 +335,34 @@ impl IdentityIndex {
     }
 
     pub(in crate::project) fn remove_mixer_channel(&mut self, slot: usize) -> MixerChannelKeys {
+        self.remove_mixer_list_channel(slot, false)
+    }
+
+    pub(in crate::project) fn remove_mixer_source_channel(
+        &mut self,
+        slot: usize,
+    ) -> MixerChannelKeys {
+        self.remove_mixer_list_channel(slot, true)
+    }
+
+    fn remove_mixer_list_channel(&mut self, slot: usize, is_source: bool) -> MixerChannelKeys {
         let entries = &mut self.mixer_entries;
-        let key = entries.subs.remove(slot);
+        let list = if is_source {
+            &mut entries.sources
+        } else {
+            &mut entries.subs
+        };
+        let key = list.remove(slot);
         entries.channel_slots.remove(&key);
-        for (i, &key) in entries.subs.iter().enumerate().skip(slot) {
-            entries
-                .channel_slots
-                .insert(key, MixerChannelSlot::Submix(i));
+        for (i, &key) in list.iter().enumerate().skip(slot) {
+            let location = if is_source {
+                MixerChannelSlot::Source(i)
+            } else {
+                MixerChannelSlot::Submix(i)
+            };
+            entries.channel_slots.insert(key, location);
         }
-        let chains = entries.order.remove(&key).expect("subchannel chain keys");
+        let chains = entries.order.remove(&key).expect("channel chain keys");
         let mut effect_opcodes = HashMap::new();
         for &entry in chains.iter().flatten() {
             entries.locations.remove(&entry);
@@ -968,6 +1027,15 @@ mod tests {
         assert!(
             index
                 .allocate_score_branch(project.score.group_nodes().next().unwrap())
+                .is_err()
+        );
+        assert_eq!(index.next.load(Ordering::Relaxed), u64::MAX - 1);
+        assert!(
+            index
+                .allocate_score_branch_with_mixer_channel(
+                    project.score.group_nodes().next().unwrap(),
+                    true,
+                )
                 .is_err()
         );
         assert_eq!(index.next.load(Ordering::Relaxed), u64::MAX - 1);

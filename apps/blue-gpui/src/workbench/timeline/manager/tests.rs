@@ -284,3 +284,98 @@ fn manager_keeps_a_rejected_name_open_and_commits_it_before_close(cx: &mut TestA
         "Sketch"
     );
 }
+
+#[gpui::test]
+fn manager_creates_audio_mode_tracks_with_linked_mixer_strips_and_round_trips(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::LayerMuteSoloAuthority;
+    const TRACK_AUDIO: &str =
+        include_str!("../../../../../../rust/fixtures/mixer-track-audio-interleaved.blue");
+    let (_dir, shell, project, mut view) = setup(cx, TRACK_AUDIO);
+    let initial_xml = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .project()
+            .unwrap()
+            .save_xml()
+    });
+    let initial_mixer = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .mixer_snapshot()
+    });
+    open_manager(&mut view);
+    click(&mut view, "score-manager-group-add");
+    click(&mut view, "score-manager-add-track");
+    let after_group = cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        (
+            doc.keyed_score_timeline(),
+            doc.mixer_snapshot(),
+            doc.score_layer_targets(),
+            doc.project().unwrap().save_xml(),
+        )
+    });
+    assert_eq!(after_group.0.len(), 2);
+    assert_eq!(
+        after_group.1.channels.len(),
+        initial_mixer.channels.len() + 1
+    );
+    let created_layer = after_group.0[1].layers[0].key.to_opaque_id();
+    let created_target = after_group
+        .2
+        .iter()
+        .find(|t| t.id == created_layer)
+        .unwrap();
+    assert_eq!(
+        created_target.mute_solo_authority,
+        LayerMuteSoloAuthority::Audio
+    );
+
+    click(&mut view, "score-manager-layer-add");
+    let after_layer = cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        (doc.mixer_snapshot(), doc.project().unwrap().save_xml())
+    });
+    assert_eq!(
+        after_layer.0.channels.len(),
+        initial_mixer.channels.len() + 2
+    );
+
+    // Undo layer and group, verify exact prior XML and mixer state.
+    for _ in 0..2 {
+        view.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.apply_project_command(Command::Undo, w, cx))
+            })
+        });
+        view.run_until_parked();
+    }
+    cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        assert_eq!(doc.project().unwrap().save_xml(), initial_xml);
+        assert_eq!(doc.mixer_snapshot(), initial_mixer);
+    });
+
+    // Redo both, verify exact XML and mixer identities return.
+    for _ in 0..2 {
+        view.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.apply_project_command(Command::Redo, w, cx))
+            })
+        });
+        view.run_until_parked();
+    }
+    cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        assert_eq!(doc.project().unwrap().save_xml(), after_layer.1);
+        assert_eq!(doc.mixer_snapshot(), after_layer.0);
+    });
+}
