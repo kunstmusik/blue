@@ -70,6 +70,21 @@ impl PlaybackSnapshot {
         self.host.is_some()
     }
 
+    /// An explicit Play request for the whole of a loaded document.
+    #[cfg(test)]
+    pub(crate) fn for_test(document: ProjectDocument, emit_metering: bool) -> Self {
+        let transport = document.transport().unwrap().patch;
+        Self {
+            scope: PlaybackScope {
+                transport,
+                directory: None,
+            },
+            document,
+            host: None,
+            emit_metering,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn compile(
         self,

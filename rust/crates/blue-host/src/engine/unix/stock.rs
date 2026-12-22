@@ -175,7 +175,7 @@ impl Peer<'_> {
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         if snapshot.transport == Completed {
-            self.meters.retire();
+            self.retire_meters()?;
         }
         let (meters, meters_unavailable) = self.meters.take();
         Ok(ScheduledState {

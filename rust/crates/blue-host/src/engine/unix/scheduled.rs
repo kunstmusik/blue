@@ -225,7 +225,7 @@ impl Peer<'_> {
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         if transport == ScheduledTransport::Completed {
-            self.meters.retire();
+            self.retire_meters()?;
         }
         let (meters, meters_unavailable) = self.meters.take();
         let state = ScheduledState {
@@ -326,12 +326,12 @@ impl Peer<'_> {
                 session.paused_at = None;
                 session.last_frame = after.frame;
                 session.advance_records(&after);
-                return Ok(self.scheduled_state_from(
+                return self.scheduled_state_from(
                     session,
                     &after,
                     ScheduledTransport::Completed,
                     None,
-                ));
+                );
             }
             return Err(rejected("shared Score transport", admission));
         }
@@ -354,12 +354,12 @@ impl Peer<'_> {
                     session.paused_at = None;
                     session.last_frame = after.frame;
                     session.advance_records(&after);
-                    return Ok(self.scheduled_state_from(
+                    return self.scheduled_state_from(
                         session,
                         &after,
                         ScheduledTransport::Completed,
                         None,
-                    ));
+                    );
                 }
             };
         check_owned_snapshot(&after, session.rate, session.quantum)?;
@@ -428,7 +428,7 @@ impl Peer<'_> {
         } else {
             after.transport
         };
-        Ok(self.scheduled_state_from(session, &after, transport, orchestra))
+        self.scheduled_state_from(session, &after, transport, orchestra)
     }
 
     fn wait_for_control_or_completion(
@@ -480,15 +480,15 @@ impl Peer<'_> {
         snapshot: &Snapshot,
         transport: ScheduledTransport,
         orchestra: Option<crate::engine::OrchestraState>,
-    ) -> ScheduledState {
+    ) -> Result<ScheduledState, EngineError> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         if transport == ScheduledTransport::Completed {
-            self.meters.retire();
+            self.retire_meters()?;
         }
         let (meters, meters_unavailable) = self.meters.take();
-        ScheduledState {
+        Ok(ScheduledState {
             frame: session.paused_at.unwrap_or(snapshot.frame),
             origin_frame: session.anchor.saturating_add(session.paused_frames),
             run_token: snapshot.run,
@@ -503,7 +503,7 @@ impl Peer<'_> {
             orchestra,
             meters,
             meters_unavailable,
-        }
+        })
     }
 
     pub(super) fn publish_scheduled(

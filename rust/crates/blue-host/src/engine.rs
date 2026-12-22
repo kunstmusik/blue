@@ -1248,6 +1248,9 @@ impl EngineSession {
 
     /// Write one transient routed mixer control against the audible revision.
     /// A `StaleBase` reply refreshes routing status and retries once.
+    ///
+    /// The native engine lets this write replace the Send's automation, so
+    /// callers must not use it for an automated Send.
     pub fn write_mixer_routing_control(
         &mut self,
         token: u16,

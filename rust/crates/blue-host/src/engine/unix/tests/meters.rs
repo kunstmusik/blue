@@ -42,6 +42,17 @@ pub(super) struct Script {
 }
 
 impl Script {
+    /// One valid frame with the next sequence, whatever the transport does.
+    pub(super) fn publish_now(&mut self, events: &Socket) {
+        self.publications += 1;
+        let master = phase_one();
+        let payload = frame(
+            self.publications as u32,
+            &[master, key_zero([0.25, 0.5], [0.5, 0.75])],
+        );
+        events.send_parts(&[protocol::METERS_TOPIC, &payload]);
+    }
+
     /// Publish one frame per request while the shared transport sounds.
     /// The native engine publishes nothing without meter channels, so a
     /// live Orchestra startup stays silent here.
@@ -231,7 +242,49 @@ fn park_retires_readings() {
 
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
-fn live_orchestra_and_shared_meters_start_together() {
+fn frames_queued_before_an_acknowledged_transition_are_never_reported() {
+    let private = Private::new().unwrap();
+    let (_, score) = pause_audition::scheduled_score();
+    let clips: blue_data::project::PreparedClipScore = score.into();
+    let config = scheduled_config(&private, "meters-transition", "1:2:0,sub_Master");
+    let trace = private.dir.join("meters-transition");
+    let mut session = EngineSession::prepare_clips(config, &clips, 1).unwrap();
+    let quiet = |session: &mut EngineSession| {
+        for _ in 0..5 {
+            let state = session.clips_state().unwrap();
+            assert!(state.meters.is_none(), "a queued frame was reported");
+            assert!(!state.meters_unavailable);
+            thread::sleep(TICK);
+        }
+    };
+
+    session.play_shared_score().unwrap();
+    let run = session.clips_state().unwrap().run_token;
+    session.park_shared_score(run).unwrap();
+    quiet(&mut session);
+
+    session.play_shared_score().unwrap();
+    quiet(&mut session);
+    session
+        .stop_all_clips(crate::engine::ClipGrid::Immediate)
+        .unwrap();
+    quiet(&mut session);
+
+    // A frame sent after the transition is reported, so the parked session is
+    // powered and only the drain kept the earlier frames out.
+    fs::write(trace.with_extension("publish"), []).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while session.clips_state().unwrap().meters.is_none() {
+        assert!(Instant::now() < deadline, "later frames never arrived");
+        thread::sleep(TICK);
+    }
+    session.stop().unwrap();
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn an_unmetered_live_orchestra_starts_with_a_layout_and_reports_no_readings() {
     let private = Private::new().unwrap();
     let (document, _) = pause_audition::scheduled_score();
     let plan = document.prepare_live_orchestra().unwrap();

@@ -518,8 +518,13 @@ When a shared meter layout is configured, `EngineSession` SHALL subscribe to `en
 
 #### Scenario: Transport transitions retire readings
 
-- **WHEN** the session stops, parks, stops all clips, completes or ends
-- **THEN** no reading from before the transition is reported by a later observation
+- **WHEN** a command stops or parks the session or stops all clips, or a session that no longer renders is observed
+- **THEN** every frame received by the time the transition is acknowledged is discarded and no later observation reports it
+
+#### Scenario: Completion on a powered session
+
+- **WHEN** a Score completes on a session that keeps rendering live input
+- **THEN** the observation reports the new run token, so the caller can discard readings that began in the previous run
 
 #### Scenario: Frame larger than the receive buffer
 

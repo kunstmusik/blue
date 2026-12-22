@@ -658,7 +658,7 @@ impl Peer<'_> {
             self.managed_input.is_some(),
             sounding,
         ) {
-            self.meters.retire();
+            self.retire_meters()?;
         }
         let (meters, meters_unavailable) = self.meters.take();
         Ok(ClipSessionState {
@@ -710,7 +710,7 @@ impl Peer<'_> {
         let result = self.submit_clip_command(&mut session, action, deadline);
         self.clips = Some(session);
         if retiring {
-            self.meters.retire();
+            self.retire_meters().map_err(DeliveryError::Unresolved)?;
         }
         result
     }

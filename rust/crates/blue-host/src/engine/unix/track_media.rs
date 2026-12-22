@@ -379,7 +379,7 @@ impl Peer<'_> {
             let tail = &self.child.tail;
             let output = tail[tail.len() - self.child.pending..].to_vec();
             self.child.pending = 0;
-            self.meters.retire();
+            self.retire_meters()?;
             let (meters, meters_unavailable) = self.meters.take();
             return Ok(ScheduledState {
                 orchestra: None,
@@ -433,7 +433,7 @@ impl Peer<'_> {
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         if completed {
-            self.meters.retire();
+            self.retire_meters()?;
         }
         let (meters, meters_unavailable) = self.meters.take();
         let (frame, beat) = if let Some(pause_frame) = session.paused_at {
@@ -485,7 +485,7 @@ impl Peer<'_> {
         self.child.pending = 0;
         let completed = session.completed(&snapshot)?;
         if completed {
-            self.meters.retire();
+            self.retire_meters()?;
         }
         let (meters, meters_unavailable) = self.meters.take();
         let (frame, beat) = if let Some(pause_frame) = session.paused_at {

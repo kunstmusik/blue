@@ -1402,7 +1402,7 @@ Verification: 3-round independent adversarial review (`Gemini Neon (High)`, `NO 
 
 ## Shared-session meters and routed Send previews
 
-`expand-live-mixer-orchestra-and-meters` stopped metering from forcing playback onto the ordinary writer. `select_shared` and `start_score_with_clips` keep shared sessions when meters are on, and looping still uses the ordinary writer. The Stock, Scheduled, TrackMedia and launcher workers publish readings through `MeterPass`, including after Pause and Resume. A new Score start after Stop or Park rotates the pass, and Stop, Park, completion and teardown return the panel to Idle so no retired reading reappears.
+`expand-live-mixer-orchestra-and-meters` lets powered Project Audio read mixer meters from its shared session. **Corrected on 2026-12-22.** The original entry said that metering no longer moves Score playback to the ordinary writer. Metering needs an enabled mixer, and an enabled mixer already requires the ordinary writer, so Score playback still uses the ordinary meter windows. The [corrective change](#corrected-shared-meter-scope-and-send-preview-recovery) describes the scope and the defects found in review.
 
 A routed Send amount is now heard while dragging through `MIXER_ROUTING_CONTROL`. Preview writes go out only after ordinary control writes and only when no routing revision, gate or Send toggle is queued. Cancelling restores the committed amount, commit publishes the routing revision with the final value, and a refused write ends the preview with a notice and leaves history unchanged.
 
@@ -1419,3 +1419,16 @@ Compared matched screenshots of the running Electron Settings window at `c69bd3c
 An independent Opus 5.6 adversarial review took three rounds. It led to Csound-compatible parsing of clustered output flags, earlier refusal of unplayable Play options including non-16-bit WAVEX, Windows path conversion, a clear message when Csound writes no audio, and user guide corrections. The final round reported no actionable findings. `pnpm rust:ui:verify` passed 1,329 tests with 62 ignored, and nine opt-in real-engine render, Freeze and authoring tests passed.
 
 Native picker filters, a real third-party editor, Linux and Windows remain follow-up checks.
+
+## Corrected shared meter scope and Send preview recovery
+
+An independent Opus 5.6 review of `c69bd3c28`, which had only a self-review, led to `correct-shared-meters-and-send-previews`.
+
+- **Scope.** Meters need `mixer.enabled && mixer.meters`. An enabled mixer always produces gate bindings, which the ordinary writer owns, so Stock, Scheduled, TrackMedia and Clips Score playback never reads shared meters. Powered Project Audio does. The earlier tests used projects without a mixer and could not show this. The replacements use an enabled, metered mixer through the real preparation path.
+- **Parity gap.** Electron's shared session owns mixer gates and fader controls in [shared-project-playback.ts](../../../packages/blue-app/src/main/shared-project-playback.ts). Shared ownership of gates, levels and pan in Rust remains open and is what shared Score meters need.
+- **Refused previews.** A refused Send write now returns every accepted write of the gesture to its committed amount. Blue retries a refused restore for eight drains and then says that the sounding level can differ until the next Play. A stuck restore never ends a gesture on another Send.
+- **Superseded revisions.** An applied routing revision sets the amounts that later previews and restores use, even when a newer edit has replaced it.
+- **Project Audio edits.** Meters stay connected when a Blue Live or MIDI Input edit advances the document. Edits that change the mixer layout still end the match.
+- **Pass changes.** The first observation of a new pass discards the readings that arrive with it. A powered session keeps metering its live render after a Score parks or completes.
+
+Each defect had a failing test before its fix. Stop All in the scripted transition test was not shown to fail separately. Review of the correction took two rounds. `pnpm rust:ui:verify` passed 1,340 tests with 62 ignored, `pnpm rust:verify` passed, and 11 opt-in desktop engine tests and one host engine test passed with a current debug build. The twelfth, `old_server_accepts_only_equivalent_standalone_fallback`, needs a Blue Engine from before Phase 71 and was not qualified. Audible refusal behavior, physical output, Linux and Windows remain follow-up checks. No visible change, so no screenshots were compared.

@@ -1455,39 +1455,61 @@ mod tests {
     }
 
     #[test]
-    fn metering_keeps_scheduled_shared_while_looping_uses_ordinary_writer() {
+    fn a_metered_mixer_score_uses_the_ordinary_writer_and_its_meter_layout() {
+        let xml = include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue").replace(
+            "<enabled>true</enabled><extraRenderTime>",
+            "<enabled>true</enabled><enableMeters>true</enableMeters><extraRenderTime>",
+        );
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "mix.blue", "metered-mixer").ok);
+        assert!(doc.realtime_meter_dimensions().is_some());
+
+        let completion = crate::project::PlaybackSnapshot::for_test(doc.clone(), true)
+            .compile(Arc::default(), Arc::default());
+        let plan = completion.result.unwrap();
+        assert!(plan.playback.mixer_gate_bindings.is_some());
+        assert!(matches!(
+            completion.shared_score,
+            Some(SharedScore::Scheduled(..))
+        ));
+        let layout = completion.meter_layout.unwrap();
+        let state = plan.live_state(&doc).unwrap();
+        let (request, live) = Player::default().plan_request(
+            plan,
+            (Some(state), completion.shared_score),
+            None,
+            false,
+            Some(layout),
+            Runtime::default(),
+        );
+        assert!(request.shared.is_none());
+        assert!(live.is_some());
+        assert_eq!(request.meters.unwrap().manifest(), "1:2:0,sub_Master");
+    }
+
+    #[test]
+    fn an_unmetered_mixer_off_score_stays_shared_until_it_loops() {
         let mut doc = ProjectDocument::default();
         assert!(
             doc.load_xml(
                 include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue"),
                 "scheduled.blue",
-                "scheduled-meters"
+                "unmetered-shared"
             )
             .ok
         );
+        assert!(doc.realtime_meter_dimensions().is_none());
         let plan = doc.to_realtime_engine_plan().unwrap();
-        let score = doc.prepare_scheduled_score_with(true).unwrap();
-        let selected = select_shared(
-            Some(SharedScore::Scheduled(score.clone(), None)),
-            &plan,
-            None,
-            false,
-            true,
-        );
-        assert!(matches!(selected, Some(SharedRequest::Scheduled(..))));
-        if let Some(SharedRequest::Scheduled(_, queue, _)) = selected {
-            assert!(queue.metering());
-        }
-        assert!(
-            select_shared(
-                Some(SharedScore::Scheduled(score, None)),
-                &plan,
-                None,
-                true,
-                true,
-            )
-            .is_none()
-        );
+        let score = doc.prepare_scheduled_score().unwrap();
+        let select = |looping| {
+            let candidate = Some(SharedScore::Scheduled(score.clone(), None));
+            select_shared(candidate, &plan, None, looping, false)
+        };
+        let Some(SharedRequest::Scheduled(_, queue, _)) = select(false) else {
+            panic!("expected shared playback");
+        };
+        assert!(!queue.metering());
+        assert!(select(true).is_none());
     }
 
     #[test]

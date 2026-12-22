@@ -569,6 +569,15 @@ impl<'a> Peer<'a> {
         )
     }
 
+    /// Retire readings at a transport transition, including the frames already
+    /// queued on the subscriber when the engine acknowledged it.
+    fn retire_meters(&mut self) -> Result<(), EngineError> {
+        // One drain reads as many frames as the subscriber's high-water mark.
+        self.drain_events()?;
+        self.meters.retire();
+        Ok(())
+    }
+
     fn drain_events(&mut self) -> Result<(), EngineError> {
         let mut topic = [0; 16];
         let mut payload = [0; protocol::MAX_EVENT];
@@ -1139,7 +1148,7 @@ impl<'a> Peer<'a> {
                     self.stop_stock(deadline)?;
                     self.stop_track_media(deadline)?;
                     self.stop_scheduled(deadline)?;
-                    self.meters.retire();
+                    self.retire_meters()?;
                     let state = self.state(deadline)?;
                     let _ = answer.send(Ok(state));
                     return Ok(());

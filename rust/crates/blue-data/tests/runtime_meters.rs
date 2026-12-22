@@ -131,7 +131,7 @@ fn metered_track_startup_carries_the_ordinary_binding_map() {
 }
 
 #[test]
-fn metered_requests_without_a_mixer_stay_byte_identical() {
+fn metering_requests_with_no_enabled_mixer_stay_byte_identical() {
     let document = load(SINE);
     for shared in [false, true] {
         let plain = document.to_runtime_score_csd(shared).unwrap();
@@ -164,14 +164,17 @@ fn metered_requests_without_a_mixer_stay_byte_identical() {
 }
 
 #[test]
-fn stock_candidate_accepts_the_requested_metering_decision() {
+fn stock_candidate_without_a_mixer_ignores_a_metering_request() {
     let document = load(SINE);
     let plan = document.to_realtime_engine_plan().unwrap();
     let plain = document.prepare_stock_score(&plan).unwrap();
     let metered = document.prepare_stock_score_with(&plan, true).unwrap();
     assert_eq!(metered.plan.playback.csd_text, plain.plan.playback.csd_text);
     assert!(metered.plan.playback.meter_binding_map.is_none());
+}
 
+#[test]
+fn stock_candidate_refuses_an_enabled_mixer_with_or_without_metering() {
     let mixed = load(PARAMETER_MIXER);
     let metered_plan = mixed
         .compile_playback_with_host(true, &Default::default(), METERS, &mut |_| {
@@ -188,7 +191,7 @@ fn stock_candidate_accepts_the_requested_metering_decision() {
 }
 
 #[test]
-fn live_orchestra_never_compares_mixed_metering_decisions() {
+fn an_unmetered_live_orchestra_replacement_keeps_its_metering_decision() {
     let document = load(PIANO_ROLL);
     let plain = document.prepare_live_orchestra().unwrap();
     let metered = document.prepare_live_orchestra_with(true).unwrap();
@@ -203,4 +206,41 @@ fn live_orchestra_never_compares_mixed_metering_decisions() {
     assert!(plain.check_replacement(&plain, plain.score()).is_ok());
     let note_move = metered.note_move_score(&document).unwrap();
     assert_eq!(note_move.startup.csd_text, metered.score().startup.csd_text);
+}
+
+#[test]
+fn plain_shared_and_clips_refuse_an_enabled_mixer_with_or_without_metering() {
+    // The Score graph admits one dry source strip, so reuse that fixture's mixer.
+    let start = PARAMETER_MIXER.find("<mixer ").unwrap();
+    let end = PARAMETER_MIXER.find("</mixer>").unwrap() + "</mixer>".len();
+    let mixer = PARAMETER_MIXER[start..end].replacen(
+        "<enabled>true</enabled>",
+        "<enabled>true</enabled><enableMeters>true</enableMeters>",
+        1,
+    );
+    let metered_clips = load(
+        &CLIPS
+            .replacen("<score>\n", &format!("{mixer}\n<score>\n"), 1)
+            .replace("outs aTone, aTone", "blueMixerOut aTone, aTone"),
+    );
+    assert!(metered_clips.realtime_meter_dimensions().is_some());
+    let mixed = load(PARAMETER_MIXER);
+
+    for (plain, metered) in [
+        (
+            mixed.to_runtime_score_csd(true).unwrap_err(),
+            mixed.to_runtime_score_csd_with(true, true).unwrap_err(),
+        ),
+        (
+            metered_clips.prepare_clip_score().unwrap_err(),
+            metered_clips.prepare_clip_score_with(true).unwrap_err(),
+        ),
+    ] {
+        assert!(
+            plain.message.contains("Scheduler mixer automation"),
+            "{}",
+            plain.message
+        );
+        assert_eq!(metered.message, plain.message);
+    }
 }

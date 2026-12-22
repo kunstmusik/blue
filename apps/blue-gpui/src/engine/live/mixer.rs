@@ -194,6 +194,20 @@ impl Queue {
         session: &mut EngineSession,
         log: &Log,
     ) -> Result<(), DeliveryError> {
+        self.deliver_routing_with(update, log, |candidate, desired| {
+            session.publish_current_routing_and_effect(candidate, desired)
+        })
+    }
+
+    fn deliver_routing_with(
+        &self,
+        update: RoutingUpdate,
+        log: &Log,
+        publish: impl FnOnce(
+            blue_data::project::LiveMixerRoutingCandidate,
+            Arc<AtomicU32>,
+        ) -> Result<Option<blue_host::engine::MixerApplied>, DeliveryError>,
+    ) -> Result<(), DeliveryError> {
         let RoutingUpdate {
             layout,
             document,
@@ -215,24 +229,20 @@ impl Queue {
                     .iter()
                     .map(|send| (send.token, send.amount))
                     .collect();
-                session
-                    .publish_current_routing_and_effect(candidate, desired.clone())
-                    .map(|applied| (applied, sends))
+                publish(candidate, desired.clone()).map(|applied| (applied, sends))
             });
+        // What the engine applied is audible even if a newer edit superseded it.
+        let outcome = outcome.map(|(applied, sends)| {
+            if applied.is_some() {
+                self.lock().applied_routed = Some(sends);
+            }
+            applied
+        });
         if desired.load(Ordering::Acquire) != revision
             && !matches!(outcome, Err(DeliveryError::Unresolved(_)))
         {
             return Ok(());
         }
-        let outcome = match outcome {
-            Ok((applied, sends)) => {
-                if applied.is_some() {
-                    self.lock().applied_routed = Some(sends);
-                }
-                Ok(applied)
-            }
-            Err(error) => Err(error),
-        };
         if gate && let Err(error) = outcome {
             return Err(DeliveryError::Unresolved(EngineError::Performance(
                 format!(
@@ -1026,5 +1036,99 @@ mod tests {
         assert_eq!(doc.revision(), revision_before);
         assert!(queue.lock().preview.is_none());
         assert!(queue.take_notice().unwrap().contains("control refused"));
+    }
+
+    #[test]
+    fn a_superseded_applied_revision_still_sets_the_amounts_a_restore_returns_to() {
+        use crate::engine::live::{Delivery, Write};
+
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../rust/fixtures/live-send-study.blue"),
+                "sends.blue",
+                "superseded-send",
+            )
+            .ok
+        );
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(routing, _) = &startup else {
+            panic!("expected routing startup");
+        };
+        let mut live = Live::new(plan.clone(), routing.live_state(&plan, &doc).unwrap());
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        let send = doc.mixer_snapshot().channels[0].post[0].clone();
+        let parameter = send.send.as_ref().unwrap().parameter_id.clone();
+        let amount = |doc: &mut ProjectDocument, live: &mut Live, amount| {
+            let patch = doc.mixer_patch(MixerEdit::SetSendAmount {
+                target: send.id.clone(),
+                amount,
+            });
+            let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            live.commit(doc, change.inverse.live_edit().unwrap())
+                .unwrap();
+        };
+        amount(&mut doc, &mut live, 0.85);
+
+        let log = Log::default();
+        let mut delivery = Delivery::default();
+        // The engine applies 0.85 after a newer edit has already superseded it.
+        delivery
+            .drain(&plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!("expected a routing revision");
+                };
+                queue.deliver_routing_with(update, &log, |_, desired| {
+                    amount(&mut doc, &mut live, 0.4);
+                    Ok(Some(blue_host::engine::MixerApplied {
+                        revision: desired.load(Ordering::Acquire),
+                        audible_revision: 1,
+                        sample_frame: 64,
+                        order: 1,
+                    }))
+                })
+            })
+            .unwrap();
+        // The newer revision is refused, so 0.85 remains the audible amount.
+        delivery
+            .drain(&plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!("expected a routing revision");
+                };
+                queue.deliver_routing_with(update, &log, |_, _| {
+                    Err(DeliveryError::Rejected("routing refused".into()))
+                })
+            })
+            .unwrap();
+        assert!(queue.take_notice().unwrap().contains("routing refused"));
+
+        let mut player = crate::engine::Player::default();
+        player.live = Some(live);
+        player.position = Some(0.5);
+        let drag = player
+            .preview(
+                &plan.document,
+                doc.revision(),
+                vec![(send.id.clone(), parameter, 0.6)],
+            )
+            .unwrap();
+        let mut writes = Vec::new();
+        let mut record = |delivery: &mut Delivery| {
+            delivery
+                .drain(&plan, &queue, |write| {
+                    let Write::RoutingControl(_, value) = write else {
+                        panic!("expected a Send control write");
+                    };
+                    writes.push(value);
+                    Ok(())
+                })
+                .unwrap();
+        };
+        record(&mut delivery);
+        drop(drag);
+        record(&mut delivery);
+        assert_eq!(writes, [0.6, 0.85]);
     }
 }

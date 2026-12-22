@@ -133,6 +133,8 @@ pub(super) struct Handle {
     published: Arc<Mutex<LauncherStatus>>,
     live_ready: Arc<Mutex<Option<LiveReady>>>,
     latest: LauncherStatus,
+    /// The document revision the session's startup, and so its meter layout, came from.
+    started: u32,
     transport_request: Option<u64>,
     park_after_request: bool,
 }
@@ -472,6 +474,25 @@ impl Player {
         }
     }
 
+    /// An input edit advances a running session's document without replacing
+    /// its startup, so the startup's meter layout still describes it.
+    pub(in crate::engine) fn launcher_keeps_meters(
+        &self,
+        started: u32,
+        document: &str,
+        revision: u32,
+    ) -> bool {
+        self.server
+            .as_ref()
+            .and_then(|run| run.launcher.as_ref())
+            .is_some_and(|handle| {
+                handle.started == started
+                    && !handle.latest.ordinary
+                    && handle.latest.document == document
+                    && handle.latest.revision == revision
+            })
+    }
+
     pub(in crate::engine) fn take_live_input_ready(&mut self) -> Option<LiveReady> {
         self.server.as_mut()?.launcher.as_mut()?.take_live_ready()
     }
@@ -727,9 +748,7 @@ impl Startup {
                 let meters = self.shared_pass(score.startup.meter_binding_map.as_ref(), run);
                 let endpoint = Endpoint::open(&self.runtime, &token, null_capture)?;
                 let configure = || {
-                    let mut config =
-                        endpoint.configure(token.clone(), self.directory.clone(), None);
-                    config.shared_meters = meters.as_ref().map(|pass| pass.manifest().to_owned());
+                    let config = self.session_config(&endpoint, token.clone(), meters.as_ref());
                     #[cfg(test)]
                     let config = {
                         let mut config = config;
@@ -859,15 +878,10 @@ impl Startup {
             // The session's startup declares the meter channels, so its
             // binding map is the layout the shared pass reads.
             let meters = self.shared_pass(score.startup.meter_binding_map.as_ref(), run);
-            let config =
-                {
-                    let mut config = Endpoint::open(&self.runtime, &token, null_capture)?
-                        .configure(token.clone(), self.directory.clone(), None);
-                    config.shared_meters = meters.as_ref().map(|pass| pass.manifest().to_owned());
-                    #[cfg(test)]
-                    let config = capture_config(config, self.capture_path.clone());
-                    config
-                };
+            let endpoint = Endpoint::open(&self.runtime, &token, null_capture)?;
+            let config = self.session_config(&endpoint, token.clone(), meters.as_ref());
+            #[cfg(test)]
+            let config = capture_config(config, self.capture_path.clone());
             let saved = score
                 .saved_loop(&self.document)
                 .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
@@ -911,6 +925,19 @@ impl Startup {
 }
 
 impl Startup {
+    /// A shared session reads meters from the advisory topic only, never
+    /// through the ordinary meter manifest.
+    fn session_config(
+        &self,
+        endpoint: &Endpoint,
+        token: Arc<AtomicBool>,
+        meters: Option<&MeterPass>,
+    ) -> EngineConfig {
+        let mut config = endpoint.configure(token, self.directory.clone(), None);
+        config.shared_meters = meters.map(|pass| pass.manifest().to_owned());
+        config
+    }
+
     /// The session's startup declares the meter channels, so its binding map
     /// is the layout the shared pass reads.
     fn shared_pass(&self, bindings: Option<&MeterBindingMap>, run: u64) -> Option<MeterPass> {
@@ -960,7 +987,7 @@ impl Pass {
             self.show(Metering::Idle);
             return None;
         }
-        if self.idle || self.stint.is_some_and(|stint| stint != state.run_token) {
+        if self.rotates(state.run_token) {
             self.current.invalidate();
             if let Some(next) = self.current.next() {
                 self.current = next;
@@ -970,6 +997,21 @@ impl Pass {
         self.stint = Some(state.run_token);
         self.show(Metering::Active(self.current.clone()));
         Some(self.current.clone())
+    }
+
+    fn rotates(&self, run_token: u64) -> bool {
+        self.idle || self.stint.is_some_and(|stint| stint != run_token)
+    }
+
+    fn deliver(&mut self, state: &mut ClipSessionState, powered: bool, log: &Log) {
+        // Readings that arrive with a new stint were published by the previous one.
+        if self.rotates(state.run_token) {
+            state.meters = None;
+            state.meters_unavailable = false;
+        }
+        if let Some(current) = self.observe(state, powered) {
+            super::publish_meters(&current, state.meters.take(), state.meters_unavailable, log);
+        }
     }
 
     /// A live-input session has no transport. It shows its pass until it ends.
@@ -1028,6 +1070,7 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             published: Arc::new(Mutex::new(latest.clone())),
             live_ready: Arc::default(),
             latest,
+            started: document.revision(),
             transport_request: None,
             park_after_request: false,
         },
@@ -1122,10 +1165,8 @@ fn perform(
         if !state.output.is_empty() {
             capture(state.output.as_slice(), log.clone());
         }
-        if let Some(pass) = &mut meters
-            && let Some(current) = pass.observe(&state, status.powered)
-        {
-            super::publish_meters(&current, state.meters.take(), state.meters_unavailable, log);
+        if let Some(pass) = &mut meters {
+            pass.deliver(&mut state, status.powered, log);
         }
         if let Some(input) = &mut input {
             input.pump(&mut session, log)?;
@@ -1759,6 +1800,141 @@ mod tests {
     }
 
     #[test]
+    fn meters_stay_matched_to_a_powered_session_across_input_edits_only() {
+        use blue_data::project::{MidiInputEdit, MidiKeyMapping, MixerEdit, ProjectOperation};
+
+        fn powered(doc: &ProjectDocument) -> (Player, Performer) {
+            let (mut handle, _, _) = channel(doc, LauncherCommand::Power);
+            observe_run(&mut handle, 0);
+            let performer = Performer::new(handle.latest.input.clone());
+            let mut player = Player::default();
+            player.server = Some(Run {
+                schedule: None,
+                audition: None,
+                launcher: Some(handle),
+                pause: None,
+                cancelled: Arc::default(),
+                current: Arc::default(),
+                worker: None,
+                latest: Observation::default(),
+            });
+            (player, performer)
+        }
+        fn layout(document: &str, revision: u32) -> MeterLayout {
+            let strip = crate::engine::MeterStrip {
+                csd_key: "0".into(),
+                strip_id: "master".into(),
+            };
+            MeterLayout::new(document.into(), revision, 2, vec![strip]).unwrap()
+        }
+        fn input_edit(doc: &mut ProjectDocument) -> blue_data::project::LiveEdit {
+            let patch = doc.midi_input_patch(MidiInputEdit {
+                key_mapping: Some(MidiKeyMapping::Midi),
+                ..Default::default()
+            });
+            let change = doc
+                .submit(ProjectOperation::MidiInput(patch))
+                .unwrap()
+                .unwrap();
+            change.inverse.live_edit().unwrap()
+        }
+
+        let mut doc = document();
+        let id = doc.document_id().to_owned();
+        let started = doc.revision();
+        let (mut player, _performer) = powered(&doc);
+        assert!(player.meter_matches(&layout(&id, started), &id, started));
+
+        let kind = input_edit(&mut doc);
+        assert_eq!(kind, blue_data::project::LiveEdit::ManagedInput);
+        // The session has not accepted the edit yet.
+        assert!(!player.meter_matches(&layout(&id, started), &id, doc.revision()));
+        player.reconcile(Some((&doc, kind)));
+        let current = doc.revision();
+        assert!(player.meter_matches(&layout(&id, started), &id, current));
+        assert!(!player.meter_matches(&layout("other", started), "other", current));
+        assert!(!player.meter_matches(&layout(&id, started + 9), &id, current));
+        assert!(!player.meter_matches(&layout(&id, started), &id, current + 1));
+
+        // An ordinary fallback keeps no claim from the launcher it replaced.
+        let handle = player.server.as_mut().unwrap().launcher.as_mut().unwrap();
+        handle.latest.ordinary = true;
+        assert!(!player.meter_matches(&layout(&id, started), &id, current));
+        player
+            .server
+            .as_mut()
+            .unwrap()
+            .launcher
+            .as_mut()
+            .unwrap()
+            .latest
+            .ordinary = false;
+
+        // A layout edit is not a live edit, so it never reaches the status
+        // revision and retires the session.
+        let enabled = !doc.mixer_snapshot().meters_enabled;
+        let patch = doc.mixer_patch(MixerEdit::SetMetersEnabled { enabled });
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        assert_eq!(change.inverse.live_edit(), None);
+        assert!(!player.meter_matches(&layout(&id, started), &id, doc.revision()));
+        player.reconcile(None);
+        assert!(!player.meter_matches(&layout(&id, started), &id, doc.revision()));
+
+        let (mut player, _performer) = powered(&doc);
+        let started = doc.revision();
+        let patch = doc.midi_input_patch(MidiInputEdit {
+            key_mapping: Some(MidiKeyMapping::TuningCps),
+            ..Default::default()
+        });
+        let change = doc
+            .submit(ProjectOperation::MidiInput(patch))
+            .unwrap()
+            .unwrap();
+        let kind = change.inverse.live_edit().unwrap();
+        player.reconcile(Some((&doc, kind)));
+        assert!(player.meter_matches(&layout(&id, started), &id, doc.revision()));
+        player.stop();
+        assert!(!player.meter_matches(&layout(&id, started), &id, doc.revision()));
+    }
+
+    #[test]
+    fn powered_project_audio_with_a_metered_mixer_configures_only_shared_meters() {
+        let xml = include_str!("../../../../../rust/fixtures/scheduled-parameter-mixer.blue")
+            .replace(
+                "<enabled>true</enabled><extraRenderTime>",
+                "<enabled>true</enabled><enableMeters>true</enableMeters><extraRenderTime>",
+            );
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "mix.blue", "powered-meters").ok);
+        let startup = Startup {
+            runtime: Runtime::default(),
+            metering: crate::project::metering_requested(&doc),
+            document: doc,
+            directory: None,
+            ordinary: None,
+            log: Log::default(),
+            capture_path: None,
+        };
+        assert!(startup.metering);
+        let score = startup
+            .document
+            .prepare_scheduled_score_with(startup.metering)
+            .unwrap();
+        let pass = startup
+            .shared_pass(score.startup.meter_binding_map.as_ref(), 1)
+            .unwrap();
+        let endpoint = Endpoint {
+            engine: "blue-engine".into(),
+            zmq: "libzmq".into(),
+            csound_library: None,
+            realtime_output: Default::default(),
+        };
+        let config = startup.session_config(&endpoint, Arc::default(), Some(&pass));
+        assert_eq!(config.shared_meters.as_deref(), Some(pass.manifest()));
+        assert!(config.project.unwrap().meter_manifest.is_none());
+    }
+
+    #[test]
     fn launcher_replay_rejects_callbacks_captured_on_the_same_document_revision() {
         let doc = document();
         let (old, _, old_request) = channel(&doc, launch());
@@ -2104,6 +2280,35 @@ mod tests {
         assert!(matches!(
             replayed.consume(),
             crate::engine::MeterObservation::Unavailable { .. }
+        ));
+
+        // The observation that starts a new pass may carry readings of the old
+        // one, so the new pass shows none of them and accepts the next window.
+        let mut rotating = state(ScheduledTransport::Playing, 5);
+        rotating.meters = Some(window(4));
+        rotating.meters_unavailable = true;
+        let log = Log::default();
+        pass.deliver(&mut rotating, true, &log);
+        let Metering::Active(fifth) = observation.lock().unwrap().meters.clone() else {
+            panic!("expected an active pass");
+        };
+        match fifth.consume() {
+            crate::engine::MeterObservation::Unavailable { pass, .. } => assert_eq!(pass.pass, 5),
+            other => panic!("readings crossed into the new pass: {other:?}"),
+        }
+        assert!(
+            !log.lock()
+                .unwrap()
+                .snapshot()
+                .unwrap_or_default()
+                .contains("unavailable")
+        );
+        let mut next = state(ScheduledTransport::Playing, 5);
+        next.meters = Some(window(5));
+        pass.deliver(&mut next, true, &log);
+        assert!(matches!(
+            fifth.consume(),
+            crate::engine::MeterObservation::Data(frame) if frame.sequence == 5
         ));
 
         // Teardown (Drop) invalidates and clears observation to Idle.

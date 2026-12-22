@@ -269,6 +269,7 @@ impl Script {
                         self.participating = false;
                         self.tx_pass = 0;
                     }
+                    11 => {} // StopAll stops Clips and leaves the run
                     _ => unreachable!("unexpected control kind {kind}"),
                 }
                 self.records.push((

@@ -30,6 +30,9 @@ type Target = (String, String, f64);
 type Values = BTreeMap<String, EngineManualValue>;
 type RoutedValues = BTreeMap<u16, f64>;
 
+/// Drains without a successful restore before a refused one is abandoned.
+const RESTORE_LIMIT: u8 = 8;
+
 struct Overlay {
     identity: Arc<()>,
     values: Values,
@@ -437,7 +440,8 @@ impl Player {
                     live.plan.document == document
                         && live.plan.revision == layout.revision()
                         && live.revision == revision
-                }))
+                })
+                || self.launcher_keeps_meters(layout.revision(), document, revision))
     }
 
     #[cfg(test)]
@@ -475,6 +479,8 @@ pub(super) struct Delivery {
     committed: Values,
     sounding_routed: RoutedValues,
     committed_routed: RoutedValues,
+    /// Drains since a refusal in which no Send could be restored.
+    refused: Option<u8>,
     gates: Option<Vec<u8>>,
     confirmed: BTreeMap<String, EngineAutomationValue>,
     deferred: Vec<automation::Group>,
@@ -558,6 +564,7 @@ impl Delivery {
                     if let Some(sends) = queue.take_applied_routed() {
                         self.committed_routed = sends.clone();
                         self.sounding_routed = sends;
+                        self.refused = None;
                     }
                     continue;
                 }
@@ -585,25 +592,29 @@ impl Delivery {
         }
         let preview = {
             let mut desired = queue.lock();
-            if !desired.pending.is_empty() || !std::mem::take(&mut desired.changed) {
+            if !desired.pending.is_empty() {
+                return Ok(());
+            }
+            let retrying = self.refused.is_some_and(|stalled| stalled < RESTORE_LIMIT);
+            if !std::mem::take(&mut desired.changed) && !retrying {
                 return Ok(());
             }
             desired
                 .preview
                 .as_ref()
-                .map(|p| (p.values.clone(), p.routed.clone()))
+                .map(|p| (p.identity.clone(), p.values.clone(), p.routed.clone()))
         };
         let mut sounding = self.committed.clone();
-        let routed = if let Some((values, routed)) = preview {
+        let (identity, routed) = if let Some((identity, values, routed)) = preview {
             sounding.extend(values);
-            routed
+            (Some(identity), routed)
         } else {
-            RoutedValues::new()
+            (None, RoutedValues::new())
         };
         self.apply(plan, sounding, |v| {
             send(Write::Controls(v)).map_err(|e| e.to_string())
         })?;
-        self.apply_routed(queue, &routed, &mut send)
+        self.apply_routed(queue, identity, &routed, &mut send)
     }
 
     fn ensure_routed(&mut self, queue: &Queue) {
@@ -624,6 +635,7 @@ impl Delivery {
     fn apply_routed(
         &mut self,
         queue: &Queue,
+        identity: Option<Arc<()>>,
         preview: &RoutedValues,
         send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
     ) -> Result<(), String> {
@@ -638,22 +650,54 @@ impl Delivery {
                 (self.sounding_routed.get(&token).copied() != Some(value)).then_some((token, value))
             })
             .collect();
+        let mut refused_preview = None;
+        let mut refused_restore = None;
+        let mut restored = false;
         for (token, value) in changes {
+            let previewed = preview.contains_key(&token);
+            // Once the gesture is refused, only restores continue.
+            if previewed && refused_preview.is_some() {
+                continue;
+            }
             match send(Write::RoutingControl(token, value)) {
                 Ok(()) => {
                     self.sounding_routed.insert(token, value);
+                    restored |= !previewed;
                 }
                 Err(DeliveryError::Unresolved(error)) => return Err(error.to_string()),
-                Err(error) => {
-                    let mut desired = queue.lock();
-                    desired.preview = None;
-                    desired.changed = false;
-                    desired.notice = Some(format!(
-                        "Live Send preview was refused. {error} The committed mix continues."
-                    ));
-                    return Ok(());
-                }
+                Err(error) if previewed => refused_preview = Some(error),
+                Err(error) => refused_restore = Some(error),
             }
+        }
+        if let Some(error) = refused_preview {
+            self.refused = Some(0);
+            let mut desired = queue.lock();
+            // A cancel or newer gesture may have replaced the refused one mid-write.
+            if let Some(identity) = identity
+                && desired
+                    .preview
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(&p.identity, &identity))
+            {
+                desired.preview = None;
+            }
+            desired.notice = Some(format!(
+                "Live Send preview was refused. {error} The committed mix continues."
+            ));
+        } else if let Some(error) = refused_restore {
+            let stalled = if restored {
+                0
+            } else {
+                self.refused.unwrap_or(0).saturating_add(1)
+            };
+            self.refused = Some(stalled);
+            if stalled == RESTORE_LIMIT {
+                queue.lock().notice = Some(format!(
+                    "Blue could not restore a Send level. {error} The sounding Send level can differ from the project until the next Play."
+                ));
+            }
+        } else {
+            self.refused = None;
         }
         Ok(())
     }
@@ -787,6 +831,191 @@ mod tests {
         player.stop();
         drop(queue);
         assert!(!b.update(targets(&plan, -9.)));
+    }
+
+    /// Two routed Sends sounding their committed amounts.
+    fn routed() -> (Arc<EnginePlan>, Queue, Delivery) {
+        let plan = project().1.live.as_ref().unwrap().plan.clone();
+        let committed = RoutedValues::from([(1, 0.2), (2, 0.3)]);
+        let delivery = Delivery {
+            sounding_routed: committed.clone(),
+            committed_routed: committed,
+            ..Default::default()
+        };
+        (plan, Queue::default(), delivery)
+    }
+
+    fn overlay(sends: &[(u16, f64)]) -> Overlay {
+        Overlay {
+            identity: Arc::new(()),
+            values: Values::new(),
+            routed: sends.iter().copied().collect(),
+        }
+    }
+
+    fn gesture(queue: &Queue, sends: &[(u16, f64)]) {
+        let mut desired = queue.lock();
+        desired.preview = Some(overlay(sends));
+        desired.changed = true;
+    }
+
+    fn move_to(queue: &Queue, sends: &[(u16, f64)]) {
+        let mut desired = queue.lock();
+        desired.preview.as_mut().unwrap().routed = sends.iter().copied().collect();
+        desired.changed = true;
+    }
+
+    fn cancel(queue: &Queue) {
+        let mut desired = queue.lock();
+        desired.preview = None;
+        desired.changed = true;
+    }
+
+    /// One drain against an engine that refuses what `refuse` selects.
+    /// Returns every attempted Send write.
+    fn attempts(
+        (plan, queue, delivery): &mut (Arc<EnginePlan>, Queue, Delivery),
+        mut refuse: impl FnMut(u16, f64) -> bool,
+    ) -> Vec<(u16, f64)> {
+        let mut writes = Vec::new();
+        delivery
+            .drain(plan, queue, |write| {
+                let Write::RoutingControl(token, value) = write else {
+                    panic!("unexpected write");
+                };
+                writes.push((token, value));
+                if refuse(token, value) {
+                    Err(DeliveryError::Rejected("refused".into()))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        writes
+    }
+
+    #[test]
+    fn a_refused_later_write_restores_the_committed_send() {
+        let mut run = routed();
+        gesture(&run.1, &[(1, 0.5)]);
+        assert_eq!(attempts(&mut run, |_, _| false), [(1, 0.5)]);
+        move_to(&run.1, &[(1, 0.6)]);
+        assert_eq!(attempts(&mut run, |_, _| true), [(1, 0.6)]);
+        assert!(run.1.lock().preview.is_none());
+        assert!(run.1.take_notice().unwrap().contains("refused"));
+        assert_eq!(attempts(&mut run, |_, _| false), [(1, 0.2)]);
+        assert_eq!(attempts(&mut run, |_, _| false), []);
+        assert!(run.1.take_notice().is_none());
+    }
+
+    #[test]
+    fn one_refused_target_returns_the_accepted_ones_to_committed() {
+        let mut run = routed();
+        gesture(&run.1, &[(1, 0.5), (2, 0.6)]);
+        assert_eq!(
+            attempts(&mut run, |token, _| token == 2),
+            [(1, 0.5), (2, 0.6)]
+        );
+        assert_eq!(attempts(&mut run, |_, _| false), [(1, 0.2)]);
+        assert_eq!(attempts(&mut run, |_, _| false), []);
+    }
+
+    #[test]
+    fn a_refused_first_write_needs_no_restore() {
+        let mut run = routed();
+        gesture(&run.1, &[(1, 0.5)]);
+        assert_eq!(attempts(&mut run, |_, _| true), [(1, 0.5)]);
+        for _ in 0..3 {
+            assert_eq!(attempts(&mut run, |_, _| true), []);
+        }
+        assert!(run.1.take_notice().unwrap().contains("refused"));
+    }
+
+    #[test]
+    fn a_refused_restore_stops_at_the_limit_until_a_new_gesture() {
+        let mut run = routed();
+        gesture(&run.1, &[(1, 0.5)]);
+        attempts(&mut run, |_, _| false);
+        cancel(&run.1);
+        assert_eq!(attempts(&mut run, |_, _| true), [(1, 0.2)]);
+        assert!(run.1.take_notice().is_none());
+        for drain in 2..=8 {
+            assert_eq!(attempts(&mut run, |_, _| true), [(1, 0.2)]);
+            assert_eq!(run.1.take_notice().is_some(), drain == 8, "drain {drain}");
+        }
+        for _ in 0..3 {
+            assert_eq!(attempts(&mut run, |_, _| true), []);
+        }
+        assert!(run.1.take_notice().is_none());
+        gesture(&run.1, &[(1, 0.7)]);
+        assert_eq!(attempts(&mut run, |_, _| false), [(1, 0.7)]);
+        cancel(&run.1);
+        assert_eq!(attempts(&mut run, |_, _| false), [(1, 0.2)]);
+    }
+
+    #[test]
+    fn the_limit_notice_names_the_difference_and_progress_resets_the_count() {
+        let mut run = routed();
+        gesture(&run.1, &[(1, 0.5), (2, 0.6)]);
+        attempts(&mut run, |_, _| false);
+        cancel(&run.1);
+        // Send 1 never restores. Send 2 still does, which counts as progress.
+        assert_eq!(
+            attempts(&mut run, |token, _| token == 1),
+            [(1, 0.2), (2, 0.3)]
+        );
+        for _ in 0..8 {
+            assert_eq!(attempts(&mut run, |token, _| token == 1), [(1, 0.2)]);
+        }
+        assert!(run.1.take_notice().unwrap().contains("until the next Play"));
+        assert_eq!(attempts(&mut run, |_, _| false), []);
+    }
+
+    #[test]
+    fn a_refusal_cannot_erase_a_cancel_or_a_newer_gesture() {
+        let mut run = routed();
+        gesture(&run.1, &[(1, 0.5)]);
+        attempts(&mut run, |_, _| false);
+        move_to(&run.1, &[(1, 0.6)]);
+        let queue = run.1.clone();
+        attempts(&mut run, |_, _| {
+            cancel(&queue);
+            true
+        });
+        assert!(run.1.lock().changed);
+        assert_eq!(attempts(&mut run, |_, _| false), [(1, 0.2)]);
+
+        gesture(&run.1, &[(1, 0.5)]);
+        attempts(&mut run, |_, _| {
+            gesture(&queue, &[(1, 0.9)]);
+            true
+        });
+        assert!(run.1.lock().preview.is_some());
+        assert_eq!(attempts(&mut run, |_, _| false), [(1, 0.9)]);
+    }
+
+    #[test]
+    fn a_stuck_restore_never_ends_a_gesture_on_another_send() {
+        let mut run = routed();
+        gesture(&run.1, &[(1, 0.5)]);
+        attempts(&mut run, |_, _| false);
+        cancel(&run.1);
+        assert_eq!(attempts(&mut run, |_, _| true), [(1, 0.2)]);
+        gesture(&run.1, &[(2, 0.7)]);
+        assert_eq!(
+            attempts(&mut run, |token, _| token == 1),
+            [(1, 0.2), (2, 0.7)]
+        );
+        assert!(run.1.lock().preview.is_some());
+        assert!(run.1.take_notice().is_none());
+        // The stuck Send keeps its own bounded retry while the gesture sounds.
+        for _ in 0..6 {
+            assert!(run.1.take_notice().is_none());
+            assert_eq!(attempts(&mut run, |_, _| true), [(1, 0.2)]);
+        }
+        assert!(run.1.take_notice().unwrap().contains("could not restore"));
+        assert_eq!(attempts(&mut run, |_, _| true), []);
+        assert!(run.1.lock().preview.is_some());
     }
 
     #[test]

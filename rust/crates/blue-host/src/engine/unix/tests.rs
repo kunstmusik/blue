@@ -103,7 +103,7 @@ fn scripted_peer() {
         trace.write_all(&[code]).unwrap();
         // The meter Park scenario drives a Clips session, which the shared
         // script only recognizes by its own mode prefix.
-        let script_mode = if mode == "meters-park" {
+        let script_mode = if mode == "meters-park" || mode == "meters-transition" {
             "clips-audition-park"
         } else {
             mode.as_str()
@@ -127,6 +127,13 @@ fn scripted_peer() {
                 0,
                 meters::orchestra_status(&bytes[5..n], pause_audition.revision()),
             ),
+            9 if mode == "meters-transition" => {
+                let mut capabilities: serde_json::Value =
+                    serde_json::from_slice(&pause_audition::capabilities(script_mode)).unwrap();
+                let features = capabilities["features"].as_array_mut().unwrap();
+                features.push("project-input-v1".into());
+                (0, serde_json::to_vec(&capabilities).unwrap())
+            }
             9 if mode.starts_with("scheduled-pause")
                 || mode.starts_with("clips-audition-")
                 || mode.starts_with("meters-") =>
@@ -341,10 +348,20 @@ fn scripted_peer() {
         let mut reply = vec![status];
         reply.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         reply.extend_from_slice(&payload);
+        // Park and StopAll controls queue readings ahead of their reply.
+        if mode == "meters-transition" && code == 0x37 && matches!(bytes[45], 6 | 11) {
+            for _ in 0..5 {
+                meters.publish_now(&events);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         assert!(control.send(&reply).unwrap());
+        if mode == "meters-transition" && trace_path.with_extension("publish").exists() {
+            meters.publish_now(&events);
+        }
         // The SUB connection is asynchronous, so meter frames are published
         // on every request rather than once.
-        if mode.starts_with("meters-") {
+        if mode.starts_with("meters-") && mode != "meters-transition" {
             meters.publish(&mode, pause_audition.playing(), &events);
         }
     }
