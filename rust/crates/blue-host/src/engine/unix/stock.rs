@@ -174,10 +174,11 @@ impl Peer<'_> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
-        if snapshot.transport == Completed {
-            self.retire_meters()?;
-        }
-        let (meters, meters_unavailable) = self.meters.take();
+        let (meters, meters_unavailable) = self.meters.observe(
+            snapshot.run,
+            snapshot.transport != Completed,
+            Instant::now(),
+        );
         Ok(ScheduledState {
             orchestra: None,
             frame: snapshot.frame,

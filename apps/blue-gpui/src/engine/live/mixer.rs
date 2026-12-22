@@ -3,16 +3,24 @@
 //! across compilation or native delivery.
 use super::{DeliveryError, EngineSession, Live, Pending, ProjectDocument, Queue};
 use crate::engine::Log;
-use blue_data::project::{LiveEdit, LiveMixerRoutingStartup, LiveMixerStartup};
+use blue_data::project::{EngineLiveState, LiveEdit, LiveMixerRoutingStartup, LiveMixerStartup};
 use blue_host::engine::EngineError;
 use std::sync::{
     Arc, PoisonError,
     atomic::{AtomicU32, Ordering},
 };
 
+pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
+
 pub(crate) enum MixerStartup {
     Effects(LiveMixerStartup),
-    Routing(Arc<LiveMixerRoutingStartup>, LiveMixerStartup),
+    /// The routed startup, its fixed-effects fallback and the pass state
+    /// with routed Sends, for use once routing is admitted.
+    Routing(
+        Arc<LiveMixerRoutingStartup>,
+        LiveMixerStartup,
+        Arc<EngineLiveState>,
+    ),
 }
 
 impl MixerStartup {
@@ -21,10 +29,13 @@ impl MixerStartup {
         plan: &blue_data::project::EnginePlan,
     ) -> Option<Self> {
         let fixed = doc.prepare_live_mixer_startup(plan).ok()?;
-        Some(match doc.prepare_live_mixer_routing(plan) {
-            Ok(routing) => Self::Routing(Arc::new(routing), fixed),
-            Err(_) => Self::Effects(fixed),
-        })
+        let routing = doc.prepare_live_mixer_routing(plan).ok();
+        Some(
+            match routing.and_then(|r| Some((r.live_state(plan, doc).ok()?, r))) {
+                Some((state, routing)) => Self::Routing(Arc::new(routing), fixed, Arc::new(state)),
+                None => Self::Effects(fixed),
+            },
+        )
     }
 
     // UnsupportedCapability is conclusive before Play. Never retry a
@@ -35,7 +46,7 @@ impl MixerStartup {
     ) -> Result<T, EngineError> {
         let result = start(self);
         if let Err(EngineError::UnsupportedCapability(_)) = result
-            && let Self::Routing(_, fixed) = self
+            && let Self::Routing(_, fixed, _) = self
         {
             *self = Self::Effects(fixed.clone());
             return start(self);
@@ -143,6 +154,7 @@ impl Live {
         }
         desired.changed |= desired.preview.take().is_some();
         self.revision = doc.revision();
+        self.routed = None;
         // Unsupported inserts can introduce new bindings. Undo may return
         // to the startup set. Keep controls fenced until that happens.
         self.bindings_current = next.is_ok();
@@ -165,7 +177,7 @@ impl Queue {
 
     pub(in crate::engine) fn activate_mixer(&self, startup: &MixerStartup) {
         let mut state = self.lock();
-        if let MixerStartup::Routing(route, _) = startup {
+        if let MixerStartup::Routing(route, ..) = startup {
             state.routing = Some(route.clone());
         }
         state.mixer = Mailbox::Active(None);
@@ -348,6 +360,181 @@ mod tests {
             .unwrap();
         assert_eq!(attempts, 3);
         assert!(matches!(startup, MixerStartup::Effects(_)));
+    }
+
+    // Filling Blue Engine's 128-write queue takes about a second, one round
+    // trip at a time, and Csound allows no control period over one second. From
+    // 7 to 16 seconds of audio the instrument therefore holds each block for
+    // BLOCK of wall time, and the last writes wait until shortly before the
+    // next block, so the restore gets through before Delivery gives up at the
+    // production drain cadence.
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+    fn a_send_refused_by_the_full_engine_queue_returns_to_its_committed_level() {
+        use crate::engine::{Player, live::Delivery};
+        use blue_host::engine::{EngineConfig, MixerRouteControlKind, ProjectOutput};
+        use std::time::{Duration, Instant};
+
+        const RATE: u64 = 44_100;
+        const KSMPS: u64 = 44_100;
+        const BLOCK: f64 = 1.5;
+        let xml = include_str!("../../../../../rust/fixtures/live-send-study.blue")
+            .replace("<ksmps>64</ksmps>", &format!("<ksmps>{KSMPS}</ksmps>"))
+            .replace(
+                "<csoundBeats>6</csoundBeats>",
+                "<csoundBeats>60</csoundBeats>",
+            )
+            .replace("i1 0 6", "i1 0 60")
+            .replace(
+                "aTone poscil",
+                &format!(
+                    "kTime times\nkStart rtclock\nwait:\nkNow rtclock\n\
+                     if kTime &gt;= 7 &amp;&amp; kTime &lt; 16 &amp;&amp; \
+                     kNow - kStart &lt; {BLOCK} kgoto wait\naTone poscil"
+                ),
+            );
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "sends.blue", "full-queue").ok);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(layout, ..) = &startup else {
+            panic!("the Send study uses routed playback");
+        };
+        // The routed state, as `routed_send_previews_precede_commit...` builds it.
+        let live = Live::new(plan.clone(), layout.live_state(&plan, &doc).unwrap());
+        let queue = live.queue();
+        let mut player = Player::default();
+        player.live = Some(live);
+        player.position = Some(0.5);
+        let send = doc.mixer_snapshot().channels[0].post[0].clone();
+        let token = layout.send_token(&send.id).unwrap();
+        let target = |amount| {
+            let parameter = send.send.as_ref().unwrap().parameter_id.clone();
+            vec![(send.id.clone(), parameter, amount)]
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("send.pcm");
+        let mut config = EngineConfig::new(
+            crate::engine::executable().unwrap(),
+            std::env::var_os("BLUE_ZMQ_LIBRARY").unwrap().into(),
+        );
+        config.project = Some(ProjectOutput::default());
+        config.capture_path = Some(capture.clone());
+        config.paced_capture = true;
+        let mut session = EngineSession::start_live_routing(config, &plan, layout, 1).unwrap();
+        queue.activate_mixer(&startup);
+        let log = Log::default();
+        let mut delivery = Delivery::default();
+        let render = |session: &mut EngineSession, seconds: f64| {
+            let end = session.state().unwrap().sample_frames + (seconds * RATE as f64) as u64;
+            let deadline = Instant::now() + Duration::from_secs(40);
+            while session.state().unwrap().sample_frames < end {
+                assert!(Instant::now() < deadline, "the engine stopped rendering");
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        };
+        render(&mut session, 4.0);
+
+        let preview = player
+            .preview(&plan.document, plan.revision, target(1.0))
+            .unwrap();
+        delivery.flush(&plan, &queue, &mut session, &log).unwrap();
+        assert_eq!(delivery.sounding_routed[&token], 1.0);
+        render(&mut session, 3.0);
+
+        let fill = |session: &mut EngineSession, writes| {
+            (0..writes).any(|_| {
+                match session.write_mixer_routing_control(token, MixerRouteControlKind::Send, 0.9) {
+                    Ok(()) => false,
+                    Err(DeliveryError::Rejected(reason)) => {
+                        assert!(reason.contains("queue is full"), "{reason}");
+                        true
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            })
+        };
+        // A block can still empty the queue between the fill and the preview
+        // write, so repeat until Delivery itself is refused.
+        let mut full_queues = 0;
+        let mut amount = 1.0;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while delivery.refused.is_none() {
+            assert!(Instant::now() < deadline, "Delivery was never refused");
+            amount = if amount == 1.0 { 0.8 } else { 1.0 };
+            assert!(preview.update(target(amount)));
+            let frames = session.state().unwrap().sample_frames;
+            while session.state().unwrap().sample_frames == frames {
+                assert!(Instant::now() < deadline, "the engine stopped rendering");
+            }
+            let block = Instant::now();
+            assert!(!fill(&mut session, 120), "the queue was not empty");
+            std::thread::sleep(
+                Duration::from_secs_f64(BLOCK)
+                    .saturating_sub(block.elapsed() + Duration::from_millis(180)),
+            );
+            full_queues += usize::from(fill(&mut session, 16));
+            delivery.flush(&plan, &queue, &mut session, &log).unwrap();
+        }
+        let notice = queue.take_notice().expect("the refusal notice");
+        assert!(notice.contains("queue is full"), "{notice}");
+        assert!(queue.lock().preview.is_none());
+
+        let mut refused_restores = 0;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            delivery.flush(&plan, &queue, &mut session, &log).unwrap();
+            if delivery.refused.is_none() {
+                break;
+            }
+            refused_restores += 1;
+            assert!(Instant::now() < deadline, "the Send was never restored");
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        assert_eq!(queue.take_notice(), None, "the restore was abandoned");
+        assert_eq!(delivery.sounding_routed, delivery.committed_routed);
+        assert_eq!(delivery.sounding_routed[&token], 0.25);
+        render(&mut session, 12.0);
+        // Cleanup allows 500 ms and STOP waits for the current block, so send
+        // it late in a one-second block.
+        render(&mut session, 0.5);
+        std::thread::sleep(Duration::from_millis(700));
+        session.stop().unwrap();
+
+        // Left-channel peak of each tenth of a second.
+        let bytes = std::fs::read(&capture).unwrap();
+        assert_eq!(&bytes[..8], b"BLUEMAST");
+        let (frames, _) = bytes[16..].as_chunks::<16>();
+        let peaks: Vec<f64> = frames
+            .as_chunks::<{ RATE as usize / 10 }>()
+            .0
+            .iter()
+            .map(|window| {
+                window.iter().fold(0.0, |peak: f64, frame| {
+                    peak.max(f64::from_le_bytes(frame[..8].try_into().unwrap()).abs())
+                })
+            })
+            .collect();
+        let steady = |section: &[f64]| {
+            let low = section.iter().copied().fold(f64::MAX, f64::min);
+            let high = section.iter().copied().fold(0.0, f64::max);
+            assert!(high - low < 1e-4, "unsteady level {low}..{high}");
+            high
+        };
+        let reference = steady(&peaks[3..30]);
+        let loudest = peaks.iter().copied().fold(0.0, f64::max);
+        let last = steady(&peaks[peaks.len() - 10..]);
+        println!(
+            "reference {reference:.6} loudest {loudest:.6} final {last:.6}, \
+             {full_queues} full queues, {refused_restores} refused restores"
+        );
+        // 0.16 sine, dry plus Send into Master at -6 dB.
+        let expected = |send: f64| 0.16 * (1.0 + send) * 10_f64.powf(-6.0 / 20.0);
+        assert!(full_queues > 0);
+        assert!((reference - expected(0.25)).abs() < 1e-4);
+        assert!(loudest > expected(0.9) - 1e-4, "the preview never sounded");
+        assert!((last - reference).abs() < 1e-5);
     }
 
     #[test]
@@ -785,7 +972,7 @@ mod tests {
         );
         let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
         let startup = MixerStartup::prepare(&doc, &plan).unwrap();
-        let MixerStartup::Routing(routing, _) = &startup else {
+        let MixerStartup::Routing(routing, ..) = &startup else {
             panic!("expected routing startup");
         };
         let mut player = crate::engine::Player::default();
@@ -1053,7 +1240,7 @@ mod tests {
         );
         let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
         let startup = MixerStartup::prepare(&doc, &plan).unwrap();
-        let MixerStartup::Routing(routing, _) = &startup else {
+        let MixerStartup::Routing(routing, ..) = &startup else {
             panic!("expected routing startup");
         };
         let mut live = Live::new(plan.clone(), routing.live_state(&plan, &doc).unwrap());

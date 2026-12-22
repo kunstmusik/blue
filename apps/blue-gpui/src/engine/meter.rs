@@ -153,6 +153,11 @@ impl MeterPass {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn layout(&self) -> &MeterLayout {
+        &self.layout
+    }
+
     pub(super) fn next(&self) -> Option<Self> {
         Some(Self {
             layout: self.layout.clone(),

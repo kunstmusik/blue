@@ -61,6 +61,19 @@ impl Schedule {
         self.lock().active
     }
 
+    /// Stand in for a worker that observed the transport playing.
+    #[cfg(test)]
+    pub(super) fn activate(&self) {
+        self.lock().active = true;
+    }
+
+    /// The queued note moves, as a worker would take them.
+    #[cfg(test)]
+    pub(super) fn take_moves(&self) -> Vec<ProjectDocument> {
+        let pending = std::mem::take(&mut self.lock().pending);
+        pending.into_iter().map(|(_, document)| document).collect()
+    }
+
     #[cfg(test)]
     pub(super) fn metering(&self) -> bool {
         self.lock().metering
@@ -133,6 +146,7 @@ impl Schedule {
         let mut run = None;
         let mut rollback = None;
         let mut paused = false;
+        let mut delivery = crate::engine::live::Delivery::default();
         while !cancelled.load(Ordering::Acquire) {
             if let Some((rx, published)) = pause {
                 match rx.try_recv() {
@@ -199,6 +213,7 @@ impl Schedule {
                 if let Some((_, published)) = pause {
                     set_pause_available(published, false);
                 }
+                reporting.queue.finish_pass()?;
                 let mut state = self.lock();
                 state.active = false;
                 if !state.pending.is_empty() {
@@ -262,6 +277,9 @@ impl Schedule {
                 .lock()
                 .map_err(|_| "Cannot publish shared Score position")?
                 .elapsed = Some(elapsed);
+            // Every edit older than the move popped above reaches the engine
+            // before its publication. A newer one may too.
+            reporting.flush_edits(&mut delivery, &mut session)?;
             if let Some((kind, document)) = next {
                 if kind == LiveEdit::Orchestra {
                     let desired = self.lock().desired_body.clone();
@@ -287,7 +305,8 @@ impl Schedule {
                 }
                 let score = match orchestra {
                     Some(plan) => plan.note_move_score(&document),
-                    None => document.prepare_scheduled_score_with(self.lock().metering),
+                    // Levels and gates written since the start are not structure.
+                    None => document.prepare_scheduled_note_move(&last, self.lock().metering),
                 }
                 .map_err(|e| {
                     format!("Scheduled Score is incompatible with this edit. {e} Play again.")

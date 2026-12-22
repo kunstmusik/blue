@@ -86,6 +86,12 @@ impl PlaybackSnapshot {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_host(mut self, host: blue_host::Options) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn compile(
         self,
         cancelled: Arc<AtomicBool>,
@@ -177,7 +183,12 @@ fn prepare_shared_score(
     runtime: &crate::engine::runtime::Runtime,
     metering: bool,
 ) -> Result<Option<SharedScore>, String> {
-    if let Ok(orchestra) = document.prepare_live_orchestra_with(metering) {
+    // A live Orchestra takes no control writes. Writable controls use the
+    // plain scheduled Score.
+    let writes = plan
+        .live_state(document)
+        .is_ok_and(|state| state.requires_ordinary_writer());
+    if !writes && let Ok(orchestra) = document.prepare_live_orchestra_with(metering) {
         return Ok(Some(SharedScore::Scheduled(
             orchestra.score().clone(),
             Some(Box::new(orchestra)),
@@ -192,12 +203,11 @@ fn prepare_shared_score(
             .ok()
             .map(SharedScore::Stock));
     }
-    if host.audio_root.is_none()
-        || host.java.is_some()
-        || host.javascript
-        || !plan.controls.is_empty()
-        || plan.playback.mixer_gate_bindings.is_some()
-    {
+    if host.audio_root.is_none() || host.java.is_some() || host.javascript {
+        return Ok(None);
+    }
+    // Only the ordinary writer hosts live effect inserts and routing.
+    if !document.has_launch_items() && document.prepare_live_mixer_startup(plan).is_ok() {
         return Ok(None);
     }
     // The ordinary plan is already compiled for fallback. This separate
@@ -376,10 +386,20 @@ mod tests {
         );
 
         let mixed = TRACK_MEDIA.replace("<enabled>false</enabled>", "<enabled>true</enabled>");
-        let eligible_only_as_ordinary = prepare(&mixed, Some(options()));
-        let ordinary = eligible_only_as_ordinary.result.unwrap();
+        // A mixer that takes live inserts and routing keeps the writer that hosts them.
+        let live = prepare(&mixed, Some(options()));
+        assert!(live.mixer.is_some() && live.shared_score.is_none());
+
+        let mixed = mixed.replace("<mixer>", r#"<mixer panningEnabled="true">"#);
+        let metered = prepare(&mixed, Some(options()));
+        let ordinary = metered.result.unwrap();
         assert!(ordinary.playback.mixer_gate_bindings.is_some());
-        assert!(eligible_only_as_ordinary.shared_score.is_none());
+        assert!(metered.mixer.is_none());
+        let Some(SharedScore::TrackMedia(media, _)) = metered.shared_score else {
+            panic!("A dry Track mixer must reach the shared reader");
+        };
+        assert!(media.matches_plan(&ordinary) && media.matches_catalog(&ordinary));
+        assert!(!ordinary.controls.is_empty());
 
         let looped = TRACK_MEDIA.replace(
             "</blueData>",

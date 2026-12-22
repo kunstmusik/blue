@@ -9,6 +9,7 @@ use super::RuntimeScoreProfile;
 use crate::project::{
     AssignmentKey, CompileError, MAX_SCHEDULED_PFIELDS, PianoNoteKey, PlacementKey,
     ProjectDocument, RenderCsdResult,
+    engine_plan::{EnginePlan, add_initializer, replace_initializers},
     instrument::{BSB, GENERIC},
 };
 use serde::{Serialize, Serializer};
@@ -79,6 +80,10 @@ pub(super) struct ScheduledGraph {
 
 impl ProjectDocument {
     pub(super) fn scheduled_graph(&self) -> Result<ScheduledGraph, CompileError> {
+        self.scheduled_graph_with(true)
+    }
+
+    fn scheduled_graph_with(&self, exact_seeds: bool) -> Result<ScheduledGraph, CompileError> {
         let data = self.compilable()?;
         if !data.automation_ids().is_empty() {
             return Err(CompileError::new(
@@ -153,7 +158,7 @@ impl ProjectDocument {
                 "Scheduled Score requires 1 to 256 outputs.",
             ));
         }
-        let instrument_controls = bindings::qualify(data, assignment, outputs)?;
+        let instrument_controls = bindings::qualify(data, assignment, outputs, exact_seeds)?;
         let body = expand(&voice.text);
         let required_fields =
             orchestra::qualify(&body, outputs, data.mixer.enabled, &instrument_controls)?;
@@ -238,6 +243,25 @@ impl ProjectDocument {
         &self,
         metering: bool,
     ) -> Result<ScheduledScore, CompileError> {
+        self.scheduled_score(metering, true)
+    }
+
+    /// Prepare a note move for a running startup. Its performer already holds
+    /// the live values, so a seed that text cannot reproduce exactly is fine.
+    pub fn prepare_scheduled_note_move(
+        &self,
+        applied: &ScheduledScore,
+        metering: bool,
+    ) -> Result<ScheduledScore, CompileError> {
+        self.scheduled_score(metering, false)?
+            .retaining_startup(applied)
+    }
+
+    fn scheduled_score(
+        &self,
+        metering: bool,
+        exact_seeds: bool,
+    ) -> Result<ScheduledScore, CompileError> {
         let data = self.compilable()?;
         let ScheduledGraph {
             target,
@@ -245,7 +269,7 @@ impl ProjectDocument {
             start_beat,
             bounded,
             tempo,
-        } = self.scheduled_graph()?;
+        } = self.scheduled_graph_with(exact_seeds)?;
         let document = Arc::from(self.document.as_str());
         let events = data.score.scheduled_piano_events(
             &document,
@@ -315,10 +339,12 @@ impl ProjectDocument {
                 "Scheduled Score could not map each generated event to its unique PianoRoll note.",
             ));
         }
+        let mut startup = prepared.startup;
+        EnginePlan::record_bounds(self, &mut startup);
         Ok(ScheduledScore {
             document: self.document.clone(),
             revision: self.revision,
-            startup: prepared.startup,
+            startup,
             startup_dependency_signature: prepared.startup_dependency_signature,
             instrument_numbers: prepared.enabled_targets,
             start_beat,
@@ -332,6 +358,67 @@ impl ProjectDocument {
 }
 
 impl ScheduledScore {
+    /// A candidate that differs from the applied startup only in values the
+    /// live writer owns (manual seeds and gate initials) takes that startup.
+    /// Any other difference is refused.
+    pub fn retaining_startup(mut self, applied: &Self) -> Result<Self, CompileError> {
+        let changed = || {
+            CompileError::new(
+                SCORE,
+                "Scheduled Score startup, dependencies or selected range have changed.",
+            )
+        };
+        let (next, sounding) = (&self.startup, &applied.startup);
+        let mut replacements = HashMap::new();
+        if next.parameters.len() != sounding.parameters.len() {
+            return Err(changed());
+        }
+        for (new, old) in next.parameters.iter().zip(&sounding.parameters) {
+            let mut expected = new.clone();
+            expected.value = old.value;
+            // A disabled curve is authored material the startup never reads.
+            if !new.automation_enabled && !old.automation_enabled {
+                expected.points.clone_from(&old.points);
+            }
+            if expected != *old {
+                return Err(changed());
+            }
+            let symbol = &new.compilation_var_name;
+            add_initializer(&mut replacements, symbol, new.value, old.value);
+        }
+        let mut gates = next.mixer_gate_bindings.clone();
+        if let (Some(gates), Some(old)) = (&mut gates, &sounding.mixer_gate_bindings) {
+            for (gate, old) in gates.gates.iter_mut().zip(&old.gates) {
+                let (before, after) = (gate.initial.into(), old.initial.into());
+                for symbol in &gate.bank_symbols {
+                    add_initializer(&mut replacements, symbol, before, after);
+                }
+                let state = format!("kMixGateState_{}", gate.ordinal);
+                add_initializer(&mut replacements, &state, before, after);
+                gate.initial = old.initial;
+            }
+        }
+        let routes =
+            serde_json::to_value((&gates, &next.panner_bindings)).map_err(|_| changed())?;
+        let applied_routes =
+            serde_json::to_value((&sounding.mixer_gate_bindings, &sounding.panner_bindings))
+                .map_err(|_| changed())?;
+        if routes != applied_routes {
+            return Err(changed());
+        }
+        let text = if replacements.is_empty() {
+            next.csd_text.clone()
+        } else {
+            replace_initializers(&next.csd_text, replacements).map_err(|_| changed())?
+        };
+        if text != sounding.csd_text {
+            return Err(changed());
+        }
+        self.startup = sounding.clone();
+        self.startup_dependency_signature = applied.startup_dependency_signature.clone();
+        Ok(self)
+    }
+
     /// Check structural compatibility against the last applied schedule.
     /// The caller must require typed move metadata and verify both onsets
     /// against the sounding transport before and after publication.

@@ -57,6 +57,11 @@ struct Desired {
 pub(super) struct Queue(Arc<Mutex<Desired>>);
 
 impl Queue {
+    #[cfg(test)]
+    pub(super) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     // Revoke this pass before teardown can block. An edit that never
     // reached the performer cannot be silently carried across a loop.
     pub(super) fn finish_pass(&self) -> Result<(), String> {
@@ -103,6 +108,9 @@ pub(super) struct Live {
     pub(super) live_input: bool,
     plan: Arc<EnginePlan>,
     state: Arc<EngineLiveState>,
+    /// The state with routed Sends for the current revision. It replaces
+    /// `state` once the worker reports admitted routing, until a commit there.
+    pub(super) routed: Option<mixer::RoutedState>,
     revision: u32,
     bindings_current: bool,
     queue: Queue,
@@ -117,6 +125,7 @@ impl Live {
             bindings_current: true,
             plan,
             state: Arc::new(state),
+            routed: None,
             queue: Queue::default(),
         }
     }
@@ -133,6 +142,7 @@ impl Live {
             bindings_current: true,
             plan,
             state: Arc::new(state),
+            routed: None,
             queue,
         }
     }
@@ -148,8 +158,23 @@ impl Live {
             return false;
         }
         self.state = Arc::new(next);
+        self.refresh_routed(doc, self.queue.routing().is_none());
         self.revision = doc.revision();
         true
+    }
+
+    /// Routing can be admitted after an edit. Until then its state follows
+    /// the document. Afterwards every commit already uses the routed layout.
+    /// `waiting` is the admission the caller's own state was built for.
+    fn refresh_routed(&mut self, doc: &ProjectDocument, waiting: bool) {
+        self.routed = self
+            .routed
+            .take()
+            .filter(|_| waiting)
+            .and_then(|(layout, _)| {
+                let state = layout.live_state(&self.plan, doc).ok()?;
+                Some((layout, Arc::new(state)))
+            });
     }
 
     pub(super) fn queue(&self) -> Queue {
@@ -158,6 +183,7 @@ impl Live {
 
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
         let routing = self.queue.routing();
+        let waiting = routing.is_none();
         if matches!(
             kind,
             LiveEdit::MixerEffects | LiveEdit::MixerRouting | LiveEdit::MixerSendEnabled
@@ -205,6 +231,7 @@ impl Live {
             }
             Pending::Controls(edit)
         };
+        self.refresh_routed(doc, waiting);
         let mut desired = self.queue.lock();
         if desired.epoch != self.epoch && kind != LiveEdit::Clips {
             return Err("The previous loop pass ended.".into());
@@ -329,7 +356,11 @@ impl Player {
             return None;
         }
         let routing = live.queue.routing();
-        let (values, routed) = resolve(&live.state, routing.as_deref(), targets)?;
+        let state = match &live.routed {
+            Some((_, routed)) if routing.is_some() => routed,
+            _ => &live.state,
+        };
+        let (values, routed) = resolve(state, routing.as_deref(), targets)?;
         let identity = Arc::new(());
         let mut desired = live.queue.lock();
         if desired.epoch != live.epoch {
@@ -344,7 +375,7 @@ impl Player {
         Some(Preview {
             identity,
             queue: Arc::downgrade(&live.queue.0),
-            state: live.state.clone(),
+            state: state.clone(),
             routing,
         })
     }
@@ -415,7 +446,13 @@ impl Player {
             && (self.position.is_some() || kind == LiveEdit::Clips)
         {
             match live.commit(document, kind) {
-                Ok(()) => return,
+                Ok(()) => {
+                    // A shared schedule shares this history's revisions.
+                    if let Some(run) = &self.server {
+                        run.observe_grid(document);
+                    }
+                    return;
+                }
                 Err(reason) => {
                     self.stop();
                     self.fail(format!(
@@ -519,6 +556,28 @@ impl Delivery {
                     .ok_or(DeliveryError::Unsupported)?;
                 session.publish_gates(bindings.signature.clone(), vector)
             }
+        })
+    }
+
+    /// Drain into `parameter=value` and `gates=vector` entries.
+    #[cfg(test)]
+    pub(super) fn record(
+        &mut self,
+        plan: &EnginePlan,
+        queue: &Queue,
+        writes: &mut Vec<String>,
+    ) -> Result<(), String> {
+        self.drain(plan, queue, |request| {
+            match request {
+                Write::Controls(values) => writes.extend(values.iter().map(|(channel, value)| {
+                    let mut controls = plan.controls.iter();
+                    let control = controls.find(|c| c.channel == *channel).unwrap();
+                    format!("{}={value}", control.parameter_id)
+                })),
+                Write::Gates(vector) => writes.push(format!("gates={vector:?}")),
+                _ => panic!("unexpected write on a shared Score"),
+            }
+            Ok(())
         })
     }
 

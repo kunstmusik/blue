@@ -857,3 +857,139 @@ fn live_builder_rejects_a_literal_widget_change_and_a_same_owner_kind_change() {
             .is_err()
     );
 }
+
+#[test]
+fn note_moves_keep_the_running_startup_across_live_owned_values_only() {
+    let mut document = load(PARAMETER_MIXER, "live-values");
+    let applied = document.prepare_scheduled_score().unwrap();
+    let state = document.mixer_snapshot();
+    let source = state.channels[0].id.clone();
+    let master = state.channels.last().unwrap().id.clone();
+    let mixer = |document: &mut ProjectDocument, edit| {
+        let patch = document.mixer_patch(edit);
+        document
+            .submit(ProjectOperation::Mixer(patch))
+            .unwrap()
+            .unwrap();
+    };
+    mixer(
+        &mut document,
+        MixerEdit::SetChannelLevel {
+            target: source.clone(),
+            level: -9.,
+        },
+    );
+    mixer(
+        &mut document,
+        MixerEdit::SetPanValue {
+            target: source,
+            control: blue_data::project::MixerPanControl::Position,
+            value: 0.75,
+        },
+    );
+    mixer(
+        &mut document,
+        MixerEdit::SetChannelGates {
+            target: master,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let xml = document.project().unwrap().save_xml();
+    assert!(xml.contains("<value>0.5</value>"));
+    move_note(&mut document, 1, 11.);
+    let candidate = document.prepare_scheduled_score().unwrap();
+    assert!(candidate.note_move_from(&applied).is_err());
+    let accepted = candidate.clone().retaining_startup(&applied).unwrap();
+    assert_eq!(
+        accepted.note_move_from(&applied).unwrap().new_start_beat,
+        11.
+    );
+    assert_eq!(accepted.startup.csd_text, applied.startup.csd_text);
+    assert_eq!(
+        accepted.startup_dependency_signature,
+        applied.startup_dependency_signature
+    );
+    assert_eq!(accepted.startup.parameters[1].value, -3.);
+    assert_eq!(accepted.revision, candidate.revision);
+
+    // A knob drag rarely lands on a value that text reproduces exactly.
+    let third = (1. / 3.).to_string();
+    let dragged = PARAMETER_MIXER
+        .replace("<value>0.5</value>", &format!("<value>{third}</value>"))
+        .replace(
+            r#"max="1" value="0.5""#,
+            &format!(r#"max="1" value="{third}""#),
+        );
+    let dragged = load(&dragged, "live-values");
+    assert!(dragged.prepare_scheduled_score().is_err());
+    let retained = dragged
+        .prepare_scheduled_note_move(&applied, false)
+        .unwrap();
+    assert_eq!(retained.startup.csd_text, applied.startup.csd_text);
+
+    // A disabled curve is authored material that the startup never reads.
+    let curve = PARAMETER_MIXER.replacen(
+        r#"uniqueId="voice-gain" min="0" max="1" value="0.5" bdresolution="-1"/>"#,
+        r#"uniqueId="voice-gain" min="0" max="1" value="0.5" bdresolution="-1" automationEnabled="false"><line version="2" min="0" max="1" bdresolution="-1" rightBound="false"><linePoint x="0" y="0.5"/><linePoint x="4" y="1"/></line></parameter>"#,
+        1,
+    );
+    assert_ne!(curve, PARAMETER_MIXER);
+    let drawn = load(&curve, "live-values");
+    assert!(drawn.prepare_scheduled_note_move(&applied, false).is_ok());
+    let enabled = curve.replace(
+        r#"automationEnabled="false""#,
+        r#"automationEnabled="true""#,
+    );
+    let enabled = load(&enabled, "live-values");
+    assert!(
+        enabled
+            .prepare_scheduled_note_move(&applied, false)
+            .is_err()
+    );
+
+    // The instrument knob is live owned too.
+    let knob = load(
+        &PARAMETER_MIXER
+            .replace("<value>0.5</value>", "<value>0.25</value>")
+            .replace(r#"max="1" value="0.5""#, r#"max="1" value="0.25""#),
+        "live-values",
+    )
+    .prepare_scheduled_score()
+    .unwrap();
+    assert_eq!(knob.startup.parameters[0].value, 0.25);
+    assert!(knob.clone().retaining_startup(&applied).is_ok());
+
+    for (from, to) in [
+        // Binding identity, range and resolution.
+        (r#"uniqueId="source-level""#, r#"uniqueId="other-level""#),
+        (
+            r#"uniqueId="voice-gain" min="0" max="1""#,
+            r#"uniqueId="voice-gain" min="0" max="0.75""#,
+        ),
+        (
+            r#"value="-3" bdresolution="-1""#,
+            r#"value="-3" bdresolution="0.5""#,
+        ),
+        // Pan law, boost and mode.
+        (r#"panLawDb="-3""#, r#"panLawDb="-6""#),
+        (
+            r#"panOffCenterBoost="false""#,
+            r#"panOffCenterBoost="true""#,
+        ),
+        (
+            "<pan>0.25</pan>",
+            "<pan>0.25</pan><stereoPanMode>stereoPan</stereoPanMode>",
+        ),
+        // Instrument body, routing and output.
+        ("aEnv * p5 * &lt;gain&gt;", "aEnv * p4 * 0 + &lt;gain&gt;"),
+        ("<ksmps>64</ksmps>", "<ksmps>32</ksmps>"),
+    ] {
+        let xml = PARAMETER_MIXER.replacen(from, to, 1);
+        assert_ne!(xml, PARAMETER_MIXER, "{from}");
+        let Ok(changed) = load(&xml, "live-values").prepare_scheduled_score() else {
+            panic!("{to} must stay schedulable to prove the refusal");
+        };
+        assert!(changed.retaining_startup(&applied).is_err(), "{to}");
+    }
+}

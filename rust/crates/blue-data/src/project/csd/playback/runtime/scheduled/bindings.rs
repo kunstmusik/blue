@@ -16,6 +16,7 @@ pub(super) fn qualify(
     data: &BlueData,
     assignment: &Assignment,
     outputs: u32,
+    exact_seeds: bool,
 ) -> Result<HashSet<String>, CompileError> {
     let voice = &assignment.instrument;
     if voice.requires_string_channels() {
@@ -31,7 +32,7 @@ pub(super) fn qualify(
         // The scheduled engine does not overwrite Csound's initializer.
         // Ordinary BSB instruments emit this value to ten decimal places.
         let seed = parameter.control().automation.fixed;
-        if crate::project::format::blue_number(seed).parse::<f64>() != Ok(seed) {
+        if exact_seeds && crate::project::format::blue_number(seed).parse::<f64>() != Ok(seed) {
             return Err(CompileError::new(
                 ORCHESTRA,
                 "Scheduled Score cannot reproduce this parameter's exact initial value.",

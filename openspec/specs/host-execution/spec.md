@@ -519,12 +519,12 @@ When a shared meter layout is configured, `EngineSession` SHALL subscribe to `en
 #### Scenario: Transport transitions retire readings
 
 - **WHEN** a command stops or parks the session or stops all clips, or a session that no longer renders is observed
-- **THEN** every frame received by the time the transition is acknowledged is discarded and no later observation reports it
+- **THEN** readings are retired and every frame read until one full publication interval after the acknowledgement is discarded, so a frame still in transit is never reported
 
 #### Scenario: Completion on a powered session
 
 - **WHEN** a Score completes on a session that keeps rendering live input
-- **THEN** the observation reports the new run token, so the caller can discard readings that began in the previous run
+- **THEN** the observation reports the new run token without readings and the same discard interval applies
 
 #### Scenario: Frame larger than the receive buffer
 
@@ -587,3 +587,31 @@ The desktop host SHALL validate every rendered container in private staging befo
 
 - **WHEN** a user freezes while another disk format is configured
 - **THEN** Freeze still produces validated PCM16 WAV
+
+### Requirement: Shared Score control ownership
+
+`EngineSession` SHALL accept the compiled control and gate catalog of a shared Scheduled or Track audio Score and confirm each write with the rules of ordinary playback.
+
+#### Scenario: Writable catalog
+
+- **WHEN** a shared Score starts with a plan that matches its startup
+- **THEN** only that plan's unlocked manual channels and its gate signature are accepted
+
+#### Scenario: Mismatched catalog
+
+- **WHEN** the plan's channels, document, revision or gate signature differ from the shared startup
+- **THEN** the session refuses to start before launching an engine
+
+#### Scenario: Paused Score
+
+- **WHEN** a control or gate is written while the shared Score is paused
+- **THEN** the write is confirmed without resuming the Score
+
+### Requirement: Send recovery on the real engine
+
+The refused Send recovery SHALL be verified with refusals produced by Blue Engine and measured from its audio output.
+
+#### Scenario: Full control queue
+
+- **WHEN** Blue Engine refuses a previewed Send because its control queue is full
+- **THEN** the captured return level comes back to the committed amount after the queue drains

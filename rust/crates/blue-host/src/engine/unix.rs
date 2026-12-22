@@ -569,18 +569,10 @@ impl<'a> Peer<'a> {
         )
     }
 
-    /// Retire readings at a transport transition, including the frames already
-    /// queued on the subscriber when the engine acknowledged it.
-    fn retire_meters(&mut self) -> Result<(), EngineError> {
-        // One drain reads as many frames as the subscriber's high-water mark.
-        self.drain_events()?;
-        self.meters.retire();
-        Ok(())
-    }
-
     fn drain_events(&mut self) -> Result<(), EngineError> {
         let mut topic = [0; 16];
         let mut payload = [0; protocol::MAX_EVENT];
+        let started = Instant::now();
         // PUB is advisory. It cannot authenticate a child or establish a
         // terminal outcome. Every published state is checked through REQ.
         for _ in 0..8 {
@@ -626,6 +618,7 @@ impl<'a> Peer<'a> {
             let event = protocol::event(&topic[..topic_len], &payload[..len])?;
             self.event_sequence = self.event_sequence.max(event.sequence);
         }
+        self.meters.drained(started);
         Ok(())
     }
 
@@ -726,6 +719,18 @@ impl<'a> Peer<'a> {
                 "The engine lacks wide p-fields for prepared Track audio",
             ));
         }
+        // A shared Score with a control catalog needs confirmed writes. Refuse
+        // before Play so the ordinary writer can take the same edits.
+        let catalog = !program.channels.is_empty() || self.gates.is_some();
+        let scheduled = matches!(preparation, Some(Preparation::Scheduled(_)));
+        if catalog
+            && (scheduled || track_media)
+            && (!has("batch-gate-writes-v1") || self.gates.is_some() && !has("batch-channels-v1"))
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks confirmed live writes for a shared Score",
+            ));
+        }
         if let Some(project) = &config.project
             && !shared
         {
@@ -734,7 +739,7 @@ impl<'a> Peer<'a> {
                 project.meter_manifest.as_deref(),
             )?;
         }
-        if !stock && !track_media && !clips {
+        if !stock && !clips && (!track_media || catalog) {
             self.negotiate_writes(
                 &capabilities,
                 context,
@@ -902,7 +907,7 @@ impl<'a> Peer<'a> {
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     // The session ends; no reading outlives this worker.
-                    self.meters.retire();
+                    self.meters.retire(Instant::now());
                     return Ok(());
                 }
             };
@@ -1025,7 +1030,7 @@ impl<'a> Peer<'a> {
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {
-                        self.meters.retire();
+                        self.meters.retire(Instant::now());
                         return Ok(());
                     }
                     continue;
@@ -1148,7 +1153,7 @@ impl<'a> Peer<'a> {
                     self.stop_stock(deadline)?;
                     self.stop_track_media(deadline)?;
                     self.stop_scheduled(deadline)?;
-                    self.retire_meters()?;
+                    self.meters.retire(Instant::now());
                     let state = self.state(deadline)?;
                     let _ = answer.send(Ok(state));
                     return Ok(());

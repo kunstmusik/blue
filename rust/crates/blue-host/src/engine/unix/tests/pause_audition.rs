@@ -11,6 +11,10 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
     let mut data: serde_json::Value = serde_json::from_str(protocol::CAPABILITIES).unwrap();
     let features = data["features"].as_array_mut().unwrap();
     features.push("runtime-score-shared-v1".into());
+    if mode.ends_with("-catalog") {
+        features.push("batch-channels-v1".into());
+        features.push("batch-gate-writes-v1".into());
+    }
     if mode.starts_with("clips-audition-") || mode.starts_with("meters-") {
         features.push("runtime-score-shared-clip-phase-v1".into());
         if mode != "clips-audition-old" {
@@ -185,6 +189,15 @@ impl Script {
     /// The native engine publishes meters only while a run is sounding.
     pub(super) fn playing(&self) -> bool {
         self.transport == 1 && self.participating
+    }
+
+    /// Park the run at the Score's end as natural completion does. The
+    /// scripted beat is the frame position in seconds.
+    pub(super) fn complete(&mut self, end_beat: f64) {
+        self.frame = (end_beat * RATE) as u64;
+        self.run += 1;
+        self.transport = 0;
+        self.participating = false;
     }
 
     /// The last published Score revision, which the native Orchestra receipt
@@ -616,6 +629,134 @@ fn scheduled_pause_resume_rejects_live_publish_and_stops_cleanly() {
         ScheduledTransport::Paused
     );
     session.stop().unwrap();
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+fn mixer_score() -> (
+    ProjectDocument,
+    blue_data::project::EnginePlan,
+    blue_data::project::ScheduledScore,
+) {
+    let xml = include_str!("../../../../../../fixtures/scheduled-parameter-mixer.blue");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(xml, "mixer.blue", "catalog").ok);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let score = doc.prepare_scheduled_score().unwrap();
+    (doc, plan, score)
+}
+
+#[test]
+fn a_catalog_that_differs_from_the_shared_startup_is_refused_before_launch() {
+    use blue_data::project::{MixerEdit, ProjectOperation};
+    let (mut doc, plan, score) = mixer_score();
+    // Nothing is launched, so a missing executable is never reached.
+    let refused = |plan: &blue_data::project::EnginePlan,
+                   score: &blue_data::project::ScheduledScore| {
+        let config = EngineConfig::new("/missing/blue-engine".into(), "/missing/zmq".into());
+        let result = EngineSession::start_scheduled_with_plan(config, score, plan, 1);
+        assert!(
+            matches!(result, Err(EngineError::InvalidInput(_))),
+            "{result:?}"
+        );
+    };
+    let mut renamed = score.clone();
+    renamed.document.push('x');
+    refused(&plan, &renamed);
+    let mut later = score.clone();
+    later.revision += 1;
+    refused(&plan, &later);
+    let edits: [fn(&mut blue_data::project::PlaybackParameter); 6] = [
+        |parameter| parameter.unique_id.push('x'),
+        |parameter| parameter.compilation_var_name.push('x'),
+        |parameter| parameter.name.push('x'),
+        |parameter| parameter.value += 0.25,
+        |parameter| parameter.resolution = 0.5,
+        |parameter| parameter.automation_enabled = true,
+    ];
+    for edit in edits {
+        let mut changed = score.clone();
+        edit(&mut changed.startup.parameters[1]);
+        refused(&plan, &changed);
+    }
+    let mut ranged = plan.clone();
+    ranged.controls[1].max -= 1.;
+    refused(&ranged, &score);
+    let mut regated = score.clone();
+    regated
+        .startup
+        .mixer_gate_bindings
+        .as_mut()
+        .unwrap()
+        .signature
+        .push('x');
+    refused(&plan, &regated);
+    let mut repanned = score.clone();
+    repanned
+        .startup
+        .panner_bindings
+        .as_mut()
+        .unwrap()
+        .channels
+        .pop();
+    refused(&plan, &repanned);
+    // A newer authored level belongs to a different pair.
+    let target = doc.mixer_snapshot().channels[0].id.clone();
+    let patch = doc.mixer_patch(MixerEdit::SetChannelLevel { target, level: -9. });
+    doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    refused(&plan, &doc.prepare_scheduled_score().unwrap());
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn a_shared_score_accepts_control_and_gate_writes_while_playing_and_paused() {
+    let private = Private::new().unwrap();
+    let (_, plan, score) = mixer_score();
+    let level = plan
+        .controls
+        .iter()
+        .find(|control| control.parameter_id == "source-level")
+        .unwrap()
+        .channel
+        .clone();
+    let signature = plan
+        .playback
+        .mixer_gate_bindings
+        .as_ref()
+        .unwrap()
+        .signature
+        .clone();
+
+    let (config, trace) = scripted(&private, "scheduled-pause-catalog");
+    let mut session = EngineSession::start_scheduled_with_plan(config, &score, &plan, 1).unwrap();
+    session.write_controls(vec![(level.clone(), -12.)]).unwrap();
+    assert!(matches!(
+        session.write_controls(vec![("gk_other".into(), 0.)]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert_eq!(
+        session.pause_scheduled().unwrap().transport,
+        ScheduledTransport::Paused
+    );
+    session.write_controls(vec![(level, -6.)]).unwrap();
+    session.publish_gates(signature, vec![0, 1]).unwrap();
+    assert_eq!(
+        session.scheduled_state().unwrap().transport,
+        ScheduledTransport::Paused
+    );
+    session.stop().unwrap();
+    let wire = fs::read(trace).unwrap();
+    assert!(wire.contains(&0x16));
+    // Play, Pause and Stop. No write resumed the Score.
+    assert_eq!(wire.iter().filter(|&&code| code == 0x37).count(), 3);
+
+    // An engine without ordered writes refuses before Play.
+    let (config, trace) = scripted(&private, "scheduled-pause");
+    let error = EngineSession::start_scheduled_with_plan(config, &score, &plan, 2).unwrap_err();
+    assert!(
+        matches!(error, EngineError::UnsupportedCapability(_)),
+        "{error}"
+    );
+    assert!(!fs::read(trace).unwrap().contains(&0x37));
     fs::remove_dir_all(&private.dir).unwrap();
 }
 

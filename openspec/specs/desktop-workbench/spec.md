@@ -3284,6 +3284,11 @@ On a routed live mixer session, dragging a Send amount SHALL be heard before com
 - **WHEN** the engine applies a routing revision that a newer edit has already superseded
 - **THEN** later previews and restores start from the amounts of the applied revision
 
+#### Scenario: First drag after Play
+
+- **WHEN** the user drags a routed Send as the first mixer action of a pass
+- **THEN** the preview is heard without an earlier mixer commit, also after an edit made while the engine was starting
+
 ### Requirement: Disk Render output settings
 
 Program Settings SHALL persist file format, sample format, peak, dither, header rewrite, message level, display, advanced option and Render and Open command values outside project files, and SHALL refuse unsupported combinations without losing the draft.
@@ -3334,7 +3339,7 @@ Render to Disk and Open SHALL run only the command configured in Program Setting
 
 ### Requirement: Mixer meters for each playback writer
 
-The workbench SHALL show run-scoped mixer meters whenever metering is requested. Powered Project Audio SHALL read them from its shared session. Score playback that needs the ordinary writer for its enabled mixer SHALL keep the ordinary meter windows.
+The workbench SHALL show run-scoped mixer meters whenever metering is requested. Powered Project Audio and shared Scheduled and Track audio Scores SHALL read them from their shared session. Every other metered Score SHALL keep the ordinary meter windows.
 
 #### Scenario: Metered Score uses the writer that owns its mixer
 
@@ -3370,3 +3375,42 @@ The workbench SHALL show run-scoped mixer meters whenever metering is requested.
 
 - **WHEN** the running engine publishes no meter frame for the session
 - **THEN** the panel reports metering unavailable, presents no fabricated samples and playback continues
+
+#### Scenario: Metered shared Score
+
+- **WHEN** the user enables meters and plays an eligible Scheduled or Track audio Score with an enabled mixer
+- **THEN** the shared session plays it and supplies the readings for the active pass
+
+### Requirement: Mixer and instrument control on shared Scores
+
+The desktop SHALL deliver manual mixer and instrument values and mute and solo gates to an eligible shared Scheduled or Track audio Score in committed order, with the same preview, undo and failure behavior as ordinary playback.
+
+#### Scenario: Fader and gate edits
+
+- **WHEN** the user changes a level, pan, instrument knob, mute or solo during shared playback
+- **THEN** the change is heard without restarting playback and undo and redo are heard the same way
+
+#### Scenario: Cancelled preview
+
+- **WHEN** the user cancels a drag during shared playback
+- **THEN** the committed value sounds again
+
+#### Scenario: Note move after a control edit
+
+- **WHEN** a note is moved after a level, knob or gate changed in the same shared pass
+- **THEN** the move is published and the changed level or gate keeps sounding
+
+#### Scenario: Edit while paused
+
+- **WHEN** the user changes a control while the shared Score is paused
+- **THEN** the committed value sounds after Resume
+
+#### Scenario: Unsupported project
+
+- **WHEN** a Score has automation, private controls, looping, a mixer outside the shared profile or a Track audio mixer that accepts live effect inserts and routing
+- **THEN** playback keeps the ordinary writer and its existing live edits
+
+#### Scenario: Unconfirmed write
+
+- **WHEN** the engine cannot confirm a control or gate write
+- **THEN** playback stops with a notice to play again and the project is unchanged

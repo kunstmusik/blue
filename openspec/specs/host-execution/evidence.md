@@ -233,7 +233,15 @@ Verification: `blue-host` lib 105 passed with 25 ignored, 5 scripted `meters` pe
 
 ## Meter frames at transport transitions
 
-`correct-shared-meters-and-send-previews` reads the frames already queued on the subscriber before it retires readings after an acknowledged Stop, Park or Stop All, and when a session no longer renders. One drain covers the subscriber's eight-message high-water mark. Commands and meter frames use separate sockets, so a frame still in transit can arrive afterwards. A completed Score on a powered session reports a new run token, and the desktop discards the window that arrives with it. The scripted test `frames_queued_before_an_acknowledged_transition_are_never_reported` covers Park and Stop All on a powered Clips session.
+`correct-shared-meters-and-send-previews` first drained queued frames before retiring readings. `share-mixer-controls-with-scores` replaced that with a discard interval that also covers frames still in transit. After an acknowledged Stop, Park or Stop All, a new run token, or a session that stops rendering, the host discards every frame until a drain that starts at least 30 ms later has finished. The engine publishes at most 36 frames per second. Discarded frames advance the sequence and never mark meters unavailable. Repeated polls of a parked session do not restart the interval. Scripted peers send frames both before and just after the reply, and on natural completion of a powered session.
+
+## Control catalogs on shared Scores
+
+`start_scheduled_with_plan` and `start_track_media_with_plan` install an ordinary plan's manual channels and gate catalog on a shared session. Document, revision, every parameter with its range, the gate banks and the panner bindings must equal the shared startup, or the start is refused before an engine launches. The session negotiates `batch-gate-writes-v1` and `batch-channels-v1`. Without them it returns a capability refusal before Play and ordinary playback uses the same edit queue. Writes complete while the Score is paused. Track audio writes are verified on the real engine because no scripted Track peer exists.
+
+## Refused Send recovery on Blue Engine
+
+The opt-in test `a_send_refused_by_the_full_engine_queue_returns_to_its_committed_level` fills the 128-entry native control queue until Blue Engine answers that it is full during a preview. The captured left peak was 0.100237 before the drag, 0.160380 at its loudest and 0.100237 after recovery. It passed eight consecutive runs, with three or four refused restores against a limit of eight drains. The test stretches one-second control periods and depends on timing, so a heavily loaded machine could make it fail.
 
 ## Disk render formats and argument planning
 

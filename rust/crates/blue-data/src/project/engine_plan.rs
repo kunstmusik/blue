@@ -18,6 +18,7 @@ mod stock;
 pub use live::{
     EngineAutomationValue, EngineLiveState, EngineLiveUpdate, EngineManualValue, LiveControlError,
 };
+pub(in crate::project) use live::{add_initializer, replace_initializers};
 pub use stock::StockScore;
 
 const CLOCK_PATH: &str = "/blueData/score";
@@ -55,6 +56,49 @@ impl EnginePlan {
         self.document == document.document
             && self.revision == document.revision
             && self.source_state == document.history_state
+    }
+
+    /// Whether this plan's control and gate catalog describes `startup`
+    /// exactly, without automation or pass-private controls. A shared session
+    /// can then accept the plan's live writes.
+    pub fn matches_shared_startup(
+        &self,
+        document: &str,
+        revision: u32,
+        startup: &RenderCsdResult,
+    ) -> bool {
+        let routes = |result: &RenderCsdResult| {
+            serde_json::to_value((&result.mixer_gate_bindings, &result.panner_bindings)).ok()
+        };
+        let compiled = &self.playback.parameters;
+        self.document == document
+            && self.revision == revision
+            && self.controls.len() == startup.parameters.len()
+            && compiled.len() == startup.parameters.len()
+            && (self.controls.iter().zip(compiled).zip(&startup.parameters)).all(
+                |((control, compiled), shared)| {
+                    let mut expected = compiled.clone();
+                    expected.bounds = Some((control.min, control.max));
+                    control.automation.is_none()
+                        && compiled.private.is_none()
+                        && !compiled.automation_enabled
+                        && expected == *shared
+                },
+            )
+            && routes(&self.playback) == routes(startup)
+    }
+
+    /// Record the authored manual ranges on a shared startup's bindings.
+    pub(super) fn record_bounds(document: &ProjectDocument, startup: &mut RenderCsdResult) {
+        let ranges: HashMap<_, _> = document
+            .automation_parameters()
+            .into_iter()
+            .filter(|parameter| parameter.eligible)
+            .map(|parameter| (parameter.id, (parameter.min, parameter.max)))
+            .collect();
+        for parameter in &mut startup.parameters {
+            parameter.bounds = ranges.get(&parameter.unique_id).copied();
+        }
     }
 
     /// Check each observation before an ineligible reader can return to

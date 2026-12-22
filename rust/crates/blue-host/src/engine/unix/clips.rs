@@ -606,7 +606,8 @@ impl Peer<'_> {
                     let tail = &self.child.tail;
                     let output = tail[tail.len() - self.child.pending..].to_vec();
                     self.child.pending = 0;
-                    let (meters, meters_unavailable) = self.meters.take();
+                    let (meters, meters_unavailable) =
+                        self.meters.observe(tx_snap.run, true, Instant::now());
                     return Ok(ClipSessionState {
                         frame: tx_snap.frame,
                         run_token: tx_snap.run,
@@ -653,14 +654,13 @@ impl Peer<'_> {
             .clip_tracks
             .iter()
             .any(|track| track.source != ClipSource::Stopped);
-        if !ClipSessionState::meters_reporting(
+        let rendering = ClipSessionState::meters_reporting(
             snapshot.transport,
             self.managed_input.is_some(),
             sounding,
-        ) {
-            self.retire_meters()?;
-        }
-        let (meters, meters_unavailable) = self.meters.take();
+        );
+        let (meters, meters_unavailable) =
+            self.meters.observe(snapshot.run, rendering, Instant::now());
         Ok(ClipSessionState {
             frame: snapshot.frame,
             run_token: snapshot.run,
@@ -710,7 +710,7 @@ impl Peer<'_> {
         let result = self.submit_clip_command(&mut session, action, deadline);
         self.clips = Some(session);
         if retiring {
-            self.retire_meters().map_err(DeliveryError::Unresolved)?;
+            self.meters.retire(Instant::now());
         }
         result
     }

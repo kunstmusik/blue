@@ -357,7 +357,8 @@ impl ProjectDocument {
                 mono_tracks.insert(track.id.to_owned());
             }
         }
-        let startup = startup(data, header, outputs, &targets, &mono_tracks, metering)?;
+        let mut startup = startup(data, header, outputs, &targets, &mono_tracks, metering)?;
+        crate::project::EnginePlan::record_bounds(self, &mut startup);
         // Includes the complete generated graph with authored routes and
         // initial values. Media identity is established by the host lease.
         let startup_dependency_signature = startup.csd_text.clone();

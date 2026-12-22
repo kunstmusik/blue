@@ -3,6 +3,10 @@
 //! `shared_meters` layout. Frames come from the private PUB endpoint and any
 //! content defect retires the readings instead of failing the transport.
 use crate::engine::{EngineError, MeterWindow, observation::meter_manifest, protocol};
+use std::time::{Duration, Instant};
+
+/// One publication interval at the engine's 36 Hz cap.
+const PUBLICATION_INTERVAL: Duration = Duration::from_millis(30);
 
 /// The receive buffer starts small and grows to the size a truncated read
 /// reports, never beyond the protocol ceiling.
@@ -30,6 +34,10 @@ pub(super) struct Meters {
     sequence: u64,
     pending: Option<MeterWindow>,
     unavailable: bool,
+    /// Frames are discarded until a drain that starts at this time finishes.
+    discard_until: Option<Instant>,
+    /// The run token and rendering state of the last shared snapshot.
+    observed: Option<(u64, bool)>,
 }
 
 impl Meters {
@@ -45,14 +53,48 @@ impl Meters {
         (self.pending.take(), std::mem::take(&mut self.unavailable))
     }
 
-    /// Drop every reading at a transport transition. The sequence stays
-    /// monotonic because the publisher keeps counting across a park.
-    pub(super) fn retire(&mut self) {
+    /// Drop every reading at a transport transition, including frames still
+    /// in transit. Replies and frames arrive on independent sockets.
+    pub(super) fn retire(&mut self, now: Instant) {
+        self.forget();
+        self.discard_until = Some(now + PUBLICATION_INTERVAL);
+    }
+
+    fn forget(&mut self) {
         self.pending = None;
         self.unavailable = false;
     }
 
+    /// Readings for one shared snapshot. A new run or a run that stopped
+    /// rendering is a transition. Staying stopped does not restart it.
+    pub(super) fn observe(
+        &mut self,
+        run: u64,
+        rendering: bool,
+        now: Instant,
+    ) -> (Option<MeterWindow>, bool) {
+        let previous = self.observed.replace((run, rendering));
+        if previous != Some((run, rendering))
+            && (!rendering || previous.is_some_and(|(old, _)| old != run))
+        {
+            self.retire(now);
+        } else if !rendering {
+            self.forget();
+        }
+        self.take()
+    }
+
+    /// A subscriber drain that began at `started` has finished.
+    pub(super) fn drained(&mut self, started: Instant) {
+        if self.discard_until.is_some_and(|until| started >= until) {
+            self.discard_until = None;
+        }
+    }
+
     fn defect(&mut self) {
+        if self.discard_until.is_some() {
+            return;
+        }
         self.pending = None;
         self.unavailable = true;
     }
@@ -123,6 +165,9 @@ impl Meters {
             return self.defect();
         }
         self.sequence = u64::from(frame.sequence);
+        if self.discard_until.is_some() {
+            return;
+        }
         let previous = self.pending.take();
         let mut lanes = Vec::with_capacity(layout.lanes());
         for (slot, readings) in mapped.iter().enumerate() {
@@ -398,12 +443,68 @@ mod tests {
         let mut meters = layout();
         meters.publish(&valid(1, [0.5, 0.5], [0.5, 0.5]));
         meters.publish(&valid(2, [0.5, 0.5], [0.5, 0.5]));
-        meters.retire();
+        let now = Instant::now();
+        meters.retire(now);
         assert_eq!(meters.take(), (None, false));
+        meters.drained(now + PUBLICATION_INTERVAL);
         meters.publish(&valid(3, [0.5, 0.5], [0.5, 0.5]));
         assert!(meters.take().0.is_some());
         meters.publish(&valid(3, [0.5, 0.5], [0.5, 0.5]));
         assert!(meters.take().1);
+    }
+
+    #[test]
+    fn a_transition_discards_frames_until_a_late_enough_drain_finishes() {
+        let mut meters = layout();
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        meters.retire(at(0));
+        meters.publish(&valid(1, [0.9, 0.9], [0.9, 0.9]));
+        meters.drained(at(29));
+        meters.publish(&valid(2, [0.9, 0.9], [0.9, 0.9]));
+        // Neither a defect nor an unreadable frame marks unavailability.
+        meters.publish(&[0; 8]);
+        meters.unreadable();
+        // The first late enough drain still discards what it reads.
+        meters.publish(&valid(3, [0.9, 0.9], [0.9, 0.9]));
+        meters.drained(at(30));
+        assert_eq!(meters.take(), (None, false));
+        meters.publish(&valid(4, [0.5, 0.5], [0.5, 0.5]));
+        let window = meters.take().0.unwrap();
+        assert!(window.lanes.iter().all(|lane| lane[2] == 0.5));
+        // Discarded frames advanced the sequence baseline.
+        meters.publish(&valid(3, [0.5, 0.5], [0.5, 0.5]));
+        assert!(meters.take().1);
+    }
+
+    #[test]
+    fn only_a_new_or_newly_stopped_run_is_a_transition() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut meters = layout();
+        let mut sequence = 0;
+        let mut publish = |meters: &mut Meters| {
+            sequence += 1;
+            meters.publish(&valid(sequence, [0.5, 0.5], [0.5, 0.5]));
+        };
+        publish(&mut meters);
+        assert!(meters.observe(1, true, at(0)).0.is_some());
+        publish(&mut meters);
+        assert!(meters.observe(1, true, at(1)).0.is_some());
+        // Natural completion on a session that keeps rendering.
+        publish(&mut meters);
+        assert_eq!(meters.observe(2, true, at(10)), (None, false));
+        meters.drained(at(40));
+        publish(&mut meters);
+        assert!(meters.observe(2, true, at(41)).0.is_some());
+        // A parked session retires once, however often it is polled.
+        publish(&mut meters);
+        assert_eq!(meters.observe(2, false, at(50)), (None, false));
+        publish(&mut meters);
+        assert_eq!(meters.observe(2, false, at(70)), (None, false));
+        meters.drained(at(80));
+        publish(&mut meters);
+        assert!(meters.observe(2, true, at(81)).0.is_some());
     }
 
     #[test]

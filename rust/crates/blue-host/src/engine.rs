@@ -171,6 +171,43 @@ impl From<&blue_data::project::EngineAutomationValue> for AutomationUpdate {
     }
 }
 
+fn check_catalog(
+    plan: &blue_data::project::EnginePlan,
+    document: &str,
+    revision: u32,
+    startup: &blue_data::project::RenderCsdResult,
+) -> Result<(), EngineError> {
+    if plan.matches_shared_startup(document, revision, startup) {
+        Ok(())
+    } else {
+        Err(EngineError::InvalidInput(
+            "The control catalog differs from the shared Score startup".into(),
+        ))
+    }
+}
+
+/// Channels without automation and the gate banks of a shared performance.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn shared_catalog(
+    plan: Option<&blue_data::project::EnginePlan>,
+) -> (Vec<Control>, Option<GateCatalog>) {
+    let Some(plan) = plan else {
+        return (Vec::new(), None);
+    };
+    let channels = plan
+        .controls
+        .iter()
+        .map(|p| Control {
+            name: p.channel.clone(),
+            initial: p.value,
+            manual_locked: p.manual_locked,
+            automation: None,
+        })
+        .collect();
+    let gates = plan.playback.mixer_gate_bindings.as_ref();
+    (channels, gates.map(GateCatalog::from))
+}
+
 fn split_csd(csd: &str) -> Result<(&str, &str), EngineError> {
     // Accept only the compiler's ordinary envelope. Do not split arbitrary
     // project text, raw CSD, or a second embedded orchestra.
@@ -707,6 +744,18 @@ impl EngineSession {
         Self::start_scheduled_mode(config, score, None, id, true)
     }
 
+    /// A shared scheduled Score whose manual controls and gates this session
+    /// writes. `plan` must describe exactly the shared startup's bindings.
+    pub fn start_scheduled_with_plan(
+        config: EngineConfig,
+        score: &blue_data::project::ScheduledScore,
+        plan: &blue_data::project::EnginePlan,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        check_catalog(plan, &score.document, score.revision, &score.startup)?;
+        Self::start_scheduled_mode(config, score, Some(plan), id, true)
+    }
+
     /// Prepare managed project input on a shared host without playing Score.
     pub fn prepare_input(
         config: EngineConfig,
@@ -743,24 +792,7 @@ impl EngineSession {
             } else {
                 Preparation::ManagedInput(score_profile)
             };
-            let (channels, gates) = match plan {
-                Some(plan) => (
-                    plan.controls
-                        .iter()
-                        .map(|p| Control {
-                            name: p.channel.clone(),
-                            initial: p.value,
-                            manual_locked: p.manual_locked,
-                            automation: None,
-                        })
-                        .collect(),
-                    plan.playback
-                        .mixer_gate_bindings
-                        .as_ref()
-                        .map(GateCatalog::from),
-                ),
-                None => (Vec::new(), None),
-            };
+            let (channels, gates) = shared_catalog(plan);
             Self::start_worker(
                 config,
                 Pass {
@@ -879,11 +911,33 @@ impl EngineSession {
         media: &crate::PreparedTrackMedia,
         id: u64,
     ) -> Result<Self, EngineError> {
+        Self::start_track_media_mode(config, media, None, id)
+    }
+
+    /// Track media whose mixer controls and gates this session writes.
+    pub fn start_track_media_with_plan(
+        config: EngineConfig,
+        media: &crate::PreparedTrackMedia,
+        plan: &blue_data::project::EnginePlan,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        let score = &media.score;
+        check_catalog(plan, &score.document, score.revision, &score.startup)?;
+        Self::start_track_media_mode(config, media, Some(plan), id)
+    }
+
+    fn start_track_media_mode(
+        config: EngineConfig,
+        media: &crate::PreparedTrackMedia,
+        plan: Option<&blue_data::project::EnginePlan>,
+        id: u64,
+    ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let cancelled = config.cancelled.clone();
             let score = &media.score;
             let (orchestra, score_text) = split_csd(&score.startup.csd_text)?;
+            let (channels, gates) = shared_catalog(plan);
             Self::start_worker(
                 config,
                 Pass {
@@ -894,9 +948,9 @@ impl EngineSession {
                 EngineProgram {
                     orchestra: orchestra.to_owned(),
                     score: score_text.to_owned(),
-                    channels: Vec::new(),
+                    channels,
                 },
-                None,
+                gates,
                 Some(Preparation::TrackMedia(Box::new(media.clone()))),
             )
             .or_else(|error| {
@@ -908,7 +962,7 @@ impl EngineSession {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (config, media, id);
+            let _ = (config, media, plan, id);
             Err(EngineError::UnsupportedPlatform)
         }
     }

@@ -49,6 +49,12 @@ impl PreparedTrackMedia {
         plan.matches_track_source(&self.score)
     }
 
+    /// Whether `plan`'s controls and gates are exactly this reader graph's.
+    pub fn matches_catalog(&self, plan: &blue_data::project::EnginePlan) -> bool {
+        let score = &self.score;
+        plan.matches_shared_startup(&score.document, score.revision, &score.startup)
+    }
+
     /// Project identity and selected entry captured by this candidate.
     pub fn scope(&self) -> (&str, u32, f64) {
         (

@@ -452,7 +452,7 @@ fn check_manual_value(binding: &EngineControl, value: f64) -> Result<(), LiveCon
     Ok(())
 }
 
-fn add_initializer(
+pub(in crate::project) fn add_initializer(
     replacements: &mut HashMap<String, String>,
     symbol: &str,
     before: f64,
@@ -466,7 +466,7 @@ fn add_initializer(
     }
 }
 
-fn replace_initializers(
+pub(in crate::project) fn replace_initializers(
     text: &str,
     mut replacements: HashMap<String, String>,
 ) -> Result<String, LiveControlError> {

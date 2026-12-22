@@ -379,8 +379,8 @@ impl Peer<'_> {
             let tail = &self.child.tail;
             let output = tail[tail.len() - self.child.pending..].to_vec();
             self.child.pending = 0;
-            self.retire_meters()?;
-            let (meters, meters_unavailable) = self.meters.take();
+            let (meters, meters_unavailable) =
+                self.meters.observe(after.run, false, Instant::now());
             return Ok(ScheduledState {
                 orchestra: None,
                 frame: after.frame.min(session.terminal_frame()?),
@@ -432,10 +432,8 @@ impl Peer<'_> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
-        if completed {
-            self.retire_meters()?;
-        }
-        let (meters, meters_unavailable) = self.meters.take();
+        let (meters, meters_unavailable) =
+            self.meters.observe(after.run, !completed, Instant::now());
         let (frame, beat) = if let Some(pause_frame) = session.paused_at {
             (
                 pause_frame.min(session.terminal_frame()?),
@@ -484,10 +482,9 @@ impl Peer<'_> {
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         let completed = session.completed(&snapshot)?;
-        if completed {
-            self.retire_meters()?;
-        }
-        let (meters, meters_unavailable) = self.meters.take();
+        let (meters, meters_unavailable) =
+            self.meters
+                .observe(snapshot.run, !completed, Instant::now());
         let (frame, beat) = if let Some(pause_frame) = session.paused_at {
             (
                 pause_frame.min(session.terminal_frame()?),

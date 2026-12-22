@@ -1425,10 +1425,35 @@ Native picker filters, a real third-party editor, Linux and Windows remain follo
 An independent Opus 5.6 review of `c69bd3c28`, which had only a self-review, led to `correct-shared-meters-and-send-previews`.
 
 - **Scope.** Meters need `mixer.enabled && mixer.meters`. An enabled mixer always produces gate bindings, which the ordinary writer owns, so Stock, Scheduled, TrackMedia and Clips Score playback never reads shared meters. Powered Project Audio does. The earlier tests used projects without a mixer and could not show this. The replacements use an enabled, metered mixer through the real preparation path.
-- **Parity gap.** Electron's shared session owns mixer gates and fader controls in [shared-project-playback.ts](../../../packages/blue-app/src/main/shared-project-playback.ts). Shared ownership of gates, levels and pan in Rust remains open and is what shared Score meters need.
+- **Parity gap.** Electron's shared session owns mixer gates and fader controls in [shared-project-playback.ts](../../../packages/blue-app/src/main/shared-project-playback.ts). Shared ownership of gates, levels and pan was still open in Rust at this point. [Mixer controls on shared Scores](#mixer-controls-on-shared-scores) added it for eligible Scores.
 - **Refused previews.** A refused Send write now returns every accepted write of the gesture to its committed amount. Blue retries a refused restore for eight drains and then says that the sounding level can differ until the next Play. A stuck restore never ends a gesture on another Send.
 - **Superseded revisions.** An applied routing revision sets the amounts that later previews and restores use, even when a newer edit has replaced it.
 - **Project Audio edits.** Meters stay connected when a Blue Live or MIDI Input edit advances the document. Edits that change the mixer layout still end the match.
 - **Pass changes.** The first observation of a new pass discards the readings that arrive with it. A powered session keeps metering its live render after a Score parks or completes.
 
 Each defect had a failing test before its fix. Stop All in the scripted transition test was not shown to fail separately. Review of the correction took two rounds. `pnpm rust:ui:verify` passed 1,340 tests with 62 ignored, `pnpm rust:verify` passed, and 11 opt-in desktop engine tests and one host engine test passed with a current debug build. The twelfth, `old_server_accepts_only_equivalent_standalone_fallback`, needs a Blue Engine from before Phase 71 and was not qualified. Audible refusal behavior, physical output, Linux and Windows remain follow-up checks. No visible change, so no screenshots were compared.
+
+## Mixer controls on shared Scores
+
+`share-mixer-controls-with-scores` lets eligible shared Scores own their mixer. A Scheduled Score with one instrument and one dry strip into Master, or a Track audio Score whose dry strips need panning, now plays on the shared session with live levels, pan, writable instrument knobs, mute and solo. The shared workers drain the same delivery queue as ordinary playback, so previews, undo, redo and failure notices behave the same way. These Scores gain Pause, and Scheduled Scores gain live note moves with a mixer. Their meters come from the shared session.
+
+Scheduled projects of this kind previously had neither shared playback nor live mixer revisions, because a prepared candidate suppressed the live mixer startup while its gates forced the ordinary writer. A Track audio Score that accepts live effect inserts and routing keeps the ordinary writer, so it loses nothing. Automation, private controls, looping, effects, Sends, several instruments, and Stock or Clips playback with a mixer also stay ordinary.
+
+A note move after a control edit keeps the running startup when only live-owned values differ. Older control edits always reach the engine before a note move. A control committed just after the move can arrive a few milliseconds before it.
+
+The first drag of a routed Send after Play now previews. The pass had started without its routed Send state, so the preview was refused until another mixer edit was committed.
+
+Opt-in tests on Blue Engine and Csound 7.1.0 with paced null audio measured the left channel:
+
+| Stage                       | Scheduled, C4 amplitude | Track audio, DC level |
+| --------------------------- | ----------------------- | --------------------- |
+| Committed                   | 0.021289                | 0.25                  |
+| Level lowered by 12 dB      | 0.005348                | 0.062797              |
+| Muted                       | 0                       | 0                     |
+| Unmuted                     | 0.005348                | 0.062797              |
+
+A level edited while paused sounded after Resume at the expected ratio of 0.5012. A note moved after the level edit was silent at its old onset and kept the edited level at the new one. In review, ordinary and shared playback of `scheduled-parameter-mixer.blue` had identical samples over beats 8 to 11 for stereo with panning, mono and panning off.
+
+An independent Opus 5.6 review found that the first version removed live inserts from some Track audio projects, that a knob drag could make the next note move stop playback, an overstated ordering promise and a remaining first-drag case. A second round found a startup race in the first drag. All were fixed, and the third round reported no actionable findings. `pnpm rust:ui:verify` passed 1,347 tests with 65 ignored, `pnpm rust:verify` passed, and 14 desktop and 25 host opt-in engine and scripted peer tests passed.
+
+No control changed appearance, so the Mixer and transport comparisons in earlier entries still apply and no new screenshots were taken. Physical output, Linux and Windows remain follow-up checks.

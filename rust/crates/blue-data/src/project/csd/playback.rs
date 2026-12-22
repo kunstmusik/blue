@@ -61,7 +61,7 @@ impl RenderCsdResult {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackParameter {
     pub unique_id: String,
@@ -75,11 +75,14 @@ pub struct PlaybackParameter {
     pub points: Vec<(f64, f64)>,
     #[serde(skip)]
     pub(in crate::project) private: Option<PrivateControl>,
+    /// Manual range, recorded on shared startups to check their catalog.
+    #[serde(skip)]
+    pub(in crate::project) bounds: Option<(f64, f64)>,
 }
 
 /// Qualified only for the generated pass. These domains come from the
 /// compiled instrument copies, after their private lines are transformed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::project) struct PrivateControl {
     pub(in crate::project) bounds: (f64, f64),
     pub(in crate::project) resolution: String,
@@ -103,6 +106,7 @@ impl PlaybackParameter {
             resolution: automation.resolution(),
             points: automation.points.clone(),
             private: None,
+            bounds: None,
             value: if automation.enabled {
                 automation.value_at(start)
             } else {

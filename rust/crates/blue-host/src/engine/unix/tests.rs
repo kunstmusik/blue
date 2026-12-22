@@ -113,6 +113,16 @@ fn scripted_peer() {
                 thread::sleep(POLL)
             }
         }
+        // Natural completion changes the run with no command.
+        let completion = trace_path.with_extension("complete");
+        let completing = fs::read_to_string(&completion)
+            .ok()
+            .filter(|_| mode == "meters-transition" && code == 0x38)
+            .and_then(|end| end.parse().ok());
+        if let Some(end) = completing {
+            fs::remove_file(&completion).unwrap();
+            pause_audition.complete(end);
+        }
         let (status, payload) = match code {
             9 if mode == "meters-orchestra" => (
                 0,
@@ -356,6 +366,12 @@ fn scripted_peer() {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(control.send(&reply).unwrap());
+        // A frame that trails the reply, as the independent sockets allow.
+        let parked = code == 0x37 && matches!(bytes.get(45), Some(6 | 11));
+        if mode == "meters-transition" && (parked || completing.is_some()) {
+            thread::sleep(Duration::from_millis(10));
+            meters.publish_now(&events);
+        }
         if mode == "meters-transition" && trace_path.with_extension("publish").exists() {
             meters.publish_now(&events);
         }

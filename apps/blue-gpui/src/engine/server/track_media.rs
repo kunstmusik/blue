@@ -24,6 +24,7 @@ pub(super) fn perform(
     let failed = |error| format!("Scheduled Track media failed. {error} Play again.");
     let mut paused = false;
     let mut activated = false;
+    let mut delivery = crate::engine::live::Delivery::default();
     while !cancelled.load(Ordering::Acquire) {
         if let Some((rx, published)) = pause {
             match rx.try_recv() {
@@ -93,6 +94,7 @@ pub(super) fn perform(
                 if let Some((_, published)) = pause {
                     set_pause_available(published, false);
                 }
+                reporting.queue.finish_pass()?;
                 // The completed shared reader can leave Csound parked until
                 // explicitly stopped. Its owned clock supplies completion.
                 return session.stop().map_err(|error| failed(error.to_string()));
@@ -108,6 +110,7 @@ pub(super) fn perform(
             ScheduledTransport::Paused if paused => {}
             _ => return Err(failed("The transport is no longer playing.".into())),
         }
+        reporting.flush_edits(&mut delivery, &mut session)?;
         thread::park_timeout(Duration::from_millis(16));
     }
     Ok(())

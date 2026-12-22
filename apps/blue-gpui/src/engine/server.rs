@@ -121,9 +121,26 @@ pub(super) struct Reporting<'a> {
     pub current: &'a Mutex<Observation>,
     pub meters: Option<&'a MeterPass>,
     pub log: &'a Log,
+    pub plan: &'a EnginePlan,
+    pub queue: &'a live::Queue,
 }
 
 impl Reporting<'_> {
+    /// Deliver the committed edits and previews queued for this shared pass.
+    pub fn flush_edits(
+        &self,
+        delivery: &mut live::Delivery,
+        session: &mut EngineSession,
+    ) -> Result<(), String> {
+        delivery
+            .flush(self.plan, self.queue, session, self.log)
+            .map_err(|e| {
+                format!(
+                    "Live edit could not be confirmed. Play again to hear committed values. {e}"
+                )
+            })
+    }
+
     pub fn publish_meters(
         &self,
         meters: Option<blue_host::engine::MeterWindow>,
@@ -198,6 +215,8 @@ struct Request {
     runtime: Runtime,
     shared: Option<SharedRequest>,
     mixer: Option<MixerStartup>,
+    /// The shared pass installs the plan's catalog and writes `queue`.
+    shared_writer: bool,
     queue: live::Queue,
     plan: Arc<EnginePlan>,
     directory: Option<PathBuf>,
@@ -355,11 +374,20 @@ impl Request {
                 current: &current,
                 meters: self.meters.as_ref(),
                 log: &self.log,
+                plan: &self.plan,
+                queue: &self.queue,
             };
             if let Some(mut shared) = self.shared.take() {
                 // Only a shared session reads the advisory topic. The
                 // ordinary fallback below keeps its own meter request.
                 let config = configure_shared();
+                let writer = self.shared_writer.then_some(self.plan.as_ref());
+                let scheduled = |config, score| match writer {
+                    Some(plan) => {
+                        EngineSession::start_scheduled_with_plan(config, score, plan, pass)
+                    }
+                    None => EngineSession::start_scheduled(config, score, pass),
+                };
                 let admission = match &mut shared {
                     SharedRequest::Scheduled(score, _, orchestra) => {
                         if let Some(plan) = orchestra {
@@ -372,20 +400,23 @@ impl Request {
                                     if !cancelled.load(Ordering::Acquire) =>
                                 {
                                     *orchestra = None;
-                                    EngineSession::start_scheduled(config, score, pass)
+                                    scheduled(config, score)
                                 }
                                 result => result,
                             }
                         } else {
-                            EngineSession::start_scheduled(config, score, pass)
+                            scheduled(config, score)
                         }
                     }
                     SharedRequest::Stock(score) => {
                         EngineSession::prepare_stock(config, score, pass)
                     }
-                    SharedRequest::TrackMedia(media) => {
-                        EngineSession::start_track_media(config, media, pass)
-                    }
+                    SharedRequest::TrackMedia(media) => match writer {
+                        Some(plan) => {
+                            EngineSession::start_track_media_with_plan(config, media, plan, pass)
+                        }
+                        None => EngineSession::start_track_media(config, media, pass),
+                    },
                 };
                 match admission {
                     Ok(session) => {
@@ -455,7 +486,7 @@ impl Request {
                     MixerStartup::Effects(layout) => {
                         EngineSession::start_live_mixer(configure(), &base, layout, pass)
                     }
-                    MixerStartup::Routing(layout, _) => {
+                    MixerStartup::Routing(layout, ..) => {
                         EngineSession::start_live_routing(configure(), &base, layout, pass)
                     }
                 });
@@ -656,6 +687,7 @@ impl Run {
                 runtime: Runtime::default(),
                 shared: None,
                 mixer: None,
+                shared_writer: false,
                 queue: Default::default(),
                 plan: Arc::new(plan),
                 directory: Some(dir.to_owned()),
@@ -705,14 +737,22 @@ impl Run {
     }
 }
 
+/// A plan with nothing to write shares as it is. Otherwise the shared
+/// startup must hold exactly the plan's catalog, which excludes automation
+/// and pass-private controls. A live Orchestra never takes writes.
 fn schedule_matches(
     score: &ScheduledScore,
+    orchestra: bool,
     plan: &EnginePlan,
     live: Option<&EngineLiveState>,
 ) -> bool {
     score.document == plan.document
         && score.revision == plan.revision
-        && live.is_none_or(|state| !state.requires_ordinary_writer())
+        && live.is_none_or(|state| {
+            !state.requires_ordinary_writer()
+                || !orchestra
+                    && plan.matches_shared_startup(&score.document, score.revision, &score.startup)
+        })
 }
 
 /// Metering alone never forces the ordinary writer: a shared candidate is
@@ -729,8 +769,9 @@ fn select_shared(
         return None;
     }
     match candidate? {
-        // The ordinary writer still owns editable controls and gates.
-        SharedScore::Scheduled(score, orchestra) if schedule_matches(&score, plan, live) => {
+        SharedScore::Scheduled(score, orchestra)
+            if schedule_matches(&score, orchestra.is_some(), plan, live) =>
+        {
             let queue = Schedule::new(&score.document, score.revision, metering);
             Some(SharedRequest::Scheduled(score, queue, orchestra))
         }
@@ -744,9 +785,7 @@ fn select_shared(
         SharedScore::TrackMedia(media, owner)
             if std::ptr::eq(owner.as_ref(), plan)
                 && media.matches_plan(plan)
-                && plan.controls.is_empty()
-                && plan.playback.mixer_gate_bindings.is_none()
-                && live.is_none_or(|state| !state.requires_ordinary_writer()) =>
+                && media.matches_catalog(plan) =>
         {
             Some(SharedRequest::TrackMedia(media))
         }
@@ -828,10 +867,8 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
-        let (mut request, live) = self.plan_request(plan, bindings, cwd, looping, meters, runtime);
-        if live.is_some() && !looping {
-            request.mixer = mixer;
-        }
+        let bindings = (bindings.0, bindings.1, mixer);
+        let (request, live) = self.plan_request(plan, bindings, cwd, looping, meters, runtime);
         match Run::start(request, self.generation.clone()) {
             Ok(run) => {
                 self.live = live;
@@ -846,21 +883,30 @@ impl Player {
     fn plan_request(
         &self,
         plan: Arc<EnginePlan>,
-        bindings: (Option<EngineLiveState>, Option<SharedScore>),
+        bindings: (
+            Option<EngineLiveState>,
+            Option<SharedScore>,
+            Option<MixerStartup>,
+        ),
         cwd: Option<&Path>,
         looping: bool,
         meters: Option<MeterLayout>,
         runtime: Runtime,
     ) -> (Request, Option<live::Live>) {
-        let (state, candidate) = bindings;
+        let (state, candidate, mixer) = bindings;
         let shared = select_shared(candidate, &plan, state.as_ref(), looping, meters.is_some());
-        let live = state
-            .filter(|_| shared.is_none())
+        let mut live = state
+            .filter(|state| shared.is_none() || state.requires_ordinary_writer())
             .map(|state| live::Live::new(plan.clone(), state));
+        let mixer = mixer.filter(|_| live.is_some() && !looping);
+        if let (Some(live), Some(MixerStartup::Routing(layout, _, state))) = (&mut live, &mixer) {
+            live.routed = Some((layout.clone(), state.clone()));
+        }
         let request = Request {
             runtime,
+            shared_writer: shared.is_some() && live.is_some(),
             shared,
-            mixer: None,
+            mixer,
             queue: live.as_ref().map(live::Live::queue).unwrap_or_default(),
             plan,
             directory: cwd.map(Path::to_path_buf),
@@ -883,7 +929,17 @@ impl Player {
             && schedule.active()
         {
             match schedule.submit(doc, kind, &self.log) {
-                Ok(()) => self.refresh_messages(),
+                Ok(()) => {
+                    // Control edits continue from the revision of the move.
+                    if let Some(live) = &mut self.live
+                        && !live.advance_unchanged(doc)
+                    {
+                        self.stop();
+                        self.fail("The note move changed live controls. Play again.".into());
+                        return;
+                    }
+                    self.refresh_messages()
+                }
                 Err(e) => {
                     self.stop();
                     self.fail(format!("{e} Play again."));
@@ -1078,6 +1134,9 @@ impl Player {
 }
 
 #[cfg(test)]
+mod shared_mixer_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1149,6 +1208,7 @@ mod tests {
             runtime: Runtime::default(),
             shared: None,
             mixer: None,
+            shared_writer: false,
             queue: Default::default(),
             plan: Arc::new(plan),
             directory: None,
@@ -1163,7 +1223,7 @@ mod tests {
     const AUTOMATED: &str = include_str!("../../../../rust/fixtures/automation-gain.blue");
 
     #[test]
-    fn scheduled_admission_preserves_the_ordinary_live_writer() {
+    fn scheduled_admission_requires_the_catalog_for_live_controls() {
         const NOTES: &str = include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue");
         const MIXER: &str =
             include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue");
@@ -1176,9 +1236,9 @@ mod tests {
             (plan, score, state)
         };
         let (fixed, mut score, state) = prepare(NOTES);
-        assert!(schedule_matches(&score, &fixed, Some(&state)));
+        assert!(schedule_matches(&score, false, &fixed, Some(&state)));
         score.revision += 1;
-        assert!(!schedule_matches(&score, &fixed, Some(&state)));
+        assert!(!schedule_matches(&score, false, &fixed, Some(&state)));
 
         // The parameter is compiled into startup but does not qualify for
         // ordinary manual writes. Removing the mixer leaves it schedulable.
@@ -1190,7 +1250,7 @@ mod tests {
             .replace("blueMixerOut aTone, aTone", "outs aTone, aTone");
         let (plan, score, state) = prepare(&frozen_voice);
         assert_eq!(score.startup.parameters.len(), 1);
-        assert!(schedule_matches(&score, &plan, Some(&state)));
+        assert!(schedule_matches(&score, false, &plan, Some(&state)));
 
         let manual = frozen_voice.replace(
             "aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5 * &lt;gain&gt;, p4",
@@ -1204,11 +1264,14 @@ mod tests {
                 .manual_preview(&gain.owner, &gain.parameter_id, 0.25)
                 .is_ok()
         );
-        assert!(!schedule_matches(&score, &plan, Some(&state)));
+        // Writable controls share through their catalog, never through a
+        // live Orchestra.
+        assert!(schedule_matches(&score, false, &plan, Some(&state)));
+        assert!(!schedule_matches(&score, true, &plan, Some(&state)));
 
         let (plan, score, state) = prepare(MIXER);
-        assert!(!schedule_matches(&score, &fixed, None));
-        assert!(schedule_matches(&score, &plan, None));
+        assert!(!schedule_matches(&score, false, &fixed, None));
+        assert!(schedule_matches(&score, false, &plan, None));
         let level = plan
             .controls
             .iter()
@@ -1220,7 +1283,10 @@ mod tests {
                 .is_ok()
         );
         assert!(state.requires_ordinary_writer());
-        assert!(!schedule_matches(&score, &plan, Some(&state)));
+        assert!(schedule_matches(&score, false, &plan, Some(&state)));
+        let mut stale = score.clone();
+        stale.startup.mixer_gate_bindings = None;
+        assert!(!schedule_matches(&stale, false, &plan, Some(&state)));
     }
 
     #[test]
@@ -1292,6 +1358,7 @@ mod tests {
                 runtime: Runtime::default(),
                 shared: Some(SharedRequest::Stock(stock.clone())),
                 mixer: None,
+                shared_writer: false,
                 queue: Default::default(),
                 plan: plan.clone(),
                 directory: Some(dir.path().to_owned()),
@@ -1374,6 +1441,7 @@ mod tests {
                     runtime: Runtime::default(),
                     shared,
                     mixer: None,
+                    shared_writer: false,
                     queue: Default::default(),
                     plan: plan.clone(),
                     directory: Some(dir.path().to_owned()),
@@ -1452,39 +1520,6 @@ mod tests {
         );
         let (result, _) = play(AUTOMATED);
         assert!(result.unwrap_err().contains("ordinary-terminal-v1"));
-    }
-
-    #[test]
-    fn a_metered_mixer_score_uses_the_ordinary_writer_and_its_meter_layout() {
-        let xml = include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue").replace(
-            "<enabled>true</enabled><extraRenderTime>",
-            "<enabled>true</enabled><enableMeters>true</enableMeters><extraRenderTime>",
-        );
-        let mut doc = ProjectDocument::default();
-        assert!(doc.load_xml(&xml, "mix.blue", "metered-mixer").ok);
-        assert!(doc.realtime_meter_dimensions().is_some());
-
-        let completion = crate::project::PlaybackSnapshot::for_test(doc.clone(), true)
-            .compile(Arc::default(), Arc::default());
-        let plan = completion.result.unwrap();
-        assert!(plan.playback.mixer_gate_bindings.is_some());
-        assert!(matches!(
-            completion.shared_score,
-            Some(SharedScore::Scheduled(..))
-        ));
-        let layout = completion.meter_layout.unwrap();
-        let state = plan.live_state(&doc).unwrap();
-        let (request, live) = Player::default().plan_request(
-            plan,
-            (Some(state), completion.shared_score),
-            None,
-            false,
-            Some(layout),
-            Runtime::default(),
-        );
-        assert!(request.shared.is_none());
-        assert!(live.is_some());
-        assert_eq!(request.meters.unwrap().manifest(), "1:2:0,sub_Master");
     }
 
     #[test]

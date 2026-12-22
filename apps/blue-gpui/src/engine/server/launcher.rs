@@ -591,6 +591,7 @@ impl Player {
         self.failed = false;
         self.reset_messages();
         let metering = meters.is_some();
+        let bindings = (bindings.0, bindings.1, None);
         let (ordinary, live) =
             self.plan_request(plan, bindings, cwd, looping, meters, runtime.clone());
         let startup = Startup {
@@ -2115,6 +2116,7 @@ mod tests {
             runtime: Runtime::default(),
             shared: None,
             mixer: None,
+            shared_writer: false,
             queue: Default::default(),
             plan,
             directory: Some(directory.path().into()),

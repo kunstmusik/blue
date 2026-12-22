@@ -284,6 +284,43 @@ fn frames_queued_before_an_acknowledged_transition_are_never_reported() {
 
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn a_new_run_on_a_powered_session_discards_frames_still_in_transit() {
+    let private = Private::new().unwrap();
+    let (_, score) = pause_audition::scheduled_score();
+    let clips: blue_data::project::PreparedClipScore = score.into();
+    let config = scheduled_config(&private, "meters-transition", "1:2:0,sub_Master");
+    let trace = private.dir.join("meters-transition");
+    let mut session = EngineSession::prepare_clips(config, &clips, 1).unwrap();
+    session.play_shared_score().unwrap();
+    let run = session.clips_state().unwrap().run_token;
+
+    // Written whole before the peer can see it.
+    let end = trace.with_extension("end");
+    fs::write(&end, clips.end_beat.to_string()).unwrap();
+    fs::rename(end, trace.with_extension("complete")).unwrap();
+    let completed = session.clips_state().unwrap();
+    assert_eq!(completed.run_token, run + 1);
+    assert_eq!(completed.transport, ScheduledTransport::Parked);
+    assert!(completed.meters.is_none());
+    for _ in 0..10 {
+        let state = session.clips_state().unwrap();
+        assert!(state.meters.is_none(), "a trailing frame was reported");
+        assert!(!state.meters_unavailable);
+        thread::sleep(TICK);
+    }
+
+    fs::write(trace.with_extension("publish"), []).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while session.clips_state().unwrap().meters.is_none() {
+        assert!(Instant::now() < deadline, "later frames never arrived");
+        thread::sleep(TICK);
+    }
+    session.stop().unwrap();
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn an_unmetered_live_orchestra_starts_with_a_layout_and_reports_no_readings() {
     let private = Private::new().unwrap();
     let (document, _) = pause_audition::scheduled_score();
