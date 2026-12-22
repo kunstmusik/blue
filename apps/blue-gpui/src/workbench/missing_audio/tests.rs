@@ -189,3 +189,177 @@ fn missing_audio_ignores_picker_after_revision_change_and_after_dialog_close(
     assert!(view.debug_bounds("missing-audio-assets").is_none());
     cx.read(|cx| assert_eq!(paths(editor.read(cx)), ["source.wav", "later.wav"]));
 }
+
+#[gpui::test]
+fn missing_audio_auto_discovers_on_open_and_relinks_with_undo(cx: &mut TestAppContext) {
+    let (dir, _, editor, mut view) = setup(cx);
+    // setup(cx) never dispatches OpenMissingAudioAssets; auto-discovery opens it.
+    assert!(view.debug_bounds("missing-audio-assets").is_some());
+    assert!(view.debug_bounds("missing-audio-browse-0").is_some());
+    assert!(view.debug_bounds("missing-audio-browse-1").is_some());
+
+    let replacement = dir.path().join("found.wav");
+    test_support::write_track_wave(&replacement, 100, 200);
+    click(&mut view, "missing-audio-browse-0");
+    cx.simulate_path_prompt_response(|_| Some(vec![replacement]));
+    view.run_until_parked();
+    click(&mut view, "missing-audio-apply");
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    cx.read(|cx| {
+        assert_eq!(paths(editor.read(cx)), ["found.wav", "later.wav"]);
+        assert_eq!(
+            editor.read(cx).history().unwrap().undo_label(),
+            Some("Relink Missing Audio")
+        );
+    });
+    view.dispatch_action(UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert_eq!(paths(editor.read(cx)), ["source.wav", "later.wav"]));
+}
+
+#[gpui::test]
+fn missing_audio_auto_discovery_stays_silent_when_healthy_unauthorized_or_readonly(
+    cx: &mut TestAppContext,
+) {
+    test_support::init(cx);
+
+    // 1. All referenced audio files exist on disk.
+    let healthy_dir = tempfile::tempdir().unwrap();
+    let healthy_file = healthy_dir.path().join("healthy.blue");
+    fs::write(&healthy_file, TRACK_MEDIA).unwrap();
+    test_support::write_track_wave(&healthy_dir.path().join("source.wav"), 100, 200);
+    let healthy_input = crate::parse_input(
+        [
+            "--edit-project".into(),
+            "--audio-root".into(),
+            healthy_dir.path().as_os_str().to_owned(),
+            healthy_file.into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let (_, mut view) = test_support::open(cx, healthy_input);
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+
+    // 2. Missing audio, editable, but no --audio-root grant.
+    let unauth_dir = tempfile::tempdir().unwrap();
+    let unauth_file = unauth_dir.path().join("unauth.blue");
+    fs::write(&unauth_file, TRACK_MEDIA).unwrap();
+    let unauth_input =
+        crate::parse_input(["--edit-project".into(), unauth_file.into_os_string()].into_iter())
+            .unwrap();
+    let (_, mut view) = test_support::open(cx, unauth_input);
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+
+    // 3. Missing audio, --audio-root present, but read-only (no --edit-project).
+    let ro_dir = tempfile::tempdir().unwrap();
+    let ro_file = ro_dir.path().join("readonly.blue");
+    fs::write(&ro_file, TRACK_MEDIA).unwrap();
+    let ro_input = crate::parse_input(
+        [
+            "--audio-root".into(),
+            ro_dir.path().as_os_str().to_owned(),
+            ro_file.into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let (_, mut view) = test_support::open(cx, ro_input);
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+}
+
+#[gpui::test]
+fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialog(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("repair.blue");
+    fs::write(&file, TRACK_MEDIA).unwrap();
+    test_support::init(cx);
+
+    // Revision change before the deferred discovery completes cancels dialog open.
+    let input = crate::parse_input(
+        [
+            "--edit-project".into(),
+            "--audio-root".into(),
+            dir.path().as_os_str().to_owned(),
+            file.clone().into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let (shell, mut view) = test_support::open(cx, input);
+    let editor = cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        project.clone()
+    });
+    // Close the initial auto-opened dialog, then re-trigger discovery and mutate immediately.
+    click(&mut view, "missing-audio-close");
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.discover_missing_audio(window, cx);
+        });
+        editor.update(cx, |project, cx| {
+            let document = project.history().unwrap().document();
+            let patch = document
+                .project_code_patch(ProjectCodeField::GlobalScore, "; revision bump".into());
+            assert!(project.command(
+                Command::from(ProjectOperation::ProjectCode(patch)),
+                |_| {},
+                window,
+                cx
+            ));
+        });
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+
+    // Closing the window while discovery is in flight sets the cancellation token cleanly.
+    let token = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.discover_missing_audio(window, cx);
+            shell.missing_audio_discovery.clone().unwrap()
+        })
+    });
+    view.update(|window, _| window.remove_window());
+    cx.background_executor.run_until_parked();
+    assert!(token.load(std::sync::atomic::Ordering::Acquire));
+
+    // An active dialog blocks auto-discovery from opening a second dialog.
+    let input = crate::parse_input(
+        [
+            "--edit-project".into(),
+            "--audio-root".into(),
+            dir.path().as_os_str().to_owned(),
+            file.into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let (shell, mut view) = test_support::open(cx, input);
+    assert!(view.debug_bounds("missing-audio-assets").is_some());
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.missing_audio_discovery.is_none());
+            shell.discover_missing_audio(window, cx);
+            assert!(shell.missing_audio_discovery.is_none());
+        });
+    });
+
+    // Manual show_missing_audio cancels any pending auto-discovery token.
+    click(&mut view, "missing-audio-close");
+    let token = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.discover_missing_audio(window, cx);
+            let token = shell.missing_audio_discovery.clone().unwrap();
+            shell.show_missing_audio(window, cx);
+            assert!(shell.missing_audio_discovery.is_none());
+            token
+        })
+    });
+    assert!(token.load(std::sync::atomic::Ordering::Acquire));
+    view.run_until_parked();
+    assert!(view.debug_bounds("missing-audio-assets").is_some());
+}

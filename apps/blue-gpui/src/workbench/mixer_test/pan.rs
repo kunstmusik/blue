@@ -313,7 +313,7 @@ fn accepted_media_layout_cancels_an_obsolete_pan_drag_without_dropping_text(
             path,
             true,
             None,
-            Some(dir.path().to_owned()),
+            Some(dir.path().canonicalize().unwrap()),
         )),
     );
     view.update(|window, _| window.activate_window());

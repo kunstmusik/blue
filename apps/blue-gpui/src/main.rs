@@ -26,7 +26,7 @@ mod zoom_probe;
 
 use gpui_kit::{
     self as gpui,
-    component::{Theme, ThemeMode},
+    component::{Theme, ThemeMode, WindowExt},
     *,
 };
 use std::{
@@ -44,6 +44,8 @@ gpui::actions!(
         ShowManual,
         NewProject,
         OpenProject,
+        NoRecentProjects,
+        ClearRecentProjects,
         OpenExample,
         ImportCsd,
         ImportOrcSco,
@@ -128,6 +130,12 @@ gpui::actions!(
     ]
 );
 
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = blue, no_json)]
+pub(crate) struct OpenRecentProject {
+    pub(crate) path: PathBuf,
+}
+
 const RUN_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-r"
 } else {
@@ -138,6 +146,54 @@ const QUIT_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-q"
 };
+fn recents_action_blocked(cx: &mut App) -> bool {
+    let Some(active) = cx.active_window() else {
+        return false;
+    };
+    active
+        .update(cx, |root, window, cx| {
+            if window.has_active_dialog(cx) {
+                return true;
+            }
+            let Ok(root) = root.downcast::<gpui::component::Root>() else {
+                return false;
+            };
+            let view = window_content(root.read(cx), cx);
+            if let Ok(welcome) = view.clone().downcast::<welcome::Welcome>() {
+                return welcome.read(cx).picking;
+            }
+            if let Ok(shell) = view.downcast::<Workbench>() {
+                let (picking, frames) = {
+                    let shell = shell.read(cx);
+                    (shell.picking, shell.control_frames())
+                };
+                return picking || Workbench::frame_has_modal(frames, cx);
+            }
+            false
+        })
+        .unwrap_or(false)
+}
+
+fn alert_active_or_log(message: &str, cx: &mut App) {
+    let shown = cx
+        .active_window()
+        .and_then(|active| {
+            active
+                .update(cx, |_, window, cx| {
+                    if window.has_active_dialog(cx) {
+                        return false;
+                    }
+                    workbench::files::alert(message, window, cx);
+                    true
+                })
+                .ok()
+        })
+        .unwrap_or(false);
+    if !shown {
+        eprintln!("{message}");
+    }
+}
+
 fn bind_actions(cx: &mut App) {
     let [new, open, close, save, save_as, apply, undo, redo] = if cfg!(target_os = "macos") {
         [
@@ -273,6 +329,42 @@ fn bind_actions(cx: &mut App) {
     menus::bind_panel_shortcuts(cx);
     cx.on_action(|_: &NewProject, cx| {
         open_workbench(Input::from(project::ProjectEditor::new_project(cx)), cx)
+    })
+    .on_action(|action: &OpenRecentProject, cx| {
+        let path = action.path.clone();
+        // Defer so any active window borrow from dispatch_action has released
+        // before checking modal/picker guards or presenting an error alert.
+        cx.defer(move |cx| {
+            if recents_action_blocked(cx) {
+                return;
+            }
+            match workbench::files::project_path(path, false) {
+                Ok(path) => {
+                    let preview = project::ProjectEditor::open(path.clone(), true);
+                    if preview.history().is_some() {
+                        open_workbench(Input::from(preview), cx);
+                    } else {
+                        let message = format!(
+                            "Could not open {}.\n\n{}",
+                            path.display(),
+                            preview.diagnostics().join("\n")
+                        );
+                        alert_active_or_log(&message, cx);
+                    }
+                }
+                Err(message) => alert_active_or_log(&message, cx),
+            }
+        });
+    })
+    .on_action(|_: &ClearRecentProjects, cx| {
+        cx.defer(|cx| {
+            if recents_action_blocked(cx) {
+                return;
+            }
+            recents::clear(cx, |cx| {
+                alert_active_or_log("Could not clear recent projects. Try again.", cx);
+            });
+        });
     })
     .on_action(|_: &OpenDemo, cx| open_workbench(csd_demo(), cx))
     .on_action(|_: &ShowSettings, cx| cx.defer(settings::show))

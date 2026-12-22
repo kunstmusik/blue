@@ -304,6 +304,7 @@ fn track_clip_draft_survives_score_editor_visibility_and_saves_while_hidden(
         TRACK_MEDIA.replace("<fileStart>", "<audioDuration>1</audioDuration><fileStart>"),
     )
     .unwrap();
+    test_support::write_track_wave(&root.join("source.wav"), 2000, -1000);
     test_support::init(cx);
     let (shell, mut view) = test_support::open(
         cx,

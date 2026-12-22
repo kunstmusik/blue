@@ -143,5 +143,5 @@ pub(crate) fn install(cx: &mut App, saved: Option<(Preferences, Level)>) {
         .on_action(|_: &ShiftedPlus, cx| change(cx, |n| n.step(1)))
         .on_action(|_: &ZoomOut, cx| change(cx, |n| n.step(-1)))
         .on_action(|_: &ActualSize, cx| change(cx, |_| Level::default()));
-    cx.set_menus(crate::menus::application());
+    crate::menus::install(cx);
 }

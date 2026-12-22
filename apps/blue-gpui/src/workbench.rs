@@ -288,8 +288,9 @@ pub struct Workbench {
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
-    picking: bool,
+    pub(crate) picking: bool,
     audio_browse: Option<Arc<std::sync::atomic::AtomicBool>>,
+    missing_audio_discovery: Option<Arc<std::sync::atomic::AtomicBool>>,
     offline: Option<Arc<offline::Job>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -300,6 +301,7 @@ impl Drop for Workbench {
         if let Some(token) = self.audio_browse.take() {
             token.store(true, std::sync::atomic::Ordering::Release);
         }
+        self.cancel_missing_audio_discovery();
     }
 }
 
@@ -369,6 +371,7 @@ impl Workbench {
             crate::controls::retire(control_id, cx);
             this.player.update(cx, |player, _| player.stop());
             this.cancel_offline();
+            this.cancel_missing_audio_discovery();
             this.cancel_media_observation(cx);
             this.effects.reset(cx);
             this.reset_frames(cx)
@@ -379,6 +382,7 @@ impl Workbench {
                 let _ = closing_player.update(cx, |player, _| player.stop());
                 let _ = owner.update(cx, |this, cx| {
                     this.cancel_offline();
+                    this.cancel_missing_audio_discovery();
                     this.cancel_media_observation(cx);
                     this.effects.reset(cx);
                     this.reset_frames(cx)
@@ -799,6 +803,7 @@ impl Workbench {
             output,
             picking: false,
             audio_browse: None,
+            missing_audio_discovery: None,
             offline: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -827,6 +832,7 @@ impl Workbench {
                         crate::controls::retire(control_id, cx);
                         this.player.update(cx, |player, _| player.stop());
                         this.cancel_offline();
+                        this.cancel_missing_audio_discovery();
                         this.cancel_media_observation(cx);
                         if let Some(orchestra) = &this.orchestra {
                             orchestra
@@ -836,8 +842,15 @@ impl Workbench {
                         this.reset_frames(cx);
                     }));
             }
+            this.discover_missing_audio(window, cx);
         });
         this
+    }
+
+    fn cancel_missing_audio_discovery(&mut self) {
+        if let Some(token) = self.missing_audio_discovery.take() {
+            token.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 
     fn reset_console(&self, panel: PanelKey, window: &mut Window, cx: &mut Context<Self>) {
@@ -866,7 +879,7 @@ impl Workbench {
         window.has_active_dialog(cx) || Self::frame_has_modal(self.control_frames(), cx)
     }
 
-    fn frame_has_modal(frames: Vec<AnyWindowHandle>, cx: &mut App) -> bool {
+    pub(crate) fn frame_has_modal(frames: Vec<AnyWindowHandle>, cx: &mut App) -> bool {
         frames.into_iter().any(|handle| {
             handle
                 .update(cx, |_, sibling, cx| sibling.has_active_dialog(cx))
@@ -1606,6 +1619,16 @@ impl Render for Workbench {
             .on_action(
                 cx.listener(|this, _: &crate::OpenProject, window, cx| {
                     this.open_project(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, action: &crate::OpenRecentProject, window, cx| {
+                    this.open_recent_project(action.path.clone(), window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::ClearRecentProjects, window, cx| {
+                    this.clear_recent_projects(window, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &crate::OpenExample, window, cx| {

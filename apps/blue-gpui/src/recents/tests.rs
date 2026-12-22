@@ -390,3 +390,169 @@ fn storage_round_trips_native_paths_without_normalizing_spelling() {
         .collect();
     assert_eq!(persisted, original.map(PathBuf::into_os_string));
 }
+
+#[gpui::test]
+fn clear_persists_noops_when_empty_and_rolls_back_on_lock_failure(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("recent-projects");
+    let a = dir.path().join("a.blue");
+    let b = dir.path().join("b.blue");
+    let external = dir.path().join("external.blue");
+
+    cx.update(|cx| {
+        install_at(storage.clone(), cx);
+        clear(cx, |_| panic!("Empty clear should be a no-op"));
+    });
+    flush(cx);
+    assert!(!storage.exists());
+
+    cx.update(|cx| {
+        record(&a, cx);
+        record(&b, cx);
+    });
+    flush(cx);
+    assert_eq!(load(&storage).unwrap(), [b.clone(), a.clone()]);
+
+    // Lock contention rolls back clear and invokes the error callback.
+    let guard = lock(&storage).unwrap();
+    let failed = Rc::new(Cell::new(false));
+    cx.update(|cx| {
+        let report = failed.clone();
+        clear(cx, move |_| report.set(true));
+        assert!(paths(cx).is_empty());
+    });
+    flush(cx);
+    assert!(failed.get());
+    cx.read(|cx| assert_eq!(paths(cx), [b.clone(), a.clone()]));
+    assert_eq!(load(&storage).unwrap(), [b.clone(), a.clone()]);
+    drop(guard);
+
+    // Failed publication after an external update preserves the external disk list.
+    cx.update(|cx| {
+        let writer = Writer::start_with(storage.clone(), |path, operations| {
+            storage::merge_with(path, operations, |_, _| {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "staging failed",
+                ))
+            })
+        })
+        .unwrap();
+        cx.global_mut::<RecentProjects>().persistence = Persistence::Disk(writer);
+    });
+    merge(&storage, &[Operation::Record(external.clone())]).unwrap();
+    let failed = Rc::new(Cell::new(false));
+    cx.update(|cx| {
+        let report = failed.clone();
+        clear(cx, move |_| report.set(true));
+        assert!(paths(cx).is_empty());
+    });
+    flush(cx);
+    assert!(failed.get());
+    let expected_external = [external.clone(), b.clone(), a.clone()];
+    cx.read(|cx| assert_eq!(paths(cx), expected_external));
+    assert_eq!(load(&storage).unwrap(), expected_external);
+
+    // Reinstall normal writer, clear cleanly, and confirm persistence across reload.
+    cx.update(|cx| {
+        install_at(storage.clone(), cx);
+        clear(cx, |_| panic!("Clear should succeed"));
+        assert!(paths(cx).is_empty());
+    });
+    flush(cx);
+    assert_eq!(load(&storage).unwrap(), Vec::<PathBuf>::new());
+    cx.update(|cx| install_at(storage.clone(), cx));
+    cx.read(|cx| assert!(paths(cx).is_empty()));
+}
+
+#[test]
+fn menu_labels_disambiguate_colliding_names_and_parents() {
+    let unique = PathBuf::from("/alpha/one.blue");
+    let dup_a = PathBuf::from("/alpha/same.blue");
+    let dup_b = PathBuf::from("/beta/same.blue");
+    let dup_b_dot = PathBuf::from("/beta/./same.blue");
+    let labels = menu_labels(&[
+        unique.clone(),
+        dup_a.clone(),
+        dup_b.clone(),
+        dup_b_dot.clone(),
+    ]);
+    assert_eq!(&*labels[0], "one.blue");
+    assert_eq!(&*labels[1], "same.blue — /alpha");
+    assert_eq!(&*labels[2], "same.blue — /beta/same.blue");
+    assert_eq!(&*labels[3], "same.blue — /beta/./same.blue");
+
+    // Control characters and non-UTF-8 bytes stay single-line and distinct.
+    #[cfg(unix)]
+    {
+        let ctrl_a = PathBuf::from("/dir/line\nbreak.blue");
+        let ctrl_b = PathBuf::from("/dir/line\rbreak.blue");
+        let raw_a = PathBuf::from(OsString::from_vec(b"/dir/song\xff.blue".to_vec()));
+        let raw_b = PathBuf::from(OsString::from_vec(b"/dir/song\xfe.blue".to_vec()));
+        let special = menu_labels(&[ctrl_a, ctrl_b, raw_a, raw_b]);
+        for label in &special {
+            assert!(!label.chars().any(char::is_control), "{label:?}");
+        }
+        assert_ne!(special[0], special[1]);
+        assert_ne!(special[2], special[3]);
+    }
+}
+
+#[gpui::test]
+fn clear_with_disconnected_writer_keeps_confirmed_and_reports_error(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("recent-projects");
+    let a = dir.path().join("a.blue");
+    let failed = Rc::new(Cell::new(false));
+    cx.update(|cx| {
+        install_at(storage.clone(), cx);
+        record(&a, cx);
+    });
+    flush(cx);
+    cx.update(|cx| {
+        // Simulate a disconnected writer without changing confirmed disk state.
+        cx.global_mut::<RecentProjects>().persistence = Persistence::Unavailable;
+        let report = failed.clone();
+        clear(cx, move |_| report.set(true));
+    });
+    cx.run_until_parked();
+    assert!(failed.get());
+    cx.read(|cx| assert_eq!(paths(cx), std::slice::from_ref(&a)));
+    assert_eq!(load(&storage).unwrap(), std::slice::from_ref(&a));
+}
+
+#[test]
+fn failed_clear_preserves_concurrent_pending_record_and_forget() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.blue");
+    let b = dir.path().join("b.blue");
+    let c = dir.path().join("c.blue");
+    let failed = Rc::new(Cell::new(false));
+    let report = failed.clone();
+    let mut recent = RecentProjects {
+        confirmed: vec![a.clone(), b.clone()],
+        paths: vec![c.clone()],
+        ..RecentProjects::default()
+    };
+    recent.pending.push_back(Pending {
+        operation: Operation::Clear,
+        on_error: Some(Box::new(move |_| report.set(true))),
+    });
+    recent.pending.push_back(Pending {
+        operation: Operation::Record(c.clone()),
+        on_error: None,
+    });
+    recent.pending.push_back(Pending {
+        operation: Operation::Forget(b.clone()),
+        on_error: None,
+    });
+    let errors = recent.complete(Some(Batch {
+        count: 1,
+        result: Err(storage::MergeError {
+            error: io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+            before: Some(vec![a.clone(), b.clone()]),
+        }),
+    }));
+    assert_eq!(errors.len(), 1);
+    assert_eq!(recent.paths, [c, a]);
+}

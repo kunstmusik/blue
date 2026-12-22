@@ -591,6 +591,9 @@ fn relink_missing_recording_refreshes_peaks_and_preserves_history(cx: &mut TestA
     .unwrap();
     test_support::init(cx);
     let (shell, mut view) = test_support::open(cx, input);
+    if view.debug_bounds("missing-audio-close").is_some() {
+        click(&mut view, "missing-audio-close");
+    }
     let project = cx.read(|cx| {
         let Playback::Project(project) = &shell.read(cx).playback else {
             unreachable!()
@@ -729,6 +732,7 @@ fn score_copy_on_import_keeps_relative_collisions_available_through_reopen_and_h
     let second = tempfile::tempdir().unwrap();
     let first_file = first.path().join("sample.wav");
     let second_file = second.path().join("sample.wav");
+    test_support::write_track_wave(&root.join("source.wav"), 100, 200);
     test_support::write_track_wave(&first_file, 1000, 2000);
     test_support::write_track_wave(&second_file, 3000, 4000);
     std::fs::write(

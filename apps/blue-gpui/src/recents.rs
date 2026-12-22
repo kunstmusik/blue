@@ -2,14 +2,15 @@
 mod storage;
 mod worker;
 
-use gpui_kit::{App, Context, Global, Task};
+use gpui_kit::{App, Context, Global, SharedString, Task};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
+    ffi::OsStr,
     path::{Path, PathBuf},
 };
 use worker::{Batch, Writer};
 
-const LIMIT: usize = 10;
+pub(crate) const LIMIT: usize = 10;
 
 #[derive(Default)]
 enum Persistence {
@@ -20,7 +21,7 @@ enum Persistence {
 }
 
 #[derive(Default)]
-struct RecentProjects {
+pub(crate) struct RecentProjects {
     paths: Vec<PathBuf>,
     confirmed: Vec<PathBuf>,
     pending: VecDeque<Pending>,
@@ -105,12 +106,14 @@ impl RecentProjects {
 enum Operation {
     Record(PathBuf),
     Forget(PathBuf),
+    Clear,
 }
 
 impl Operation {
-    fn path(&self) -> &Path {
+    fn path(&self) -> Option<&Path> {
         match self {
-            Self::Record(path) | Self::Forget(path) => path,
+            Self::Record(path) | Self::Forget(path) => Some(path),
+            Self::Clear => None,
         }
     }
 
@@ -133,6 +136,12 @@ impl Operation {
                 };
                 paths.remove(index);
             }
+            Self::Clear => {
+                if paths.is_empty() {
+                    return false;
+                }
+                paths.clear();
+            }
         }
         true
     }
@@ -146,6 +155,7 @@ pub(crate) fn install(cx: &mut App) {
         cx.set_global(RecentProjects::default());
     }
     drain_on_quit(cx);
+    crate::menus::sync_recents(cx);
 }
 
 fn drain_on_quit(cx: &mut App) {
@@ -185,6 +195,7 @@ fn finish_writes(cx: &mut App) {
 pub(crate) fn install_at(path: PathBuf, cx: &mut App) {
     finish_writes(cx);
     cx.set_global(RecentProjects::at(path));
+    crate::menus::sync_recents(cx);
 }
 
 /// A welcome window can stay open while another window opens or saves a project.
@@ -210,8 +221,71 @@ pub(crate) fn forget(path: &Path, cx: &mut App, on_error: impl FnOnce(&mut App) 
     );
 }
 
+pub(crate) fn clear(cx: &mut App, on_error: impl FnOnce(&mut App) + 'static) {
+    update(Operation::Clear, Some(Box::new(on_error)), cx);
+}
+
+// Keep one-line labels distinct even for names containing newlines or
+// non-Unicode bytes. File operations always retain the original native path.
+pub(crate) fn path_label(name: &OsStr) -> SharedString {
+    match name.to_str() {
+        Some(s) if !s.chars().any(char::is_control) => s.to_owned().into(),
+        _ => format!("{name:?}").into(),
+    }
+}
+
+pub(crate) fn menu_labels(paths: &[PathBuf]) -> Vec<SharedString> {
+    let bases: Vec<SharedString> = paths
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .map(path_label)
+                .unwrap_or_else(|| path_label(path.as_os_str()))
+        })
+        .collect();
+    let mut base_counts = HashMap::<&str, usize>::new();
+    for base in &bases {
+        *base_counts.entry(base.as_ref()).or_default() += 1;
+    }
+    let tentative: Vec<SharedString> = paths
+        .iter()
+        .zip(&bases)
+        .map(|(path, base)| {
+            if base_counts.get(base.as_ref()).copied().unwrap_or(0) > 1 {
+                let parent = path
+                    .parent()
+                    .map(|p| path_label(p.as_os_str()))
+                    .unwrap_or_default();
+                SharedString::from(format!("{base} — {parent}"))
+            } else {
+                base.clone()
+            }
+        })
+        .collect();
+    let mut tentative_counts = HashMap::<&str, usize>::new();
+    for label in &tentative {
+        *tentative_counts.entry(label.as_ref()).or_default() += 1;
+    }
+    paths
+        .iter()
+        .zip(bases.iter().zip(&tentative))
+        .map(|(path, (base, label))| {
+            if tentative_counts.get(label.as_ref()).copied().unwrap_or(0) > 1 {
+                SharedString::from(format!("{base} — {}", path_label(path.as_os_str())))
+            } else {
+                label.clone()
+            }
+        })
+        .collect()
+}
+
 fn update(operation: Operation, on_error: Option<OnForgetError>, cx: &mut App) {
-    if !is_project_path(operation.path()) || !cx.has_global::<RecentProjects>() {
+    if let Some(path) = operation.path()
+        && !is_project_path(path)
+    {
+        return;
+    }
+    if !cx.has_global::<RecentProjects>() {
         return;
     }
     let recents = cx.global_mut::<RecentProjects>();
@@ -219,7 +293,9 @@ fn update(operation: Operation, on_error: Option<OnForgetError>, cx: &mut App) {
         operation.apply(&mut recents.paths);
         return;
     }
-    if let Err(error) = storage::validate(operation.path()) {
+    if let Some(path) = operation.path()
+        && let Err(error) = storage::validate(path)
+    {
         eprintln!("Cannot save recent projects: {error}");
         if let Some(report) = on_error {
             cx.defer(report);

@@ -328,3 +328,271 @@ fn native_checks_update_without_reinstalling_menus(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[test]
+fn file_menu_recent_projects_empty_populated_and_clear_order() {
+    let empty_menus = super::application();
+    let file = empty_menus.iter().find(|menu| menu.name == "File").unwrap();
+    let render_idx = file
+        .items
+        .iter()
+        .position(|item| {
+            matches!(
+                item,
+                gpui::MenuItem::Action { name, .. } if name == "Render to Disk and Open"
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        file.items[render_idx + 1],
+        gpui::MenuItem::Separator
+    ));
+    let gpui::MenuItem::Submenu(recent) = &file.items[render_idx + 2] else {
+        panic!("expected Recent Projects submenu after Render to Disk and Open");
+    };
+    assert_eq!(recent.name, "Recent Projects");
+    assert_eq!(recent.items.len(), 1);
+    assert!(matches!(
+        &recent.items[0],
+        gpui::MenuItem::Action { name, action, disabled, .. }
+            if name == "No Recent Projects"
+                && *disabled
+                && action.as_any().is::<crate::NoRecentProjects>()
+    ));
+
+    let a = std::path::PathBuf::from("/alpha/song.blue");
+    let b = std::path::PathBuf::from("/beta/song.blue");
+    let populated = crate::workbench::files::menu(&[a.clone(), b.clone()]);
+    let gpui::MenuItem::Submenu(recent) = &populated.items[render_idx + 2] else {
+        panic!("expected Recent Projects submenu");
+    };
+    assert_eq!(recent.items.len(), 4);
+    assert!(matches!(
+        &recent.items[0],
+        gpui::MenuItem::Action { name, action, disabled, .. }
+            if name == "song.blue — /alpha"
+                && !*disabled
+                && action.as_any().downcast_ref::<crate::OpenRecentProject>()
+                    == Some(&crate::OpenRecentProject { path: a })
+    ));
+    assert!(matches!(
+        &recent.items[1],
+        gpui::MenuItem::Action { name, action, disabled, .. }
+            if name == "song.blue — /beta"
+                && !*disabled
+                && action.as_any().downcast_ref::<crate::OpenRecentProject>()
+                    == Some(&crate::OpenRecentProject { path: b })
+    ));
+    assert!(matches!(recent.items[2], gpui::MenuItem::Separator));
+    assert!(matches!(
+        &recent.items[3],
+        gpui::MenuItem::Action { name, action, disabled, .. }
+            if name == "Clear Recent"
+                && !*disabled
+                && action.as_any().is::<crate::ClearRecentProjects>()
+    ));
+}
+
+#[gpui::test]
+fn menu_row_disables_no_recent_and_enables_recent_only_with_listener(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("recent-test.blue");
+    let (_, _, view) = open(cx, 1260.);
+    let up_to_recent = if cfg!(target_os = "macos") {
+        "up up up"
+    } else {
+        "up up up up"
+    };
+    let open_action = crate::OpenRecentProject {
+        path: target.clone(),
+    };
+
+    // Empty recents: No Recent Projects stays disabled even when all actions are available.
+    view.update(|window, cx| {
+        crate::recents::install_at(dir.path().join("recents"), cx);
+        crate::menus::install(cx);
+        let actions = window.available_actions(cx);
+        assert!(super::item_disabled(
+            &crate::NoRecentProjects,
+            true,
+            &actions,
+            true,
+        ));
+        assert!(super::item_disabled(&open_action, false, &actions, false,));
+        assert!(super::item_disabled(
+            &crate::ClearRecentProjects,
+            false,
+            &actions,
+            false,
+        ));
+    });
+
+    // Record a recent project live (without rebuilding MenuHost). Without a
+    // listener, menus::row must keep both OpenRecentProject and ClearRecentProjects disabled.
+    view.update(|window, cx| {
+        crate::recents::record(&target, cx);
+        let can_open_recent = window.is_action_available(
+            &crate::OpenRecentProject {
+                path: std::path::PathBuf::new(),
+            },
+            cx,
+        );
+        let actions = window.available_actions(cx);
+        assert!(!can_open_recent);
+        assert!(super::item_disabled(
+            &open_action,
+            false,
+            &actions,
+            can_open_recent,
+        ));
+        assert!(super::item_disabled(
+            &crate::ClearRecentProjects,
+            false,
+            &actions,
+            can_open_recent,
+        ));
+    });
+
+    // Register global listeners for OpenRecentProject and ClearRecentProjects:
+    // both become enabled and menus::row dispatches the exact payload path.
+    let opened = Rc::new(std::cell::RefCell::new(None));
+    let capture = opened.clone();
+    let cleared = Rc::new(Cell::new(false));
+    let cleared_flag = cleared.clone();
+    view.update(|window, cx| {
+        cx.on_action(move |action: &crate::OpenRecentProject, _| {
+            *capture.borrow_mut() = Some(action.path.clone());
+        });
+        cx.on_action(move |_: &crate::ClearRecentProjects, _| {
+            cleared_flag.set(true);
+        });
+        let can_open_recent = window.is_action_available(
+            &crate::OpenRecentProject {
+                path: std::path::PathBuf::new(),
+            },
+            cx,
+        );
+        let actions = window.available_actions(cx);
+        assert!(can_open_recent);
+        assert!(!super::item_disabled(
+            &open_action,
+            false,
+            &actions,
+            can_open_recent,
+        ));
+        assert!(!super::item_disabled(
+            &crate::ClearRecentProjects,
+            false,
+            &actions,
+            can_open_recent,
+        ));
+        assert!(super::item_disabled(
+            &crate::NoRecentProjects,
+            true,
+            &actions,
+            can_open_recent,
+        ));
+    });
+    let file_button = view.debug_bounds("blue-file").unwrap();
+    view.simulate_click(file_button.center(), Modifiers::default());
+    view.run_until_parked();
+    view.simulate_keystrokes(&format!("{up_to_recent} enter enter"));
+    view.run_until_parked();
+    assert_eq!(*opened.borrow(), Some(target.clone()));
+
+    let file_button = view.debug_bounds("blue-file").unwrap();
+    view.simulate_click(file_button.center(), Modifiers::default());
+    view.run_until_parked();
+    view.simulate_keystrokes(&format!("{up_to_recent} enter up enter"));
+    view.run_until_parked();
+    assert!(cleared.get());
+}
+
+#[gpui::test]
+fn synced_recents_refreshes_on_distinct_native_spellings_and_preserves_checks(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::OwnedMenuItem;
+
+    let dir = tempfile::tempdir().unwrap();
+    let canonical = dir.path().join("same.blue");
+    let dotted = dir.path().join(".").join("same.blue");
+    assert_ne!(canonical.as_os_str(), dotted.as_os_str());
+    let checks = super::PlaybackChecks {
+        follow: true,
+        follow_on_start: false,
+        looping: true,
+    };
+
+    cx.update(|cx| {
+        crate::recents::install_at(dir.path().join("recents"), cx);
+        cx.set_global(checks);
+        super::install(cx);
+        crate::recents::record(&canonical, cx);
+        crate::recents::record(&dotted, cx);
+    });
+    cx.run_until_parked();
+    let recent_paths = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let menus = cx.get_menus().unwrap();
+            let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+            file.items
+                .iter()
+                .find_map(|item| match item {
+                    OwnedMenuItem::Submenu(sub) if sub.name == "Recent Projects" => Some(
+                        sub.items
+                            .iter()
+                            .filter_map(|item| match item {
+                                OwnedMenuItem::Action { action, .. } => action
+                                    .as_any()
+                                    .downcast_ref::<crate::OpenRecentProject>()
+                                    .map(|open| open.path.as_os_str().to_owned()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                })
+                .unwrap()
+        })
+    };
+    assert_eq!(
+        recent_paths(cx),
+        [
+            dotted.as_os_str().to_owned(),
+            canonical.as_os_str().to_owned()
+        ]
+    );
+
+    // Reordering distinct native spellings that compare equal under Path::eq
+    // must still rebuild the submenu and keep PlaybackChecks intact.
+    cx.update(|cx| crate::recents::record(&canonical, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        recent_paths(cx),
+        [
+            canonical.as_os_str().to_owned(),
+            dotted.as_os_str().to_owned()
+        ]
+    );
+    cx.read(|cx| {
+        let menus = cx.get_menus().unwrap();
+        let project = menus
+            .iter()
+            .find(|menu| menu.name == super::PROJECT_MENU)
+            .unwrap();
+        let checked = |label: &str| {
+            project
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    OwnedMenuItem::Action { name, checked, .. } if name == label => Some(*checked),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(checked(super::FOLLOW_PLAYBACK));
+        assert!(!checked(super::FOLLOW_ON_START));
+        assert!(checked(super::LOOP_RENDERING));
+    });
+}

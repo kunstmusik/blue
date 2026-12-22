@@ -11,7 +11,7 @@ use gpui_kit::{
     },
     *,
 };
-use std::rc::Rc;
+use std::{ffi::OsString, path::PathBuf, rc::Rc};
 
 pub(crate) const PROJECT_MENU: &str = "Project";
 pub(crate) const FOLLOW_ON_START: &str = "Enable follow playback on render start";
@@ -55,11 +55,64 @@ pub(crate) fn sync_native(checks: PlaybackChecks, cx: &mut App) {
     }
 }
 
-pub(crate) fn application() -> [Menu; 9] {
-    with_checks(PlaybackChecks::default())
+// Track raw OsString spellings so reordering or replacing paths that only differ
+// by `.` or repeated separators still refreshes the menu (Path::eq ignores them).
+struct SyncedRecents(Option<Vec<OsString>>);
+
+impl Global for SyncedRecents {}
+
+pub(crate) fn install(cx: &mut App) {
+    if !cx.has_global::<SyncedRecents>() {
+        cx.set_global(SyncedRecents(None));
+        cx.observe_global::<crate::recents::RecentProjects>(sync_recents)
+            .detach();
+    } else {
+        cx.global_mut::<SyncedRecents>().0 = None;
+    }
+    sync_recents(cx);
 }
 
-fn with_checks(checks: PlaybackChecks) -> [Menu; 9] {
+pub(crate) fn sync_recents(cx: &mut App) {
+    if !cx.has_global::<SyncedRecents>() {
+        return;
+    }
+    let paths = crate::recents::paths(cx);
+    let matches_synced = cx
+        .global::<SyncedRecents>()
+        .0
+        .as_deref()
+        .is_some_and(|synced| {
+            synced.len() == paths.len()
+                && synced
+                    .iter()
+                    .zip(paths)
+                    .all(|(left, right)| left.as_os_str() == right.as_os_str())
+        });
+    if matches_synced {
+        return;
+    }
+    cx.global_mut::<SyncedRecents>().0 =
+        Some(paths.iter().map(|p| p.as_os_str().to_owned()).collect());
+    // GPUI 0.3.0's macOS set_menus appends to its private menu_actions table,
+    // so we deduplicate recents updates here and keep PlaybackChecks in-place
+    // via crate::macos::sync_playback_checks.
+    cx.set_menus(application_for(cx));
+}
+
+#[cfg(test)]
+pub(crate) fn application() -> [Menu; 9] {
+    with_checks(PlaybackChecks::default(), &[])
+}
+
+pub(crate) fn application_for(cx: &App) -> [Menu; 9] {
+    let checks = cx
+        .try_global::<PlaybackChecks>()
+        .copied()
+        .unwrap_or_default();
+    with_checks(checks, crate::recents::paths(cx))
+}
+
+fn with_checks(checks: PlaybackChecks, recents: &[PathBuf]) -> [Menu; 9] {
     [
         Menu::new("Blue").items([
             MenuItem::action("About Blue", crate::ShowAbout),
@@ -68,7 +121,7 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 9] {
             MenuItem::separator(),
             MenuItem::action("Quit Blue", crate::Quit),
         ]),
-        crate::workbench::files::menu(),
+        crate::workbench::files::menu(recents),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
@@ -186,12 +239,22 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
     // The popover builds while GPUI is rebuilding the dispatch tree. Capture
     // enabled commands on the last complete frame, before focus moves.
     let commands = window.use_keyed_state("menu-commands", cx, |_, _| {
-        (None, Rc::<[Box<dyn Action>]>::default())
+        (None, Rc::<[Box<dyn Action>]>::default(), false)
     });
     let state = commands.clone();
     let capture = move |window: &mut Window, cx: &mut App| {
         state.update(cx, |state, cx| {
-            *state = (window.focused(cx), window.available_actions(cx).into());
+            let can_open_recent = window.is_action_available(
+                &crate::OpenRecentProject {
+                    path: PathBuf::new(),
+                },
+                cx,
+            );
+            *state = (
+                window.focused(cx),
+                window.available_actions(cx).into(),
+                can_open_recent,
+            );
         });
     };
     let click = capture.clone();
@@ -223,16 +286,24 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
             .label(title)
             .accessibility_label(title)
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
-                let (target, actions) = commands.read(cx).clone();
+                let (target, actions, can_open_recent) = commands.read(cx).clone();
                 let mut menu = bounded_popup(menu, window)
                     .when_some(target, |menu, focus| menu.action_context(focus));
-                for (i, group) in with_checks(checks).into_iter().enumerate().skip(1) {
+                let recents = crate::recents::paths(cx);
+                for (i, group) in with_checks(checks, recents).into_iter().enumerate().skip(1) {
                     if compact {
                         menu = menu.label(group.name.clone());
                     } else if index != i {
                         continue;
                     }
-                    menu = popup_items(menu, group.owned().items, &actions, window, cx);
+                    menu = popup_items(
+                        menu,
+                        group.owned().items,
+                        &actions,
+                        can_open_recent,
+                        window,
+                        cx,
+                    );
                 }
                 menu
             });
@@ -251,10 +322,25 @@ fn bounded_popup(menu: PopupMenu, window: &Window) -> PopupMenu {
         .max_h(size.height * 0.75)
 }
 
+fn item_disabled(
+    action: &dyn Action,
+    disabled: bool,
+    actions: &[Box<dyn Action>],
+    can_open_recent: bool,
+) -> bool {
+    let available = if action.as_any().is::<crate::OpenRecentProject>() {
+        can_open_recent
+    } else {
+        actions.iter().any(|a| a.partial_eq(action))
+    };
+    disabled || !available
+}
+
 fn popup_items(
     mut menu: PopupMenu,
     items: Vec<OwnedMenuItem>,
     actions: &Rc<[Box<dyn Action>]>,
+    can_open_recent: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -267,7 +353,7 @@ fn popup_items(
                 disabled,
                 ..
             } => {
-                let disabled = disabled || !actions.iter().any(|a| a.partial_eq(&*action));
+                let disabled = item_disabled(&*action, disabled, actions, can_open_recent);
                 if action.as_any().is::<crate::ToggleFollow>()
                     || action.as_any().is::<crate::ToggleFollowOnStart>()
                     || action.as_any().is::<crate::ToggleLoop>()
@@ -284,6 +370,7 @@ fn popup_items(
                         bounded_popup(menu, window),
                         submenu.items.clone(),
                         &actions,
+                        can_open_recent,
                         window,
                         cx,
                     )

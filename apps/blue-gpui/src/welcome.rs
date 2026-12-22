@@ -4,7 +4,8 @@ mod view;
 mod tests;
 
 use crate::{
-    CloseWindow, ImportCsd, ImportOrcSco, NewProject, OpenExample, OpenProject,
+    ClearRecentProjects, CloseWindow, ImportCsd, ImportOrcSco, NewProject, OpenExample,
+    OpenProject, OpenRecentProject,
     menus::{self, PlaybackChecks},
     project::ProjectEditor,
     workbench::{files, transport},
@@ -18,7 +19,7 @@ use std::path::PathBuf;
 
 pub(crate) struct Welcome {
     focus: FocusHandle,
-    picking: bool,
+    pub(crate) picking: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,6 +144,23 @@ impl Welcome {
         }
     }
 
+    fn clear_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+            return;
+        }
+        let window_handle = window.window_handle();
+        let owner = cx.weak_entity();
+        crate::recents::clear(cx, move |cx| {
+            _ = window_handle.update(cx, |_, window, cx| {
+                _ = owner.update(cx, |_, cx| {
+                    if Self::owns_window(window, cx) && !window.has_active_dialog(cx) {
+                        files::alert("Could not clear recent projects. Try again.", window, cx);
+                    }
+                });
+            });
+        });
+    }
+
     fn load_project(path: PathBuf, window: &mut Window, cx: &mut App) {
         let preview = ProjectEditor::open(path.clone(), true);
         if preview.history().is_some() {
@@ -174,6 +192,12 @@ impl Render for Welcome {
             }))
             .on_action(cx.listener(|this, _: &OpenProject, window, cx| {
                 this.open_project(window, cx);
+            }))
+            .on_action(cx.listener(|this, action: &OpenRecentProject, window, cx| {
+                this.open_recent(action.path.clone(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClearRecentProjects, window, cx| {
+                this.clear_recents(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenExample, window, cx| {
                 this.open_source(files::Request::Examples, window, cx);

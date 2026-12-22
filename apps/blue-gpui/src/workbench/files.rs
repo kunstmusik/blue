@@ -29,11 +29,44 @@ fn items() -> [MenuItem; 18] {
     ]
 }
 
-pub(crate) fn menu() -> Menu {
+fn recent_projects_menu(recents: &[PathBuf]) -> Menu {
+    if recents.is_empty() {
+        return Menu::new("Recent Projects").items([MenuItem::Action {
+            name: "No Recent Projects".into(),
+            action: Box::new(crate::NoRecentProjects),
+            os_action: None,
+            checked: false,
+            disabled: true,
+        }]);
+    }
+    let slice = &recents[..recents.len().min(crate::recents::LIMIT)];
+    let labels = crate::recents::menu_labels(slice);
+    let mut items: Vec<MenuItem> = slice
+        .iter()
+        .zip(labels)
+        .map(|(path, label)| {
+            MenuItem::action(label, crate::OpenRecentProject { path: path.clone() })
+        })
+        .collect();
+    items.push(MenuItem::separator());
+    items.push(MenuItem::action("Clear Recent", crate::ClearRecentProjects));
+    Menu::new("Recent Projects").items(items)
+}
+
+pub(crate) fn menu(recents: &[PathBuf]) -> Menu {
     let mut entries = Vec::from(items());
+    let recent_pos = 15;
+    entries.splice(
+        recent_pos..recent_pos,
+        [
+            MenuItem::separator(),
+            MenuItem::submenu(recent_projects_menu(recents)),
+        ],
+    );
     if !cfg!(target_os = "macos") {
+        let settings_pos = entries.len() - 2;
         entries.splice(
-            16..16,
+            settings_pos..settings_pos,
             [
                 MenuItem::action("Settings...", crate::ShowSettings),
                 MenuItem::separator(),
@@ -180,6 +213,50 @@ impl Workbench {
         }
     }
 
+    pub(super) fn open_recent_project(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picking || !Self::owns_window(window, cx) || self.project_has_modal(window, cx) {
+            return;
+        }
+        match project_path(path, false) {
+            Ok(path) => {
+                let preview = ProjectEditor::open(path.clone(), true);
+                if preview.history().is_some() {
+                    crate::open_workbench(Input::from(preview), cx);
+                } else {
+                    let message = format!(
+                        "Could not open {}.\n\n{}",
+                        path.display(),
+                        preview.diagnostics().join("\n")
+                    );
+                    alert(&message, window, cx);
+                }
+            }
+            Err(message) => alert(&message, window, cx),
+        }
+    }
+
+    pub(super) fn clear_recent_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking || !Self::owns_window(window, cx) || self.project_has_modal(window, cx) {
+            return;
+        }
+        let window_handle = window.window_handle();
+        let owner = cx.weak_entity();
+        crate::recents::clear(cx, move |cx| {
+            _ = window_handle.update(cx, |_, window, cx| {
+                _ = owner.update(cx, |_, cx| {
+                    if Self::owns_window(window, cx) && !window.has_active_dialog(cx) {
+                        alert("Could not clear recent projects. Try again.", window, cx);
+                    }
+                });
+            });
+        });
+    }
+
     pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picking || !Self::owns_window(window, cx) {
             return;
@@ -316,6 +393,7 @@ impl Workbench {
                     Err(error) => alert(&error, window, cx),
                     Ok(replacement) => {
                         shell.stop_playback(cx);
+                        shell.cancel_missing_audio_discovery();
                         shell.cancel_media_observation(cx);
                         shell.effects.reset(cx);
                         shell.reset_frames(cx);

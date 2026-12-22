@@ -442,3 +442,222 @@ fn failed_removal_keeps_the_action_available_for_retry(cx: &mut TestAppContext) 
     cx.update(|cx| recents::install_at(storage, cx));
     assert!(cx.read(|cx| recents::paths(cx).is_empty()));
 }
+
+#[gpui::test]
+fn file_menu_recent_projects_syncs_opens_clears_and_handles_failures(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("recents");
+    let first = dir.path().join("first.blue");
+    let second = dir.path().join("second.blue");
+    let stale = dir.path().join("stale.blue");
+    fs::write(&first, START).unwrap();
+    fs::write(&second, START).unwrap();
+    init(cx, &storage);
+
+    let recent_submenu = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let menus = cx.get_menus().unwrap();
+            let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+            file.items
+                .iter()
+                .find_map(|item| match item {
+                    OwnedMenuItem::Submenu(sub) if sub.name == "Recent Projects" => {
+                        Some(sub.items.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        })
+    };
+
+    // Initially empty -> disabled No Recent Projects.
+    let items = recent_submenu(cx);
+    assert_eq!(items.len(), 1);
+    assert!(matches!(
+        &items[0],
+        OwnedMenuItem::Action { name, disabled, .. } if name == "No Recent Projects" && *disabled
+    ));
+
+    // Recording updates both Welcome and the application menu live.
+    let (handle, mut view, welcome) = open(cx);
+    cx.update(|cx| {
+        recents::record(&first, cx);
+        recents::record(&second, cx);
+        recents::record(&stale, cx);
+    });
+    view.run_until_parked();
+    let items = recent_submenu(cx);
+    assert_eq!(items.len(), 5);
+    let action_at = |idx: usize| match &items[idx] {
+        OwnedMenuItem::Action { action, .. } => action.boxed_clone(),
+        _ => panic!("expected action at {idx}"),
+    };
+
+    // Stale entry shows an alert without changing recents or replacing Welcome.
+    view.update(|window, cx| window.dispatch_action(action_at(0), cx));
+    view.run_until_parked();
+    let (_, message) = cx.pending_prompt().unwrap();
+    assert!(message.contains("Cannot read project"), "{message}");
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert_welcome(&mut view, &welcome);
+    cx.read(|cx| {
+        assert_eq!(
+            recents::paths(cx),
+            [stale.clone(), second.clone(), first.clone()]
+        )
+    });
+
+    // Opening a valid recent entry from Welcome replaces Welcome in place and promotes it.
+    view.update(|window, cx| window.dispatch_action(action_at(2), cx));
+    view.run_until_parked();
+    assert_project(cx, handle, &mut view, Some(&first));
+    cx.read(|cx| {
+        assert_eq!(
+            recents::paths(cx),
+            [first.clone(), stale.clone(), second.clone()]
+        )
+    });
+
+    // Opening a valid recent entry from Workbench opens a second Workbench window.
+    let items = recent_submenu(cx);
+    let second_action = match &items[2] {
+        OwnedMenuItem::Action { action, .. } => action.boxed_clone(),
+        _ => panic!("expected action for second.blue"),
+    };
+    view.update(|window, cx| window.dispatch_action(second_action, cx));
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    cx.read(|cx| {
+        assert_eq!(
+            recents::paths(cx),
+            [second.clone(), first.clone(), stale.clone()]
+        )
+    });
+
+    // Locked Clear Recent fails with alert and preserves menu items.
+    recents::flush(cx);
+    let guard = fs::File::options()
+        .write(true)
+        .open(storage.with_added_extension("lock"))
+        .unwrap();
+    guard.try_lock().unwrap();
+    view.dispatch_action(crate::ClearRecentProjects);
+    recents::flush(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            recents::paths(cx),
+            [second.clone(), first.clone(), stale.clone()]
+        )
+    });
+    assert_eq!(recent_submenu(cx).len(), 5);
+    drop(guard);
+
+    // Clear Recent succeeds, updates menu back to No Recent Projects, and persists.
+    view.dispatch_action(crate::ClearRecentProjects);
+    recents::flush(cx);
+    assert!(!cx.has_pending_prompt());
+    cx.read(|cx| assert!(recents::paths(cx).is_empty()));
+    let cleared = recent_submenu(cx);
+    assert_eq!(cleared.len(), 1);
+    assert!(matches!(
+        &cleared[0],
+        OwnedMenuItem::Action { name, disabled, .. } if name == "No Recent Projects" && *disabled
+    ));
+    cx.update(|cx| recents::install_at(storage, cx));
+    cx.read(|cx| assert!(recents::paths(cx).is_empty()));
+}
+
+#[gpui::test]
+fn clear_on_welcome_and_global_fallback_modal_guards(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("recents");
+    let first = dir.path().join("first.blue");
+    let second = dir.path().join("second.blue");
+    fs::write(&first, START).unwrap();
+    fs::write(&second, START).unwrap();
+    init(cx, &storage);
+    cx.update(|cx| recents::record(&first, cx));
+    recents::flush(cx);
+    let (_, mut view, welcome) = open(cx);
+    assert!(view.debug_bounds("welcome-list").is_some());
+
+    // Open a dialog over Welcome and verify global fallback handlers ignore
+    // OpenRecentProject and ClearRecentProjects without altering recents or windows.
+    view.update(|window, cx| {
+        use gpui_kit::{ParentElement, component::WindowExt};
+        window.open_dialog(cx, |dialog, _, _| dialog.child("modal"));
+    });
+    view.run_until_parked();
+    cx.update(|cx| {
+        let windows = cx.windows();
+        let active = windows[0];
+        let _ = active.update(cx, |_, window, cx| {
+            window.dispatch_action(
+                Box::new(crate::OpenRecentProject {
+                    path: second.clone(),
+                }),
+                cx,
+            );
+            window.dispatch_action(Box::new(crate::ClearRecentProjects), cx);
+        });
+    });
+    view.run_until_parked();
+    recents::flush(cx);
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    cx.read(|cx| assert_eq!(recents::paths(cx), std::slice::from_ref(&first)));
+
+    // Dismiss the dialog and verify ClearRecentProjects works directly on Welcome
+    // (including rollback on lock contention).
+    view.update(|window, cx| {
+        use gpui_kit::component::WindowExt;
+        window.close_all_dialogs(cx);
+    });
+    view.run_until_parked();
+    let guard = fs::File::options()
+        .write(true)
+        .open(storage.with_added_extension("lock"))
+        .unwrap();
+    guard.try_lock().unwrap();
+    view.dispatch_action(crate::ClearRecentProjects);
+    recents::flush(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert_welcome(&mut view, &welcome);
+    assert!(view.debug_bounds("welcome-list").is_some());
+    drop(guard);
+
+    view.dispatch_action(crate::ClearRecentProjects);
+    recents::flush(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(view.debug_bounds("welcome-list").is_none());
+    cx.read(|cx| assert!(recents::paths(cx).is_empty()));
+
+    // Concurrent windows stay synced when another window records a project.
+    let (_, mut welcome_two, _) = open(cx);
+    assert!(welcome_two.debug_bounds("welcome-list").is_none());
+    cx.update(|cx| recents::record(&second, cx));
+    welcome_two.run_until_parked();
+    assert!(welcome_two.debug_bounds("welcome-list").is_some());
+    let menu_has_second = cx.read(|cx| {
+        let menus = cx.get_menus().unwrap();
+        let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+        file.items.iter().any(|item| match item {
+            OwnedMenuItem::Submenu(sub) if sub.name == "Recent Projects" => {
+                sub.items.iter().any(|entry| match entry {
+                    OwnedMenuItem::Action { action, .. } => action
+                        .as_any()
+                        .downcast_ref::<crate::OpenRecentProject>()
+                        .is_some_and(|open| open.path == second),
+                    _ => false,
+                })
+            }
+            _ => false,
+        })
+    });
+    assert!(menu_has_second);
+}

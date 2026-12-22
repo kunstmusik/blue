@@ -119,29 +119,25 @@ impl Drop for Repair {
 }
 
 impl Workbench {
-    pub(super) fn show_missing_audio(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) || !Self::owns_window(window, cx) {
-            return;
-        }
+    fn missing_audio_scope(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<(Scope, Vec<String>)> {
         let Playback::Project(editor) = &self.playback else {
-            return;
+            return None;
         };
         let project = editor.read(cx);
         let (Some(project_file), Some(audio_root)) = (project.path(), project.track_audio_root())
         else {
-            files::alert(
-                "Open a saved editable project with local audio access to repair its audio references.",
-                window,
-                cx,
-            );
-            return;
+            return None;
         };
         let (Some(history), Some(transport), Some(root)) = (
             project.history(),
             project.transport(),
             window_content_id(window, cx),
         ) else {
-            return;
+            return None;
         };
         let paths = history.document().repairable_audio_paths();
         let scope = Scope {
@@ -155,7 +151,32 @@ impl Workbench {
             project_file: project_file.to_owned(),
             cancelled: Arc::default(),
         };
+        Some((scope, paths))
+    }
+
+    fn open_missing_audio_dialog(
+        &self,
+        scope: Scope,
+        initial: Option<Vec<String>>,
+        paths: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let token = scope.cancelled.clone();
+        let (rows, busy, scanning) = match initial {
+            Some(found) => (
+                found
+                    .into_iter()
+                    .map(|original| Row {
+                        original,
+                        choice: None,
+                    })
+                    .collect(),
+                false,
+                false,
+            ),
+            None => (Vec::new(), true, true),
+        };
         let dialog = cx.new(|cx| Repair {
             _observe: cx.observe(&scope.editor, |repair: &mut Repair, _, cx| {
                 if !repair.scope.project_current(cx) {
@@ -165,9 +186,9 @@ impl Workbench {
             }),
             scope,
             dialog: None,
-            rows: Vec::new(),
-            busy: true,
-            scanning: true,
+            rows,
+            busy,
+            scanning,
             message: None,
         });
         let content = dialog.clone();
@@ -193,8 +214,97 @@ impl Workbench {
         });
         dialog.update(cx, |repair, cx| {
             repair.dialog = Some(id);
-            repair.scan(paths, cx);
+            if repair.scanning {
+                repair.scan(paths, cx);
+            }
         });
+    }
+
+    pub(super) fn show_missing_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) || !Self::owns_window(window, cx) {
+            return;
+        }
+        let Playback::Project(editor) = &self.playback else {
+            return;
+        };
+        let project = editor.read(cx);
+        if project.path().is_none() || project.track_audio_root().is_none() {
+            files::alert(
+                "Open a saved editable project with local audio access to repair its audio references.",
+                window,
+                cx,
+            );
+            return;
+        }
+        self.cancel_missing_audio_discovery();
+        let Some((scope, paths)) = self.missing_audio_scope(window, cx) else {
+            return;
+        };
+        self.open_missing_audio_dialog(scope, None, paths, window, cx);
+    }
+
+    pub(super) fn discover_missing_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_missing_audio_discovery();
+        if !Self::owns_window(window, cx)
+            || window.has_active_dialog(cx)
+            || self.picking
+            || self.project_has_modal(window, cx)
+        {
+            return;
+        }
+        let Some((scope, paths)) = self.missing_audio_scope(window, cx) else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let token = scope.cancelled.clone();
+        self.missing_audio_discovery = Some(token.clone());
+        let options = scope.options();
+        let scan = cx
+            .background_executor()
+            .spawn(async move { blue_host::unresolved_audio_paths(&paths, &options) });
+        cx.spawn(async move |_, cx| {
+            let result = scan.await;
+            let _ = scope.window.update(cx, |_, window, cx| {
+                let Some(owner) = scope.shell.upgrade() else {
+                    return;
+                };
+                let still_current = scope.current(window, cx);
+                owner.update(cx, |shell, cx| {
+                    if shell
+                        .missing_audio_discovery
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &token))
+                    {
+                        shell.missing_audio_discovery = None;
+                    }
+                    if !still_current
+                        || window.has_active_dialog(cx)
+                        || shell.picking
+                        || shell.project_has_modal(window, cx)
+                    {
+                        return;
+                    }
+                    if let Ok(rows) = result
+                        && !rows.is_empty()
+                    {
+                        let dialog_scope = Scope {
+                            cancelled: Arc::default(),
+                            ..scope.clone()
+                        };
+                        shell.open_missing_audio_dialog(
+                            dialog_scope,
+                            Some(rows),
+                            Vec::new(),
+                            window,
+                            cx,
+                        );
+                    }
+                });
+            });
+        })
+        .detach();
     }
 }
 

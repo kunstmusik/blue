@@ -1,5 +1,8 @@
 use super::Welcome;
-use crate::style::{palette, unit};
+use crate::{
+    recents::path_label,
+    style::{palette, unit},
+};
 use gpui_kit::{
     assets::IconName,
     base::A11yDisabledExt,
@@ -7,16 +10,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use std::{ffi::OsStr, path::Path};
-
-// Keep one-line labels distinct even for names containing newlines or
-// non-Unicode bytes. File operations always retain the original native path.
-fn path_label(name: &OsStr) -> SharedString {
-    match name.to_str() {
-        Some(s) if !s.chars().any(char::is_control) => s.to_owned().into(),
-        _ => format!("{name:?}").into(),
-    }
-}
+use std::path::Path;
 
 const RADIUS: f32 = 6.;
 
@@ -342,7 +336,8 @@ fn recent_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{OsStr, path_label};
+    use super::path_label;
+    use std::ffi::OsStr;
 
     #[test]
     fn recent_labels_are_single_line_and_preserve_distinct_names() {
