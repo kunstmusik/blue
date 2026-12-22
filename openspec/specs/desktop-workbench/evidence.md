@@ -1364,3 +1364,7 @@ Commit `980c0a906` removed truncation on the toolbar `PLAYHEAD` and `SELECTION` 
 ### Engine query flood handling and macOS CI stability
 
 Commit `597ff7f7f` added a shared `AtomicBool` early-abort on flooded engine query output and used `QUERY_TIMEOUT` for non-timeout assertions in `apps/blue-gpui/src/engine/runtime.rs`, fixing the recurring `macos-15` CI failure in `bounded_engine_report_uses_no_audio_and_handles_cancel_timeout_and_flood`. Verified by `pnpm rust:ui:verify` (1,271 ordinary GPUI tests passed) and GitHub Actions run `50938527945` (7/7 jobs passed).
+
+## Native Unified Library storage backend
+
+GPUI's `Libraries` pane, item editors, import/export, and recovery workers (`Source::User`) now use `blue-host`'s native Rust `unified-library` SQLite backend (`Client::open_native` / `Client::recover_native`) instead of launching Node.js and `blue-libraries.cjs`. Both worker sites were removed from `reviewedSites` in `scripts/check-desktop-dependencies.mjs`. Added `native_source_opens_and_reads_library_without_node_helper` and verified full `pnpm rust:ui:verify` (1,272 passed, 0 failed, 64 ignored), `blue-host` native tests (19/19), and Electron ↔ native Rust SQLite interop (1/1). See [Rust development evidence](../rust-development/evidence.md#native-unified-library-storage-backend) for full checks and license details. Blue Share remains on the helper until Milestone B.

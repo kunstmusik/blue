@@ -1,20 +1,22 @@
 //! One sequential session per open Libraries pane. Only a background task
 //! creates, calls, or drops the storage client.
+#[cfg(test)]
+use blue_host::libraries::Runtime;
 use blue_host::libraries::{
-    BrowsePage, Client, Error, ItemPayload, LibraryType, Node, NodeKind, Profile, Runtime,
-    SearchPage, Snapshot,
+    BrowsePage, Client, Error, ItemPayload, LibraryType, Node, NodeKind, Profile, SearchPage,
+    Snapshot,
 };
 use gpui_kit::{BackgroundExecutor, Task};
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
+#[cfg(test)]
+use std::time::Duration;
 
 use super::Preview;
 
+#[cfg(test)]
 const TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const PAGE_SIZE: u32 = 50;
 pub(super) const TYPES: [LibraryType; 4] = [
@@ -29,18 +31,27 @@ pub(in crate::workbench) enum Source {
     #[cfg(not(test))]
     User,
     #[cfg(test)]
+    Native(Profile),
+    #[cfg(test)]
     Disposable { runtime: Runtime, profile: Profile },
 }
 
 impl Source {
     pub(in crate::workbench) fn open(&self, cancelled: Arc<AtomicBool>) -> Result<Client, Error> {
-        let (runtime, profile) = match self {
+        match self {
             #[cfg(not(test))]
-            Source::User => (Runtime::discover()?, Profile::electron()?),
+            Source::User => {
+                Client::open_native(&Profile::electron()?, cancelled).map(|(client, _)| client)
+            }
             #[cfg(test)]
-            Source::Disposable { runtime, profile } => (runtime.clone(), profile.clone()),
-        };
-        Client::open(&runtime, &profile, TIMEOUT, cancelled).map(|(client, _)| client)
+            Source::Native(profile) => {
+                Client::open_native(profile, cancelled).map(|(client, _)| client)
+            }
+            #[cfg(test)]
+            Source::Disposable { runtime, profile } => {
+                Client::open(runtime, profile, TIMEOUT, cancelled).map(|(client, _)| client)
+            }
+        }
     }
 }
 

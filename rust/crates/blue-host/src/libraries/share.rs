@@ -221,6 +221,12 @@ impl Client {
         &mut self,
         request: ShareRequest,
     ) -> Result<Result<ShareResponse, ShareError>, Error> {
+        #[cfg(feature = "unified-library")]
+        if matches!(self.backend, super::Backend::Native(_)) {
+            return Err(Error::Configuration(
+                "Blue Share requires the library helper backend.".into(),
+            ));
+        }
         if let ShareRequest::Prepare {
             expected_revision, ..
         } = &request

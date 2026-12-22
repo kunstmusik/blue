@@ -1,9 +1,10 @@
 use super::super::worker::Source;
 use blue_host::libraries::{
-    Client, Error, ExportPreview, ExportScope, ImportPreview, ImportResult, Profile,
-    RecoveryAction, Runtime,
+    Client, Error, ExportPreview, ExportScope, ImportPreview, ImportResult, RecoveryAction,
 };
 use gpui_kit::{BackgroundExecutor, Task};
+#[cfg(test)]
+use std::time::Duration;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -11,9 +12,9 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
+#[cfg(test)]
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
@@ -94,19 +95,26 @@ fn run(
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
-    let (runtime, profile): (Runtime, Profile) = match source {
-        #[cfg(not(test))]
-        Source::User => (Runtime::discover()?, Profile::electron()?),
-        #[cfg(test)]
-        Source::Disposable { runtime, profile } => (runtime.clone(), profile.clone()),
-    };
     if let Job::Recover(recovery) = job {
         let action = match &recovery {
             Recovery::Retry => RecoveryAction::Retry,
             Recovery::Fresh => RecoveryAction::Fresh,
             Recovery::Restore(path) => RecoveryAction::Restore(path),
         };
-        let (client, _) = Client::recover(&runtime, &profile, TIMEOUT, cancelled, action)?;
+        let (client, _) = match source {
+            #[cfg(not(test))]
+            Source::User => Client::recover_native(
+                &blue_host::libraries::Profile::electron()?,
+                cancelled,
+                action,
+            )?,
+            #[cfg(test)]
+            Source::Native(profile) => Client::recover_native(profile, cancelled, action)?,
+            #[cfg(test)]
+            Source::Disposable { runtime, profile } => {
+                Client::recover(runtime, profile, TIMEOUT, cancelled, action)?
+            }
+        };
         // A validated successful replacement is independent of the close
         // handshake. Drop still retires and reaps this temporary helper.
         drop(client);
@@ -136,7 +144,7 @@ fn run(
         job => job,
     };
     if slot.is_none() && matches!(&job, Job::ImportReview(_) | Job::ExportReview(..)) {
-        *slot = Some(Client::open(&runtime, &profile, TIMEOUT, cancelled)?.0);
+        *slot = Some(source.open(cancelled)?);
     }
     let client = slot.as_mut().ok_or(Error::Closed)?;
     match job {

@@ -765,3 +765,60 @@ fn library_current_export_respects_filter_and_visible_selection(cx: &mut TestApp
         })
     });
 }
+
+#[gpui::test]
+fn native_source_opens_and_reads_library_without_node_helper(cx: &mut TestAppContext) {
+    let temporary = tempfile::tempdir().unwrap();
+    let legacy = temporary.path().join("legacy");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let profile = Profile::at(temporary.path(), &legacy).unwrap();
+    let (mut client, _) =
+        blue_host::libraries::Client::open_native(&profile, std::sync::Arc::default()).unwrap();
+    let root = client.get_root(LibraryType::Instrument).unwrap();
+    let folder = client
+        .create_folder(LibraryType::Instrument, &root.id, "Pads")
+        .unwrap();
+    let item = client
+        .create_item(
+            LibraryType::Instrument,
+            &folder.id,
+            "Warm Pad",
+            r#"<instrument type="blue.orchestra.GenericInstrument"><name>Warm Pad</name><instrumentText>out 0</instrumentText></instrument>"#,
+        )
+        .unwrap();
+    client.close().unwrap();
+
+    let (panel, mut view) = setup(cx);
+    view.update(|window, cx| {
+        panel.update(cx, |this, cx| {
+            this.use_native(profile.clone());
+            this.activate(window, cx);
+        });
+    });
+    view.run_until_parked();
+    view.update(|_, cx| {
+        let panel = panel.read(cx);
+        assert!(panel.failure.is_none(), "failure: {:?}", panel.failure);
+        assert!(!panel.running);
+        assert_eq!(panel.roots.len(), 4);
+    });
+    view.update(|_, cx| {
+        panel.update(cx, |this, cx| {
+            this.set_query("warm".into(), cx);
+        });
+    });
+    view.run_until_parked();
+    view.update(|_, cx| {
+        let panel = panel.read(cx);
+        assert!(panel.failure.is_none(), "failure: {:?}", panel.failure);
+        assert_eq!(panel.rows.len(), 1);
+        match &panel.rows[0] {
+            super::Row::Node { node, .. } => {
+                assert_eq!(node.id, item.id);
+                assert_eq!(node.display_name, "Warm Pad");
+            }
+            super::Row::More { .. } => panic!("expected item row"),
+        }
+    });
+    let _ = (root, folder);
+}

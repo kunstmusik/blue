@@ -45,12 +45,6 @@ const reviewedSites = {
     'let executable = if cfg!(windows) { "node.exe" } else { "node" };',
     '"Libraries require Node. Set BLUE_LIBRARY_NODE to the Node executable."',
   ],
-  [app + '/src/workbench/libraries/worker.rs']: [
-    'Source::User => (Runtime::discover()?, Profile::electron()?),',
-  ],
-  [app + '/src/workbench/libraries/exchange/host.rs']: [
-    'Source::User => (Runtime::discover()?, Profile::electron()?),',
-  ],
   [app + '/src/workbench/libraries/share/worker.rs']: [
     'Source::User => Ok((Runtime::discover()?, Profile::electron()?)),',
   ],

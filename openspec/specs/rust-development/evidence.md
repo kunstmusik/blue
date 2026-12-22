@@ -402,3 +402,22 @@ The [readiness assessment](migration-readiness.md) keeps Electron as the release
 `pnpm rust:corpus --chromium` repeated XML original and canonical acceptance for 77/77 distinct originals and 134/134 paths. The live TypeScript reference passed stable save/reopen and history copy. `node rust/parity/generation.mjs` verified the host-free manifest, including 27 successes in both profiles, 46 successful paths and all 50 first diagnostics by distinct original. The three case-specific Java results remain historical. `pnpm rust:libraries:test` passed 32 Node helper and shared contract cases and 17 native Rust client cases, including read/write, exchange and recovery on disposable SQLite profiles. These checks used controlled inputs and avoided project script execution and live library profiles.
 
 The full `pnpm rust:verify` passed on a disk-conservative rerun with Cargo incremental compilation and dev/test debug symbols disabled. Native Rust, Node WASM and Chromium WASM each passed 659 project XML cases, 442 CSD cases, 270 standalone resource cases and 38 controlled host comparisons. The Node adapter suite passed 97 cases. The first build was stopped when disk space ran low, and its newly generated Rust debug artifacts were removed before the rerun.
+
+## Native Unified Library storage backend
+
+Implemented Milestone A of decoupling GPUI from `packages/blue-app` (`native-unified-libraries`). Added the optional `unified-library` feature to `rust/crates/blue-host` (enabled by `apps/blue-gpui/Cargo.toml`) implementing SQLite schema v1/v2 creation and Machine metadata migration, `.startup.sqlite` and `.lease.sqlite` cross-process locking, `blue-libraries-state.json` persistence, fresh/backup recovery with preservation and rollback, FNV-1a payload hashing, verbatim raw XML slicing via `roxmltree`, `blue-data` resource classification, Unicode NFKC search normalization, full repository CRUD/search/paging, legacy Java XML import/export, and automatic `~/.blue` migration natively in Rust under `rust/crates/blue-host/src/libraries/native/`.
+
+Switched `apps/blue-gpui/src/workbench/libraries/worker.rs` and `apps/blue-gpui/src/workbench/libraries/exchange/host.rs` `Source::User` paths to `Client::open_native` and `Client::recover_native` without `Runtime::discover()` or Node.js, and removed both sites from `reviewedSites` in `scripts/check-desktop-dependencies.mjs`. Added `unicode-normalization@0.1.24` (MIT/Apache-2.0) and `tinyvec@1.13.3` (Zlib/Apache-2.0/MIT) to `rust/licenses/{portable,gpui}.json` and `rust/licenses/unified-library.txt` (staged by `apps/blue-gpui/notices.sh`).
+
+Verification:
+- `node rust/toolchain.mjs portable fmt --check` and `portable clippy -p blue-host --all-targets --features unified-library -- -D warnings`: passed.
+- `node rust/toolchain.mjs portable test -p blue-host --features unified-library --test libraries --offline`: 19 passed, 0 failed, 4 ignored (all 5 new non-ignored native unit/integration tests passed).
+- Cross-app SQLite interop (`native_and_electron_helper_interoperate_on_shared_sqlite_profile --ignored` with built `blue-libraries.cjs`): 1 passed, 0 failed (0.48s), verifying exact `Snapshot`, `Node`, `ItemPayload`, hashes, and raw XML across Electron → native Rust → Electron for both supported and unsupported legacy items.
+- `pnpm rust:licenses`: `portable` 131 declarations match; `gpui` 899 declarations match.
+- `node scripts/check-desktop-dependencies.mjs`: passed.
+- `pnpm rust:ui:verify`: passed (rustfmt, Clippy, desktop builds, 1,272 ordinary GPUI tests passed, 0 failed, 64 ignored — including `native_source_opens_and_reads_library_without_node_helper`).
+- `pnpm rust:libraries:test`: passed (32/32 JS storage/share tests + 17/17 Rust helper tests).
+- `pnpm test:governance`: passed (25/25 tests).
+- `pnpm rust:verify`: passed (92 `blue-data` unit tests, 97/97 Node WASM tests, 38 host CSD comparisons across Native Rust, Node WASM, and Chromium WASM).
+
+Remaining Milestone B scope: native Rust Blue Share HTTP client (`share/worker.rs`) and final removal of `rust/libraries/`, `library-bundle.sh`, `blue-libraries.cjs`, and `Runtime::discover()`.

@@ -169,6 +169,12 @@ impl Libraries {
     }
 
     #[cfg(test)]
+    pub(super) fn use_native(&mut self, profile: blue_host::libraries::Profile) {
+        assert!(self.worker.is_none());
+        self.source = Some(Source::Native(profile));
+    }
+
+    #[cfg(test)]
     pub(super) fn use_disposable(
         &mut self,
         runtime: blue_host::libraries::Runtime,

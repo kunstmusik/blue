@@ -6,6 +6,8 @@
 
 mod discovery;
 mod exchange;
+#[cfg(feature = "unified-library")]
+mod native;
 mod share;
 mod transport;
 mod wire;
@@ -100,16 +102,39 @@ impl std::error::Error for Error {
     }
 }
 
+enum Backend {
+    Helper {
+        transport: Option<Transport>,
+        timeout: Duration,
+        cancelled: Arc<AtomicBool>,
+        next_id: u64,
+    },
+    #[cfg(feature = "unified-library")]
+    Native(Box<native::NativeClient>),
+}
+
 /// Sequential client. A repository refusal leaves the connection usable.
 /// A transport or protocol failure closes it and never retries a mutation.
 pub struct Client {
-    transport: Option<Transport>,
-    timeout: Duration,
-    cancelled: Arc<AtomicBool>,
-    next_id: u64,
+    backend: Backend,
 }
 
 impl Client {
+    /// Open the Unified Library profile natively in Rust without Node.js.
+    #[cfg(feature = "unified-library")]
+    pub fn open_native(
+        profile: &Profile,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<(Self, Snapshot), Error> {
+        let (native, snapshot) = native::NativeClient::open(profile, cancelled)?;
+        Ok((
+            Self {
+                backend: Backend::Native(Box::new(native)),
+            },
+            snapshot,
+        ))
+    }
+
     /// Launch the app-owned helper and complete its initial snapshot handshake.
     /// The cancellation flag covers this client's entire lifetime.
     pub fn open(
@@ -164,23 +189,37 @@ impl Client {
         budget.check()?;
 
         Ok(Self {
-            transport: Some(Transport::spawn(command)?),
-            timeout,
-            cancelled,
-            next_id: 1,
+            backend: Backend::Helper {
+                transport: Some(Transport::spawn(command)?),
+                timeout,
+                cancelled,
+                next_id: 1,
+            },
         })
     }
 
     pub fn get_snapshot(&mut self) -> Result<Snapshot, Error> {
-        self.request(Operation::GetSnapshot, &NO_ARGS)
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.get_snapshot(),
+            Backend::Helper { .. } => self.request(Operation::GetSnapshot, &NO_ARGS),
+        }
     }
 
     pub fn get_root(&mut self, library_type: LibraryType) -> Result<Node, Error> {
-        self.request(Operation::GetRoot, &[library_type])
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.get_root(library_type),
+            Backend::Helper { .. } => self.request(Operation::GetRoot, &[library_type]),
+        }
     }
 
     pub fn get_node(&mut self, id: &str) -> Result<Node, Error> {
-        self.request(Operation::GetNode, &[id])
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.get_node(id),
+            Backend::Helper { .. } => self.request(Operation::GetNode, &[id]),
+        }
     }
 
     pub fn list_children_page(
@@ -189,11 +228,21 @@ impl Client {
         offset: u32,
         limit: u32,
     ) -> Result<BrowsePage, Error> {
-        self.request(Operation::ListChildrenPage, &(parent_id, offset, limit))
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.list_children_page(parent_id, offset, limit),
+            Backend::Helper { .. } => {
+                self.request(Operation::ListChildrenPage, &(parent_id, offset, limit))
+            }
+        }
     }
 
     pub fn list_children(&mut self, parent_id: &str) -> Result<Vec<Node>, Error> {
-        self.request(Operation::ListChildren, &[parent_id])
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.list_children(parent_id),
+            Backend::Helper { .. } => self.request(Operation::ListChildren, &[parent_id]),
+        }
     }
 
     /// `None` searches all library types.
@@ -204,19 +253,27 @@ impl Client {
         offset: u32,
         limit: u32,
     ) -> Result<SearchPage, Error> {
-        self.request(
-            Operation::SearchItems,
-            &(
-                query,
-                library_type.map_or("all", LibraryType::as_str),
-                offset,
-                limit,
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.search_items(query, library_type, offset, limit),
+            Backend::Helper { .. } => self.request(
+                Operation::SearchItems,
+                &(
+                    query,
+                    library_type.map_or("all", LibraryType::as_str),
+                    offset,
+                    limit,
+                ),
             ),
-        )
+        }
     }
 
     pub fn get_item_payload(&mut self, node_id: &str) -> Result<ItemPayload, Error> {
-        self.request(Operation::GetItemPayload, &[node_id])
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.get_item_payload(node_id),
+            Backend::Helper { .. } => self.request(Operation::GetItemPayload, &[node_id]),
+        }
     }
 
     pub fn create_folder(
@@ -251,16 +308,25 @@ impl Client {
         expected_content_revision: Option<u64>,
     ) -> Result<Node, Error> {
         check_revision(expected_content_revision)?;
-        self.confirm_mutation(
-            Operation::CreateFolder,
-            &[CreateNode {
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.create_folder(
                 library_type,
                 parent_id,
                 display_name,
                 expected_content_revision,
-            }],
-            |node: &Node| created_at(node, library_type, NodeKind::Folder, parent_id),
-        )
+            ),
+            Backend::Helper { .. } => self.confirm_mutation(
+                Operation::CreateFolder,
+                &[CreateNode {
+                    library_type,
+                    parent_id,
+                    display_name,
+                    expected_content_revision,
+                }],
+                |node: &Node| created_at(node, library_type, NodeKind::Folder, parent_id),
+            ),
+        }
     }
 
     pub fn rename_node(
@@ -270,11 +336,15 @@ impl Client {
         display_name: &str,
     ) -> Result<Node, Error> {
         check_update_revision(expected_revision)?;
-        self.confirm_mutation(
-            Operation::RenameNode,
-            &(node_id, expected_revision, display_name),
-            |node: &Node| has_next_revision(node, node_id, expected_revision),
-        )
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.rename_node(node_id, expected_revision, display_name),
+            Backend::Helper { .. } => self.confirm_mutation(
+                Operation::RenameNode,
+                &(node_id, expected_revision, display_name),
+                |node: &Node| has_next_revision(node, node_id, expected_revision),
+            ),
+        }
     }
 
     /// The helper classifies the supplied XML before storing it. The client
@@ -315,19 +385,29 @@ impl Client {
         expected_content_revision: Option<u64>,
     ) -> Result<Node, Error> {
         check_revision(expected_content_revision)?;
-        self.confirm_mutation(
-            Operation::CreateItem,
-            &[CreatedItem {
-                node: CreateNode {
-                    library_type,
-                    parent_id,
-                    display_name,
-                    expected_content_revision,
-                },
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.create_item(
+                library_type,
+                parent_id,
+                display_name,
                 payload_xml,
-            }],
-            |node: &Node| created_at(node, library_type, NodeKind::Item, parent_id),
-        )
+                expected_content_revision,
+            ),
+            Backend::Helper { .. } => self.confirm_mutation(
+                Operation::CreateItem,
+                &[CreatedItem {
+                    node: CreateNode {
+                        library_type,
+                        parent_id,
+                        display_name,
+                        expected_content_revision,
+                    },
+                    payload_xml,
+                }],
+                |node: &Node| created_at(node, library_type, NodeKind::Item, parent_id),
+            ),
+        }
     }
 
     /// Save an accepted draft and the independent display name at the same revision.
@@ -339,14 +419,20 @@ impl Client {
         payload_xml: &str,
     ) -> Result<Node, Error> {
         check_update_revision(expected_revision)?;
-        self.confirm_mutation(
-            Operation::UpdateItem,
-            &(node_id, expected_revision, display_name, payload_xml),
-            |node: &Node| {
-                node.node_kind == NodeKind::Item
-                    && has_next_revision(node, node_id, expected_revision)
-            },
-        )
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => {
+                native.update_item(node_id, expected_revision, display_name, payload_xml)
+            }
+            Backend::Helper { .. } => self.confirm_mutation(
+                Operation::UpdateItem,
+                &(node_id, expected_revision, display_name, payload_xml),
+                |node: &Node| {
+                    node.node_kind == NodeKind::Item
+                        && has_next_revision(node, node_id, expected_revision)
+                },
+            ),
+        }
     }
 
     /// Move to a zero-based destination index. Indices beyond the last sibling append.
@@ -362,9 +448,9 @@ impl Client {
         check_update_revision(expected_revision)?;
         check_revision(expected_parent_revision)?;
         check_revision(expected_content_revision)?;
-        self.confirm_mutation(
-            Operation::MoveNode,
-            &(
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.move_node(
                 node_id,
                 expected_revision,
                 parent_id,
@@ -372,11 +458,22 @@ impl Client {
                 expected_parent_revision,
                 expected_content_revision,
             ),
-            |node: &Node| {
-                has_next_revision(node, node_id, expected_revision)
-                    && node.parent_id.as_deref() == Some(parent_id)
-            },
-        )
+            Backend::Helper { .. } => self.confirm_mutation(
+                Operation::MoveNode,
+                &(
+                    node_id,
+                    expected_revision,
+                    parent_id,
+                    target_index,
+                    expected_parent_revision,
+                    expected_content_revision,
+                ),
+                |node: &Node| {
+                    has_next_revision(node, node_id, expected_revision)
+                        && node.parent_id.as_deref() == Some(parent_id)
+                },
+            ),
+        }
     }
 
     pub fn reorder_node(
@@ -388,16 +485,25 @@ impl Client {
     ) -> Result<Node, Error> {
         check_update_revision(expected_revision)?;
         check_revision(expected_content_revision)?;
-        self.confirm_mutation(
-            Operation::ReorderNode,
-            &(
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.reorder_node(
                 node_id,
                 expected_revision,
                 target_index,
                 expected_content_revision,
             ),
-            |node: &Node| has_next_revision(node, node_id, expected_revision),
-        )
+            Backend::Helper { .. } => self.confirm_mutation(
+                Operation::ReorderNode,
+                &(
+                    node_id,
+                    expected_revision,
+                    target_index,
+                    expected_content_revision,
+                ),
+                |node: &Node| has_next_revision(node, node_id, expected_revision),
+            ),
+        }
     }
 
     /// Copy a node and its contents independently. Omit the parent to copy in place.
@@ -413,9 +519,9 @@ impl Client {
         wire::check_integer(expected_revision)?;
         check_revision(expected_parent_revision)?;
         check_revision(expected_content_revision)?;
-        self.confirm_mutation(
-            Operation::DuplicateNode,
-            &(
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.duplicate_node(
                 node_id,
                 expected_revision,
                 parent_id,
@@ -423,18 +529,33 @@ impl Client {
                 expected_parent_revision,
                 expected_content_revision,
             ),
-            |node: &Node| {
-                is_created(node)
-                    && node.id != node_id
-                    && node.parent_id.is_some()
-                    && parent_id.is_none_or(|parent| node.parent_id.as_deref() == Some(parent))
-            },
-        )
+            Backend::Helper { .. } => self.confirm_mutation(
+                Operation::DuplicateNode,
+                &(
+                    node_id,
+                    expected_revision,
+                    parent_id,
+                    target_index,
+                    expected_parent_revision,
+                    expected_content_revision,
+                ),
+                |node: &Node| {
+                    is_created(node)
+                        && node.id != node_id
+                        && node.parent_id.is_some()
+                        && parent_id.is_none_or(|parent| node.parent_id.as_deref() == Some(parent))
+                },
+            ),
+        }
     }
 
     /// Read the exact node IDs to use in a deletion confirmation.
     pub fn list_descendant_node_ids(&mut self, node_id: &str) -> Result<Vec<String>, Error> {
-        self.request(Operation::ListDescendantNodeIds, &[node_id])
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.list_descendant_node_ids(node_id),
+            Backend::Helper { .. } => self.request(Operation::ListDescendantNodeIds, &[node_id]),
+        }
     }
 
     /// Remove only the confirmed subtree at its reviewed store revision.
@@ -454,27 +575,53 @@ impl Client {
                 "Deletion confirmation must include the root and distinct descendant IDs".into(),
             ));
         }
-        self.confirm_mutation(
-            Operation::DeleteNode,
-            &(
+        match &self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.delete_node(
                 node_id,
                 expected_revision,
                 expected_ids,
                 expected_content_revision,
             ),
-            |ids: &Vec<String>| {
-                ids.len() == confirmed.len()
-                    && ids.iter().map(String::as_str).collect::<HashSet<_>>() == confirmed
-            },
-        )
+            Backend::Helper { .. } => self.confirm_mutation(
+                Operation::DeleteNode,
+                &(
+                    node_id,
+                    expected_revision,
+                    expected_ids,
+                    expected_content_revision,
+                ),
+                |ids: &Vec<String>| {
+                    ids.len() == confirmed.len()
+                        && ids.iter().map(String::as_str).collect::<HashSet<_>>() == confirmed
+                },
+            ),
+        }
     }
 
     /// Request a clean SQLite shutdown, then wait for the process to exit.
     /// Dropping a client or failing shutdown instead retires the child.
     pub fn close(mut self) -> Result<(), Error> {
-        let budget = Budget::new(self.timeout, &self.cancelled)?;
-        self.call::<(), _>(Operation::Close, &NO_ARGS, budget.clone())?;
-        self.transport.as_mut().ok_or(Error::Closed)?.wait(&budget)
+        match self.backend {
+            #[cfg(feature = "unified-library")]
+            Backend::Native(native) => native.close(),
+            Backend::Helper {
+                ref mut transport,
+                timeout,
+                ref cancelled,
+                ref mut next_id,
+            } => {
+                let budget = Budget::new(timeout, cancelled)?;
+                call_helper::<(), _>(
+                    transport,
+                    next_id,
+                    Operation::Close,
+                    &NO_ARGS,
+                    budget.clone(),
+                )?;
+                transport.as_mut().ok_or(Error::Closed)?.wait(&budget)
+            }
+        }
     }
 
     fn confirm_mutation<T: DeserializeOwned, A: Serialize>(
@@ -485,7 +632,13 @@ impl Client {
     ) -> Result<T, Error> {
         let receipt = self.request(operation, args)?;
         if !matches(&receipt) {
-            self.transport.take();
+            match &mut self.backend {
+                Backend::Helper { transport, .. } => {
+                    transport.take();
+                }
+                #[cfg(feature = "unified-library")]
+                Backend::Native(_) => {}
+            }
             return Err(Error::UnconfirmedMutation {
                 operation: operation.name(),
                 source: Box::new(Error::Protocol(
@@ -501,7 +654,21 @@ impl Client {
         operation: Operation,
         args: &A,
     ) -> Result<T, Error> {
-        self.call(operation, args, Budget::new(self.timeout, &self.cancelled)?)
+        match &mut self.backend {
+            Backend::Helper {
+                transport,
+                timeout,
+                cancelled,
+                next_id,
+            } => {
+                let budget = Budget::new(*timeout, cancelled)?;
+                call_helper(transport, next_id, operation, args, budget)
+            }
+            #[cfg(feature = "unified-library")]
+            Backend::Native(_) => Err(Error::Configuration(
+                "Operation requires the library helper backend.".into(),
+            )),
+        }
     }
 
     fn call<T: DeserializeOwned, A: Serialize>(
@@ -510,40 +677,58 @@ impl Client {
         args: &A,
         budget: Budget,
     ) -> Result<T, Error> {
-        let transport = self.transport.as_mut().ok_or(Error::Closed)?;
-        if let Err(error) = budget.check() {
-            self.transport.take();
-            return Err(error);
+        match &mut self.backend {
+            Backend::Helper {
+                transport, next_id, ..
+            } => call_helper(transport, next_id, operation, args, budget),
+            #[cfg(feature = "unified-library")]
+            Backend::Native(_) => Err(Error::Configuration(
+                "Operation requires the library helper backend.".into(),
+            )),
         }
-        let id = self.next_id;
-        wire::check_integer(id)?;
-        let request = wire::encode(id, operation, args)?;
-        if let Err(error) = budget.check() {
-            self.transport.take();
-            return Err(error);
-        }
+    }
+}
 
-        self.next_id += 1;
-        if let Err(error) = transport.send(request, budget.clone()) {
-            self.transport.take();
-            return Err(error);
-        }
-        let result = transport
-            .receive(&budget)
-            .and_then(|reply| wire::decode(&reply, id))
-            .and_then(|reply| budget.check().map(|()| reply));
-        match result {
-            Ok(result) => result.map_err(Error::Rejected),
-            Err(error) => {
-                self.transport.take();
-                if operation.mutates() {
-                    return Err(Error::UnconfirmedMutation {
-                        operation: operation.name(),
-                        source: Box::new(error),
-                    });
-                }
-                Err(error)
+fn call_helper<T: DeserializeOwned, A: Serialize>(
+    transport_slot: &mut Option<Transport>,
+    next_id: &mut u64,
+    operation: Operation,
+    args: &A,
+    budget: Budget,
+) -> Result<T, Error> {
+    let transport = transport_slot.as_mut().ok_or(Error::Closed)?;
+    if let Err(error) = budget.check() {
+        transport_slot.take();
+        return Err(error);
+    }
+    let id = *next_id;
+    wire::check_integer(id)?;
+    let request = wire::encode(id, operation, args)?;
+    if let Err(error) = budget.check() {
+        transport_slot.take();
+        return Err(error);
+    }
+
+    *next_id += 1;
+    if let Err(error) = transport.send(request, budget.clone()) {
+        transport_slot.take();
+        return Err(error);
+    }
+    let result = transport
+        .receive(&budget)
+        .and_then(|reply| wire::decode(&reply, id))
+        .and_then(|reply| budget.check().map(|()| reply));
+    match result {
+        Ok(result) => result.map_err(Error::Rejected),
+        Err(error) => {
+            transport_slot.take();
+            if operation.mutates() {
+                return Err(Error::UnconfirmedMutation {
+                    operation: operation.name(),
+                    source: Box::new(error),
+                });
             }
+            Err(error)
         }
     }
 }

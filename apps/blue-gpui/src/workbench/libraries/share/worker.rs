@@ -259,6 +259,10 @@ fn profile(source: Source) -> std::result::Result<(Runtime, Profile), Error> {
         #[cfg(not(test))]
         Source::User => Ok((Runtime::discover()?, Profile::electron()?)),
         #[cfg(test)]
+        Source::Native(_) => Err(Error::Configuration(
+            "Blue Share requires the library helper backend.".into(),
+        )),
+        #[cfg(test)]
         Source::Disposable { runtime, profile } => Ok((runtime, profile)),
     }
 }
@@ -295,6 +299,10 @@ pub(super) fn same_profile(first: &Source, second: &Source) -> bool {
         #[cfg(not(test))]
         (Source::User, Source::User) => true,
         #[cfg(test)]
+        (Source::Native(a), Source::Native(b)) => {
+            a.database == b.database && a.state == b.state && a.legacy == b.legacy
+        }
+        #[cfg(test)]
         (
             Source::Disposable {
                 runtime: a,
@@ -311,5 +319,7 @@ pub(super) fn same_profile(first: &Source, second: &Source) -> bool {
                 && b.state == d.state
                 && b.legacy == d.legacy
         }
+        #[cfg(test)]
+        _ => false,
     }
 }

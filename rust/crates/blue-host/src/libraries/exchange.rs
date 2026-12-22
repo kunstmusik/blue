@@ -112,6 +112,22 @@ pub enum RecoveryAction<'a> {
 }
 
 impl Client {
+    /// Recover a Unified Library profile natively in Rust without Node.js.
+    #[cfg(feature = "unified-library")]
+    pub fn recover_native(
+        profile: &Profile,
+        cancelled: Arc<AtomicBool>,
+        action: RecoveryAction<'_>,
+    ) -> Result<(Self, Snapshot), Error> {
+        let (native, snapshot) = super::native::NativeClient::recover(profile, cancelled, action)?;
+        Ok((
+            Self {
+                backend: super::Backend::Native(Box::new(native)),
+            },
+            snapshot,
+        ))
+    }
+
     /// Open a new helper for an explicitly authorized recovery operation. A
     /// retry uses ordinary startup. Replacement takes an exclusive profile lease.
     pub fn recover(
@@ -134,11 +150,17 @@ impl Client {
 
     /// The review is valid only in this helper, at the reviewed store revision.
     pub fn preview_import(&mut self, paths: &[PathBuf]) -> Result<ImportPreview, Error> {
-        let paths = paths
-            .iter()
-            .map(|path| path_argument(path))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.request(Operation::PreviewImport, &[paths])
+        match &mut self.backend {
+            #[cfg(feature = "unified-library")]
+            super::Backend::Native(native) => native.preview_import(paths),
+            super::Backend::Helper { .. } => {
+                let paths = paths
+                    .iter()
+                    .map(|path| path_argument(path))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.request(Operation::PreviewImport, &[paths])
+            }
+        }
     }
 
     pub fn apply_import(
@@ -146,7 +168,13 @@ impl Client {
         preview_token: &str,
         folder_selections: &BTreeMap<String, String>,
     ) -> Result<ImportResult, Error> {
-        self.request(Operation::ApplyImport, &(preview_token, folder_selections))
+        match &mut self.backend {
+            #[cfg(feature = "unified-library")]
+            super::Backend::Native(native) => native.apply_import(preview_token, folder_selections),
+            super::Backend::Helper { .. } => {
+                self.request(Operation::ApplyImport, &(preview_token, folder_selections))
+            }
+        }
     }
 
     /// Review a single library file or all libraries in an existing directory.
@@ -155,19 +183,29 @@ impl Client {
         scope: ExportScope,
         destination: &Path,
     ) -> Result<ExportPreview, Error> {
-        let scope = match scope {
-            ExportScope::Current(kind) => kind.as_str(),
-            ExportScope::All => "all",
-        };
-        self.request(
-            Operation::PreviewExport,
-            &(scope, path_argument(destination)?),
-        )
+        match &mut self.backend {
+            #[cfg(feature = "unified-library")]
+            super::Backend::Native(native) => native.preview_export(scope, destination),
+            super::Backend::Helper { .. } => {
+                let scope = match scope {
+                    ExportScope::Current(kind) => kind.as_str(),
+                    ExportScope::All => "all",
+                };
+                self.request(
+                    Operation::PreviewExport,
+                    &(scope, path_argument(destination)?),
+                )
+            }
+        }
     }
 
     /// Confirm exactly the reviewed files, including any recorded overwrites.
     pub fn apply_export(&mut self, preview_token: &str) -> Result<(), Error> {
-        self.request(Operation::ApplyExport, &[preview_token])
+        match &mut self.backend {
+            #[cfg(feature = "unified-library")]
+            super::Backend::Native(native) => native.apply_export(preview_token),
+            super::Backend::Helper { .. } => self.request(Operation::ApplyExport, &[preview_token]),
+        }
     }
 }
 
