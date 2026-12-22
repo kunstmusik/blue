@@ -174,6 +174,10 @@ impl Peer<'_> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
+        if snapshot.transport == Completed {
+            self.meters.retire();
+        }
+        let (meters, meters_unavailable) = self.meters.take();
         Ok(ScheduledState {
             orchestra: None,
             frame: snapshot.frame,
@@ -187,6 +191,8 @@ impl Peer<'_> {
             ksmps: snapshot.quantum,
             transport: snapshot.transport,
             output,
+            meters,
+            meters_unavailable,
         })
     }
 

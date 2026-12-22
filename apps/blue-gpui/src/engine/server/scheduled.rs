@@ -1,8 +1,7 @@
 //! A scheduled Score has one worker, a bounded FIFO of committed snapshots
 //! and its own publication receipts. Only the worker can advance applied.
 use super::{
-    Log, Observation, OrdinaryPauseCommand, PauseEndpoint, capture, finish_pause_state,
-    set_pause_available,
+    Log, OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pause_available,
 };
 use blue_data::project::{LiveEdit, LiveOrchestraPlan, ProjectDocument, ScheduledScore};
 use blue_host::engine::{
@@ -22,6 +21,8 @@ use std::{
 #[derive(Default)]
 struct State {
     active: bool,
+    // Every replacement must keep the startup's metering decision.
+    metering: bool,
     // Score and Orchestra have independent native revisions. The queue
     // preserves history order across both, including Undo and Redo.
     orchestra: bool,
@@ -39,10 +40,11 @@ struct State {
 pub(super) struct Schedule(Arc<Mutex<State>>);
 
 impl Schedule {
-    pub(super) fn new(document: &str, revision: u32) -> Self {
+    pub(super) fn new(document: &str, revision: u32, metering: bool) -> Self {
         Self(Arc::new(Mutex::new(State {
             document: document.to_owned(),
             observed: revision,
+            metering,
             ..State::default()
         })))
     }
@@ -57,6 +59,11 @@ impl Schedule {
 
     pub(super) fn active(&self) -> bool {
         self.lock().active
+    }
+
+    #[cfg(test)]
+    pub(super) fn metering(&self) -> bool {
+        self.lock().metering
     }
 
     pub(super) fn take_notice(&self) -> bool {
@@ -107,17 +114,20 @@ impl Schedule {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn perform(
         &self,
         mut session: EngineSession,
         initial: ScheduledScore,
         orchestra: Option<&LiveOrchestraPlan>,
         cancelled: &AtomicBool,
-        pause: Option<&PauseEndpoint>,
-        current: &Mutex<Observation>,
-        log: &Log,
+        reporting: Reporting<'_>,
     ) -> Result<(), String> {
+        let Reporting {
+            pause,
+            current,
+            log,
+            ..
+        } = &reporting;
         let mut applied = initial.revision;
         let mut last = initial;
         let mut run = None;
@@ -129,8 +139,9 @@ impl Schedule {
                     Ok(OrdinaryPauseCommand::Pause) if !paused => match session.pause_scheduled() {
                         Ok(next) => {
                             if !next.output.is_empty() {
-                                capture(next.output.as_slice(), log.clone());
+                                capture(next.output.as_slice(), (*log).clone());
                             }
+                            reporting.publish_meters(next.meters, next.meters_unavailable);
                             paused = next.transport == ScheduledTransport::Paused;
                             finish_pause_state(published, paused);
                             if next.transport == ScheduledTransport::Completed {
@@ -152,8 +163,9 @@ impl Schedule {
                         match session.resume_scheduled() {
                             Ok(next) => {
                                 if !next.output.is_empty() {
-                                    capture(next.output.as_slice(), log.clone());
+                                    capture(next.output.as_slice(), (*log).clone());
                                 }
+                                reporting.publish_meters(next.meters, next.meters_unavailable);
                                 paused = next.transport == ScheduledTransport::Paused;
                                 finish_pause_state(published, paused);
                                 if next.transport == ScheduledTransport::Completed {
@@ -180,8 +192,9 @@ impl Schedule {
                 format!("Scheduled Score lost its performance. {e} Stop and Play again.")
             })?;
             if !snapshot.output.is_empty() {
-                capture(snapshot.output.as_slice(), log.clone());
+                capture(snapshot.output.as_slice(), (*log).clone());
             }
+            reporting.publish_meters(snapshot.meters, snapshot.meters_unavailable);
             if !paused && snapshot.transport == ScheduledTransport::Completed {
                 if let Some((_, published)) = pause {
                     set_pause_available(published, false);
@@ -255,7 +268,7 @@ impl Schedule {
                     if desired.load(Ordering::Acquire) != document.revision() {
                         continue;
                     }
-                    let prepared = document.prepare_live_orchestra();
+                    let prepared = document.prepare_live_orchestra_with(self.lock().metering);
                     if cancelled.load(Ordering::Acquire) {
                         break;
                     }
@@ -274,7 +287,7 @@ impl Schedule {
                 }
                 let score = match orchestra {
                     Some(plan) => plan.note_move_score(&document),
-                    None => document.prepare_scheduled_score(),
+                    None => document.prepare_scheduled_score_with(self.lock().metering),
                 }
                 .map_err(|e| {
                     format!("Scheduled Score is incompatible with this edit. {e} Play again.")
@@ -418,7 +431,7 @@ mod tests {
         use blue_data::project::{ClipsEdit, ProjectOperation};
         let mut doc = ProjectDocument::default();
         assert!(doc.load_xml("<blueData/>", "grid.blue", "grid").ok);
-        let schedule = Schedule::new(doc.document_id(), doc.revision());
+        let schedule = Schedule::new(doc.document_id(), doc.revision(), false);
         let edit = doc.clips_patch(ClipsEdit::CreateScene {});
         let change = doc.submit(ProjectOperation::Clips(edit)).unwrap().unwrap();
         assert!(schedule.observe_grid(&doc));
@@ -442,7 +455,7 @@ mod tests {
 
     #[test]
     fn successful_note_move_does_not_clear_orchestra_failure() {
-        let schedule = Schedule::new("owner", 1);
+        let schedule = Schedule::new("owner", 1, false);
         let log = Log::default();
         schedule
             .lock()

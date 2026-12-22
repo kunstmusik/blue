@@ -28,16 +28,19 @@ use std::{
 
 type Target = (String, String, f64);
 type Values = BTreeMap<String, EngineManualValue>;
+type RoutedValues = BTreeMap<u16, f64>;
 
 struct Overlay {
     identity: Arc<()>,
     values: Values,
+    routed: RoutedValues,
 }
 
 #[derive(Default)]
 struct Desired {
     mixer: mixer::Mailbox,
     routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
+    applied_routed: Option<RoutedValues>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
     routing_fence: Option<Arc<std::sync::atomic::AtomicU32>>,
     epoch: u64,
@@ -70,6 +73,21 @@ impl Queue {
 
     pub(super) fn has_pending(&self) -> bool {
         !self.lock().pending.is_empty()
+    }
+
+    pub(super) fn take_applied_routed(&self) -> Option<RoutedValues> {
+        self.lock().applied_routed.take()
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_applied_routed(&self, graph: &blue_data::project::LiveMixerRoutingGraph) {
+        self.lock().applied_routed = Some(
+            graph
+                .sends
+                .iter()
+                .map(|send| (send.token, send.amount))
+                .collect(),
+        );
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Desired> {
@@ -216,20 +234,33 @@ pub(crate) struct Preview {
     identity: Arc<()>,
     queue: Weak<Mutex<Desired>>,
     state: Arc<EngineLiveState>,
+    routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
 }
 
-fn resolve(state: &EngineLiveState, targets: Vec<Target>) -> Option<Values> {
+fn resolve(
+    state: &EngineLiveState,
+    routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
+    targets: Vec<Target>,
+) -> Option<(Values, RoutedValues)> {
     if targets.is_empty() || targets.len() > 256 {
         return None;
     }
     let mut values = Values::new();
+    let mut routed = RoutedValues::new();
     for (owner, id, value) in targets {
-        let value = state.manual_preview(&owner, &id, value).ok()?;
-        if values.insert(value.channel.clone(), value).is_some() {
-            return None;
+        if let Some(token) = routing.and_then(|startup| startup.send_token(&owner)) {
+            let value = state.send_preview(&owner, &id, value).ok()?;
+            if routed.insert(token, value).is_some() {
+                return None;
+            }
+        } else {
+            let value = state.manual_preview(&owner, &id, value).ok()?;
+            if values.insert(value.channel.clone(), value).is_some() {
+                return None;
+            }
         }
     }
-    Some(values)
+    Some((values, routed))
 }
 
 impl Preview {
@@ -237,7 +268,7 @@ impl Preview {
         let Some(queue) = self.queue.upgrade() else {
             return false;
         };
-        let Some(values) = resolve(&self.state, targets) else {
+        let Some((values, routed)) = resolve(&self.state, self.routing.as_deref(), targets) else {
             return false;
         };
         let mut desired = queue.lock().unwrap_or_else(PoisonError::into_inner);
@@ -246,10 +277,12 @@ impl Preview {
         };
         if !Arc::ptr_eq(&current.identity, &self.identity)
             || !current.values.keys().eq(values.keys())
+            || !current.routed.keys().eq(routed.keys())
         {
             return false;
         }
         current.values = values;
+        current.routed = routed;
         desired.changed = true;
         true
     }
@@ -292,14 +325,8 @@ impl Player {
         {
             return None;
         }
-        if live
-            .queue
-            .routing()
-            .is_some_and(|routing| targets.iter().any(|(owner, ..)| routing.owns_send(owner)))
-        {
-            return None;
-        }
-        let values = resolve(&live.state, targets)?;
+        let routing = live.queue.routing();
+        let (values, routed) = resolve(&live.state, routing.as_deref(), targets)?;
         let identity = Arc::new(());
         let mut desired = live.queue.lock();
         if desired.epoch != live.epoch {
@@ -308,12 +335,14 @@ impl Player {
         desired.preview = Some(Overlay {
             identity: identity.clone(),
             values,
+            routed,
         });
         desired.changed = true;
         Some(Preview {
             identity,
             queue: Arc::downgrade(&live.queue.0),
             state: live.state.clone(),
+            routing,
         })
     }
 
@@ -444,6 +473,8 @@ impl Player {
 pub(super) struct Delivery {
     sounding: Values,
     committed: Values,
+    sounding_routed: RoutedValues,
+    committed_routed: RoutedValues,
     gates: Option<Vec<u8>>,
     confirmed: BTreeMap<String, EngineAutomationValue>,
     deferred: Vec<automation::Group>,
@@ -454,6 +485,7 @@ enum Write {
     Controls(Vec<(String, f64)>),
     Gates(Vec<u8>),
     Routing(mixer::RoutingUpdate),
+    RoutingControl(u16, f64),
 }
 
 impl Delivery {
@@ -468,6 +500,11 @@ impl Delivery {
             Write::Automation(entries) => session.update_automations(entries),
             Write::Controls(values) => session.write_controls(values),
             Write::Routing(update) => queue.deliver_routing(update, session, log),
+            Write::RoutingControl(token, value) => session.write_mixer_routing_control(
+                token,
+                blue_host::engine::MixerRouteControlKind::Send,
+                value,
+            ),
             Write::Gates(vector) => {
                 let bindings = plan
                     .playback
@@ -489,7 +526,9 @@ impl Delivery {
         self.drain(plan, queue, |request| match request {
             Write::Controls(values) => write(values).map_err(DeliveryError::Rejected),
             Write::Automation(_) => panic!("unexpected automation"),
-            Write::Gates(_) | Write::Routing(_) => panic!("unexpected gate change"),
+            Write::Gates(_) | Write::Routing(_) | Write::RoutingControl(..) => {
+                panic!("unexpected gate change")
+            }
         })
     }
 
@@ -516,6 +555,10 @@ impl Delivery {
                         send(Write::Controls(v)).map_err(|e| e.to_string())
                     })?;
                     send(Write::Routing(update)).map_err(|e| e.to_string())?;
+                    if let Some(sends) = queue.take_applied_routed() {
+                        self.committed_routed = sends.clone();
+                        self.sounding_routed = sends;
+                    }
                     continue;
                 }
                 Pending::Automation(revision, owners, proposal) => {
@@ -545,15 +588,74 @@ impl Delivery {
             if !desired.pending.is_empty() || !std::mem::take(&mut desired.changed) {
                 return Ok(());
             }
-            desired.preview.as_ref().map(|p| p.values.clone())
+            desired
+                .preview
+                .as_ref()
+                .map(|p| (p.values.clone(), p.routed.clone()))
         };
         let mut sounding = self.committed.clone();
-        if let Some(preview) = preview {
-            sounding.extend(preview);
-        }
+        let routed = if let Some((values, routed)) = preview {
+            sounding.extend(values);
+            routed
+        } else {
+            RoutedValues::new()
+        };
         self.apply(plan, sounding, |v| {
             send(Write::Controls(v)).map_err(|e| e.to_string())
-        })
+        })?;
+        self.apply_routed(queue, &routed, &mut send)
+    }
+
+    fn ensure_routed(&mut self, queue: &Queue) {
+        if self.committed_routed.is_empty()
+            && let Some(routing) = queue.routing()
+        {
+            let sends: RoutedValues = routing
+                .graph
+                .sends
+                .iter()
+                .map(|send| (send.token, send.amount))
+                .collect();
+            self.sounding_routed = sends.clone();
+            self.committed_routed = sends;
+        }
+    }
+
+    fn apply_routed(
+        &mut self,
+        queue: &Queue,
+        preview: &RoutedValues,
+        send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
+    ) -> Result<(), String> {
+        self.ensure_routed(queue);
+        let mut target = self.committed_routed.clone();
+        for (&token, &value) in preview {
+            target.insert(token, value);
+        }
+        let changes: Vec<(u16, f64)> = target
+            .iter()
+            .filter_map(|(&token, &value)| {
+                (self.sounding_routed.get(&token).copied() != Some(value)).then_some((token, value))
+            })
+            .collect();
+        for (token, value) in changes {
+            match send(Write::RoutingControl(token, value)) {
+                Ok(()) => {
+                    self.sounding_routed.insert(token, value);
+                }
+                Err(DeliveryError::Unresolved(error)) => return Err(error.to_string()),
+                Err(error) => {
+                    let mut desired = queue.lock();
+                    desired.preview = None;
+                    desired.changed = false;
+                    desired.notice = Some(format!(
+                        "Live Send preview was refused. {error} The committed mix continues."
+                    ));
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn apply(
@@ -773,7 +875,9 @@ mod tests {
         delivery
             .drain(&plan, &queue, |request| {
                 match request {
-                    Write::Automation(_) | Write::Routing(_) => panic!("unexpected write"),
+                    Write::Automation(_) | Write::Routing(_) | Write::RoutingControl(..) => {
+                        panic!("unexpected write")
+                    }
                     Write::Gates(_) => order.push("mute"),
                     Write::Controls(values) => {
                         assert_eq!(values[0].1, -40.);

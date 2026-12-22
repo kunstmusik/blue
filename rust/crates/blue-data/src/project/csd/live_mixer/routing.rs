@@ -37,6 +37,7 @@ pub struct LiveMixerRoutingStartup {
     strip_keys: Vec<NodeId>,
     send_keys: Vec<NodeId>,
     send_owners: Arc<HashSet<String>>,
+    send_tokens: Arc<HashMap<String, u16>>,
     startup_sends: Vec<(String, bool)>,
     initial: LiveMixerCandidate,
     dependency: Arc<str>,
@@ -119,6 +120,12 @@ impl LiveMixerRoutingStartup {
 
     pub fn owns_send(&self, owner: &str) -> bool {
         self.send_owners.contains(owner)
+    }
+
+    /// The routed `MIXER_ROUTING_CONTROL` token for a post-fader Send owned by
+    /// this startup graph.
+    pub fn send_token(&self, owner: &str) -> Option<u16> {
+        self.send_tokens.get(owner).copied()
     }
 
     fn same_layout(&self, doc: &ProjectDocument, mixer: &Mixer) -> bool {
@@ -356,6 +363,11 @@ impl ProjectDocument {
             .iter()
             .map(|key| self.mixer_entry_id(*key))
             .collect();
+        let send_tokens = send_keys
+            .iter()
+            .zip(&graph.sends)
+            .map(|(key, send)| (self.mixer_entry_id(*key), send.token))
+            .collect();
         let startup_sends = mixer
             .sources
             .iter()
@@ -383,6 +395,7 @@ impl ProjectDocument {
                 .collect(),
             send_keys,
             send_owners: Arc::new(send_owners),
+            send_tokens: Arc::new(send_tokens),
             startup_sends,
             initial,
             dependency: routing_dependency(project).into(),

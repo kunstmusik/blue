@@ -310,3 +310,8 @@ A single eligible Track can hold 1–64 clips. Original playback across tempo st
 Compared live Electron's `packages/blue-data/src/sound-objects/jmask/generators.ts` with the native Rust and WASM model. Multi-item, singleton and empty random lists are followed by a Random generator under the same seed to compare draw consumption. For Heap, the independent reference assertion expects `7, 6, 3, 3, 7, 6` across two permutations. Supply the shuffle draws only around synchronous reference generation and restore the original random function afterward. The normal Electron Heap uses an ambient random stream. Rust keeps a separate deterministic seeded stream.
 
 Portable comparison passed with 659 XML, 442 CSD and 338 playback and Blue Live pairs per native, Node WASM and Chromium WASM target. The comparisons include generation from the original and the canonical reload. Unseeded production draws and their ordering remain outside this deterministic comparison.
+
+
+## Shared runtime-score meter generation
+
+`expand-live-mixer-orchestra-and-meters` lets shared runtime-score generation take an explicit metering request. When it is set and the mixer is enabled, Stock, shared and qualified Scheduled, live-only, TrackMedia and Clips startups declare the same `bm_meter_rms_*` and `bm_meter_peak_*` channels and carry the same binding map as ordinary realtime generation. Unmetered output is byte-identical to before, and metered and unmetered startups never match each other. Six `runtime_meters` tests cover each profile. Live Orchestra stays limited to one enabled instrument and no mixer, because multi-instrument and mixer-enabled layouts need a new Rust Scheduled Score and startup generator.

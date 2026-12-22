@@ -997,6 +997,8 @@ mod tests {
                 results: vec![],
                 effects: vec![],
                 output: vec![],
+                meters: None,
+                meters_unavailable: false,
             })),
             bindings: [
                 LauncherBinding {

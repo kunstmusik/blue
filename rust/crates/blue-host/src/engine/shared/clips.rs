@@ -158,6 +158,39 @@ pub struct ClipSessionState {
     /// New applied evidence since the previous successful observation.
     pub effects: Vec<ClipEffect>,
     pub output: Vec<u8>,
+    /// Advisory shared-session readings in layout request order, when the
+    /// launch configured `shared_meters`.
+    pub meters: Option<super::super::MeterWindow>,
+    /// A defect retired the shared readings for this observation.
+    pub meters_unavailable: bool,
+}
+
+impl ClipSessionState {
+    /// Whether a session may report shared readings. A frame published just
+    /// before a park can still be queued on the subscriber, so a parked
+    /// transport reports nothing that arrived earlier. A powered session
+    /// renders live input for its whole life, and a Clip track can keep
+    /// sounding under a parked Score, so both keep the readings live.
+    pub fn meters_reporting(transport: ScheduledTransport, powered: bool, sounding: bool) -> bool {
+        powered
+            || sounding
+            || !matches!(
+                transport,
+                ScheduledTransport::Parked | ScheduledTransport::Completed
+            )
+    }
+
+    /// The host applies this rule to every observation, so a reader must
+    /// also stop showing earlier readings whenever this returns false.
+    pub fn reports_meters(&self, powered: bool) -> bool {
+        Self::meters_reporting(
+            self.transport,
+            powered,
+            self.tracks
+                .iter()
+                .any(|track| track.source != ClipSource::Stopped),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -208,5 +241,51 @@ impl ClipAction {
             Self::Ready(ticket) | Self::Cancel(ticket, _) => Some(*ticket),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(transport: ScheduledTransport, source: ClipSource) -> ClipSessionState {
+        ClipSessionState {
+            frame: 0,
+            run_token: 0,
+            beat: 0.,
+            pass: 0,
+            applied_revision: 0,
+            sample_rate: 0.,
+            ksmps: 0,
+            transport,
+            score_participating: false,
+            audition_active: false,
+            loop_range: None,
+            tracks: vec![ClipTrackState {
+                track_key: 0,
+                source,
+                pending: None,
+                phase_frames: None,
+            }],
+            results: Vec::new(),
+            effects: Vec::new(),
+            output: Vec::new(),
+            meters: None,
+            meters_unavailable: false,
+        }
+    }
+
+    #[test]
+    fn only_a_parked_unpowered_silent_session_reports_nothing() {
+        use ScheduledTransport::*;
+        for transport in [Playing, Paused, Draining] {
+            assert!(state(transport, ClipSource::Stopped).reports_meters(false));
+        }
+        assert!(!state(Parked, ClipSource::Stopped).reports_meters(false));
+        assert!(!state(Completed, ClipSource::Stopped).reports_meters(false));
+        // Live input and a sounding Clip track keep the engine rendering.
+        assert!(state(Parked, ClipSource::Stopped).reports_meters(true));
+        assert!(state(Parked, ClipSource::Clip(7)).reports_meters(false));
+        assert!(state(Completed, ClipSource::Score).reports_meters(true));
     }
 }

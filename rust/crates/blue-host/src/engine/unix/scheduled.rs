@@ -224,6 +224,10 @@ impl Peer<'_> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
+        if transport == ScheduledTransport::Completed {
+            self.meters.retire();
+        }
+        let (meters, meters_unavailable) = self.meters.take();
         let state = ScheduledState {
             frame: session.paused_at.unwrap_or(snapshot.frame),
             origin_frame: session.anchor.saturating_add(session.paused_frames),
@@ -237,6 +241,8 @@ impl Peer<'_> {
             transport,
             output,
             orchestra,
+            meters,
+            meters_unavailable,
         };
         self.scheduled = Some(session);
         Ok(state)
@@ -478,6 +484,10 @@ impl Peer<'_> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
+        if transport == ScheduledTransport::Completed {
+            self.meters.retire();
+        }
+        let (meters, meters_unavailable) = self.meters.take();
         ScheduledState {
             frame: session.paused_at.unwrap_or(snapshot.frame),
             origin_frame: session.anchor.saturating_add(session.paused_frames),
@@ -491,6 +501,8 @@ impl Peer<'_> {
             transport,
             output,
             orchestra,
+            meters,
+            meters_unavailable,
         }
     }
 

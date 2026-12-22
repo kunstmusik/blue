@@ -330,6 +330,37 @@ impl EngineLiveState {
         self.value(parameter, value)
     }
 
+    /// Validate a transient preview value for a routed post-fader Send amount.
+    pub fn send_preview(
+        &self,
+        owner: &str,
+        parameter_id: &str,
+        value: f64,
+    ) -> Result<f64, LiveControlError> {
+        if !self
+            .routed_sends
+            .as_ref()
+            .is_some_and(|sends| sends.contains(owner))
+        {
+            return Err(LiveControlError::Unsupported);
+        }
+        let parameter = self
+            .parameters
+            .iter()
+            .find(|p| p.owner == owner && p.id == parameter_id)
+            .ok_or(LiveControlError::Unsupported)?;
+        if parameter.enabled || self.automation.installed_lock(&parameter.id) {
+            return Err(LiveControlError::Automated);
+        }
+        if !value.is_finite()
+            || !(parameter.min..=parameter.max).contains(&value)
+            || !(0.0..=1.0).contains(&value)
+        {
+            return Err(LiveControlError::InvalidValue);
+        }
+        Ok(value)
+    }
+
     fn value(
         &self,
         parameter: &AutomationParameter,

@@ -89,6 +89,9 @@ fn inherited_capture_and_profiling_are_not_launch_options() {
 pub struct EngineConfig {
     /// Explicit desktop playback. Proof sessions default to the null backend.
     pub project: Option<ProjectOutput>,
+    /// The same `"1:{outputs}:{keys}"` manifest, read from the advisory
+    /// `engine.meters` topic instead of an ordinary meter window request.
+    pub shared_meters: Option<String>,
     pub realtime_output: audio_io::RealtimeOutput,
     pub executable: PathBuf,
     /// Explicit path to the separately supplied libzmq 4.3.5 shared library.
@@ -108,6 +111,7 @@ impl EngineConfig {
     pub fn new(executable: PathBuf, zmq_library: PathBuf) -> Self {
         Self {
             project: None,
+            shared_meters: None,
             realtime_output: Default::default(),
             executable,
             zmq_library,
@@ -272,7 +276,9 @@ pub struct EngineState {
     pub pass_id: Option<u64>,
     pub csound_errors: Option<u32>,
     pub meters: Option<MeterWindow>,
-    /// A complete reply retired the optional meter reader for this pass.
+    /// A complete reply retired the optional meter reader for this pass. For a
+    /// session that reads shared meters, a defective frame retired the
+    /// readings and a later valid frame restores them.
     pub meters_unavailable: bool,
     /// Bounded new diagnostic bytes received since the previous state poll.
     pub output: Vec<u8>,
@@ -483,10 +489,26 @@ enum Command {
         RoutedMixerEdit,
         SyncSender<Result<Option<MixerApplied>, DeliveryError>>,
     ),
+    WriteMixerRoutingControl(
+        u16,
+        MixerRouteControlKind,
+        f64,
+        SyncSender<Result<(), DeliveryError>>,
+    ),
     PublishScheduled(
         Box<blue_data::project::ScheduledScore>,
         SyncSender<Result<ScheduledApplied, DeliveryError>>,
     ),
+}
+
+/// Control target kind for `MIXER_ROUTING_CONTROL` (`0x4c`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixerRouteControlKind {
+    Send = 0,
+    Level = 1,
+    Pan = 2,
+    Gate = 3,
+    SendGate = 4,
 }
 
 /// Native proof that a mixer publication completed an audible control block.
@@ -1222,6 +1244,31 @@ impl EngineSession {
             },
             desired,
         )
+    }
+
+    /// Write one transient routed mixer control against the audible revision.
+    /// A `StaleBase` reply refreshes routing status and retries once.
+    pub fn write_mixer_routing_control(
+        &mut self,
+        token: u16,
+        kind: MixerRouteControlKind,
+        value: f64,
+    ) -> Result<(), DeliveryError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::WriteMixerRoutingControl(token, kind, value, send))
+            .is_err()
+        {
+            return Err(DeliveryError::Unresolved(
+                self.join().err().unwrap_or(EngineError::Worker),
+            ));
+        }
+        let result = self.receive(receive).map_err(DeliveryError::Unresolved)?;
+        if matches!(result, Err(DeliveryError::Unresolved(_))) {
+            let _ = self.join();
+        }
+        result
     }
 
     fn deliver_routing(

@@ -258,6 +258,14 @@ impl ProjectDocument {
     }
 
     pub fn prepare_clip_score(&self) -> Result<PreparedClipScore, CompileError> {
+        self.prepare_clip_score_with(false)
+    }
+
+    /// Prepare the launcher graph with an explicit metering request.
+    pub fn prepare_clip_score_with(
+        &self,
+        metering: bool,
+    ) -> Result<PreparedClipScore, CompileError> {
         let error = |reason| CompileError::new("/blueData/clips", reason);
         let data = self.compilable()?;
         let clips = data
@@ -356,7 +364,7 @@ impl ProjectDocument {
         let attributed =
             data.score
                 .launch_track_events(graph.target, graph.required_fields, budget)?;
-        let runtime = data.to_runtime_score_csd(true)?;
+        let runtime = data.to_runtime_score_csd_with(true, metering)?;
         if runtime.enabled_targets != [graph.target]
             || runtime.events.len() != attributed.len()
             || !attributed

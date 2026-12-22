@@ -73,6 +73,15 @@ impl ProjectDocument {
         &self,
         host: &mut CompileHost<'_>,
     ) -> Result<PreparedTrackScore, CompileError> {
+        self.prepare_track_score_with(host, false)
+    }
+
+    /// Resolve the shared Track run with an explicit metering request.
+    pub fn prepare_track_score_with(
+        &self,
+        host: &mut CompileHost<'_>,
+        metering: bool,
+    ) -> Result<PreparedTrackScore, CompileError> {
         let data = self.compilable()?;
         let invalid = |message| CompileError::new(PATH, message);
         if data.assignment.iter().any(|assignment| assignment.enabled)
@@ -348,7 +357,7 @@ impl ProjectDocument {
                 mono_tracks.insert(track.id.to_owned());
             }
         }
-        let startup = startup(data, header, outputs, &targets, &mono_tracks)?;
+        let startup = startup(data, header, outputs, &targets, &mono_tracks, metering)?;
         // Includes the complete generated graph with authored routes and
         // initial values. Media identity is established by the host lease.
         let startup_dependency_signature = startup.csd_text.clone();
@@ -441,6 +450,7 @@ fn startup(
     outputs: u32,
     targets: &[(&str, u32, bool)],
     mono_tracks: &HashSet<String>,
+    metering: bool,
 ) -> Result<RenderCsdResult, CompileError> {
     let mut arrangement = Arrangement::default();
     let mut target_markers = Vec::new();
@@ -474,7 +484,7 @@ fn startup(
         orchestra::OutputLayout {
             count: outputs,
             mono_tracks,
-            emit_metering: false,
+            emit_metering: metering,
         },
         false,
         0.,
@@ -490,6 +500,7 @@ fn startup(
     let mut helpers = vec![];
     let mut duration = -1.;
     instruments.finish_mixer(&mut helpers, &mut duration)?;
+    result.meter_binding_map = instruments.meter_binding_map;
     result.csd_text = format!(
         "<CsoundSynthesizer>\n\n<CsInstruments>\n{header}\n;@blue-score-host-v1\n;@blue-score-clips-v2\n;@blue-clip-targets {target_markers}\n;@blue-score-shared-v1\n;@blue-shared-prepared-readers {target_markers}\n\n{}\n{}\n</CsInstruments>\n\n<CsScore>\n\nf 0 z\n{}\ne\n\n</CsScore>\n\n</CsoundSynthesizer>",
         instruments.prelude,

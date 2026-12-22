@@ -8,7 +8,10 @@ mod media;
 pub(crate) use media::WaveformPreview;
 mod playback;
 mod session;
-pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore};
+pub(crate) use playback::{
+    PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore, meter_layout,
+    metering_requested,
+};
 pub(crate) use session::{ProjectSession, SourceDirectory};
 mod unavailable;
 pub(crate) use unavailable::Unavailable;

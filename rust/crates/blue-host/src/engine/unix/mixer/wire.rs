@@ -1,9 +1,11 @@
 //! Stable little-endian live-mixer-v2 wire format. See the MIT native
 //! MixerRevisionProtocol contract and the Electron codec for interoperability.
-use crate::engine::EngineError;
+use crate::engine::{EngineError, MixerRouteControlKind};
 
 pub(super) const MAX_SITES: usize = 512;
 pub(super) const MAX_SLOTS: u16 = 1024;
+pub(super) const SEND_OFFSET: u16 = 1024;
+pub(super) const MAX_STRIPS: u16 = 256;
 pub(super) const BYPASS: u16 = 0x8000;
 
 const MAX_ENTRIES: usize = 2048;
@@ -167,6 +169,94 @@ pub(super) struct Receipt {
     pub audible: u64,
     pub applied: Applied,
     pub detail: String,
+}
+
+pub(super) struct ControlWrite<'a> {
+    pub fence: &'a Fence<'a>,
+    pub token: u16,
+    pub incarnation: u64,
+    pub sequence: u64,
+    pub kind: MixerRouteControlKind,
+    pub value: f64,
+}
+
+fn valid_route_level(value: f64) -> bool {
+    let largest_db = 20.0 * f64::MAX.log10();
+    (value.is_finite() && value < largest_db) || value == f64::NEG_INFINITY
+}
+
+/// Encode `MIXER_ROUTING_CONTROL` (`0x4c`), matching `parseMixerRoutingWrite`.
+pub(super) fn control_write(write: &ControlWrite<'_>) -> Result<Vec<u8>, EngineError> {
+    if write.incarnation == 0 || write.sequence == 0 {
+        return Err(EngineError::InvalidInput(
+            "Invalid routing control identity".into(),
+        ));
+    }
+    let is_send = matches!(
+        write.kind,
+        MixerRouteControlKind::Send | MixerRouteControlKind::SendGate
+    );
+    let valid_token = if is_send {
+        (SEND_OFFSET..MAX_ENTRIES as u16).contains(&write.token)
+    } else {
+        write.token < MAX_STRIPS
+    };
+    let valid_value = match write.kind {
+        MixerRouteControlKind::Send
+        | MixerRouteControlKind::Gate
+        | MixerRouteControlKind::SendGate => {
+            write.value.is_finite() && (0.0..=1.0).contains(&write.value)
+        }
+        MixerRouteControlKind::Level => valid_route_level(write.value),
+        MixerRouteControlKind::Pan => {
+            write.value.is_finite() && (-1.0..=1.0).contains(&write.value)
+        }
+    };
+    if !valid_token || !valid_value {
+        return Err(EngineError::InvalidInput(
+            "Invalid routing control token or value".into(),
+        ));
+    }
+    let mut bytes = write.fence.encode();
+    bytes.extend_from_slice(&write.token.to_le_bytes());
+    bytes.extend_from_slice(&write.incarnation.to_le_bytes());
+    bytes.extend_from_slice(&write.sequence.to_le_bytes());
+    bytes.push(write.kind as u8);
+    bytes.extend_from_slice(&write.value.to_bits().to_le_bytes());
+    Ok(bytes)
+}
+
+/// Validate a `MIXER_ROUTING_CONTROL` receipt. Unlike revision publication,
+/// `writeRoutingControl` does not increment `committedRevision_` and sets
+/// `applied.frame == 0` and `applied.order == 0`.
+pub(super) fn control_receipt(bytes: &[u8], fence: &Fence<'_>) -> Result<Receipt, EngineError> {
+    let mut r = Reader(bytes);
+    let outcome = Outcome::decode(r.byte()?)?;
+    let generation = r.u64()?;
+    let audible = r.u64()?;
+    let applied = r.applied()?;
+    let detail = r.string(1024)?;
+    r.end()?;
+    if applied.request != fence.request
+        || applied.desired != u64::from(fence.desired)
+        || (outcome != Outcome::Ended && generation != fence.generation)
+        || applied.frame != 0
+        || applied.order != 0
+        || match outcome {
+            Outcome::Pending | Outcome::Applied => audible != fence.base,
+            Outcome::Stale => false,
+            Outcome::Unsupported | Outcome::Failed | Outcome::Capacity | Outcome::Ended => false,
+            Outcome::Unknown | Outcome::Prepared | Outcome::Cancelled => true,
+        }
+    {
+        return Err(invalid());
+    }
+    Ok(Receipt {
+        outcome,
+        audible,
+        applied,
+        detail: detail.into(),
+    })
 }
 
 pub(super) fn receipt(bytes: &[u8], fence: &Fence<'_>) -> Result<Receipt, EngineError> {
@@ -398,5 +488,126 @@ impl<'a> Reader<'a> {
             frame: self.u64()?,
             order: self.u32()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_fence() -> Fence<'static> {
+        Fence {
+            document: "doc",
+            generation: 7,
+            request: 9,
+            base: 3,
+            desired: 5,
+        }
+    }
+
+    fn receipt_bytes(
+        outcome: u8,
+        generation: u64,
+        audible: u64,
+        frame: u64,
+        order: u32,
+    ) -> Vec<u8> {
+        let mut bytes = vec![outcome];
+        for field in [generation, audible, 9_u64, 5_u64, frame] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        bytes.extend_from_slice(&order.to_le_bytes());
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn control_write_matches_native_wire_layout_and_ranges() {
+        let fence = test_fence();
+        let bytes = control_write(&ControlWrite {
+            fence: &fence,
+            token: 1024,
+            incarnation: 2,
+            sequence: 11,
+            kind: MixerRouteControlKind::Send,
+            value: 0.5,
+        })
+        .unwrap();
+        let mut expected = fence.encode();
+        expected.extend_from_slice(&1024_u16.to_le_bytes());
+        expected.extend_from_slice(&2_u64.to_le_bytes());
+        expected.extend_from_slice(&11_u64.to_le_bytes());
+        expected.push(0);
+        expected.extend_from_slice(&0.5_f64.to_bits().to_le_bytes());
+        assert_eq!(bytes, expected);
+        assert_eq!(bytes.len(), fence.encode().len() + 27);
+
+        let level = control_write(&ControlWrite {
+            fence: &fence,
+            token: 0,
+            incarnation: 1,
+            sequence: 1,
+            kind: MixerRouteControlKind::Level,
+            value: f64::NEG_INFINITY,
+        })
+        .unwrap();
+        assert_eq!(level[fence.encode().len() + 18], 1);
+
+        for (token, incarnation, sequence, kind, value) in [
+            (1024, 0, 1, MixerRouteControlKind::Send, 0.5),
+            (1024, 1, 0, MixerRouteControlKind::Send, 0.5),
+            (1023, 1, 1, MixerRouteControlKind::Send, 0.5),
+            (2048, 1, 1, MixerRouteControlKind::SendGate, 1.0),
+            (1024, 1, 1, MixerRouteControlKind::Send, 1.1),
+            (1024, 1, 1, MixerRouteControlKind::Send, -0.1),
+            (1024, 1, 1, MixerRouteControlKind::Send, f64::NAN),
+            (256, 1, 1, MixerRouteControlKind::Level, 0.0),
+            (0, 1, 1, MixerRouteControlKind::Level, f64::INFINITY),
+            (0, 1, 1, MixerRouteControlKind::Level, f64::NAN),
+            (0, 1, 1, MixerRouteControlKind::Pan, 1.5),
+            (0, 1, 1, MixerRouteControlKind::Pan, -1.5),
+            (0, 1, 1, MixerRouteControlKind::Gate, 1.1),
+            (256, 1, 1, MixerRouteControlKind::Gate, 0.5),
+        ] {
+            assert!(
+                control_write(&ControlWrite {
+                    fence: &fence,
+                    token,
+                    incarnation,
+                    sequence,
+                    kind,
+                    value,
+                })
+                .is_err(),
+                "{token} {kind:?} {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn control_receipt_validates_same_base_pending_applied_and_stale() {
+        let fence = test_fence();
+        // Pending and Applied both keep audible == fence.base and frame/order == 0.
+        for outcome in [2_u8, 3_u8] {
+            let ok = control_receipt(&receipt_bytes(outcome, 7, 3, 0, 0), &fence).unwrap();
+            assert_eq!(ok.audible, 3);
+            assert!(control_receipt(&receipt_bytes(outcome, 7, 4, 0, 0), &fence).is_err());
+            assert!(control_receipt(&receipt_bytes(outcome, 7, 3, 64, 0), &fence).is_err());
+            assert!(control_receipt(&receipt_bytes(outcome, 7, 3, 0, 1), &fence).is_err());
+        }
+        // Stale allows a different audible revision.
+        let stale = control_receipt(&receipt_bytes(5, 7, 4, 0, 0), &fence).unwrap();
+        assert_eq!(stale.outcome, Outcome::Stale);
+        assert_eq!(stale.audible, 4);
+        assert!(control_receipt(&receipt_bytes(5, 7, 4, 64, 0), &fence).is_err());
+        // Ended may carry a different generation; other outcomes must match.
+        assert!(control_receipt(&receipt_bytes(9, 8, 3, 0, 0), &fence).is_ok());
+        assert!(control_receipt(&receipt_bytes(6, 8, 3, 0, 0), &fence).is_err());
+        // Unexpected outcomes and trailing bytes are rejected.
+        assert!(control_receipt(&receipt_bytes(0, 7, 3, 0, 0), &fence).is_err());
+        assert!(control_receipt(&receipt_bytes(1, 7, 3, 0, 0), &fence).is_err());
+        let mut trailing = receipt_bytes(2, 7, 3, 0, 0);
+        trailing.push(0);
+        assert!(control_receipt(&trailing, &fence).is_err());
     }
 }

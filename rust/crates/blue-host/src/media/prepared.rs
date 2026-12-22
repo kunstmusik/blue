@@ -127,7 +127,7 @@ pub fn prepare_track_media(
     document: &ProjectDocument,
     options: &Options,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
-    prepare(document, options, None, None)
+    prepare(document, options, None, None, false)
 }
 
 /// Prepare Track recordings and render any qualified stretch excerpts using
@@ -137,7 +137,7 @@ pub fn prepare_track_media_with_engine(
     options: &Options,
     executable: &Path,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
-    prepare(document, options, Some((executable, None)), None)
+    prepare(document, options, Some((executable, None)), None, false)
 }
 
 /// Verify each captured source against the ordinary playback plan before
@@ -148,17 +148,26 @@ pub fn prepare_track_media_for_plan(
     executable: Option<&Path>,
     plan: &blue_data::project::EnginePlan,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
-    prepare(document, options, executable.map(|p| (p, None)), Some(plan))
+    prepare(
+        document,
+        options,
+        executable.map(|p| (p, None)),
+        Some(plan),
+        false,
+    )
 }
 
 /// Use the same engine and Csound library captured by the managed playback owner.
+/// `metering` is the ordinary plan's decision, so a shared candidate and the
+/// plan it may replace carry the same taps.
 pub fn prepare_track_media_with_runtime(
     document: &ProjectDocument,
     options: &Options,
     runtime: Option<(&Path, Option<&Path>)>,
     plan: &blue_data::project::EnginePlan,
+    metering: bool,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
-    prepare(document, options, runtime, Some(plan))
+    prepare(document, options, runtime, Some(plan), metering)
 }
 
 fn prepare(
@@ -166,6 +175,7 @@ fn prepare(
     options: &Options,
     executable: Option<(&Path, Option<&Path>)>,
     plan: Option<&blue_data::project::EnginePlan>,
+    metering: bool,
 ) -> Result<PreparedTrackMedia, TrackMediaPreparationError> {
     use TrackMediaPreparationError::{Ineligible, Media as MediaError};
     let deadline = Instant::now().checked_add(options.timeout).ok_or_else(|| {
@@ -182,7 +192,8 @@ fn prepare(
     let mut sources = BTreeMap::new();
     let mut budget = Budget::default();
     let mut failure = None;
-    let score = document.prepare_track_score(&mut |request| {
+    let score = document.prepare_track_score_with(
+        &mut |request| {
         let result = match request {
             HostRequest::Audio { path } => root
                 .ok_or_else(|| {
@@ -216,7 +227,7 @@ fn prepare(
             failure = Some(error);
             description
         })
-    });
+    }, metering);
     let result = match failure {
         Some(error) => Err(MediaError(error)),
         None => score.map_err(Ineligible).and_then(|score| {

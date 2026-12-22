@@ -10,6 +10,10 @@ pub(super) use super::MAX_REQUEST;
 pub(super) const MAX_REPLY: usize = 64 * 1024;
 pub(super) const MAX_EVENT: usize = 16 * 1024;
 pub(super) const TOPIC: &[u8] = b"engine.state";
+/// Advisory mixer meters: 256 layout strips plus 256 route slots, 64-byte
+/// keys and `CsoundMaxAudioChannels` lanes per entry.
+pub(super) const METERS_TOPIC: &[u8] = b"engine.meters";
+pub(super) const MAX_METER_FRAME: usize = 8 + 512 * (64 + 256 * 16);
 pub(super) const LAUNCH_QUERY: &[u8] = b"launch-name-v1";
 pub(super) const BATCH: usize = 128;
 pub(super) const MAX_AUTOMATIONS: usize = 256;
@@ -64,6 +68,7 @@ pub(super) enum Request {
     RoutePublish,
     RouteCancel,
     RouteInspect,
+    RouteControl,
 }
 
 impl Request {
@@ -102,6 +107,7 @@ impl Request {
             Self::RoutePublish => 0x49,
             Self::RouteCancel => 0x4a,
             Self::RouteInspect => 0x4b,
+            Self::RouteControl => 0x4c,
             Self::Stop => 6,
             Self::Destroy => 7,
             Self::State => 8,
@@ -134,6 +140,7 @@ impl Request {
             Self::RoutePublish => "MIXER_ROUTING_PUBLISH",
             Self::RouteCancel => "MIXER_ROUTING_CANCEL",
             Self::RouteInspect => "MIXER_ROUTING_INSPECT",
+            Self::RouteControl => "MIXER_ROUTING_CONTROL",
             Self::Option => "SET_OPTION",
             Self::Start => "START_QUALIFIED",
             Self::StartShared => "START",
@@ -319,6 +326,59 @@ pub(super) fn event(topic: &[u8], payload: &[u8]) -> Result<EngineState, EngineE
         return Err(EngineError::Protocol("unexpected event topic"));
     }
     state(payload)
+}
+
+/// One entry of a published meter frame: the channel key up to its first
+/// NUL plus the little-endian RMS and peak lanes of that channel.
+pub(super) struct MeterEntry<'a> {
+    pub(super) key: &'a [u8],
+    pub(super) rms: &'a [u8],
+    pub(super) peak: &'a [u8],
+}
+
+/// Validated header of one `engine.meters` frame. Entry layout follows
+/// ZmqHandler::publishMeterFrame and any mismatch in the fixed lengths is a
+/// defect, not a transport error.
+pub(super) struct MeterFrame<'a> {
+    pub(super) sequence: u32,
+    pub(super) nchnls: usize,
+    entries: &'a [u8],
+    count: usize,
+}
+
+impl MeterFrame<'_> {
+    pub(super) fn count(&self) -> usize {
+        self.count
+    }
+
+    pub(super) fn entry(&self, index: usize) -> Option<MeterEntry<'_>> {
+        // Exactly one entry, so neither value block can borrow the bytes
+        // of a following channel.
+        let size = 64 + self.nchnls * 16;
+        let start = index.checked_mul(size)?;
+        let entry = self.entries.get(start..start.checked_add(size)?)?;
+        let (key, values) = entry.split_at_checked(64)?;
+        let (rms, peak) = values.split_at_checked(self.nchnls * 8)?;
+        let key = key.split(|&b| b == 0).next().unwrap_or(key);
+        Some(MeterEntry { key, rms, peak })
+    }
+}
+
+pub(super) fn meter_frame(payload: &[u8]) -> Option<MeterFrame<'_>> {
+    let (head, entries) = payload.split_at_checked(8)?;
+    let sequence = u32::from_le_bytes(head[..4].try_into().ok()?);
+    let count = u16::from_le_bytes(head[4..6].try_into().ok()?) as usize;
+    let nchnls = u16::from_le_bytes(head[6..8].try_into().ok()?) as usize;
+    let expected = count.checked_mul(64 + nchnls * 16)?;
+    if count == 0 || entries.len() != expected {
+        return None;
+    }
+    Some(MeterFrame {
+        sequence,
+        nchnls,
+        entries,
+        count,
+    })
 }
 
 pub(super) fn validate_channel(name: &str, value: f64) -> Result<(), EngineError> {
@@ -576,6 +636,78 @@ mod tests {
         automation_reply(&[1, 0, 3, 0, 0, 0], 1, &mut installed).unwrap();
         assert!(automation_reply(&[1, 0, 3, 0, 0, 0], 1, &mut installed).is_err());
         assert!(automation_reply(&[1, 0, 4, 0, 0, 0], 2, &mut installed).is_err());
+    }
+
+    fn meter_entry_bytes(key: &str, rms: &[f64], peak: &[f64], nchnls: u16) -> Vec<u8> {
+        let mut entry = vec![0; 64];
+        let len = key.len().min(63);
+        entry[..len].copy_from_slice(&key.as_bytes()[..len]);
+        for lane in 0..nchnls as usize {
+            entry.extend_from_slice(&rms.get(lane).copied().unwrap_or(0.).to_le_bytes());
+        }
+        for lane in 0..nchnls as usize {
+            entry.extend_from_slice(&peak.get(lane).copied().unwrap_or(0.).to_le_bytes());
+        }
+        entry
+    }
+
+    fn meter_frame_bytes(sequence: u32, nchnls: u16, entries: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&sequence.to_le_bytes());
+        bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&nchnls.to_le_bytes());
+        bytes.extend(entries.concat());
+        bytes
+    }
+
+    #[test]
+    fn meter_frames_yield_entries_up_to_the_first_nul() {
+        let frame = meter_frame_bytes(
+            7,
+            2,
+            &[
+                meter_entry_bytes("sub_Master", &[0.25, 0.5], &[0.5, 0.75], 2),
+                meter_entry_bytes("route_3_9", &[1.], &[2.], 2),
+            ],
+        );
+        let parsed = meter_frame(&frame).unwrap();
+        assert_eq!(parsed.sequence, 7);
+        assert_eq!(parsed.nchnls, 2);
+        assert_eq!(parsed.count(), 2);
+        let first = parsed.entry(0).unwrap();
+        assert_eq!(first.key, b"sub_Master");
+        let rms: Vec<u8> = [0.25f64, 0.5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(first.rms, rms);
+        let peak: Vec<u8> = [0.5f64, 0.75]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(first.peak, peak);
+        let second = parsed.entry(1).unwrap();
+        assert_eq!(second.key, b"route_3_9");
+        assert!(parsed.entry(2).is_none());
+
+        for bad in [
+            Vec::new(),
+            vec![0; 7],
+            meter_frame_bytes(0, 0, &[]),
+            {
+                let mut short =
+                    meter_frame_bytes(1, 2, &[meter_entry_bytes("x", &[1., 1.], &[1., 1.], 2)]);
+                short.truncate(8 + 64 + 16);
+                short
+            },
+            {
+                let mut extra = meter_frame_bytes(1, 1, &[meter_entry_bytes("x", &[1.], &[1.], 1)]);
+                extra.push(0);
+                extra
+            },
+        ] {
+            assert!(meter_frame(&bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]

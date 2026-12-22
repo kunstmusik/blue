@@ -209,13 +209,30 @@ impl Queue {
             .live_mixer_routing_update(&layout)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
             .and_then(|candidate| {
-                session.publish_current_routing_and_effect(candidate, desired.clone())
+                let sends = candidate
+                    .graph()
+                    .sends
+                    .iter()
+                    .map(|send| (send.token, send.amount))
+                    .collect();
+                session
+                    .publish_current_routing_and_effect(candidate, desired.clone())
+                    .map(|applied| (applied, sends))
             });
         if desired.load(Ordering::Acquire) != revision
             && !matches!(outcome, Err(DeliveryError::Unresolved(_)))
         {
             return Ok(());
         }
+        let outcome = match outcome {
+            Ok((applied, sends)) => {
+                if applied.is_some() {
+                    self.lock().applied_routed = Some(sends);
+                }
+                Ok(applied)
+            }
+            Err(error) => Err(error),
+        };
         if gate && let Err(error) = outcome {
             return Err(DeliveryError::Unresolved(EngineError::Performance(
                 format!(
@@ -741,5 +758,273 @@ mod tests {
         assert!(sent);
         assert!(queue.take_notice().is_none());
         queue.finish_pass().unwrap();
+    }
+
+    #[test]
+    fn routed_send_previews_precede_commit_respect_barriers_restore_and_handle_refusal() {
+        use crate::engine::live::{Delivery, Write};
+
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../rust/fixtures/live-send-study.blue"),
+                "sends.blue",
+                "routed-send-preview",
+            )
+            .ok
+        );
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(routing, _) = &startup else {
+            panic!("expected routing startup");
+        };
+        let mut player = crate::engine::Player::default();
+        let live = Live::new(plan.clone(), routing.live_state(&plan, &doc).unwrap());
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        player.live = Some(live);
+        player.position = Some(0.5);
+
+        let channels = doc.mixer_snapshot().channels;
+        let send = &channels[0].post[0];
+        let owner = send.id.clone();
+        let param = send.send.as_ref().unwrap().parameter_id.clone();
+        let token = routing.send_token(&owner).unwrap();
+        let committed = routing.graph.sends[0].amount;
+        assert_ne!(committed, 0.75);
+
+        let mut delivery = Delivery::default();
+        let mut events = Vec::new();
+
+        // 1. Preview then cancel restores committed amount.
+        let drag = player
+            .preview(
+                &plan.document,
+                doc.revision(),
+                vec![(owner.clone(), param.clone(), 0.75)],
+            )
+            .unwrap();
+        delivery
+            .drain(&plan, &queue, |write| {
+                match write {
+                    Write::RoutingControl(t, v) => events.push(("control", t, v)),
+                    other => panic!("unexpected write: {:?}", std::mem::discriminant(&other)),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(events, [("control", token, 0.75)]);
+        drop(drag);
+        delivery
+            .drain(&plan, &queue, |write| {
+                match write {
+                    Write::RoutingControl(t, v) => events.push(("restore", t, v)),
+                    other => panic!("unexpected write: {:?}", std::mem::discriminant(&other)),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            events,
+            [("control", token, 0.75), ("restore", token, committed)]
+        );
+
+        // 2. Preview then commit: preview control write precedes committed routing revision.
+        events.clear();
+        let _drag = player
+            .preview(
+                &plan.document,
+                doc.revision(),
+                vec![(owner.clone(), param.clone(), 0.6)],
+            )
+            .unwrap();
+        delivery
+            .drain(&plan, &queue, |write| {
+                let Write::RoutingControl(t, v) = write else {
+                    panic!("expected preview control write");
+                };
+                events.push(("preview", t, v));
+                Ok(())
+            })
+            .unwrap();
+        let patch = doc.mixer_patch(MixerEdit::SetSendAmount {
+            target: owner.clone(),
+            amount: 0.85,
+        });
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        delivery
+            .drain(&plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!("expected routing revision");
+                };
+                let graph = update
+                    .document
+                    .live_mixer_routing_candidate(&update.layout)
+                    .unwrap();
+                events.push(("commit", graph.sends[0].token, graph.sends[0].amount));
+                queue.record_applied_routed(&graph);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(events, [("preview", token, 0.6), ("commit", token, 0.85)]);
+
+        // 3. Barrier exclusion: queued gate or Send toggle blocks preview writes until confirmed.
+        events.clear();
+        let gate_patch = doc.mixer_patch(MixerEdit::SetChannelGates {
+            target: channels[0].id.clone(),
+            muted: Some(true),
+            solo: None,
+        });
+        let gate_change = doc
+            .submit(ProjectOperation::Mixer(gate_patch))
+            .unwrap()
+            .unwrap();
+        player.reconcile(Some((&doc, gate_change.inverse.live_edit().unwrap())));
+        let _after_gate = player
+            .preview(
+                &plan.document,
+                doc.revision(),
+                vec![(owner.clone(), param.clone(), 0.4)],
+            )
+            .unwrap();
+        // Also simulate a preview arriving while a barrier is still pending.
+        assert!(queue.has_pending());
+        // Deliver the gate barrier; while a second barrier is queued mid-drain,
+        // the preview must NOT overtake either barrier, and once both confirm,
+        // the next drain delivers the preview.
+        let mut queued_second = false;
+        let mut saw_preview_before_barrier = false;
+        delivery
+            .drain(&plan, &queue, |write| {
+                match write {
+                    Write::Routing(update) => {
+                        assert!(update.gate);
+                        let graph = update
+                            .document
+                            .live_mixer_routing_candidate(&update.layout)
+                            .unwrap();
+                        events.push(("gate", graph.sends[0].token, graph.strips[0].gate));
+                        queue.record_applied_routed(&graph);
+                        if !queued_second {
+                            queued_second = true;
+                            let unmute = doc.mixer_patch(MixerEdit::SetChannelGates {
+                                target: channels[0].id.clone(),
+                                muted: Some(false),
+                                solo: None,
+                            });
+                            let change = doc
+                                .submit(ProjectOperation::Mixer(unmute))
+                                .unwrap()
+                                .unwrap();
+                            player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+                        }
+                    }
+                    Write::RoutingControl(t, v) => {
+                        saw_preview_before_barrier = true;
+                        events.push(("after-gate", t, v));
+                    }
+                    _ => panic!("unexpected write"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(!saw_preview_before_barrier);
+        assert_eq!(events, [("gate", token, 0.0)]);
+        // Re-start preview after the mid-drain commit cleared the previous overlay,
+        // confirm the second barrier, then verify the preview lands after it.
+        let _after_unmute = player
+            .preview(
+                &plan.document,
+                doc.revision(),
+                vec![(owner.clone(), param.clone(), 0.4)],
+            )
+            .unwrap();
+        delivery
+            .drain(&plan, &queue, |write| {
+                match write {
+                    Write::Routing(update) => {
+                        assert!(update.gate);
+                        let graph = update
+                            .document
+                            .live_mixer_routing_candidate(&update.layout)
+                            .unwrap();
+                        events.push(("unmute", graph.sends[0].token, graph.strips[0].gate));
+                        queue.record_applied_routed(&graph);
+                    }
+                    Write::RoutingControl(t, v) => events.push(("after-gate", t, v)),
+                    _ => panic!("unexpected write"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            events,
+            [
+                ("gate", token, 0.0),
+                ("unmute", token, 1.0),
+                ("after-gate", token, 0.4)
+            ]
+        );
+
+        // Same check for a Send toggle barrier.
+        events.clear();
+        let toggle_patch = doc.mixer_patch(MixerEdit::SetEntryEnabled {
+            target: owner.clone(),
+            enabled: false,
+        });
+        let toggle_change = doc
+            .submit(ProjectOperation::Mixer(toggle_patch))
+            .unwrap()
+            .unwrap();
+        player.reconcile(Some((&doc, toggle_change.inverse.live_edit().unwrap())));
+        let _after_toggle = player
+            .preview(
+                &plan.document,
+                doc.revision(),
+                vec![(owner.clone(), param.clone(), 0.3)],
+            )
+            .unwrap();
+        delivery
+            .drain(&plan, &queue, |write| {
+                match write {
+                    Write::Routing(update) => {
+                        assert!(update.barrier);
+                        let graph = update
+                            .document
+                            .live_mixer_routing_candidate(&update.layout)
+                            .unwrap();
+                        events.push((
+                            "toggle",
+                            graph.sends[0].token,
+                            f64::from(graph.sends[0].enabled),
+                        ));
+                        queue.record_applied_routed(&graph);
+                    }
+                    Write::RoutingControl(t, v) => events.push(("after-toggle", t, v)),
+                    _ => panic!("unexpected write"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            events,
+            [("toggle", token, 0.0), ("after-toggle", token, 0.3)]
+        );
+
+        // 4. Refused preview ends the preview with a notice, leaves history unchanged and stays alive.
+        let revision_before = doc.revision();
+        let _refused = player
+            .preview(&plan.document, doc.revision(), vec![(owner, param, 0.2)])
+            .unwrap();
+        delivery
+            .drain(&plan, &queue, |write| {
+                assert!(matches!(write, Write::RoutingControl(_, 0.2)));
+                Err(DeliveryError::Rejected("control refused".into()))
+            })
+            .unwrap();
+        assert_eq!(doc.revision(), revision_before);
+        assert!(queue.lock().preview.is_none());
+        assert!(queue.take_notice().unwrap().contains("control refused"));
     }
 }

@@ -2,7 +2,7 @@
 //! The route image follows blue-engine's MIT MixerRoutingProtocol contract.
 use super::{EffectChain, EffectProposal, RevisionRequests, wire};
 use crate::engine::{
-    DeliveryError, EngineError, EngineState, MixerApplied, RoutedMixerEdit,
+    DeliveryError, EngineError, EngineState, MixerApplied, MixerRouteControlKind, RoutedMixerEdit,
     unix::{Peer, Request, TICK},
 };
 use blue_data::project::{
@@ -135,6 +135,19 @@ impl Peer<'_> {
         self.routing = Some(session);
         result
     }
+
+    pub(in crate::engine::unix) fn write_mixer_routing_control(
+        &mut self,
+        token: u16,
+        kind: MixerRouteControlKind,
+        value: f64,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
+        let result = session.write_control(self, token, kind, value, deadline);
+        self.routing = Some(session);
+        result
+    }
 }
 
 impl Session {
@@ -238,6 +251,102 @@ impl Session {
             sample_frame: applied.frame,
             order: applied.order,
         }))
+    }
+
+    fn control_incarnation(&self, token: u16, kind: MixerRouteControlKind) -> Option<u64> {
+        match kind {
+            MixerRouteControlKind::Send | MixerRouteControlKind::SendGate => self
+                .audible
+                .sends
+                .iter()
+                .find(|send| send.token == token)
+                .map(|send| send.incarnation),
+            MixerRouteControlKind::Level
+            | MixerRouteControlKind::Pan
+            | MixerRouteControlKind::Gate => self
+                .audible
+                .strips
+                .iter()
+                .find(|strip| strip.slot == token)
+                .map(|strip| strip.incarnation),
+        }
+    }
+
+    fn write_control(
+        &mut self,
+        peer: &mut Peer<'_>,
+        token: u16,
+        kind: MixerRouteControlKind,
+        value: f64,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        let mut incarnation = self
+            .control_incarnation(token, kind)
+            .ok_or(DeliveryError::Unsupported)?;
+        for attempt in 0..2 {
+            let request = self
+                .request
+                .checked_add(1)
+                .ok_or(DeliveryError::Unresolved(malformed()))?;
+            let fence = wire::Fence {
+                document: &self.startup.document,
+                generation: self.generation,
+                request,
+                base: self.base,
+                desired: self.startup.revision,
+            };
+            let payload = wire::control_write(&wire::ControlWrite {
+                fence: &fence,
+                token,
+                incarnation,
+                sequence: request,
+                kind,
+                value,
+            })
+            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+            self.request = request;
+            let reply = peer
+                .send(Request::RouteControl, &payload, deadline)
+                .map_err(DeliveryError::Unresolved)?;
+            let receipt =
+                wire::control_receipt(reply, &fence).map_err(DeliveryError::Unresolved)?;
+            match receipt.outcome {
+                wire::Outcome::Pending | wire::Outcome::Applied => return Ok(()),
+                wire::Outcome::Stale => {
+                    if attempt == 1 {
+                        return Err(DeliveryError::Fenced);
+                    }
+                    let observed = peer
+                        .send(Request::RouteStatus, &[], deadline)
+                        .and_then(status)
+                        .map_err(DeliveryError::Unresolved)?;
+                    if !observed.mixer.ready
+                        || !observed.mixer.cold
+                        || observed.epoch != self.startup.graph.ingress_epoch
+                        || observed.mixer.generation != self.generation
+                    {
+                        return Err(DeliveryError::Fenced);
+                    }
+                    self.base = observed.mixer.audible;
+                    self.audible.strips = observed.strips;
+                    self.audible.sends = observed.sends;
+                    incarnation = self
+                        .control_incarnation(token, kind)
+                        .ok_or(DeliveryError::Unsupported)?;
+                }
+                wire::Outcome::Unsupported | wire::Outcome::Failed | wire::Outcome::Capacity => {
+                    let detail = if receipt.detail.is_empty() {
+                        "The running mixer refused the routing control write.".into()
+                    } else {
+                        receipt.detail
+                    };
+                    return Err(DeliveryError::Rejected(detail));
+                }
+                wire::Outcome::Ended => return Err(DeliveryError::Fenced),
+                _ => return Err(DeliveryError::Unresolved(malformed())),
+            }
+        }
+        Err(DeliveryError::Fenced)
     }
 
     fn accepts(&self, graph: &LiveMixerRoutingGraph) -> bool {

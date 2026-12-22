@@ -379,6 +379,8 @@ impl Peer<'_> {
             let tail = &self.child.tail;
             let output = tail[tail.len() - self.child.pending..].to_vec();
             self.child.pending = 0;
+            self.meters.retire();
+            let (meters, meters_unavailable) = self.meters.take();
             return Ok(ScheduledState {
                 orchestra: None,
                 frame: after.frame.min(session.terminal_frame()?),
@@ -392,6 +394,8 @@ impl Peer<'_> {
                 ksmps: after.quantum,
                 transport: Completed,
                 output,
+                meters,
+                meters_unavailable,
             });
         };
         let (effective_frame, _) = proof.effective.ok_or(EngineError::Protocol(
@@ -428,6 +432,10 @@ impl Peer<'_> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
+        if completed {
+            self.meters.retire();
+        }
+        let (meters, meters_unavailable) = self.meters.take();
         let (frame, beat) = if let Some(pause_frame) = session.paused_at {
             (
                 pause_frame.min(session.terminal_frame()?),
@@ -461,6 +469,8 @@ impl Peer<'_> {
                 after.transport
             },
             output,
+            meters,
+            meters_unavailable,
         })
     }
 
@@ -474,6 +484,10 @@ impl Peer<'_> {
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         let completed = session.completed(&snapshot)?;
+        if completed {
+            self.meters.retire();
+        }
+        let (meters, meters_unavailable) = self.meters.take();
         let (frame, beat) = if let Some(pause_frame) = session.paused_at {
             (
                 pause_frame.min(session.terminal_frame()?),
@@ -507,6 +521,8 @@ impl Peer<'_> {
                 snapshot.transport
             },
             output,
+            meters,
+            meters_unavailable,
         };
         self.track_media = Some(session);
         Ok(state)

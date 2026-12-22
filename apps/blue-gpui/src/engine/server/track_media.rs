@@ -1,15 +1,9 @@
 //! Observe a prepared Track pass. Native launch has confirmed the one Play.
-use super::{
-    Log, Observation, OrdinaryPauseCommand, PauseEndpoint, capture, finish_pause_state,
-    set_pause_available,
-};
+use super::{OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pause_available};
 use blue_host::engine::{EngineError, EngineSession, ScheduledTransport};
 use std::{
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::TryRecvError,
-    },
+    sync::atomic::{AtomicBool, Ordering},
+    sync::mpsc::TryRecvError,
     thread,
     time::Duration,
 };
@@ -18,10 +12,15 @@ pub(super) fn perform(
     mut session: EngineSession,
     revision: u32,
     cancelled: &AtomicBool,
-    pause: Option<&PauseEndpoint>,
-    current: &Mutex<Observation>,
-    log: &Log,
+    reporting: Reporting<'_>,
 ) -> Result<(), String> {
+    let Reporting {
+        pause,
+        current,
+        log,
+        ..
+    } = &reporting;
+    let log = (*log).clone();
     let failed = |error| format!("Scheduled Track media failed. {error} Play again.");
     let mut paused = false;
     let mut activated = false;
@@ -33,6 +32,7 @@ pub(super) fn perform(
                         if !next.output.is_empty() {
                             capture(next.output.as_slice(), log.clone());
                         }
+                        reporting.publish_meters(next.meters, next.meters_unavailable);
                         paused = next.transport == ScheduledTransport::Paused;
                         finish_pause_state(published, paused);
                         if next.transport == ScheduledTransport::Completed {
@@ -51,6 +51,7 @@ pub(super) fn perform(
                         if !next.output.is_empty() {
                             capture(next.output.as_slice(), log.clone());
                         }
+                        reporting.publish_meters(next.meters, next.meters_unavailable);
                         paused = next.transport == ScheduledTransport::Paused;
                         finish_pause_state(published, paused);
                         if next.transport == ScheduledTransport::Completed {
@@ -68,12 +69,13 @@ pub(super) fn perform(
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
             }
         }
-        let snapshot = session
+        let mut snapshot = session
             .scheduled_state()
             .map_err(|error| failed(error.to_string()))?;
         if !snapshot.output.is_empty() {
             capture(snapshot.output.as_slice(), log.clone());
         }
+        reporting.publish_meters(snapshot.meters.take(), snapshot.meters_unavailable);
         if snapshot.applied_revision != revision || snapshot.requested_revision != revision {
             return Err(failed("The active revision changed.".into()));
         }

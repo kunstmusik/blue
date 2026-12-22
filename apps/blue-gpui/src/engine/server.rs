@@ -90,11 +90,69 @@ pub(super) struct Run {
     pub(super) latest: Observation,
 }
 
+/// The meter state one run publishes. A launcher session stays alive between
+/// Score stints, where it shows no readings.
+#[derive(Clone, Default)]
+pub(super) enum Metering {
+    /// Enabled meters have no stream for this run.
+    #[default]
+    Unmetered,
+    /// A metered session is alive with nothing to report.
+    Idle,
+    Active(MeterPass),
+}
+
+impl Metering {
+    fn active(pass: Option<MeterPass>) -> Self {
+        pass.map_or(Self::Unmetered, Self::Active)
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Observation {
     epoch: u64,
     pub(super) elapsed: Option<f64>,
-    pub(super) meters: Option<MeterPass>,
+    pub(super) meters: Metering,
+}
+
+/// Where a shared worker reports while it owns a run.
+pub(super) struct Reporting<'a> {
+    pub pause: Option<&'a PauseEndpoint>,
+    pub current: &'a Mutex<Observation>,
+    pub meters: Option<&'a MeterPass>,
+    pub log: &'a Log,
+}
+
+impl Reporting<'_> {
+    pub fn publish_meters(
+        &self,
+        meters: Option<blue_host::engine::MeterWindow>,
+        unavailable: bool,
+    ) {
+        if let Some(pass) = self.meters {
+            publish_meters(pass, meters, unavailable, self.log);
+        }
+    }
+}
+
+/// Hand one shared observation's readings to a pass the way the ordinary
+/// loop does. A defect retires the pass until a later valid window, and a
+/// refused window is reported once it is logged.
+pub(super) fn publish_meters(
+    pass: &MeterPass,
+    window: Option<blue_host::engine::MeterWindow>,
+    unavailable: bool,
+    log: &Log,
+) {
+    if unavailable {
+        pass.invalidate();
+    }
+    if let Some(window) = window
+        && let Err(reason) = pass.publish(window)
+    {
+        pass.invalidate();
+        capture(reason.as_bytes(), log.clone());
+    }
 }
 
 impl Run {
@@ -276,13 +334,40 @@ impl Request {
                 };
                 config
             };
-            let mut config = configure();
+            let configure_shared = || {
+                let mut config = configure();
+                // One pass reads meters through one path. A shared session
+                // subscribes to the advisory topic and requests no ordinary
+                // meter window.
+                config.shared_meters = self
+                    .meters
+                    .as_ref()
+                    .map(|meters| meters.manifest().to_owned());
+                config.project = Some(ProjectOutput {
+                    meter_manifest: None,
+                });
+                config
+            };
+            let config = configure();
             let mut verified_media = None;
+            let reporting = Reporting {
+                pause: pause.as_ref(),
+                current: &current,
+                meters: self.meters.as_ref(),
+                log: &self.log,
+            };
             if let Some(mut shared) = self.shared.take() {
+                // Only a shared session reads the advisory topic. The
+                // ordinary fallback below keeps its own meter request.
+                let config = configure_shared();
                 let admission = match &mut shared {
                     SharedRequest::Scheduled(score, _, orchestra) => {
                         if let Some(plan) = orchestra {
-                            match EngineSession::start_live_orchestra(configure(), plan, pass) {
+                            match EngineSession::start_live_orchestra(
+                                configure_shared(),
+                                plan,
+                                pass,
+                            ) {
                                 Err(EngineError::UnsupportedCapability(_))
                                     if !cancelled.load(Ordering::Acquire) =>
                                 {
@@ -306,34 +391,32 @@ impl Request {
                     Ok(session) => {
                         // This worker now owns a published revision. Play,
                         // performance, or completion errors must retire it.
-                        return match shared {
+                        let result = match shared {
                             SharedRequest::Scheduled(initial, schedule, orchestra) => schedule
                                 .perform(
                                     session,
                                     initial,
                                     orchestra.as_deref(),
                                     &cancelled,
-                                    pause.as_ref(),
-                                    &current,
-                                    &self.log,
+                                    reporting,
                                 ),
-                            SharedRequest::Stock(score) => stock::perform(
-                                session,
-                                score.plan.revision,
-                                &cancelled,
-                                pause.as_ref(),
-                                &current,
-                                &self.log,
-                            ),
+                            SharedRequest::Stock(score) => {
+                                stock::perform(session, score.plan.revision, &cancelled, reporting)
+                            }
                             SharedRequest::TrackMedia(media) => track_media::perform(
                                 session,
                                 media.scope().1,
                                 &cancelled,
-                                pause.as_ref(),
-                                &current,
-                                &self.log,
+                                reporting,
                             ),
                         };
+                        if let Some(pass) = &self.meters {
+                            pass.invalidate();
+                        }
+                        if let Ok(mut observation) = current.lock() {
+                            observation.meters = Metering::Idle;
+                        }
+                        return result;
                     }
                     Err(EngineError::UnsupportedCapability(reason))
                         if !cancelled.load(Ordering::Acquire) =>
@@ -354,7 +437,6 @@ impl Request {
                         if let Some((_, published)) = &pause {
                             set_pause_available(published, false);
                         }
-                        config = configure();
                     }
                     Err(error) => {
                         return Err(format!(
@@ -449,7 +531,7 @@ impl Request {
                     .map_err(|_| "Cannot publish playback position")? = Observation {
                     epoch: pass - 1,
                     elapsed: Some(elapsed),
-                    meters: self.meters.clone(),
+                    meters: Metering::active(self.meters.clone()),
                 };
                 if state.lifecycle == Lifecycle::Stopped {
                     if state.stop_reason != StopReason::Completed
@@ -491,7 +573,7 @@ impl Request {
                 .map_err(|_| "Cannot reset playback position")? = Observation {
                 epoch: pass - 1,
                 elapsed: None,
-                meters: self.meters.clone(),
+                meters: Metering::active(self.meters.clone()),
             };
         }
         Ok(())
@@ -592,7 +674,7 @@ impl Run {
         let latest = Observation {
             epoch: 0,
             elapsed: None,
-            meters: request.meters.clone(),
+            meters: Metering::active(request.meters.clone()),
         };
         let current = Arc::new(Mutex::new(latest.clone()));
         let schedule = match &request.shared {
@@ -633,6 +715,9 @@ fn schedule_matches(
         && live.is_none_or(|state| !state.requires_ordinary_writer())
 }
 
+/// Metering alone never forces the ordinary writer: a shared candidate is
+/// prepared with the plan's metering decision and reads its own meters.
+/// `metering` is recorded so every later replacement keeps that decision.
 fn select_shared(
     candidate: Option<SharedScore>,
     plan: &EnginePlan,
@@ -640,13 +725,13 @@ fn select_shared(
     looping: bool,
     metering: bool,
 ) -> Option<SharedRequest> {
-    if looping || metering {
+    if looping {
         return None;
     }
     match candidate? {
         // The ordinary writer still owns editable controls and gates.
         SharedScore::Scheduled(score, orchestra) if schedule_matches(&score, plan, live) => {
-            let queue = Schedule::new(&score.document, score.revision);
+            let queue = Schedule::new(&score.document, score.revision, metering);
             Some(SharedRequest::Scheduled(score, queue, orchestra))
         }
         SharedScore::Stock(score)
@@ -1160,7 +1245,11 @@ mod tests {
         let other = doc.to_realtime_engine_plan().unwrap();
         assert!(select(doc.prepare_stock_score(&other).unwrap(), false, false).is_none());
         assert!(select(score.clone(), true, false).is_none());
-        assert!(select(score.clone(), false, true).is_none());
+        assert!(matches!(
+            select(score.clone(), false, true),
+            Some(SharedRequest::Stock(_))
+        ));
+        assert!(select(score.clone(), true, true).is_none());
         let mut stale = score.clone();
         stale.plan.revision += 1;
         assert!(select(stale, false, false).is_none());
@@ -1363,5 +1452,89 @@ mod tests {
         );
         let (result, _) = play(AUTOMATED);
         assert!(result.unwrap_err().contains("ordinary-terminal-v1"));
+    }
+
+    #[test]
+    fn metering_keeps_scheduled_shared_while_looping_uses_ordinary_writer() {
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue"),
+                "scheduled.blue",
+                "scheduled-meters"
+            )
+            .ok
+        );
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let score = doc.prepare_scheduled_score_with(true).unwrap();
+        let selected = select_shared(
+            Some(SharedScore::Scheduled(score.clone(), None)),
+            &plan,
+            None,
+            false,
+            true,
+        );
+        assert!(matches!(selected, Some(SharedRequest::Scheduled(..))));
+        if let Some(SharedRequest::Scheduled(_, queue, _)) = selected {
+            assert!(queue.metering());
+        }
+        assert!(
+            select_shared(
+                Some(SharedScore::Scheduled(score, None)),
+                &plan,
+                None,
+                true,
+                true,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn publish_meters_delivers_valid_windows_and_retires_defects() {
+        let layout = MeterLayout::new(
+            "doc".into(),
+            1,
+            2,
+            vec![crate::engine::MeterStrip {
+                csd_key: "0".into(),
+                strip_id: "master".into(),
+            }],
+        )
+        .unwrap();
+        let pass = MeterPass::new(layout, 1);
+        let log = Log::default();
+        let valid = blue_host::engine::MeterWindow {
+            sequence: 1,
+            lanes: vec![[0.25, 0.5, 0.5], [0.1, 0.2, 0.2]],
+        };
+        publish_meters(&pass, Some(valid), false, &log);
+        assert!(matches!(
+            pass.consume(),
+            MeterObservation::Data(frame) if frame.sequence == 1
+        ));
+        // Unavailability flag retires readings without failing.
+        publish_meters(&pass, None, true, &log);
+        assert!(matches!(
+            pass.consume(),
+            MeterObservation::Unavailable { .. }
+        ));
+        // Mismatched lane count invalidates and logs the refusal.
+        let bad = blue_host::engine::MeterWindow {
+            sequence: 2,
+            lanes: vec![[0.1, 0.2, 0.2]],
+        };
+        publish_meters(&pass, Some(bad), false, &log);
+        assert!(matches!(
+            pass.consume(),
+            MeterObservation::Unavailable { .. }
+        ));
+        assert!(
+            log.lock()
+                .unwrap()
+                .snapshot()
+                .unwrap_or_default()
+                .contains("mismatched")
+        );
     }
 }

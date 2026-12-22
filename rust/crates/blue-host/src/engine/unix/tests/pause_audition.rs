@@ -11,7 +11,7 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
     let mut data: serde_json::Value = serde_json::from_str(protocol::CAPABILITIES).unwrap();
     let features = data["features"].as_array_mut().unwrap();
     features.push("runtime-score-shared-v1".into());
-    if mode.starts_with("clips-audition-") {
+    if mode.starts_with("clips-audition-") || mode.starts_with("meters-") {
         features.push("runtime-score-shared-clip-phase-v1".into());
         if mode != "clips-audition-old" {
             features.push("runtime-score-shared-audition-v1".into());
@@ -182,6 +182,17 @@ pub(super) struct Script {
 }
 
 impl Script {
+    /// The native engine publishes meters only while a run is sounding.
+    pub(super) fn playing(&self) -> bool {
+        self.transport == 1 && self.participating
+    }
+
+    /// The last published Score revision, which the native Orchestra receipt
+    /// reports as its score fence.
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn reply(&mut self, mode: &str, code: u8, payload: &[u8]) -> Vec<u8> {
         match code {
             0x36 => {
@@ -528,7 +539,7 @@ impl Script {
     }
 }
 
-fn scheduled_score() -> (ProjectDocument, blue_data::project::ScheduledScore) {
+pub(super) fn scheduled_score() -> (ProjectDocument, blue_data::project::ScheduledScore) {
     let xml = include_str!("../../../../../../fixtures/scheduled-piano-roll.blue")
         .replace("<duration>0.75</duration>", "<duration>0.5</duration>");
     let mut doc = ProjectDocument::default();

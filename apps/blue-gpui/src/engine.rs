@@ -519,6 +519,12 @@ impl Player {
         if self.server.is_none() && self.run.is_none() {
             return MeterObservation::Idle;
         }
+        if matches!(
+            self.server.as_ref().map(|run| &run.latest.meters),
+            Some(server::Metering::Idle)
+        ) {
+            return MeterObservation::Idle;
+        }
         self.meter_pass()
             .map_or(MeterObservation::Unmetered, MeterPass::consume)
     }
@@ -529,7 +535,10 @@ impl Player {
 
     fn meter_pass(&self) -> Option<&MeterPass> {
         if let Some(run) = &self.server {
-            return run.latest.meters.as_ref();
+            let server::Metering::Active(pass) = &run.latest.meters else {
+                return None;
+            };
+            return Some(pass);
         }
         self.run.as_ref()?.process.meters.as_ref()
     }

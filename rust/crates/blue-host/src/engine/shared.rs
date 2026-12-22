@@ -28,6 +28,11 @@ pub struct ScheduledState {
     pub transport: ScheduledTransport,
     pub output: Vec<u8>,
     pub orchestra: Option<OrchestraState>,
+    /// Advisory shared-session readings in layout request order, when the
+    /// launch configured `shared_meters`.
+    pub meters: Option<super::MeterWindow>,
+    /// A defect retired the shared readings for this observation.
+    pub meters_unavailable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

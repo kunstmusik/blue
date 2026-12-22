@@ -216,9 +216,19 @@ impl Context<'_> {
             RCVHWM,
             &(if subscriber { 8_i32 } else { 1_i32 }).to_ne_bytes(),
         )?;
-        socket.option(MAXMSGSIZE, &(protocol::MAX_REPLY as i64).to_ne_bytes())?;
+        // Only the advisory subscriber accepts meter frames. A reply stays
+        // bounded by MAX_REPLY.
+        let max_message = if subscriber {
+            protocol::MAX_METER_FRAME
+        } else {
+            protocol::MAX_REPLY
+        };
+        socket.option(MAXMSGSIZE, &(max_message as i64).to_ne_bytes())?;
         if subscriber {
+            // Subscribe for the life of the peer. PUB is advisory and the
+            // endpoint is private to one engine.
             socket.option(SUBSCRIBE, protocol::TOPIC)?;
+            socket.option(SUBSCRIBE, protocol::METERS_TOPIC)?;
         } else {
             socket.option(IMMEDIATE, &1_i32.to_ne_bytes())?;
         }
@@ -315,6 +325,23 @@ impl Socket<'_> {
         }
     }
 
+    /// Receive one meter frame into a growable buffer. A frame larger than
+    /// the buffer is consumed and reported with the publisher's original
+    /// size so the caller can grow the buffer and retire that frame.
+    pub(super) fn recv_meter(&self, bytes: &mut [u8]) -> Result<Option<usize>, EngineError> {
+        // SAFETY: the worker owns the socket and the slice is writable for
+        // its full length. libzmq reports the original size on truncation.
+        let count = unsafe {
+            (self.ctx.api.recv)(
+                self.raw.as_ptr(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+                DONTWAIT,
+            )
+        };
+        self.count(count, "receive")
+    }
+
     fn count(&self, count: c_int, operation: &str) -> Result<Option<usize>, EngineError> {
         if let Ok(n) = usize::try_from(count) {
             return Ok(Some(n));
@@ -370,6 +397,33 @@ fn binding_for_test(api: &Api) -> unsafe extern "C" fn(*mut c_void, *const c_cha
         std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int>(
             address,
         )
+    }
+}
+
+#[cfg(test)]
+impl Socket<'_> {
+    // ZMQ_SNDMORE from zmq.h. Any other value publishes every part as a
+    // separate single-frame message, which the subscriber then filters.
+    const SNDMORE: c_int = 2;
+
+    /// Send one multipart message for the scripted peer harness. Blocking
+    /// sends keep every part of a PUB message together; the subscriber
+    /// drains continuously so the pipe cannot deadlock the harness.
+    pub(super) fn send_parts(&self, parts: &[&[u8]]) {
+        for (index, part) in parts.iter().enumerate() {
+            let more = if index + 1 == parts.len() {
+                0
+            } else {
+                Self::SNDMORE
+            };
+            // SAFETY: this worker owns the socket and libzmq copies the
+            // live slice. A harness send blocks only on a full pipe that
+            // the driven subscriber empties.
+            let count = unsafe {
+                (self.ctx.api.send)(self.raw.as_ptr(), part.as_ptr().cast(), part.len(), more)
+            };
+            assert_eq!(count as usize, part.len(), "harness multipart send");
+        }
     }
 }
 

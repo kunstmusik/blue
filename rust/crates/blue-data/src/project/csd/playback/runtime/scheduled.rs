@@ -229,6 +229,15 @@ impl ProjectDocument {
     }
 
     pub fn prepare_scheduled_score(&self) -> Result<ScheduledScore, CompileError> {
+        self.prepare_scheduled_score_with(false)
+    }
+
+    /// Prepare the bounded timeline with an explicit metering request so a
+    /// shared session can keep the ordinary taps and binding map.
+    pub fn prepare_scheduled_score_with(
+        &self,
+        metering: bool,
+    ) -> Result<ScheduledScore, CompileError> {
         let data = self.compilable()?;
         let ScheduledGraph {
             target,
@@ -287,7 +296,7 @@ impl ProjectDocument {
                 "Scheduled Score exceeds the candidate byte limit.",
             ));
         }
-        let prepared = data.runtime_score_csd(RuntimeScoreProfile::QualifiedScheduled)?;
+        let prepared = data.runtime_score_csd(RuntimeScoreProfile::QualifiedScheduled, metering)?;
         let attributed = events.iter().zip(&prepared.events).all(|(event, score)| {
             score.strip_prefix('i').is_some_and(|line| {
                 let fields = line.split_ascii_whitespace();

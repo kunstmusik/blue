@@ -1,6 +1,8 @@
 use super::*;
-use crate::engine::{MixerApplied, RoutedMixerEdit};
-use blue_data::project::{LiveMixerCandidate, LiveMixerRouteStrip, LiveMixerRoutingGraph};
+use crate::engine::{MixerApplied, MixerRouteControlKind, RoutedMixerEdit};
+use blue_data::project::{
+    LiveMixerCandidate, LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingGraph,
+};
 use std::sync::atomic::AtomicU32;
 
 const GENERATION: u64 = 42;
@@ -39,10 +41,27 @@ fn graph(output: u16) -> LiveMixerRoutingGraph {
     }
 }
 
+fn graph_with_send(output: u16, send: bool) -> LiveMixerRoutingGraph {
+    let mut graph = graph(output);
+    if send {
+        graph.chains[1].push(1024);
+        graph.sends.push(LiveMixerRouteSend {
+            token: 1024,
+            destination: 1,
+            incarnation: 3,
+            enabled: true,
+            amount: 0.25,
+            gate: 1.0,
+        });
+    }
+    graph
+}
+
 #[derive(Default)]
 pub(super) struct Script {
     audible: u64,
     effect: bool,
+    controls: usize,
 }
 
 impl Script {
@@ -50,6 +69,9 @@ impl Script {
         if kind == 0x47 {
             assert!(payload.is_empty());
             return self.status(mode);
+        }
+        if kind == 0x4c {
+            return self.control_reply(mode, payload);
         }
         let (fence, proposed) = if kind == 0x48 {
             assert_eq!(payload[0], 1);
@@ -177,7 +199,12 @@ impl Script {
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        mixer.extend_from_slice(&[0; 10]);
+        if mode.starts_with("routing-control-") {
+            // Site 0 empty, site 1 carries Send token 1024 (0x0400), sites 2..5 empty.
+            mixer.extend_from_slice(&[0, 0, 1, 0, 0, 4, 0, 0, 0, 0, 0, 0]);
+        } else {
+            mixer.extend_from_slice(&[0; 10]);
+        }
         if installed {
             mixer.extend_from_slice(&[1, 0, 0, 0]);
         } else {
@@ -196,17 +223,78 @@ impl Script {
         } else {
             1
         };
-        let mut report = graph(output);
+        let mut report = graph_with_send(output, mode.starts_with("routing-control-"));
         if mode == "routing-startup-mismatch" {
             report.strips[0].incarnation += 1;
         }
         bytes.extend_from_slice(&graph_bytes(report));
         bytes
     }
+
+    fn control_reply(&mut self, mode: &str, payload: &[u8]) -> Vec<u8> {
+        self.controls += 1;
+        let id_len = u16::from_le_bytes(payload[..2].try_into().unwrap()) as usize;
+        assert_eq!(&payload[2..2 + id_len], b"host-test");
+        let rest = &payload[2 + id_len..];
+        let u64_at =
+            |offset: usize| u64::from_le_bytes(rest[offset..offset + 8].try_into().unwrap());
+        assert_eq!(u64_at(0), GENERATION);
+        let request = u64_at(8);
+        let base = u64_at(16);
+        let desired = u64_at(24);
+        assert_eq!(desired, 1);
+        let fields = &rest[32..];
+        assert_eq!(fields.len(), 27);
+        assert_eq!(u16::from_le_bytes(fields[..2].try_into().unwrap()), 1024);
+        assert_eq!(u64::from_le_bytes(fields[2..10].try_into().unwrap()), 3);
+        assert_eq!(
+            u64::from_le_bytes(fields[10..18].try_into().unwrap()),
+            request
+        );
+        assert_eq!(fields[18], MixerRouteControlKind::Send as u8);
+        assert_eq!(
+            f64::from_bits(u64::from_le_bytes(fields[19..27].try_into().unwrap())),
+            0.75
+        );
+        match mode {
+            "routing-control-pending" => control_receipt(2, self.audible, request, desired),
+            "routing-control-applied" => control_receipt(3, self.audible, request, desired),
+            "routing-control-stale-once" if self.controls == 1 => {
+                assert_eq!(base, 0);
+                self.audible = 1;
+                control_receipt(5, self.audible, request, desired)
+            }
+            "routing-control-stale-once" => {
+                assert_eq!(base, 1);
+                control_receipt(2, self.audible, request, desired)
+            }
+            "routing-control-stale-twice" => {
+                self.audible += 1;
+                control_receipt(5, self.audible, request, desired)
+            }
+            "routing-control-unsupported" => control_receipt(6, self.audible, request, desired),
+            "routing-control-capacity" => control_receipt(8, self.audible, request, desired),
+            "routing-control-malformed" => {
+                let mut body = control_receipt(2, self.audible, request, desired);
+                body[33] = 64; // Illegal non-zero sample frame for a control receipt.
+                body
+            }
+            _ => panic!("unexpected control mode {mode}"),
+        }
+    }
+}
+
+fn control_receipt(outcome: u8, audible: u64, request: u64, revision: u64) -> Vec<u8> {
+    let mut bytes = vec![outcome];
+    for value in [GENERATION, audible, request, revision, 0_u64] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0; 6]);
+    bytes
 }
 
 fn graph_bytes(graph: LiveMixerRoutingGraph) -> Vec<u8> {
-    let mut bytes = 3_u16.to_le_bytes().to_vec();
+    let mut bytes = (graph.strips.len() as u16).to_le_bytes().to_vec();
     for strip in graph.strips {
         bytes.extend_from_slice(&strip.slot.to_le_bytes());
         bytes.push(strip.role);
@@ -216,7 +304,15 @@ fn graph_bytes(graph: LiveMixerRoutingGraph) -> Vec<u8> {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
     }
-    bytes.extend_from_slice(&[0, 0]); // No sends.
+    bytes.extend_from_slice(&(graph.sends.len() as u16).to_le_bytes());
+    for send in graph.sends {
+        bytes.extend_from_slice(&send.token.to_le_bytes());
+        bytes.extend_from_slice(&send.incarnation.to_le_bytes());
+        bytes.extend_from_slice(&send.destination.to_le_bytes());
+        bytes.push(u8::from(send.enabled));
+        bytes.extend_from_slice(&send.amount.to_le_bytes());
+        bytes.extend_from_slice(&send.gate.to_le_bytes());
+    }
     bytes
 }
 
@@ -418,5 +514,105 @@ fn routing_recovery_authenticates_adoption_and_retires_uncertain_performance() {
     run.stop().unwrap();
     let codes = fs::read(trace).unwrap();
     assert!(!codes.contains(&0x49) && codes.contains(&0x4a));
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+fn start_with_send(config: EngineConfig) -> Result<EngineSession, EngineError> {
+    EngineSession::start_worker(
+        config,
+        pass(1),
+        program(),
+        None,
+        Some(Preparation::LiveRouting(
+            LiveRoutingPreparation::new(
+                "host-test",
+                1,
+                graph_with_send(2, true),
+                5,
+                Default::default(),
+            )
+            .unwrap(),
+        )),
+    )
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn routing_control_handles_every_outcome_and_retries_stale_once() {
+    let private = Private::new().unwrap();
+
+    // Unknown token is refused locally without sending any 0x4c request.
+    let (config, trace) = scripted(&private, "routing-control-pending");
+    let mut run = start_with_send(config).unwrap();
+    assert!(matches!(
+        run.write_mixer_routing_control(1025, MixerRouteControlKind::Send, 0.75),
+        Err(DeliveryError::Unsupported)
+    ));
+    assert!(!fs::read(&trace).unwrap().contains(&0x4c));
+    assert!(
+        run.write_mixer_routing_control(1024, MixerRouteControlKind::Send, 0.75)
+            .is_ok()
+    );
+    assert!(fs::read(&trace).unwrap().contains(&0x4c));
+    run.stop().unwrap();
+
+    let (config, _) = scripted(&private, "routing-control-applied");
+    let mut run = start_with_send(config).unwrap();
+    assert!(
+        run.write_mixer_routing_control(1024, MixerRouteControlKind::Send, 0.75)
+            .is_ok()
+    );
+    run.stop().unwrap();
+
+    let (config, trace) = scripted(&private, "routing-control-stale-once");
+    let mut run = start_with_send(config).unwrap();
+    assert!(
+        run.write_mixer_routing_control(1024, MixerRouteControlKind::Send, 0.75)
+            .is_ok()
+    );
+    let codes = fs::read(&trace).unwrap();
+    let start = codes.iter().position(|&code| code == 0x4c).unwrap();
+    let ops: Vec<_> = codes[start..]
+        .iter()
+        .copied()
+        .filter(|&code| matches!(code, 0x47 | 0x4c))
+        .collect();
+    assert_eq!(ops, [0x4c, 0x47, 0x4c]);
+    run.stop().unwrap();
+
+    let (config, trace) = scripted(&private, "routing-control-stale-twice");
+    let mut run = start_with_send(config).unwrap();
+    assert!(matches!(
+        run.write_mixer_routing_control(1024, MixerRouteControlKind::Send, 0.75),
+        Err(DeliveryError::Fenced)
+    ));
+    let codes = fs::read(&trace).unwrap();
+    let start = codes.iter().position(|&code| code == 0x4c).unwrap();
+    let ops: Vec<_> = codes[start..]
+        .iter()
+        .copied()
+        .filter(|&code| matches!(code, 0x47 | 0x4c))
+        .collect();
+    assert_eq!(ops, [0x4c, 0x47, 0x4c]);
+    run.stop().unwrap();
+
+    for mode in ["routing-control-unsupported", "routing-control-capacity"] {
+        let (config, _) = scripted(&private, mode);
+        let mut run = start_with_send(config).unwrap();
+        assert!(matches!(
+            run.write_mixer_routing_control(1024, MixerRouteControlKind::Send, 0.75),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert!(run.state().unwrap().running);
+        run.stop().unwrap();
+    }
+
+    let (config, trace) = scripted(&private, "routing-control-malformed");
+    let mut run = start_with_send(config).unwrap();
+    assert!(matches!(
+        run.write_mixer_routing_control(1024, MixerRouteControlKind::Send, 0.75),
+        Err(DeliveryError::Unresolved(EngineError::Protocol(_)))
+    ));
+    assert_reaped(&trace);
     fs::remove_dir_all(&private.dir).unwrap();
 }

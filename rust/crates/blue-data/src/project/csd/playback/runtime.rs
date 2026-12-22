@@ -30,6 +30,16 @@ impl ProjectDocument {
     pub fn to_runtime_score_csd(&self, shared: bool) -> Result<RuntimeScoreCsd, CompileError> {
         self.compilable()?.to_runtime_score_csd(shared)
     }
+
+    /// Generate the shared timeline with an explicit metering request.
+    pub fn to_runtime_score_csd_with(
+        &self,
+        shared: bool,
+        metering: bool,
+    ) -> Result<RuntimeScoreCsd, CompileError> {
+        self.compilable()?
+            .to_runtime_score_csd_with(shared, metering)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,16 +55,30 @@ impl BlueData {
     /// The host owns tempo conversion and scheduling. A shared session also
     /// publishes clip targets and maps each voice to the shared clock.
     pub fn to_runtime_score_csd(&self, shared: bool) -> Result<RuntimeScoreCsd, CompileError> {
-        self.runtime_score_csd(if shared {
-            RuntimeScoreProfile::Shared
-        } else {
-            RuntimeScoreProfile::Stock
-        })
+        self.to_runtime_score_csd_with(shared, false)
+    }
+
+    /// Metering follows the ordinary realtime rule: an enabled mixer emits
+    /// the same taps and binding map as `CsdOptions::emit_metering`.
+    pub fn to_runtime_score_csd_with(
+        &self,
+        shared: bool,
+        metering: bool,
+    ) -> Result<RuntimeScoreCsd, CompileError> {
+        self.runtime_score_csd(
+            if shared {
+                RuntimeScoreProfile::Shared
+            } else {
+                RuntimeScoreProfile::Stock
+            },
+            metering,
+        )
     }
 
     fn runtime_score_csd(
         &self,
         profile: RuntimeScoreProfile,
+        metering: bool,
     ) -> Result<RuntimeScoreCsd, CompileError> {
         let shared = profile != RuntimeScoreProfile::Stock;
         let live_only = profile == RuntimeScoreProfile::LiveOnly;
@@ -98,7 +122,7 @@ impl BlueData {
             orchestra::OutputLayout {
                 count,
                 mono_tracks: &Default::default(),
-                emit_metering: false,
+                emit_metering: metering,
             },
             false,
             0.,
@@ -231,6 +255,8 @@ impl BlueData {
         let mut helpers = vec![];
         let mut duration = if shared { -1. } else { 0. };
         instruments.finish_mixer(&mut helpers, &mut duration)?;
+        // The shared startup reuses the ordinary map for the same snapshot.
+        startup.meter_binding_map = instruments.meter_binding_map;
         if let Some(id) = reserved {
             write!(
                 instruments.body,
@@ -304,9 +330,14 @@ impl BlueData {
 impl ProjectDocument {
     /// An empty, parked transport publication with the project's live orchestra.
     pub fn prepare_live_input(&self) -> Result<ScheduledScore, CompileError> {
+        self.prepare_live_input_with(false)
+    }
+
+    /// Park the live-input orchestra with an explicit metering request.
+    pub fn prepare_live_input_with(&self, metering: bool) -> Result<ScheduledScore, CompileError> {
         let prepared = self
             .compilable()?
-            .runtime_score_csd(RuntimeScoreProfile::LiveOnly)?;
+            .runtime_score_csd(RuntimeScoreProfile::LiveOnly, metering)?;
         Ok(ScheduledScore {
             document: self.document_id().into(),
             revision: self.revision(),
@@ -332,7 +363,15 @@ impl ProjectDocument {
     pub fn prepare_live_input_plan(
         &self,
     ) -> Result<(ScheduledScore, crate::project::EnginePlan), CompileError> {
-        let score = self.prepare_live_input()?;
+        self.prepare_live_input_plan_with(false)
+    }
+
+    /// Prepare the live-input plan with an explicit metering request.
+    pub fn prepare_live_input_plan_with(
+        &self,
+        metering: bool,
+    ) -> Result<(ScheduledScore, crate::project::EnginePlan), CompileError> {
+        let score = self.prepare_live_input_with(metering)?;
         let plan = self.bind_live_input_plan(score.startup.clone())?;
         Ok((score, plan))
     }

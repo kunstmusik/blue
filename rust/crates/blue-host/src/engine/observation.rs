@@ -2,6 +2,37 @@
 use super::{EngineError, EngineState, Lifecycle, MeterWindow, StopReason};
 use serde_json::Value;
 
+/// Parse the shared `"1:{outputs}:{keys}"` meter manifest under the same
+/// limits for the ordinary window reader and the shared-session meters.
+/// Returns the output count and the keys in request order.
+pub(super) fn meter_manifest(manifest: &str) -> Result<(usize, Vec<String>), EngineError> {
+    let bad = || EngineError::InvalidInput("Invalid project meter request".into());
+    let (outputs, keys) = manifest
+        .strip_prefix("1:")
+        .and_then(|s| s.split_once(':'))
+        .ok_or_else(bad)?;
+    let outputs = outputs
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=256).contains(n))
+        .ok_or_else(bad)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut request = Vec::new();
+    for key in keys.split(',') {
+        if key.is_empty()
+            || key.len() > 42
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || !seen.insert(key)
+            || seen.len() > 256
+            || seen.len() * outputs > 4096
+        {
+            return Err(bad());
+        }
+        request.push(key.to_owned());
+    }
+    Ok((outputs, request))
+}
+
 #[derive(Default)]
 pub(super) struct Observations {
     active: bool,
@@ -30,29 +61,8 @@ impl Observations {
         let lanes = match manifest {
             None => 0,
             Some(manifest) => {
-                let bad = || EngineError::InvalidInput("Invalid project meter request".into());
-                let (outputs, keys) = manifest
-                    .strip_prefix("1:")
-                    .and_then(|s| s.split_once(':'))
-                    .ok_or_else(bad)?;
-                let outputs = outputs
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|n| (1..=256).contains(n))
-                    .ok_or_else(bad)?;
-                let mut seen = std::collections::HashSet::new();
-                for key in keys.split(',') {
-                    if key.is_empty()
-                        || key.len() > 42
-                        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                        || !seen.insert(key)
-                        || seen.len() > 256
-                        || seen.len() * outputs > 4096
-                    {
-                        return Err(bad());
-                    }
-                }
-                seen.len() * outputs
+                let (outputs, keys) = meter_manifest(manifest)?;
+                keys.len() * outputs
             }
         };
         Ok(Self {

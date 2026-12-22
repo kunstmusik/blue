@@ -27,6 +27,16 @@ impl ProjectDocument {
     /// Derive from this pass's ordinary compilation. Do not rerun a host or
     /// mutate the input needed for fallback if native readiness is refused.
     pub fn prepare_stock_score(&self, plan: &EnginePlan) -> Result<StockScore, CompileError> {
+        self.prepare_stock_score_with(plan, false)
+    }
+
+    /// Derive the stock candidate with an explicit metering request. A
+    /// metered ordinary plan keeps its taps and binding map.
+    pub fn prepare_stock_score_with(
+        &self,
+        plan: &EnginePlan,
+        metering: bool,
+    ) -> Result<StockScore, CompileError> {
         let data = self
             .project()
             .ok_or_else(|| clock_error("No project loaded."))?;
@@ -40,12 +50,13 @@ impl ProjectDocument {
             return Err(clock_error("Stale stock Score compilation."));
         }
         let playback = &plan.playback;
+        let metered = !metering && playback.meter_binding_map.is_some();
         if data.loop_rendering
             || data.score.has_tracks()
             || !plan.controls.is_empty()
             || !playback.parameters.is_empty()
             || playback.mixer_gate_bindings.is_some()
-            || playback.meter_binding_map.is_some()
+            || metered
             || playback.panner_bindings.is_some()
             || !playback.blue_x7_bindings.is_empty()
         {

@@ -1,3 +1,4 @@
+mod meters;
 mod mixer;
 mod pause_audition;
 mod routing;
@@ -70,7 +71,7 @@ fn scripted_peer() {
     .unwrap();
     let context = api.context().unwrap();
     let control = context.test_binder(4, &arguments("BLUE_ENGINE_SCRIPTED_CONTROL"));
-    let _events = context.test_binder(1, &arguments("BLUE_ENGINE_SCRIPTED_PUB"));
+    let events = context.test_binder(1, &arguments("BLUE_ENGINE_SCRIPTED_PUB"));
     let trace_path = PathBuf::from(std::env::var_os("BLUE_ENGINE_SCRIPTED_TRACE").unwrap());
     fs::write(
         trace_path.with_extension("control"),
@@ -89,6 +90,7 @@ fn scripted_peer() {
     let mut pause_audition = pause_audition::Script::default();
     let mut mixer = mixer::Script::default();
     let mut routing = routing::Script::default();
+    let mut meters = meters::Script::default();
     let mut writer = Vec::new();
     let mut bytes = vec![0; 65536];
     loop {
@@ -99,22 +101,47 @@ fn scripted_peer() {
         assert!(n >= 5);
         let code = bytes[0];
         trace.write_all(&[code]).unwrap();
+        // The meter Park scenario drives a Clips session, which the shared
+        // script only recognizes by its own mode prefix.
+        let script_mode = if mode == "meters-park" {
+            "clips-audition-park"
+        } else {
+            mode.as_str()
+        };
         if code == 2 && mode == "lost" {
             loop {
                 thread::sleep(POLL)
             }
         }
         let (status, payload) = match code {
-            9 if mode.starts_with("scheduled-pause") || mode.starts_with("clips-audition-") => {
-                (0, pause_audition::capabilities(&mode))
+            9 if mode == "meters-orchestra" => (
+                0,
+                protocol::CAPABILITIES
+                    .replace(
+                        r#""batch-automations-v1""#,
+                        r#""batch-automations-v1","runtime-score-shared-v1","live-orchestra-v1""#,
+                    )
+                    .into_bytes(),
+            ),
+            0x50 if mode == "meters-orchestra" => (
+                0,
+                meters::orchestra_status(&bytes[5..n], pause_audition.revision()),
+            ),
+            9 if mode.starts_with("scheduled-pause")
+                || mode.starts_with("clips-audition-")
+                || mode.starts_with("meters-") =>
+            {
+                (0, pause_audition::capabilities(script_mode))
             }
             0x36..=0x38 | 0x65..=0x67
-                if mode.starts_with("scheduled-pause") || mode.starts_with("clips-audition-") =>
+                if mode.starts_with("scheduled-pause")
+                    || mode.starts_with("clips-audition-")
+                    || mode.starts_with("meters-") =>
             {
-                (0, pause_audition.reply(&mode, code, &bytes[5..n]))
+                (0, pause_audition.reply(script_mode, code, &bytes[5..n]))
             }
             9 if mode.starts_with("routing-") => (0, routing::capabilities(&mode)),
-            0x47..=0x4b if mode.starts_with("routing-") => {
+            0x47..=0x4c if mode.starts_with("routing-") => {
                 (0, routing.reply(&mode, code, &bytes[5..n]))
             }
             9 if mode.starts_with("mixer-") => (0, mixer::capabilities(mode != "mixer-old")),
@@ -315,6 +342,11 @@ fn scripted_peer() {
         reply.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         reply.extend_from_slice(&payload);
         assert!(control.send(&reply).unwrap());
+        // The SUB connection is asynchronous, so meter frames are published
+        // on every request rather than once.
+        if mode.starts_with("meters-") {
+            meters.publish(&mode, pause_audition.playing(), &events);
+        }
     }
 }
 

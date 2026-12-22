@@ -1,19 +1,21 @@
 //! The launcher uses the same Player run and exclusive project-engine lock
 //! as Score playback. GPUI submits intents; this worker owns all engine I/O.
-use super::{Endpoint, Observation, Request, Run, SharedRequest, spawn_worker};
+use super::{Endpoint, Metering, Observation, Request, Run, SharedRequest, spawn_worker};
 use crate::{
     engine::{
-        Log, MeterLayout, Player, capture,
+        Log, MeterLayout, MeterPass, Player, capture,
         input::{LiveTargets, Performer, Port},
         next_run,
         runtime::Runtime,
     },
     project::SharedScore,
 };
-use blue_data::project::{EngineLiveState, EnginePlan, PreparedClipScore, ProjectDocument};
+use blue_data::project::{
+    EngineLiveState, EnginePlan, MeterBindingMap, PreparedClipScore, ProjectDocument,
+};
 use blue_host::engine::{
     ClipChange, ClipEntry, ClipGrid, ClipResultCode, ClipSessionState, ClipSource, ClipTicket,
-    DeliveryError, EngineConfig, EngineError, EngineSession, ScheduledTransport,
+    DeliveryError, EngineConfig, EngineError, EngineSession, EngineState, ScheduledTransport,
 };
 use gpui_kit::Context;
 use std::{
@@ -140,6 +142,9 @@ struct Startup {
     document: ProjectDocument,
     directory: Option<PathBuf>,
     ordinary: Option<Request>,
+    /// The metering decision of the ordinary plan, kept by every shared
+    /// startup of this run.
+    metering: bool,
     log: Log,
     #[cfg(test)]
     capture_path: Option<PathBuf>,
@@ -493,6 +498,7 @@ impl Player {
         self.reset_messages();
         let startup = Startup {
             runtime: Runtime::capture(crate::settings::runtime_preferences(cx)),
+            metering: crate::project::metering_requested(&document),
             document,
             directory: cwd.map(Path::to_owned),
             ordinary: None,
@@ -548,8 +554,9 @@ impl Player {
             cx.notify();
             return;
         }
-        if meters.is_some()
-            || !plan.controls.is_empty()
+        // Metering alone keeps the shared launcher. It reads the advisory
+        // meter topic instead of the ordinary meter request.
+        if !plan.controls.is_empty()
             || plan.playback.mixer_gate_bindings.is_some()
             || plan.playback.panner_bindings.is_some()
             || bindings
@@ -562,10 +569,12 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
+        let metering = meters.is_some();
         let (ordinary, live) =
             self.plan_request(plan, bindings, cwd, looping, meters, runtime.clone());
         let startup = Startup {
             runtime,
+            metering,
             document,
             directory: cwd.map(Path::to_owned),
             ordinary: Some(ordinary),
@@ -683,19 +692,22 @@ impl Startup {
         #[cfg(not(test))]
         let null_capture = false;
         let attempt = (|| {
-            let clips = self.document.prepare_clip_score();
+            let clips = self.document.prepare_clip_score_with(self.metering);
             if clips.is_err()
                 && published
                     .lock()
                     .map_err(|_| "Input observation failed.")?
                     .powered
             {
-                let (score, live_plan) = match self.document.prepare_scheduled_score() {
+                let (score, live_plan) = match self
+                    .document
+                    .prepare_scheduled_score_with(self.metering)
+                {
                     Ok(score) => (score, None),
                     Err(reason) => {
                         let (score, plan) = self
                             .document
-                            .prepare_live_input_plan()
+                            .prepare_live_input_plan_with(self.metering)
                             .map_err(|error| LauncherError::Unavailable(error.to_string()))?;
                         capture(
                             format!("Score join unavailable ({reason}). Powering input only.\n")
@@ -710,11 +722,21 @@ impl Startup {
                 // a launcher. Publish its qualified events without inventing a
                 // Track or Clip. A backend without Clip feedback can still
                 // power input through its original scheduled procedure.
+                // The session's startup declares the meter channels, so its
+                // binding map is the layout the shared pass reads.
+                let meters = self.shared_pass(score.startup.meter_binding_map.as_ref(), run);
                 let endpoint = Endpoint::open(&self.runtime, &token, null_capture)?;
                 let configure = || {
-                    let config = endpoint.configure(token.clone(), self.directory.clone(), None);
+                    let mut config =
+                        endpoint.configure(token.clone(), self.directory.clone(), None);
+                    config.shared_meters = meters.as_ref().map(|pass| pass.manifest().to_owned());
                     #[cfg(test)]
-                    let config = capture_config(config, self.capture_path.clone());
+                    let config = {
+                        let mut config = config;
+                        config.capture_path = self.capture_path.clone();
+                        config.paced_capture = config.capture_path.is_some();
+                        config
+                    };
                     config
                 };
                 if !live_only && !self.document.has_launch_items() {
@@ -723,7 +745,13 @@ impl Startup {
                         .saved_loop(&self.document)
                         .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
                     let attempt = perform(
-                        (prepared, saved),
+                        (
+                            prepared,
+                            saved,
+                            meters
+                                .clone()
+                                .map(|pass| Pass::new(pass, observation.clone())),
+                        ),
                         configure(),
                         run,
                         &pending,
@@ -753,6 +781,7 @@ impl Startup {
                     run,
                 )
                 .map_err(|e| e.to_string())?;
+                let mut meters = meters.map(|pass| Pass::new(pass, observation.clone()));
                 let mut live_delivery = live_bundle.map(|(plan, state, queue)| {
                     if let Ok(mut slot) = live_ready.lock() {
                         *slot = Some((plan.clone(), state, queue.clone()));
@@ -773,9 +802,14 @@ impl Startup {
                     Performer::new(port)
                 };
                 while !token.load(Ordering::Acquire) {
-                    let state = session.state().map_err(|e| e.to_string())?;
+                    let mut state = session.state().map_err(|e| e.to_string())?;
                     if !state.output.is_empty() {
                         capture(state.output.as_slice(), self.log.clone());
+                    }
+                    // A live-input session has no transport and renders
+                    // for its whole life.
+                    if let Some(pass) = &mut meters {
+                        pass.observe_input(&mut state, &self.log);
                     }
                     if !state.running {
                         return Err("Project Audio stopped unexpectedly.".into());
@@ -822,18 +856,27 @@ impl Startup {
                     ));
                 }
             }
-            let config = Endpoint::open(&self.runtime, &token, null_capture)?.configure(
-                token.clone(),
-                self.directory.clone(),
-                None,
-            );
-            #[cfg(test)]
-            let config = capture_config(config, self.capture_path.clone());
+            // The session's startup declares the meter channels, so its
+            // binding map is the layout the shared pass reads.
+            let meters = self.shared_pass(score.startup.meter_binding_map.as_ref(), run);
+            let config =
+                {
+                    let mut config = Endpoint::open(&self.runtime, &token, null_capture)?
+                        .configure(token.clone(), self.directory.clone(), None);
+                    config.shared_meters = meters.as_ref().map(|pass| pass.manifest().to_owned());
+                    #[cfg(test)]
+                    let config = capture_config(config, self.capture_path.clone());
+                    config
+                };
             let saved = score
                 .saved_loop(&self.document)
                 .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
             perform(
-                (score, saved),
+                (
+                    score,
+                    saved,
+                    meters.map(|pass| Pass::new(pass, observation.clone())),
+                ),
                 config,
                 run,
                 &pending,
@@ -855,10 +898,102 @@ impl Startup {
                     .lock()
                     .map_err(|_| "Clip observation failed")?
                     .ordinary = true;
+                // The ordinary pass owns the run's meters from here on.
+                observation
+                    .lock()
+                    .map_err(|_| "Playback observation failed")?
+                    .meters = Metering::active(ordinary.meters.clone());
                 ordinary.perform(token, pause, observation)
             }
             (Err(error), _) => Err(error.message()),
         }
+    }
+}
+
+impl Startup {
+    /// The session's startup declares the meter channels, so its binding map
+    /// is the layout the shared pass reads.
+    fn shared_pass(&self, bindings: Option<&MeterBindingMap>, run: u64) -> Option<MeterPass> {
+        if !self.metering {
+            return None;
+        }
+        crate::project::meter_layout(
+            self.document.document_id().into(),
+            self.document.revision(),
+            &self.document,
+            bindings?,
+        )
+        .map(|layout| MeterPass::new(layout, run))
+    }
+}
+
+/// The shared meter pass of one launcher session. The engine renders for the
+/// whole session, so the pass stays live while input is powered or a Clip
+/// track sounds. A parked unpowered session shows no readings, and a new
+/// Score stint never inherits the readings of the one before it.
+struct Pass {
+    current: MeterPass,
+    /// The native run of the last Score stint this pass reported.
+    stint: Option<u64>,
+    /// True after Stop/Park cleared this pass to `Idle`.
+    idle: bool,
+    observation: Arc<Mutex<Observation>>,
+}
+
+impl Pass {
+    fn new(current: MeterPass, observation: Arc<Mutex<Observation>>) -> Self {
+        Self {
+            current,
+            stint: None,
+            idle: false,
+            observation,
+        }
+    }
+
+    /// Apply one Clip observation. The host reports no readings for a
+    /// session that renders nothing, so the run shows none either. Returns
+    /// the pass that receives this observation's readings.
+    fn observe(&mut self, state: &ClipSessionState, powered: bool) -> Option<MeterPass> {
+        if !state.reports_meters(powered) {
+            self.idle = self.stint.is_some() || self.idle;
+            self.current.invalidate();
+            self.show(Metering::Idle);
+            return None;
+        }
+        if self.idle || self.stint.is_some_and(|stint| stint != state.run_token) {
+            self.current.invalidate();
+            if let Some(next) = self.current.next() {
+                self.current = next;
+            }
+            self.idle = false;
+        }
+        self.stint = Some(state.run_token);
+        self.show(Metering::Active(self.current.clone()));
+        Some(self.current.clone())
+    }
+
+    /// A live-input session has no transport. It shows its pass until it ends.
+    fn observe_input(&mut self, state: &mut EngineState, log: &Log) {
+        self.show(Metering::Active(self.current.clone()));
+        super::publish_meters(
+            &self.current,
+            state.meters.take(),
+            state.meters_unavailable,
+            log,
+        );
+    }
+
+    fn show(&self, meters: Metering) {
+        if let Ok(mut observation) = self.observation.lock() {
+            observation.meters = meters;
+        }
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        self.current.invalidate();
+        self.show(Metering::Idle);
     }
 }
 
@@ -923,7 +1058,7 @@ fn powered_admission(
 }
 
 fn perform(
-    (score, saved_loop): (PreparedClipScore, Option<(f64, f64)>),
+    (score, saved_loop, mut meters): (PreparedClipScore, Option<(f64, f64)>, Option<Pass>),
     config: EngineConfig,
     run: u64,
     pending: &Receiver<Job>,
@@ -979,13 +1114,18 @@ fn perform(
     let mut score_first = false;
     let mut confirmation = None;
     while !cancelled.load(Ordering::Acquire) {
-        let state = match session.clips_state() {
+        let mut state = match session.clips_state() {
             Ok(state) => state,
             Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
             Err(error) => return Err(error.to_string().into()),
         };
         if !state.output.is_empty() {
             capture(state.output.as_slice(), log.clone());
+        }
+        if let Some(pass) = &mut meters
+            && let Some(current) = pass.observe(&state, status.powered)
+        {
+            super::publish_meters(&current, state.meters.take(), state.meters_unavailable, log);
         }
         if let Some(input) = &mut input {
             input.pump(&mut session, log)?;
@@ -1415,6 +1555,8 @@ pub(super) fn test_handle(
         results: vec![],
         effects: vec![],
         output: vec![],
+        meters: None,
+        meters_unavailable: false,
     }));
     let published = handle.published.clone();
     *published.lock().unwrap() = handle.latest.clone();
@@ -1471,6 +1613,8 @@ mod tests {
             results: vec![],
             effects: vec![],
             output: vec![],
+            meters: None,
+            meters_unavailable: false,
         }));
     }
 
@@ -1724,7 +1868,7 @@ mod tests {
         let run = handle.latest.run;
         let worker = spawn_worker("test-clip-launcher", Arc::default(), move || {
             perform(
-                (score, None),
+                (score, None, None),
                 config,
                 run,
                 &pending,
@@ -1808,6 +1952,7 @@ mod tests {
             document: doc,
             directory: Some(directory.path().into()),
             ordinary: Some(request),
+            metering: false,
             log: log.clone(),
             capture_path: Some(path.clone()),
         };
@@ -1834,5 +1979,139 @@ mod tests {
                 .iter()
                 .any(|sample| f64::from_le_bytes(*sample).abs() > 0.1)
         );
+    }
+
+    #[test]
+    fn pass_rotates_on_replay_and_clears_to_idle_on_park_completion_and_drop() {
+        let layout = MeterLayout::new(
+            "doc".into(),
+            1,
+            2,
+            vec![crate::engine::MeterStrip {
+                csd_key: "0".into(),
+                strip_id: "master".into(),
+            }],
+        )
+        .unwrap();
+        let observation = Arc::new(Mutex::new(Observation::default()));
+        let mut pass = Pass::new(MeterPass::new(layout, 7), observation.clone());
+        let state = |transport, run_token| ClipSessionState {
+            frame: 0,
+            run_token,
+            beat: 0.,
+            pass: 0,
+            applied_revision: 1,
+            sample_rate: 48_000.,
+            ksmps: 64,
+            transport,
+            score_participating: transport == ScheduledTransport::Playing,
+            audition_active: false,
+            loop_range: None,
+            tracks: vec![],
+            results: vec![],
+            effects: vec![],
+            output: vec![],
+            meters: None,
+            meters_unavailable: false,
+        };
+        let window = |seq| blue_host::engine::MeterWindow {
+            sequence: seq,
+            lanes: vec![[0.2, 0.4, 0.4], [0.2, 0.4, 0.4]],
+        };
+
+        // First active stint binds pass 1 and publishes readings.
+        let first = pass
+            .observe(&state(ScheduledTransport::Playing, 1), false)
+            .unwrap();
+        first.publish(window(1)).unwrap();
+        let first_id = match first.consume() {
+            crate::engine::MeterObservation::Data(frame) => frame.pass,
+            other => panic!("expected data frame, got {other:?}"),
+        };
+        assert_eq!(first_id.pass, 1);
+
+        // Stop/Park on an unpowered silent session invalidates and clears to Idle.
+        assert!(
+            pass.observe(&state(ScheduledTransport::Parked, 1), false)
+                .is_none()
+        );
+        assert!(matches!(observation.lock().unwrap().meters, Metering::Idle));
+        assert!(matches!(
+            first.consume(),
+            crate::engine::MeterObservation::Unavailable { .. }
+        ));
+
+        // Replay rotates to pass 2 so no reading from pass 1 can reappear.
+        let second = pass
+            .observe(&state(ScheduledTransport::Playing, 2), false)
+            .unwrap();
+        let second_id = match second.consume() {
+            crate::engine::MeterObservation::Unavailable { pass, .. } => pass,
+            other => panic!("expected unavailable new pass, got {other:?}"),
+        };
+        assert_eq!(second_id.pass, 2);
+
+        // Completion also retires to Idle.
+        assert!(
+            pass.observe(&state(ScheduledTransport::Completed, 2), false)
+                .is_none()
+        );
+        assert!(matches!(observation.lock().unwrap().meters, Metering::Idle));
+
+        // Powered live-input session stays Active across Parked and rotates on new run_token.
+        let powered = pass
+            .observe(&state(ScheduledTransport::Parked, 3), true)
+            .unwrap();
+        let powered_id = match powered.consume() {
+            crate::engine::MeterObservation::Unavailable { pass, .. } => pass,
+            other => panic!("expected unavailable powered pass, got {other:?}"),
+        };
+        assert_eq!(powered_id.pass, 3);
+        powered.publish(window(2)).unwrap();
+        let replayed = pass
+            .observe(&state(ScheduledTransport::Playing, 4), true)
+            .unwrap();
+        let replayed_id = match replayed.consume() {
+            crate::engine::MeterObservation::Unavailable { pass, .. } => pass,
+            other => panic!("expected rotated pass on replay, got {other:?}"),
+        };
+        assert_eq!(replayed_id.pass, 4);
+
+        // Live-only input observation publishes and invalidates defects.
+        let mut live_state = EngineState {
+            lifecycle: blue_host::engine::Lifecycle::Running,
+            stop_reason: blue_host::engine::StopReason::None,
+            engine_created: true,
+            running: true,
+            sample_frames: 64,
+            sample_rate: 48_000.,
+            ksmps: 64,
+            sequence: 1,
+            last_error: String::new(),
+            pass_id: Some(1),
+            csound_errors: None,
+            meters: Some(window(3)),
+            meters_unavailable: false,
+            output: Vec::new(),
+        };
+        pass.observe_input(&mut live_state, &Log::default());
+        assert!(matches!(
+            replayed.consume(),
+            crate::engine::MeterObservation::Data(frame) if frame.sequence == 3
+        ));
+        live_state.meters_unavailable = true;
+        pass.observe_input(&mut live_state, &Log::default());
+        assert!(matches!(
+            replayed.consume(),
+            crate::engine::MeterObservation::Unavailable { .. }
+        ));
+
+        // Teardown (Drop) invalidates and clears observation to Idle.
+        drop(pass);
+        assert!(matches!(observation.lock().unwrap().meters, Metering::Idle));
+        assert!(matches!(
+            replayed.consume(),
+            crate::engine::MeterObservation::Unavailable { .. }
+        ));
     }
 }

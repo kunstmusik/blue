@@ -6,6 +6,7 @@ mod automation;
 mod clips;
 mod delivery;
 mod managed_input;
+mod meters;
 mod mixer;
 pub(super) use mixer::{
     Startup as LiveMixerPreparation, routing::Startup as LiveRoutingPreparation,
@@ -420,6 +421,8 @@ struct Peer<'a> {
     sequence: u64,
     event_sequence: u64,
     observations: super::observation::Observations,
+    meters: meters::Meters,
+    meter_buffer: Vec<u8>,
 }
 
 impl<'a> Peer<'a> {
@@ -471,6 +474,8 @@ impl<'a> Peer<'a> {
             sequence: 0,
             event_sequence: 0,
             observations: Default::default(),
+            meters: Default::default(),
+            meter_buffer: vec![0; meters::INITIAL_BUFFER],
         })
     }
 
@@ -573,8 +578,34 @@ impl<'a> Peer<'a> {
             let Some(topic_len) = self.events.recv(&mut topic)? else {
                 break;
             };
+            let meters = match &topic[..topic_len] {
+                topic if topic == protocol::TOPIC => false,
+                topic if topic == protocol::METERS_TOPIC => true,
+                _ => return Err(EngineError::Protocol("unexpected event topic")),
+            };
             if !self.events.more()? {
                 return Err(EngineError::Protocol("missing event payload"));
+            }
+            if meters {
+                // A frame larger than the buffer is consumed and retired;
+                // libzmq reports its original size so the buffer can grow.
+                let size = self
+                    .events
+                    .recv_meter(&mut self.meter_buffer)?
+                    .ok_or(EngineError::Protocol("missing event payload"))?;
+                if self.events.more()? {
+                    return Err(EngineError::Protocol("unexpected event frames"));
+                }
+                if meters::grow_buffer(&mut self.meter_buffer, size) {
+                    // The consumed frame was incomplete, so its readings and
+                    // any pending window retire like any other defect.
+                    self.meters.unreadable();
+                } else {
+                    // A well-framed but unusable frame can never invalidate
+                    // the pass; it only retires the shared readings.
+                    self.meters.publish(&self.meter_buffer[..size]);
+                }
+                continue;
             }
             let len = self
                 .events
@@ -597,6 +628,19 @@ impl<'a> Peer<'a> {
         preparation: Option<Preparation>,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
+        // One pass reads meters through one path.
+        if let Some(manifest) = &config.shared_meters {
+            if config
+                .project
+                .as_ref()
+                .is_some_and(|output| output.meter_manifest.is_some())
+            {
+                return Err(EngineError::InvalidInput(
+                    "A pass cannot read ordinary and shared meters together".into(),
+                ));
+            }
+            self.meters.configure(manifest)?;
+        }
         let mut expected = protocol::LAUNCH_QUERY.to_vec();
         expected.push(b':');
         expected.extend_from_slice(self.private.name.as_bytes());
@@ -847,7 +891,11 @@ impl<'a> Peer<'a> {
             let command = match input.recv_timeout(POLL) {
                 Ok(command) => command,
                 Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    // The session ends; no reading outlives this worker.
+                    self.meters.retire();
+                    return Ok(());
+                }
             };
             let deadline = Instant::now() + self.deadline;
             let (action, answer) = match command {
@@ -968,6 +1016,7 @@ impl<'a> Peer<'a> {
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {
+                        self.meters.retire();
                         return Ok(());
                     }
                     continue;
@@ -1003,6 +1052,15 @@ impl<'a> Peer<'a> {
                 }
                 Command::PublishRouting(revision, desired, edit, answer) => {
                     let result = self.publish_routing(revision, edit, &desired, deadline);
+                    let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if retire {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Command::WriteMixerRoutingControl(token, kind, value, answer) => {
+                    let result = self.write_mixer_routing_control(token, kind, value, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {
@@ -1052,6 +1110,13 @@ impl<'a> Peer<'a> {
                             self.observations.disable_meters();
                             state.meters_unavailable = true;
                         }
+                    } else {
+                        // A shared session has no meter request to send. The
+                        // live-input session is observed through this state,
+                        // so it reads the shared frames like every other.
+                        let (meters, meters_unavailable) = self.meters.take();
+                        state.meters = meters;
+                        state.meters_unavailable = meters_unavailable;
                     }
                     Ok(state)
                 }
@@ -1074,6 +1139,7 @@ impl<'a> Peer<'a> {
                     self.stop_stock(deadline)?;
                     self.stop_track_media(deadline)?;
                     self.stop_scheduled(deadline)?;
+                    self.meters.retire();
                     let state = self.state(deadline)?;
                     let _ = answer.send(Ok(state));
                     return Ok(());

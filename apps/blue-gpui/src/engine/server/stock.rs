@@ -1,15 +1,9 @@
 //! Observe one stock Score pass. The host owns the publication and Play proofs.
-use super::{
-    Log, Observation, OrdinaryPauseCommand, PauseEndpoint, capture, finish_pause_state,
-    set_pause_available,
-};
+use super::{OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pause_available};
 use blue_host::engine::{EngineError, EngineSession, Lifecycle, ScheduledTransport, StopReason};
 use std::{
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::TryRecvError,
-    },
+    sync::atomic::{AtomicBool, Ordering},
+    sync::mpsc::TryRecvError,
     thread,
     time::Duration,
 };
@@ -18,10 +12,15 @@ pub(super) fn perform(
     mut session: EngineSession,
     revision: u32,
     cancelled: &AtomicBool,
-    pause: Option<&PauseEndpoint>,
-    current: &Mutex<Observation>,
-    log: &Log,
+    reporting: Reporting<'_>,
 ) -> Result<(), String> {
+    let Reporting {
+        pause,
+        current,
+        log,
+        ..
+    } = &reporting;
+    let log = (*log).clone();
     let failed = |error| format!("Shared stock Score failed. {error} Play again.");
     if cancelled.load(Ordering::Acquire) {
         return Ok(());
@@ -29,6 +28,7 @@ pub(super) fn perform(
     let mut snapshot = session
         .play_stock()
         .map_err(|error| failed(error.to_string()))?;
+    reporting.publish_meters(snapshot.meters.take(), snapshot.meters_unavailable);
     if let Some((_, published)) = pause
         && snapshot.transport == ScheduledTransport::Playing
     {
@@ -43,6 +43,7 @@ pub(super) fn perform(
         if !snapshot.output.is_empty() {
             capture(snapshot.output.as_slice(), log.clone());
         }
+        reporting.publish_meters(snapshot.meters.take(), snapshot.meters_unavailable);
         if snapshot.applied_revision != revision || snapshot.requested_revision != revision {
             return Err(failed("The active revision changed.".into()));
         }

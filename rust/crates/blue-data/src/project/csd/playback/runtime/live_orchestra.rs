@@ -31,6 +31,9 @@ pub struct LiveOrchestraPlan {
     score: ScheduledScore,
     declaration: Range<usize>,
     dependency_declaration: Range<usize>,
+    /// The metering request this plan was prepared with. A replacement is
+    /// only ever compared with a candidate of the same decision.
+    metering: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,8 +47,17 @@ struct BuilderDependencies {
 
 impl ProjectDocument {
     pub fn prepare_live_orchestra(&self) -> Result<LiveOrchestraPlan, CompileError> {
+        self.prepare_live_orchestra_with(false)
+    }
+
+    /// Prepare the live Orchestra with the same metering decision the shared
+    /// startup and every later replacement must keep.
+    pub fn prepare_live_orchestra_with(
+        &self,
+        metering: bool,
+    ) -> Result<LiveOrchestraPlan, CompileError> {
         let (owner, authored) = self.live_orchestra_owner()?;
-        let score = self.prepare_scheduled_score()?;
+        let score = self.prepare_scheduled_score_with(metering)?;
         let builder = if authored.kind == BSB {
             Some(BuilderDependencies {
                 // A literal widget value may appear only inside the voice
@@ -106,6 +118,7 @@ impl ProjectDocument {
             score,
             declaration,
             dependency_declaration,
+            metering,
         })
     }
 
@@ -184,7 +197,7 @@ impl LiveOrchestraPlan {
         // Changing only the display name is not a DSP dependency. Keep the
         // original name in the detached engine signature for note moves.
         current.instrument.name.clone_from(&self.authored_name);
-        let score = snapshot.prepare_live_orchestra()?;
+        let score = snapshot.prepare_live_orchestra_with(self.metering)?;
         self.check_fixed_program(&score)?;
         Ok(score.score)
     }
@@ -213,7 +226,9 @@ impl LiveOrchestraPlan {
     }
 
     fn check_fixed_program(&self, candidate: &Self) -> Result<(), CompileError> {
-        if self.owner != candidate.owner
+        // A metered startup never compares against an unmetered one.
+        if self.metering != candidate.metering
+            || self.owner != candidate.owner
             || self.target != candidate.target
             || self.builder != candidate.builder
             || !equal_outside(

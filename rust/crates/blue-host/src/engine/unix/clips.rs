@@ -606,6 +606,7 @@ impl Peer<'_> {
                     let tail = &self.child.tail;
                     let output = tail[tail.len() - self.child.pending..].to_vec();
                     self.child.pending = 0;
+                    let (meters, meters_unavailable) = self.meters.take();
                     return Ok(ClipSessionState {
                         frame: tx_snap.frame,
                         run_token: tx_snap.run,
@@ -622,6 +623,8 @@ impl Peer<'_> {
                         results: Vec::new(),
                         effects: Vec::new(),
                         output,
+                        meters,
+                        meters_unavailable,
                     });
                 }
                 // Natural completion parks in TxMode::Parked where auditionOwnsTransport() is still true.
@@ -644,6 +647,20 @@ impl Peer<'_> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
+        // A frame published just before a park can still be queued on the
+        // subscriber, so only a session that still renders may report it.
+        let sounding = snapshot
+            .clip_tracks
+            .iter()
+            .any(|track| track.source != ClipSource::Stopped);
+        if !ClipSessionState::meters_reporting(
+            snapshot.transport,
+            self.managed_input.is_some(),
+            sounding,
+        ) {
+            self.meters.retire();
+        }
+        let (meters, meters_unavailable) = self.meters.take();
         Ok(ClipSessionState {
             frame: snapshot.frame,
             run_token: snapshot.run,
@@ -672,6 +689,8 @@ impl Peer<'_> {
                 })
                 .collect(),
             output,
+            meters,
+            meters_unavailable,
         })
     }
 
@@ -683,8 +702,16 @@ impl Peer<'_> {
         let Some(mut session) = self.clips.take() else {
             return Err(DeliveryError::Unsupported);
         };
+        // A parked or stopped transport must never report earlier readings.
+        let retiring = matches!(
+            action,
+            ClipAction::Park(_) | ClipAction::StopAll(_) | ClipAction::Stop
+        );
         let result = self.submit_clip_command(&mut session, action, deadline);
         self.clips = Some(session);
+        if retiring {
+            self.meters.retire();
+        }
         result
     }
 

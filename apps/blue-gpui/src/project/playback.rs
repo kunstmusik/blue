@@ -63,9 +63,7 @@ pub(crate) enum SharedScore {
 
 impl PlaybackSnapshot {
     pub(super) fn metering_requested(document: &ProjectDocument) -> bool {
-        document
-            .realtime_meter_dimensions()
-            .is_some_and(|(strips, outputs)| meter_layout_supported(strips, outputs))
+        metering_requested(document)
     }
 
     pub(crate) fn has_host(&self) -> bool {
@@ -129,12 +127,15 @@ impl PlaybackSnapshot {
                         .ok_or("Cannot bind the requested Mixer meters to this playback.")?,
                 );
             }
-            if !completion.scope.looping()
-                && !emit_metering
-                && !host.cancelled.load(Ordering::Acquire)
-            {
-                completion.shared_score =
-                    prepare_shared_score(&document, &plan, &host, host_granted, runtime)?;
+            if !completion.scope.looping() && !host.cancelled.load(Ordering::Acquire) {
+                completion.shared_score = prepare_shared_score(
+                    &document,
+                    &plan,
+                    &host,
+                    host_granted,
+                    runtime,
+                    emit_metering,
+                )?;
             }
             if !completion.scope.looping()
                 && completion.shared_score.is_none()
@@ -151,25 +152,28 @@ impl PlaybackSnapshot {
     }
 }
 
+/// `metering` is the ordinary plan's decision. A shared candidate and the
+/// plan it may replace must carry the same taps and binding map.
 fn prepare_shared_score(
     document: &ProjectDocument,
     plan: &Arc<EnginePlan>,
     host: &Options,
     host_granted: bool,
     runtime: &crate::engine::runtime::Runtime,
+    metering: bool,
 ) -> Result<Option<SharedScore>, String> {
-    if let Ok(orchestra) = document.prepare_live_orchestra() {
+    if let Ok(orchestra) = document.prepare_live_orchestra_with(metering) {
         return Ok(Some(SharedScore::Scheduled(
             orchestra.score().clone(),
             Some(Box::new(orchestra)),
         )));
     }
-    if let Ok(score) = document.prepare_scheduled_score() {
+    if let Ok(score) = document.prepare_scheduled_score_with(metering) {
         return Ok(Some(SharedScore::Scheduled(score, None)));
     }
     if !host_granted {
         return Ok(document
-            .prepare_stock_score(plan)
+            .prepare_stock_score_with(plan, metering)
             .ok()
             .map(SharedScore::Stock));
     }
@@ -187,7 +191,7 @@ fn prepare_shared_score(
     let paths = engine
         .as_ref()
         .map(|(exe, library)| (exe.as_path(), library.as_deref()));
-    match blue_host::prepare_track_media_with_runtime(document, host, paths, plan) {
+    match blue_host::prepare_track_media_with_runtime(document, host, paths, plan, metering) {
         Ok(media) if media.matches_plan(plan) => {
             Ok(Some(SharedScore::TrackMedia(media, plan.clone())))
         }
@@ -204,6 +208,31 @@ fn prepare_shared_score(
 
 fn bind_meter_layout(
     scope: &PlaybackScope,
+    document: &ProjectDocument,
+    bindings: &MeterBindingMap,
+) -> Option<MeterLayout> {
+    meter_layout(
+        scope.transport.document.clone(),
+        scope.transport.revision,
+        document,
+        bindings,
+    )
+}
+
+/// Whether the project asks for Mixer meters. One rule admits the ordinary
+/// layout and every shared session of the same snapshot.
+pub(crate) fn metering_requested(document: &ProjectDocument) -> bool {
+    document
+        .realtime_meter_dimensions()
+        .is_some_and(|(strips, outputs)| meter_layout_supported(strips, outputs))
+}
+
+/// The ordinary layout is also the shared layout: it names the playback
+/// snapshot `document` and `revision` describe, so a report can never be
+/// attributed to another project or revision.
+pub(crate) fn meter_layout(
+    document_id: String,
+    revision: u32,
     document: &ProjectDocument,
     bindings: &MeterBindingMap,
 ) -> Option<MeterLayout> {
@@ -229,12 +258,7 @@ fn bind_meter_layout(
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    MeterLayout::new(
-        scope.transport.document.clone(),
-        scope.transport.revision,
-        outputs,
-        strips,
-    )
+    MeterLayout::new(document_id, revision, outputs, strips)
 }
 
 #[cfg(test)]
@@ -280,13 +304,13 @@ mod tests {
                 .unwrap(),
         );
         assert!(matches!(
-            prepare_shared_score(&doc, &plan, &options, true, &Default::default()),
+            prepare_shared_score(&doc, &plan, &options, true, &Default::default(), false),
             Ok(Some(SharedScore::TrackMedia(..)))
         ));
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink("b.wav", &link).unwrap();
         assert!(
-            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default()),Err(message) if message.contains("changed between"))
+            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default(), false),Err(message) if message.contains("changed between"))
         );
         // If the new recording also violates reader eligibility, an
         // Ineligible result would play the stale ordinary plan.
@@ -301,7 +325,7 @@ mod tests {
             Err(TrackMediaPreparationError::Ineligible(_))
         ));
         assert!(
-            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default()),Err(message) if message.contains("changed between"))
+            matches!(prepare_shared_score(&doc,&plan,&options,true,&Default::default(), false),Err(message) if message.contains("changed between"))
         );
     }
 
