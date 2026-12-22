@@ -25,6 +25,9 @@ pub(super) struct Session {
     last_frame: u64,
     rate: f64,
     quantum: u32,
+    paused: bool,
+    paused_at: Option<u64>,
+    paused_frames: u64,
 }
 
 impl Peer<'_> {
@@ -184,6 +187,9 @@ impl Peer<'_> {
                 .map_or(last_record, |(sequence, _)| *sequence),
             rate,
             quantum,
+            paused: false,
+            paused_at: None,
+            paused_frames: 0,
         });
         Ok(())
     }
@@ -219,8 +225,8 @@ impl Peer<'_> {
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         let state = ScheduledState {
-            frame: snapshot.frame,
-            origin_frame: session.anchor,
+            frame: session.paused_at.unwrap_or(snapshot.frame),
+            origin_frame: session.anchor.saturating_add(session.paused_frames),
             run_token: snapshot.run,
             beat: snapshot.beat,
             pass: snapshot.pass,
@@ -234,6 +240,258 @@ impl Peer<'_> {
         };
         self.scheduled = Some(session);
         Ok(state)
+    }
+
+    pub(super) fn pause_scheduled(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<ScheduledState, EngineError> {
+        self.control_scheduled(Control::Pause, deadline)
+    }
+
+    pub(super) fn resume_scheduled(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<ScheduledState, EngineError> {
+        self.control_scheduled(Control::Resume, deadline)
+    }
+
+    fn control_scheduled(
+        &mut self,
+        action: Control,
+        deadline: Instant,
+    ) -> Result<ScheduledState, EngineError> {
+        let mut session = self
+            .scheduled
+            .take()
+            .ok_or(EngineError::UnsupportedCapability(
+                "This pass has no shared Score transport",
+            ))?;
+        let result = self.apply_scheduled_control(&mut session, action, deadline);
+        self.scheduled = Some(session);
+        result
+    }
+
+    fn apply_scheduled_control(
+        &mut self,
+        session: &mut Session,
+        action: Control,
+        deadline: Instant,
+    ) -> Result<ScheduledState, EngineError> {
+        let before = self.shared_read(session.owner, session.last_record, deadline)?;
+        session.observe(&before)?;
+        let revision = wire_revision(session.score.revision);
+        expect_revision(before.accepted == revision && before.applied == revision)?;
+        if session.completed(&before) {
+            return Err(EngineError::InvalidInput(
+                "The shared Score completed. Replay requires a fresh performance.".into(),
+            ));
+        }
+        // Match RuntimeScoreTransport.cpp:272-275: Pause is only valid from Playing (not Draining).
+        let valid = match action {
+            Control::Pause => !session.paused && before.transport == ScheduledTransport::Playing,
+            Control::Resume => session.paused && before.transport == ScheduledTransport::Paused,
+            _ => false,
+        };
+        if !valid {
+            return Err(EngineError::InvalidInput(
+                "The shared Score cannot perform that action in its current state.".into(),
+            ));
+        }
+        let id = next_id(&before)?;
+        let kind = action.kind();
+        let payload = wire::control(session.owner, id, revision, before.run, action);
+        let admission = self
+            .send(Request::SharedControl, &payload, deadline)
+            .and_then(wire::receipt)?;
+        check_identity(admission, kind, id)?;
+        expect_revision(admission.revision == revision)?;
+        if admission.code == ResultCode::Stale && matches!(admission.reason, 2 | 4) {
+            let after = self.shared_read(session.owner, session.last_record, deadline)?;
+            check_owned_snapshot(&after, session.rate, session.quantum)?;
+            if natural_completion(
+                &after,
+                session.owner,
+                session.run,
+                revision,
+                before.last_command,
+            ) {
+                session.paused = false;
+                session.paused_at = None;
+                session.last_frame = after.frame;
+                session.advance_records(&after);
+                return Ok(self.scheduled_state_from(
+                    session,
+                    &after,
+                    ScheduledTransport::Completed,
+                    None,
+                ));
+            }
+            return Err(rejected("shared Score transport", admission));
+        }
+        if !matches!(
+            admission.code,
+            ResultCode::Ready | ResultCode::Reserved | ResultCode::Applied
+        ) {
+            return Err(rejected("shared Score transport", admission));
+        }
+        // Record the admitted command id immediately so a boundary rejection
+        // keeps `last_command` synchronized for subsequent state polls.
+        session.play_command = id;
+        let (after, record) =
+            match self.wait_for_control_or_completion(session, id, kind, revision, deadline)? {
+                Some(pair) => pair,
+                None => {
+                    let after = self.shared_read(session.owner, session.last_record, deadline)?;
+                    check_owned_snapshot(&after, session.rate, session.quantum)?;
+                    session.paused = false;
+                    session.paused_at = None;
+                    session.last_frame = after.frame;
+                    session.advance_records(&after);
+                    return Ok(self.scheduled_state_from(
+                        session,
+                        &after,
+                        ScheduledTransport::Completed,
+                        None,
+                    ));
+                }
+            };
+        check_owned_snapshot(&after, session.rate, session.quantum)?;
+        expect_revision(
+            after.accepted == revision
+                && after.applied == revision
+                && after.last_command == id
+                && after.pass == 0
+                && record.revision == revision,
+        )?;
+        let (effective_frame, _) = record.effective.ok_or(EngineError::Protocol(
+            "missing shared Score transport frame",
+        ))?;
+        let completed = matches!(action, Control::Resume)
+            && natural_completion(&after, session.owner, session.run, revision, id);
+        let expected_transport = match action {
+            Control::Pause => {
+                after.run == session.run
+                    && record.run == session.run
+                    && after.participating
+                    && after.transport == ScheduledTransport::Paused
+            }
+            Control::Resume => {
+                completed
+                    || (after.run == session.run
+                        && record.run == session.run
+                        && after.participating
+                        && matches!(
+                            after.transport,
+                            ScheduledTransport::Playing | ScheduledTransport::Draining
+                        ))
+            }
+            _ => false,
+        };
+        expect_revision(expected_transport)?;
+        match action {
+            Control::Pause => {
+                session.paused = true;
+                session.paused_at = Some(effective_frame);
+            }
+            Control::Resume => {
+                let pause_frame = session
+                    .paused_at
+                    .take()
+                    .ok_or(EngineError::Protocol("missing shared Score pause frame"))?;
+                session.paused_frames = session
+                    .paused_frames
+                    .saturating_add(effective_frame.saturating_sub(pause_frame));
+                session.paused = false;
+            }
+            _ => {
+                return Err(EngineError::Protocol(
+                    "unexpected shared Score transport action",
+                ));
+            }
+        }
+        session.last_frame = after.frame;
+        session.advance_records(&after);
+        let orchestra = session
+            .orchestra
+            .as_mut()
+            .map(|live| self.observe_orchestra(live, session.owner, after.applied, deadline))
+            .transpose()?;
+        let transport = if completed {
+            ScheduledTransport::Completed
+        } else {
+            after.transport
+        };
+        Ok(self.scheduled_state_from(session, &after, transport, orchestra))
+    }
+
+    fn wait_for_control_or_completion(
+        &mut self,
+        session: &Session,
+        id: u64,
+        kind: u8,
+        revision: u64,
+        deadline: Instant,
+    ) -> Result<Option<(Snapshot, Receipt)>, EngineError> {
+        loop {
+            let state = self.shared_read(session.owner, session.last_record, deadline)?;
+            expect_revision(!state.overflow && state.readiness == Readiness::Ready)?;
+            if let Some((_, receipt)) = state
+                .records
+                .iter()
+                .find(|(_, receipt)| receipt.kind == kind && receipt.identity == id)
+            {
+                let receipt = *receipt;
+                if receipt.code == ResultCode::Applied
+                    && receipt.reason == 0
+                    && receipt.effective.is_some()
+                {
+                    return Ok(Some((state, receipt)));
+                }
+                return Err(rejected("shared Score transport", receipt));
+            }
+            if let Some(receipt) = state.commands.iter().find(|receipt| receipt.identity == id) {
+                if receipt.code == ResultCode::Stale
+                    && matches!(receipt.reason, 2 | 4)
+                    && natural_completion(&state, session.owner, session.run, revision, id)
+                {
+                    return Ok(None);
+                }
+                if !matches!(
+                    receipt.code,
+                    ResultCode::Reserved | ResultCode::Ready | ResultCode::Applied
+                ) {
+                    return Err(rejected("shared Score transport", *receipt));
+                }
+            }
+            thread::sleep(TICK);
+        }
+    }
+
+    fn scheduled_state_from(
+        &mut self,
+        session: &Session,
+        snapshot: &Snapshot,
+        transport: ScheduledTransport,
+        orchestra: Option<crate::engine::OrchestraState>,
+    ) -> ScheduledState {
+        let tail = &self.child.tail;
+        let output = tail[tail.len() - self.child.pending..].to_vec();
+        self.child.pending = 0;
+        ScheduledState {
+            frame: session.paused_at.unwrap_or(snapshot.frame),
+            origin_frame: session.anchor.saturating_add(session.paused_frames),
+            run_token: snapshot.run,
+            beat: snapshot.beat,
+            pass: snapshot.pass,
+            requested_revision: session.requested,
+            applied_revision: session.score.revision,
+            sample_rate: snapshot.rate,
+            ksmps: snapshot.quantum,
+            transport,
+            output,
+            orchestra,
+        }
     }
 
     pub(super) fn publish_scheduled(
@@ -255,6 +513,11 @@ impl Peer<'_> {
         candidate: ScheduledScore,
         deadline: Instant,
     ) -> Result<ScheduledApplied, DeliveryError> {
+        if session.paused {
+            return Err(DeliveryError::Rejected(
+                "Resume playback before publishing live Score edits.".into(),
+            ));
+        }
         let note = candidate
             .note_move_from(&session.score)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
@@ -378,15 +641,33 @@ impl Peer<'_> {
             .send(Request::SharedControl, &payload, deadline)
             .and_then(wire::receipt)?;
         check_identity(receipt, 6, stop_id)?;
+        if receipt.code == ResultCode::Stale && matches!(receipt.reason, 2 | 4) {
+            let after = self.shared_read(session.owner, session.last_record, deadline)?;
+            return expect_revision(matches!(
+                after.transport,
+                ScheduledTransport::Parked | ScheduledTransport::Completed
+            ));
+        }
         if !matches!(
             receipt.code,
             ResultCode::Reserved | ResultCode::Ready | ResultCode::Applied
         ) {
             return Err(rejected("shared Score Stop", receipt));
         }
-        let (stopped, _) =
-            self.wait_for_control(session.owner, session.last_record, stop_id, 6, deadline)?;
-        expect_revision(stopped.transport == ScheduledTransport::Parked)
+        let stopped = match self.wait_for_control_or_completion(
+            &session,
+            stop_id,
+            6,
+            snapshot.applied,
+            deadline,
+        )? {
+            Some((stopped, _)) => stopped,
+            None => self.shared_read(session.owner, session.last_record, deadline)?,
+        };
+        expect_revision(matches!(
+            stopped.transport,
+            ScheduledTransport::Parked | ScheduledTransport::Completed
+        ))
     }
 
     pub(super) fn shared_read(
@@ -455,20 +736,27 @@ impl Session {
                 && state.frame >= self.last_frame
                 && state.last_command == self.play_command
                 && state.pass == 0
-                && (state.run == self.run || self.completed(state)),
+                && if self.paused {
+                    state.run == self.run
+                        && state.participating
+                        && state.transport == ScheduledTransport::Paused
+                } else {
+                    state.run == self.run || self.completed(state)
+                },
         )?;
         self.last_frame = state.frame;
         Ok(())
     }
 
     fn completed(&self, state: &Snapshot) -> bool {
-        natural_completion(
-            state,
-            self.owner,
-            self.run,
-            wire_revision(self.score.revision),
-            self.play_command,
-        )
+        !self.paused
+            && natural_completion(
+                state,
+                self.owner,
+                self.run,
+                wire_revision(self.score.revision),
+                self.play_command,
+            )
     }
 
     fn advance_records(&mut self, snapshot: &Snapshot) {
@@ -487,7 +775,9 @@ impl Session {
         // Use the preceding complete block. Native stock timing rounds to
         // nearest; the extra block leaves room for clock rounding.
         let frames = (periods.floor() as u64 - 1).checked_mul(self.quantum.into())?;
-        self.anchor.checked_add(frames)
+        self.anchor
+            .checked_add(self.paused_frames)?
+            .checked_add(frames)
     }
 }
 

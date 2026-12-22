@@ -1,6 +1,8 @@
 //! Narrow desktop view of the shared Score transport.
 pub(super) mod clips;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(super) mod transaction;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) mod wire;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

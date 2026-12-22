@@ -57,6 +57,8 @@ pub(crate) enum LauncherCommand {
     Pause,
     Resume,
     Park,
+    Audition(Box<blue_data::project::ScheduledScore>),
+    StopAudition,
     Return(Vec<u32>, ClipGrid),
     Seek(f64),
     Loop(Option<(f64, f64)>),
@@ -88,6 +90,9 @@ pub(crate) struct LauncherStatus {
     pub(crate) bindings: Arc<[LauncherBinding]>,
     pub(crate) results: Vec<LauncherResult>,
     pub(crate) ordinary: bool,
+    pub(crate) supports_shared_audition: bool,
+    pub(crate) audition_active: bool,
+    pub(crate) startup_instruments: Arc<[u32]>,
     pub(crate) score_clock: Option<(f64, f64)>,
     pub(crate) score_end: Option<f64>,
 }
@@ -96,6 +101,7 @@ impl LauncherStatus {
     fn audition_fence(&self) -> Option<(u64, u64)> {
         (self.powered
             && !self.ordinary
+            && !self.audition_active
             && self.input.ready()
             && self.state.as_ref().is_none_or(|state| {
                 state.transport == ScheduledTransport::Parked
@@ -183,6 +189,55 @@ impl Handle {
     }
 
     fn enqueue(&mut self, command: LauncherCommand) -> Result<u64, String> {
+        if matches!(&command, LauncherCommand::Audition(_)) {
+            if !self.latest.powered || !self.latest.supports_shared_audition {
+                return Err("Shared in-engine audition is unavailable.".into());
+            }
+            if self.transport_request.is_some() {
+                return Err("Wait for the transport command to finish.".into());
+            }
+            let id = next_run();
+            let observed_run = self.latest.state.as_ref().map_or(0, |s| s.run_token);
+            self.requests
+                .try_send(Job {
+                    id,
+                    command,
+                    observed_run,
+                })
+                .map_err(|error| match error {
+                    std::sync::mpsc::TrySendError::Full(_) => {
+                        "The Clip engine is still handling earlier requests."
+                    }
+                    std::sync::mpsc::TrySendError::Disconnected(_) => {
+                        "The Clip performance has ended."
+                    }
+                })?;
+            self.transport_request = Some(id);
+            return Ok(id);
+        }
+        if matches!(&command, LauncherCommand::StopAudition) {
+            let id = next_run();
+            let observed_run = self.latest.state.as_ref().map_or(0, |s| s.run_token);
+            self.requests
+                .try_send(Job {
+                    id,
+                    command,
+                    observed_run,
+                })
+                .map_err(|error| match error {
+                    std::sync::mpsc::TrySendError::Full(_) => {
+                        "The Clip engine is still handling earlier requests."
+                    }
+                    std::sync::mpsc::TrySendError::Disconnected(_) => {
+                        "The Clip performance has ended."
+                    }
+                })?;
+            self.transport_request = Some(id);
+            return Ok(id);
+        }
+        if self.latest.audition_active && !matches!(&command, LauncherCommand::Park) {
+            return Err("Stop the active audition before controlling Clips.".into());
+        }
         if let Some(request) = self.transport_request
             && self.latest.powered
             && matches!(command, LauncherCommand::Park)
@@ -321,10 +376,16 @@ impl Handle {
 
 impl Player {
     pub(crate) fn transport_pending(&self) -> bool {
-        self.server
+        let Some(run) = self.server.as_ref() else {
+            return false;
+        };
+        run.launcher
             .as_ref()
-            .and_then(|run| run.launcher.as_ref())
             .is_some_and(|handle| handle.transport_request.is_some())
+            || run
+                .pause
+                .as_ref()
+                .is_some_and(|pause| pause.latest.pending.is_some())
     }
 
     pub(crate) fn audition_yield_fence(&self) -> Option<(u64, u64)> {
@@ -573,14 +634,27 @@ impl Startup {
                 Some(SharedRequest::Scheduled(_, schedule, _)) => Some(schedule.clone()),
                 _ => None,
             });
+        let (pause, pause_rx) = if self
+            .ordinary
+            .as_ref()
+            .is_some_and(|request| request.shared.is_some())
+        {
+            let (handle, endpoint) = super::pause_channel(next_run());
+            (Some(handle), Some(endpoint))
+        } else {
+            (None, None)
+        };
         let worker = spawn_worker("blue-clip-launcher", generation, move || {
-            self.perform(run, pending, published, live_ready, token, monitor)
+            self.perform(
+                run, pending, published, live_ready, token, pause_rx, monitor,
+            )
         })?;
         Ok((
             Run {
                 schedule,
                 audition: None,
                 launcher: Some(handle),
+                pause,
                 cancelled,
                 current,
                 worker: Some(worker),
@@ -590,6 +664,7 @@ impl Startup {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn perform(
         self,
         run: u64,
@@ -597,6 +672,7 @@ impl Startup {
         published: Arc<Mutex<LauncherStatus>>,
         live_ready: Arc<Mutex<Option<LiveReady>>>,
         token: Arc<AtomicBool>,
+        pause: Option<super::PauseEndpoint>,
         observation: Arc<Mutex<Observation>>,
     ) -> Result<(), String> {
         if token.load(Ordering::Acquire) {
@@ -779,7 +855,7 @@ impl Startup {
                     .lock()
                     .map_err(|_| "Clip observation failed")?
                     .ordinary = true;
-                ordinary.perform(token, observation)
+                ordinary.perform(token, pause, observation)
             }
             (Err(error), _) => Err(error.message()),
         }
@@ -797,6 +873,9 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
         bindings: Arc::from([]),
         results: vec![],
         ordinary: false,
+        supports_shared_audition: false,
+        audition_active: false,
+        startup_instruments: Arc::from([]),
         score_clock: None,
         score_end: None,
     };
@@ -868,6 +947,7 @@ fn perform(
             instance_id: clip.instance_id,
         })
         .collect();
+    status.startup_instruments = startup_instruments(&score.startup.csd_text).into();
     status.score_end = (!score.events.is_empty()).then_some(score.end_beat);
     status.score_clock = score
         .tempo
@@ -883,6 +963,7 @@ fn perform(
         }
         Err(error) => return Err(error.to_string().into()),
     };
+    status.supports_shared_audition = session.supports_shared_audition().unwrap_or(false);
     let mut input = if session
         .supports_managed_input()
         .map_err(|e| e.to_string())?
@@ -917,9 +998,12 @@ fn perform(
             }
         }
         let score_finished = score_first
+            && !status.powered
+            && !state.audition_active
             && state.run_token > 1
             && state.transport == blue_host::engine::ScheduledTransport::Parked
             && !state.score_participating;
+        status.audition_active = state.audition_active;
         status.results = reports.iter().map(|entry| entry.result.clone()).collect();
         status.state = Some(Arc::new(state));
         *published.lock().map_err(|_| "Clip observation failed")? = status.clone();
@@ -945,6 +1029,48 @@ fn perform(
                         return Ok(());
                     }
                     let _ = reply.try_send(false);
+                    continue;
+                }
+                if let LauncherCommand::Audition(score) = job.command {
+                    let report = match session.start_shared_audition(&score) {
+                        Ok(_) => {
+                            status.audition_active = true;
+                            Report::applied(job.id)
+                        }
+                        Err(error) => {
+                            let message = error.to_string();
+                            if let Ok(mut out) = log.lock() {
+                                out.notice(message.clone());
+                            }
+                            if fatal_audition_error(&error) {
+                                return Err(format!("{message} Start playback again.").into());
+                            }
+                            Report::failed(job.id, message)
+                        }
+                    };
+                    push_report(&mut reports, report)?;
+                    continue;
+                }
+                if matches!(job.command, LauncherCommand::StopAudition)
+                    || (matches!(job.command, LauncherCommand::Park) && status.audition_active)
+                {
+                    let report = match session.stop_shared_audition() {
+                        Ok(()) => {
+                            status.audition_active = false;
+                            Report::applied(job.id)
+                        }
+                        Err(error) => {
+                            let message = error.to_string();
+                            if let Ok(mut out) = log.lock() {
+                                out.notice(message.clone());
+                            }
+                            if fatal_audition_error(&error) {
+                                return Err(format!("{message} Start playback again.").into());
+                            }
+                            Report::failed(job.id, message)
+                        }
+                    };
+                    push_report(&mut reports, report)?;
                     continue;
                 }
                 let initial = std::mem::take(&mut first);
@@ -987,16 +1113,7 @@ fn perform(
                         Report::failed(job.id, message)
                     }
                 };
-                if reports.len() == REPORTS
-                    && let Some(index) =
-                        reports.iter().position(|entry| finished(entry.result.code))
-                {
-                    reports.remove(index);
-                }
-                if reports.len() == REPORTS {
-                    return Err("Too many unsettled Clip requests. Start playback again.".into());
-                }
-                reports.push_back(report);
+                push_report(&mut reports, report)?;
             }
             Err(TryRecvError::Empty) => thread::park_timeout(Duration::from_millis(16)),
             Err(TryRecvError::Disconnected) => break,
@@ -1042,6 +1159,18 @@ impl Report {
         }
     }
 
+    fn applied(request: u64) -> Self {
+        Self {
+            ticket: None,
+            result: LauncherResult {
+                request,
+                native_id: None,
+                code: ClipResultCode::Applied,
+                message: None,
+            },
+        }
+    }
+
     fn failed(request: u64, message: String) -> Self {
         Self {
             ticket: None,
@@ -1055,8 +1184,81 @@ impl Report {
     }
 }
 
+fn push_report(reports: &mut VecDeque<Report>, report: Report) -> Result<(), LauncherError> {
+    if reports.len() == REPORTS
+        && let Some(index) = reports.iter().position(|entry| finished(entry.result.code))
+    {
+        reports.remove(index);
+    }
+    if reports.len() == REPORTS {
+        return Err("Too many unsettled Clip requests. Start playback again.".into());
+    }
+    reports.push_back(report);
+    Ok(())
+}
+
 fn finished(code: ClipResultCode) -> bool {
     !matches!(code, ClipResultCode::Reserved | ClipResultCode::Ready)
+}
+
+fn fatal_audition_error(error: &EngineError) -> bool {
+    !matches!(
+        error,
+        EngineError::InvalidInput(_)
+            | EngineError::UnsupportedCapability(_)
+            | EngineError::Rejected { .. }
+    )
+}
+
+pub(crate) fn parse_csd_layout(csd: &str) -> Option<(f64, u32)> {
+    let header = csd
+        .split_once("<CsInstruments>")
+        .map(|(_, rest)| rest)
+        .unwrap_or(csd);
+    let value = |label: &str| {
+        header.lines().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == label).then_some(value.trim())
+        })
+    };
+    let rate = value("sr")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|r| r.is_finite() && *r > 0.)?;
+    let quantum = value("ksmps")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&k| k > 0)?;
+    Some((rate, quantum))
+}
+
+fn startup_instruments(csd: &str) -> Vec<u32> {
+    let body = csd
+        .split_once("<CsInstruments>")
+        .map(|(_, rest)| rest)
+        .unwrap_or(csd);
+    let body = body
+        .split_once("</CsInstruments>")
+        .map(|(orc, _)| orc)
+        .unwrap_or(body);
+    let mut ids = Vec::new();
+    for line in body.lines() {
+        let code = line.split(';').next().unwrap_or("").trim();
+        let Some(rest) = code.strip_prefix("instr") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        for token in rest.split(',') {
+            if let Ok(id) = token.trim().parse::<u32>()
+                && id > 0
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids
 }
 
 fn observe(reports: &mut VecDeque<Report>, state: &ClipSessionState, log: &Log) {
@@ -1139,9 +1341,10 @@ fn submit(
             session.stop_clip(binding.track_key, binding.instance_id)
         }
         LauncherCommand::StopAll(grid) => session.stop_all_clips(*grid),
-        LauncherCommand::Power | LauncherCommand::YieldAudition { .. } => {
-            Err(DeliveryError::Fenced)
-        }
+        LauncherCommand::Power
+        | LauncherCommand::YieldAudition { .. }
+        | LauncherCommand::Audition(_)
+        | LauncherCommand::StopAudition => Err(DeliveryError::Fenced),
         LauncherCommand::PlayScore => session.play_shared_score(),
         LauncherCommand::Pause | LauncherCommand::Resume | LauncherCommand::Park => {
             let run = status
@@ -1171,6 +1374,60 @@ fn submit(
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) struct TestJob(pub(crate) LauncherCommand);
+
+#[cfg(test)]
+pub(super) fn test_handle(
+    document: &ProjectDocument,
+    supports_shared_audition: bool,
+    audition_active: bool,
+    sample_rate: f64,
+    ksmps: u32,
+    startup_instruments: Vec<u32>,
+) -> (Handle, Receiver<TestJob>, Arc<Mutex<LauncherStatus>>) {
+    let (mut handle, rx, _) = channel(document, LauncherCommand::Power);
+    let _ = rx.try_recv();
+    let guard = Performer::new(handle.latest.input.clone());
+    handle.latest.powered = true;
+    handle.latest.supports_shared_audition = supports_shared_audition;
+    handle.latest.audition_active = audition_active;
+    handle.latest.startup_instruments = startup_instruments.into();
+    handle.latest.state = Some(Arc::new(ClipSessionState {
+        frame: 0,
+        run_token: 1,
+        beat: 0.,
+        pass: 0,
+        applied_revision: document.revision(),
+        sample_rate,
+        ksmps,
+        transport: if audition_active {
+            ScheduledTransport::Playing
+        } else {
+            ScheduledTransport::Parked
+        },
+        score_participating: false,
+        audition_active,
+        loop_range: None,
+        tracks: vec![],
+        results: vec![],
+        effects: vec![],
+        output: vec![],
+    }));
+    let published = handle.published.clone();
+    *published.lock().unwrap() = handle.latest.clone();
+    let (tx_out, rx_out) = sync_channel(REQUESTS);
+    thread::spawn(move || {
+        let _guard = guard;
+        while let Ok(job) = rx.recv() {
+            if tx_out.send(TestJob(job.command)).is_err() {
+                break;
+            }
+        }
+    });
+    (handle, rx_out, published)
 }
 
 #[cfg(test)]
@@ -1208,6 +1465,7 @@ mod tests {
             ksmps: 64,
             transport: blue_host::engine::ScheduledTransport::Parked,
             score_participating: false,
+            audition_active: false,
             loop_range: None,
             tracks: vec![],
             results: vec![],
@@ -1370,6 +1628,7 @@ mod tests {
             schedule: None,
             audition: None,
             launcher: Some(new),
+            pause: None,
             cancelled: Arc::default(),
             current: Arc::default(),
             worker: None,
@@ -1413,6 +1672,7 @@ mod tests {
             schedule: None,
             audition: None,
             launcher: Some(handle),
+            pause: None,
             cancelled: Arc::default(),
             current: Arc::default(),
             worker: None,

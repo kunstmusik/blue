@@ -150,6 +150,7 @@ pub struct ClipSessionState {
     pub ksmps: u32,
     pub transport: ScheduledTransport,
     pub score_participating: bool,
+    pub audition_active: bool,
     pub loop_range: Option<(f64, f64)>,
     pub tracks: Vec<ClipTrackState>,
     /// Current retained command outcomes. Admissions may precede these.

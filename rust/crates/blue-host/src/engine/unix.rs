@@ -409,6 +409,7 @@ struct Peer<'a> {
     track_media: Option<track_media::Session>,
     input_capable: bool,
     evaluation_capable: bool,
+    audition_capable: bool,
     managed_input: Option<managed_input::Session>,
     events: Socket<'a>,
     response: Vec<u8>,
@@ -459,6 +460,7 @@ impl<'a> Peer<'a> {
             track_media: None,
             input_capable: false,
             evaluation_capable: false,
+            audition_capable: false,
             managed_input: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
@@ -613,6 +615,7 @@ impl<'a> Peer<'a> {
         };
         self.input_capable = has("project-input-v1");
         self.evaluation_capable = has("project-evaluate-v1");
+        self.audition_capable = has("runtime-score-shared-audition-v1");
         let input_only = matches!(preparation, Some(Preparation::ManagedInput(_)));
         if input_only && !self.input_capable {
             return Err(EngineError::UnsupportedCapability(
@@ -863,6 +866,82 @@ impl<'a> Peer<'a> {
                     }
                     let result = self.scheduled_state(deadline)?;
                     let _ = answer.send(Ok(result));
+                    continue;
+                }
+                Command::PauseScheduled(answer) => {
+                    match self.pause_scheduled(deadline) {
+                        result @ (Ok(_)
+                        | Err(EngineError::InvalidInput(_))
+                        | Err(EngineError::UnsupportedCapability(_))
+                        | Err(EngineError::Rejected { .. })) => {
+                            let _ = answer.send(result);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
+                Command::ResumeScheduled(answer) => {
+                    match self.resume_scheduled(deadline) {
+                        result @ (Ok(_)
+                        | Err(EngineError::InvalidInput(_))
+                        | Err(EngineError::UnsupportedCapability(_))
+                        | Err(EngineError::Rejected { .. })) => {
+                            let _ = answer.send(result);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
+                Command::PauseTrackMedia(answer) => {
+                    match self.pause_track_media(deadline) {
+                        result @ (Ok(_)
+                        | Err(EngineError::InvalidInput(_))
+                        | Err(EngineError::UnsupportedCapability(_))
+                        | Err(EngineError::Rejected { .. })) => {
+                            let _ = answer.send(result);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
+                Command::ResumeTrackMedia(answer) => {
+                    match self.resume_track_media(deadline) {
+                        result @ (Ok(_)
+                        | Err(EngineError::InvalidInput(_))
+                        | Err(EngineError::UnsupportedCapability(_))
+                        | Err(EngineError::Rejected { .. })) => {
+                            let _ = answer.send(result);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
+                Command::SupportsSharedAudition(answer) => {
+                    let _ = answer.send(self.audition_capable);
+                    continue;
+                }
+                Command::StartSharedAudition(score, answer) => {
+                    match self.start_shared_audition(&score, deadline) {
+                        result @ (Ok(_)
+                        | Err(EngineError::InvalidInput(_))
+                        | Err(EngineError::UnsupportedCapability(_))
+                        | Err(EngineError::Rejected { .. })) => {
+                            let _ = answer.send(result);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
+                Command::StopSharedAudition(answer) => {
+                    match self.stop_shared_audition(deadline) {
+                        result @ (Ok(())
+                        | Err(EngineError::InvalidInput(_))
+                        | Err(EngineError::UnsupportedCapability(_))
+                        | Err(EngineError::Rejected { .. })) => {
+                            let _ = answer.send(result);
+                        }
+                        Err(error) => return Err(error),
+                    }
                     continue;
                 }
                 Command::ClipsState(answer) => {

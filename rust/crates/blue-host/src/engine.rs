@@ -449,6 +449,16 @@ enum Command {
     State(Action, SyncSender<Answer>),
     Delivery(Delivery, SyncSender<DeliveryResult>),
     ScheduledState(SyncSender<Result<ScheduledState, EngineError>>),
+    PauseScheduled(SyncSender<Result<ScheduledState, EngineError>>),
+    ResumeScheduled(SyncSender<Result<ScheduledState, EngineError>>),
+    PauseTrackMedia(SyncSender<Result<ScheduledState, EngineError>>),
+    ResumeTrackMedia(SyncSender<Result<ScheduledState, EngineError>>),
+    SupportsSharedAudition(SyncSender<bool>),
+    StartSharedAudition(
+        Box<blue_data::project::ScheduledScore>,
+        SyncSender<Result<u64, EngineError>>,
+    ),
+    StopSharedAudition(SyncSender<Result<(), EngineError>>),
     Stock(StockAction, SyncSender<Result<ScheduledState, EngineError>>),
     ClipsState(SyncSender<Result<ClipSessionState, EngineError>>),
     Clips(ClipAction, SyncSender<Result<ClipTicket, DeliveryError>>),
@@ -1069,6 +1079,84 @@ impl EngineSession {
     pub fn scheduled_state(&mut self) -> Result<ScheduledState, EngineError> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         if self.commands.send(Command::ScheduledState(send)).is_err() {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Pause an active shared scheduled Score run at a control boundary.
+    pub fn pause_scheduled(&mut self) -> Result<ScheduledState, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::PauseScheduled(send)).is_err() {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Resume a paused shared scheduled Score run without restarting voices.
+    pub fn resume_scheduled(&mut self) -> Result<ScheduledState, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::ResumeScheduled(send)).is_err() {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Pause an active prepared Track media run at a control boundary.
+    pub fn pause_track_media(&mut self) -> Result<ScheduledState, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::PauseTrackMedia(send)).is_err() {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Resume a paused prepared Track media run, shifting its terminal frame.
+    pub fn resume_track_media(&mut self) -> Result<ScheduledState, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::ResumeTrackMedia(send)).is_err() {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Report whether this engine session negotiated `runtime-score-shared-audition-v1`.
+    pub fn supports_shared_audition(&self) -> Result<bool, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::SupportsSharedAudition(send))
+            .is_err()
+        {
+            return Err(EngineError::Worker);
+        }
+        receive.recv().map_err(|_| EngineError::Worker)
+    }
+
+    /// Stage and adopt an in-engine shared audition score on an active Clip session.
+    pub fn start_shared_audition(
+        &mut self,
+        score: &blue_data::project::ScheduledScore,
+    ) -> Result<u64, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::StartSharedAudition(Box::new(score.clone()), send))
+            .is_err()
+        {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Stop an active in-engine shared audition while keeping Project Audio parked/powered.
+    pub fn stop_shared_audition(&mut self) -> Result<(), EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::StopSharedAudition(send))
+            .is_err()
+        {
             return Err(self.join().err().unwrap_or(EngineError::Worker));
         }
         self.receive(receive)?

@@ -27,6 +27,8 @@ pub(crate) mod registry;
 use registry::PanelKey;
 mod audition;
 pub(crate) mod pattern_editor;
+#[cfg(test)]
+mod pause_audition_test;
 pub(crate) mod piano_roll;
 mod properties;
 mod score_panel;
@@ -1281,7 +1283,9 @@ impl Workbench {
     fn joinable_run(&self, cx: &App) -> Option<(u64, u64)> {
         let status = self.player.read(cx).clips_status()?;
         let state = status.state.as_ref()?;
-        (status.score_end.is_some()
+        (!status.audition_active
+            && !state.audition_active
+            && status.score_end.is_some()
             && !state.score_participating
             && (state.transport == blue_host::engine::ScheduledTransport::Playing
                 || (status.powered
@@ -1293,21 +1297,39 @@ impl Workbench {
     fn runtime_pause_control(&self, cx: &App) -> Option<transport::RuntimePauseControl> {
         use blue_host::engine::ScheduledTransport;
         let player = self.player.read(cx);
-        let status = player.clips_status()?;
-        let state = status.state.as_ref()?;
-        if state.run_token == 0 {
-            return None;
+        if let Some(status) = player.clips_status() {
+            if status.audition_active {
+                return None;
+            }
+            let state = status.state.as_ref()?;
+            if state.run_token == 0 {
+                return None;
+            }
+            let action = match state.transport {
+                ScheduledTransport::Playing => transport::RuntimePauseAction::Pause,
+                ScheduledTransport::Paused => transport::RuntimePauseAction::Resume,
+                _ => return None,
+            };
+            return Some(transport::RuntimePauseControl {
+                owner: transport::RuntimePauseOwner::Launcher,
+                run: status.run,
+                run_token: state.run_token,
+                action,
+                pending: player.transport_pending(),
+            });
         }
-        let action = match state.transport {
-            ScheduledTransport::Playing => transport::RuntimePauseAction::Pause,
-            ScheduledTransport::Paused => transport::RuntimePauseAction::Resume,
-            _ => return None,
+        let pause = player.ordinary_pause_status()?;
+        let action = if pause.paused {
+            transport::RuntimePauseAction::Resume
+        } else {
+            transport::RuntimePauseAction::Pause
         };
         Some(transport::RuntimePauseControl {
-            run: status.run,
-            run_token: state.run_token,
+            owner: transport::RuntimePauseOwner::Ordinary,
+            run: pause.run,
+            run_token: pause.run,
             action,
-            pending: player.transport_pending(),
+            pending: pause.pending.is_some(),
         })
     }
 
@@ -1317,23 +1339,38 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::engine::LauncherCommand;
+        use crate::engine::{LauncherCommand, OrdinaryPauseCommand};
         if request.pending || self.runtime_pause_control(cx) != Some(request) {
             return;
         }
-        let Playback::Project(project) = &self.playback else {
-            return;
+        let result = match request.owner {
+            transport::RuntimePauseOwner::Launcher => {
+                let Playback::Project(project) = &self.playback else {
+                    return;
+                };
+                let action = match request.action {
+                    transport::RuntimePauseAction::Pause => LauncherCommand::Pause,
+                    transport::RuntimePauseAction::Resume => LauncherCommand::Resume,
+                };
+                self.player.update(cx, |player, cx| {
+                    let history = project.read(cx).history().ok_or("The project closed.")?;
+                    let result = player.command_clips_for(history.document(), request.run, action);
+                    cx.notify();
+                    result
+                })
+            }
+            transport::RuntimePauseOwner::Ordinary => {
+                let action = match request.action {
+                    transport::RuntimePauseAction::Pause => OrdinaryPauseCommand::Pause,
+                    transport::RuntimePauseAction::Resume => OrdinaryPauseCommand::Resume,
+                };
+                self.player.update(cx, |player, cx| {
+                    let result = player.command_ordinary_pause(request.run, action);
+                    cx.notify();
+                    result.map(|()| request.run)
+                })
+            }
         };
-        let action = match request.action {
-            transport::RuntimePauseAction::Pause => LauncherCommand::Pause,
-            transport::RuntimePauseAction::Resume => LauncherCommand::Resume,
-        };
-        let result = self.player.update(cx, |player, cx| {
-            let history = project.read(cx).history().ok_or("The project closed.")?;
-            let result = player.command_clips_for(history.document(), request.run, action);
-            cx.notify();
-            result
-        });
         if let Err(reason) = result {
             files::alert(&reason, window, cx);
         }
@@ -1341,39 +1378,70 @@ impl Workbench {
 
     fn stop_transport(&mut self, cx: &mut Context<Self>) {
         use blue_host::engine::ScheduledTransport;
-        let player = self.player.read(cx);
-        if let Playback::Project(project) = &self.playback
-            && let Some(status) = player.clips_status().filter(|status| status.powered)
-            && let Some(state) = status.state.as_ref()
-        {
-            if !player.transport_pending() && state.transport == ScheduledTransport::Parked {
-                return;
-            }
-            if player.transport_pending()
-                || matches!(
-                    state.transport,
-                    ScheduledTransport::Playing
-                        | ScheduledTransport::Paused
-                        | ScheduledTransport::Draining
-                )
-            {
-                let run = status.run;
-                let project = project.clone();
-                if self.player.update(cx, |player, cx| {
-                    let Some(history) = project.read(cx).history() else {
-                        return false;
-                    };
-                    let queued = player
-                        .command_clips_for(
-                            history.document(),
-                            run,
-                            crate::engine::LauncherCommand::Park,
+        if let Playback::Project(project) = &self.playback {
+            let pending = self.player.read(cx).transport_pending();
+            let powered_status = self
+                .player
+                .read(cx)
+                .clips_status()
+                .filter(|status| status.powered)
+                .map(|status| {
+                    (
+                        status.run,
+                        status.audition_active,
+                        status.state.as_ref().map(|state| state.transport),
+                    )
+                });
+            if let Some((run, audition_active, transport)) = powered_status {
+                if audition_active {
+                    let project = project.clone();
+                    if self.player.update(cx, |player, cx| {
+                        let Some(history) = project.read(cx).history() else {
+                            return false;
+                        };
+                        let queued = player
+                            .command_clips_for(
+                                history.document(),
+                                run,
+                                crate::engine::LauncherCommand::StopAudition,
+                            )
+                            .is_ok();
+                        cx.notify();
+                        queued
+                    }) {
+                        return;
+                    }
+                }
+                if let Some(transport) = transport {
+                    if !pending && transport == ScheduledTransport::Parked {
+                        return;
+                    }
+                    if pending
+                        || matches!(
+                            transport,
+                            ScheduledTransport::Playing
+                                | ScheduledTransport::Paused
+                                | ScheduledTransport::Draining
                         )
-                        .is_ok();
-                    cx.notify();
-                    queued
-                }) {
-                    return;
+                    {
+                        let project = project.clone();
+                        if self.player.update(cx, |player, cx| {
+                            let Some(history) = project.read(cx).history() else {
+                                return false;
+                            };
+                            let queued = player
+                                .command_clips_for(
+                                    history.document(),
+                                    run,
+                                    crate::engine::LauncherCommand::Park,
+                                )
+                                .is_ok();
+                            cx.notify();
+                            queued
+                        }) {
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -1433,6 +1501,15 @@ impl Workbench {
                     files::alert(&reason, window, cx);
                 }
             }
+            return;
+        }
+        if self
+            .player
+            .read(cx)
+            .clips_status()
+            .is_some_and(|status| status.audition_active)
+        {
+            self.stop_transport(cx);
             return;
         }
         if self.player.read(cx).active() {

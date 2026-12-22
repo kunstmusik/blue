@@ -1,13 +1,19 @@
 //! A scheduled Score has one worker, a bounded FIFO of committed snapshots
 //! and its own publication receipts. Only the worker can advance applied.
-use super::{Log, Observation, capture};
+use super::{
+    Log, Observation, OrdinaryPauseCommand, PauseEndpoint, capture, finish_pause_state,
+    set_pause_available,
+};
 use blue_data::project::{LiveEdit, LiveOrchestraPlan, ProjectDocument, ScheduledScore};
-use blue_host::engine::{DeliveryError, EngineSession, OrchestraApplied, ScheduledTransport};
+use blue_host::engine::{
+    DeliveryError, EngineError, EngineSession, OrchestraApplied, ScheduledTransport,
+};
 use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
     },
     thread,
     time::Duration,
@@ -101,12 +107,14 @@ impl Schedule {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn perform(
         &self,
         mut session: EngineSession,
         initial: ScheduledScore,
         orchestra: Option<&LiveOrchestraPlan>,
         cancelled: &AtomicBool,
+        pause: Option<&PauseEndpoint>,
         current: &Mutex<Observation>,
         log: &Log,
     ) -> Result<(), String> {
@@ -114,14 +122,70 @@ impl Schedule {
         let mut last = initial;
         let mut run = None;
         let mut rollback = None;
+        let mut paused = false;
         while !cancelled.load(Ordering::Acquire) {
+            if let Some((rx, published)) = pause {
+                match rx.try_recv() {
+                    Ok(OrdinaryPauseCommand::Pause) if !paused => match session.pause_scheduled() {
+                        Ok(next) => {
+                            if !next.output.is_empty() {
+                                capture(next.output.as_slice(), log.clone());
+                            }
+                            paused = next.transport == ScheduledTransport::Paused;
+                            finish_pause_state(published, paused);
+                            if next.transport == ScheduledTransport::Completed {
+                                set_pause_available(published, false);
+                            }
+                        }
+                        Err(EngineError::InvalidInput(msg))
+                        | Err(EngineError::Rejected { message: msg, .. }) => {
+                            finish_pause_state(published, paused);
+                            notice(log, msg);
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "Scheduled Score lost its performance. {e} Stop and Play again."
+                            ));
+                        }
+                    },
+                    Ok(OrdinaryPauseCommand::Resume) if paused => {
+                        match session.resume_scheduled() {
+                            Ok(next) => {
+                                if !next.output.is_empty() {
+                                    capture(next.output.as_slice(), log.clone());
+                                }
+                                paused = next.transport == ScheduledTransport::Paused;
+                                finish_pause_state(published, paused);
+                                if next.transport == ScheduledTransport::Completed {
+                                    set_pause_available(published, false);
+                                }
+                            }
+                            Err(EngineError::InvalidInput(msg))
+                            | Err(EngineError::Rejected { message: msg, .. }) => {
+                                finish_pause_state(published, paused);
+                                notice(log, msg);
+                            }
+                            Err(e) => {
+                                return Err(format!(
+                                    "Scheduled Score lost its performance. {e} Stop and Play again."
+                                ));
+                            }
+                        }
+                    }
+                    Ok(_) => finish_pause_state(published, paused),
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+                }
+            }
             let snapshot = session.scheduled_state().map_err(|e| {
                 format!("Scheduled Score lost its performance. {e} Stop and Play again.")
             })?;
             if !snapshot.output.is_empty() {
                 capture(snapshot.output.as_slice(), log.clone());
             }
-            if snapshot.transport == ScheduledTransport::Completed {
+            if !paused && snapshot.transport == ScheduledTransport::Completed {
+                if let Some((_, published)) = pause {
+                    set_pause_available(published, false);
+                }
                 let mut state = self.lock();
                 state.active = false;
                 if !state.pending.is_empty() {
@@ -129,15 +193,22 @@ impl Schedule {
                 }
                 break;
             }
-            if !matches!(
-                snapshot.transport,
-                ScheduledTransport::Playing | ScheduledTransport::Draining
-            ) || *run.get_or_insert((snapshot.run_token, snapshot.pass))
-                != (snapshot.run_token, snapshot.pass)
+            let expected_transport = if paused {
+                snapshot.transport == ScheduledTransport::Paused
+            } else {
+                matches!(
+                    snapshot.transport,
+                    ScheduledTransport::Playing | ScheduledTransport::Draining
+                )
+            };
+            if !expected_transport
+                || *run.get_or_insert((snapshot.run_token, snapshot.pass))
+                    != (snapshot.run_token, snapshot.pass)
                 || snapshot.applied_revision != applied
             {
                 return Err("Scheduled Score lost its active run or revision. Play again.".into());
             }
+            // `unix/scheduled.rs` returns pause-adjusted `origin_frame` and frozen `frame` while paused.
             let elapsed = snapshot
                 .frame
                 .checked_sub(snapshot.origin_frame)
@@ -150,6 +221,9 @@ impl Schedule {
                     state.orchestra = orchestra.is_some();
                     state.applied = last.revision;
                     state.requested = last.revision;
+                    if let Some((_, published)) = pause {
+                        set_pause_available(published, true);
+                    }
                     report(log, &state);
                 }
                 if let Some(event) = snapshot.orchestra.and_then(|status| status.last_rollback)
@@ -164,7 +238,12 @@ impl Schedule {
                         ),
                     );
                 }
-                state.pending.pop_front()
+                // Defer live note/orchestra publication while paused; resume once unpaused.
+                if paused {
+                    None
+                } else {
+                    state.pending.pop_front()
+                }
             };
             current
                 .lock()

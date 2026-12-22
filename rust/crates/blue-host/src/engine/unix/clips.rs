@@ -11,10 +11,11 @@ use crate::engine::{
     ScheduledTransport,
     shared::{
         clips::ClipAction,
-        wire::{self, ClipDetails, Owner, ResultCode, Snapshot},
+        transaction::{self as tx, TxAction, TxHeader, TxMode, TxOutcome, TxReason, TxSnapshot},
+        wire::{self, ClipDetails, Limits, Owner, ResultCode, Snapshot},
     },
 };
-use blue_data::project::PreparedClipScore;
+use blue_data::project::{PreparedClipScore, ScheduledScore};
 use std::{
     collections::{HashMap, HashSet},
     thread,
@@ -28,12 +29,23 @@ pub(super) struct Session {
     clips: HashMap<u64, u32>,
     rate: f64,
     quantum: u32,
+    limits: Limits,
     record: u64,
     frame: u64,
     clock: ObservedClock,
     score_range: Option<ScoreRange>,
     next_id: u64,
     issued: HashMap<u64, Issued>,
+    tx: SharedAuditionState,
+}
+
+#[derive(Debug, Default)]
+struct SharedAuditionState {
+    epoch: u64,
+    next_command: u64,
+    next_candidate: u64,
+    tx_sequence: u64,
+    active_candidate: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -126,6 +138,7 @@ impl Peer<'_> {
                 .collect(),
             rate,
             quantum,
+            limits: initial.limits,
             record: 0,
             frame: 0,
             clock: ObservedClock {
@@ -139,6 +152,13 @@ impl Peer<'_> {
             }),
             next_id: 1,
             issued: HashMap::new(),
+            tx: SharedAuditionState {
+                epoch: 0,
+                next_command: 1,
+                next_candidate: revision.saturating_add(1),
+                tx_sequence: 0,
+                active_candidate: None,
+            },
         };
         loop {
             let snapshot = self.read_clips(owner, 0, deadline)?;
@@ -206,11 +226,414 @@ impl Peer<'_> {
         Ok(snapshot)
     }
 
+    fn read_tx(
+        &mut self,
+        session: &mut Session,
+        deadline: Instant,
+    ) -> Result<TxSnapshot, EngineError> {
+        let payload = tx::read(session.owner, session.tx.tx_sequence)?;
+        let bytes = self.send(Request::SharedTransactionRead, &payload, deadline)?;
+        let snap = tx::parse_snapshot(bytes)?;
+        for receipt in &snap.receipts {
+            session.tx.tx_sequence = session.tx.tx_sequence.max(receipt.sequence);
+        }
+        session.frame = session.frame.max(snap.frame);
+        match snap.outcome {
+            TxOutcome::RuntimeFault => {
+                return Err(EngineError::Performance(format!(
+                    "Shared audition transaction fault at frame {}",
+                    snap.frame
+                )));
+            }
+            TxOutcome::Stale | TxOutcome::Unavailable | TxOutcome::Expired => {
+                return Err(rejected_tx(
+                    "SHARED_TRANSACTION_READ",
+                    snap.outcome,
+                    TxReason::None,
+                ));
+            }
+            _ => {}
+        }
+        Ok(snap)
+    }
+
+    fn cancel_tx_candidate(
+        &mut self,
+        session: &mut Session,
+        epoch: u64,
+        candidate: u64,
+        run: u64,
+        project: u64,
+        deadline: Instant,
+    ) {
+        let command = session.tx.next_command;
+        session.tx.next_command = command.saturating_add(1);
+        let header = TxHeader {
+            owner: session.owner,
+            command,
+            epoch,
+            candidate,
+            run,
+            project,
+            orchestra: 0,
+            mixer: 0,
+            dependency: 0,
+        };
+        if let Ok(payload) = tx::decide(TxAction::Cancel, header, 0.0) {
+            let _ = self.send(Request::SharedTransactionDecide, &payload, deadline);
+        }
+    }
+
+    pub(super) fn start_shared_audition(
+        &mut self,
+        score: &ScheduledScore,
+        deadline: Instant,
+    ) -> Result<u64, EngineError> {
+        if !self.audition_capable {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks shared in-engine audition",
+            ));
+        }
+        let mut session = self.clips.take().ok_or(EngineError::UnsupportedCapability(
+            "This pass has no shared Clip launcher",
+        ))?;
+        let result = self.run_start_shared_audition(&mut session, score, deadline);
+        self.clips = Some(session);
+        result
+    }
+
+    fn run_start_shared_audition(
+        &mut self,
+        session: &mut Session,
+        score: &ScheduledScore,
+        deadline: Instant,
+    ) -> Result<u64, EngineError> {
+        if !score.start_beat.is_finite()
+            || !score.end_beat.is_finite()
+            || score.start_beat < 0.
+            || score.end_beat <= score.start_beat
+        {
+            return Err(EngineError::InvalidInput(
+                "Invalid shared audition range".into(),
+            ));
+        }
+        let (rate, quantum) = score_layout(&score.startup.csd_text)?;
+        if rate != session.rate || quantum != session.quantum {
+            return Err(EngineError::InvalidInput(
+                "Shared audition audio layout does not match the active session".into(),
+            ));
+        }
+        if score.events.iter().any(|event| {
+            event.start_beat < score.start_beat
+                || event.start_beat >= score.end_beat
+                || event.end_beat > score.end_beat
+        }) {
+            return Err(EngineError::InvalidInput(
+                "Shared audition events must lie within [start_beat, end_beat]".into(),
+            ));
+        }
+        // Drain and verify any unread SharedRead records before leaving Project mode.
+        if session.tx.active_candidate.is_none() {
+            let before = self.read_clips(session.owner, session.record, deadline)?;
+            session.clock = session.verify_snapshot(&before)?;
+            session.prune(&before);
+            session.frame = before.frame;
+            if let Some((record, _)) = before.records.last() {
+                session.record = *record;
+            }
+        }
+        let initial_tx = self.read_tx(session, deadline)?;
+        let epoch = session
+            .tx
+            .epoch
+            .checked_add(1)
+            .ok_or(EngineError::Protocol("shared audition epoch exhausted"))?;
+        let stage_command = session.tx.next_command;
+        let candidate = session.tx.next_candidate;
+        let decide_command = stage_command
+            .checked_add(1)
+            .ok_or(EngineError::Protocol("shared audition command exhausted"))?;
+        let next_command = decide_command
+            .checked_add(1)
+            .ok_or(EngineError::Protocol("shared audition command exhausted"))?;
+        let next_candidate = candidate
+            .checked_add(1)
+            .ok_or(EngineError::Protocol("shared audition candidate exhausted"))?;
+        let score_wire = wire::publish(session.owner, candidate, 0, score, session.limits)?;
+        let stage_header = TxHeader {
+            owner: session.owner,
+            command: stage_command,
+            epoch,
+            candidate,
+            run: initial_tx.run,
+            project: initial_tx.project,
+            orchestra: 0,
+            mixer: 0,
+            dependency: 0,
+        };
+        let stage_payload = tx::stage_audition(
+            stage_header,
+            score.start_beat,
+            score.end_beat,
+            score.tail_seconds,
+            &score_wire,
+        )?;
+        session.tx.epoch = epoch;
+        session.tx.next_command = next_command;
+        session.tx.next_candidate = next_candidate;
+
+        let stage_receipt = self
+            .send(Request::SharedTransactionStage, &stage_payload, deadline)
+            .and_then(tx::parse_receipt)?;
+        if stage_receipt.command != stage_command || stage_receipt.candidate != candidate {
+            return Err(EngineError::Protocol(
+                "shared audition stage receipt mismatch",
+            ));
+        }
+        if stage_receipt.outcome != TxOutcome::Staged {
+            return Err(rejected_tx(
+                "SHARED_TRANSACTION_STAGE",
+                stage_receipt.outcome,
+                stage_receipt.reason,
+            ));
+        }
+
+        let adopt_header = TxHeader {
+            command: decide_command,
+            ..stage_header
+        };
+        let adopt_payload = tx::decide(TxAction::Adopt, adopt_header, 0.0)?;
+        let adopt_receipt = self
+            .send(Request::SharedTransactionDecide, &adopt_payload, deadline)
+            .and_then(tx::parse_receipt)?;
+        if adopt_receipt.command != decide_command || adopt_receipt.candidate != candidate {
+            self.cancel_tx_candidate(
+                session,
+                epoch,
+                candidate,
+                initial_tx.run,
+                initial_tx.project,
+                deadline,
+            );
+            return Err(EngineError::Protocol(
+                "shared audition adopt receipt mismatch",
+            ));
+        }
+        if adopt_receipt.outcome == TxOutcome::Applied {
+            session.tx.active_candidate = Some(candidate);
+            session.clock.run = adopt_receipt.run;
+            session.clock.pass = 0;
+            session.clock.score = false;
+            session.clock.launcher = false;
+            session.clock.paused = false;
+            session.clock.bounded = false;
+            session.frame = session.frame.max(adopt_receipt.frame);
+            return Ok(candidate);
+        }
+        if adopt_receipt.outcome != TxOutcome::Queued {
+            self.cancel_tx_candidate(
+                session,
+                epoch,
+                candidate,
+                initial_tx.run,
+                initial_tx.project,
+                deadline,
+            );
+            return Err(rejected_tx(
+                "SHARED_TRANSACTION_DECIDE",
+                adopt_receipt.outcome,
+                adopt_receipt.reason,
+            ));
+        }
+
+        loop {
+            let snap = self.read_tx(session, deadline)?;
+            if let Some(receipt) = snap
+                .receipts
+                .iter()
+                .find(|receipt| receipt.command == decide_command)
+            {
+                if receipt.outcome == TxOutcome::Applied {
+                    session.tx.active_candidate = Some(candidate);
+                    session.clock.run = receipt.run;
+                    session.clock.pass = 0;
+                    session.clock.score = false;
+                    session.clock.launcher = false;
+                    session.clock.paused = false;
+                    session.clock.bounded = false;
+                    return Ok(candidate);
+                }
+                if snap.pending == candidate {
+                    self.cancel_tx_candidate(
+                        session,
+                        epoch,
+                        candidate,
+                        snap.run,
+                        snap.project,
+                        deadline,
+                    );
+                }
+                return Err(rejected_tx(
+                    "SHARED_TRANSACTION_DECIDE",
+                    receipt.outcome,
+                    receipt.reason,
+                ));
+            }
+            thread::sleep(TICK);
+        }
+    }
+
+    pub(super) fn stop_shared_audition(&mut self, deadline: Instant) -> Result<(), EngineError> {
+        let Some(mut session) = self.clips.take() else {
+            return Ok(());
+        };
+        let result = self.run_stop_shared_audition(&mut session, deadline);
+        self.clips = Some(session);
+        result
+    }
+
+    fn run_stop_shared_audition(
+        &mut self,
+        session: &mut Session,
+        deadline: Instant,
+    ) -> Result<(), EngineError> {
+        let snap = self.read_tx(session, deadline)?;
+        // In C++, auditionOwnsTransport() is `mode != TxMode::Project` (covers both Audition and Parked).
+        if snap.mode == TxMode::Project {
+            sync_project_clock(session, snap.run);
+            return Ok(());
+        }
+        let command = session.tx.next_command;
+        session.tx.next_command = command
+            .checked_add(1)
+            .ok_or(EngineError::Protocol("shared audition command exhausted"))?;
+        let epoch = session.tx.epoch.max(1);
+        session.tx.epoch = epoch;
+        let header = TxHeader {
+            owner: session.owner,
+            command,
+            epoch,
+            candidate: 0,
+            run: snap.run,
+            project: snap.project,
+            orchestra: 0,
+            mixer: 0,
+            dependency: 0,
+        };
+        let payload = tx::decide(TxAction::Stop, header, 0.0)?;
+        let receipt = self
+            .send(Request::SharedTransactionDecide, &payload, deadline)
+            .and_then(tx::parse_receipt)?;
+        if receipt.command != command {
+            return Err(EngineError::Protocol(
+                "shared audition stop receipt mismatch",
+            ));
+        }
+        if receipt.outcome == TxOutcome::Applied {
+            let after = self.read_tx(session, deadline)?;
+            if after.mode != TxMode::Project {
+                return Err(rejected_tx(
+                    "SHARED_TRANSACTION_DECIDE",
+                    after.outcome,
+                    TxReason::Dependency,
+                ));
+            }
+            sync_project_clock(session, after.run);
+            session.frame = session.frame.max(receipt.frame);
+            return Ok(());
+        }
+        if receipt.outcome == TxOutcome::Stale {
+            let after = self.read_tx(session, deadline)?;
+            if after.mode == TxMode::Project {
+                sync_project_clock(session, after.run);
+                return Ok(());
+            }
+            return Err(rejected_tx(
+                "SHARED_TRANSACTION_DECIDE",
+                receipt.outcome,
+                receipt.reason,
+            ));
+        }
+        if receipt.outcome != TxOutcome::Queued {
+            return Err(rejected_tx(
+                "SHARED_TRANSACTION_DECIDE",
+                receipt.outcome,
+                receipt.reason,
+            ));
+        }
+        loop {
+            let after = self.read_tx(session, deadline)?;
+            if let Some(done) = after
+                .receipts
+                .iter()
+                .find(|r| r.command == command && r.outcome != TxOutcome::Retired)
+            {
+                if matches!(done.outcome, TxOutcome::Applied | TxOutcome::Stale)
+                    && after.mode == TxMode::Project
+                {
+                    sync_project_clock(session, after.run);
+                    return Ok(());
+                }
+                return Err(rejected_tx(
+                    "SHARED_TRANSACTION_DECIDE",
+                    done.outcome,
+                    done.reason,
+                ));
+            }
+            thread::sleep(TICK);
+        }
+    }
+
     pub(super) fn clips_state(
         &mut self,
         deadline: Instant,
     ) -> Result<ClipSessionState, EngineError> {
         let mut session = self.clips.take().ok_or(EngineError::Worker)?;
+        let result = self.run_clips_state(&mut session, deadline);
+        self.clips = Some(session);
+        result
+    }
+
+    fn run_clips_state(
+        &mut self,
+        session: &mut Session,
+        deadline: Instant,
+    ) -> Result<ClipSessionState, EngineError> {
+        if session.tx.active_candidate.is_some() {
+            let tx_snap = self.read_tx(session, deadline)?;
+            match tx_snap.mode {
+                TxMode::Audition => {
+                    let tail = &self.child.tail;
+                    let output = tail[tail.len() - self.child.pending..].to_vec();
+                    self.child.pending = 0;
+                    return Ok(ClipSessionState {
+                        frame: tx_snap.frame,
+                        run_token: tx_snap.run,
+                        beat: tx_snap.beat,
+                        pass: 0,
+                        applied_revision: session.revision,
+                        sample_rate: session.rate,
+                        ksmps: session.quantum,
+                        transport: ScheduledTransport::Playing,
+                        score_participating: false,
+                        audition_active: true,
+                        loop_range: session.clock.loop_range,
+                        tracks: Vec::new(),
+                        results: Vec::new(),
+                        effects: Vec::new(),
+                        output,
+                    });
+                }
+                // Natural completion parks in TxMode::Parked where auditionOwnsTransport() is still true.
+                // Send Stop to restore TxMode::Project and fixedChannels before reading clips.
+                TxMode::Parked => {
+                    self.run_stop_shared_audition(session, deadline)?;
+                }
+                TxMode::Project => {
+                    sync_project_clock(session, tx_snap.run);
+                }
+            }
+        }
         let snapshot = self.read_clips(session.owner, session.record, deadline)?;
         session.clock = session.verify_snapshot(&snapshot)?;
         session.prune(&snapshot);
@@ -221,7 +644,7 @@ impl Peer<'_> {
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
-        let state = ClipSessionState {
+        Ok(ClipSessionState {
             frame: snapshot.frame,
             run_token: snapshot.run,
             beat: snapshot.beat,
@@ -231,6 +654,7 @@ impl Peer<'_> {
             ksmps: snapshot.quantum,
             transport: snapshot.transport,
             score_participating: snapshot.participating,
+            audition_active: false,
             loop_range: session.clock.loop_range,
             tracks: snapshot.clip_tracks,
             results: snapshot
@@ -248,9 +672,7 @@ impl Peer<'_> {
                 })
                 .collect(),
             output,
-        };
-        self.clips = Some(session);
-        Ok(state)
+        })
     }
 
     pub(super) fn command_clips(
@@ -272,6 +694,9 @@ impl Peer<'_> {
         action: ClipAction,
         deadline: Instant,
     ) -> Result<ClipTicket, DeliveryError> {
+        if session.tx.active_candidate.is_some() {
+            return Err(DeliveryError::Fenced);
+        }
         let unresolved = DeliveryError::Unresolved;
         let before = self
             .read_clips(session.owner, session.record, deadline)
@@ -357,6 +782,13 @@ impl Peer<'_> {
     pub(super) fn stop_clips(&mut self, deadline: Instant) -> Result<(), EngineError> {
         if self.clips.is_none() {
             return Ok(());
+        }
+        if self
+            .clips
+            .as_ref()
+            .is_some_and(|session| session.tx.active_candidate.is_some())
+        {
+            self.stop_shared_audition(deadline)?;
         }
         let ticket =
             self.command_clips(ClipAction::Stop, deadline)
@@ -769,4 +1201,43 @@ impl Session {
 
 fn same_beat(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() <= 8. * f64::EPSILON * expected.abs().max(1.)
+}
+
+fn score_layout(csd: &str) -> Result<(f64, u32), EngineError> {
+    let header = csd
+        .split_once("<CsInstruments>")
+        .map(|(_, rest)| rest)
+        .unwrap_or(csd);
+    let value = |label: &str| {
+        header.lines().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == label).then_some(value.trim())
+        })
+    };
+    let rate = value("sr")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|r| r.is_finite() && *r > 0.)
+        .ok_or_else(|| EngineError::InvalidInput("Invalid shared audition sample rate".into()))?;
+    let quantum = value("ksmps")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&k| k > 0)
+        .ok_or_else(|| EngineError::InvalidInput("Invalid shared audition ksmps".into()))?;
+    Ok((rate, quantum))
+}
+
+fn sync_project_clock(session: &mut Session, run: u64) {
+    session.tx.active_candidate = None;
+    session.clock.run = run;
+    session.clock.pass = 0;
+    session.clock.score = false;
+    session.clock.launcher = false;
+    session.clock.paused = false;
+    session.clock.bounded = false;
+}
+
+fn rejected_tx(command: &'static str, outcome: TxOutcome, reason: TxReason) -> EngineError {
+    EngineError::Rejected {
+        command,
+        message: format!("{outcome:?}: {reason:?}"),
+    }
 }

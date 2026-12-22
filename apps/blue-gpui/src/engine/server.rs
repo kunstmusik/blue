@@ -18,10 +18,72 @@ struct AuditionClock {
     targets: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrdinaryPauseCommand {
+    Pause,
+    Resume,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrdinaryPauseState {
+    pub(crate) run: u64,
+    pub(crate) available: bool,
+    pub(crate) paused: bool,
+    pub(crate) pending: Option<OrdinaryPauseCommand>,
+}
+
+pub(super) struct PauseHandle {
+    requests: std::sync::mpsc::SyncSender<OrdinaryPauseCommand>,
+    published: Arc<Mutex<OrdinaryPauseState>>,
+    latest: OrdinaryPauseState,
+}
+
+pub(super) type PauseEndpoint = (
+    std::sync::mpsc::Receiver<OrdinaryPauseCommand>,
+    Arc<Mutex<OrdinaryPauseState>>,
+);
+
+fn pause_channel(run: u64) -> (PauseHandle, PauseEndpoint) {
+    let initial = OrdinaryPauseState {
+        run,
+        available: false,
+        paused: false,
+        pending: None,
+    };
+    let published = Arc::new(Mutex::new(initial));
+    let (requests, receiver) = std::sync::mpsc::sync_channel(4);
+    (
+        PauseHandle {
+            requests,
+            published: published.clone(),
+            latest: initial,
+        },
+        (receiver, published),
+    )
+}
+
+fn set_pause_available(published: &Mutex<OrdinaryPauseState>, available: bool) {
+    if let Ok(mut state) = published.lock() {
+        state.available = available;
+        if !available {
+            state.paused = false;
+            state.pending = None;
+        }
+    }
+}
+
+fn finish_pause_state(published: &Mutex<OrdinaryPauseState>, paused: bool) {
+    if let Ok(mut state) = published.lock() {
+        state.paused = paused;
+        state.pending = None;
+    }
+}
+
 pub(super) struct Run {
     audition: Option<AuditionClock>,
     schedule: Option<Schedule>,
     launcher: Option<launcher::Handle>,
+    pause: Option<PauseHandle>,
     cancelled: Arc<AtomicBool>,
     current: Arc<Mutex<Observation>>,
     worker: Option<thread::JoinHandle<Result<(), String>>>,
@@ -185,6 +247,7 @@ impl Request {
     fn perform(
         mut self,
         cancelled: Arc<AtomicBool>,
+        pause: Option<PauseEndpoint>,
         current: Arc<Mutex<Observation>>,
     ) -> Result<(), String> {
         #[cfg(test)]
@@ -250,6 +313,7 @@ impl Request {
                                     initial,
                                     orchestra.as_deref(),
                                     &cancelled,
+                                    pause.as_ref(),
                                     &current,
                                     &self.log,
                                 ),
@@ -257,6 +321,7 @@ impl Request {
                                 session,
                                 score.plan.revision,
                                 &cancelled,
+                                pause.as_ref(),
                                 &current,
                                 &self.log,
                             ),
@@ -264,6 +329,7 @@ impl Request {
                                 session,
                                 media.scope().1,
                                 &cancelled,
+                                pause.as_ref(),
                                 &current,
                                 &self.log,
                             ),
@@ -284,6 +350,9 @@ impl Request {
                         );
                         if let SharedRequest::TrackMedia(media) = shared {
                             verified_media = Some(media);
+                        }
+                        if let Some((_, published)) = &pause {
+                            set_pause_available(published, false);
                         }
                         config = configure();
                     }
@@ -530,15 +599,22 @@ impl Run {
             Some(SharedRequest::Scheduled(_, schedule, _)) => Some(schedule.clone()),
             _ => None,
         };
+        let (pause, pause_rx) = if request.shared.is_some() {
+            let (handle, endpoint) = pause_channel(next_run());
+            (Some(handle), Some(endpoint))
+        } else {
+            (None, None)
+        };
         let token = cancelled.clone();
         let observation = current.clone();
         let worker = spawn_worker("blue-project-play", generation, move || {
-            request.perform(token, observation)
+            request.perform(token, pause_rx, observation)
         })?;
         Ok(Self {
             schedule,
             audition: None,
             launcher: None,
+            pause,
             cancelled,
             current,
             worker: Some(worker),
@@ -733,6 +809,63 @@ impl Player {
         }
     }
 
+    pub(crate) fn ordinary_pause_status(&self) -> Option<OrdinaryPauseState> {
+        if self.clips_status().is_some() {
+            return None;
+        }
+        let state = self.server.as_ref()?.pause.as_ref()?.latest;
+        state.available.then_some(state)
+    }
+
+    pub(crate) fn command_ordinary_pause(
+        &mut self,
+        run: u64,
+        action: OrdinaryPauseCommand,
+    ) -> Result<(), String> {
+        if self.pending.is_some() {
+            return Err("Playback is changing state.".into());
+        }
+        if self.clips_status().is_some() {
+            return Err("Use Launcher controls for this performance.".into());
+        }
+        let server = self.server.as_mut().ok_or("There is no active playback.")?;
+        let pause = server
+            .pause
+            .as_mut()
+            .filter(|pause| pause.latest.available)
+            .ok_or("This playback pass cannot be paused.")?;
+        if pause.latest.run != run {
+            return Err("The playback run was replaced.".into());
+        }
+        if pause.latest.pending.is_some() {
+            return Err("Wait for the transport command to finish.".into());
+        }
+        let valid = match action {
+            OrdinaryPauseCommand::Pause => !pause.latest.paused,
+            OrdinaryPauseCommand::Resume => pause.latest.paused,
+        };
+        if !valid {
+            return Err("The transport changed. Try again.".into());
+        }
+        pause
+            .requests
+            .try_send(action)
+            .map_err(|error| match error {
+                std::sync::mpsc::TrySendError::Full(_) => {
+                    "The engine is still handling an earlier transport request."
+                }
+                std::sync::mpsc::TrySendError::Disconnected(_) => "The playback pass has ended.",
+            })?;
+        pause.latest.pending = Some(action);
+        if let Ok(mut state) = pause.published.lock() {
+            state.pending = Some(action);
+        }
+        if let Some(worker) = &server.worker {
+            worker.thread().unpark();
+        }
+        Ok(())
+    }
+
     pub(super) fn poll_server(&mut self) {
         let Some(run) = self.server.as_mut() else {
             return;
@@ -746,6 +879,11 @@ impl Player {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        if let Some(pause) = &mut run.pause
+            && let Ok(state) = pause.published.lock()
+        {
+            pause.latest = *state;
+        }
         if let Some(launcher) = &mut run.launcher {
             launcher.refresh();
             if let Some((plan, state, queue)) = launcher.take_live_ready() {
@@ -785,6 +923,76 @@ impl Player {
 }
 
 #[cfg(test)]
+impl Player {
+    pub(crate) fn install_test_ordinary_run(&mut self, pausable: bool) -> Option<PauseEndpoint> {
+        self.install_test_ordinary_run_with_availability(pausable, pausable)
+    }
+
+    pub(crate) fn install_test_ordinary_run_with_availability(
+        &mut self,
+        has_handle: bool,
+        available: bool,
+    ) -> Option<PauseEndpoint> {
+        let (pause, endpoint) = if has_handle {
+            let (mut handle, endpoint) = pause_channel(next_run());
+            handle.latest.available = available;
+            endpoint.1.lock().unwrap().available = available;
+            (Some(handle), Some(endpoint))
+        } else {
+            (None, None)
+        };
+        self.server = Some(Run {
+            audition: None,
+            schedule: None,
+            launcher: None,
+            pause,
+            cancelled: Arc::default(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        endpoint
+    }
+
+    pub(crate) fn poll_test_server(&mut self) {
+        self.poll_server();
+    }
+
+    pub(crate) fn install_test_clips_launcher(
+        &mut self,
+        document: &blue_data::project::ProjectDocument,
+        supports_shared_audition: bool,
+        audition_active: bool,
+        sample_rate: f64,
+        ksmps: u32,
+        startup_instruments: Vec<u32>,
+    ) -> (
+        std::sync::mpsc::Receiver<launcher::TestJob>,
+        Arc<Mutex<launcher::LauncherStatus>>,
+    ) {
+        let (handle, rx, published) = launcher::test_handle(
+            document,
+            supports_shared_audition,
+            audition_active,
+            sample_rate,
+            ksmps,
+            startup_instruments,
+        );
+        self.server = Some(Run {
+            audition: None,
+            schedule: None,
+            launcher: Some(handle),
+            pause: None,
+            cancelled: Arc::default(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        (rx, published)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -800,6 +1008,7 @@ mod tests {
             audition: None,
             schedule: None,
             launcher: None,
+            pause: None,
             cancelled: Arc::clone(&cancelled),
             current: Arc::default(),
             worker: None,
@@ -1003,7 +1212,7 @@ mod tests {
                 capture_path: Some(path.clone()),
             };
             request
-                .perform(Arc::default(), observation.clone())
+                .perform(Arc::default(), None, observation.clone())
                 .unwrap();
             let messages = log.lock().unwrap().snapshot().unwrap_or_default();
             assert!(!messages.contains("unavailable"), "{messages}");
@@ -1084,7 +1293,7 @@ mod tests {
                     log: log.clone(),
                     capture_path: Some(path.to_owned()),
                 };
-                let result = request.perform(Arc::default(), observation);
+                let result = request.perform(Arc::default(), None, observation);
                 let messages = log.lock().unwrap().snapshot().unwrap_or_default();
                 assert!(!messages.contains("unavailable"), "{messages}");
                 result
@@ -1139,7 +1348,7 @@ mod tests {
             let mut request = playback(xml);
             request.capture_path = Some(dir.path().join("fallback.pcm"));
             let log = request.log.clone();
-            let result = request.perform(Arc::default(), Arc::default());
+            let result = request.perform(Arc::default(), None, Arc::default());
             (result, log)
         };
         let (result, log) = play(FIXED);

@@ -104,7 +104,14 @@ impl RuntimePauseAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RuntimePauseOwner {
+    Launcher,
+    Ordinary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RuntimePauseControl {
+    pub(super) owner: RuntimePauseOwner,
     pub(super) run: u64,
     pub(super) run_token: u64,
     pub(super) action: RuntimePauseAction,
@@ -927,12 +934,15 @@ pub(super) fn details(t: &Transport, range: RenderRange, clock: PlayheadClock) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Cue, IconName, LiveScore, RuntimePauseAction, RuntimePauseControl};
+    use super::{
+        Cue, IconName, LiveScore, RuntimePauseAction, RuntimePauseControl, RuntimePauseOwner,
+    };
     use crate::{engine::LauncherCommand, project::ProjectEditor};
 
     #[test]
     fn runtime_button_uses_confirmed_state_and_rejects_stale_clicks() {
         let pause = RuntimePauseControl {
+            owner: RuntimePauseOwner::Launcher,
             run: 1,
             run_token: 2,
             action: RuntimePauseAction::Pause,
@@ -942,6 +952,11 @@ mod tests {
             action: RuntimePauseAction::Resume,
             ..pause
         };
+        let ordinary = RuntimePauseControl {
+            owner: RuntimePauseOwner::Ordinary,
+            ..pause
+        };
+        assert!(!pause.permits(Some(ordinary)));
         assert_eq!(
             pause.action.presentation(),
             ("Pause playback", IconName::Pause, true)

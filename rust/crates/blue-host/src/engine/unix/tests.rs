@@ -1,4 +1,5 @@
 mod mixer;
+mod pause_audition;
 mod routing;
 use super::*;
 use crate::engine::{
@@ -85,10 +86,11 @@ fn scripted_peer() {
     let mut automation_writes = 0;
     let mut evaluations = 0;
     let mut scheduled = SharedScript::default();
+    let mut pause_audition = pause_audition::Script::default();
     let mut mixer = mixer::Script::default();
     let mut routing = routing::Script::default();
     let mut writer = Vec::new();
-    let mut bytes = vec![0; 4096];
+    let mut bytes = vec![0; 65536];
     loop {
         let Some(n) = control.recv(&mut bytes).unwrap() else {
             thread::sleep(TICK);
@@ -103,6 +105,14 @@ fn scripted_peer() {
             }
         }
         let (status, payload) = match code {
+            9 if mode.starts_with("scheduled-pause") || mode.starts_with("clips-audition-") => {
+                (0, pause_audition::capabilities(&mode))
+            }
+            0x36..=0x38 | 0x65..=0x67
+                if mode.starts_with("scheduled-pause") || mode.starts_with("clips-audition-") =>
+            {
+                (0, pause_audition.reply(&mode, code, &bytes[5..n]))
+            }
             9 if mode.starts_with("routing-") => (0, routing::capabilities(&mode)),
             0x47..=0x4b if mode.starts_with("routing-") => {
                 (0, routing.reply(&mode, code, &bytes[5..n]))

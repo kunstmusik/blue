@@ -1,10 +1,14 @@
 //! Observe one stock Score pass. The host owns the publication and Play proofs.
-use super::{Log, Observation, capture};
-use blue_host::engine::{EngineSession, Lifecycle, ScheduledTransport, StopReason};
+use super::{
+    Log, Observation, OrdinaryPauseCommand, PauseEndpoint, capture, finish_pause_state,
+    set_pause_available,
+};
+use blue_host::engine::{EngineError, EngineSession, Lifecycle, ScheduledTransport, StopReason};
 use std::{
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
     },
     thread,
     time::Duration,
@@ -14,6 +18,7 @@ pub(super) fn perform(
     mut session: EngineSession,
     revision: u32,
     cancelled: &AtomicBool,
+    pause: Option<&PauseEndpoint>,
     current: &Mutex<Observation>,
     log: &Log,
 ) -> Result<(), String> {
@@ -24,6 +29,13 @@ pub(super) fn perform(
     let mut snapshot = session
         .play_stock()
         .map_err(|error| failed(error.to_string()))?;
+    if let Some((_, published)) = pause
+        && snapshot.transport == ScheduledTransport::Playing
+    {
+        set_pause_available(published, true);
+    }
+    let mut paused = false;
+    let mut frozen_elapsed = None;
     loop {
         if cancelled.load(Ordering::Acquire) {
             return Ok(());
@@ -34,16 +46,28 @@ pub(super) fn perform(
         if snapshot.applied_revision != revision || snapshot.requested_revision != revision {
             return Err(failed("The active revision changed.".into()));
         }
-        let frame = snapshot
-            .frame
-            .checked_sub(snapshot.origin_frame)
-            .ok_or_else(|| failed("Invalid playback frame.".into()))?;
-        current
-            .lock()
-            .map_err(|_| failed("Cannot publish playback position.".into()))?
-            .elapsed = Some(frame as f64 / snapshot.sample_rate);
+        if !paused {
+            let frame = snapshot
+                .frame
+                .checked_sub(snapshot.origin_frame)
+                .ok_or_else(|| failed("Invalid playback frame.".into()))?;
+            let elapsed = frame as f64 / snapshot.sample_rate;
+            frozen_elapsed = Some(elapsed);
+            current
+                .lock()
+                .map_err(|_| failed("Cannot publish playback position.".into()))?
+                .elapsed = Some(elapsed);
+        } else if let Some(elapsed) = frozen_elapsed {
+            current
+                .lock()
+                .map_err(|_| failed("Cannot publish playback position.".into()))?
+                .elapsed = Some(elapsed);
+        }
         match snapshot.transport {
             ScheduledTransport::Completed => {
+                if let Some((_, published)) = pause {
+                    set_pause_available(published, false);
+                }
                 // The shared clock completes before the generic engine
                 // publishes its final Csound error count and frame total.
                 let terminal = session
@@ -68,8 +92,41 @@ pub(super) fn perform(
                 }
                 return session.stop().map_err(|error| failed(error.to_string()));
             }
-            ScheduledTransport::Playing => {}
+            ScheduledTransport::Playing if !paused => {}
+            ScheduledTransport::Paused if paused => {}
             _ => return Err(failed("The transport is no longer playing.".into())),
+        }
+        if let Some((rx, published)) = pause {
+            match rx.try_recv() {
+                Ok(OrdinaryPauseCommand::Pause) if !paused => match session.pause_stock() {
+                    Ok(next) => {
+                        paused = next.transport == ScheduledTransport::Paused;
+                        snapshot = next;
+                        finish_pause_state(published, paused);
+                        continue;
+                    }
+                    Err(EngineError::InvalidInput(msg)) => {
+                        finish_pause_state(published, paused);
+                        capture(format!("{msg}\n").as_bytes(), log.clone());
+                    }
+                    Err(error) => return Err(failed(error.to_string())),
+                },
+                Ok(OrdinaryPauseCommand::Resume) if paused => match session.resume_stock() {
+                    Ok(next) => {
+                        paused = next.transport == ScheduledTransport::Paused;
+                        snapshot = next;
+                        finish_pause_state(published, paused);
+                        continue;
+                    }
+                    Err(EngineError::InvalidInput(msg)) => {
+                        finish_pause_state(published, paused);
+                        capture(format!("{msg}\n").as_bytes(), log.clone());
+                    }
+                    Err(error) => return Err(failed(error.to_string())),
+                },
+                Ok(_) => finish_pause_state(published, paused),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+            }
         }
         thread::park_timeout(Duration::from_millis(16));
         if cancelled.load(Ordering::Acquire) {

@@ -2,9 +2,10 @@
 //! launcher can yield its device with consent and worker confirmation.
 use super::{Playback, Workbench, sound_object_editor::track_clip::Scope as ClipPreview};
 use crate::{
-    engine::LauncherCommand,
+    engine::{LauncherCommand, LauncherStatus},
     project::{PlaybackScope, ProjectEditor},
 };
+use blue_data::project::{ProjectDocument, ScheduledScore};
 use gpui_kit::{App, Context, Entity, PromptLevel, Window, component::WindowExt};
 use std::{
     sync::{
@@ -61,6 +62,47 @@ fn targets_for(project: &crate::project::ProjectEditor) -> Vec<String> {
         Some(key) => vec![key.to_opaque_id()],
         None => project.score_selection().to_vec(),
     }
+}
+
+fn shared_audition_score(
+    document: &ProjectDocument,
+    targets: &[String],
+    is_clip: bool,
+    status: &LauncherStatus,
+) -> Option<ScheduledScore> {
+    if !status.supports_shared_audition
+        || is_clip
+        || document.document_id() != status.document
+        || document.revision() != status.revision
+    {
+        return None;
+    }
+    let state = status.state.as_ref()?;
+    let audition_doc = document.clone().into_audition_snapshot(targets).ok()?;
+    let score = audition_doc.prepare_scheduled_score().ok()?;
+    if score.end_beat <= score.start_beat
+        || score.events.is_empty()
+        || score.events.iter().any(|event| {
+            event.start_beat < score.start_beat
+                || event.start_beat >= score.end_beat
+                || event.end_beat > score.end_beat
+        })
+    {
+        return None;
+    }
+    let (rate, quantum) = crate::engine::parse_csd_layout(&score.startup.csd_text)?;
+    if rate != state.sample_rate || quantum != state.ksmps {
+        return None;
+    }
+    let all_instruments_loaded = score.events.iter().all(|event| {
+        event.pfields.first().is_some_and(|&p1| {
+            p1 > 0.
+                && p1.fract() == 0.
+                && p1 <= f64::from(u32::MAX)
+                && status.startup_instruments.contains(&(p1 as u32))
+        })
+    });
+    all_instruments_loaded.then_some(score)
 }
 
 impl Workbench {
@@ -152,8 +194,12 @@ impl Workbench {
             return;
         }
         let project = project.clone();
-        let shared = self.player.read(cx).clips_status().is_some();
-        if shared && self.audition_yield_fence(cx).is_none() {
+        let shared_status = self.player.read(cx).clips_status().cloned();
+        let shared = shared_status.is_some();
+        let replacing_audition = shared_status
+            .as_ref()
+            .is_some_and(|status| status.audition_active);
+        if shared && !replacing_audition && self.audition_yield_fence(cx).is_none() {
             super::files::alert(AUDIO_BUSY, window, cx);
             return;
         }
@@ -203,6 +249,38 @@ impl Workbench {
         };
         if !shared {
             self.start_audition(request, None, window, cx);
+            return;
+        }
+        // Check eligibility using already-read document and LauncherStatus
+        // before mutating entities to avoid re-entrant GPUI borrows.
+        if let Some(status) = &shared_status {
+            let document = request
+                .project
+                .read(cx)
+                .history()
+                .map(|history| history.document().clone());
+            if let Some(document) = document
+                && let Some(score) =
+                    shared_audition_score(&document, &request.targets, is_clip, status)
+            {
+                let run = status.run;
+                let outcome = self.player.update(cx, |player, cx| {
+                    let result = player.command_clips_for(
+                        &document,
+                        run,
+                        LauncherCommand::Audition(Box::new(score)),
+                    );
+                    cx.notify();
+                    result
+                });
+                if let Err(error) = outcome {
+                    super::files::alert(&error, window, cx);
+                }
+                return;
+            }
+        }
+        if replacing_audition {
+            super::files::alert(AUDIO_BUSY, window, cx);
             return;
         }
         let Some(fence) = self.audition_yield_fence(cx) else {

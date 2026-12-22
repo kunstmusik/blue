@@ -13,7 +13,7 @@ use crate::{
         shared::wire::{self, Control, Owner, ResultCode, Snapshot},
     },
 };
-use ScheduledTransport::{Completed, Draining, Parked, Playing};
+use ScheduledTransport::{Completed, Draining, Parked, Paused, Playing};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::OpenOptions,
@@ -37,6 +37,8 @@ pub(super) struct Session {
     command: u64,
     record: u64,
     frame: u64,
+    paused_at: Option<u64>,
+    paused_frames: u64,
 }
 
 struct Clock {
@@ -150,6 +152,8 @@ impl Peer<'_> {
             command: 0,
             record: 0,
             frame: 0,
+            paused_at: None,
+            paused_frames: 0,
         };
         let parked = loop {
             let snapshot = self.shared_read(owner, 0, deadline)?;
@@ -191,10 +195,9 @@ impl Peer<'_> {
             end: score.bounded.then_some(score.end_beat),
         };
         let (started, proof) = self
-            .control_track(&session, &parked, action, deadline)?
+            .control_track(&mut session, &parked, action, deadline)?
             .ok_or(EngineError::Protocol("missing prepared Track Play proof"))?;
         session.run = proof.run;
-        session.command = started.last_command;
         expect_revision(parked.run.checked_add(1) == Some(proof.run))?;
         session.anchor = proof
             .effective
@@ -236,7 +239,7 @@ impl Peer<'_> {
 
     fn control_track(
         &mut self,
-        session: &Session,
+        session: &mut Session,
         before: &Snapshot,
         action: Control,
         deadline: Instant,
@@ -244,21 +247,36 @@ impl Peer<'_> {
         let id = next_id(before)?;
         let kind = action.kind();
         let revision = wire_revision(session.revision);
-        let is_stop = matches!(action, Control::Stop);
+        let can_complete_race = matches!(action, Control::Stop | Control::Pause | Control::Resume);
         let next_run = before.run.checked_add(1);
         let payload = wire::control(session.owner, id, revision, before.run, action);
         let admission = self
             .send(Request::SharedControl, &payload, deadline)
             .and_then(wire::receipt)?;
         check_identity(admission, kind, id)?;
+        if admission.code == ResultCode::Stale
+            && admission.reason == STALE_RUN_REASON
+            && can_complete_race
+        {
+            let after = self.shared_read(session.owner, session.record, deadline)?;
+            session.check(&after, &session.tracks)?;
+            if session.completed(&after)? && session.has_retirement_proof(&after) {
+                return Ok(None);
+            }
+            return Err(rejected("prepared Track transport", admission));
+        }
         if admission.code != ResultCode::Ready {
             return Err(rejected("prepared Track transport", admission));
         }
         expect_revision(
             admission.revision == revision
                 && admission.reason == 0
-                && (admission.run == before.run || is_stop && next_run == Some(admission.run)),
+                && (admission.run == before.run
+                    || can_complete_race && next_run == Some(admission.run)),
         )?;
+        // Record the admitted command id immediately so a boundary rejection
+        // keeps `last_command` synchronized for subsequent state polls.
+        session.command = id;
         loop {
             let after = self.shared_read(session.owner, session.record, deadline)?;
             session.check(&after, &session.tracks)?;
@@ -280,7 +298,7 @@ impl Peer<'_> {
                 return Ok(Some((after, proof)));
             }
             expect_revision(after.records.is_empty())?;
-            let completed = is_stop && session.completed(&after)?;
+            let completed = can_complete_race && session.completed(&after)?;
             if let Some(result) = after.commands.iter().find(|result| result.identity == id) {
                 check_identity(*result, kind, id)?;
                 if completed
@@ -302,6 +320,150 @@ impl Peer<'_> {
         }
     }
 
+    pub(super) fn pause_track_media(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<ScheduledState, EngineError> {
+        self.control_track_media(Control::Pause, deadline)
+    }
+
+    pub(super) fn resume_track_media(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<ScheduledState, EngineError> {
+        self.control_track_media(Control::Resume, deadline)
+    }
+
+    fn control_track_media(
+        &mut self,
+        action: Control,
+        deadline: Instant,
+    ) -> Result<ScheduledState, EngineError> {
+        let mut session = self
+            .track_media
+            .take()
+            .ok_or(EngineError::UnsupportedCapability(
+                "This pass has no prepared Track media transport",
+            ))?;
+        let result = self.apply_track_media_control(&mut session, action, deadline);
+        self.track_media = Some(session);
+        result
+    }
+
+    fn apply_track_media_control(
+        &mut self,
+        session: &mut Session,
+        action: Control,
+        deadline: Instant,
+    ) -> Result<ScheduledState, EngineError> {
+        let before = self.read_track_playback(session, deadline)?;
+        if session.completed(&before)? {
+            return Err(EngineError::InvalidInput(
+                "The prepared Track Score completed. Replay requires a fresh performance.".into(),
+            ));
+        }
+        // Match RuntimeScoreTransport.cpp:272-275: Pause is only valid from Playing (not Draining).
+        let valid = match action {
+            Control::Pause => session.paused_at.is_none() && before.transport == Playing,
+            Control::Resume => session.paused_at.is_some() && before.transport == Paused,
+            _ => false,
+        };
+        if !valid {
+            return Err(EngineError::InvalidInput(
+                "The prepared Track Score cannot perform that action in its current state.".into(),
+            ));
+        }
+        let Some((after, proof)) = self.control_track(session, &before, action, deadline)? else {
+            session.paused_at = None;
+            let after = self.read_track_playback(session, deadline)?;
+            let tail = &self.child.tail;
+            let output = tail[tail.len() - self.child.pending..].to_vec();
+            self.child.pending = 0;
+            return Ok(ScheduledState {
+                orchestra: None,
+                frame: after.frame.min(session.terminal_frame()?),
+                origin_frame: session.anchor.saturating_add(session.paused_frames),
+                run_token: after.run,
+                beat: session.clock.end,
+                pass: after.pass,
+                requested_revision: session.revision,
+                applied_revision: session.revision,
+                sample_rate: after.rate,
+                ksmps: after.quantum,
+                transport: Completed,
+                output,
+            });
+        };
+        let (effective_frame, _) = proof.effective.ok_or(EngineError::Protocol(
+            "missing prepared Track transport frame",
+        ))?;
+        let completed = match action {
+            Control::Pause => {
+                expect_revision(
+                    after.run == session.run && after.participating && after.transport == Paused,
+                )?;
+                session.paused_at = Some(effective_frame);
+                false
+            }
+            Control::Resume => {
+                let pause_frame = session
+                    .paused_at
+                    .take()
+                    .ok_or(EngineError::Protocol("missing prepared Track pause frame"))?;
+                session.paused_frames = session
+                    .paused_frames
+                    .saturating_add(effective_frame.saturating_sub(pause_frame));
+                let completed = session.completed(&after)? && session.has_retirement_proof(&after);
+                expect_revision(
+                    completed
+                        || (after.run == session.run
+                            && after.participating
+                            && matches!(after.transport, Playing | Draining)),
+                )?;
+                completed
+            }
+            _ => return Err(EngineError::Protocol("unexpected Track transport action")),
+        };
+        session.update(&after);
+        let tail = &self.child.tail;
+        let output = tail[tail.len() - self.child.pending..].to_vec();
+        self.child.pending = 0;
+        let (frame, beat) = if let Some(pause_frame) = session.paused_at {
+            (
+                pause_frame.min(session.terminal_frame()?),
+                session.beat_at_frame(pause_frame),
+            )
+        } else if completed {
+            (
+                after.frame.min(session.terminal_frame()?),
+                session.clock.end,
+            )
+        } else {
+            (
+                after.frame.min(session.terminal_frame()?),
+                after.beat.clamp(session.clock.start, session.clock.end),
+            )
+        };
+        Ok(ScheduledState {
+            orchestra: None,
+            frame,
+            origin_frame: session.anchor.saturating_add(session.paused_frames),
+            run_token: after.run,
+            beat,
+            pass: after.pass,
+            requested_revision: session.revision,
+            applied_revision: session.revision,
+            sample_rate: after.rate,
+            ksmps: after.quantum,
+            transport: if completed {
+                Completed
+            } else {
+                after.transport
+            },
+            output,
+        })
+    }
+
     pub(super) fn track_media_state(
         &mut self,
         deadline: Instant,
@@ -312,16 +474,28 @@ impl Peer<'_> {
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         let completed = session.completed(&snapshot)?;
+        let (frame, beat) = if let Some(pause_frame) = session.paused_at {
+            (
+                pause_frame.min(session.terminal_frame()?),
+                session.beat_at_frame(pause_frame),
+            )
+        } else if completed {
+            (
+                snapshot.frame.min(session.terminal_frame()?),
+                session.clock.end,
+            )
+        } else {
+            (
+                snapshot.frame.min(session.terminal_frame()?),
+                snapshot.beat.clamp(session.clock.start, session.clock.end),
+            )
+        };
         let state = ScheduledState {
             orchestra: None,
-            frame: snapshot.frame.min(session.terminal_frame()?),
-            origin_frame: session.anchor,
+            frame,
+            origin_frame: session.anchor.saturating_add(session.paused_frames),
             run_token: snapshot.run,
-            beat: if completed {
-                session.clock.end
-            } else {
-                snapshot.beat.clamp(session.clock.start, session.clock.end)
-            },
+            beat,
             pass: snapshot.pass,
             requested_revision: session.revision,
             applied_revision: session.revision,
@@ -360,7 +534,7 @@ impl Peer<'_> {
             return Ok(());
         }
         let Some((stopped, proof)) =
-            self.control_track(&session, &before, Control::Stop, deadline)?
+            self.control_track(&mut session, &before, Control::Stop, deadline)?
         else {
             return Ok(());
         };
@@ -393,6 +567,15 @@ impl Session {
         )
     }
 
+    fn beat_at_frame(&self, frame: u64) -> f64 {
+        let active_frames = frame
+            .saturating_sub(self.anchor)
+            .saturating_sub(self.paused_frames);
+        let elapsed = active_frames as f64 / self.rate;
+        ((self.clock.start * self.clock.seconds_per_beat + elapsed) / self.clock.seconds_per_beat)
+            .min(self.clock.end)
+    }
+
     fn validate_playback(&self, snapshot: &Snapshot) -> Result<(), EngineError> {
         let revision = wire_revision(self.revision);
         expect_revision(
@@ -401,16 +584,25 @@ impl Session {
                 && snapshot.last_command == self.command
                 && snapshot.frame >= self.anchor,
         )?;
+        if let Some(pause_frame) = self.paused_at {
+            return expect_revision(
+                snapshot.run == self.run
+                    && snapshot.participating
+                    && snapshot.transport == Paused
+                    && snapshot.frame >= pause_frame
+                    && self
+                        .clock
+                        .matches_beat(snapshot.beat, self.beat_at_frame(pause_frame))
+                    && snapshot.score_readers.as_deref() == Some(self.readers.as_slice()),
+            );
+        }
         if self.completed(snapshot)? {
             return expect_revision(self.has_retirement_proof(snapshot));
         }
-        let elapsed = (snapshot.frame - self.anchor) as f64 / self.rate;
         let beat = if snapshot.transport == Draining {
             self.clock.end
         } else {
-            ((self.clock.start * self.clock.seconds_per_beat + elapsed)
-                / self.clock.seconds_per_beat)
-                .min(self.clock.end)
+            self.beat_at_frame(snapshot.frame)
         };
         expect_revision(
             snapshot.run == self.run
@@ -430,6 +622,9 @@ impl Session {
     }
 
     fn completed(&self, snapshot: &Snapshot) -> Result<bool, EngineError> {
+        if self.paused_at.is_some() {
+            return Ok(false);
+        }
         let parked = self.run.checked_add(1) == Some(snapshot.run)
             && matches!(snapshot.transport, Parked | Completed)
             && !snapshot.participating;
@@ -441,6 +636,7 @@ impl Session {
     fn terminal_frame(&self) -> Result<u64, EngineError> {
         self.anchor
             .checked_add(self.clock.frame_count)
+            .and_then(|end| end.checked_add(self.paused_frames))
             .ok_or(EngineError::Protocol(
                 "prepared Track terminal frame overflow",
             ))
@@ -491,7 +687,59 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
-    use super::Clock;
+    use super::*;
+    use crate::engine::shared::wire::{Limits, Readiness};
+
+    fn sample_snapshot(
+        owner: Owner,
+        command: u64,
+        frame: u64,
+        beat: f64,
+        transport: ScheduledTransport,
+        readers: Vec<(u64, u64)>,
+    ) -> Snapshot {
+        let revision = wire_revision(1);
+        Snapshot {
+            readiness: Readiness::Ready,
+            owner,
+            accepted: revision,
+            applied: revision,
+            frame,
+            last_command: command,
+            run: if transport == Parked { 2 } else { 1 },
+            beat,
+            pass: 0,
+            transport,
+            participating: matches!(transport, Playing | Paused | Draining),
+            rate: 48_000.,
+            quantum: 64,
+            limits: Limits {
+                bytes: 4096,
+                events: 16,
+                pending: 4,
+                commands: 8,
+                due: 4,
+                wraps: 1,
+                voices: 16,
+                terminal: 16,
+                generations: 2,
+                tracks: 4,
+                clips: 4,
+                readers: 16,
+                records: 8,
+            },
+            commands: vec![],
+            overflow: false,
+            records: vec![],
+            track_keys: vec![1],
+            score_tracks_only: true,
+            score_readers: Some(readers),
+            clip_tracks: vec![],
+            clip_retirement: None,
+            clip_commands: vec![],
+            clip_records: vec![],
+        }
+    }
 
     #[test]
     fn terminal_clock_rounds_the_authored_end_and_tail_together() {
@@ -507,5 +755,99 @@ mod tests {
                 .frame_count,
             20_032
         );
+    }
+
+    #[test]
+    fn paused_track_media_freezes_beat_and_shifts_terminal_frame_on_resume() {
+        let owner = Owner {
+            session: 7,
+            generation: 3,
+        };
+        let clock = Clock::new(0., 1., 60., 0., 48_000., 64).unwrap();
+        assert_eq!(clock.frame_count, 48_000);
+        let mut session = Session {
+            owner,
+            revision: 1,
+            tracks: vec![1],
+            readers: vec![(11, 2)],
+            rate: 48_000.,
+            quantum: 64,
+            clock,
+            anchor: 64,
+            run: 1,
+            command: 2,
+            record: 2,
+            frame: 12_064,
+            paused_at: Some(12_064),
+            paused_frames: 0,
+        };
+        let pause_beat = session.beat_at_frame(12_064);
+        assert!((pause_beat - 0.25).abs() < 1e-6);
+
+        // Wall-clock frames may advance far past the unshifted end while paused.
+        let paused_snap = sample_snapshot(owner, 2, 60_064, pause_beat, Paused, vec![(11, 2)]);
+        assert!(!session.completed(&paused_snap).unwrap());
+        session.validate_playback(&paused_snap).unwrap();
+
+        // Resume at frame 60_064: paused_frames shifts by 48_000.
+        let pause_frame = session.paused_at.take().unwrap();
+        session.paused_frames = session
+            .paused_frames
+            .saturating_add(60_064_u64.saturating_sub(pause_frame));
+        assert_eq!(session.paused_frames, 48_000);
+        assert_eq!(session.terminal_frame().unwrap(), 64 + 48_000 + 48_000);
+
+        // Playing at frame 60_064 still reports beat 0.25 and has not completed.
+        let resumed_snap = sample_snapshot(owner, 3, 60_064, 0.25, Playing, vec![(11, 2)]);
+        session.command = 3;
+        assert!(!session.completed(&resumed_snap).unwrap());
+        session.validate_playback(&resumed_snap).unwrap();
+
+        // Completion triggers only once frame reaches the shifted terminal frame.
+        let early_parked = sample_snapshot(owner, 3, 60_064, 1.0, Parked, vec![]);
+        assert!(!session.completed(&early_parked).unwrap());
+        let shifted_end = sample_snapshot(owner, 3, 96_064, 1.0, Parked, vec![]);
+        assert!(session.completed(&shifted_end).unwrap());
+    }
+
+    #[test]
+    fn multiple_pause_resume_cycles_keep_exact_origin_frame() {
+        let owner = Owner {
+            session: 9,
+            generation: 4,
+        };
+        let clock = Clock::new(0., 2., 60., 0., 48_000., 64).unwrap();
+        let mut session = Session {
+            owner,
+            revision: 1,
+            tracks: vec![1],
+            readers: vec![(11, 2)],
+            rate: 48_000.,
+            quantum: 64,
+            clock,
+            anchor: 64,
+            run: 1,
+            command: 1,
+            record: 1,
+            frame: 64,
+            paused_at: None,
+            paused_frames: 0,
+        };
+        // Cycle 1: play 1280 frames, pause at 1344, resume at 5344 (paused 4000 frames).
+        session.paused_at = Some(1344);
+        let p1 = session.paused_at.take().unwrap();
+        session.paused_frames += 5344 - p1;
+        assert_eq!(session.paused_frames, 4000);
+        // Cycle 2: play 640 more frames to 5984, pause at 5984, resume at 11984 (paused 6000 frames).
+        session.paused_at = Some(5984);
+        let p2 = session.paused_at.take().unwrap();
+        session.paused_frames += 11_984 - p2;
+        assert_eq!(session.paused_frames, 10_000);
+        // Active frame = 11_984 - (64 + 10_000) = 1920 == 1280 + 640 with zero drift.
+        assert_eq!(
+            11_984_u64 - session.anchor.saturating_add(session.paused_frames),
+            1920
+        );
+        assert_eq!(session.terminal_frame().unwrap(), 64 + 96_000 + 10_000);
     }
 }

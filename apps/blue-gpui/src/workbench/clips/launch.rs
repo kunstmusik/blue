@@ -976,6 +976,9 @@ mod tests {
             revision: 1,
             run: 7,
             ordinary: false,
+            supports_shared_audition: false,
+            audition_active: false,
+            startup_instruments: Arc::from([]),
             score_clock: None,
             score_end: Some(16.),
             state: Some(Arc::new(ClipSessionState {
@@ -988,6 +991,7 @@ mod tests {
                 ksmps: 64,
                 transport: ScheduledTransport::Playing,
                 score_participating: false,
+                audition_active: false,
                 loop_range: None,
                 tracks,
                 results: vec![],

@@ -6,9 +6,12 @@ pub(crate) mod offline;
 mod output;
 pub(crate) mod runtime;
 mod server;
+pub(crate) use server::OrdinaryPauseCommand;
 #[cfg(test)]
 pub(crate) use server::launcher::{LauncherBinding, LauncherResult};
-pub(crate) use server::launcher::{LauncherChange, LauncherCommand, LauncherStatus};
+pub(crate) use server::launcher::{
+    LauncherChange, LauncherCommand, LauncherStatus, parse_csd_layout,
+};
 
 #[cfg(test)]
 mod meter_signals;
