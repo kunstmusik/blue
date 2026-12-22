@@ -251,6 +251,13 @@ pub fn validate_render_wave(mut file: &File) -> io::Result<RenderWave> {
     })
 }
 
+/// Verify that a WAV file uses a layout the audio preview can read.
+pub fn validate_playable_wave(mut file: &File) -> io::Result<()> {
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(0))?;
+    wav_header(&mut file, len).map(|_| ())
+}
+
 fn read_wave(
     file: &mut (impl Read + Seek),
     len: u64,

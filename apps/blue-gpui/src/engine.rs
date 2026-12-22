@@ -137,7 +137,6 @@ impl Performance {
         command.env("BLUE_ENGINE_REPORT_PROGRESS", "1").args([
             "--run-csound",
             "--",
-            "-d",
             "-+msg_color=0",
         ]);
         Ok((command, snapshot))
@@ -150,7 +149,7 @@ impl Performance {
         output: &str,
     ) -> io::Result<(Command, TempPath)> {
         let (mut command, snapshot) = Self::command(engine, text, cwd)?;
-        command.arg(output).arg(&snapshot);
+        command.arg("-d").arg(output).arg(&snapshot);
         Ok((command, snapshot))
     }
 

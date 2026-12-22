@@ -224,10 +224,22 @@ impl Settings {
                 if section == Section::Realtime {
                     panel
                         .child(self.runtime_engine_panel(cx))
+                        .child(
+                            div()
+                                .text_color(rgb(palette::MUTED))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Defaults for New Projects"),
+                        )
                         .child(audio.panel(toggle))
                         .child(self.runtime_output_panel(cx))
                 } else {
-                    panel.child(audio.panel(toggle))
+                    panel
+                        .child(div().text_color(rgb(palette::MUTED)).child(
+                            "Disk rendering runs through the managed Blue Engine Csound runtime.",
+                        ))
+                        .child(super::disk::heading("Project Setting Defaults"))
+                        .child(audio.panel(toggle))
+                        .child(self.disk_panel(cx))
                 }
             }
             Section::Midi => panel.child(self.midi_panel(cx)).child(
@@ -296,12 +308,6 @@ impl AudioFields {
             .flex()
             .flex_col()
             .gap(unit(14.))
-            .child(
-                div()
-                    .text_color(rgb(palette::MUTED))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Defaults for New Projects"),
-            )
             .child(text_field(
                 "settings-sample-rate",
                 "Default Sample Rate (sr)",
@@ -377,7 +383,7 @@ pub(super) fn text_field(
         )
 }
 
-fn checkbox(id: &'static str, label: &'static str, checked: bool) -> Checkbox {
+pub(super) fn checkbox(id: &'static str, label: &'static str, checked: bool) -> Checkbox {
     Checkbox::new(id)
         .debug_selector(move || id.into())
         .accessibility_label(label)

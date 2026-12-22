@@ -273,14 +273,10 @@ fn prepare_freeze(
         let staged = job
             .stage(&csd, &root, output, 7)
             .map_err(|error| error.to_string())?;
+        let audio = staged.metadata.ok_or("Freeze did not produce PCM16 WAV.")?;
         operations.push(
             snapshot
-                .freeze_operation(
-                    target.clone(),
-                    name,
-                    staged.metadata.channels,
-                    staged.metadata.seconds(),
-                )
+                .freeze_operation(target.clone(), name, audio.channels, audio.seconds())
                 .map_err(|error| error.to_string())?,
         );
         waves.push(staged);
@@ -646,7 +642,7 @@ mod tests {
                 7,
             )
             .unwrap();
-        let metadata = staged.metadata;
+        let metadata = staged.metadata.unwrap();
         assert_eq!(metadata.channels, 2);
         assert_eq!(metadata.sample_rate, 44100);
         assert!(metadata.seconds() >= 2.);
@@ -678,8 +674,9 @@ mod tests {
                 7,
             )
             .unwrap();
-        assert_eq!(staged.metadata.channels, 2);
-        assert!(staged.metadata.frames.abs_diff(metadata.frames) <= 1);
+        let audio = staged.metadata.unwrap();
+        assert_eq!(audio.channels, 2);
+        assert!(audio.frames.abs_diff(metadata.frames) <= 1);
         let replay = staged.publish(job.cancellation()).unwrap();
         for file in [clip, replay] {
             let (rate, pcm) = crate::test_support::stereo_pcm16(&fs::read(file).unwrap());

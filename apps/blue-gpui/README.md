@@ -145,15 +145,27 @@ folder until the first save. Copy linked assets if you save elsewhere.
 **Revert** discards changes to a saved project after confirmation and
 reloads its current disk contents.
 
-Use **Project → Generate CSD to Screen** (Cmd/Ctrl+Shift+G) for the disk profile or **Generate Realtime CSD to Screen** for playback settings. Both open a read-only result. Resolve pending editor drafts when prompted. **Render to Disk and Play** (Shift+F9) starts the Audio Player after a successful render. **Render to Disk and Open** reveals the completed file in the system file manager.
+Use **Project → Generate CSD to Screen** (Cmd/Ctrl+Shift+G) for the disk profile or **Generate Realtime CSD to Screen** for playback settings. Both open a read-only result. Resolve pending editor drafts when prompted. **Render to Disk and Play** (Shift+F9) starts the Audio Player after a successful render. **Render to Disk and Open** runs the Render and Open Command from **Settings → Disk Render**, or reveals the completed file in the system file manager when none is set.
 
 Use **Project → Generate CSD to File** (Cmd/Ctrl+G) to save the disk CSD.
 **File → Render to Disk** (Cmd/Ctrl+Shift+F9) runs Blue Engine on a snapshot
-of the project. Choose a new WAV file, or configure a new output path in
+of the project. Choose a new file, or configure a new output path in
 Project Properties and turn off **Ask on Render**. Blue leaves existing
-files untouched. The managed output is 16-bit PCM WAV. Clear advanced
-disk options and the complete override before rendering. Cancel before
-publication to discard the temporary output.
+files untouched. Cancel before publication to discard the temporary output.
+
+**Settings → Disk Render** sets the file and sample format, header options
+and the Render and Open Command. A known extension such as `.flac` or
+`.aiff` selects that format for one render. Formats follow the installed
+Csound library. SD2 needs macOS. Render to Disk and Play always uses WAV.
+In the command, `$outfile` stands for the completed file. Quote names that
+contain spaces, for example `open -a "Audio Editor" $outfile`. Blue starts
+the program directly, without a shell.
+
+A project's **Disk Advanced Settings** follow these options. With **Disk
+Complete Override**, the project supplies every option and names its own
+file with `-o`. Message Level and Advanced Settings in Settings only seed
+new projects. Freeze still writes 16-bit WAV and refuses projects with
+advanced disk options or a complete override.
 
 To **Freeze** a top-level GenericScore, PatternObject or supported
 Instance, save the project and open it with `--audio-root` set to its

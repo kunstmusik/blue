@@ -602,7 +602,7 @@ impl Request {
             self.directory.as_deref(),
         )
         .map_err(|error| error.to_string())?;
-        command.env("CSOUND7RC", "");
+        command.env("CSOUND7RC", "").arg("-d");
         if let Some(path) = &endpoint.csound_library {
             command.env("LIBCSOUND_PATH", path);
         }

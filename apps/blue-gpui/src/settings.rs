@@ -1,5 +1,6 @@
 //! The application settings frame owns the defaults draft until Apply succeeds.
 mod controls;
+mod disk;
 mod midi;
 mod realtime;
 mod store;
@@ -9,14 +10,15 @@ mod view;
 mod tests;
 
 pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
-#[cfg(test)]
-pub(crate) use store::install_at;
 pub(crate) use store::{
     Defaults, current, follow_preferences, install, midi_preferences, observe_follow, observe_midi,
     runtime_preferences, save_follow,
 };
+#[cfg(test)]
+pub(crate) use store::{install_at, install_disk_output};
 
 use controls::ControlFields;
+use disk::DiskFields;
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
@@ -177,6 +179,7 @@ struct Settings {
     follow_on_start: bool,
     realtime: AudioFields,
     disk: AudioFields,
+    output: DiskFields,
     runtime: RuntimeFields,
     midi: MidiFields,
     midi_import_sound_object: bool,
@@ -191,12 +194,14 @@ impl Settings {
         let author = input(&saved.author, window, cx);
         let realtime = AudioFields::new(&saved.realtime, window, cx);
         let disk = AudioFields::new(&saved.disk, window, cx);
+        let output = DiskFields::new(&saved.disk_output, window, cx);
         let controls = ControlFields::new(window, cx);
         let runtime = RuntimeFields::new(&saved.runtime, window, cx);
         let midi = MidiFields::new(&saved.midi);
         let mut inputs: Vec<_> = std::iter::once(&author)
             .chain(realtime.inputs())
             .chain(disk.inputs())
+            .chain(output.inputs())
             .map(|input| {
                 cx.subscribe_in(input, window, |settings, _, event, _, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -241,6 +246,7 @@ impl Settings {
             author,
             realtime,
             disk,
+            output,
             runtime,
             midi,
             midi_import_sound_object: saved.midi_import_sound_object,
@@ -260,6 +266,7 @@ impl Settings {
             follow_on_start: self.follow_on_start,
             realtime: self.realtime.value(cx),
             disk: self.disk.value(cx),
+            disk_output: self.output.value(cx),
             runtime: self.runtime.value(cx),
             midi: self.midi.value(),
             midi_import_sound_object: self.midi_import_sound_object,
@@ -286,6 +293,7 @@ impl Settings {
         std::iter::once(&self.author)
             .chain(self.realtime.inputs())
             .chain(self.disk.inputs())
+            .chain(self.output.inputs())
             .chain(self.runtime.inputs())
             .any(|input| input.read(cx).is_composing())
     }
@@ -314,7 +322,10 @@ impl Settings {
                 self.midi.reset(&defaults.midi);
                 self.midi_import_sound_object = defaults.midi_import_sound_object;
             }
-            Section::Disk => self.disk.reset(&defaults.disk, window, cx),
+            Section::Disk => {
+                self.disk.reset(&defaults.disk, window, cx);
+                self.output.reset(&defaults.disk_output, window, cx);
+            }
             Section::Osc | Section::Mcp => return,
         }
         self.changed(cx);
@@ -327,6 +338,7 @@ impl Settings {
         self.follow_on_start = self.saved.follow_on_start;
         self.realtime.reset(&self.saved.realtime, window, cx);
         self.disk.reset(&self.saved.disk, window, cx);
+        self.output.reset(&self.saved.disk_output, window, cx);
         self.runtime.reset(&self.saved.runtime, window, cx);
         self.midi.reset(&self.saved.midi);
         self.midi_import_sound_object = self.saved.midi_import_sound_object;

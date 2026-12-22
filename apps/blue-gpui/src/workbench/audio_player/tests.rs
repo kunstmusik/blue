@@ -126,8 +126,8 @@ fn trusted_csd_plays_the_selected_samples_from_the_seek_point() {
         |_| {},
     )
     .unwrap();
-    assert_eq!(staged.metadata.sample_rate, 48_000);
-    assert_eq!(staged.metadata.frames, 24_000);
+    assert_eq!(staged.metadata.unwrap().sample_rate, 48_000);
+    assert_eq!(staged.metadata.unwrap().frames, 24_000);
     let output = staged.publish(&cancel).unwrap();
     let (_, samples) = stereo_pcm16(&fs::read(output).unwrap());
     assert!(

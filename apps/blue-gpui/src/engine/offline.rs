@@ -15,6 +15,16 @@ use std::{
 };
 use tempfile::{Builder, TempDir, TempPath};
 
+pub(crate) mod command;
+mod header;
+pub(crate) mod open;
+use command::{Container, Format, RenderPlan, SampleFormat};
+
+const PCM16_WAV: Format = Format {
+    container: Container::Wav,
+    sample: Some(SampleFormat::Short),
+};
+
 const WORKING: u8 = 0;
 const CANCELLED: u8 = 1;
 const PUBLISHING: u8 = 2;
@@ -163,26 +173,17 @@ fn same_parent(expected: &fs::Metadata, actual: &fs::Metadata) -> bool {
 }
 
 pub(crate) struct StagedWave {
-    pub(crate) metadata: blue_host::RenderWave,
+    /// Known only for PCM16 WAV and AIFF.
+    pub(crate) metadata: Option<blue_host::RenderWave>,
     stage: WaveStage,
     destination: Destination,
 }
 
 // A stage can wait for subsequent render jobs. Never recursively remove a
 // directory or unlink a replacement that appeared during that wait.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RenderFormat {
-    Wave,
-    Aiff,
-}
-
-pub(crate) struct RenderOutput {
-    pub(crate) destination: Destination,
-    pub(crate) format: RenderFormat,
-}
-
 struct WaveStage {
-    format: RenderFormat,
+    /// `None` when project options choose the container.
+    format: Option<Format>,
     root: PathBuf,
     identity: same_file::Handle,
     version: Option<FileVersion>,
@@ -193,17 +194,17 @@ impl WaveStage {
         let identity = same_file::Handle::from_path(directory.path())?;
         Ok(Self {
             root: directory.keep(),
-            format: RenderFormat::Wave,
+            format: Some(PCM16_WAV),
             identity,
             version: None,
         })
     }
 
     fn path(&self) -> PathBuf {
-        self.root.join(match self.format {
-            RenderFormat::Wave => "render.wav",
-            RenderFormat::Aiff => "render.aiff",
-        })
+        let extension = self
+            .format
+            .map_or("audio", |format| format.container.extension());
+        self.root.join(format!("render.{extension}"))
     }
 
     fn current(&self) -> bool {
@@ -264,6 +265,16 @@ impl Drop for WaveStage {
 }
 
 impl StagedWave {
+    /// Refuse audio that the Audio Player cannot read.
+    pub(crate) fn check_playable(&self) -> io::Result<()> {
+        blue_host::validate_playable_wave(&fs::File::open(self.stage.path())?).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Render and Play needs a playable WAV file: {error}"),
+            )
+        })
+    }
+
     /// A caller such as Freeze can validate its document revision before
     /// publishing the staged artifact.
     pub(crate) fn publish(self, cancellation: &Cancellation) -> io::Result<PathBuf> {
@@ -392,6 +403,19 @@ impl Drop for PublishedWaves {
     }
 }
 
+/// Freeze always writes PCM16 WAV, whatever Disk Render is configured to do.
+fn freeze_plan(message_level: u8) -> RenderPlan {
+    RenderPlan {
+        args: vec![
+            "-d".into(),
+            "-W".into(),
+            "-s".into(),
+            format!("-m{message_level}"),
+        ],
+        resolved: Some(PCM16_WAV),
+    }
+}
+
 pub(crate) fn stage_wave(
     text: &str,
     cwd: &Path,
@@ -404,11 +428,8 @@ pub(crate) fn stage_wave(
     stage_audio(
         text,
         cwd,
-        RenderOutput {
-            destination,
-            format: RenderFormat::Wave,
-        },
-        message_level,
+        destination,
+        &freeze_plan(message_level),
         cancellation,
         log,
         progress,
@@ -418,16 +439,12 @@ pub(crate) fn stage_wave(
 pub(crate) fn stage_audio(
     text: &str,
     cwd: &Path,
-    output: RenderOutput,
-    message_level: u8,
+    destination: Destination,
+    plan: &RenderPlan,
     cancellation: &Cancellation,
     log: Log,
     mut progress: impl FnMut(f64),
 ) -> io::Result<StagedWave> {
-    let RenderOutput {
-        destination,
-        format,
-    } = output;
     cancellation.check()?;
     let directory = Builder::new()
         .prefix(".blue-render-")
@@ -435,20 +452,12 @@ pub(crate) fn stage_audio(
     // Csound creates the output and is allowed to replace its inode. Validate
     // the file it actually closed rather than holding a pre-created handle.
     let mut stage = WaveStage::new(directory)?;
-    stage.format = format;
+    stage.format = plan.resolved;
     let path = stage.path();
     let (mut command, snapshot) = Performance::command(&executable()?, text, Some(cwd))?;
     command
         .env("CSOUND7RC", "")
-        .args([
-            if format == RenderFormat::Wave {
-                "-W"
-            } else {
-                "-A"
-            },
-            "-s",
-        ])
-        .arg(format!("-m{message_level}"))
+        .args(&plan.args)
         .arg("-o")
         .arg(&path)
         .arg(&snapshot);
@@ -458,19 +467,24 @@ pub(crate) fn stage_audio(
     let capture = stage.capture();
     result?;
     cancellation.check()?;
-    capture?;
+    capture.map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => io::Error::other(
+            "Csound finished without writing audio. Check the project's Disk Advanced Settings.",
+        ),
+        _ => error,
+    })?;
     stage.finish(destination)
 }
 
 #[cfg(test)]
-fn sync_wave(path: &Path) -> io::Result<(blue_host::RenderWave, FileVersion)> {
-    sync_render(path, RenderFormat::Wave)
+fn sync_wave(path: &Path) -> io::Result<(Option<blue_host::RenderWave>, FileVersion)> {
+    sync_render(path, Some(PCM16_WAV))
 }
 
 fn sync_render(
     path: &Path,
-    format: RenderFormat,
-) -> io::Result<(blue_host::RenderWave, FileVersion)> {
+    format: Option<Format>,
+) -> io::Result<(Option<blue_host::RenderWave>, FileVersion)> {
     // The engine has exited and the path is inside a private staging folder.
     // Verify the entry itself before opening it to reject links and special files.
     let regular_file = |metadata: &fs::Metadata| {
@@ -487,10 +501,14 @@ fn sync_render(
     let file = OpenOptions::new().read(true).write(true).open(path)?;
     regular_file(&file.metadata()?)?;
     let metadata = match format {
-        RenderFormat::Wave => blue_host::validate_render_wave(&file),
-        RenderFormat::Aiff => validate_aiff(&file),
+        Some(PCM16_WAV) => blue_host::validate_render_wave(&file).map(Some),
+        Some(Format {
+            container: Container::Aiff,
+            sample: Some(SampleFormat::Short),
+        }) => validate_aiff(&file).map(Some),
+        expected => header::validate(&file, path, expected).map(|()| None),
     }
-    .map_err(|error| io::Error::new(error.kind(), format!("Incomplete PCM audio: {error}")))?;
+    .map_err(|error| io::Error::new(error.kind(), format!("Incomplete audio: {error}")))?;
     file.sync_all()?;
     Ok((metadata, FileVersion::new(file)?))
 }

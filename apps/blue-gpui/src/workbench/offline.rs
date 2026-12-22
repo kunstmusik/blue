@@ -5,8 +5,9 @@ use crate::{
     engine::{
         Log,
         offline::{
-            Cancellation, Destination, RenderFormat, RenderOutput, StagedWave, stage_audio,
-            stage_wave,
+            Cancellation, Destination, StagedWave,
+            command::{self, DiskOutput, OpenCommand, RenderPlan},
+            open, stage_audio, stage_wave,
         },
     },
     style::{palette, unit},
@@ -50,32 +51,86 @@ impl Export {
         }
     }
 
-    fn extension(self) -> &'static str {
-        match self {
-            Self::Wave | Self::WaveAndPlay | Self::WaveAndOpen => "wav",
-            Self::Csd => "csd",
-        }
-    }
-
-    fn destination(self, mut path: PathBuf) -> Result<PathBuf, String> {
+    /// Add a missing extension and check the path before any work starts.
+    fn destination(
+        self,
+        path: PathBuf,
+        disk: &DiskOutput,
+    ) -> Result<(PathBuf, Option<command::Format>), String> {
         if !path.is_absolute() || path.file_name().is_none() {
             return Err("Choose an absolute output file path.".into());
         }
-        if path.extension().is_none() {
-            path.set_extension(self.extension());
+        if self != Self::Csd {
+            let (path, format) = disk.output(&path, self == Self::WaveAndPlay)?;
+            return Ok((path, Some(format)));
         }
-        if !path.extension().is_some_and(|ext| {
-            ext.eq_ignore_ascii_case(self.extension())
-                || (matches!(self, Self::Wave | Self::WaveAndOpen)
-                    && (ext.eq_ignore_ascii_case("aif") || ext.eq_ignore_ascii_case("aiff")))
-        }) {
-            return Err(if matches!(self, Self::Wave | Self::WaveAndOpen) {
-                "Choose a .wav, .aif, or .aiff file.".into()
-            } else {
-                format!("Choose a .{} file.", self.extension())
-            });
+        let path = if path.extension().is_none() {
+            path.with_extension("csd")
+        } else {
+            path
+        };
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("csd"))
+        {
+            return Err("Choose a .csd file.".into());
         }
-        Ok(path)
+        Ok((path, None))
+    }
+
+    /// The normal disk render, or CSD export, of a chosen or configured path.
+    fn target(
+        self,
+        path: PathBuf,
+        disk: &DiskOutput,
+        properties: &ProjectProperties,
+    ) -> Result<Target, String> {
+        let (path, format) = self.destination(path, disk)?;
+        Ok(Target {
+            export: self,
+            plan: format
+                .map(|format| disk.plan(properties, format, self == Self::WaveAndPlay))
+                .transpose()?,
+            path,
+            exists: None,
+        })
+    }
+
+    /// A complete override names its own output, so there is no picker.
+    fn override_target(
+        self,
+        properties: &ProjectProperties,
+        legacy_command: &str,
+        directory: Option<&Path>,
+    ) -> Result<Target, String> {
+        let (plan, named) =
+            command::plan_override(properties, legacy_command, self == Self::WaveAndPlay)?;
+        Ok(Target {
+            export: self,
+            path: command::resolve_destination(&named, directory)?,
+            plan: Some(plan),
+            exists: Some(
+                "The complete override's output file already exists. Change its -o file name in Project Properties.",
+            ),
+        })
+    }
+
+    /// Refusals that no choice in the file picker could avoid.
+    fn preflight(self, disk: &DiskOutput, properties: &ProjectProperties) -> Result<(), String> {
+        if self == Self::Csd {
+            return Ok(());
+        }
+        // Outside Play, planning only names the format; this checks the project text.
+        let format = if self == Self::WaveAndPlay {
+            disk.output(Path::new("render.wav"), true)?.1
+        } else {
+            command::Format {
+                container: command::Container::Wav,
+                sample: None,
+            }
+        };
+        disk.plan(properties, format, self == Self::WaveAndPlay)
+            .map(|_| ())
     }
 
     fn configured(
@@ -94,36 +149,51 @@ impl Export {
         directory.map(|directory| directory.join(name))
     }
 
-    fn suggested_name(self, properties: &ProjectProperties, path: Option<&Path>) -> String {
-        let name = (self != Self::Csd)
+    fn suggested_name(
+        self,
+        properties: &ProjectProperties,
+        path: Option<&Path>,
+        disk: &DiskOutput,
+    ) -> String {
+        let extension = match self {
+            Self::Csd => "csd",
+            Self::WaveAndPlay => "wav",
+            Self::Wave | Self::WaveAndOpen => disk
+                .format_enabled
+                .then_some(disk.format)
+                .map_or("wav", command::Container::extension),
+        };
+        let configured = (self != Self::Csd)
             .then(|| Path::new(properties.filename.trim()).file_name())
             .flatten()
-            .and_then(|name| name.to_str())
-            .filter(|name| {
-                Path::new(name).extension().is_none_or(|ext| {
-                    ext.eq_ignore_ascii_case(self.extension())
-                        || (matches!(self, Self::Wave | Self::WaveAndOpen)
-                            && (ext.eq_ignore_ascii_case("aif")
-                                || ext.eq_ignore_ascii_case("aiff")))
-                })
-            });
-        if let Some(name) = name {
-            return Path::new(name)
-                .with_extension(
-                    Path::new(name)
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or(self.extension()),
-                )
-                .to_string_lossy()
-                .into_owned();
+            .map(Path::new);
+        if let Some(name) = configured {
+            let keep = name
+                .extension()
+                .is_some_and(|ext| self != Self::WaveAndPlay || ext.eq_ignore_ascii_case("wav"));
+            let name = if keep {
+                name.to_owned()
+            } else {
+                name.with_extension(extension)
+            };
+            return name.to_string_lossy().into_owned();
         }
         let stem = path
             .and_then(Path::file_stem)
             .and_then(|name| name.to_str())
             .unwrap_or("Untitled");
-        format!("{stem}.{}", self.extension())
+        format!("{stem}.{extension}")
     }
+}
+
+/// One checked export: what to run and where to publish it.
+struct Target {
+    export: Export,
+    path: PathBuf,
+    /// `None` exports the CSD.
+    plan: Option<RenderPlan>,
+    /// Explains an occupied destination that the user did not just pick.
+    exists: Option<&'static str>,
 }
 
 #[cfg(test)]
@@ -138,6 +208,8 @@ pub(super) struct Job {
     rendering: AtomicBool,
     micros: AtomicU64,
     log: Log,
+    /// Captured with the render's settings at start.
+    open_command: String,
 }
 
 pub(super) struct Run {
@@ -184,33 +256,16 @@ impl Job {
 
     fn run(
         &self,
-        export: Export,
-        path: &Path,
-        configured: bool,
+        target: &Target,
         directory: Option<&Path>,
         document: &ProjectDocument,
         mut host: blue_host::Options,
     ) -> Result<PathBuf, String> {
-        let output_error = |error: io::Error| {
-            if configured && error.kind() == io::ErrorKind::AlreadyExists {
-                "The configured output file already exists. Choose a different filename or enable Ask on Render in Project Properties.".to_owned()
-            } else {
-                error.to_string()
-            }
+        let output_error = |error: io::Error| match target.exists {
+            Some(message) if error.kind() == io::ErrorKind::AlreadyExists => message.to_owned(),
+            _ => error.to_string(),
         };
-        let destination = Destination::new(path).map_err(output_error)?;
-        let message_level = if export != Export::Csd {
-            let properties = document.project_properties().map_err(|e| e.to_string())?;
-            if properties.disk_complete_override || !properties.disk_advanced.trim().is_empty() {
-                return Err("Render to Disk uses managed PCM audio output. Clear the complete override and any advanced disk options in Project Properties before rendering.".into());
-            }
-            u8::from(properties.disk_amps)
-                | (u8::from(properties.disk_range) << 1)
-                | (u8::from(properties.disk_warnings) << 2)
-                | (u8::from(properties.disk_benchmark) << 7)
-        } else {
-            0
-        };
+        let destination = Destination::new(&target.path).map_err(output_error)?;
         host.cancelled = self.cancel.compilation();
         // The session already bound the audio root. Re-canonicalizing here
         // could grant a replacement symlink's target after the original moved.
@@ -218,11 +273,11 @@ impl Job {
             .0
             .map_err(|error| format!("CSD generation failed: {error}"))?;
         self.cancel.check().map_err(|e| e.to_string())?;
-        if export == Export::Csd {
+        let Some(plan) = &target.plan else {
             return destination
                 .export_csd(&csd, &self.cancel)
                 .map_err(|e| e.to_string());
-        }
+        };
         // An unsaved project gets a private working directory, independently
         // of the chosen destination and any local-audio grant.
         let temporary;
@@ -233,24 +288,13 @@ impl Job {
                 temporary.path()
             }
         };
-        let format = if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("aif") || ext.eq_ignore_ascii_case("aiff"))
-        {
-            RenderFormat::Aiff
-        } else {
-            RenderFormat::Wave
-        };
         self.micros.store(0, Ordering::Relaxed);
         self.rendering.store(true, Ordering::Release);
         stage_audio(
             &csd,
             cwd,
-            RenderOutput {
-                destination,
-                format,
-            },
-            message_level,
+            destination,
+            plan,
             &self.cancel,
             self.log.clone(),
             |seconds| {
@@ -262,6 +306,9 @@ impl Job {
             #[cfg(test)]
             if let Some(before) = self.before_wave_publication.lock().unwrap().take() {
                 before(&self.cancel)?;
+            }
+            if target.export == Export::WaveAndPlay {
+                staged.check_playable()?;
             }
             staged.publish(&self.cancel)
         })
@@ -401,6 +448,8 @@ impl Workbench {
         if !self.settle_timeline_edits(window, cx) {
             return;
         }
+        // Settings edits made while choosing or rendering do not affect this export.
+        let disk = crate::settings::current(cx).disk_output;
         let editor = project.read(cx);
         if editor.pending(cx) {
             files::alert(
@@ -414,18 +463,46 @@ impl Workbench {
             return;
         };
         // Unsaved imports have a media base, never a trusted output path.
-        if editor.path().is_some()
-            && let Some(path) = export.configured(&properties, editor.save_directory())
-        {
-            self.start_offline(export, path, true, window, cx);
-            return;
+        let trusted = editor
+            .path()
+            .is_some()
+            .then(|| editor.save_directory())
+            .flatten();
+        let target = if export != Export::Csd && properties.disk_complete_override {
+            let Some((_, document)) = editor.disk_snapshot() else {
+                return;
+            };
+            Some(export.override_target(&properties, document.legacy_disk_command(), trusted))
+        } else {
+            editor
+                .path()
+                .and_then(|_| export.configured(&properties, trusted))
+                .map(|path| {
+                    export.target(path, &disk, &properties).map(|target| Target {
+                        exists: Some(
+                            "The configured output file already exists. Choose a different filename or enable Ask on Render in Project Properties.",
+                        ),
+                        ..target
+                    })
+                })
+        };
+        match target {
+            Some(Ok(target)) => {
+                self.start_offline(target, disk.open_command, window, cx);
+                return;
+            }
+            Some(Err(error)) => return files::alert(&error, window, cx),
+            None => {}
+        }
+        if let Err(error) = export.preflight(&disk, &properties) {
+            return files::alert(&error, window, cx);
         }
         let directory = editor
             .save_directory()
             .map(PathBuf::from)
             .or_else(std::env::home_dir)
             .unwrap_or_else(std::env::temp_dir);
-        let name = export.suggested_name(&properties, editor.path());
+        let name = export.suggested_name(&properties, editor.path(), &disk);
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
             return;
         };
@@ -451,7 +528,10 @@ impl Workbench {
                             && !shell.competing_project_draft(cx)
                             && !shell.timeline_renaming(cx) =>
                         {
-                            shell.start_offline(export, path, false, window, cx);
+                            match export.target(path, &disk, &properties) {
+                                Ok(target) => shell.start_offline(target, disk.open_command, window, cx),
+                                Err(error) => files::alert(&error, window, cx),
+                            }
                         }
                         Ok(Some(_)) => files::alert("The project changed while choosing a file. Try again.", window, cx),
                         Err(error) => files::alert(&error, window, cx),
@@ -463,25 +543,17 @@ impl Workbench {
 
     fn start_offline(
         &mut self,
-        export: Export,
-        path: PathBuf,
-        configured: bool,
+        target: Target,
+        open_command: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Playback::Project(project) = &self.playback else {
             return;
         };
-        let path = match export.destination(path) {
-            Ok(path) => path,
-            Err(error) => {
-                files::alert(&error, window, cx);
-                return;
-            }
-        };
         let editor = project.read(cx);
         if let Some(source) = editor.source_directory()
-            && let Err(error) = source.save_changes_base(&path)
+            && let Err(error) = source.save_changes_base(&target.path)
         {
             files::alert(&error.to_string(), window, cx);
             return;
@@ -497,22 +569,16 @@ impl Workbench {
                 .before_wave_publication
                 .take()
                 .into(),
+            open_command,
             ..Job::default()
         });
         let worker_job = job.clone();
-        let destination = path.clone();
+        let (export, path) = (target.export, target.path.clone());
         let worker = match thread::Builder::new()
             .name("blue-disk-render".into())
             .spawn(move || {
                 worker_job
-                    .run(
-                        export,
-                        &destination,
-                        configured,
-                        directory.as_deref(),
-                        &document,
-                        host,
-                    )
+                    .run(&target, directory.as_deref(), &document, host)
                     .map(|path| Completed::Export { path, export })
             }) {
             Ok(worker) => worker,
@@ -580,6 +646,7 @@ impl Workbench {
             id: None,
             phase: "Generating disk CSD…".into(),
             log: None,
+            note: None,
             finished: false,
         });
         // The Workbench owns the operation. The dialog remains open after
@@ -693,10 +760,21 @@ impl Workbench {
                                         });
                                     }
                                     Some((Export::WaveAndOpen, path)) => {
-                                        #[cfg(test)]
-                                        cx.global_mut::<Workers>().revealed_paths.push(path);
-                                        #[cfg(not(test))]
-                                        cx.reveal_path(&path);
+                                        match OpenCommand::parse(&job.open_command) {
+                                            Ok(Some(command)) => dialog.update(cx, |status, cx| {
+                                                status.open_with(&command, &path, cx)
+                                            }),
+                                            Ok(None) => {
+                                                #[cfg(test)]
+                                                cx.global_mut::<Workers>()
+                                                    .revealed_paths
+                                                    .push(path);
+                                                #[cfg(not(test))]
+                                                cx.reveal_path(&path);
+                                            }
+                                            Err(error) => dialog
+                                                .update(cx, |status, cx| status.report(error, cx)),
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -736,6 +814,8 @@ struct Status {
     id: Option<DialogId>,
     phase: SharedString,
     log: Option<SharedString>,
+    /// A later problem with the completed file's external program.
+    note: Option<SharedString>,
     finished: bool,
 }
 
@@ -783,6 +863,41 @@ impl Status {
         cx.notify();
     }
 
+    fn report(&mut self, message: String, cx: &mut Context<Self>) {
+        self.note = Some(message.into());
+        cx.notify();
+    }
+
+    /// Start the user's program and report a failure while the dialog is open.
+    fn open_with(&mut self, command: &OpenCommand, path: &Path, cx: &mut Context<Self>) {
+        let worker = match open::launch(command, path) {
+            Ok(worker) => worker,
+            Err(error) => return self.report(error, cx),
+        };
+        cx.spawn(async move |status, cx| {
+            // Dismissing the dialog takes its id and ends the observation.
+            while !worker.is_finished() {
+                if !matches!(
+                    status.read_with(cx, |status, _| status.id.is_some()),
+                    Ok(true)
+                ) {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(75))
+                    .await;
+            }
+            if let Ok(Some(message)) = worker.join() {
+                let _ = status.update(cx, |status, cx| {
+                    if status.id.is_some() {
+                        status.report(message, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.finished {
             self.job.cancel();
@@ -817,6 +932,9 @@ impl Render for Status {
             .flex_col()
             .gap(unit(10.))
             .child(self.phase.clone())
+            .when_some(self.note.clone(), |el, note| {
+                el.child(div().debug_selector(|| "offline-note".into()).child(note))
+            })
             .child(
                 div()
                     .truncate()

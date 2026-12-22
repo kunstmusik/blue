@@ -102,3 +102,12 @@ pub(crate) fn stereo_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
         .collect::<Vec<_>>();
     (rate, samples)
 }
+
+/// A small executable standing in for a user's external program.
+#[cfg(unix)]
+pub(crate) fn script(path: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_owned()
+}

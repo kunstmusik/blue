@@ -1407,3 +1407,15 @@ Verification: 3-round independent adversarial review (`Gemini Neon (High)`, `NO 
 A routed Send amount is now heard while dragging through `MIXER_ROUTING_CONTROL`. Preview writes go out only after ordinary control writes and only when no routing revision, gate or Send toggle is queued. Cancelling restores the committed amount, commit publishes the routing revision with the final value, and a refused write ends the preview with a notice and leaves history unchanged.
 
 Compared with Electron `meter-store.ts` and `live-mixer-reconciliation.ts` by source inspection and headless tests. Verification: `pnpm rust:ui:verify` passed 1,299 tests with 61 ignored. Matched Electron and GPUI screenshots, live Blue Engine runs and physical output remain follow-up checks.
+
+## Disk Render output settings and the Render and Open command
+
+`expand-disk-export-and-external-player` added Electron's file format, sample format, peak, dither, header, message level, display, advanced option and Render and Open command fields to [Disk Render settings](../../../apps/blue-gpui/src/settings/disk.rs). Profiles saved earlier load with Electron's defaults. Apply refuses a pair the engine cannot store and keeps the draft. Message levels and advanced options seed new projects, as in Electron.
+
+A known output extension selects the container and any other name uses the setting. Render and Play always writes WAV and refuses known unplayable project options before rendering. A complete override skips the picker. Render and Open runs the configured command once, or reveals the file when none is set, and the dialog keeps its Complete state while it reports a launch failure or nonzero exit. A failure after the dialog closes is not shown.
+
+Compared matched screenshots of the running Electron Settings window at `c69bd3c28` (800 × 568, display scale 2, disposable profile, three scroll positions) and a headless GPUI capture of the same section at 800 × 1420, scale 2, on macOS at 100% with default values. Order, labels, headings with rules, field widths, select style, checkboxes, placeholder, note and footer match. The comparison led to the dark select style with a chevron and the managed runtime sentence. Remaining differences are the wrapped Default Sample Rate label, which predates this change, a lighter muted border on the unchecked box, a longer note, the added OGG choice and the General and Utility sections that GPUI does not have. Constrained widths and other zoom levels were not compared.
+
+An independent Opus 5.6 adversarial review took three rounds. It led to Csound-compatible parsing of clustered output flags, earlier refusal of unplayable Play options including non-16-bit WAVEX, Windows path conversion, a clear message when Csound writes no audio, and user guide corrections. The final round reported no actionable findings. `pnpm rust:ui:verify` passed 1,329 tests with 62 ignored, and nine opt-in real-engine render, Freeze and authoring tests passed.
+
+Native picker filters, a real third-party editor, Linux and Windows remain follow-up checks.

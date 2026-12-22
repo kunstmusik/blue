@@ -91,6 +91,12 @@ impl ProjectDocument {
         Ok(project.properties.snapshot(project.plugins.clojure.clone()))
     }
 
+    /// The retained Java `diskCommandLine`, which has no editable property.
+    pub fn legacy_disk_command(&self) -> &str {
+        self.project()
+            .map_or("", |project| &project.properties.disk_command)
+    }
+
     pub fn project_properties_patch(&self, edit: ProjectPropertiesEdit) -> ProjectPropertiesPatch {
         ProjectPropertiesPatch {
             document: self.document.clone(),

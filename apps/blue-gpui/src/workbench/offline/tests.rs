@@ -1,8 +1,9 @@
 mod authoring;
+mod disk;
 mod followup;
 use crate::test_support::stereo_pcm16;
 
-use super::{Export, Job, Playback, ProjectDocument, ProjectProperties};
+use super::{DiskOutput, Export, Job, Playback, ProjectDocument, ProjectProperties, Target};
 use crate::test_support::{SINE, open_score};
 use gpui_kit::{self as gpui, TestAppContext};
 use std::{
@@ -19,10 +20,11 @@ fn offline_paths_honor_project_settings_and_use_explicit_names_for_unsaved_proje
         ..document.project_properties().unwrap()
     };
     let root = tempfile::tempdir().unwrap();
+    let disk = DiskOutput::default();
     let wave = Export::Wave;
     let configured = wave.configured(&properties, Some(root.path())).unwrap();
     assert_eq!(
-        wave.destination(configured).unwrap(),
+        wave.destination(configured, &disk).unwrap().0,
         root.path().join("stems/first cut.wav")
     );
     assert!(wave.configured(&properties, None).is_none());
@@ -36,12 +38,23 @@ fn offline_paths_honor_project_settings_and_use_explicit_names_for_unsaved_proje
         )
         .is_none()
     );
-    assert_eq!(wave.suggested_name(&properties, None), "first cut.wav");
     assert_eq!(
-        Export::Csd.suggested_name(&properties, Some(&root.path().join("study.movement.blue"))),
+        wave.suggested_name(&properties, None, &disk),
+        "first cut.wav"
+    );
+    assert_eq!(
+        Export::Csd.suggested_name(
+            &properties,
+            Some(&root.path().join("study.movement.blue")),
+            &disk
+        ),
         "study.movement.csd"
     );
-    assert!(wave.destination(root.path().join("other.csd")).is_err());
+    assert!(
+        Export::Csd
+            .destination(root.path().join("other.wav"), &disk)
+            .is_err()
+    );
 }
 
 #[gpui::test]
@@ -87,6 +100,17 @@ fn offline_export_command_uses_the_picker_and_keeps_project_history_unchanged(
     });
 }
 
+/// The checked target of an explicitly chosen path with default settings.
+fn target(export: Export, path: &std::path::Path, document: &ProjectDocument) -> Target {
+    export
+        .target(
+            path.to_owned(),
+            &DiskOutput::default(),
+            &document.project_properties().unwrap(),
+        )
+        .unwrap()
+}
+
 fn two_tone_disk_score() -> String {
     SINE.replace("<diskSampleRate>44100", "<diskSampleRate>32000")
         .replace(
@@ -106,9 +130,7 @@ fn real_offline_wave_has_disk_sample_rate_pitch_and_silence() {
     let path = root.path().join("Rendered stereo.wav");
     let job = Job::default();
     let result = job.run(
-        Export::Wave,
-        &path,
-        false,
+        &target(Export::Wave, &path, &document),
         Some(root.path()),
         &document,
         blue_host::Options::default(),
@@ -167,9 +189,7 @@ fn offline_export_cannot_rebind_the_project_audio_root() {
     let original = dir.path().join("first.csd");
     let render = |destination: &std::path::Path| {
         Job::default().run(
-            Export::Csd,
-            destination,
-            false,
+            &target(Export::Csd, destination, &document),
             Some(dir.path()),
             &document,
             options.clone(),
@@ -192,9 +212,12 @@ fn offline_configured_conflict_explains_how_to_use_the_picker() {
     fs::write(&existing, b"existing recording").unwrap();
     let error = Job::default()
         .run(
-            Export::Wave,
-            &existing,
-            true,
+            &Target {
+                export: Export::Wave,
+                path: existing.clone(),
+                plan: None,
+                exists: Some("Enable Ask on Render."),
+            },
             Some(dir.path()),
             &ProjectDocument::default(),
             blue_host::Options::default(),
@@ -254,15 +277,6 @@ fn offline_quit_retains_worker_until_cleanup_after_the_last_window(cx: &mut Test
 }
 
 #[test]
-fn render_destinations_accept_aiff_only_for_disk_and_open() {
-    let path = std::env::temp_dir().join("example.AIFF");
-    assert!(Export::Wave.destination(path.clone()).is_ok());
-    assert!(Export::WaveAndOpen.destination(path.clone()).is_ok());
-    assert!(Export::WaveAndPlay.destination(path.clone()).is_err());
-    assert!(Export::Csd.destination(path).is_err());
-}
-
-#[test]
 #[ignore = "requires Blue Engine with Csound 7; writes disposable AIFF only"]
 fn real_offline_aiff_is_valid_and_does_not_replace_existing_file() {
     let mut document = ProjectDocument::default();
@@ -275,9 +289,7 @@ fn real_offline_aiff_is_valid_and_does_not_replace_existing_file() {
     let path = root.path().join("render.aiff");
     let job = Job::default();
     job.run(
-        Export::Wave,
-        &path,
-        false,
+        &target(Export::Wave, &path, &document),
         Some(root.path()),
         &document,
         blue_host::Options::default(),
@@ -290,9 +302,7 @@ fn real_offline_aiff_is_valid_and_does_not_replace_existing_file() {
     assert!(
         Job::default()
             .run(
-                Export::Wave,
-                &path,
-                false,
+                &target(Export::Wave, &path, &document),
                 Some(root.path()),
                 &document,
                 blue_host::Options::default()

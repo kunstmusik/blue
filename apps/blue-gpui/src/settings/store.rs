@@ -1,7 +1,11 @@
 //! Preferences are published once per Apply. The clean seed is built independently
 //! of every open document and never contributes entries to project history.
 use super::MidiPreferences;
-use crate::{atomic_file, engine::runtime::RuntimePreferences, zoom::preferences::config_dir};
+use crate::{
+    atomic_file,
+    engine::{offline::command::DiskOutput, runtime::RuntimePreferences},
+    zoom::preferences::config_dir,
+};
 use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation, ProjectPropertiesEdit};
 use gpui_kit::{App, Context, Global, Subscription};
 use serde::{Deserialize, Serialize};
@@ -75,6 +79,8 @@ pub(crate) struct Defaults {
     pub realtime: Audio,
     pub disk: Audio,
     #[serde(default)]
+    pub disk_output: DiskOutput,
+    #[serde(default)]
     pub runtime: RuntimePreferences,
     #[serde(default)]
     pub midi: MidiPreferences,
@@ -95,6 +101,7 @@ impl Default for Defaults {
             follow_on_start: follow_on_start_default(),
             realtime: Audio::default(),
             disk: Audio::default(),
+            disk_output: DiskOutput::default(),
             runtime: RuntimePreferences::default(),
             midi: MidiPreferences::default(),
             midi_import_sound_object: false,
@@ -106,6 +113,7 @@ impl Defaults {
     pub(crate) fn project_xml(&self) -> Result<String, String> {
         self.realtime.validate("Realtime Render")?;
         self.disk.validate("Disk Render")?;
+        self.disk_output.validate()?;
         if self.author.contains(['\n', '\r', '\t']) {
             return Err("Enter the author on a single line.".into());
         }
@@ -125,6 +133,11 @@ impl Defaults {
             disk_channels: Some(self.disk.channels.clone()),
             disk_use_zero_db: Some(self.disk.use_zero_dbfs),
             disk_zero_db: Some(self.disk.zero_dbfs.clone()),
+            disk_amps: Some(self.disk_output.note_amps),
+            disk_range: Some(self.disk_output.out_of_range),
+            disk_warnings: Some(self.disk_output.warnings),
+            disk_benchmark: Some(self.disk_output.benchmark),
+            disk_advanced: Some(self.disk_output.advanced.clone()),
             ..Default::default()
         });
         doc.submit(ProjectOperation::ProjectProperties(props))
@@ -240,6 +253,13 @@ pub(crate) fn install(cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn install_at(path: PathBuf, cx: &mut App) {
     cx.set_global(Store::open(Some(path)));
+}
+
+#[cfg(test)]
+pub(crate) fn install_disk_output(disk_output: DiskOutput, cx: &mut App) {
+    let mut store = Store::open(None);
+    store.defaults.disk_output = disk_output;
+    cx.set_global(store);
 }
 
 pub(crate) fn current(cx: &App) -> Defaults {
@@ -402,6 +422,74 @@ mod tests {
         next.runtime.output.device = "render.wav".into();
         assert!(store.publish(&next).is_err());
         assert_eq!(fs::read(path).unwrap(), saved);
+    }
+
+    #[test]
+    fn disk_output_upgrades_old_profiles_seeds_new_projects_and_rejects_bad_values() {
+        use crate::engine::offline::command::{Container, SampleFormat};
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings");
+        let mut legacy = serde_json::to_value(File {
+            version: 1,
+            defaults: Defaults {
+                author: "kept".into(),
+                ..Defaults::default()
+            },
+        })
+        .unwrap();
+        legacy["defaults"]
+            .as_object_mut()
+            .unwrap()
+            .remove("disk_output");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut store = Store::open(Some(path.clone()));
+        assert!(store.warning.is_none());
+        assert_eq!(store.defaults.author, "kept");
+        assert_eq!(store.defaults.disk_output, DiskOutput::default());
+
+        let original = store.defaults.project_xml().unwrap();
+        let mut next = store.defaults.clone();
+        let output = &mut next.disk_output;
+        output.format = Container::Aiff;
+        output.sample = SampleFormat::Float;
+        output.peak = false;
+        output.dither = true;
+        output.rewrite_header = false;
+        output.displays_disabled = false;
+        output.open_command = "edit $outfile".into();
+        store.publish(&next).unwrap();
+        assert_eq!(Store::open(Some(path.clone())).defaults, next);
+        assert_eq!(next.project_xml().unwrap(), original);
+
+        let saved = fs::read(&path).unwrap();
+        for change in [
+            (|o: &mut DiskOutput| o.format = Container::Flac) as fn(&mut DiskOutput),
+            |o| o.open_command = "edit \"$outfile".into(),
+            |o| o.advanced = "'".into(),
+        ] {
+            let mut invalid = next.clone();
+            change(&mut invalid.disk_output);
+            assert!(store.publish(&invalid).is_err());
+            assert_eq!(store.defaults, next);
+            assert_eq!(fs::read(&path).unwrap(), saved);
+        }
+
+        let output = &mut next.disk_output;
+        output.note_amps = false;
+        output.out_of_range = false;
+        output.warnings = false;
+        output.benchmark = false;
+        output.advanced = "-b1024".into();
+        let xml = next.project_xml().unwrap();
+        for part in [
+            "<diskNoteAmpsEnabled>false",
+            "<diskOutOfRangeEnabled>false",
+            "<diskWarningsEnabled>false",
+            "<diskBenchmarkEnabled>false",
+            "<diskAdvancedSettings>-b1024<",
+        ] {
+            assert!(xml.contains(part), "{part}");
+        }
     }
 
     #[test]

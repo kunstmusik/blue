@@ -1,5 +1,10 @@
 use super::*;
 
+const AIFF: Format = Format {
+    container: Container::Aiff,
+    sample: Some(SampleFormat::Short),
+};
+
 #[test]
 fn offline_cancellation_and_publication_are_exclusive() {
     let cancelled = Cancellation::default();
@@ -320,7 +325,7 @@ fn aiff_validation_rejects_truncation_and_mismatched_frames() {
     ]);
     bytes.extend_from_slice(b"SSND\0\0\0\x0c\0\0\0\0\0\0\0\0\0\x01\0\x02");
     fs::write(&path, &bytes).unwrap();
-    let (info, _) = sync_render(&path, RenderFormat::Aiff).unwrap();
+    let info = sync_render(&path, Some(AIFF)).unwrap().0.unwrap();
     assert_eq!(
         (info.channels, info.sample_rate, info.frames),
         (1, 44100, 2)
@@ -328,19 +333,138 @@ fn aiff_validation_rejects_truncation_and_mismatched_frames() {
     assert!(sync_wave(&path).is_err());
     for invalid in [&bytes[..bytes.len() - 1], &bytes[..20]] {
         fs::write(&path, invalid).unwrap();
-        assert!(sync_render(&path, RenderFormat::Aiff).is_err());
+        assert!(sync_render(&path, Some(AIFF)).is_err());
     }
     for (offset, value) in [(20, 0x80), (25, 3), (49, 1), (53, 1)] {
         let mut malformed = bytes.clone();
         malformed[offset] = value;
         fs::write(&path, malformed).unwrap();
-        assert!(
-            sync_render(&path, RenderFormat::Aiff).is_err(),
-            "byte {offset}"
-        );
+        assert!(sync_render(&path, Some(AIFF)).is_err(), "byte {offset}");
     }
     let wave = dir.path().join("original.wav");
     crate::test_support::write_track_wave(&wave, 10, 20);
     assert!(sync_wave(&wave).is_ok());
-    assert!(sync_render(&wave, RenderFormat::Aiff).is_err());
+    assert!(sync_render(&wave, Some(AIFF)).is_err());
+}
+
+#[test]
+fn freeze_plan_keeps_fixed_pcm16_wav_arguments() {
+    let plan = freeze_plan(7);
+    assert_eq!(plan.args, ["-d", "-W", "-s", "-m7"]);
+    assert_eq!(plan.resolved, Some(PCM16_WAV));
+}
+
+// An odd number of mono frames also exercises chunk padding.
+const TONE: &str = "<CsoundSynthesizer>
+<CsInstruments>
+sr=22050
+ksmps=1
+nchnls=1
+0dbfs=1
+instr 1
+out oscili(0.2, 440)
+endin
+</CsInstruments>
+<CsScore>
+i1 0 0.1
+</CsScore>
+</CsoundSynthesizer>
+";
+
+fn render(root: &Path, path: &Path, plan: &RenderPlan) -> io::Result<PathBuf> {
+    let cancellation = Cancellation::default();
+    let log = Log::default();
+    stage_audio(
+        TONE,
+        root,
+        Destination::new(path)?,
+        plan,
+        &cancellation,
+        log.clone(),
+        |_| {},
+    )
+    .and_then(|staged| staged.publish(&cancellation))
+    .map_err(|error| {
+        let log = log.lock().unwrap().snapshot();
+        io::Error::new(error.kind(), format!("{error}\n{:?}\n{log:?}", plan.args))
+    })
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH and Csound 7; writes disposable audio only"]
+fn real_offline_engine_renders_every_container_advanced_options_and_override() {
+    use command::{DiskOutput, plan_override, resolve_destination};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap();
+    let mut document = blue_data::project::ProjectDocument::default();
+    assert!(
+        document
+            .load_xml(crate::test_support::SINE, "tone.blue", "formats")
+            .ok
+    );
+    let mut properties = document.project_properties().unwrap();
+    properties.disk_advanced.clear();
+    let mut files = 0;
+    let mut failures = Vec::new();
+    for container in Container::ALL {
+        if container == Container::Sd2 && !cfg!(target_os = "macos") {
+            continue;
+        }
+        for sample in SampleFormat::ALL {
+            if !container.supports(sample)
+                || (container == Container::Ogg && sample != SampleFormat::Short)
+            {
+                continue;
+            }
+            let settings = DiskOutput {
+                format: container,
+                sample,
+                ..Default::default()
+            };
+            let name = dir.join(format!("{} {}", container.label(), sample.label()));
+            let (path, format) = settings.output(&name, false).unwrap();
+            // `.wav` alone would not keep a distinct WAVEX name.
+            assert_eq!(format.container, container);
+            let plan = settings.plan(&properties, format, false).unwrap();
+            match render(&dir, &path, &plan) {
+                Ok(published) => {
+                    files += 1;
+                    let file = fs::File::open(&published).unwrap();
+                    header::validate(&file, &published, Some(format)).unwrap();
+                }
+                Err(error) => failures.push(format!("{container:?} {sample:?}: {error}")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+
+    let plain = DiskOutput {
+        sample: SampleFormat::Float,
+        peak: false,
+        dither: true,
+        rewrite_header: false,
+        displays_disabled: false,
+        ..Default::default()
+    };
+    let (path, format) = plain.output(&dir.join("flags.wav"), false).unwrap();
+    let plan = plain.plan(&properties, format, false).unwrap();
+    render(&dir, &path, &plan).unwrap();
+
+    properties.disk_advanced = "--format=flac:24bit".into();
+    let plan = plain.plan(&properties, format, false).unwrap();
+    assert_eq!(plan.resolved, None);
+    let advanced = render(&dir, &dir.join("advanced.flac"), &plan).unwrap();
+    assert_eq!(&fs::read(advanced).unwrap()[..4], b"fLaC");
+
+    properties.disk_advanced = "-d -W -f -o \"over ride.wav\"".into();
+    let (plan, named) = plan_override(&properties, "", false).unwrap();
+    let target = resolve_destination(&named, Some(&dir)).unwrap();
+    let published = render(&dir, &target, &plan).unwrap();
+    let original = fs::read(&published).unwrap();
+    assert_eq!(&original[..4], b"RIFF");
+    let error = render(&dir, &target, &plan).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&published).unwrap(), original);
+    // No staging directory or sidecar file is left behind.
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), files + 3);
 }

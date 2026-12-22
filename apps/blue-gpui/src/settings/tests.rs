@@ -1,7 +1,7 @@
 use super::{CloseWindow, Defaults, Settings, SettingsWindow, current, show};
 use crate::controls::{Service, status};
 use gpui_kit::{
-    self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, component::Root,
+    self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, component::Root, px, size,
 };
 
 pub(super) fn open(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Settings>) {
@@ -268,4 +268,110 @@ fn midi_import_default_applies_and_cancel_discards(cx: &mut TestAppContext) {
     click(&mut view, "settings-apply");
     cx.update(|cx| super::store::install_at(path, cx));
     assert!(cx.read(current).midi_import_sound_object);
+}
+
+fn choose(view: &mut VisualTestContext, selector: &'static str, index: usize) {
+    click(view, selector);
+    for _ in 0..=index {
+        view.simulate_keystrokes("down");
+    }
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn disk_output_controls_reset_cancel_and_apply(cx: &mut TestAppContext) {
+    use crate::engine::offline::command::{Container, DiskOutput, SampleFormat};
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    // Tall enough to reach every control without scrolling.
+    view.simulate_resize(size(px(800.), px(1600.)));
+    click(&mut view, "settings-disk");
+    assert!(view.debug_bounds("settings-disk-note").is_some());
+    let draft = |cx: &mut TestAppContext| cx.read(|cx| settings.read(cx).draft(cx).disk_output);
+    let edit = |view: &mut VisualTestContext| {
+        for toggle in [
+            "settings-disk-format-enabled",
+            "settings-disk-sample-enabled",
+            "settings-disk-peak",
+            "settings-disk-dither",
+            "settings-disk-rewrite-header",
+            "settings-disk-note-amps",
+            "settings-disk-out-of-range",
+            "settings-disk-warnings",
+            "settings-disk-benchmark",
+            "settings-disk-displays",
+        ] {
+            click(view, toggle);
+        }
+        choose(view, "settings-disk-format", 1);
+        choose(view, "settings-disk-sample", 4);
+        for field in ["settings-disk-advanced", "settings-disk-open-command"] {
+            click(view, field);
+            view.simulate_input("x");
+            view.run_until_parked();
+        }
+    };
+
+    edit(&mut view);
+    let changed = draft(cx);
+    assert_eq!(
+        changed,
+        DiskOutput {
+            format_enabled: false,
+            format: Container::Aiff,
+            sample_enabled: false,
+            sample: SampleFormat::Float,
+            peak: false,
+            dither: true,
+            rewrite_header: false,
+            note_amps: false,
+            out_of_range: false,
+            warnings: false,
+            benchmark: false,
+            displays_disabled: false,
+            advanced: "x".into(),
+            open_command: changed.open_command.clone(),
+        }
+    );
+    assert_ne!(changed.open_command, DiskOutput::default().open_command);
+    assert_eq!(cx.read(current).disk_output, DiskOutput::default());
+
+    click(&mut view, "settings-reset");
+    assert_eq!(draft(cx), DiskOutput::default());
+    edit(&mut view);
+    click(&mut view, "settings-cancel");
+    assert_eq!(draft(cx), DiskOutput::default());
+
+    edit(&mut view);
+    let changed = draft(cx);
+    click(&mut view, "settings-apply");
+    cx.read(|cx| assert_eq!(settings.read(cx).error, None));
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    assert_eq!(cx.read(current).disk_output, changed);
+}
+
+#[gpui::test]
+fn unsupported_disk_pair_keeps_the_draft_and_saved_profile(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| super::store::install_at(dir.path().join("settings.json"), cx));
+    let saved = cx.read(current);
+    let (mut view, settings) = open(cx);
+    view.simulate_resize(size(px(800.), px(1600.)));
+    click(&mut view, "settings-disk");
+    choose(&mut view, "settings-disk-format", 8);
+    choose(&mut view, "settings-disk-sample", 4);
+    let changed = cx.read(|cx| settings.read(cx).draft(cx));
+    click(&mut view, "settings-apply");
+    cx.read(|cx| {
+        let error = settings.read(cx).error.clone().unwrap();
+        assert!(error.contains("FLAC") && error.contains("FLOAT"), "{error}");
+        assert_eq!(settings.read(cx).draft(cx), changed);
+        assert_eq!(current(cx), saved);
+    });
+    assert!(!dir.path().join("settings.json").exists());
 }
