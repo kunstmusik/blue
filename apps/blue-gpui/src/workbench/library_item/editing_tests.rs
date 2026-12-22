@@ -195,7 +195,7 @@ fn library_udo_style_and_completion_follow_the_detached_draft(cx: &mut TestAppCo
 fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
     cx: &mut TestAppContext,
 ) {
-    use blue_host::libraries::{Profile, Runtime};
+    use blue_host::libraries::Profile;
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
@@ -205,13 +205,7 @@ fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
         shell.update(cx, |owner, cx| {
             let panels = owner.library_panels().unwrap();
             panels.user.update(cx, |user, _| {
-                user.use_disposable(
-                    Runtime {
-                        node: path.join("missing-node"),
-                        helper: path.join("missing-helper"),
-                    },
-                    Profile::at(path, path).unwrap(),
-                );
+                user.use_disposable(Profile::at(path, path).unwrap());
             });
             owner.present_item(content(first.clone()), window, cx);
             panels.item.clone()
@@ -337,19 +331,11 @@ fn library_retains_dirty_drafts_by_id_and_vetoes_close_until_reverted(cx: &mut T
 }
 
 #[gpui::test]
-#[ignore = "uses the built Node helper on one disposable profile shared by two workbenches"]
 fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContext) {
-    use blue_host::libraries::{Client, Profile, Runtime};
+    use blue_host::libraries::{Client, Profile};
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Runtime::discover().unwrap();
     let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
-    let (mut client, _) = Client::open(
-        &runtime,
-        &profile,
-        std::time::Duration::from_secs(15),
-        Arc::default(),
-    )
-    .unwrap();
+    let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
     let root = client.get_root(LibraryType::Udo).unwrap();
     let node = client
         .create_item(LibraryType::Udo, &root.id, "Alias", XML)
@@ -365,9 +351,9 @@ fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContex
         let editor = view.update(|window, cx| {
             shell.update(cx, |owner, cx| {
                 let panels = owner.library_panels().unwrap();
-                panels.user.update(cx, |u, _| {
-                    u.use_disposable(runtime.clone(), profile.clone())
-                });
+                panels
+                    .user
+                    .update(cx, |u, _| u.use_disposable(profile.clone()));
                 owner.present_item(content(node.clone()), window, cx);
                 panels.item.clone()
             })
@@ -765,12 +751,11 @@ fn blue_x7_library_item_restores_draft_by_identity(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "uses the built Node helper and a disposable SQLite profile"]
 fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestAppContext) {
     use blue_data::project::{
         ArrangementEdit, ProjectDocument, ProjectOperation, ResourceFieldKey,
     };
-    use blue_host::libraries::{Client, Profile, Runtime};
+    use blue_host::libraries::{Client, Profile};
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -793,15 +778,8 @@ fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestApp
         .xml()
         .to_string();
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Runtime::discover().unwrap();
     let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
-    let (mut client, _) = Client::open(
-        &runtime,
-        &profile,
-        std::time::Duration::from_secs(15),
-        Arc::default(),
-    )
-    .unwrap();
+    let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
     let root = client.get_root(LibraryType::Instrument).unwrap();
     let first = client
         .create_item(LibraryType::Instrument, &root.id, "Same", &xml)
@@ -831,9 +809,9 @@ fn blue_x7_library_sqlite_save_and_reopen_preserves_other_voice(cx: &mut TestApp
     let item = view.update(|window, cx| {
         shell.update(cx, |owner, cx| {
             let panels = owner.library_panels().unwrap();
-            panels.user.update(cx, |user, _| {
-                user.use_disposable(runtime.clone(), profile.clone())
-            });
+            panels
+                .user
+                .update(cx, |user, _| user.use_disposable(profile.clone()));
             owner.present_item(original, window, cx);
             panels.item.clone()
         })

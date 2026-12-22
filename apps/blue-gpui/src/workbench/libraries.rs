@@ -169,19 +169,25 @@ impl Libraries {
     }
 
     #[cfg(test)]
-    pub(super) fn use_native(&mut self, profile: blue_host::libraries::Profile) {
+    pub(super) fn use_disposable(&mut self, profile: blue_host::libraries::Profile) {
         assert!(self.worker.is_none());
-        self.source = Some(Source::Native(profile));
+        self.source = Some(Source::Disposable {
+            profile,
+            share_origin: None,
+        });
     }
 
     #[cfg(test)]
-    pub(super) fn use_disposable(
+    pub(super) fn use_disposable_with_share_origin(
         &mut self,
-        runtime: blue_host::libraries::Runtime,
         profile: blue_host::libraries::Profile,
+        share_origin: String,
     ) {
         assert!(self.worker.is_none());
-        self.source = Some(Source::Disposable { runtime, profile });
+        self.source = Some(Source::Disposable {
+            profile,
+            share_origin: Some(share_origin),
+        });
     }
 
     pub(super) fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {

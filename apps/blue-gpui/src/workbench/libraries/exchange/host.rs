@@ -3,8 +3,6 @@ use blue_host::libraries::{
     Client, Error, ExportPreview, ExportScope, ImportPreview, ImportResult, RecoveryAction,
 };
 use gpui_kit::{BackgroundExecutor, Task};
-#[cfg(test)]
-use std::time::Duration;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -13,9 +11,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-
-#[cfg(test)]
-const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub(super) enum Recovery {
@@ -103,17 +98,13 @@ fn run(
         };
         let (client, _) = match source {
             #[cfg(not(test))]
-            Source::User => Client::recover_native(
+            Source::User => Client::recover(
                 &blue_host::libraries::Profile::electron()?,
                 cancelled,
                 action,
             )?,
             #[cfg(test)]
-            Source::Native(profile) => Client::recover_native(profile, cancelled, action)?,
-            #[cfg(test)]
-            Source::Disposable { runtime, profile } => {
-                Client::recover(runtime, profile, TIMEOUT, cancelled, action)?
-            }
+            Source::Disposable { profile, .. } => Client::recover(profile, cancelled, action)?,
         };
         // A validated successful replacement is independent of the close
         // handshake. Drop still retires and reaps this temporary helper.

@@ -109,13 +109,11 @@ Only `applyPatch()` and `applyTransport()` return public inverses bound to the d
 
 ### Unified Library storage
 
-Run `pnpm rust:libraries:test` to build the headless helper and compare the
-Rust client with Electron's SQLite repository on disposable profiles. The
-filtered install above includes the dependencies of blue-cli (esbuild) and
-@blue/app (XML import). Only the live reference checkout builds this helper.
-The [desktop guide](../apps/blue-gpui/README.md#library-storage) describes runtime
-discovery and packaging. No helper or Node runtime is needed for the Cargo tests
-that run by default. The real-client test uses explicit artifact paths.
+Run `pnpm rust:libraries:test` to run the native Rust `blue-host` Unified
+Library and Blue Share integration tests (using disposable SQLite profiles and
+an in-process loopback HTTP server). No Node runtime or external helper is
+required. The [desktop guide](../apps/blue-gpui/README.md#library-storage)
+describes profile overrides and recovery.
 
 ### Standalone resources
 

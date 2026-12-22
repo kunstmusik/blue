@@ -52,12 +52,14 @@ jobs:
           test -s rust/licenses/quickjs-ng-MIT.txt
           test -s rust/licenses/foldhash-Zlib.txt
           test -s rust/licenses/code-repository.txt
+          test -s rust/licenses/unified-library.txt
+          test -s rust/licenses/blue-share.txt
           test -s rust/licenses/local-control.txt
       - name: Verify Rust, WASM, TypeScript parity and opt-in hosts
         run: |
           cmp packages/blue-data/LICENSES/Apache-2.0.txt rust/crates/blue-data/resources/blue-x7-modern/LICENSES/Apache-2.0.txt
           pnpm rust:verify
-      - name: Verify Electron and Rust using one disposable library store
+      - name: Verify native Unified Library and Blue Share tests
         run: pnpm rust:libraries:test
 
   physical-midi:

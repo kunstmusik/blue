@@ -138,7 +138,7 @@ fn closing_the_host_keeps_confirmed_sign_out_behind_a_delayed_read(cx: &mut Test
         Source,
         worker::{Job, Worker},
     };
-    use blue_host::libraries::{Profile, Runtime, ShareRequest};
+    use blue_host::libraries::{Profile, ShareRequest};
 
     crate::test_support::init(cx);
     let paths = tempfile::tempdir().unwrap();
@@ -149,15 +149,12 @@ fn closing_the_host_keeps_confirmed_sign_out_behind_a_delayed_read(cx: &mut Test
     let mut view = VisualTestContext::from_window(window.into(), cx);
     let worker = view.update(|window, cx| {
         let source = Source::Disposable {
-            runtime: Runtime {
-                node: paths.path().join("node"),
-                helper: paths.path().join("library-helper"),
-            },
             profile: Profile {
                 database: paths.path().join("test.sqlite"),
                 legacy: paths.path().join("legacy"),
                 state: paths.path().join("state.json"),
             },
+            share_origin: None,
         };
         let background = cx.background_executor().clone();
         let worker = cx.new(|_| Worker::new(source, background));
@@ -263,21 +260,18 @@ fn switching_kinds_drops_active_publication_state_and_preserves_unconfirmed_draf
 
 fn held_worker(path: &std::path::Path, cx: &mut App) -> Entity<Worker> {
     use super::Source;
-    use blue_host::libraries::{Profile, Runtime};
+    use blue_host::libraries::Profile;
 
     let background = cx.background_executor().clone();
     let worker = cx.new(|_| {
         Worker::new(
             Source::Disposable {
-                runtime: Runtime {
-                    node: path.join("unused-node"),
-                    helper: path.join("unused-helper"),
-                },
                 profile: Profile {
                     database: path.join("fixture.sqlite"),
                     state: path.join("state.json"),
                     legacy: path.join("legacy"),
                 },
+                share_origin: None,
             },
             background,
         )
@@ -547,7 +541,10 @@ fn sign_out_timeout_keeps_remote_warning_until_explicit_retry(cx: &mut TestAppCo
     view.cx.update(|cx| {
         complete(
             Err(super::worker::Failure::Host(
-                blue_host::libraries::Error::Timeout,
+                blue_host::libraries::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "timed out",
+                )),
             )),
             cx,
         );

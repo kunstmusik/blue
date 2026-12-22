@@ -500,9 +500,6 @@ impl ShareDialog {
                             Ok(Reply::Share(blue_host::libraries::ShareResponse::Imported(_))) => {
                                 true
                             }
-                            Err(worker::Failure::Host(
-                                blue_host::libraries::Error::UnconfirmedMutation { .. },
-                            )) => true,
                             Err(worker::Failure::Remote(error)) => {
                                 error.outcome == Some(blue_host::libraries::ShareOutcome::Unknown)
                             }

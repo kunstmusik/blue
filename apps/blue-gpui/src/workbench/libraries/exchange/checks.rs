@@ -1,6 +1,6 @@
 //! Drive the exchange reviews with synthesized picker and worker results.
 use super::{Action, ExportPreview, Libraries, Operation, Outcome, Picked, Stage, Worker};
-use blue_host::libraries::{ExportOutput, LibraryType, Profile, Runtime};
+use blue_host::libraries::{ExportOutput, LibraryType, Profile};
 use gpui_kit::{
     self as gpui, AppContext, Context, Entity, Modifiers, TestAppContext, VisualTestContext,
     Window, component::Root, px, size,
@@ -20,13 +20,7 @@ fn setup(cx: &mut TestAppContext) -> (TempDir, Entity<Libraries>, VisualTestCont
         let panel = cx.new(|cx| {
             let mut panel = Libraries::new(window, cx);
             let path = directory.path();
-            panel.use_disposable(
-                Runtime {
-                    node: path.join("missing-node"),
-                    helper: path.join("missing-helper"),
-                },
-                Profile::at(path, path).unwrap(),
-            );
+            panel.use_disposable(Profile::at(path, path).unwrap());
             panel.revision = Some(REVISION);
             panel
         });
@@ -106,6 +100,10 @@ fn confirming_recovery_retires_review_and_reports_worker_failure(cx: &mut TestAp
     let (directory, panel, mut view) = setup(cx);
     let database = directory.path().join("blue_libraries.sqlite");
     fs::write(&database, FAILED_STORE_BYTES).unwrap();
+    // Block the lease companion path with a directory so native recovery fails
+    // before touching the damaged database.
+    let lease_path = directory.path().join("blue_libraries.sqlite.lease.sqlite");
+    fs::create_dir_all(&lease_path).unwrap();
 
     for button in ["library-exchange-cancel", "library-exchange-confirm"] {
         view.update(|window, cx| {
@@ -126,8 +124,7 @@ fn confirming_recovery_retires_review_and_reports_worker_failure(cx: &mut TestAp
             if button == "library-exchange-cancel" {
                 assert_eq!(failure, "Damaged test database");
             } else {
-                // The disposable runtime has no executable. The recovery
-                // request reaches the real worker and fails before writing.
+                // Recovery hits the real native worker and fails before writing.
                 assert_ne!(failure, "Damaged test database");
             }
         });

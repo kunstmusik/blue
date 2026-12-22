@@ -28,21 +28,6 @@ stage() {
     cp "$1" "$2.new"
     mv -f "$2.new" "$2"
 }
-# Stage the storage helper and its own notices as one distribution. A
-# standalone Cargo export can supply the directory from a reference build.
-libraries=${BLUE_LIBRARY_BUNDLE:-}
-if [ -z "$libraries" ] && [ -d ../../packages/blue-cli/node_modules/esbuild ]; then
-    node ../../rust/libraries/build.mjs
-    libraries=../../rust/target/libraries
-fi
-if [ -n "$libraries" ]; then
-    sh library-bundle.sh "$libraries" "$app/Resources/libraries"
-elif [ -f "$app/Resources/libraries/blue-libraries.cjs" ]; then
-    echo "Set BLUE_LIBRARY_BUNDLE or build in a clean target to avoid reusing an old library helper." >&2
-    exit 1
-else
-    echo "Packaging without the optional library helper." >&2
-fi
 stage assets/blue.icns "$app/Resources/blue.icns"
 sh examples-bundle.sh ../../examples "$app/Resources"
 # The manual is built separately with Quarto. Standalone source exports can

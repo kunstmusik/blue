@@ -1,7 +1,5 @@
 //! One sequential session per open Libraries pane. Only a background task
 //! creates, calls, or drops the storage client.
-#[cfg(test)]
-use blue_host::libraries::Runtime;
 use blue_host::libraries::{
     BrowsePage, Client, Error, ItemPayload, LibraryType, Node, NodeKind, Profile, SearchPage,
     Snapshot,
@@ -11,13 +9,9 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-#[cfg(test)]
-use std::time::Duration;
 
 use super::Preview;
 
-#[cfg(test)]
-const TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const PAGE_SIZE: u32 = 50;
 pub(super) const TYPES: [LibraryType; 4] = [
     LibraryType::Instrument,
@@ -31,9 +25,10 @@ pub(in crate::workbench) enum Source {
     #[cfg(not(test))]
     User,
     #[cfg(test)]
-    Native(Profile),
-    #[cfg(test)]
-    Disposable { runtime: Runtime, profile: Profile },
+    Disposable {
+        profile: Profile,
+        share_origin: Option<String>,
+    },
 }
 
 impl Source {
@@ -41,15 +36,18 @@ impl Source {
         match self {
             #[cfg(not(test))]
             Source::User => {
-                Client::open_native(&Profile::electron()?, cancelled).map(|(client, _)| client)
+                Client::open(&Profile::electron()?, cancelled).map(|(client, _)| client)
             }
             #[cfg(test)]
-            Source::Native(profile) => {
-                Client::open_native(profile, cancelled).map(|(client, _)| client)
-            }
-            #[cfg(test)]
-            Source::Disposable { runtime, profile } => {
-                Client::open(runtime, profile, TIMEOUT, cancelled).map(|(client, _)| client)
+            Source::Disposable {
+                profile,
+                share_origin,
+            } => {
+                let (mut client, _) = Client::open(profile, cancelled)?;
+                if let Some(origin) = share_origin {
+                    client.set_loopback_share_origin(origin)?;
+                }
+                Ok(client)
             }
         }
     }
@@ -183,7 +181,7 @@ fn read(client: &mut Client, job: Job, expected: Option<u64>) -> Result<Outcome,
             }
             let payload: ItemPayload = client.get_item_payload(&node_id)?;
             if payload.node_id != node_id {
-                return Err(Error::Protocol(
+                return Err(Error::Rejected(
                     "reply does not match the selected library item".into(),
                 ));
             }

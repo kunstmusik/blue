@@ -5,7 +5,7 @@ use crate::{
     workbench::library_transfer::{self, Transfer},
 };
 use blue_data::project::{BsbInterface, BsbKind, BsbWidget};
-use blue_host::libraries::{Client, LibraryType, Profile, Runtime, SupportStatus};
+use blue_host::libraries::{Client, LibraryType, Profile, SupportStatus};
 use gpui_kit::{
     self as gpui, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
 };
@@ -387,16 +387,12 @@ fn library_interrupted_transfer_and_recovery_protect_project_and_clipboard(
 
     // Worker launch failure, refresh/reset, and panel retirement while reserved
     // must keep the reservation intact and never leak stale XML.
+    let blocked = dir.path().join("blocked-profile");
+    fs::write(&blocked, b"not a directory").unwrap();
     let panel = view.update(|_, cx| shell.read(cx).library_panels().unwrap().user.clone());
     view.update(|_, cx| {
         panel.update(cx, |p, cx| {
-            p.use_disposable(
-                Runtime {
-                    node: dir.path().join("missing-node"),
-                    helper: dir.path().join("helper.cjs"),
-                },
-                Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap(),
-            );
+            p.use_disposable(Profile::at(&blocked, &dir.path().join("legacy")).unwrap());
             p.refresh(cx);
         });
     });
@@ -404,7 +400,7 @@ fn library_interrupted_transfer_and_recovery_protect_project_and_clipboard(
     cx.read(|cx| {
         assert!(
             panel.read(cx).has_failure(),
-            "expected missing-node worker refresh to record failure"
+            "expected blocked-profile worker refresh to record failure"
         );
     });
     view.update(|_, cx| panel.update(cx, |p, cx| p.retire(cx)));
@@ -507,17 +503,15 @@ fn library_interrupted_transfer_and_recovery_protect_project_and_clipboard(
 }
 
 #[gpui::test]
-#[ignore = "requires the built library helper, BLUE_ENGINE_PATH and Csound 7 on a disposable profile and project"]
+#[ignore = "requires BLUE_ENGINE_PATH and Csound 7 on a disposable profile and project"]
 fn library_bsb_instrument_copies_presets_udos_reopen_and_render(cx: &mut TestAppContext) {
     let xml = bsb_project_xml();
     let (dir, shell, mut view) = test_support::open_score(cx, &xml, true);
     let path = dir.path().join("score.blue");
     cx.update(|cx| crate::recents::install_at(dir.path().join("recents.json"), cx));
 
-    let runtime = Runtime::discover().unwrap();
     let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
-    let (mut library, _) =
-        Client::open(&runtime, &profile, Duration::from_secs(15), Arc::default()).unwrap();
+    let (mut library, _) = Client::open(&profile, Arc::default()).unwrap();
     let root = library.get_root(LibraryType::Instrument).unwrap();
     let payload = bsb_library_payload();
     let node = library
@@ -546,9 +540,7 @@ fn library_bsb_instrument_copies_presets_udos_reopen_and_render(cx: &mut TestApp
     assert!(before[0].text.as_deref().unwrap().contains("ifreq = 220"));
     let panel = view.update(|_, cx| shell.read(cx).library_panels().unwrap().user.clone());
     view.update(|_, cx| {
-        panel.update(cx, |panel, _| {
-            panel.use_disposable(runtime.clone(), profile.clone())
-        });
+        panel.update(cx, |panel, _| panel.use_disposable(profile.clone()));
     });
 
     // Real UI failing fetch_transfer against a deleted uncached row must set
@@ -982,7 +974,7 @@ fn context_menu(view: &mut VisualTestContext, point: Point<Pixels>) {
 }
 
 #[gpui::test]
-#[ignore = "requires the built library helper, BLUE_ENGINE_PATH and Csound 7 on a disposable profile and project"]
+#[ignore = "requires BLUE_ENGINE_PATH and Csound 7 on a disposable profile and project"]
 fn library_generic_instrument_save_reopen_and_render(cx: &mut TestAppContext) {
     // The existing instrument remains in the project. The notes target only
     // assignment 2, which is created by the actual library paste.
@@ -995,10 +987,8 @@ fn library_generic_instrument_save_reopen_and_render(cx: &mut TestAppContext) {
     let path = dir.path().join("score.blue");
     cx.update(|cx| crate::recents::install_at(dir.path().join("recents.json"), cx));
 
-    let runtime = Runtime::discover().unwrap();
     let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
-    let (mut library, _) =
-        Client::open(&runtime, &profile, Duration::from_secs(15), Arc::default()).unwrap();
+    let (mut library, _) = Client::open(&profile, Arc::default()).unwrap();
     let root = library.get_root(LibraryType::Instrument).unwrap();
     let payload = format!(
         r#"<instrument type="blue.orchestra.GenericInstrument"><name>{INSTRUMENT_NAME}</name><instrumentText>{BODY}</instrumentText></instrument>"#
@@ -1016,9 +1006,7 @@ fn library_generic_instrument_save_reopen_and_render(cx: &mut TestAppContext) {
     assert!(before[0].text.as_deref().unwrap().contains("ifreq = 220"));
     view.update(|_, cx| {
         let panel = shell.read(cx).library_panels().unwrap().user.clone();
-        panel.update(cx, |panel, _| {
-            panel.use_disposable(runtime.clone(), profile.clone())
-        });
+        panel.update(cx, |panel, _| panel.use_disposable(profile.clone()));
     });
 
     // Copy reads the saved payload via the real Libraries worker.

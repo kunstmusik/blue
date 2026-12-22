@@ -68,13 +68,13 @@ pub(super) struct ImportSourceResult {
     pub alias_count: u64,
 }
 
-pub(super) struct NativeRepository {
+pub(super) struct Repository {
     db: Connection,
     // Holds the shared read lock on `<db>.lease.sqlite` for this client's lifetime.
     lease: Option<Connection>,
 }
 
-impl NativeRepository {
+impl Repository {
     pub(super) fn open(database_path: &Path) -> Result<Self, Error> {
         let db = Connection::open(database_path).map_err(super::db_err)?;
         let quick: String = db
@@ -230,19 +230,7 @@ impl NativeRepository {
     }
 
     pub(super) fn get_root(&self, library_type: LibraryType) -> Result<Node, Error> {
-        self.db
-            .query_row(
-                "SELECT id, library_type, node_kind, parent_id, display_name, search_name,
-                        sort_index, revision, created_at, updated_at, created_by_import_batch_id
-                 FROM library_nodes WHERE library_type = ?1 AND node_kind = 'root'",
-                params![library_type.as_str()],
-                map_node,
-            )
-            .optional()
-            .map_err(super::db_err)?
-            .ok_or_else(|| {
-                Error::Rejected(format!("Library root not found: {}", library_type.as_str()))
-            })
+        get_root(&self.db, library_type)
     }
 
     pub(super) fn get_node(&self, node_id: &str) -> Result<Node, Error> {
@@ -481,6 +469,80 @@ impl NativeRepository {
             insert_payload(db, &node.id, payload)?;
             increment_content_revision(db)?;
             Ok(node)
+        })
+    }
+
+    pub(super) fn capture_publish_source(
+        &self,
+        node_id: &str,
+        expected_revision: u64,
+    ) -> Result<(Node, ItemPayload), Error> {
+        let node = get_node(&self.db, node_id)?;
+        if node.node_kind != NodeKind::Item || node.revision != expected_revision {
+            return Err(Error::Rejected(
+                "The requested library item or revision is unavailable.".into(),
+            ));
+        }
+        let payload = get_item_payload(&self.db, node_id)?;
+        Ok((node, payload))
+    }
+
+    pub(super) fn import_resource(
+        &self,
+        library_type: LibraryType,
+        display_name: &str,
+        payload: &PayloadInput,
+    ) -> Result<Node, Error> {
+        let folder_name = match library_type {
+            LibraryType::Instrument => "Imported Instruments",
+            LibraryType::Effect => "Imported Effects",
+            LibraryType::SoundObject => "Imported SoundObjects",
+            LibraryType::Udo => {
+                return Err(Error::Rejected(
+                    "Unsupported library type for imported resource: udo".into(),
+                ));
+            }
+        };
+        self.with_tx("BEGIN IMMEDIATE", |db| {
+            let root = get_root(db, library_type)?;
+            let existing_folder_id: Option<String> = db
+                .query_row(
+                    "SELECT id FROM library_nodes
+                     WHERE parent_id = ?1 AND node_kind = 'folder' AND display_name = ?2
+                     ORDER BY sort_index ASC, id ASC
+                     LIMIT 1",
+                    params![root.id, folder_name],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(super::db_err)?;
+            let folder_id = match existing_folder_id {
+                Some(id) => id,
+                None => {
+                    insert_node(
+                        db,
+                        library_type,
+                        NodeKind::Folder,
+                        &root.id,
+                        folder_name,
+                        None,
+                        None,
+                    )?
+                    .id
+                }
+            };
+            let item = insert_node(
+                db,
+                library_type,
+                NodeKind::Item,
+                &folder_id,
+                display_name,
+                None,
+                None,
+            )?;
+            insert_payload(db, &item.id, payload)?;
+            increment_content_revision(db)?;
+            Ok(item)
         })
     }
 
@@ -1181,6 +1243,19 @@ fn require_content_revision(db: &Connection, expected: Option<u64>) -> Result<()
         return Err(Error::Rejected("Stale library content revision".into()));
     }
     Ok(())
+}
+
+fn get_root(db: &Connection, library_type: LibraryType) -> Result<Node, Error> {
+    db.query_row(
+        "SELECT id, library_type, node_kind, parent_id, display_name, search_name,
+                sort_index, revision, created_at, updated_at, created_by_import_batch_id
+         FROM library_nodes WHERE library_type = ?1 AND node_kind = 'root'",
+        params![library_type.as_str()],
+        map_node,
+    )
+    .optional()
+    .map_err(super::db_err)?
+    .ok_or_else(|| Error::Rejected(format!("Library root not found: {}", library_type.as_str())))
 }
 
 fn get_node(db: &Connection, node_id: &str) -> Result<Node, Error> {

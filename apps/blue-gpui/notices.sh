@@ -42,6 +42,7 @@ notice rust/licenses/rquickjs-MIT.txt rquickjs-MIT.txt
 notice rust/licenses/quickjs-ng-MIT.txt quickjs-ng-MIT.txt
 notice rust/licenses/code-repository.txt code-repository.txt
 notice rust/licenses/unified-library.txt unified-library.txt
+notice rust/licenses/blue-share.txt blue-share.txt
 notice rust/licenses/local-control.txt local-control.txt
 notice rust/licenses/physical-midi-MIT.txt physical-midi-MIT.txt
 notice rust/licenses/ryu-js-BOOST.txt ryu-js-BOOST.txt

@@ -8,7 +8,6 @@ import { checkBundleContents, checkDesktopDependencies } from './check-desktop-d
 
 const app = 'apps/blue-gpui';
 const host = 'rust/crates/blue-host';
-const helper = 'rust/libraries';
 
 function sourceFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'blue-desktop-dependencies-'));
@@ -20,24 +19,18 @@ function sourceFixture(t) {
   };
   write(app + '/src/main.rs', 'fn main() {}');
   write(host + '/src/lib.rs');
-  write(helper + '/helper.ts');
   write('rust/dev.mjs');
   write('rust/toolchain.mjs');
   write('package.json', '{"scripts": {}}');
   return { root, write, problems: () => checkDesktopDependencies(root) };
 }
 
-test('the checked-in desktop and library helper use only the reviewed boundary', () => {
+test('the checked-in desktop has zero Node library helper dependencies', () => {
   assert.deepEqual(checkDesktopDependencies(), []);
 });
 
-test('maintenance of existing library operations and parity cases can use existing tooling', (t) => {
+test('non-desktop parity harnesses and tests can still use Node tooling', (t) => {
   const { write, problems } = sourceFixture(t);
-  write(
-    helper + '/helper.ts',
-    "import { stdin } from 'node:process';\nswitch (operation) { case 'getNode': return getNode(); }",
-  );
-  write(helper + '/storage.test.mjs', "import { spawn } from 'node:child_process';");
   write('rust/js/browser.test.mjs', "import { chromium } from 'playwright';");
   write(
     'rust/parity/host.mjs',
@@ -52,60 +45,29 @@ test('maintenance of existing library operations and parity cases can use existi
   assert.deepEqual(problems(), []);
 });
 
-test('new desktop and host launch sites fail, including a duplicate launch in the existing file', (t) => {
+test('new desktop and host launch sites fail', (t) => {
   const { write, problems } = sourceFixture(t);
   write(app + '/src/service.rs', 'std::process::Command::new("/opt/bin/node");');
   write(host + '/src/lib.rs', 'let runtime = Runtime::discover()?;');
-  const approvedLaunch = 'let mut command = Command::new(&runtime.node);';
-  write(host + '/src/libraries.rs', approvedLaunch + '\n' + approvedLaunch);
+  write(host + '/src/libraries.rs', 'let mut command = Command::new(&runtime.node);');
   assert.deepEqual(
     problems().map((problem) => problem.split(': desktop')[0]),
-    [app + '/src/service.rs:1', host + '/src/lib.rs:1', host + '/src/libraries.rs:2'],
+    [app + '/src/service.rs:1', host + '/src/lib.rs:1', host + '/src/libraries.rs:1'],
   );
 });
 
-test('a new service behind the existing library executable is rejected', (t) => {
+test('reintroducing rust/libraries or library-bundle.sh fails', (t) => {
   const { write, problems } = sourceFixture(t);
-  write(helper + '/helper.ts', "if (operation === 'scanPlugins') { return scanPlugins(); }");
-  write(helper + '/share.ts', "switch (request.type) { case 'newService': return newService(); }");
+  write('rust/libraries/helper.ts', '');
+  write('apps/blue-gpui/library-bundle.sh', '#!/bin/sh\n');
   assert.deepEqual(problems(), [
-    helper + '/helper.ts: unreviewed helper operation: scanPlugins',
-    helper + '/share.ts: unreviewed helper operation: newService',
+    'rust/libraries: removed Node library helper must not exist',
+    'apps/blue-gpui/library-bundle.sh: removed Node library helper must not exist',
   ]);
 });
 
-test('only the library resource decoder accepts resource type case labels', (t) => {
+test('Electron imports and unexpected JavaScript assets in desktop code are rejected', (t) => {
   const { write, problems } = sourceFixture(t);
-  write(
-    helper + '/helper.ts',
-    'function libraryType(value: unknown): LibraryType {\n' +
-      "  switch (value) { case 'instrument': return value; }\n" +
-      '}\n' +
-      "switch (operation) { case 'instrument': return instruments(); }\n",
-  );
-  assert.deepEqual(problems(), [helper + '/helper.ts: unreviewed helper operation: instrument']);
-});
-
-test('the host-side Share branch accepts only reviewed Share request types', (t) => {
-  const { write, problems } = sourceFixture(t);
-  write(
-    helper + '/helper.ts',
-    "if (operation === 'share') {\n" +
-      "  if (input.type === 'import') return importShare();\n" +
-      "  if (input.type === 'scanPlugins') return scanPlugins();\n" +
-      '}\n',
-  );
-  assert.deepEqual(problems(), [helper + '/helper.ts: unreviewed helper operation: scanPlugins']);
-});
-
-test('new helper modules, entry points and Electron imports are rejected', (t) => {
-  const { write, problems } = sourceFixture(t);
-  write(helper + '/new-service.ts');
-  write(helper + '/build.mjs', "    entryPoints: [join(here, 'helper.ts'), anotherInput],");
-  write(
-    helper + '/helper.ts',
-    "import {\n  add\n} from '../../packages/blue-app/src/main/new-service';",
-  );
   write(
     app + '/src/service.rs',
     'const JS: &str = include_str!("../../packages/blue-app/src/foo.ts");',
@@ -113,9 +75,6 @@ test('new helper modules, entry points and Electron imports are rejected', (t) =
   write(app + '/assets/desktop-view.mjs');
   assert.match(problems().join('\n'), /desktop-view\.mjs: unexpected desktop JavaScript input/);
   assert.match(problems().join('\n'), /service\.rs:1: desktop Node or JavaScript dependency/);
-  assert.match(problems().join('\n'), /build\.mjs: unreviewed helper entry point/);
-  assert.match(problems().join('\n'), /helper\.ts: unreviewed helper import: .*new-service/);
-  assert.match(problems().join('\n'), /new-service\.ts: unreviewed library helper entry point/);
 });
 
 test('a build-only Node dependency fails even without a shipped script', (t) => {
@@ -147,22 +106,20 @@ test('a build-only Node dependency fails even without a shipped script', (t) => 
   );
 });
 
-test('inspect staged Contents with or without the optional helper', (t) => {
+test('packaged app Contents must not contain any JavaScript or Node artifacts', (t) => {
   const { root, write } = sourceFixture(t);
   const contents = join(root, 'Contents');
   write('Contents/MacOS/blue-gpui');
   write('Contents/MacOS/blue-engine');
   write('Contents/Resources/licenses/bundled-dependencies.json');
   assert.deepEqual(checkBundleContents(contents), []);
-  write('Contents/Resources/libraries/blue-libraries.cjs');
-  assert.deepEqual(checkBundleContents(contents), []);
 
   write('Contents/MacOS/node');
-  write('Contents/Resources/libraries/second-helper.js');
+  write('Contents/Resources/libraries/blue-libraries.cjs');
   write('Contents/Resources/panel.asar');
   assert.deepEqual(checkBundleContents(contents), [
     'MacOS/node: unexpected packaged JavaScript or Node artifact',
-    'Resources/libraries/second-helper.js: unexpected packaged JavaScript or Node artifact',
+    'Resources/libraries/blue-libraries.cjs: unexpected packaged JavaScript or Node artifact',
     'Resources/panel.asar: unexpected packaged JavaScript or Node artifact',
   ]);
 });

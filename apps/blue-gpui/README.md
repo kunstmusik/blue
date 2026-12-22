@@ -60,14 +60,8 @@ you can restore a backup or create a fresh library after confirmation.
 Recovery preserves the damaged files. To import Java libraries again,
 use the directory import action after recovery.
 
-Use the [filtered workspace install](../../rust/README.md#run-from-the-repository-root)
-and `pnpm rust:ui` to build and locate the helper. For Cargo launches, run
-`pnpm rust:libraries:build` from the repository root and set
-`BLUE_LIBRARY_HELPER` to the absolute path of
-`rust/target/libraries/blue-libraries.cjs`. Libraries require a Node executable
-with `node:sqlite` support. Use Node 24.11+ and set `BLUE_LIBRARY_NODE` to
-its absolute path if Finder cannot find it. The helper has no project script
-interpreter. A missing helper leaves the rest of the desktop available.
+Unified Libraries and Blue Share run natively in Rust inside `blue-host`
+(`unified-library` feature) with no Node.js runtime or external helper required.
 
 For a disposable profile set **both** `BLUE_VERIFY_USER_DATA_PATH` and
 `BLUE_LIBRARY_LEGACY` to separate absolute temporary directories. The
@@ -1316,9 +1310,6 @@ node rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- -
 To verify a library instrument through Copy, Paste, Undo, Redo, Save, reopen and Render to Disk, use the same engine and point `LIBCSOUND_PATH` at the Csound 7 library. Run these commands from the repository root. The test uses temporary SQLite and project directories and writes a disposable stereo WAV.
 
 ```sh
-node rust/libraries/build.mjs
-BLUE_LIBRARY_NODE="$(command -v node)" \
-BLUE_LIBRARY_HELPER="$PWD/rust/target/libraries/blue-libraries.cjs" \
 node rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- --ignored library_generic_instrument_save_reopen_and_render --test-threads=1
 ```
 

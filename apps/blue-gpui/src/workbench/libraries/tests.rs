@@ -2,7 +2,7 @@ use super::{
     Data, InputEvent, ItemPayload, Job, Libraries, LibraryType, Node, NodeKind, Outcome, Preview,
     StoreReset,
 };
-use blue_host::libraries::{BrowsePage, ItemCounts, Profile, Runtime, Snapshot, SupportStatus};
+use blue_host::libraries::{BrowsePage, ItemCounts, Profile, Snapshot, SupportStatus};
 use gpui_kit::{
     self as gpui, AppContext, Entity, TestAppContext, VisualTestContext, component::Root, px, size,
 };
@@ -112,15 +112,11 @@ fn library_can_restart_a_disposable_worker_after_removal(cx: &mut TestAppContext
     let (panel, mut view) = setup(cx);
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path();
+    let blocked = directory.join("blocked-profile");
+    std::fs::write(&blocked, b"not a directory").unwrap();
     view.update(|window, cx| {
         panel.update(cx, |this, cx| {
-            this.use_disposable(
-                Runtime {
-                    node: directory.join("missing-node"),
-                    helper: directory.join("helper.cjs"),
-                },
-                Profile::at(directory, directory).unwrap(),
-            );
+            this.use_disposable(Profile::at(&blocked, directory).unwrap());
             this.activate(window, cx);
         });
     });
@@ -240,15 +236,11 @@ fn rapid_search_and_reopen_discard_a_delayed_result(cx: &mut TestAppContext) {
 
     let (panel, mut view) = setup(cx);
     let temporary = tempfile::tempdir().unwrap();
+    let blocked = temporary.path().join("blocked");
+    std::fs::write(&blocked, b"not a directory").unwrap();
     view.update(|window, cx| {
         panel.update(cx, |this, cx| {
-            this.use_disposable(
-                Runtime {
-                    node: temporary.path().join("missing-node"),
-                    helper: temporary.path().join("helper.cjs"),
-                },
-                Profile::at(temporary.path(), &temporary.path().join("legacy")).unwrap(),
-            );
+            this.use_disposable(Profile::at(&blocked, &temporary.path().join("legacy")).unwrap());
             this.worker = Some(super::Worker::new(
                 cx.background_executor().clone(),
                 this.source().unwrap(),
@@ -309,12 +301,7 @@ fn rapid_search_and_reopen_discard_a_delayed_result(cx: &mut TestAppContext) {
     view.run_until_parked();
     view.update(|_, cx| {
         let panel = panel.read(cx);
-        assert!(
-            panel
-                .failure
-                .as_ref()
-                .is_some_and(|reason| reason.contains("Could not launch"))
-        );
+        assert!(panel.failure.is_some());
         assert!(!panel.running);
     });
 }
@@ -706,10 +693,6 @@ fn delayed_copy_cannot_publish_into_a_reopened_store_with_the_same_revision(
     view.update(|_, cx| {
         panel.update(cx, |this, cx| {
             this.use_disposable(
-                Runtime {
-                    node: temporary.path().join("missing-node"),
-                    helper: temporary.path().join("helper.cjs"),
-                },
                 Profile::at(temporary.path(), &temporary.path().join("legacy")).unwrap(),
             );
             this.worker = Some(super::Worker::new(
@@ -773,7 +756,7 @@ fn native_source_opens_and_reads_library_without_node_helper(cx: &mut TestAppCon
     std::fs::create_dir_all(&legacy).unwrap();
     let profile = Profile::at(temporary.path(), &legacy).unwrap();
     let (mut client, _) =
-        blue_host::libraries::Client::open_native(&profile, std::sync::Arc::default()).unwrap();
+        blue_host::libraries::Client::open(&profile, std::sync::Arc::default()).unwrap();
     let root = client.get_root(LibraryType::Instrument).unwrap();
     let folder = client
         .create_folder(LibraryType::Instrument, &root.id, "Pads")
@@ -791,7 +774,7 @@ fn native_source_opens_and_reads_library_without_node_helper(cx: &mut TestAppCon
     let (panel, mut view) = setup(cx);
     view.update(|window, cx| {
         panel.update(cx, |this, cx| {
-            this.use_native(profile.clone());
+            this.use_disposable(profile.clone());
             this.activate(window, cx);
         });
     });

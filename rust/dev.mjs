@@ -1,6 +1,6 @@
 // Run from any working directory. Keep UI and engine builds independent.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, watch, readdirSync, statSync } from 'node:fs';
+import { watch, readdirSync, statSync } from 'node:fs';
 import { toolchain } from './toolchain.mjs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,30 +66,9 @@ switch (task) {
     break;
   case 'libraries':
     if (args.length) throw new Error('Library verification does not accept filters');
-    run(node, 'rust/libraries/build.mjs');
-    tests('rust/libraries');
-    env.BLUE_LIBRARY_NODE = node;
-    env.BLUE_LIBRARY_HELPER = join(cwd, 'rust/target/libraries/blue-libraries.cjs');
-    cargo(
-      'test',
-      '-p',
-      'blue-host',
-      '--no-default-features',
-      '--test',
-      'libraries',
-      '--',
-      '--include-ignored',
-    );
+    cargo('test', '-p', 'blue-host', '--features', 'unified-library', '--test', 'libraries');
     break;
   case 'ui':
-    if (
-      !env.BLUE_LIBRARY_HELPER &&
-      existsSync(join(cwd, 'packages/blue-cli/node_modules/esbuild'))
-    ) {
-      run(node, 'rust/libraries/build.mjs');
-      env.BLUE_LIBRARY_HELPER = join(cwd, 'rust/target/libraries/blue-libraries.cjs');
-    }
-    env.BLUE_LIBRARY_NODE ??= node;
     run('cargo', 'run', '--locked', '--manifest-path', 'apps/blue-gpui/Cargo.toml', '--', ...args);
     break;
   case 'ui-test':
@@ -127,7 +106,7 @@ switch (task) {
       '--workspace',
       '--all-targets',
       '--features',
-      'blue-host/code-repository,blue-host/local-control',
+      'blue-host/code-repository,blue-host/local-control,blue-host/unified-library',
       '--',
       '-D',
       'warnings',
@@ -142,7 +121,12 @@ switch (task) {
       '-D',
       'warnings',
     );
-    cargo('test', '--workspace', '--features', 'blue-host/code-repository,blue-host/local-control');
+    cargo(
+      'test',
+      '--workspace',
+      '--features',
+      'blue-host/code-repository,blue-host/local-control,blue-host/unified-library',
+    );
     tests('rust/parity');
     parity();
     run(node, 'rust/parity/corpus.mjs', '--chromium');

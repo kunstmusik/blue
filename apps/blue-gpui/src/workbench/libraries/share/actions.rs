@@ -898,10 +898,5 @@ pub(super) fn unknown(result: &worker::Result) -> bool {
     matches!(
         result,
         Err(Failure::Remote(error)) if error.outcome == Some(ShareOutcome::Unknown)
-    ) || matches!(
-        result,
-        Err(Failure::Host(
-            blue_host::libraries::Error::UnconfirmedMutation { .. }
-        ))
     )
 }

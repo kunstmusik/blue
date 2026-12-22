@@ -421,3 +421,20 @@ Verification:
 - `pnpm rust:verify`: passed (92 `blue-data` unit tests, 97/97 Node WASM tests, 38 host CSD comparisons across Native Rust, Node WASM, and Chromium WASM).
 
 Remaining Milestone B scope: native Rust Blue Share HTTP client (`share/worker.rs`) and final removal of `rust/libraries/`, `library-bundle.sh`, `blue-libraries.cjs`, and `Runtime::discover()`.
+
+## Native Blue Share and removal of Node library helper
+
+Completed Milestone B (`native-blue-share`), porting Blue Share to native Rust in `blue-host`, flattening the temporary `native` module/API indirection (`Client::open`, `Client::recover`, `Repository`, `libraries/*.rs`), and removing `rust/libraries/`, `apps/blue-gpui/library-bundle.sh`, `rust:libraries:build`, and all desktop Node.js/`packages/blue-app` helper coupling.
+
+Added `ureq = { version = "=3.5.0", default-features = false, features = ["rustls"], optional = true }` under `blue-host`'s `unified-library` feature. Implemented `rust/crates/blue-host/src/libraries/share_transport.rs` (strict manual host-only `CookieSession` rejecting `Domain=` and HTTP `Secure`, enforcing `__Secure-`/`__Host-` rules, 4096-byte cap, max 64 cookies, `Max-Age`/`Expires`, path-length-descending header order; `ureq::Agent` with `max_redirects(0)`, `max_redirects_will_error(false)`, `http_status_as_error(false)`, `max_idle_connections(0)`, 30s timeout, 16 MiB cap, loopback-only `http://127.0.0.1:<port>` override, `Retry-After` integer parsing, and allowlisted remote error codes with fixed recovery messages) and `rust/crates/blue-host/src/libraries/share.rs` (all 15 `ShareRequest` variants, category hierarchy validation, resource page/latest ordering validation, XML envelope validation, uncertain-write reconciliation fencing across modal close/reopen, `410 RESOURCE_REMOVED`, and `401` expiry).
+
+Updated `rust/licenses/{portable,gpui}.json`, generated `rust/licenses/blue-share.txt` from exact cached license files (`ureq`, `ureq-proto`, `utf8-zero`, `base64`, `percent-encoding`, `rustls`, `ring`, `rustls-webpki`, `rustls-pki-types`, `webpki-roots`, `untrusted`, `zeroize`), and staged it in `apps/blue-gpui/notices.sh`. Tightened `scripts/check-desktop-dependencies.mjs` and its tests to enforce zero desktop Node helper exceptions and assert `rust/libraries/` and `apps/blue-gpui/library-bundle.sh` remain absent.
+
+Verification:
+- `node rust/toolchain.mjs portable test -p blue-host --lib --features unified-library --offline`: 92 passed, 0 failed, 17 ignored.
+- `pnpm rust:libraries:test`: 9/9 passed (0.22s) — Unified Library CRUD/migration/import/export/recovery plus full Blue Share loopback HTTP round-trip, cookie isolation, redirect refusal, category cycles, `TERMS_NOT_ACCEPTED`, `410`, `401`, and reconciliation fencing.
+- `portable fmt --all --check`, `portable clippy --workspace --all-targets --features blue-host/code-repository,blue-host/local-control,blue-host/unified-library -- -D warnings`, `portable check -p blue-host --lib --no-default-features --locked`: passed.
+- `pnpm rust:licenses`: `portable` 148 declarations match; `gpui` 903 declarations match.
+- `node scripts/check-desktop-dependencies.mjs` and `node --test scripts/check-desktop-dependencies.test.mjs`: passed (7/7).
+- `pnpm rust:ui:verify`: passed (rustfmt, Clippy, default and `zoom-probe` builds, 1,275 passed, 0 failed, 61 ignored).
+- `pnpm rust:verify`: passed (92 `blue-data` unit tests, full workspace tests including `blue-host/unified-library`, 97/97 Node WASM adapter tests, and 38 host CSD comparisons across Native Rust, Node WASM, and Chromium WASM; the first run hung in `corpus.mjs --chromium` and was cancelled cleanly before the passing rerun).

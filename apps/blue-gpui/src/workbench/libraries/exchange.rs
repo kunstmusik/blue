@@ -366,9 +366,6 @@ impl Libraries {
                 if self.failure.is_some() {
                     self.failure = Some(error.to_string());
                 } else {
-                    if matches!(error, Error::UnconfirmedMutation { .. }) {
-                        self.refresh_after_save(cx);
-                    }
                     self.exchange.status = Some(error.to_string());
                 }
             }

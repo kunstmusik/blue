@@ -69,7 +69,7 @@ impl Item {
                 let mut seen = std::collections::HashSet::new();
                 while let Some(id) = parent {
                     if !seen.insert(id.clone()) {
-                        return Err(Error::Protocol("Circular folder path".into()));
+                        return Err(Error::Rejected("Circular folder path".into()));
                     }
                     let folder = client.get_node(&id)?;
                     breadcrumb.push(folder.display_name);
@@ -177,9 +177,6 @@ impl Item {
                                 item.user.update(cx, |u, cx| u.refresh_after_save(cx));
                             }
                             Err(error) => {
-                                if matches!(error, Error::UnconfirmedMutation { .. }) {
-                                    item.user.update(cx, |u, cx| u.refresh_after_save(cx));
-                                }
                                 item.reload_failed = reload;
                                 item.notice = Some(error.to_string());
                                 if !reload && is_stale_item_save(&error) {
@@ -294,8 +291,7 @@ impl Workbench {
         });
         cx.spawn(async move |owner, cx| {
             let outcome = job.await;
-            let refresh = writing
-                && (outcome.is_ok() || matches!(outcome, Err(Error::UnconfirmedMutation { .. })));
+            let refresh = writing && outcome.is_ok();
             cx.update(move |cx| {
                 frames::with_main(&owner, main, cx, |owner, window, cx| {
                     let Some(panels) = owner.library_panels() else {

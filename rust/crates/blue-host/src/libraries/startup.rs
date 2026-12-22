@@ -6,7 +6,7 @@ use super::{
         assert_failed_library, create_verified_repository_backup, is_sqlite_code,
         preserve_database_files, restore_database_files, same_file_identity,
     },
-    repository::NativeRepository,
+    repository::Repository,
     schema::read_library_database_version,
     state::MigrationStateStore,
 };
@@ -144,7 +144,7 @@ fn lock_startup(coordinator: &Connection, cancelled: &AtomicBool) -> Result<(), 
 }
 
 pub(super) struct StartupOpen {
-    pub repository: NativeRepository,
+    pub repository: Repository,
     pub migration_warning: Option<String>,
 }
 
@@ -188,7 +188,7 @@ pub(super) fn open_repository(
     }
 
     let mut preserved = None;
-    let outcome = (|| -> Result<NativeRepository, Error> {
+    let outcome = (|| -> Result<Repository, Error> {
         if let Some(staged_opt) = replacement {
             assert_failed_library(&profile.database)?;
             preserved = Some(preserve_database_files(&profile.database)?);
@@ -197,7 +197,7 @@ pub(super) fn open_repository(
             }
         }
 
-        let mut repository = NativeRepository::open(&profile.database)?;
+        let mut repository = Repository::open(&profile.database)?;
         if replacement.is_some() {
             let current_state = state_store.load();
             if current_state.legacy_migration_state == "never" {

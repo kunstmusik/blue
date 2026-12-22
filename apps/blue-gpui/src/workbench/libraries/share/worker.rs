@@ -1,8 +1,8 @@
-//! Serialize helper requests across modal lifetimes. Confirmed writes keep
+//! Serialize Blue Share requests across modal lifetimes. Confirmed writes keep
 //! their place in the queue when a frame closes.
 use super::{super::worker::Source, Uncertain};
 use blue_host::libraries::{
-    Client, Error, LibraryType, Node, Profile, Runtime, ShareError, ShareRequest, ShareResponse,
+    Client, Error, LibraryType, Node, ShareError, ShareRequest, ShareResponse,
 };
 use gpui_kit::*;
 use std::{
@@ -11,10 +11,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
-
-const TIMEOUT: Duration = Duration::from_secs(35);
 
 pub(super) enum Job {
     Share(ShareRequest),
@@ -45,14 +42,7 @@ impl Failure {
     pub(super) fn disconnected(&self) -> bool {
         matches!(
             self,
-            Self::Unopened
-                | Self::Host(
-                    Error::Io(_)
-                        | Error::Closed
-                        | Error::Protocol(_)
-                        | Error::Timeout
-                        | Error::UnconfirmedMutation { .. }
-                )
+            Self::Unopened | Self::Host(Error::Io(_) | Error::Closed)
         )
     }
 
@@ -178,12 +168,7 @@ impl Worker {
                     if !matches!(job, Job::Share(ShareRequest::Open)) {
                         return Err(Failure::Unopened);
                     }
-                    let (runtime, profile) = profile(source).map_err(Failure::Host)?;
-                    *slot = Some(
-                        Client::open(&runtime, &profile, TIMEOUT, cancelled)
-                            .map_err(Failure::Host)?
-                            .0,
-                    );
+                    *slot = Some(source.open(cancelled).map_err(Failure::Host)?);
                 }
                 let signing_out = matches!(job, Job::Share(ShareRequest::SignOut));
                 let result = run(slot.as_mut().ok_or(Failure::Host(Error::Closed))?, job);
@@ -254,19 +239,6 @@ impl Worker {
     }
 }
 
-fn profile(source: Source) -> std::result::Result<(Runtime, Profile), Error> {
-    match source {
-        #[cfg(not(test))]
-        Source::User => Ok((Runtime::discover()?, Profile::electron()?)),
-        #[cfg(test)]
-        Source::Native(_) => Err(Error::Configuration(
-            "Blue Share requires the library helper backend.".into(),
-        )),
-        #[cfg(test)]
-        Source::Disposable { runtime, profile } => Ok((runtime, profile)),
-    }
-}
-
 fn run(client: &mut Client, job: Job) -> Result {
     let request = match job {
         Job::Share(request) => request,
@@ -299,27 +271,15 @@ pub(super) fn same_profile(first: &Source, second: &Source) -> bool {
         #[cfg(not(test))]
         (Source::User, Source::User) => true,
         #[cfg(test)]
-        (Source::Native(a), Source::Native(b)) => {
-            a.database == b.database && a.state == b.state && a.legacy == b.legacy
-        }
-        #[cfg(test)]
         (
             Source::Disposable {
-                runtime: a,
-                profile: b,
+                profile: a,
+                share_origin: oa,
             },
             Source::Disposable {
-                runtime: c,
-                profile: d,
+                profile: b,
+                share_origin: ob,
             },
-        ) => {
-            a.node == c.node
-                && a.helper == c.helper
-                && b.database == d.database
-                && b.state == d.state
-                && b.legacy == d.legacy
-        }
-        #[cfg(test)]
-        _ => false,
+        ) => a.database == b.database && a.state == b.state && a.legacy == b.legacy && oa == ob,
     }
 }
