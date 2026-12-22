@@ -1356,3 +1356,11 @@ Verification results:
 - `BLUE_ENGINE_PATH=/Users/stevenyi/.codex/worktrees/rust-gpui/blue3/apps/blue-gpui/target/debug/blue-engine pnpm --dir /Users/stevenyi/.codex/worktrees/rust-gpui/blue3 rust:ui:test project_audio_ -- --include-ignored`: 8 passed, 0 failed (4.60s), including `project_audio_applies_live_bsb_and_mixer_edits_while_powered` (BSB knob, mixer fader, mute, unmute while holding a Virtual Keyboard note on the same powered run) and `project_audio_plays_focused_named_orchestra_and_track_instruments_when_powered` (named Orchestra `Lead` and Track instrument `T1` sounded and released cleanly).
 - `pnpm --dir /Users/stevenyi/.codex/worktrees/rust-gpui/blue3 rust:ui:verify`: passed (rustfmt, Clippy, builds, 1,270 ordinary GPUI tests passed, 0 failed, 64 ignored).
 - `pnpm --dir /Users/stevenyi/.codex/worktrees/rust-gpui/blue3 rust:verify`: passed (92 `blue-data` unit tests including 4 `live_input_tests`, 97/97 Node WASM tests, 38 host CSD comparisons across Native Rust, Node WASM, and Chromium WASM).
+
+### Toolbar playhead and selection time display sizing
+
+Commit `980c0a906` removed truncation on the toolbar `PLAYHEAD` and `SELECTION` time cards in both Electron (`ToolbarDisplays.tsx`, `MainToolbar.tsx`, `index.css`) and GPUI (`apps/blue-gpui/src/workbench/transport.rs`, `transport/display.rs`, `transport_test.rs`). Both apps now size the time cards to their content across constrained widths without truncating selection values. Verified by 34/34 Electron toolbar unit tests, 17/17 GPUI `transport_test`, and `pnpm rust:ui:verify` (1,271 ordinary GPUI tests passed).
+
+### Engine query flood handling and macOS CI stability
+
+Commit `597ff7f7f` added a shared `AtomicBool` early-abort on flooded engine query output and used `QUERY_TIMEOUT` for non-timeout assertions in `apps/blue-gpui/src/engine/runtime.rs`, fixing the recurring `macos-15` CI failure in `bounded_engine_report_uses_no_audio_and_handles_cancel_timeout_and_flood`. Verified by `pnpm rust:ui:verify` (1,271 ordinary GPUI tests passed) and GitHub Actions run `50938527945` (7/7 jobs passed).
