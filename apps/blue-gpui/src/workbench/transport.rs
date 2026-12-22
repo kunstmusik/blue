@@ -793,7 +793,7 @@ fn bar(layout: Layout, controls: Div, cards: impl IntoElement, notes_off: Div, _
     if layout.single_row() {
         // Equal tracks on both sides of the readouts, regardless of which
         // engine capabilities are available in the left and right groups.
-        let side = || div().flex().min_w_0().flex_1().items_center();
+        let side = || div().flex().flex_1().items_center();
         bar.child(side().child(controls))
             .child(cards)
             .child(side().justify_end().child(notes_off))

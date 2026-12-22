@@ -53,13 +53,37 @@ fn render_cards(
 ) -> impl IntoElement + use<> {
     let wide = layout.width >= 1360.;
     let pair = layout.width >= 354.;
-    let compact_width = if pair {
-        (layout.width - 36.) / 2.
+    let play_target = if wide { 236. } else { 192. };
+    let selection_target = if wide { 268. } else { 256. };
+    let compact_text = layout.width < 484.;
+    let (play_min, selection_min) = if pair {
+        let available = (layout.width - 2. * layout.horizontal_padding() - 12.).max(0.);
+        if available >= play_target + selection_target {
+            (play_target, selection_target)
+        } else {
+            let play = (available * (192. / 448.)).min(play_target);
+            (play, (available - play).min(selection_target))
+        }
     } else {
-        layout.width - 2. * layout.horizontal_padding()
+        (
+            (layout.width - 2. * layout.horizontal_padding()).min(192.),
+            0.,
+        )
     };
-    let play_width = if wide { 236. } else { compact_width.min(192.) };
-    let selection_width = if wide { 256. } else { play_width };
+    let play_gap = if wide {
+        20.
+    } else if compact_text {
+        6.
+    } else {
+        8.
+    };
+    let selection_gap = if wide {
+        14.
+    } else if compact_text {
+        6.
+    } else {
+        8.
+    };
     let selection_label = format!(
         "Selection start {}, end {}, length {}",
         selection[0], selection[1], selection[2]
@@ -78,41 +102,41 @@ fn render_cards(
             el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         })
         .child(
-            card(layout, "PLAYHEAD", play_width, cx)
+            card(layout, "PLAYHEAD", play_min, cx)
                 .id("playhead")
                 .role(Role::Label)
                 .aria_label(playhead_label)
                 .debug_selector(|| "blue-time".into())
                 .child(values(
                     playhead,
-                    play_width,
-                    if wide { 20. } else { 8. },
-                    if wide { [0.5, 0.5] } else { [0.4, 0.6] },
+                    compact_text,
+                    play_gap,
+                    ["blue-time-primary", "blue-time-secondary"],
                 )),
         )
         .when(pair, |el| {
             el.child(
-                card(layout, "SELECTION", selection_width, cx)
+                card(layout, "SELECTION", selection_min, cx)
                     .id("selection")
                     .role(Role::Label)
                     .aria_label(selection_label)
                     .debug_selector(|| "blue-range".into())
                     .child(values(
                         selection,
-                        selection_width,
-                        if wide { 16. } else { 8. },
-                        [1. / 3.; 3],
+                        compact_text,
+                        selection_gap,
+                        ["blue-range-start", "blue-range-end", "blue-range-length"],
                     )),
             )
         })
 }
 
-fn card(layout: Layout, label: &'static str, width: f32, cx: &App) -> Div {
+fn card(layout: Layout, label: &'static str, min_width: f32, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
         .flex_none()
-        .w(unit(width))
+        .min_w(unit(min_width))
         .h(unit(layout.card_height()))
         .rounded(unit(12.))
         .bg(rgba(palette::READOUT))
@@ -121,7 +145,6 @@ fn card(layout: Layout, label: &'static str, width: f32, cx: &App) -> Div {
         .px(unit(12.))
         .py(unit(if layout.values_only() { 1. } else { 6. }))
         .gap(unit(2.))
-        .overflow_hidden()
         .when(!layout.values_only(), |card| {
             card.child(
                 div()
@@ -147,19 +170,24 @@ fn card(layout: Layout, label: &'static str, width: f32, cx: &App) -> Div {
         .line_height(unit(16.25))
 }
 
-fn values<const N: usize>(values: [String; N], width: f32, gap: f32, fractions: [f32; N]) -> Div {
-    let space = width - 26. - gap * (N - 1) as f32;
+fn values<const N: usize>(
+    values: [String; N],
+    compact_text: bool,
+    gap: f32,
+    selectors: [&'static str; N],
+) -> Div {
     div()
         .flex()
         .w_full()
-        .when(width < 155., |row| row.text_size(unit(11.)))
+        .when(compact_text, |row| row.text_size(unit(11.)))
         .gap(unit(gap))
         .items_baseline()
         .children(values.into_iter().enumerate().map(|(index, value)| {
             div()
-                .w(unit(space * fractions[index]))
-                .min_w_0()
-                .truncate()
+                .debug_selector(move || selectors[index].into())
+                .flex_grow(1.)
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_right()
                 .when(N == 2 && index == 0, |el| {
                     el.font_weight(FontWeight::MEDIUM)

@@ -317,15 +317,20 @@ fn transport_matches_electron_geometry_and_reflows(cx: &mut TestAppContext) {
             assert!((playhead.left() + selection.right() - px(width)).abs() <= px(1.));
             assert_eq!(playhead.top(), selection.top());
             assert_eq!(playhead.size.height, selection.size.height);
-            if width >= 420. {
+            if width >= 484. {
                 assert_eq!(
                     playhead.size.width,
                     px(if width >= 1360. { 236. } else { 192. })
                 );
                 assert_eq!(
                     selection.size.width,
-                    px(if width >= 1360. { 256. } else { 192. })
+                    px(if width >= 1360. { 268. } else { 256. })
                 );
+            } else if width >= 420. {
+                assert!(playhead.right() < selection.left());
+                assert!(selection.right() <= px(width));
+            }
+            if width >= 420. {
                 let live = bounds("blue-notes-off");
                 assert_eq!(live.right(), px(width - 12.));
                 assert!(live.bottom() <= bar.bottom());
@@ -380,6 +385,108 @@ fn details_preserve_large_coordinates_and_display_the_effective_clock() {
         &super::transport::details(&t, t.patch.range, PlayheadClock::Idle)[3..],
         ["END  —", "LENGTH  —"]
     );
+}
+
+#[gpui::test]
+fn selection_display_never_truncates_time_or_smpte_values(cx: &mut TestAppContext) {
+    for (label, time_state, start, end, width, expect_wider_than_256) in [
+        (
+            "TIME 1200",
+            "<timeState><timeDisplay>TIME</timeDisplay></timeState>",
+            2.,
+            8.,
+            1200.,
+            false,
+        ),
+        (
+            "TIME hours 1200",
+            "<timeState><timeDisplay>TIME</timeDisplay></timeState>",
+            360000.,
+            360012.,
+            1200.,
+            true,
+        ),
+        (
+            "SMPTE 1200",
+            "<timeState><timeDisplay>SMPTE</timeDisplay><smpteFrameRate>29.97</smpteFrameRate><smpteDropFrame>true</smpteDropFrame></timeState>",
+            60.06,
+            600.,
+            1200.,
+            true,
+        ),
+        (
+            "SMPTE 1360",
+            "<timeState><timeDisplay>SMPTE</timeDisplay><smpteFrameRate>29.97</smpteFrameRate><smpteDropFrame>true</smpteDropFrame></timeState>",
+            60.06,
+            600.,
+            1360.,
+            true,
+        ),
+    ] {
+        let xml = XML.replacen("<score>", &format!("<score>{time_state}"), 1);
+        let (_dir, shell, project, mut view) = setup_fixture(cx, &xml);
+        view.update(|window, cx| {
+            let mut patch = project.read(cx).transport().unwrap().patch.clone();
+            patch.range.start = start;
+            patch.range.end = end;
+            shell.update(cx, |s, cx| {
+                s.project_command(
+                    Command::Operation(
+                        Box::new(blue_data::project::ProjectOperation::Transport(patch)),
+                        "Set selection range",
+                    ),
+                    window,
+                    cx,
+                )
+            });
+        });
+        view.simulate_resize(size(px(width), px(780.)));
+        view.run_until_parked();
+
+        let expected = view.read(|cx| {
+            let t = project.read(cx).transport().unwrap();
+            super::transport::format::selection(t, t.patch.range)
+        });
+        let card = view.debug_bounds("blue-range").unwrap();
+        let playhead = view.debug_bounds("blue-time").unwrap();
+        let audio = view.debug_bounds("blue-audio").unwrap();
+        let notes_off = view.debug_bounds("blue-notes-off").unwrap();
+        let cells = [
+            view.debug_bounds("blue-range-start").unwrap(),
+            view.debug_bounds("blue-range-end").unwrap(),
+            view.debug_bounds("blue-range-length").unwrap(),
+        ];
+
+        for (i, cell) in cells.iter().enumerate() {
+            let min_text_width = px(expected[i].len() as f32 * 7.2);
+            assert!(
+                cell.size.width >= min_text_width,
+                "{label}: cell {i} ({}) width {:?} < min {:?}",
+                expected[i],
+                cell.size.width,
+                min_text_width
+            );
+            assert!(
+                cell.left() >= card.left() && cell.right() <= card.right(),
+                "{label}: cell {i} ({cell:?}) escapes card ({card:?})"
+            );
+        }
+        assert!(
+            cells[0].right() <= cells[1].left() && cells[1].right() <= cells[2].left(),
+            "{label}: selection cells overlap ({cells:?})"
+        );
+        if expect_wider_than_256 {
+            assert!(
+                card.size.width > px(256.),
+                "{label}: expected card to expand > 256px, got {:?}",
+                card.size.width
+            );
+        }
+        assert!(
+            audio.right() < playhead.left() && card.right() < notes_off.left(),
+            "{label}: toolbar controls overlap (audio={audio:?}, playhead={playhead:?}, selection={card:?}, notes_off={notes_off:?})"
+        );
+    }
 }
 
 #[test]

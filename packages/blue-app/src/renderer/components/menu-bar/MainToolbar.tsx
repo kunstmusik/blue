@@ -107,7 +107,7 @@ export default function MainToolbar(): React.ReactElement {
   }
 
   return (
-    <header className="toolbar-shell grid items-center gap-2.5 min-[700px]:grid-cols-[3fr_2fr] min-[1190px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+    <header className="toolbar-shell grid items-center gap-2.5 min-[700px]:grid-cols-[3fr_2fr] min-[1190px]:grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)]">
       <div className="col-start-1 row-start-2 min-w-0 min-[1190px]:row-start-1">
         <PlaybackControls>
           <span className="inline-grid size-9 shrink-0">
