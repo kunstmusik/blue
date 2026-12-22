@@ -14,7 +14,7 @@ use tempfile::NamedTempFile;
 #[cfg(test)]
 mod tests;
 
-pub(super) struct PreparedCopy {
+pub(in crate::workbench) struct PreparedCopy {
     directory: MediaDirectory,
     filename: String,
     staged: NamedTempFile,
@@ -203,7 +203,7 @@ impl MediaDirectory {
 }
 
 impl PreparedCopy {
-    pub(super) fn stage(
+    pub(in crate::workbench) fn stage(
         path: &Path,
         project_file: &Path,
         folder: &str,
@@ -303,7 +303,10 @@ impl PreparedCopy {
         })
     }
 
-    pub(super) fn adopt(self, commit: impl FnOnce(TrackAudioFile, &str) -> bool) -> io::Result<()> {
+    pub(in crate::workbench) fn adopt(
+        self,
+        commit: impl FnOnce(TrackAudioFile, &str) -> bool,
+    ) -> io::Result<()> {
         let Self {
             directory,
             filename,

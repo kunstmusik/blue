@@ -533,3 +533,269 @@ fn refreshing_a_replaced_wave_updates_detail_and_score_overview(cx: &mut TestApp
     assert_eq!(b.0.1, 4000. / 32768.);
     assert_eq!(b.0.1, b.1.1);
 }
+
+#[gpui::test]
+fn track_clip_waveform_fade_and_slip_gestures_commit_and_cancel(cx: &mut TestAppContext) {
+    use crate::{Input, project::ProjectEditor};
+    use gpui_kit::{MouseButton::Left, point, px, size};
+
+    const EXCERPT: &str =
+        include_str!("../../../../../../rust/fixtures/scheduled-track-excerpt.blue");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("track.blue");
+    std::fs::write(&path, EXCERPT).unwrap();
+    test_support::write_track_wave(&root.join("source.wav"), 2000, -1000);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(
+            path.clone(),
+            true,
+            None,
+            Some(root.clone()),
+        )),
+    );
+    view.simulate_resize(size(px(1320.), px(960.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "timeline-clip-0-0-0");
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.dispatch_action(crate::ToggleGroupZoom);
+    view.run_until_parked();
+
+    let current = |cx: &gpui_kit::App| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let editor = editor.read(cx);
+        let document = editor.history().unwrap().document();
+        document
+            .track_clip_details(editor.selected_track_clip().unwrap())
+            .unwrap()
+    };
+    let initial = cx.read(current);
+    let plot = view.debug_bounds("track-wave-source").unwrap();
+    let nominal_span = initial.media.source_end_seconds.unwrap() as f32;
+    let x_for = |sec: f64| plot.left() + plot.size.width * (sec as f32 / nominal_span);
+    let mods = Modifiers::none();
+
+    // Drag fade-in inside top 16px strip, cancel on Escape, then commit.
+    let fade_in_start = point(x_for(0.125), plot.top() + px(6.));
+    let fade_in_end = point(x_for(0.25), plot.top() + px(6.));
+    view.simulate_mouse_move(fade_in_start, None, mods);
+    view.simulate_mouse_down(fade_in_start, Left, mods);
+    view.simulate_mouse_move(fade_in_end, Left, mods);
+    assert_eq!(cx.read(current), initial);
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(fade_in_end, Left, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), initial);
+
+    view.simulate_mouse_move(fade_in_start, None, mods);
+    view.simulate_mouse_down(fade_in_start, Left, mods);
+    view.simulate_mouse_move(fade_in_end, Left, mods);
+    view.simulate_mouse_up(fade_in_end, Left, mods);
+    view.run_until_parked();
+    let faded_in = cx.read(current);
+    assert!(
+        faded_in.media.fade_in_seconds > 0.05 && faded_in.media.fade_in_seconds < 0.25,
+        "unexpected fade_in: {}",
+        faded_in.media.fade_in_seconds
+    );
+
+    // Drag fade-out inside top 16px strip past fade-in limit to verify clamping.
+    let fade_out_start = point(
+        (x_for(0.628) - px(1.)).max(plot.left()),
+        plot.top() + px(6.),
+    );
+    let fade_out_end = point(x_for(0.0), plot.top() + px(6.));
+    view.simulate_mouse_move(fade_out_start, None, mods);
+    view.simulate_mouse_down(fade_out_start, Left, mods);
+    view.simulate_mouse_move(fade_out_end, Left, mods);
+    view.simulate_mouse_up(fade_out_end, Left, mods);
+    view.run_until_parked();
+    let faded_both = cx.read(current);
+    assert!(faded_both.media.fade_out_seconds > 0.1);
+    assert!(
+        (faded_both.media.fade_in_seconds + faded_both.media.fade_out_seconds - (0.628 - 0.125))
+            .abs()
+            < 1e-4,
+        "fade_in={} fade_out={}",
+        faded_both.media.fade_in_seconds,
+        faded_both.media.fade_out_seconds
+    );
+
+    // Slip drag interior left by 0.05s; cancel on Escape, then commit preserving exact excerpt span.
+    let slip_start = point(x_for(0.35), plot.center().y);
+    let slip_end = point(x_for(0.30), plot.center().y);
+    view.simulate_mouse_move(slip_start, None, mods);
+    view.simulate_mouse_down(slip_start, Left, mods);
+    view.simulate_mouse_move(slip_end, Left, mods);
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(slip_end, Left, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), faded_both);
+
+    view.simulate_mouse_move(slip_start, None, mods);
+    view.simulate_mouse_down(slip_start, Left, mods);
+    view.simulate_mouse_move(slip_end, Left, mods);
+    view.simulate_mouse_up(slip_end, Left, mods);
+    view.run_until_parked();
+    let slipped = cx.read(current);
+    assert!(slipped.media.source_start_seconds < faded_both.media.source_start_seconds);
+    let orig_span =
+        faded_both.media.source_end_seconds.unwrap() - faded_both.media.source_start_seconds;
+    let new_span = slipped.media.source_end_seconds.unwrap() - slipped.media.source_start_seconds;
+    assert!((orig_span - new_span).abs() < 1e-5);
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), faded_both);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(current), slipped);
+
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::with_runtime(path, true, None, Some(root));
+    let document = reopened.history().unwrap().document();
+    let key = document.keyed_score_timeline()[0].layers[0].clips[0]
+        .key
+        .to_opaque_id();
+    assert_eq!(document.track_clip_details(&key), Some(slipped));
+}
+
+#[gpui::test]
+fn track_clip_waveform_reversed_fade_in_anchors_on_right(cx: &mut TestAppContext) {
+    use crate::{Input, project::ProjectEditor};
+    use gpui_kit::{MouseButton::Left, point, px, size};
+
+    let reversed = include_str!("../../../../../../rust/fixtures/scheduled-track-excerpt.blue")
+        .replace(
+            "<audioTiming",
+            r#"<audioProcessing version="1" reverse="true"/><audioTiming"#,
+        );
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("track.blue");
+    std::fs::write(&path, reversed).unwrap();
+    test_support::write_track_wave(&root.join("source.wav"), 2000, -1000);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(path, true, None, Some(root))),
+    );
+    view.simulate_resize(size(px(1320.), px(960.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "timeline-clip-0-0-0");
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.dispatch_action(crate::ToggleGroupZoom);
+    view.run_until_parked();
+
+    let current = |cx: &gpui_kit::App| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let editor = editor.read(cx);
+        let document = editor.history().unwrap().document();
+        document
+            .track_clip_details(editor.selected_track_clip().unwrap())
+            .unwrap()
+    };
+    let initial = cx.read(current);
+    assert!(initial.media.reverse);
+    let plot = view.debug_bounds("track-wave-source").unwrap();
+    let nominal_span = initial.media.source_end_seconds.unwrap() as f32;
+    let x_for = |sec: f64| plot.left() + plot.size.width * (sec as f32 / nominal_span);
+    let mods = Modifiers::none();
+
+    // When reversed, fade-in sits at the visual RIGHT edge and grows leftward.
+    let start = point(
+        (x_for(0.628) - px(1.)).max(plot.left()),
+        plot.top() + px(6.),
+    );
+    let end = point(x_for(0.45), plot.top() + px(6.));
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, Left, mods);
+    view.simulate_mouse_move(end, Left, mods);
+    view.simulate_mouse_up(end, Left, mods);
+    view.run_until_parked();
+    let updated = cx.read(current);
+    assert!(updated.media.fade_in_seconds > 0.1);
+    assert_eq!(updated.media.fade_out_seconds, 0.);
+
+    // Reversed fade-out anchors at the visual LEFT edge and grows rightward.
+    let out_start = point(x_for(0.125), plot.top() + px(6.));
+    let out_end = point(x_for(0.25), plot.top() + px(6.));
+    view.simulate_mouse_move(out_start, None, mods);
+    view.simulate_mouse_down(out_start, Left, mods);
+    view.simulate_mouse_move(out_end, Left, mods);
+    view.simulate_mouse_up(out_end, Left, mods);
+    view.run_until_parked();
+    let both = cx.read(current);
+    assert!(both.media.fade_out_seconds > 0.05);
+}
+
+#[gpui::test]
+fn track_clip_waveform_fade_out_escapes_full_duration_tie(cx: &mut TestAppContext) {
+    use crate::{Input, project::ProjectEditor};
+    use gpui_kit::{MouseButton::Left, point, px, size};
+
+    // fade_in == 0 and fade_out == full excerpt duration (0.503s): both handles sit at 0.125.
+    let full_fade_out =
+        include_str!("../../../../../../rust/fixtures/scheduled-track-excerpt.blue")
+            .replace("<audioTiming", "<fadeOut>0.503</fadeOut><audioTiming");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("track.blue");
+    std::fs::write(&path, full_fade_out).unwrap();
+    test_support::write_track_wave(&root.join("source.wav"), 2000, -1000);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(path, true, None, Some(root))),
+    );
+    view.simulate_resize(size(px(1320.), px(960.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "timeline-clip-0-0-0");
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.dispatch_action(crate::ToggleGroupZoom);
+    view.run_until_parked();
+
+    let current = |cx: &gpui_kit::App| {
+        let Playback::Project(editor) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let editor = editor.read(cx);
+        let document = editor.history().unwrap().document();
+        document
+            .track_clip_details(editor.selected_track_clip().unwrap())
+            .unwrap()
+    };
+    let initial = cx.read(current);
+    assert_eq!(initial.media.fade_in_seconds, 0.);
+    assert!((initial.media.fade_out_seconds - 0.503).abs() < 1e-6);
+    let plot = view.debug_bounds("track-wave-source").unwrap();
+    let nominal_span = initial.media.source_end_seconds.unwrap() as f32;
+    let x_for = |sec: f64| plot.left() + plot.size.width * (sec as f32 / nominal_span);
+    let mods = Modifiers::none();
+    let start = point(x_for(0.125), plot.top() + px(6.));
+    let end = point(x_for(0.35), plot.top() + px(6.));
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, Left, mods);
+    view.simulate_mouse_move(end, Left, mods);
+    view.simulate_mouse_up(end, Left, mods);
+    view.run_until_parked();
+    let updated = cx.read(current);
+    assert!(
+        updated.media.fade_out_seconds < 0.4,
+        "fade_out remained deadlocked at {}",
+        updated.media.fade_out_seconds
+    );
+}

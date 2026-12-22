@@ -504,3 +504,184 @@ fn stepped_and_ramped_tempo_leave_original_playable_and_crossing_stretch_unsuppo
         }
     }
 }
+
+#[test]
+fn multi_track_prepared_score_routes_independent_dry_mixer_channels_and_mono_classification() {
+    let xml = r#"<blueData version="2.10.1">
+  <projectProperties>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+  </projectProperties>
+  <renderStartTime>0</renderStartTime><renderEndTime>2</renderEndTime>
+  <arrangement/>
+  <mixer panningEnabled="true" panLawDb="-3" panOffCenterBoost="false">
+    <enabled>true</enabled>
+    <channelListGroups>
+      <channelList listName="Tracks" association="g1">
+        <channel association="t-mono"><name>Mono</name><outChannel>Master</outChannel><level>0</level><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+        <channel association="t-stereo"><name>Stereo</name><outChannel>Master</outChannel><level>0</level><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+        <channel association="t-empty"><name>Empty</name><outChannel>Master</outChannel><level>0</level><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+      </channelList>
+    </channelListGroups>
+    <channel><name>Master</name><outChannel>Master</outChannel><level>0</level><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+  </mixer>
+  <score trackLayerMuteSoloMode="audio">
+    <trackLayerGroup name="Tracks" uniqueId="g1">
+      <tracks>
+        <track name="Mono" uniqueId="t-mono">
+          <audioClip><name>M1</name><audioFile>mono.wav</audioFile><numChannels>1</numChannels><startTime>0.5</startTime><duration>1</duration><looping>false</looping></audioClip>
+        </track>
+        <track name="Stereo" uniqueId="t-stereo">
+          <audioClip><name>S1</name><audioFile>stereo.wav</audioFile><numChannels>2</numChannels><startTime>0</startTime><duration>1</duration><looping>false</looping></audioClip>
+        </track>
+        <track name="Empty" uniqueId="t-empty"/>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+</blueData>"#;
+    let doc = document(xml);
+    let plan = doc
+        .prepare_track_score(&mut |request| match request {
+            HostRequest::Audio { path } if path == "mono.wav" => Ok(HostReply::Audio {
+                path: "/verified/mono.wav".into(),
+                channels: 1,
+                sample_rate: 48_000,
+                frames: 48_000,
+            }),
+            HostRequest::Audio { path } if path == "stereo.wav" => Ok(HostReply::Audio {
+                path: "/verified/stereo.wav".into(),
+                channels: 2,
+                sample_rate: 48_000,
+                frames: 48_000,
+            }),
+            other => panic!("unexpected request: {other:?}"),
+        })
+        .unwrap();
+    assert_eq!(plan.events.len(), 2);
+    // Events are sorted by start_beat: stereo at 0, mono at 0.5.
+    assert_eq!(plan.events[0].authored_path, "stereo.wav");
+    assert_eq!(plan.events[1].authored_path, "mono.wav");
+    assert_ne!(plan.events[0].track_key, plan.events[1].track_key);
+    assert_ne!(plan.events[0].source_order, plan.events[1].source_order);
+    let csd = &plan.startup.csd_text;
+    assert!(csd.contains(";@blue-shared-prepared-readers 1 2"));
+    assert!(csd.contains("ga_bluemix_0_0"));
+    assert!(csd.contains("ga_bluemix_1_0"));
+    // Reject if a Track lacks a linked mixer source channel.
+    let unlinked = xml.replace(
+        r#"<channel association="t-stereo">"#,
+        r#"<channel association="other">"#,
+    );
+    assert!(
+        document(&unlinked)
+            .prepare_track_score(&mut |_| panic!("must reject before media resolution"))
+            .is_err()
+    );
+    // Reject if any mixer source carries an effect or send.
+    let effected = xml.replacen(
+        r#"<effectsChain bin="post"/>"#,
+        r#"<effectsChain bin="post"><send><sendChannel>Master</sendChannel><level>1</level><enabled>true</enabled></send></effectsChain>"#,
+        1,
+    );
+    assert!(
+        document(&effected)
+            .prepare_track_score(&mut |_| panic!("must reject before media resolution"))
+            .is_err()
+    );
+    // Mono Track routes through pan::mono compensation; stereo Track does not.
+    assert!(
+        csd.contains("ga_bluemix_0_0 *= 1.4142135623730951 * k_pan_l"),
+        "{csd}"
+    );
+    assert!(
+        !csd.contains("ga_bluemix_1_0 *= 1.4142135623730951 * k_pan_l"),
+        "{csd}"
+    );
+    // If Track A has stereo.wav outside the window while Track B loads stereo.wav inside,
+    // Track A must NOT be classified as mono.
+    let mixed_out_of_window = xml.replace(
+        r#"<audioClip><name>M1</name><audioFile>mono.wav</audioFile><numChannels>1</numChannels><startTime>0.5</startTime><duration>1</duration><looping>false</looping></audioClip>"#,
+        r#"<audioClip><name>M1</name><audioFile>mono.wav</audioFile><numChannels>1</numChannels><startTime>0.5</startTime><duration>1</duration><looping>false</looping></audioClip><audioClip><name>LaterStereo</name><audioFile>stereo.wav</audioFile><numChannels>2</numChannels><startTime>4</startTime><duration>1</duration><looping>false</looping></audioClip>"#,
+    );
+    let mixed_plan = document(&mixed_out_of_window)
+        .prepare_track_score(&mut |request| match request {
+            HostRequest::Audio { path } if path == "mono.wav" => Ok(HostReply::Audio {
+                path: "/verified/mono.wav".into(),
+                channels: 1,
+                sample_rate: 48_000,
+                frames: 48_000,
+            }),
+            HostRequest::Audio { path } if path == "stereo.wav" => Ok(HostReply::Audio {
+                path: "/verified/stereo.wav".into(),
+                channels: 2,
+                sample_rate: 48_000,
+                frames: 48_000,
+            }),
+            other => panic!("unexpected request: {other:?}"),
+        })
+        .unwrap();
+    // Both tracks use stereo mixer path (neither emits pan::mono compensation).
+    assert!(
+        !mixed_plan
+            .startup
+            .csd_text
+            .contains("ga_bluemix_0_0 *= 1.4142135623730951 * k_pan_l"),
+        "{}",
+        mixed_plan.startup.csd_text
+    );
+    assert!(
+        !mixed_plan
+            .startup
+            .csd_text
+            .contains("ga_bluemix_1_0 *= 1.4142135623730951 * k_pan_l"),
+        "{}",
+        mixed_plan.startup.csd_text
+    );
+    // Reject duplicate named mixer.sources association.
+    let dup_assoc = xml.replace(
+        r#"<channel association="t-empty"><name>Empty</name>"#,
+        r#"<channel association="t-mono"><name>DupMono</name>"#,
+    );
+    assert!(
+        document(&dup_assoc)
+            .prepare_track_score(&mut |_| panic!("must reject duplicate association"))
+            .is_err()
+    );
+    // Reject soloed Track (even empty) when mixer is disabled / Event mode.
+    let event_solo = xml
+        .replace(r#"<enabled>true</enabled>"#, r#"<enabled>false</enabled>"#)
+        .replace(
+            r#"<track name="Empty" uniqueId="t-empty"/>"#,
+            r#"<track solo="true" name="Empty" uniqueId="t-empty"/>"#,
+        );
+    assert!(
+        document(&event_solo)
+            .prepare_track_score(&mut |_| panic!("must reject soloed Event track"))
+            .is_err()
+    );
+}
+
+#[test]
+fn constant_tempo_region_in_multi_tempo_project_compiles_stretched_clip() {
+    for mode in ["sync", "repitch"] {
+        let tempo = "<timeContext><tempoMap><enabled>true</enabled><tempoPoint beat=\"0\" tempo=\"60\" curve=\"CONSTANT\"/><tempoPoint beat=\"1.6\" tempo=\"120\"/></tempoMap></timeContext><trackLayerGroup";
+        let xml = calibrated_mode(mode)
+            .replace("<trackLayerGroup", tempo)
+            .replace("<renderEndTime>1.625", "<renderEndTime>2");
+        let doc = document(&xml);
+        let csd = doc
+            .compile_with_host(false, &mut |_| Ok(long_recording()))
+            .unwrap();
+        let expected = if mode == "sync" {
+            "mincer"
+        } else {
+            "aReadFraction"
+        };
+        assert!(csd.contains(expected), "{csd}");
+        assert!(
+            csd.lines()
+                .any(|line| line.starts_with("t 0") && line.contains("120")),
+            "{csd}"
+        );
+    }
+}

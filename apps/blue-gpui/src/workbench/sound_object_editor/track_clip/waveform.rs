@@ -258,6 +258,11 @@ pub(super) fn view(
     let editable = can_edit && state.clip.media.source_end_seconds.is_some() && span > 0.;
     let source_end = state.source_end().unwrap_or(duration).min(duration);
     let endpoints = state.clip.media.source_start_seconds..source_end;
+    let fade_in = state.clip.media.fade_in_seconds;
+    let fade_out = state.clip.media.fade_out_seconds;
+    let fade_duration = fade_duration(&state.clip, source_end);
+    let reverse = state.clip.media.reverse;
+    let synchronized = state.clip.media.synchronized;
     let selection_for_edges = state.selection.clone();
     let owner = cx.weak_entity();
     let ticks = ruler_ticks(
@@ -389,6 +394,10 @@ pub(super) fn view(
                                     source: endpoints.clone(),
                                     duration,
                                     rate,
+                                    fade_in,
+                                    fade_out,
+                                    fade_duration,
+                                    reverse,
                                 };
                                 let hitboxes = plot.hitboxes(window);
                                 (plot, hitboxes)
@@ -396,20 +405,31 @@ pub(super) fn view(
                         },
                         move |bounds, handles, window, cx| {
                             measured.set(Some(bounds));
-                            let preview = owner.upgrade().and_then(|editor| {
+                            let active_preview = owner.upgrade().and_then(|editor| {
                                 let track = editor.read(cx).track_clip.as_ref()?;
-                                track
-                                    .range_drag
-                                    .as_ref()?
-                                    .preview(track, window)
-                                    .map(|range| [Some(range.clone()), None])
+                                track.range_drag.as_ref()?.preview(track, window).cloned()
                             });
+                            let active_ranges = active_preview
+                                .as_ref()
+                                .map(|preview| [Some(preview.source.clone()), None]);
+                            let active_fades = if let Some(preview) = &active_preview {
+                                (preview.fade_in, preview.fade_out)
+                            } else {
+                                (fade_in, fade_out)
+                            };
                             paint(
                                 bounds,
                                 &source,
                                 &visible,
-                                preview.as_ref().unwrap_or(&ranges),
+                                active_ranges.as_ref().unwrap_or(&ranges),
                                 handles.is_some(),
+                                FadeOverlay {
+                                    fade_in: active_fades.0,
+                                    fade_out: active_fades.1,
+                                    fade_duration,
+                                    reverse,
+                                    synchronized,
+                                },
                                 window,
                             );
                             if let Some((plot, hitboxes)) = handles {
@@ -564,12 +584,32 @@ fn passage(clip: &TrackClipDetails, duration: f64) -> [Option<Range<f64>>; 2] {
     )
 }
 
+#[derive(Clone, Copy)]
+struct FadeOverlay {
+    fade_in: f64,
+    fade_out: f64,
+    fade_duration: f64,
+    reverse: bool,
+    synchronized: bool,
+}
+
+fn fade_duration(clip: &TrackClipDetails, source_end: f64) -> f64 {
+    if clip.media.synchronized {
+        clip.elapsed_seconds
+            .filter(|value| value.is_finite() && *value > 0.)
+            .unwrap_or(0.)
+    } else {
+        (source_end - clip.media.source_start_seconds).max(0.)
+    }
+}
+
 fn paint(
     bounds: Bounds<Pixels>,
     source: &AudioWaveform,
     viewport: &Range<f64>,
     ranges: &[Option<Range<f64>>; 2],
     handles_visible: bool,
+    fades: FadeOverlay,
     window: &mut Window,
 ) {
     if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) || source.channels.is_empty() {
@@ -677,14 +717,95 @@ fn paint(
             let cap_left = (edge - cap_width / 2.)
                 .max(bounds.left())
                 .min(bounds.right() - cap_width);
+            let cap_top = (bounds.top()
+                + unit(edges::FADE_STRIP_HEIGHT).to_pixels(window.rem_size()))
+            .min((bounds.bottom() - cap_height).max(bounds.top()));
             window.paint_quad(quad(
-                Bounds::new(point(cap_left, bounds.top()), size(cap_width, cap_height)),
+                Bounds::new(point(cap_left, cap_top), size(cap_width, cap_height)),
                 unit(4.).to_pixels(window.rem_size()),
                 rgb(palette::BACKGROUND),
                 px(1.),
                 rgb(palette::PRIMARY).opacity(0.8),
                 BorderStyle::Solid,
             ));
+        }
+    }
+
+    let raw_x =
+        |second: f64| bounds.left() + bounds.size.width * ((second - viewport.start) / span) as f32;
+    let fade_duration = if fades.synchronized {
+        fades.fade_duration
+    } else if let [Some(range), None] = ranges {
+        (range.end - range.start).max(0.)
+    } else {
+        fades.fade_duration
+    };
+    if let [Some(range), None] = ranges
+        && fade_duration > 0.
+        && range.end > range.start
+    {
+        let ratio = fade_duration / (range.end - range.start);
+        let top = bounds.top();
+        let bottom = bounds.bottom();
+        let fade_strip = unit(edges::FADE_STRIP_HEIGHT)
+            .to_pixels(window.rem_size())
+            .min(bounds.size.height);
+        let in_delta = fades.fade_in / ratio;
+        let out_delta = fades.fade_out / ratio;
+        let (in_anchor, in_corner, out_anchor, out_corner) = if fades.reverse {
+            (
+                range.end,
+                (range.end - in_delta).clamp(range.start, range.end),
+                range.start,
+                (range.start + out_delta).clamp(range.start, range.end),
+            )
+        } else {
+            (
+                range.start,
+                (range.start + in_delta).clamp(range.start, range.end),
+                range.end,
+                (range.end - out_delta).clamp(range.start, range.end),
+            )
+        };
+        for (anchor, corner) in [(in_anchor, in_corner), (out_anchor, out_corner)] {
+            if (corner - anchor).abs() > 1e-9
+                && anchor.max(corner) > viewport.start
+                && anchor.min(corner) < viewport.end
+            {
+                let mut wedge = PathBuilder::fill();
+                wedge.move_to(point(raw_x(anchor), top));
+                wedge.line_to(point(raw_x(corner), top));
+                wedge.line_to(point(raw_x(anchor), bottom));
+                wedge.close();
+                if let Ok(path) = wedge.build() {
+                    window.paint_path(path, black().opacity(0.32));
+                }
+                let mut curve = PathBuilder::stroke(px(1.5));
+                curve.move_to(point(raw_x(anchor), bottom));
+                curve.line_to(point(raw_x(corner), top));
+                if let Ok(path) = curve.build() {
+                    window.paint_path(path, rgb(palette::FOREGROUND).opacity(0.85));
+                }
+            }
+            if handles_visible && corner >= viewport.start && corner <= viewport.end {
+                let knob = unit(8.)
+                    .to_pixels(window.rem_size())
+                    .min(bounds.size.width)
+                    .min(fade_strip);
+                let cx_pos = x(corner).min(bounds.right() - px(1.));
+                let left = (cx_pos - knob / 2.)
+                    .max(bounds.left())
+                    .min(bounds.right() - knob);
+                let knob_top = top + (fade_strip - knob).max(px(0.)) / 2.;
+                window.paint_quad(quad(
+                    Bounds::new(point(left, knob_top), size(knob, knob)),
+                    unit(2.).to_pixels(window.rem_size()),
+                    rgb(palette::PRIMARY),
+                    px(1.),
+                    rgb(palette::FOREGROUND).opacity(0.9),
+                    BorderStyle::Solid,
+                ));
+            }
         }
     }
 }

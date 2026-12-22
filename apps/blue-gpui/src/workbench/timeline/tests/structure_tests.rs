@@ -1032,6 +1032,123 @@ fn audio_file_chooser_replaces_name_and_path_then_post_code_has_its_own_history_
         Some(17)
     );
 }
+
+#[gpui::test]
+fn audio_file_copy_on_import_copies_reuses_suffixes_and_cleans_up(cx: &mut TestAppContext) {
+    use crate::{Input, test_support};
+    use blue_data::project::SoundObjectContent;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let ext_root = external.path().canonicalize().unwrap();
+    let path = root.join("score.blue");
+    let source_a = ext_root.join("sample.wav");
+    let source_b = ext_root.join("sample.wav");
+    let xml = EMPTY.replace(
+        "</projectProperties>",
+        "<copyToMediaFileOnImport>true</copyToMediaFileOnImport><mediaFolder>media</mediaFolder></projectProperties>",
+    );
+    std::fs::write(&path, xml).unwrap();
+    test_support::write_track_wave(&source_a, 4096, -4096);
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(
+        cx,
+        Input::from(ProjectEditor::with_runtime(
+            path.clone(),
+            true,
+            None,
+            Some(root.clone()),
+        )),
+    );
+    view.simulate_resize(size(px(1300.), px(920.)));
+    view.run_until_parked();
+    let project = cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("missing project")
+        };
+        project.clone()
+    });
+    insert(&mut view, "down enter down down down down down enter");
+    let created = cx.read(|cx| selected_content(&project, cx));
+
+    // Stale browse cancelled by hiding score panel leaves no media folder or edits.
+    click(&mut view, "sound-object-audio-browse");
+    assert!(cx.did_prompt_for_paths());
+    view.update(|window, cx| shell.update(cx, |shell, cx| shell.show_output(window, cx)));
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![source_a.clone()]));
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), created);
+    assert!(!root.join("media").exists());
+
+    // First import copies into media/sample.wav and stores relative path.
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.show_panel(shell.score_panel().unwrap().id, window, cx);
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "sound-object-audio-browse");
+    cx.simulate_path_prompt_response(|_| Some(vec![source_a.clone()]));
+    view.run_until_parked();
+    let first = cx.read(|cx| selected_content(&project, cx));
+    assert!(
+        matches!(&first.content, SoundObjectContent::AudioFile { file_path, .. } if file_path == "media/sample.wav"),
+        "{:?}",
+        first.content
+    );
+    assert!(root.join("media/sample.wav").exists());
+
+    // Identical bytes reuse existing media/sample.wav without creating a suffix.
+    click(&mut view, "sound-object-audio-browse");
+    cx.simulate_path_prompt_response(|_| Some(vec![source_a.clone()]));
+    view.run_until_parked();
+    assert!(!root.join("media/sample-001.wav").exists());
+
+    // Different bytes with the same filename allocate media/sample-001.wav.
+    test_support::write_track_wave(&source_b, 8192, -8192);
+    click(&mut view, "sound-object-audio-browse");
+    cx.simulate_path_prompt_response(|_| Some(vec![source_b.clone()]));
+    view.run_until_parked();
+    let second = cx.read(|cx| selected_content(&project, cx));
+    assert!(
+        matches!(&second.content, SoundObjectContent::AudioFile { file_path, .. } if file_path == "media/sample-001.wav"),
+        "{:?}",
+        second.content
+    );
+    assert_eq!(
+        cx.read(|cx| project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .object_properties(&second.target)
+            .unwrap()
+            .name),
+        "sample-001.wav"
+    );
+    assert!(root.join("media/sample-001.wav").exists());
+
+    // Undo / Redo / Save / Reopen preserves the copied relative path.
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(
+        matches!(cx.read(|cx| selected_content(&project, cx)).content, SoundObjectContent::AudioFile { file_path, .. } if file_path == "media/sample.wav")
+    );
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = ProjectEditor::with_runtime(path, true, None, Some(root.clone()));
+    let saved_xml = reopened
+        .history()
+        .unwrap()
+        .document()
+        .project()
+        .unwrap()
+        .save_xml();
+    assert!(saved_xml.contains("media/sample-001.wav"));
+}
 #[gpui::test]
 fn clicking_existing_sound_objects_opens_the_matching_editor(cx: &mut TestAppContext) {
     let (_dir,_shell,project,mut view)=setup(cx, &EMPTY.replace(r#"<soundLayer name="Layer 1"/>"#,r#"<soundLayer name="Layer 1"><soundObject type="blue.soundObject.Comment"><name>Existing</name><startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime><subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration><commentText>memo</commentText></soundObject></soundLayer>"#));

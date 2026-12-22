@@ -15,7 +15,6 @@ use crate::project::{
     blue_number,
     host::{AudioSource, Session},
     instrument::{Arrangement, GenericInstrument},
-    score::ScheduledTrack,
 };
 use crate::time::{TimeContext, TimeInput, TimePosition, TimeValue};
 use serde::Serialize;
@@ -105,13 +104,14 @@ impl ProjectDocument {
             .ok_or_else(|| {
                 invalid("Prepared Track Score requires an integral output sample rate.")
             })?;
-        let track = data
+        let tracks = data
             .score
-            .scheduled_track(&self.identities, data.mixer.enabled)?;
+            .scheduled_tracks(&self.identities, data.mixer.enabled)?;
         if data.mixer.enabled {
-            scheduled::bindings::qualify_dry_mixer(
+            let track_ids: Vec<_> = tracks.iter().map(|track| track.id).collect();
+            scheduled::bindings::qualify_dry_mixer_tracks(
                 &data.mixer,
-                data.mixer.source_slot(track.id),
+                &track_ids,
                 outputs,
                 &mut HashSet::new(),
             )?;
@@ -138,66 +138,71 @@ impl ProjectDocument {
                 32_768.
             };
         let mut clips = Vec::new();
-        for (index, &(key, clip)) in track.clips.iter().enumerate() {
-            let Some(span) = ClipSpan::in_window(
-                clip,
-                data.score.time_context(),
-                &window,
-                tempo[0].bpm,
-                output_rate,
-            )?
-            else {
-                continue;
-            };
-            let audio = clip
-                .bounded_source()
-                .filter(|audio| {
-                    audio.source.offset >= 0.
-                        && audio.fades.fade_in == 0.
-                        && audio.fades.fade_out == 0.
-                })
-                .ok_or_else(|| {
-                    invalid("Prepared Track Score does not admit audio processing or fades.")
-                })?;
-            if audio.source_end.is_some() && !global_score.is_empty() {
-                return Err(invalid(
-                    "Prepared Track excerpts require the project tempo map.",
-                ));
-            }
-            // Ordinary Track seek uses the Score time context. Global Score
-            // tempo changes the scheduled clock but not that seek.
-            if !global_score.is_empty() && tempo[0].bpm != 60. && window.start > span.start {
-                return Err(invalid(
-                    "Prepared Track Score requires ordinary playback for a mid-clip entry with a non-60 Global Score tempo.",
-                ));
-            }
-            let file = clip.file();
-            if !(0..=2).contains(&audio.source.channels) {
-                return Err(invalid(
-                    "Prepared Track Score requires an authored channel count of zero, mono or stereo.",
-                ));
-            }
-            if file.trim().is_empty() || file.chars().any(char::is_control) {
-                return Err(invalid(
-                    "Prepared Track Score requires a valid audio file reference.",
-                ));
-            }
-            if clip.speed_mode() != AudioClipSpeedMode::Original {
-                if clip.speed_mode() == AudioClipSpeedMode::Sync && window.start > span.start {
+        let mut next_source_order = 0u32;
+        for (track_index, track) in tracks.iter().enumerate() {
+            for &(key, clip) in &track.clips {
+                let Some(span) = ClipSpan::in_window(
+                    clip,
+                    data.score.time_context(),
+                    &window,
+                    tempo[0].bpm,
+                    output_rate,
+                )?
+                else {
+                    continue;
+                };
+                let audio = clip
+                    .bounded_source()
+                    .filter(|audio| {
+                        audio.source.offset >= 0.
+                            && audio.fades.fade_in == 0.
+                            && audio.fades.fade_out == 0.
+                    })
+                    .ok_or_else(|| {
+                        invalid("Prepared Track Score does not admit audio processing or fades.")
+                    })?;
+                if audio.source_end.is_some() && !global_score.is_empty() {
                     return Err(invalid(
-                        "Pitch-preserving Sync requires ordinary playback for a mid-clip entry.",
+                        "Prepared Track excerpts require the project tempo map.",
                     ));
                 }
-                let onset = (span.start.max(window.start) - window.start) * span.frames_per_beat;
-                // The worker and the ordinary reader must have the same
-                // control-block phase when they start rendering this excerpt.
-                if onset % f64::from(block_size) != 0. {
+                // Ordinary Track seek uses the Score time context. Global Score
+                // tempo changes the scheduled clock but not that seek.
+                if !global_score.is_empty() && tempo[0].bpm != 60. && window.start > span.start {
                     return Err(invalid(
-                        "Prepared stretch requires a control-block-aligned start.",
+                        "Prepared Track Score requires ordinary playback for a mid-clip entry with a non-60 Global Score tempo.",
                     ));
                 }
+                let file = clip.file();
+                if !(0..=2).contains(&audio.source.channels) {
+                    return Err(invalid(
+                        "Prepared Track Score requires an authored channel count of zero, mono or stereo.",
+                    ));
+                }
+                if file.trim().is_empty() || file.chars().any(char::is_control) {
+                    return Err(invalid(
+                        "Prepared Track Score requires a valid audio file reference.",
+                    ));
+                }
+                if clip.speed_mode() != AudioClipSpeedMode::Original {
+                    if clip.speed_mode() == AudioClipSpeedMode::Sync && window.start > span.start {
+                        return Err(invalid(
+                            "Pitch-preserving Sync requires ordinary playback for a mid-clip entry.",
+                        ));
+                    }
+                    let onset =
+                        (span.start.max(window.start) - window.start) * span.frames_per_beat;
+                    // The worker and the ordinary reader must have the same
+                    // control-block phase when they start rendering this excerpt.
+                    if onset % f64::from(block_size) != 0. {
+                        return Err(invalid(
+                            "Prepared stretch requires a control-block-aligned start.",
+                        ));
+                    }
+                }
+                clips.push((track_index, key, next_source_order, clip, span, audio));
+                next_source_order += 1;
             }
-            clips.push((key, index as u32, clip, span, audio));
         }
         if clips.is_empty() {
             return Err(invalid(
@@ -208,11 +213,13 @@ impl ProjectDocument {
         data.score
             .on_load(data.live.sounds(), &mut Session::default())?;
         let mut recordings = HashMap::new();
-        let mut targets = Vec::new();
+        let mut targets: Vec<(&str, u32, bool)> = Vec::new();
+        let mut track_channels: Vec<Vec<u32>> = vec![Vec::new(); tracks.len()];
         let mut events: Vec<PreparedTrackEvent> = Vec::new();
         let mut unique_media = 0;
         let mut media_samples = MAX_SOURCE_SAMPLES;
-        for (key, index, clip, span, audio) in clips {
+        for (track_index, key, index, clip, span, audio) in clips {
+            let track = &tracks[track_index];
             let file = clip.file();
             let media = match recordings.entry(file) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -251,7 +258,8 @@ impl ProjectDocument {
             } else {
                 None
             };
-            let target = (media.channels, audio.source_end.is_some());
+            track_channels[track_index].push(media.channels);
+            let target = (track.id, media.channels, audio.source_end.is_some());
             let target = match targets.iter().position(|candidate| *candidate == target) {
                 Some(index) => index + 1,
                 None => {
@@ -313,21 +321,34 @@ impl ProjectDocument {
         let end = window
             .end
             .unwrap_or_else(|| events.iter().map(|event| event.end_beat).fold(0., f64::max));
-        let mono = targets.iter().all(|&(channels, _)| channels == 1);
-        if mono
-            && data.mixer.enabled
-            && data.mixer.panning
-            && outputs == 2
-            && track
-                .clips
-                .iter()
-                .any(|&(_, clip)| !recordings.contains_key(clip.file()))
-        {
-            return Err(invalid(
-                "Prepared Track Score needs ordinary playback to classify a partial mono mixer route.",
-            ));
+        let mut mono_tracks = HashSet::new();
+        for (track_index, track) in tracks.iter().enumerate() {
+            let channels = &track_channels[track_index];
+            if channels.is_empty() {
+                continue;
+            }
+            let mut mono = channels.iter().all(|&count| count == 1);
+            if mono && data.mixer.enabled && data.mixer.panning && outputs == 2 {
+                for &(_, clip) in &track.clips {
+                    match recordings.get(clip.file()) {
+                        Some(media) if media.channels != 1 => {
+                            mono = false;
+                            break;
+                        }
+                        Some(_) => {}
+                        None => {
+                            return Err(invalid(
+                                "Prepared Track Score needs ordinary playback to classify a partial mono mixer route.",
+                            ));
+                        }
+                    }
+                }
+            }
+            if mono {
+                mono_tracks.insert(track.id.to_owned());
+            }
         }
-        let startup = startup(data, &track, header, outputs, &targets, mono)?;
+        let startup = startup(data, header, outputs, &targets, &mono_tracks)?;
         // Includes the complete generated graph with authored routes and
         // initial values. Media identity is established by the host lease.
         let startup_dependency_signature = startup.csd_text.clone();
@@ -416,17 +437,16 @@ fn absolute_path(path: &str) -> bool {
 
 fn startup(
     data: &crate::project::BlueData,
-    track: &ScheduledTrack<'_>,
     header: String,
     outputs: u32,
-    targets: &[(u32, bool)],
-    mono: bool,
+    targets: &[(&str, u32, bool)],
+    mono_tracks: &HashSet<String>,
 ) -> Result<RenderCsdResult, CompileError> {
     let mut arrangement = Arrangement::default();
     let mut target_markers = Vec::new();
-    for (index, &(channels, excerpt)) in targets.iter().enumerate() {
+    for (index, &(track_id, channels, excerpt)) in targets.iter().enumerate() {
         let target = (index + 1).to_string();
-        let post = track_clip_output(Some(&data.mixer), track.id, channels, outputs);
+        let post = track_clip_output(Some(&data.mixer), track_id, channels, outputs);
         // Cut at the same exclusive frame as the native reader binding, even
         // when Csound rounds p3 to a later control boundary. Counting rounded
         // frames also avoids accumulation error from a ramp in seconds. p6
@@ -442,23 +462,18 @@ fn startup(
         arrangement.append_private(
             target.clone(),
             GenericInstrument::audio("Prepared Track Audio", text),
-            Some(track.id.into()),
+            Some(track_id.into()),
         );
         target_markers.push(target);
     }
     let target_markers = target_markers.join(" ");
-    let mono_tracks = if mono {
-        HashSet::from([track.id.to_owned()])
-    } else {
-        HashSet::new()
-    };
     let mut instruments = orchestra::render(
         &arrangement,
         &data.mixer,
         Default::default(),
         orchestra::OutputLayout {
             count: outputs,
-            mono_tracks: &mono_tracks,
+            mono_tracks,
             emit_metering: false,
         },
         false,

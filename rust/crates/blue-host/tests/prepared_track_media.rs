@@ -143,6 +143,109 @@ fn prepared_track_media_requires_authorized_recording() {
 }
 
 #[test]
+fn prepared_track_media_supports_multiple_tracks_with_mixed_channels() {
+    let xml = r#"<blueData version="2.10.1">
+  <projectProperties>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+  </projectProperties>
+  <renderStartTime>0</renderStartTime><renderEndTime>1</renderEndTime>
+  <arrangement/>
+  <mixer panningEnabled="true" panLawDb="-3" panOffCenterBoost="false">
+    <enabled>true</enabled>
+    <channelListGroups>
+      <channelList listName="Tracks" association="g1">
+        <channel association="t-mono"><name>Mono</name><outChannel>Master</outChannel><level>0</level><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+        <channel association="t-stereo"><name>Stereo</name><outChannel>Master</outChannel><level>0</level><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+      </channelList>
+    </channelListGroups>
+    <channel><name>Master</name><outChannel>Master</outChannel><level>0</level><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+  </mixer>
+  <score trackLayerMuteSoloMode="audio">
+    <trackLayerGroup name="Tracks" uniqueId="g1">
+      <tracks>
+        <track name="Mono" uniqueId="t-mono">
+          <audioClip><name>M1</name><audioFile>mono.wav</audioFile><numChannels>1</numChannels><startTime>0</startTime><duration>0.5</duration><looping>false</looping></audioClip>
+        </track>
+        <track name="Stereo" uniqueId="t-stereo">
+          <audioClip><name>S1</name><audioFile>stereo.wav</audioFile><numChannels>2</numChannels><startTime>0.25</startTime><duration>0.5</duration><looping>false</looping></audioClip>
+        </track>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+</blueData>"#;
+    let root = CaptureDirectory::new();
+    let stereo = wave(1);
+    fs::write(root.0.join("stereo.wav"), &stereo).unwrap();
+    // Build a valid 1-channel PCM16 WAV for mono.wav.
+    let mut mono = Vec::new();
+    let data = RATE * 2;
+    mono.extend_from_slice(b"RIFF");
+    mono.extend_from_slice(&(36 + data).to_le_bytes());
+    mono.extend_from_slice(b"WAVEfmt ");
+    mono.extend_from_slice(&16_u32.to_le_bytes());
+    mono.extend_from_slice(&1_u16.to_le_bytes());
+    mono.extend_from_slice(&1_u16.to_le_bytes());
+    mono.extend_from_slice(&RATE.to_le_bytes());
+    mono.extend_from_slice(&(RATE * 2).to_le_bytes());
+    mono.extend_from_slice(&2_u16.to_le_bytes());
+    mono.extend_from_slice(&16_u16.to_le_bytes());
+    mono.extend_from_slice(b"data");
+    mono.extend_from_slice(&data.to_le_bytes());
+    for frame in 0..RATE {
+        let sample = ((frame * 73) % 4711) as i16 - 2355;
+        mono.extend_from_slice(&sample.to_le_bytes());
+    }
+    fs::write(root.0.join("mono.wav"), &mono).unwrap();
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(xml, "multi.blue", "multi");
+    assert!(report.ok, "{report:?}");
+    let prepared = prepare_track_media(&doc, &root.options()).unwrap();
+    let plan = doc
+        .prepare_track_score(&mut |request| match request {
+            blue_data::project::HostRequest::Audio { path } if path == "mono.wav" => {
+                Ok(blue_data::project::HostReply::Audio {
+                    path: root
+                        .0
+                        .join("mono.wav")
+                        .canonicalize()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    channels: 1,
+                    sample_rate: RATE,
+                    frames: u64::from(RATE),
+                })
+            }
+            blue_data::project::HostRequest::Audio { path } if path == "stereo.wav" => {
+                Ok(blue_data::project::HostReply::Audio {
+                    path: root
+                        .0
+                        .join("stereo.wav")
+                        .canonicalize()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    channels: 2,
+                    sample_rate: RATE,
+                    frames: u64::from(RATE),
+                })
+            }
+            other => panic!("unexpected: {other:?}"),
+        })
+        .unwrap();
+    assert_eq!(plan.events.len(), 2);
+    assert_ne!(plan.events[0].track_key, plan.events[1].track_key);
+    assert_ne!(plan.events[0].media_id, plan.events[1].media_id);
+    assert!(
+        plan.startup
+            .csd_text
+            .contains(";@blue-shared-prepared-readers 1 2")
+    );
+    assert_eq!(prepared.scope().1, doc.revision());
+}
+
+#[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn prepared_track_media_matches_linked_pcm_and_rejects_same_size_replacement() {
     let root = CaptureDirectory::new();

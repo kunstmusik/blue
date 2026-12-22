@@ -85,6 +85,62 @@ pub(in super::super) fn qualify_dry_mixer<'a>(
     Ok(())
 }
 
+pub(in super::super) fn qualify_dry_mixer_tracks<'a>(
+    mixer: &'a Mixer,
+    track_ids: &[&str],
+    outputs: u32,
+    ids: &mut HashSet<&'a str>,
+) -> Result<(), CompileError> {
+    let unsupported = || {
+        CompileError::new(
+            MIXER,
+            "Scheduled Score requires dry source strips routed directly to Master with no render tail.",
+        )
+    };
+    if track_ids.is_empty()
+        || mixer.master.name != "Master"
+        || !mixer.subs.is_empty()
+        || mixer.master.chains.iter().any(|chain| !chain.is_empty())
+        || mixer.extra != 0.
+        || !(1..=2).contains(&outputs)
+    {
+        return Err(unsupported());
+    }
+    let mut association_counts = std::collections::HashMap::<&str, usize>::new();
+    for source in &mixer.sources {
+        if !source.association.is_empty() {
+            *association_counts
+                .entry(source.association.as_str())
+                .or_default() += 1;
+        }
+    }
+    let mut linked = HashSet::new();
+    for track_id in track_ids {
+        if association_counts.get(track_id).copied().unwrap_or(0) != 1 {
+            return Err(unsupported());
+        }
+        let Some(slot) = mixer.source_slot(track_id) else {
+            return Err(unsupported());
+        };
+        if !linked.insert(slot) {
+            return Err(unsupported());
+        }
+    }
+    for source in &mixer.sources {
+        if !matches!(source.output.as_str(), "" | "Master")
+            || source.chains.iter().any(|chain| !chain.is_empty())
+        {
+            return Err(unsupported());
+        }
+    }
+    for channel in mixer.sources.iter().chain([&mixer.master]) {
+        for (_, control) in channel.controls(mixer.panning) {
+            qualify_control(control, ids, MIXER)?;
+        }
+    }
+    Ok(())
+}
+
 fn qualify_control<'a>(
     control: Control<'a>,
     ids: &mut HashSet<&'a str>,

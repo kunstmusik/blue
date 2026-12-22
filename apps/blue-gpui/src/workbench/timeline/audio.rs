@@ -1,7 +1,7 @@
 //! The Score owns media selection and waveform presentation. Its host, placement, selection, project
 //! revision and grant must still match after both the picker and the worker.
 mod gesture;
-mod import;
+pub(in crate::workbench) mod import;
 mod stretch;
 pub(super) use gesture::{ClipGeometry, ClipGesture};
 

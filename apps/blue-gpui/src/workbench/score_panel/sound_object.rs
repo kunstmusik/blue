@@ -6,14 +6,28 @@ use super::super::{
     orchestra::FinishField,
     sound_object_editor::{Request, Scope, SoundObjectEditor, machine::Action},
 };
+use crate::workbench::timeline::audio::import::PreparedCopy;
 use blue_data::project::{SoundObjectContent, SoundObjectEdit};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 struct Browse {
     scope: Scope,
     audio_root: PathBuf,
     project_file: Option<PathBuf>,
+    copy_folder: Option<String>,
+    token: Arc<AtomicBool>,
+}
+
+enum SelectedAudio {
+    Reference(blue_host::TrackAudioFile, String),
+    Copy(Box<PreparedCopy>),
 }
 
 impl Workbench {
@@ -395,16 +409,10 @@ impl Workbench {
             return;
         };
         let project_file = project.path().map(PathBuf::from);
-        if project_file.is_some()
-            && project
-                .project_properties()
-                .is_some_and(|p| p.copy_to_media)
-        {
-            view.update(cx, |view, cx| view.report(
-                "Turn off Copy Imported Media in Project Properties to link an existing sound file.".into(), cx
-            ));
-            return;
-        }
+        let copy_folder = project
+            .project_properties()
+            .filter(|p| project_file.is_some() && p.copy_to_media)
+            .map(|p| p.media_folder.clone());
         let Some(updated) = view.update(cx, |view, cx| view.begin_browse(window, cx)) else {
             return;
         };
@@ -413,10 +421,17 @@ impl Workbench {
         {
             return;
         }
+        if let Some(previous) = self.audio_browse.take() {
+            previous.store(true, Ordering::Release);
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        self.audio_browse = Some(token.clone());
         let capture = Browse {
             scope: updated,
             audio_root,
             project_file,
+            copy_folder,
+            token: token.clone(),
         };
         let host = window.window_handle();
         let view = view.downgrade();
@@ -443,31 +458,66 @@ impl Workbench {
                     })
             });
             if !matches!(current, Ok(true)) {
+                token.store(true, Ordering::Release);
+                let _ = shell.update(cx, |shell, _| {
+                    if shell
+                        .audio_browse
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &token))
+                    {
+                        shell.audio_browse = None;
+                    }
+                });
                 return;
             }
             let result = match choice {
                 Ok(Ok(Some(paths))) if paths.len() == 1 => {
                     let root = capture.audio_root.clone();
                     let project = capture.project_file.clone();
+                    let copy_folder = capture.copy_folder.clone();
+                    let cancelled = token.clone();
                     executor
                         .spawn(async move {
                             let path = &paths[0];
                             let options = blue_host::Options {
                                 audio_root: Some(root),
+                                cancelled,
                                 ..Default::default()
                             };
-                            let selected =
-                                blue_host::select_track_audio(path, project.as_deref(), &options)
-                                    .map_err(|error| error.to_string())?;
-                            let name = path
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .ok_or("Choose a sound file with a valid filename.")?;
-                            Ok((selected, name.to_owned()))
+                            if let Some((file, folder)) =
+                                project.as_deref().zip(copy_folder.as_deref())
+                            {
+                                PreparedCopy::stage(path, file, folder, &options)
+                                    .map(|copy| SelectedAudio::Copy(Box::new(copy)))
+                                    .map_err(|error| error.to_string())
+                            } else {
+                                let selected = blue_host::select_track_audio(
+                                    path,
+                                    project.as_deref(),
+                                    &options,
+                                )
+                                .map_err(|error| error.to_string())?;
+                                let name = path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .ok_or("Choose a sound file with a valid filename.")?;
+                                Ok(SelectedAudio::Reference(selected, name.to_owned()))
+                            }
                         })
                         .await
                 }
-                Ok(Ok(_)) => return,
+                Ok(Ok(_)) => {
+                    let _ = shell.update(cx, |shell, _| {
+                        if shell
+                            .audio_browse
+                            .as_ref()
+                            .is_some_and(|active| Arc::ptr_eq(active, &token))
+                        {
+                            shell.audio_browse = None;
+                        }
+                    });
+                    return;
+                }
                 Ok(Err(error)) => Err(error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
@@ -507,10 +557,16 @@ impl Workbench {
             return false;
         };
         let project = project.read(cx);
+        let copy_folder = project
+            .project_properties()
+            .filter(|p| capture.project_file.is_some() && p.copy_to_media)
+            .map(|p| p.media_folder);
         !self.picking
+            && !capture.token.load(Ordering::Acquire)
             && self.sound_object_is_current(view, &capture.scope, window, cx)
             && project.track_audio_root() == Some(capture.audio_root.as_path())
             && project.path() == capture.project_file.as_deref()
+            && copy_folder.as_deref() == capture.copy_folder.as_deref()
             && !self.competing_project_draft(cx)
             && !self.timeline_renaming(cx)
     }
@@ -519,15 +575,30 @@ impl Workbench {
         &mut self,
         view: &Entity<SoundObjectEditor>,
         capture: Browse,
-        result: Result<(blue_host::TrackAudioFile, String), String>,
+        result: Result<SelectedAudio, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.browse_current(view, &capture, window, cx) {
+            capture.token.store(true, Ordering::Release);
+            if self
+                .audio_browse
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &capture.token))
+            {
+                self.audio_browse = None;
+            }
             return;
         }
+        if self
+            .audio_browse
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &capture.token))
+        {
+            self.audio_browse = None;
+        }
         match result {
-            Ok((media, name)) => {
+            Ok(SelectedAudio::Reference(media, name)) => {
                 let patch = capture
                     .scope
                     .binding
@@ -541,6 +612,35 @@ impl Workbench {
                     cx,
                 ) {
                     view.update(cx, |view, cx| view.audio_selected(media, cx));
+                }
+            }
+            Ok(SelectedAudio::Copy(copy)) => {
+                if let Err(error) = copy.adopt(|media, fallback_name| {
+                    let name = Path::new(&media.path)
+                        .file_name()
+                        .and_then(|part| part.to_str())
+                        .filter(|part| !part.is_empty())
+                        .unwrap_or(fallback_name)
+                        .to_owned();
+                    let patch =
+                        capture
+                            .scope
+                            .binding
+                            .patch(SoundObjectEdit::ReplaceAudioFileSource {
+                                file_path: media.path.clone(),
+                                name,
+                            });
+                    let applied = self.apply_project_command(
+                        ProjectOperation::SoundObject(patch).into(),
+                        window,
+                        cx,
+                    );
+                    if applied {
+                        view.update(cx, |view, cx| view.audio_selected(media, cx));
+                    }
+                    applied
+                }) {
+                    view.update(cx, |view, cx| view.report(error.to_string(), cx));
                 }
             }
             Err(error) => view.update(cx, |view, cx| view.report(error, cx)),

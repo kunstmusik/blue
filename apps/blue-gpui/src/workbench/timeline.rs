@@ -1,5 +1,5 @@
 //! One beat axis for the score and its time rulers, independent of app zoom.
-mod audio;
+pub(in crate::workbench) mod audio;
 mod bar;
 mod curves;
 use curves::{CurveDisplay, CurveFrame};

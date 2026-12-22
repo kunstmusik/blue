@@ -289,9 +289,18 @@ pub struct Workbench {
     player: Entity<Player>,
     output: PanelId,
     picking: bool,
+    audio_browse: Option<Arc<std::sync::atomic::AtomicBool>>,
     offline: Option<Arc<offline::Job>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Drop for Workbench {
+    fn drop(&mut self) {
+        if let Some(token) = self.audio_browse.take() {
+            token.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
 impl Workbench {
@@ -789,6 +798,7 @@ impl Workbench {
             player,
             output,
             picking: false,
+            audio_browse: None,
             offline: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
