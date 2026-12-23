@@ -44,15 +44,16 @@ fn cancellation_during_staging_preserves_replacements_and_cleans_partial_copies(
     let dir = tempfile::tempdir().unwrap();
     for replace in [false, true] {
         let mut stage = PathBuf::new();
-        let result = StageVersion::prepare(dir.path(), |file, path| {
-            stage = path.to_owned();
-            file.write_all(b"partial")?;
-            if replace {
-                fs::rename(path, dir.path().join("moved"))?;
-                fs::write(path, b"external")?;
-            }
-            Err(io::Error::from(io::ErrorKind::Interrupted))
-        });
+        let result =
+            StageVersion::prepare(NamedTempFile::new_in(dir.path()).unwrap(), |file, path| {
+                stage = path.to_owned();
+                file.write_all(b"partial")?;
+                if replace {
+                    fs::rename(path, dir.path().join("moved"))?;
+                    fs::write(path, b"external")?;
+                }
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            });
         assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Interrupted));
         if replace {
             assert_eq!(fs::read(stage).unwrap(), b"external");
@@ -114,6 +115,11 @@ fn copies_and_reuses_identical_bytes_and_suffixes_collisions() {
 #[test]
 fn rejects_stale_reuse_and_rolls_back_only_an_unchanged_created_file() {
     let f = Fixture::new();
+    f.stage("media").unwrap().adopt(|_, _| false).unwrap();
+    // The import made the folder for this file only, so it goes too.
+    assert!(!f.media().exists());
+    // A folder that was already there stays.
+    fs::create_dir(f.media()).unwrap();
     f.stage("media").unwrap().adopt(|_, _| false).unwrap();
     assert_eq!(fs::read_dir(f.media()).unwrap().count(), 0);
     f.stage("media").unwrap().adopt(|_, _| true).unwrap();
@@ -234,4 +240,95 @@ fn folder_permissions_and_validation_leave_existing_media_intact() {
         io::ErrorKind::Interrupted
     );
     assert!(!f.media().exists());
+}
+
+#[test]
+fn cleanup_keeps_a_folder_that_replaced_the_one_it_made() {
+    let f = Fixture::new();
+    let pending = f.stage("media").unwrap();
+    fs::rename(f.media(), f.media().with_file_name("moved")).unwrap();
+    fs::create_dir(f.media()).unwrap();
+    drop(pending);
+    assert!(f.media().is_dir());
+}
+
+#[test]
+fn finding_and_removing_a_media_folder_exclude_each_other() {
+    use std::{thread, time::Duration};
+
+    let f = Fixture::new();
+    let pending = f.stage("media").unwrap();
+    // Another import is between finding the folder and occupying it.
+    let other = media_folders();
+    thread::scope(|scope| {
+        let cleanup = scope.spawn(move || drop(pending));
+        let next = scope.spawn(|| f.stage("media"));
+        thread::sleep(Duration::from_millis(200));
+        assert!(!cleanup.is_finished() && f.media().is_dir());
+        assert!(!next.is_finished());
+        drop(other);
+        cleanup.join().unwrap();
+        let next = next.join().unwrap().unwrap();
+        assert!(next.staged.path().is_file());
+    });
+}
+
+#[test]
+fn a_folder_removed_before_the_lock_is_made_again() {
+    use std::{thread, time::Duration};
+
+    let f = Fixture::new();
+    fs::create_dir(f.media()).unwrap();
+    let cleanup = media_folders();
+    thread::scope(|scope| {
+        let next = scope.spawn(|| f.stage("media"));
+        thread::sleep(Duration::from_millis(200));
+        // What another import's cleanup does while it holds the lock.
+        fs::remove_dir(f.media()).unwrap();
+        drop(cleanup);
+        next.join().unwrap().unwrap();
+    });
+}
+
+/// Run on another thread, so that a deadlock fails instead of hanging.
+fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(work()));
+    result
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the import is waiting for a lock")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_folder_fails_the_import_without_blocking_later_ones() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for existing in [true, false] {
+        let f = std::sync::Arc::new(Fixture::new());
+        let locked = if existing {
+            fs::create_dir(f.media()).unwrap();
+            f.media()
+        } else {
+            f.project.parent().unwrap().to_path_buf()
+        };
+        mode(&locked, 0o555);
+        let import = f.clone();
+        assert!(finishes(move || import.stage("media").is_err()));
+        mode(&locked, 0o755);
+        let import = f.clone();
+        assert!(finishes(move || import.stage("media").is_ok()));
+    }
+}
+
+#[test]
+fn an_adopted_import_is_dropped_without_the_folder_lock() {
+    let f = Fixture::new();
+    let pending = f.stage("media").unwrap();
+    let _other = media_folders();
+    finishes(move || pending.adopt(|_, _| true).unwrap());
+    assert!(f.media().join("Percussion.wav").is_file());
 }

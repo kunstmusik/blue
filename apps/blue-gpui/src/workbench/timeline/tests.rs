@@ -1,4 +1,5 @@
 mod audio_gestures;
+mod file_drops;
 mod object_properties;
 mod pattern_grid;
 mod piano_roll;

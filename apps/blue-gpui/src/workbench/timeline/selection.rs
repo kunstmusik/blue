@@ -65,8 +65,8 @@ impl LibraryPaste {
 
 #[derive(Clone)]
 pub(super) struct PastePoint {
-    layer: String,
-    start: f64,
+    pub(super) layer: String,
+    pub(super) start: f64,
 }
 
 #[derive(Clone)]

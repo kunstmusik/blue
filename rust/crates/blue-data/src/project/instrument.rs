@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub(super) const BSB: &str = "blue.orchestra.BlueSynthBuilder";
 use super::opcode::OpcodeList;
 use super::xml::{Element, Issue, Result, Writer};
+pub(in crate::project) use editing::track_instrument_copy;
 pub(super) use library::resolve_library;
 
 pub(super) const ALL_NOTES_OFF_ID: &str = "blueAllNotesOff";
@@ -99,6 +100,18 @@ pub(super) struct Assignment {
 }
 
 impl Assignment {
+    /// An assignment that only carries a Track's own instrument.
+    pub(super) fn detached_track(track: &str, instrument: GenericInstrument) -> Self {
+        Self {
+            id: format!("track-{track}"),
+            enabled: true,
+            private: false,
+            voice: None,
+            track: Some(track.into()),
+            instrument,
+        }
+    }
+
     pub(super) fn number(&self) -> Option<u32> {
         arrangement_number(&self.id)
     }

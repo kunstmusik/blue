@@ -911,6 +911,7 @@ impl Clips {
         let project_scope = scope.clone();
         let drag_scope = scope.clone();
         let menu_scope = scope.clone();
+        let (file_scope, file_slot) = (scope.clone(), slot.clone());
         let selected = self.selected.as_ref() == Some(&target);
         let mut body = div()
             .id(("clips-slot-body", col))
@@ -945,6 +946,7 @@ impl Clips {
             color,
             mode,
             duration_beats,
+            object_type,
             ..
         }) = cell
         {
@@ -957,13 +959,18 @@ impl Clips {
             let length = format!("{duration_beats:.2}");
             let length = length.trim_end_matches('0').trim_end_matches('.');
             let unit_name = if length == "1" { "beat" } else { "beats" };
-            let detail = format!(
-                "{} · {length} {unit_name}",
-                match mode {
-                    ClipMode::OneShot => "One-shot",
-                    ClipMode::Loop => "Loop",
-                },
-            );
+            // Clip playback cannot launch a recording yet; Score playback can.
+            let detail = if object_type == "AudioClip" {
+                "Audio · Score playback only".to_owned()
+            } else {
+                format!(
+                    "{} · {length} {unit_name}",
+                    match mode {
+                        ClipMode::OneShot => "One-shot",
+                        ClipMode::Loop => "Loop",
+                    },
+                )
+            };
             body = body
                 .flex()
                 .flex_col()
@@ -1005,8 +1012,8 @@ impl Clips {
                 })
                 .on_drag(drag, drag_label);
         }
-        tile(self.selected.as_ref() == Some(&target))
-            .id(("clips-cell", col))
+        let bin = tile(self.selected.as_ref() == Some(&target)).id(("clips-cell", col));
+        self.file_bin(bin, file_scope, file_slot, cx)
             .w(unit(192.))
             .when(feedback.pending.is_some() || feedback.playing, |tile| {
                 tile.border_color(rgb(if feedback.pending.is_some() {

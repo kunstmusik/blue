@@ -46,6 +46,7 @@ mod console;
 mod control_summary;
 mod csound_tools;
 mod effects;
+mod file_drop;
 mod file_manager;
 pub(crate) mod files;
 mod inspect_csd;
@@ -878,7 +879,12 @@ impl Workbench {
     // A detached editor can route a shortcut through the main frame while a
     // different frame still owns a modal draft. Check at command delivery.
     fn project_has_modal(&self, window: &mut Window, cx: &mut App) -> bool {
-        window.has_active_dialog(cx) || Self::frame_has_modal(self.control_frames(), cx)
+        // A window cannot be updated from inside itself, which would read as a
+        // dialog when the request comes from a detached frame.
+        let mut others = self.control_frames();
+        others.push(self.main_window);
+        others.retain(|handle| *handle != window.window_handle());
+        window.has_active_dialog(cx) || Self::frame_has_modal(others, cx)
     }
 
     pub(crate) fn frame_has_modal(frames: Vec<AnyWindowHandle>, cx: &mut App) -> bool {
@@ -1693,266 +1699,259 @@ impl Render for Workbench {
         let (can_undo, can_redo) = self.history_actions(p, cx);
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);
-        self.window_commands(div(), cx)
-            .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|this, _: &crate::OpenMissingAudioAssets, window, cx| {
-                    window.activate_window();
-                    this.show_missing_audio(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::OpenFTableConverter, window, cx| {
-                    window.activate_window();
-                    if !window.has_active_dialog(cx) {
-                        let _ = csound_tools::converter(&mut this.converter_draft, window, cx);
-                    }
-                }),
-            )
-            .on_action(cx.listener(|_, _: &crate::OpenCsoundOptions, window, cx| {
+        // Panels take their own files. Elsewhere only a project opens.
+        file_drop::follow_external_drags(file_drop::on_files(
+            self.window_commands(div(), cx),
+            cx,
+            |_, _, _, _| {},
+        ))
+        .track_focus(&self.focus)
+        .on_action(
+            cx.listener(|this, _: &crate::OpenMissingAudioAssets, window, cx| {
+                window.activate_window();
+                this.show_missing_audio(window, cx);
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &crate::OpenFTableConverter, window, cx| {
                 window.activate_window();
                 if !window.has_active_dialog(cx) {
-                    let _ = csound_tools::options(window, cx);
+                    let _ = csound_tools::converter(&mut this.converter_draft, window, cx);
                 }
+            }),
+        )
+        .on_action(cx.listener(|_, _: &crate::OpenCsoundOptions, window, cx| {
+            window.activate_window();
+            if !window.has_active_dialog(cx) {
+                let _ = csound_tools::options(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|_, _: &crate::OpenCodeRepository, window, cx| {
+            window.activate_window();
+            if !window.has_active_dialog(cx) {
+                let _ = code_repository::show(window, cx);
+            }
+        }))
+        .when(
+            self.can_reset_console(PanelKey::JavaScriptConsole, cx),
+            |el| {
+                el.on_action(
+                    cx.listener(|this, _: &crate::ReinitializeJavaScript, window, cx| {
+                        this.reset_console(PanelKey::JavaScriptConsole, window, cx);
+                    }),
+                )
+            },
+        )
+        .when(self.can_reset_console(PanelKey::PythonConsole, cx), |el| {
+            el.on_action(
+                cx.listener(|this, _: &crate::ReinitializeJython, window, cx| {
+                    this.reset_console(PanelKey::PythonConsole, window, cx);
+                }),
+            )
+        })
+        .on_action(
+            cx.listener(|this, _: &crate::OpenProject, window, cx| this.open_project(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, action: &crate::OpenRecentProject, window, cx| {
+                this.open_recent_project(action.path.clone(), window, cx);
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &crate::ClearRecentProjects, window, cx| {
+                this.clear_recent_projects(window, cx);
+            }),
+        )
+        .on_action(cx.listener(|this, _: &crate::OpenExample, window, cx| {
+            this.open_source(files::Request::Examples, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::ImportCsd, window, cx| {
+            this.open_source(files::Request::Csd, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::ImportOrcSco, window, cx| {
+            this.open_source(files::Request::OrcSco, window, cx);
+        }))
+        .when(p.is_some(), |el| {
+            el.on_action(cx.listener(|this, _: &crate::ImportMidiFile, window, cx| {
+                this.import_midi(window, cx);
             }))
-            .on_action(cx.listener(|_, _: &crate::OpenCodeRepository, window, cx| {
-                window.activate_window();
-                if !window.has_active_dialog(cx) {
-                    let _ = code_repository::show(window, cx);
-                }
+        })
+        .when(self.can_close_project(), |el| {
+            el.on_action(cx.listener(|this, _: &crate::CloseProject, window, cx| {
+                this.close_project(window, cx);
             }))
-            .when(
-                self.can_reset_console(PanelKey::JavaScriptConsole, cx),
-                |el| {
-                    el.on_action(cx.listener(
-                        |this, _: &crate::ReinitializeJavaScript, window, cx| {
-                            this.reset_console(PanelKey::JavaScriptConsole, window, cx);
-                        },
-                    ))
+        })
+        .on_action(cx.listener(|this, _: &crate::CloseWindow, window, cx| {
+            this.close(window, cx);
+        }))
+        .when(can_undo, |el| {
+            el.on_action(cx.listener(|this, _: &crate::UndoProject, window, cx| {
+                this.project_command(Command::Undo, window, cx)
+            }))
+        })
+        .when(can_redo, |el| {
+            el.on_action(cx.listener(|this, _: &crate::RedoProject, window, cx| {
+                this.project_command(Command::Redo, window, cx)
+            }))
+        })
+        .when(can_revert, |el| {
+            el.on_action(cx.listener(|this, _: &crate::RevertProject, window, cx| {
+                this.revert_project(window, cx)
+            }))
+        })
+        .when(editable, |el| {
+            el.on_action(cx.listener(|this, _: &crate::SaveProject, window, cx| {
+                this.project_command(Command::Save, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::SaveAsProject, window, cx| this.save_as(window, cx)),
+            )
+        })
+        .when(self.library_panels().is_some(), |el| {
+            el.on_action(
+                cx.listener(|this, _: &crate::OpenEffectsLibrary, window, cx| {
+                    this.open_effects_library(window, cx)
+                }),
+            )
+        })
+        .when(self.can_export_project(cx), |el| {
+            el.on_action(cx.listener(|this, _: &crate::RenderToDisk, window, cx| {
+                this.export_project(offline::Export::Wave, window, cx)
+            }))
+            .when(self.can_render_and_play(cx), |el| {
+                el.on_action(cx.listener(|this, _: &crate::RenderAndPlay, window, cx| {
+                    this.render_and_play(window, cx)
+                }))
+            })
+            .on_action(cx.listener(|this, _: &crate::RenderAndOpen, window, cx| {
+                this.render_and_open(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::ShowDiskCsd, window, cx| {
+                this.inspect_csd(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::ShowRealtimeCsd, window, cx| {
+                this.inspect_csd(false, window, cx)
+            }))
+            .on_action(cx.listener(
+                |this, _: &crate::ExportGeneratedCsd, window, cx| {
+                    this.export_project(offline::Export::Csd, window, cx)
                 },
-            )
-            .when(self.can_reset_console(PanelKey::PythonConsole, cx), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &crate::ReinitializeJython, window, cx| {
-                        this.reset_console(PanelKey::PythonConsole, window, cx);
-                    }),
-                )
-            })
-            .on_action(
-                cx.listener(|this, _: &crate::OpenProject, window, cx| {
-                    this.open_project(window, cx)
+            ))
+        })
+        .when(pending, |el| {
+            el.on_action(cx.listener(|this, _: &crate::ApplyProject, window, cx| {
+                this.project_command(Command::Apply, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::DiscardProject, window, cx| {
+                this.project_command(Command::Discard, window, cx)
+            }))
+        })
+        .when(self.share_source(cx).is_some(), |el| {
+            el.on_action(cx.listener(|this, _: &crate::OpenBlueShare, window, cx| {
+                if let Some((source, library)) = this.share_source(cx) {
+                    libraries::share::open(source, Some(library), window, cx);
+                }
+            }))
+        })
+        .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
+            if this.settle_frame_change(window, cx) {
+                this.reset_preferences(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &crate::ToggleGroupZoom, window, cx| {
+            if this.dismiss_overlay_for_zoom(window, cx) {
+                this.toggle_group_zoom(window, cx);
+            }
+        }))
+        .when(area.has_dock(DockPlacement::Left), |el| {
+            el.on_action(cx.listener(|this, _: &crate::ToggleLeftDock, window, cx| {
+                this.toggle_edge(DockPlacement::Left, window, cx);
+            }))
+        })
+        .when(area.has_dock(DockPlacement::Right), |el| {
+            el.on_action(cx.listener(|this, _: &crate::ToggleRightDock, window, cx| {
+                this.toggle_edge(DockPlacement::Right, window, cx)
+            }))
+        })
+        .when(area.has_dock(DockPlacement::Bottom), |el| {
+            el.on_action(
+                cx.listener(|this, _: &crate::ToggleBottomDock, window, cx| {
+                    this.toggle_edge(DockPlacement::Bottom, window, cx)
                 }),
             )
-            .on_action(
-                cx.listener(|this, action: &crate::OpenRecentProject, window, cx| {
-                    this.open_recent_project(action.path.clone(), window, cx);
+        })
+        .when(self.can_audition(cx), |el| {
+            el.on_action(
+                cx.listener(|this, _: &crate::AuditionScoreObjects, window, cx| {
+                    this.audition_score(window, cx)
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &crate::ClearRecentProjects, window, cx| {
-                    this.clear_recent_projects(window, cx);
-                }),
-            )
-            .on_action(cx.listener(|this, _: &crate::OpenExample, window, cx| {
-                this.open_source(files::Request::Examples, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::ImportCsd, window, cx| {
-                this.open_source(files::Request::Csd, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::ImportOrcSco, window, cx| {
-                this.open_source(files::Request::OrcSco, window, cx);
-            }))
-            .when(p.is_some(), |el| {
-                el.on_action(cx.listener(|this, _: &crate::ImportMidiFile, window, cx| {
-                    this.import_midi(window, cx);
-                }))
-            })
-            .when(self.can_close_project(), |el| {
-                el.on_action(cx.listener(|this, _: &crate::CloseProject, window, cx| {
-                    this.close_project(window, cx);
-                }))
-            })
-            .on_action(cx.listener(|this, _: &crate::CloseWindow, window, cx| {
-                this.close(window, cx);
-            }))
-            .when(can_undo, |el| {
-                el.on_action(cx.listener(|this, _: &crate::UndoProject, window, cx| {
-                    this.project_command(Command::Undo, window, cx)
-                }))
-            })
-            .when(can_redo, |el| {
-                el.on_action(cx.listener(|this, _: &crate::RedoProject, window, cx| {
-                    this.project_command(Command::Redo, window, cx)
-                }))
-            })
-            .when(can_revert, |el| {
-                el.on_action(cx.listener(|this, _: &crate::RevertProject, window, cx| {
-                    this.revert_project(window, cx)
-                }))
-            })
-            .when(editable, |el| {
-                el.on_action(cx.listener(|this, _: &crate::SaveProject, window, cx| {
-                    this.project_command(Command::Save, window, cx)
-                }))
-                .on_action(cx.listener(
-                    |this, _: &crate::SaveAsProject, window, cx| this.save_as(window, cx),
-                ))
-            })
-            .when(self.library_panels().is_some(), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &crate::OpenEffectsLibrary, window, cx| {
-                        this.open_effects_library(window, cx)
-                    }),
-                )
-            })
-            .when(self.can_export_project(cx), |el| {
-                el.on_action(cx.listener(|this, _: &crate::RenderToDisk, window, cx| {
-                    this.export_project(offline::Export::Wave, window, cx)
-                }))
-                .when(self.can_render_and_play(cx), |el| {
-                    el.on_action(cx.listener(|this, _: &crate::RenderAndPlay, window, cx| {
-                        this.render_and_play(window, cx)
-                    }))
-                })
-                .on_action(cx.listener(|this, _: &crate::RenderAndOpen, window, cx| {
-                    this.render_and_open(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &crate::ShowDiskCsd, window, cx| {
-                    this.inspect_csd(true, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &crate::ShowRealtimeCsd, window, cx| {
-                    this.inspect_csd(false, window, cx)
-                }))
-                .on_action(cx.listener(
-                    |this, _: &crate::ExportGeneratedCsd, window, cx| {
-                        this.export_project(offline::Export::Csd, window, cx)
-                    },
-                ))
-            })
-            .when(pending, |el| {
-                el.on_action(cx.listener(|this, _: &crate::ApplyProject, window, cx| {
-                    this.project_command(Command::Apply, window, cx)
-                }))
-                .on_action(cx.listener(
-                    |this, _: &crate::DiscardProject, window, cx| {
-                        this.project_command(Command::Discard, window, cx)
-                    },
-                ))
-            })
-            .when(self.share_source(cx).is_some(), |el| {
-                el.on_action(cx.listener(|this, _: &crate::OpenBlueShare, window, cx| {
-                    if let Some((source, library)) = this.share_source(cx) {
-                        libraries::share::open(source, Some(library), window, cx);
+        })
+        .when(self.can_toggle_playback(cx), |el| {
+            el.on_action(cx.listener(|this, _: &ToggleCsd, window, cx| this.toggle_csd(window, cx)))
+        })
+        .when(self.render_stop_request(cx).is_some(), |el| {
+            el.on_action(
+                cx.listener(|this, _: &crate::RenderStopProject, window, cx| {
+                    if let Some(request) = this.render_stop_request(cx) {
+                        this.render_stop(request, window, cx);
                     }
-                }))
-            })
-            .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
-                if this.settle_frame_change(window, cx) {
-                    this.reset_preferences(window, cx);
-                }
+                }),
+            )
+        })
+        .when(editable, |el| {
+            el.on_action(cx.listener(|this, _: &crate::ToggleFollow, window, cx| {
+                this.toggle_follow(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &crate::ToggleGroupZoom, window, cx| {
-                if this.dismiss_overlay_for_zoom(window, cx) {
-                    this.toggle_group_zoom(window, cx);
-                }
+            .on_action(
+                cx.listener(|this, _: &crate::ToggleFollowOnStart, window, cx| {
+                    this.toggle_follow_on_start(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::EditTempoMap, window, cx| {
+                this.open_score_timing(timeline::TimingMap::Tempo, window, cx)
             }))
-            .when(area.has_dock(DockPlacement::Left), |el| {
-                el.on_action(cx.listener(|this, _: &crate::ToggleLeftDock, window, cx| {
-                    this.toggle_edge(DockPlacement::Left, window, cx);
-                }))
-            })
-            .when(area.has_dock(DockPlacement::Right), |el| {
-                el.on_action(cx.listener(|this, _: &crate::ToggleRightDock, window, cx| {
-                    this.toggle_edge(DockPlacement::Right, window, cx)
-                }))
-            })
-            .when(area.has_dock(DockPlacement::Bottom), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &crate::ToggleBottomDock, window, cx| {
-                        this.toggle_edge(DockPlacement::Bottom, window, cx)
-                    }),
-                )
-            })
-            .when(self.can_audition(cx), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &crate::AuditionScoreObjects, window, cx| {
-                        this.audition_score(window, cx)
-                    }),
-                )
-            })
-            .when(self.can_toggle_playback(cx), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &ToggleCsd, window, cx| this.toggle_csd(window, cx)),
-                )
-            })
-            .when(self.render_stop_request(cx).is_some(), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &crate::RenderStopProject, window, cx| {
-                        if let Some(request) = this.render_stop_request(cx) {
-                            this.render_stop(request, window, cx);
-                        }
-                    }),
-                )
-            })
-            .when(editable, |el| {
-                el.on_action(cx.listener(|this, _: &crate::ToggleFollow, window, cx| {
-                    this.toggle_follow(window, cx)
-                }))
-                .on_action(
-                    cx.listener(|this, _: &crate::ToggleFollowOnStart, window, cx| {
-                        this.toggle_follow_on_start(window, cx)
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &crate::EditTempoMap, window, cx| {
-                    this.open_score_timing(timeline::TimingMap::Tempo, window, cx)
-                }))
-                .on_action(cx.listener(
-                    |this, _: &crate::EditMeterMap, window, cx| {
-                        this.open_score_timing(timeline::TimingMap::Meter, window, cx)
-                    },
-                ))
-            })
-            .when(can_cue, |el| {
-                use transport::Cue;
-                el.on_action(cx.listener(|this, _: &crate::PreviousMarker, w, cx| {
+            .on_action(cx.listener(|this, _: &crate::EditMeterMap, window, cx| {
+                this.open_score_timing(timeline::TimingMap::Meter, window, cx)
+            }))
+        })
+        .when(can_cue, |el| {
+            use transport::Cue;
+            el.on_action(
+                cx.listener(|this, _: &crate::PreviousMarker, w, cx| {
                     this.cue(Cue::Previous, w, cx)
-                }))
-                .on_action(cx.listener(|this, _: &crate::AddMarker, w, cx| this.add_marker(w, cx)))
-                .on_action(
-                    cx.listener(|this, _: &crate::NextMarker, w, cx| this.cue(Cue::Next, w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &crate::Rewind, w, cx| this.cue(Cue::Rewind, w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &crate::ToggleLoop, w, cx| this.cue(Cue::Loop, w, cx)),
-                )
-            })
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .when(!cfg!(target_os = "macos"), |el| {
-                el.child(crate::menus::row(window, cx, checks))
-            })
-            .child(self.transport_bar(transport::Layout::new(window), cx))
-            .child(
-                self.rail_layout(
-                    self.edge_drop_targets(
-                        div()
-                            .relative()
-                            .min_h_0()
-                            .min_w_0()
-                            .flex_1()
-                            .child(self.area.clone()),
-                        window,
-                        cx,
-                    ),
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::AddMarker, w, cx| this.add_marker(w, cx)))
+            .on_action(cx.listener(|this, _: &crate::NextMarker, w, cx| this.cue(Cue::Next, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::Rewind, w, cx| this.cue(Cue::Rewind, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::ToggleLoop, w, cx| this.cue(Cue::Loop, w, cx)))
+        })
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(cx.theme().background)
+        .text_color(cx.theme().foreground)
+        .when(!cfg!(target_os = "macos"), |el| {
+            el.child(crate::menus::row(window, cx, checks))
+        })
+        .child(self.transport_bar(transport::Layout::new(window), cx))
+        .child(
+            self.rail_layout(
+                self.edge_drop_targets(
+                    div()
+                        .relative()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex_1()
+                        .child(self.area.clone()),
                     window,
                     cx,
                 ),
-            )
+                window,
+                cx,
+            ),
+        )
     }
 }
 

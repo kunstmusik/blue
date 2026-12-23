@@ -138,3 +138,35 @@ pub(crate) fn script(path: &std::path::Path, body: &str) -> std::path::PathBuf {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path.to_owned()
 }
+
+/// Release operating-system files on an element, as a drag from Finder does.
+pub(crate) fn drop_files(
+    view: &mut VisualTestContext,
+    target: &'static str,
+    paths: &[std::path::PathBuf],
+) {
+    let position = hover_files(view, target, paths);
+    view.simulate_event(gpui_kit::FileDropEvent::Submit { position });
+    view.run_until_parked();
+}
+
+/// Drag files over an element without releasing them.
+pub(crate) fn hover_files(
+    view: &mut VisualTestContext,
+    target: &'static str,
+    paths: &[std::path::PathBuf],
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let bounds = view
+        .debug_bounds(target)
+        .unwrap_or_else(|| panic!("missing {target}"));
+    // A Score lane is far wider than its window.
+    let mut position = bounds.center();
+    position.x = position.x.min(bounds.left() + gpui_kit::px(300.));
+    view.simulate_event(gpui_kit::FileDropEvent::Entered {
+        position,
+        paths: gpui_kit::ExternalPaths(paths.iter().cloned().collect()),
+    });
+    view.simulate_event(gpui_kit::FileDropEvent::Pending { position });
+    view.run_until_parked();
+    position
+}

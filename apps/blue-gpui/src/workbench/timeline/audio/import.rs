@@ -1,13 +1,17 @@
-//! The picker authorizes one source. Only the saved project's granted audio
-//! directory can receive a copy. Workbench adopts the prepared result.
-use crate::audio_file_version::FileVersion;
+//! The picker or a drop authorizes one source. Only the saved project's granted
+//! audio directory can receive a copy. Workbench adopts the prepared result.
+use crate::{audio_file_version::FileVersion, project::ProjectEditor};
 use blue_host::{Options, TrackAudioFile, select_track_audio};
+use gpui_kit::AnyWindowHandle;
 use same_file::Handle;
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tempfile::NamedTempFile;
 
@@ -15,12 +19,132 @@ use tempfile::NamedTempFile;
 mod tests;
 
 pub(in crate::workbench) struct PreparedCopy {
-    directory: MediaDirectory,
     filename: String,
     staged: NamedTempFile,
     stage_version: StageVersion,
     destination: Destination,
     media: TrackAudioFile,
+    // Declared last: folders made for this import go once its files have.
+    directory: MediaDirectory,
+}
+
+/// What a project allowed for one import when it was asked for.
+#[derive(Clone)]
+pub(in crate::workbench) struct ImportGrant {
+    root: PathBuf,
+    project_file: Option<PathBuf>,
+    copy_folder: Option<String>,
+    /// The last question before a picker opened. A later one retires it.
+    pub(super) prompt: Option<u64>,
+}
+
+impl ImportGrant {
+    pub(in crate::workbench) fn capture(project: &ProjectEditor) -> Option<Self> {
+        let project_file = project.path().map(PathBuf::from);
+        Some(Self {
+            root: project.track_audio_root()?.to_path_buf(),
+            copy_folder: project
+                .project_properties()
+                .filter(|props| project_file.is_some() && props.copy_to_media)
+                .map(|props| props.media_folder.clone()),
+            project_file,
+            prompt: project.prompt_epoch(),
+        })
+    }
+
+    pub(in crate::workbench) fn current(&self, project: &ProjectEditor) -> bool {
+        project.track_audio_root() == Some(self.root.as_path())
+            && project.path() == self.project_file.as_deref()
+    }
+
+    /// Read, check and if configured stage the recording. Runs on a worker.
+    pub(in crate::workbench) fn load(
+        &self,
+        path: &Path,
+        token: Arc<AtomicBool>,
+    ) -> Result<SelectedMedia, String> {
+        let options = Options {
+            audio_root: Some(self.root.clone()),
+            cancelled: token,
+            ..Default::default()
+        };
+        let project_file = self.project_file.as_deref();
+        if let Some((file, folder)) = project_file.zip(self.copy_folder.as_deref()) {
+            PreparedCopy::stage(path, file, folder, &options)
+                .map(|copy| SelectedMedia::Copy(Box::new(copy)))
+        } else {
+            select_track_audio(path, project_file, &options).map(SelectedMedia::Reference)
+        }
+        .map_err(|error| error.to_string())
+    }
+}
+
+pub(in crate::workbench) enum SelectedMedia {
+    Reference(TrackAudioFile),
+    Copy(Box<PreparedCopy>),
+}
+
+impl SelectedMedia {
+    /// Publish a staged copy and hand the media and its clip name to `commit`.
+    /// A refused commit removes only a file this import created.
+    pub(in crate::workbench) fn adopt(
+        self,
+        commit: impl FnOnce(TrackAudioFile, String) -> bool,
+    ) -> io::Result<()> {
+        match self {
+            Self::Reference(media) => {
+                let name = clip_name(&media.path);
+                commit(media, name);
+                Ok(())
+            }
+            Self::Copy(copy) => copy.adopt(|media, filename| commit(media, clip_name(filename))),
+        }
+    }
+}
+
+fn clip_name(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("Audio Clip")
+        .to_owned()
+}
+
+/// The one import a surface has in flight. A new one, a host change or the
+/// surface going away cancels its copy.
+#[derive(Default)]
+pub(in crate::workbench) struct ImportToken(Option<(AnyWindowHandle, Arc<AtomicBool>)>);
+
+impl ImportToken {
+    pub(in crate::workbench) fn begin(&mut self, host: AnyWindowHandle) -> Arc<AtomicBool> {
+        self.cancel();
+        let token = Arc::new(AtomicBool::new(false));
+        self.0 = Some((host, token.clone()));
+        token
+    }
+
+    pub(in crate::workbench) fn host_changed(&mut self, host: Option<AnyWindowHandle>) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|(active, _)| Some(*active) != host)
+        {
+            self.cancel();
+        }
+    }
+
+    pub(in crate::workbench) fn cancel(&mut self) {
+        if let Some((_, token)) = self.0.take() {
+            token.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for ImportToken {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 struct StageVersion {
@@ -30,10 +154,9 @@ struct StageVersion {
 
 impl StageVersion {
     fn prepare(
-        directory: &Path,
+        mut staged: NamedTempFile,
         write: impl FnOnce(&mut File, &Path) -> io::Result<()>,
     ) -> io::Result<(NamedTempFile, Self)> {
-        let mut staged = NamedTempFile::new_in(directory)?;
         let mut guard = Self {
             path: staged.path().to_path_buf(),
             file: FileVersion::new(staged.as_file().try_clone()?)?,
@@ -80,6 +203,36 @@ struct MediaDirectory {
     path: PathBuf,
     identity: Handle,
     project: PathBuf,
+    created: CreatedDirectories,
+}
+
+/// Folders this import made. `remove_dir` takes only empty ones, so an adopted
+/// recording and anything another writer added keep them.
+#[derive(Default)]
+struct CreatedDirectories(Vec<(PathBuf, Handle)>);
+
+impl Drop for CreatedDirectories {
+    fn drop(&mut self) {
+        // Nothing to remove must not wait on another import's folder work.
+        if self.0.is_empty() {
+            return;
+        }
+        let _folders = media_folders();
+        for (path, identity) in self.0.drain(..).rev() {
+            // A folder someone else put under this name is not ours.
+            if Handle::from_path(&path).is_ok_and(|found| found == identity) {
+                drop(identity);
+                let _ = fs::remove_dir(path);
+            }
+        }
+    }
+}
+
+/// Imports share media folders. Held from finding a folder until a temporary
+/// file occupies it, and while removing one, but never during a copy.
+fn media_folders() -> MutexGuard<'static, ()> {
+    static FOLDERS: Mutex<()> = Mutex::new(());
+    FOLDERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn cancelled(token: &AtomicBool) -> io::Result<()> {
@@ -106,7 +259,7 @@ impl MediaDirectory {
         folder: &str,
         root: Option<&Path>,
         token: &AtomicBool,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, NamedTempFile)> {
         let project = project_file
             .parent()
             .ok_or_else(outside_grant)?
@@ -123,6 +276,9 @@ impl MediaDirectory {
             return Err(outside_grant());
         }
         let requested = project.join(folder);
+        // Declared before `folders`, so an early return unlocks before cleanup.
+        let mut created = CreatedDirectories::default();
+        let folders = media_folders();
         // Resolve the nearest existing ancestor before creating directories.
         // This covers absolute folder preferences and follows an existing
         // in-root alias without granting the alias as a new audio root.
@@ -157,10 +313,10 @@ impl MediaDirectory {
                 return Err(outside_grant());
             }
             path.push(name);
-            if let Err(error) = fs::create_dir(&path)
-                && error.kind() != io::ErrorKind::AlreadyExists
-            {
-                return Err(error);
+            match fs::create_dir(&path) {
+                Ok(()) => created.0.push((path.clone(), Handle::from_path(&path)?)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
             }
             if path.canonicalize()? != path || !path.is_dir() {
                 return Err(outside_grant());
@@ -171,9 +327,14 @@ impl MediaDirectory {
             path,
             identity,
             project,
+            created,
         };
-        directory.verify()?;
-        Ok(directory)
+        // `directory` takes the lock if it is dropped with folders to remove.
+        let staged = directory
+            .verify()
+            .and_then(|()| NamedTempFile::new_in(&directory.path));
+        drop(folders);
+        Ok((directory, staged?))
     }
 
     fn verify(&self) -> io::Result<()> {
@@ -240,10 +401,10 @@ impl PreparedCopy {
         select_track_audio(&source_path, None, &source_options)?;
         let mut source_file = source.identity.as_file();
         let len = source.metadata.len();
-        let directory =
+        let (directory, temporary) =
             MediaDirectory::new(project_file, folder, options.audio_root.as_deref(), token)?;
         let target = directory.path.join(&filename);
-        let (mut staged, stage_version) = StageVersion::prepare(&directory.path, |output, _| {
+        let (mut staged, stage_version) = StageVersion::prepare(temporary, |output, _| {
             let mut buffer = vec![0; 64 * 1024];
             loop {
                 cancelled(token)?;
@@ -308,7 +469,7 @@ impl PreparedCopy {
         commit: impl FnOnce(TrackAudioFile, &str) -> bool,
     ) -> io::Result<()> {
         let Self {
-            directory,
+            mut directory,
             filename,
             mut staged,
             stage_version,
@@ -327,7 +488,9 @@ impl PreparedCopy {
                     ));
                 }
                 media.path = directory.reference(&base)?;
-                commit(media, &filename);
+                if commit(media, &filename) {
+                    directory.created.0.clear();
+                }
                 return Ok(());
             }
         };
@@ -351,7 +514,9 @@ impl PreparedCopy {
                         ));
                     }
                     media.path = reference;
-                    if !commit(media, &filename) {
+                    if commit(media, &filename) {
+                        directory.created.0.clear();
+                    } else {
                         directory.verify()?;
                         if !stage_version.file.unchanged(&target) {
                             return Err(io::Error::other(format!(

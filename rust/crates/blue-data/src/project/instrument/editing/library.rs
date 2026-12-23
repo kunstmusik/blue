@@ -86,6 +86,19 @@ impl ProjectDocument {
     }
 }
 
+/// A detached, rekeyed copy of library instrument XML for one Track, checked
+/// the same way as an instrument pasted into the arrangement.
+pub(in crate::project) fn track_instrument_copy(
+    project: &BlueData,
+    xml: &str,
+    track: &str,
+) -> Result<GenericInstrument, EditError> {
+    let mut assignment =
+        Assignment::detached_track(track, InstrumentClipboard::from_library_xml(xml)?.read()?);
+    prepare_assignment(project, &mut assignment)?;
+    Ok(assignment.instrument)
+}
+
 pub(super) fn read_import(xml: &str) -> Result<GenericInstrument, EditError> {
     read(xml, true).map_err(|error| match error {
         EditError::InvalidInstrumentClipboard => EditError::InvalidInstrumentImport,

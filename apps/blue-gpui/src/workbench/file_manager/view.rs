@@ -284,9 +284,7 @@ impl FileManager {
                     panel.click(click_key.clone(), event, window, cx)
                 });
             });
-        if !directory
-            && super::FileTarget::for_path(&folder.entry.path) == Some(super::FileTarget::SoundFont)
-        {
+        if !directory {
             let drag = super::FileDrag(folder.entry.clone());
             return row
                 .on_drag(drag, |drag, _, _, cx| {
@@ -300,9 +298,6 @@ impl FileManager {
                     cx.new(|_| super::FileDragPreview(name.into()))
                 })
                 .into_any_element();
-        }
-        if !directory {
-            return row.into_any_element();
         }
         let right = owner.clone();
         let right_key = key.clone();

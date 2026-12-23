@@ -20,6 +20,10 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn same_document(&self, other: &Self) -> bool {
+        self.stamp.document == other.stamp.document
+    }
+
     pub(super) fn same_stamp(&self, stamp: &super::Stamp) -> bool {
         &self.stamp == stamp
     }

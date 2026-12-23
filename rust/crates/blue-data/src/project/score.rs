@@ -1466,6 +1466,16 @@ pub(super) struct SoundLayer {
 }
 
 impl SoundLayer {
+    pub(super) fn instrument_label(&self) -> Option<String> {
+        self.instrument.as_ref().map(|voice| {
+            match voice.name.trim() {
+                "" => voice.kind.rsplit('.').next().unwrap_or(voice.kind),
+                name => name,
+            }
+            .to_owned()
+        })
+    }
+
     fn read(node: &Element, context: &TimeContext, warnings: &mut Vec<Issue>) -> Result<Self> {
         let mut attrs = vec![
             "name",

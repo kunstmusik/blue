@@ -67,6 +67,9 @@ pub struct KeyedTimelineLayer {
     pub default_height: Option<u64>,
     pub background_color: i32,
     pub audio_clip_count: usize,
+    /// The name, or else the type, of a Track's own instrument.
+    #[serde(skip)]
+    pub instrument: Option<String>,
     pub objects: Vec<KeyedTimelineObject>,
     pub clips: Vec<KeyedTimelineClip>,
     #[serde(skip)]
@@ -331,6 +334,10 @@ impl ProjectDocument {
             default_height: controls.default_height,
             background_color: controls.background_color,
             audio_clip_count: clips.len(),
+            instrument: match node.node.0 {
+                ScoreNodeKind::Layer(layer) => layer.instrument_label(),
+                _ => None,
+            },
             objects,
             clips,
             authored_flags: controls.authored_flags,

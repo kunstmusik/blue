@@ -782,3 +782,118 @@ fn layer_patch_wire_requires_named_authorable_fields() {
         );
     }
 }
+
+fn library_instrument(name: &str, body: &str) -> String {
+    format!(
+        r#"<instrument type="blue.orchestra.GenericInstrument"><name>{name}</name>
+        <instrumentText>{body}</instrumentText></instrument>"#
+    )
+}
+
+const LIBRARY_BSB: &str = r#"<instrument type="blue.orchestra.BlueSynthBuilder"><name>Knobbed</name>
+  <instrumentText>aTone poscil &lt;gain&gt;, 440
+outs aTone, aTone</instrumentText>
+  <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+    <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="gain-knob">
+      <objectName>gain</objectName><value>0.5</value><automationAllowed>true</automationAllowed></bsbObject>
+  </bsbObject></graphicInterface>
+  <parameterList><parameter name="gain" uniqueId="gain-id" min="0" max="1" value="0.5" bdresolution="-1" automationEnabled="false">
+    <line version="2" min="0" max="1" bdresolution="-1"><linePoint x="0" y="0.5"/><linePoint x="1" y="0.5"/></line>
+  </parameter></parameterList></instrument>"#;
+
+fn assign(xml: &str) -> LayerEdit {
+    LayerEdit::SetInstrument { xml: xml.into() }
+}
+
+fn track_layer(document: &ProjectDocument) -> ScoreLayerTarget {
+    document
+        .score_layer_targets()
+        .into_iter()
+        .find(|layer| layer.path == [1, 0])
+        .expect("the Track row")
+}
+
+fn instrument_name(document: &ProjectDocument) -> Option<String> {
+    document.keyed_score_timeline()[1].layers[0]
+        .instrument
+        .clone()
+}
+
+#[test]
+fn a_track_takes_a_detached_instrument_copy_as_one_reversible_step() {
+    let mut document = load(&with_groups(&format!("{TRACK}{END_TRACK}")));
+    let empty = save(&document);
+    assert_eq!(instrument_name(&document), None);
+    let mut source = library_instrument("First", "aOut = 1");
+    let layer = track_layer(&document);
+    let change = submit(&mut document, &layer, assign(&source));
+    assert_eq!(change.inverse.live_edit(), None, "a structural edit");
+    // The project holds its own copy.
+    source = source.replace("aOut = 1", "aOut = 2");
+    assert_eq!(instrument_name(&document).as_deref(), Some("First"));
+    assert!(save(&document).contains("aOut = 1"));
+    let first = save(&document);
+
+    let layer = track_layer(&document);
+    let replaced = submit(&mut document, &layer, assign(LIBRARY_BSB));
+    let second = save(&document);
+    assert_eq!(instrument_name(&document).as_deref(), Some("Knobbed"));
+    assert!(!second.contains("aOut = 1") && !second.contains("gain-knob"));
+    // Another copy on the same Track gets identities of its own.
+    let redo = document.replay(&replaced.inverse).unwrap();
+    assert_eq!(save(&document), first);
+    let undone = document.replay(&change.inverse).unwrap();
+    assert_eq!(save(&document), empty);
+    let again = document.replay(&undone.inverse).unwrap();
+    assert_eq!(save(&document), first);
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&document), second);
+    drop((again, source));
+
+    let reopened = load(&second);
+    assert_eq!(instrument_name(&reopened).as_deref(), Some("Knobbed"));
+    assert_eq!(save(&reopened), second);
+}
+
+#[test]
+fn a_track_refuses_other_instrument_kinds_rows_and_revisions_unchanged() {
+    let mut document = load(&with_groups(&format!("{TRACK}{END_TRACK}{PATTERN}")));
+    let before = save(&document);
+    let state = document.history_state();
+    let layer = track_layer(&document);
+    for (xml, expected) in [
+        (
+            r#"<instrument type="blue.orchestra.Unknown"><name>x</name></instrument>"#,
+            EditError::UnsupportedInstrumentClipboard,
+        ),
+        (
+            r#"<soundObject type="GenericScore"/>"#,
+            EditError::InvalidInstrumentClipboard,
+        ),
+        ("<instrument", EditError::InvalidInstrumentClipboard),
+    ] {
+        let edit = operation(&document, &layer, assign(xml));
+        assert_eq!(document.submit(edit).unwrap_err(), expected, "{xml}");
+    }
+    // Only Track rows hold an instrument.
+    let valid = library_instrument("Valid", "aOut = 1");
+    for other in document.score_layer_targets() {
+        if other.path == [1, 0] {
+            continue;
+        }
+        let edit = operation(&document, &other, assign(&valid));
+        assert_eq!(
+            document.submit(edit).unwrap_err(),
+            EditError::InvalidLayerTarget
+        );
+    }
+    let stale = operation(&document, &layer, assign(&valid));
+    assert_eq!(save(&document), before);
+    assert_eq!(document.history_state(), state);
+    submit(&mut document, &layer, LayerEdit::SetMuted { muted: true });
+    assert_eq!(
+        document.submit(stale).unwrap_err(),
+        EditError::StaleRevision
+    );
+    assert_eq!(instrument_name(&document), None);
+}

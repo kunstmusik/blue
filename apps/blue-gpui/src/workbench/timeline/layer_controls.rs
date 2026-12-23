@@ -10,6 +10,7 @@ const MIN_HEIGHT: i64 = 22;
 const MAX_HEIGHT: i64 = 660;
 pub(super) mod automation;
 mod header;
+mod instrument;
 mod resize;
 pub(super) use header::{LayerContext, LayerHeader, LayerPosition};
 use resize::ResizeEdge;

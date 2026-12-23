@@ -4,52 +4,19 @@ mod gesture;
 pub(in crate::workbench) mod import;
 mod stretch;
 pub(super) use gesture::{ClipGeometry, ClipGesture};
+use import::{ImportGrant, SelectedMedia};
 
 use super::{structure::StructureScope, *};
 use crate::project::WaveformPreview;
 use blue_data::project::{AudioClipEdit, AudioClipMediaView};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
-
-#[derive(Default)]
-pub(super) struct RelinkPicker(Option<(AnyWindowHandle, Arc<AtomicBool>)>);
-
-impl RelinkPicker {
-    fn begin(&mut self, host: AnyWindowHandle) -> Arc<AtomicBool> {
-        self.cancel();
-        let token = Arc::new(AtomicBool::new(false));
-        self.0 = Some((host, token.clone()));
-        token
-    }
-
-    pub(super) fn host_changed(&mut self, host: Option<AnyWindowHandle>) {
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|(active, _)| Some(*active) != host)
-        {
-            self.cancel();
-        }
-    }
-
-    fn cancel(&mut self) {
-        if let Some((_, token)) = self.0.take() {
-            token.store(true, Ordering::Release);
-        }
-    }
-}
-
-impl Drop for RelinkPicker {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
 
 #[derive(Clone, Copy)]
 enum MediaChoice {
@@ -62,25 +29,10 @@ struct MediaRequest {
     scope: StructureScope,
     target: String,
     copy_target: Option<(String, u32)>,
-    prompt: Option<u64>,
-    root: PathBuf,
-    project_file: Option<PathBuf>,
-    copy_folder: Option<String>,
+    grant: ImportGrant,
     token: Arc<AtomicBool>,
-}
-
-enum SelectedMedia {
-    Reference(blue_host::TrackAudioFile),
-    Copy(Box<import::PreparedCopy>),
-}
-
-fn clip_name(path: &str) -> String {
-    Path::new(path)
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or("Audio Clip")
-        .to_owned()
+    /// Released on a layer rather than chosen from its menu.
+    dropped: bool,
 }
 
 pub(super) fn add_audio_item(
@@ -179,6 +131,42 @@ impl Timeline {
             .find(|clip| clip.key.to_opaque_id() == target)
     }
 
+    /// Fix what an import may use and replace, or say why it cannot start.
+    fn media_request(
+        &mut self,
+        scope: StructureScope,
+        target: String,
+        choice: MediaChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<MediaRequest> {
+        let Some(grant) = ImportGrant::capture(self.project.read(cx)) else {
+            crate::workbench::files::alert(
+                "Open the project with access to its audio folder before choosing a recording.",
+                window,
+                cx,
+            );
+            return None;
+        };
+        let owner = self.owner.upgrade()?;
+        if !self.media_target_exists(&target, choice)
+            || owner.read(cx).picking
+            || owner.read(cx).competing_project_draft(cx)
+            || self.inline_draft_blocked(cx)
+        {
+            return None;
+        }
+        Some(MediaRequest {
+            choice,
+            scope,
+            target,
+            copy_target: self.track_copy_target.clone(),
+            dropped: false,
+            grant,
+            token: self.audio_picker.begin(window.window_handle()),
+        })
+    }
+
     fn pick_audio(
         &mut self,
         scope: StructureScope,
@@ -187,40 +175,11 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let project = self.project.read(cx);
-        let Some(root) = project.track_audio_root().map(PathBuf::from) else {
-            crate::workbench::files::alert(
-                "Open the project with access to its audio folder before choosing a recording.",
-                window,
-                cx,
-            );
+        let Some(request) = self.media_request(scope, target, choice, window, cx) else {
             return;
         };
-        let project_file = project.path().map(PathBuf::from);
-        let copy_folder = project
-            .project_properties()
-            .filter(|props| project_file.is_some() && props.copy_to_media)
-            .map(|props| props.media_folder.clone());
         let Some(owner) = self.owner.upgrade() else {
             return;
-        };
-        if !self.media_target_exists(&target, choice)
-            || owner.read(cx).picking
-            || owner.read(cx).competing_project_draft(cx)
-            || self.inline_draft_blocked(cx)
-        {
-            return;
-        }
-        let request = MediaRequest {
-            choice,
-            scope,
-            target,
-            copy_target: self.track_copy_target.clone(),
-            prompt: project.prompt_epoch(),
-            root,
-            project_file,
-            copy_folder,
-            token: self.audio_picker.begin(window.window_handle()),
         };
         owner.update(cx, |owner, _| owner.picking = true);
         let owner = owner.downgrade();
@@ -254,31 +213,10 @@ impl Timeline {
             }
             let result = match result {
                 Ok(Ok(Some(paths))) if paths.len() == 1 => {
-                    let options = blue_host::Options {
-                        audio_root: Some(request.root.clone()),
-                        cancelled: request.token.clone(),
-                        ..Default::default()
-                    };
-                    let project_file = request.project_file.clone();
-                    let copy_folder = request.copy_folder.clone();
+                    let grant = request.grant.clone();
+                    let token = request.token.clone();
                     executor
-                        .spawn(async move {
-                            let path = &paths[0];
-                            if let Some((file, folder)) =
-                                project_file.as_deref().zip(copy_folder.as_deref())
-                            {
-                                import::PreparedCopy::stage(path, file, folder, &options)
-                                    .map(|copy| SelectedMedia::Copy(Box::new(copy)))
-                            } else {
-                                blue_host::select_track_audio(
-                                    path,
-                                    project_file.as_deref(),
-                                    &options,
-                                )
-                                .map(SelectedMedia::Reference)
-                            }
-                            .map_err(|err| err.to_string())
-                        })
+                        .spawn(async move { grant.load(&paths[0], token) })
                         .await
                 }
                 Ok(Ok(_)) => return,
@@ -286,6 +224,46 @@ impl Timeline {
                 Err(error) => Err(error.to_string()),
             };
             let _ = host.update(cx, |_, window, cx| {
+                if let Some(view) = timeline.upgrade() {
+                    Self::finish_media_request(&view, request, result, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A recording released on a Track layer. The drop authorizes this one
+    /// file exactly as choosing it does.
+    pub(super) fn drop_audio(
+        &mut self,
+        scope: StructureScope,
+        layer: String,
+        start_beat: f64,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = MediaChoice::Create { start_beat };
+        if !self.media_target_exists(&layer, choice) {
+            crate::workbench::files::alert(
+                "Drop a recording on a Track layer of the root Score.",
+                window,
+                cx,
+            );
+            return;
+        }
+        let Some(mut request) = self.media_request(scope, layer, choice, window, cx) else {
+            return;
+        };
+        request.dropped = true;
+        let grant = request.grant.clone();
+        let token = request.token.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |timeline, cx| {
+            let result = executor
+                .spawn(async move { grant.load(&path, token) })
+                .await;
+            let _ = cx.update(|window, cx| {
                 if let Some(view) = timeline.upgrade() {
                     Self::finish_media_request(&view, request, result, window, cx);
                 }
@@ -311,12 +289,16 @@ impl Timeline {
 
     fn media_request_current(&self, request: &MediaRequest, window: &Window, cx: &App) -> bool {
         let project = self.project.read(cx);
+        // A drop names its layer and beat, so a new selection does not matter.
         !request.token.load(Ordering::Acquire)
-            && self.track_copy_target == request.copy_target
-            && project.prompt_epoch() == request.prompt
-            && project.track_audio_root() == Some(request.root.as_path())
-            && project.path() == request.project_file.as_deref()
-            && self.structure_current(&request.scope, window, cx)
+            && request.grant.current(project)
+            && if request.dropped {
+                self.drop_document_current(&request.scope, window, cx)
+            } else {
+                project.prompt_epoch() == request.grant.prompt
+                    && self.track_copy_target == request.copy_target
+                    && self.structure_current(&request.scope, window, cx)
+            }
             && self.media_target_exists(&request.target, request.choice)
             && self
                 .owner
@@ -331,57 +313,62 @@ impl Timeline {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if request.dropped
+            && (request.token.load(Ordering::Acquire)
+                || !view.update(cx, |timeline, cx| {
+                    timeline.accept_drop(&request.scope, window, cx)
+                }))
+        {
+            return;
+        }
         let timeline = view.read(cx);
         if !timeline.media_request_current(&request, window, cx) {
+            // The layer or the audio grant went while the document stayed.
+            if request.dropped && timeline.drop_document_current(&request.scope, window, cx) {
+                crate::workbench::file_drop::refuse(
+                    crate::workbench::file_drop::SCORE_CHANGED,
+                    window,
+                    cx,
+                );
+            }
             return;
         }
         let project = timeline.project.clone();
         let owner = timeline.owner.clone();
         view.update(cx, |timeline, _| timeline.audio_picker.cancel());
-        let operation = |media: blue_host::TrackAudioFile, name: String, cx: &App| {
-            let history = project.read(cx).history()?;
-            let edit = match request.choice {
-                MediaChoice::Create { start_beat } => AudioClipEdit::Create {
-                    name,
-                    path: media.path,
-                    channels: media.channels,
-                    duration_seconds: media.duration_seconds,
-                    start_beat,
-                },
-                MediaChoice::Relink => AudioClipEdit::Relink {
-                    path: media.path,
-                    channels: media.channels,
-                    duration_seconds: media.duration_seconds,
-                },
-            };
-            Some(ProjectOperation::AudioClip(
-                history
-                    .document()
-                    .audio_clip_patch(request.target.clone(), edit),
-            ))
-        };
-        let result = match result {
-            Ok(SelectedMedia::Reference(media)) => {
-                let name = clip_name(&media.path);
-                if let Some(op) = operation(media, name, cx) {
-                    view.update(cx, |_, cx| cx.emit(op));
-                }
-                Ok(())
-            }
-            Ok(SelectedMedia::Copy(copy)) => copy
-                .adopt(|media, filename| {
-                    let Some(op) = operation(media, clip_name(filename), cx) else {
+        let result = result.and_then(|media| {
+            media
+                .adopt(|media, name| {
+                    let Some(history) = project.read(cx).history() else {
                         return false;
                     };
+                    let edit = match request.choice {
+                        MediaChoice::Create { start_beat } => AudioClipEdit::Create {
+                            name,
+                            path: media.path,
+                            channels: media.channels,
+                            duration_seconds: media.duration_seconds,
+                            start_beat,
+                        },
+                        MediaChoice::Relink => AudioClipEdit::Relink {
+                            path: media.path,
+                            channels: media.channels,
+                            duration_seconds: media.duration_seconds,
+                        },
+                    };
+                    let op = ProjectOperation::AudioClip(
+                        history
+                            .document()
+                            .audio_clip_patch(request.target.clone(), edit),
+                    );
                     owner
                         .update(cx, |owner, cx| {
                             owner.apply_project_command(op.into(), window, cx)
                         })
                         .unwrap_or(false)
                 })
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error),
-        };
+                .map_err(|error| error.to_string())
+        });
         if let Err(error) = result {
             crate::workbench::files::alert(&format!("Cannot use audio file. {error}"), window, cx);
         }

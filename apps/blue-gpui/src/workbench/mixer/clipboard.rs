@@ -3,7 +3,9 @@
 use super::{Chain, MixerPanel, Workbench, inserts::Scope};
 use crate::project::MixerClipboard;
 use crate::workbench::{
-    PanelId, Playback, effects, files,
+    PanelId, Playback, effects, file_drop,
+    file_manager::FileDrag,
+    files,
     library_transfer::{self, ProjectDrag, Transfer as LibraryTransfer},
 };
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, MixerEntryKind, MixerTap};
@@ -288,6 +290,14 @@ impl MixerPanel {
         element.on_drag(drag, ProjectDrag::start)
     }
 
+    fn report_stale_drop(&self, from: &Scope, window: &mut Window, cx: &mut App) {
+        if Scope::new(self, window, cx)
+            .is_some_and(|now| now.same_document(from) && now.current(self, window, cx))
+        {
+            file_drop::refuse(file_drop::CHANGED, window, cx);
+        }
+    }
+
     pub(super) fn effect_library_drop(
         &self,
         element: Stateful<Div>,
@@ -322,10 +332,54 @@ impl MixerPanel {
         let direct_hover = validate.clone();
         let project_hover = validate.clone();
         let project_dispatch = dispatch.clone();
+        let file_dispatch = dispatch.clone();
+        let file_scope = scope.clone();
+        let element = file_drop::on_files(element, cx, move |panel, dragged, window, cx| {
+            if !file_scope.current(panel, window, cx) {
+                panel.report_stale_drop(&file_scope, window, cx);
+                return;
+            }
+            let scope = file_scope.clone();
+            let dispatch = file_dispatch.clone();
+            file_drop::load(
+                dragged,
+                window,
+                cx,
+                |path| file_drop::read_text(path, EFFECT_FILES),
+                move |panel, name, result, window, cx| {
+                    // The paste path checks the XML and reports other content.
+                    if !scope.current(panel, window, cx) {
+                        panel.report_stale_drop(&scope, window, cx);
+                        return;
+                    }
+                    if panel.project.read(cx).prompt_active() {
+                        return file_drop::refuse(file_drop::PENDING, window, cx);
+                    }
+                    match result {
+                        Ok(xml) if xml.trim().is_empty() => {
+                            files::alert("The file holds no effect.", window, cx);
+                        }
+                        Ok(xml) => {
+                            let value = LibraryTransfer::detached(LibraryType::Effect, name, xml);
+                            dispatch(panel, LibraryPaste::LibraryDrop(value), window, cx);
+                        }
+                        Err(error) => files::alert(&error, window, cx),
+                    }
+                },
+            );
+        });
         element
             .can_drop(move |data, window, cx| {
-                library_transfer::drag_value(data, cx)
-                    .is_some_and(|value| validate(value, window, cx))
+                // A dropped file is read and checked after its release.
+                file_drop::paths(data).is_some()
+                    || library_transfer::drag_value(data, cx)
+                        .is_some_and(|value| validate(value, window, cx))
+            })
+            .drag_over::<FileDrag>(|style, drag, _, _| {
+                effect_file_style(style, std::slice::from_ref(&drag.0.path))
+            })
+            .drag_over::<ExternalPaths>(|style, dropped, _, _| {
+                effect_file_style(style, dropped.paths())
             })
             .drag_over::<LibraryTransfer>(move |style, value, window, cx| {
                 if direct_hover(value, window, cx) {
@@ -375,6 +429,18 @@ impl MixerPanel {
         if let Some(last) = chain.entries(&state.mixer).last() {
             self.reveal_entry(&last.id.clone(), window, cx);
         }
+    }
+}
+
+const EFFECT_FILES: &[&str] = &["xml", "effect"];
+
+fn effect_file_style(style: StyleRefinement, dragged: &[std::path::PathBuf]) -> StyleRefinement {
+    if file_drop::offers(dragged, EFFECT_FILES) {
+        style
+            .border_b_2()
+            .border_color(rgb(crate::style::palette::PRIMARY))
+    } else {
+        style
     }
 }
 

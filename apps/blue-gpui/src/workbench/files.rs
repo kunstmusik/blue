@@ -219,7 +219,26 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picking || !Self::owns_window(window, cx) || self.project_has_modal(window, cx) {
+        if Self::owns_window(window, cx) {
+            self.open_in_new_window(path, window, cx);
+        }
+    }
+
+    /// A dropped project may come from a detached editor. It opens without
+    /// any grant and leaves this window's project alone.
+    pub(super) fn open_dropped_project(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.owns_project_window(window, cx) {
+            self.open_in_new_window(path, window, cx);
+        }
+    }
+
+    fn open_in_new_window(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking || self.project_has_modal(window, cx) {
             return;
         }
         match project_path(path, false) {

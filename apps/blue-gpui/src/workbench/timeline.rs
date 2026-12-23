@@ -4,6 +4,7 @@ mod bar;
 mod curves;
 use curves::{CurveDisplay, CurveFrame};
 mod drag;
+mod files;
 mod layer_controls;
 mod manager;
 use crate::style::{palette, unit};
@@ -337,7 +338,9 @@ pub(super) struct Timeline {
     pub(super) paste_dialog:
         std::rc::Weak<std::cell::Cell<Option<gpui_kit::component::dialog::DialogId>>>,
     structure_generation: u64,
-    audio_picker: audio::RelinkPicker,
+    audio_picker: audio::import::ImportToken,
+    file_ghost: Option<files::FileGhost>,
+    file_length: Option<files::FileLength>,
     audio_gesture: Option<audio::ClipGesture>,
     structure_popup: Option<structure::OpenMenu>,
     manager: Option<manager::OpenManager>,
@@ -528,6 +531,8 @@ impl Timeline {
             paste_dialog: Default::default(),
             structure_generation: 0,
             audio_picker: Default::default(),
+            file_ghost: None,
+            file_length: None,
             audio_gesture: None,
             structure_popup: None,
             manager: None,
@@ -963,6 +968,9 @@ impl Timeline {
             self.project.read(cx).midi_routing.target().as_ref() == Some(target)
         });
         let (host, root) = (paint.host, paint.root);
+        let file_marks = self.file_ghost_marks(section, &layer.key.to_opaque_id(), axis);
+        let hovers_files = section.kind == "tracks" && self.path.is_empty() && scope.is_some();
+        let hover_layer = layer.key.to_opaque_id();
         div()
             .id(SharedString::from(layer.key.to_opaque_id()))
             .debug_selector(move || format!("timeline-layer-{g}-{l}"))
@@ -1022,8 +1030,8 @@ impl Timeline {
                 rem,
                 cx,
             ))
-            .child(
-                div()
+            .child({
+                let lane = div()
                     .relative()
                     .w(rems(axis.width()))
                     .h_full()
@@ -1205,8 +1213,14 @@ impl Timeline {
                         paint.curves,
                         self.multi.curves(&layer.key.to_opaque_id()),
                         cx,
-                    )),
-            )
+                    ))
+                    .children(file_marks);
+                if hovers_files {
+                    self.track_file_hover(lane, hover_layer, axis, cx)
+                } else {
+                    lane
+                }
+            })
     }
 
     fn zoom_button(
@@ -1297,6 +1311,7 @@ impl Render for Timeline {
             self.work.renders += 1;
         }
         self.invalidate_placement(window, cx);
+        self.invalidate_file_ghost(cx);
         self.invalidate_audio_gesture(window, cx);
         self.invalidate_layer_activity(window, cx);
         self.invalidate_automation(window, cx);

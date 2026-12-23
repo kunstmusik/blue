@@ -436,3 +436,48 @@ fn reopened_grid_reserves_deleted_ids_and_roundtrips_ecmascript_names() {
     apply(&mut reopened, create);
     assert_ne!(clip_id(&reopened, &bin), clip);
 }
+
+#[test]
+fn a_recording_becomes_a_one_shot_audio_clip_that_one_undo_removes() {
+    let mut document = load(SCORE);
+    let scene = scene(&mut document);
+    let bin = slot(&scene, 'a');
+    let empty = xml(&document);
+    let create = |expected| ClipsEdit::CreateAudioClip {
+        slot: bin.clone(),
+        expected,
+        name: "kick".into(),
+        path: "media/kick.wav".into(),
+        channels: 2,
+        duration_seconds: 1.5,
+    };
+    let change = apply(&mut document, create(ClipsExpected::Keep));
+    let added = xml(&document);
+    assert!(added.contains("<audioFile>media/kick.wav</audioFile>"));
+    let view = document.clips_snapshot().unwrap();
+    let ClipsCellContent::Clip {
+        name,
+        object_type,
+        mode,
+        ..
+    } = &view.scenes[0].cells[0].content
+    else {
+        panic!("expected a clip");
+    };
+    assert_eq!(
+        (name.as_str(), object_type.as_str(), *mode),
+        ("kick", "AudioClip", ClipMode::OneShot)
+    );
+    // The bin changed since the request, so nothing is replaced.
+    let patch = document.clips_patch(create(ClipsExpected::Keep));
+    assert_eq!(
+        document.submit(ProjectOperation::Clips(patch)).unwrap_err(),
+        EditError::ClipsCellChanged
+    );
+    assert_eq!(xml(&document), added);
+    let redo = document.replay(&change.inverse).unwrap();
+    assert_eq!(xml(&document), empty);
+    document.replay(&redo.inverse).unwrap();
+    assert_eq!(xml(&document), added);
+    assert_eq!(xml(&load(&added)), added);
+}

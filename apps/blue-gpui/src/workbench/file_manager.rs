@@ -138,6 +138,14 @@ impl FileManager {
         }
     }
 
+    /// Browse a test folder and never touch the user's saved favorites.
+    #[cfg(test)]
+    pub(super) fn use_home(&mut self, home: PathBuf) {
+        assert!(!self.started);
+        self.profile = None;
+        self.home = Some(home);
+    }
+
     pub(super) fn reset_activations(&mut self) {
         self.host = None;
         self.single_click.take();

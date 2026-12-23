@@ -106,8 +106,11 @@ impl SoundFontViewer {
                     .border_color(rgba(palette::SELECTION_EDGE))
             })
             .on_drop(cx.listener(
-                |viewer, drag: &crate::workbench::file_manager::FileDrag, _, cx| {
-                    viewer.drop_listed(drag.0.clone(), cx);
+                |viewer, drag: &crate::workbench::file_manager::FileDrag, window, cx| {
+                    let path = std::slice::from_ref(&drag.0.path);
+                    if !crate::workbench::file_drop::open_if_project(path, window, cx) {
+                        viewer.drop_listed(drag.0.clone(), cx);
+                    }
                     cx.stop_propagation();
                 },
             ))
@@ -116,8 +119,10 @@ impl SoundFontViewer {
                     .bg(rgb(palette::PRIMARY).opacity(0.1))
                     .border_color(rgba(palette::SELECTION_EDGE))
             })
-            .on_drop(cx.listener(|viewer, paths: &ExternalPaths, _, cx| {
-                viewer.drop_paths(paths, cx);
+            .on_drop(cx.listener(|viewer, paths: &ExternalPaths, window, cx| {
+                if !crate::workbench::file_drop::open_if_project(paths.paths(), window, cx) {
+                    viewer.drop_paths(paths, cx);
+                }
                 cx.stop_propagation();
             }))
             .child(

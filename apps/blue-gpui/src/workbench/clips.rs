@@ -1,5 +1,6 @@
 //! Clips is a project-backed grid. The panel owns selection and gestures,
 //! while the shared document and project history own every authored change.
+mod files_drop;
 mod form;
 mod launch;
 #[cfg(test)]
@@ -143,6 +144,7 @@ pub(super) struct Clips {
     check_presentation: Option<Subscription>,
     check_busy: bool,
     focus: FocusHandle,
+    import: crate::workbench::timeline::audio::import::ImportToken,
     target_focus: FocusHandle,
     scroll: ScrollHandle,
     _observe: Subscription,
@@ -174,6 +176,7 @@ impl Clips {
             check_presentation: None,
             check_busy: false,
             focus: cx.focus_handle().tab_stop(true),
+            import: Default::default(),
             target_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _observe: observe,

@@ -316,3 +316,52 @@ fn changing_the_project_during_an_effect_drag_rejects_the_drop(cx: &mut TestAppC
     assert_eq!(after.channels[1].pre, before.channels[1].pre);
     assert_history(cx, &project, true, Some("Bypass Mixer Entry"));
 }
+
+#[gpui::test]
+fn effect_files_dropped_on_a_chain_paste_a_copy_or_change_nothing(cx: &mut TestAppContext) {
+    let (_dir, _shell, project, mut view) = setup(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let effect = folder.path().join("gain.effect");
+    std::fs::write(
+        &effect,
+        "<effect><name>Library Gain</name><code>aout1 = ain1</code></effect>",
+    )
+    .unwrap();
+    let before = mixer(cx, &project);
+    use crate::workbench::file_drop::{
+        CHANGED,
+        tests::{drop_files_then_edit, said},
+    };
+    for (name, content, message) in [
+        ("broken.xml", "<effect>", ""),
+        ("other.xml", "<udo/>", ""),
+        ("empty.xml", "", "holds no effect"),
+        ("gain.txt", "<effect/>", "Drop a .xml or .effect file"),
+    ] {
+        let path = folder.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        crate::test_support::drop_files(&mut view, BUS_PRE, &[path]);
+        assert_eq!(mixer(cx, &project), before, "{name}");
+        assert_history(cx, &project, false, None);
+        said(&mut view, cx, message);
+    }
+    drop_files_then_edit(&mut view, &_shell, BUS_PRE, std::slice::from_ref(&effect));
+    said(&mut view, cx, CHANGED);
+    assert_eq!(mixer(cx, &project).channels[1].pre.len(), 0);
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project), before);
+    crate::test_support::drop_files(&mut view, BUS_PRE, std::slice::from_ref(&effect));
+    assert_eq!(mixer(cx, &project).channels[1].pre.len(), 1);
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project), before);
+    // A project prompt blocks the edit although nothing changed.
+    let kept = mixer(cx, &project);
+    view.update(|_, cx| {
+        project.update(cx, |project, cx| {
+            project.begin_prompt(cx).unwrap();
+        })
+    });
+    crate::test_support::drop_files(&mut view, BUS_PRE, std::slice::from_ref(&effect));
+    said(&mut view, cx, crate::workbench::file_drop::PENDING);
+    assert_eq!(mixer(cx, &project), kept);
+}

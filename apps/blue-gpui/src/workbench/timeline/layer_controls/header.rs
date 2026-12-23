@@ -160,6 +160,15 @@ impl Timeline {
                     .pr(unit(4.))
                     .pt(unit(2.))
                     .child(name_label)
+                    .when_some(
+                        scope.as_ref().filter(|scope| {
+                            matches!(context, LayerContext::Track) && scope.path.is_empty()
+                        }),
+                        |el, scope| {
+                            let width = if compact { 16. } else { 20. };
+                            el.child(self.instrument_control(position, layer, scope, width, cx))
+                        },
+                    )
                     .child(self.layer_color(&controls, cx))
                     .children([
                         self.layer_toggle(&controls, LayerToggle::Mute, cx),

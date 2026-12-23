@@ -1,5 +1,6 @@
 use super::{OpcodeField, OpcodeOwner, OpcodePanel, OpcodeTab, transfer::Transfer};
 use crate::style::{palette, unit};
+use crate::workbench::file_manager::FileDrag;
 use blue_data::project::ProjectOpcodeSnapshot;
 use gpui_kit::{
     base::{Tab, Tabs},
@@ -18,6 +19,14 @@ const STYLE_BADGE: u32 = 0x111a2d;
 const LABEL_TEXT: u32 = 0x8a99b5;
 const COLUMNS: [f32; 4] = [0.226, 0.212, 0.204, 0.358];
 const COLUMN_LABELS: [&str; 4] = ["Name", "Style", "Out Types", "In Types / Input Args"];
+
+fn udo_file_style(style: StyleRefinement, dragged: &[std::path::PathBuf]) -> StyleRefinement {
+    if crate::workbench::file_drop::offers(dragged, super::files::DROPPED_UDO_FILES) {
+        style.border_b_2().border_color(rgb(palette::PRIMARY))
+    } else {
+        style
+    }
+}
 
 impl Focusable for OpcodePanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -90,56 +99,66 @@ impl OpcodePanel {
                     ),
             )
             .child(
-                div()
-                    .id("opcode-rows")
-                    .can_drop(|data, _, cx| {
-                        crate::workbench::library_transfer::drag_value(data, cx)
+                crate::workbench::file_drop::on_files(
+                    div()
+                        .id("opcode-rows")
+                        .debug_selector(|| "opcode-rows".into()),
+                    cx,
+                    Self::drop_udo_files,
+                )
+                .drag_over::<FileDrag>(|style, drag, _, _| {
+                    udo_file_style(style, std::slice::from_ref(&drag.0.path))
+                })
+                .drag_over::<ExternalPaths>(|style, dropped, _, _| {
+                    udo_file_style(style, dropped.paths())
+                })
+                .can_drop(|data, _, cx| {
+                    // A dropped file is read and checked after its release.
+                    crate::workbench::file_drop::paths(data).is_some()
+                        || crate::workbench::library_transfer::drag_value(data, cx)
                             .is_some_and(|v| v.kind == blue_host::libraries::LibraryType::Udo)
-                    })
-                    .on_drop(cx.listener(Self::drop_udo))
-                    .on_drop(cx.listener(
-                        |panel,
-                         drag: &crate::workbench::library_transfer::ProjectDrag,
-                         window,
-                         cx| {
-                            if let Some(value) = drag.transfer() {
-                                panel.drop_udo(&value, window, cx)
-                            }
-                        },
-                    ))
-                    .role(Role::Table)
-                    .aria_label(label)
-                    .track_focus(&self.table_focus)
-                    .tab_index(0)
-                    .focus_visible(|style| style.bg(rgb(palette::PANEL_HEADER)))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.table_scroll)
-                    .on_key_down(cx.listener(Self::select_relative))
-                    .on_action(cx.listener(|panel, _: &Copy, window, cx| {
-                        panel.transfer_key(Transfer::Copy, window, cx)
-                    }))
-                    .on_action(cx.listener(|panel, _: &Cut, window, cx| {
-                        panel.transfer_key(Transfer::Cut, window, cx)
-                    }))
-                    .on_action(cx.listener(|panel, _: &Paste, window, cx| {
-                        panel.transfer_key(Transfer::Paste, window, cx)
-                    }))
-                    .children(
-                        rows.iter().enumerate().map(|(index, row)| {
-                            self.row(index, row, self.rows.contains(&row.id), cx)
-                        }),
+                })
+                .on_drop(cx.listener(Self::drop_udo))
+                .on_drop(cx.listener(
+                    |panel, drag: &crate::workbench::library_transfer::ProjectDrag, window, cx| {
+                        if let Some(value) = drag.transfer() {
+                            panel.drop_udo(&value, window, cx)
+                        }
+                    },
+                ))
+                .role(Role::Table)
+                .aria_label(label)
+                .track_focus(&self.table_focus)
+                .tab_index(0)
+                .focus_visible(|style| style.bg(rgb(palette::PANEL_HEADER)))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.table_scroll)
+                .on_key_down(cx.listener(Self::select_relative))
+                .on_action(cx.listener(|panel, _: &Copy, window, cx| {
+                    panel.transfer_key(Transfer::Copy, window, cx)
+                }))
+                .on_action(cx.listener(|panel, _: &Cut, window, cx| {
+                    panel.transfer_key(Transfer::Cut, window, cx)
+                }))
+                .on_action(cx.listener(|panel, _: &Paste, window, cx| {
+                    panel.transfer_key(Transfer::Paste, window, cx)
+                }))
+                .children(
+                    rows.iter()
+                        .enumerate()
+                        .map(|(index, row)| self.row(index, row, self.rows.contains(&row.id), cx)),
+                )
+                .when(rows.is_empty(), |table| {
+                    table.child(
+                        div()
+                            .px(unit(12.))
+                            .py(unit(8.))
+                            .text_color(rgb(palette::MUTED))
+                            .child(empty),
                     )
-                    .when(rows.is_empty(), |table| {
-                        table.child(
-                            div()
-                                .px(unit(12.))
-                                .py(unit(8.))
-                                .text_color(rgb(palette::MUTED))
-                                .child(empty),
-                        )
-                    }),
+                }),
             )
     }
 

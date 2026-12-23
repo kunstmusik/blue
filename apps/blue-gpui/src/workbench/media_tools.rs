@@ -81,6 +81,11 @@ impl MediaTools {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn files(&self) -> &Entity<FileManager> {
+        &self.files
+    }
+
     pub(super) fn focus(&self, key: PanelKey, cx: &App) -> Option<FocusHandle> {
         match key {
             PanelKey::FileManager => Some(self.files.focus_handle(cx)),

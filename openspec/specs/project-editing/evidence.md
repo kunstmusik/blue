@@ -679,7 +679,7 @@ Independent adversarial review identified and verified fixes for: rejecting `UNL
 
 `BsbEdit::DropdownItem` addresses items by identity and `BsbEdit::LineDefinition` addresses lines by index and expected name, so a stale row is refused. [entries.rs](../../../rust/crates/blue-data/src/project/bsb/widget/design/structure/entries.rs) proves that presets and enabled automation still select the same entries before it publishes a change. The selected dropdown item keeps its identity through a move, and a narrower line range clamps its points. Both are intended differences from Electron. A live TypeScript, native, Node WASM and Chromium WASM comparison covers the edited XML and CSD.
 
-[Library tests](../../../rust/crates/blue-data/tests/library_instrument_automation.rs) carried enabled automation from a project to a library, into another project and back with the same curves and generated CSD. No loss was found and no transfer code changed. GPUI has no command that inserts a library instrument into a Track.
+[Library tests](../../../rust/crates/blue-data/tests/library_instrument_automation.rs) carried enabled automation from a project to a library, into another project and back with the same curves and generated CSD. No loss was found and no transfer code changed. At that time GPUI had no command that inserts a library instrument into a Track. A [later change](#library-instruments-on-a-track) added it.
 
 ## Generated and scripted Blue Live cells
 
@@ -690,3 +690,7 @@ Python, JavaScript and Clojure cells run only under the existing launch options.
 Unseeded random processors and JMask draws get a new seed for each batch, supplied by the host. Score and disk rendering still need authored seeds. Tests cover equal and different seeds, zero host calls without a grant, On Load counts, recovery after a faulty script and a real Java helper across batches.
 
 Limits: 64 notes for each batch, 64 p-fields after p3 and 1,024 bytes of quoted text, as the engine client requires. External, Machine, audio, frozen, Lines and Zak cells and external Scala tunings are refused. One large native generator cannot be interrupted while it runs.
+
+## Library instruments on a Track
+
+`LayerEdit::SetInstrument` puts a detached copy of a library instrument on a Track in one history step. New parameter identities are allocated, and undo restores the exact earlier XML. Replacing an instrument leaves the automation assignments of the layer as they are, as in Electron. Review assigned Generic, BSB, BlueX7 and Python instruments repeatedly to two Tracks. Parameter identities stayed unique and every save reloaded identically. An audio clip is written to a bin only while the bin still holds the content that the drop saw.

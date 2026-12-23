@@ -7,6 +7,7 @@ use super::*;
 use crate::workbench::PanelKey;
 use crate::workbench::clips::{Drag as ClipsDrag, transfer as clips_transfer};
 use crate::workbench::library_transfer::{self, ProjectDrag, Transfer};
+use crate::workbench::{file_drop, file_manager::FileDrag};
 use blue_data::project::{FreezeMode, StructureEdit};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use std::{cell::Cell, rc::Rc};
@@ -173,6 +174,56 @@ impl Timeline {
         self.curve_host(window, cx) && self.structure_context_current(scope, window, cx)
     }
 
+    /// The window still shows the Score of the document a drag started on.
+    pub(super) fn drop_document_current(
+        &self,
+        scope: &StructureScope,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        self.curve_host(window, cx)
+            && scope.host == window.window_handle()
+            && Some(scope.root) == crate::window_content_id(window, cx)
+            && self
+                .project
+                .read(cx)
+                .transport()
+                .is_some_and(|t| t.patch.document == scope.document)
+    }
+
+    /// Whether a drop may still edit, saying why not while its document shows.
+    /// The selection may have changed meanwhile.
+    pub(super) fn accept_drop(
+        &self,
+        scope: &StructureScope,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if !self.drop_document_current(scope, window, cx) {
+            return false;
+        }
+        let project = self.project.read(cx);
+        let message = if self.path != scope.path
+            || project
+                .transport()
+                .is_none_or(|t| t.patch.revision != scope.revision)
+        {
+            crate::workbench::file_drop::SCORE_CHANGED
+        } else if !project.can_set_range(cx)
+            || self.inline_draft_blocked(cx)
+            || self.owner.upgrade().is_some_and(|owner| {
+                let owner = owner.read(cx);
+                owner.picking || owner.competing_project_draft(cx)
+            })
+        {
+            crate::workbench::file_drop::PENDING
+        } else {
+            return true;
+        };
+        crate::workbench::file_drop::refuse(message, window, cx);
+        false
+    }
+
     fn structure_context_current(&self, scope: &StructureScope, window: &Window, cx: &App) -> bool {
         let project = self.project.read(cx);
         self.placement_mode()
@@ -251,6 +302,10 @@ impl Timeline {
         let drop_layer = layer.clone();
         let validate_layer = layer.clone();
         let accepts = move |data: &dyn std::any::Any, window: &mut Window, cx: &mut App| {
+            // Files are checked when released, so a refusal can be explained.
+            if file_drop::paths(data).is_some() {
+                return true;
+            }
             let Some(timeline) = timeline.upgrade() else {
                 return false;
             };
@@ -287,6 +342,23 @@ impl Timeline {
             }
         };
         let drop_project = drop.clone();
+        let (file_scope, file_layer) = (clips_scope.clone(), drop_layer.clone());
+        let el = file_drop::on_files(el, cx, move |this, dragged, window, cx| {
+            this.drop_files(&file_scope, file_layer.clone(), dragged, window, cx)
+        })
+        .drag_over::<FileDrag>(|style, drag, _, _| {
+            let offered = std::slice::from_ref(&drag.0.path);
+            library_drop_style(
+                style,
+                file_drop::offers(offered, super::files::SOUND_OBJECT),
+            )
+        })
+        .drag_over::<ExternalPaths>(|style, dropped, _, _| {
+            library_drop_style(
+                style,
+                file_drop::offers(dropped.paths(), super::files::SOUND_OBJECT),
+            )
+        });
         el.can_drop(accepts)
             .drag_over::<Transfer>(move |style, value, window, cx| {
                 library_drop_style(style, hover_direct(value, window, cx))

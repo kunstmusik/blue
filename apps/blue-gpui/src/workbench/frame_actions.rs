@@ -151,7 +151,12 @@ impl Render for Frame {
                     el.child(menus::row(window, cx, checks))
                 });
         }
-        body.child(div().min_w_0().min_h_0().flex_1().child(self.area.clone()))
+        super::file_drop::follow_external_drags(super::file_drop::on_files(
+            body,
+            cx,
+            |_, _, _, _| {},
+        ))
+        .child(div().min_w_0().min_h_0().flex_1().child(self.area.clone()))
     }
 }
 

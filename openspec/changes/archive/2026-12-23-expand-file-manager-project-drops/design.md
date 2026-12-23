@@ -20,6 +20,22 @@ The formats are those of Electron's own dialogs: `.binstr` for instruments, `.bl
 
 A dropped `.blue` file opens through the existing Open path in its own window with no grants. It never replaces the current project.
 
+## Implementation notes
+
+- No new project operation. A Track instrument is `LayerEdit::SetInstrument` and a bin recording is `ClipsEdit::CreateAudioClip`. Replacing a Track instrument leaves the layer's automation assignments as they are, as Electron does.
+- As in Electron, a File Manager drag over a Track sizes its ghost from the recording's duration through the tempo map. The duration is read once per dragged path on a worker. The ghost is four beats until the answer arrives, and for drags from outside the application, which stay at four beats.
+- A release or a finished copy whose document and window are still current, but whose revision or target is not, shows one alert asking to drop again. Nothing is said when the document or window is gone. A new selection, or a project question answered during the copy, does not refuse the drop. While a question drawn in the window is open, no alert replaces it. When nothing changed but a draft, file picker or project prompt blocks the edit, the alert is "Finish the pending edit first."
+- A second drop or file pick on the same surface cancels the first without an alert. The newer gesture is the visible intent.
+- The Track instrument control has the same button role and focus behavior as the M, S and N header buttons. Electron's Edit, Use New Instrument, Cut, Copy and MIDI focus on click remain unported.
+- One process-wide lock covers media folder and temporary file creation and folder cleanup, but not the copy. A published recording leaves no folder cleanup, so dropping its import never takes the lock. Cleanup removes a folder only if it is still the one the import created. An empty folder can remain when two imports share it and both are refused.
+- A recording dropped on an occupied bin replaces it without a prompt, as Electron does. Other GPUI bin drags prompt. The owner should confirm which is wanted.
+- Folders that a cancelled, stale or refused import created are removed when empty. This also applies to the file picker.
+- `.blueObject` and `.xml` are read as sound objects, `.xml` and `.effect` as effects.
+- Drops on Score views that have no placement target, and on the welcome window, are ignored.
+- GPUI 0.3 hit-tests nothing while the last input was a key, and platform file drag events do not change that. Each window root sends one mouse move at the drag position, so a drop after a shortcut is not lost.
+- A detached frame counted itself as holding a dialog when it asked, which blocked opening a project from it. The check now skips the asking window and includes the main window.
+- An audio clip in a bin cannot be launched. The bin says that it plays in the Score only.
+
 ## Constitution and license review
 
 Principle III: one typed history operation per drop. Principle IV: a drop grants no execution right. Paths stay native until written to the project with forward slashes. Existing GPL and MIT project sources only. No dependency, asset or C++ change.

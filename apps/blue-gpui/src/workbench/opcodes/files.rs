@@ -1,7 +1,10 @@
 //! File transfers retain the original opcode command scope across the native
 //! picker and the worker. Only the originating panel can accept a reply.
 use super::{OpcodeCommand, OpcodePanel, OpcodeSelection};
-use crate::{atomic_file, workbench::files::alert};
+use crate::{
+    atomic_file,
+    workbench::{file_drop, files::alert},
+};
 use blue_data::project::OpcodeDefinition;
 use gpui_kit::*;
 use std::{
@@ -97,6 +100,20 @@ impl Format {
     }
 }
 
+pub(super) const DROPPED_UDO_FILES: &[&str] = &["blueUDO", "udo"];
+
+/// The content decides between Blue XML and Csound source.
+fn dropped_definitions(path: &Path) -> Result<Vec<OpcodeDefinition>, String> {
+    let text = file_drop::read_text(path, DROPPED_UDO_FILES)?;
+    if has_extension(path, &["blueUDO"]) || text.trim_start().starts_with('<') {
+        OpcodeDefinition::from_xml(&text).map(|definition| vec![definition])
+    } else {
+        OpcodeDefinition::parse_csound(&text)
+    }
+    .map_err(|error| error.to_string())
+    .map_err(|error| format!("Cannot import {}: {error}", path.display()))
+}
+
 enum FileAction {
     Import(Format),
     Export(Format, OpcodeDefinition),
@@ -124,6 +141,69 @@ impl FileAction {
 }
 
 impl OpcodePanel {
+    pub(super) fn drop_udo_files(
+        &mut self,
+        dragged: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = self.command_scope(window, cx) else {
+            return;
+        };
+        if !self.accepts_transfer(&scope, window, cx) {
+            self.report_refused_drop(&scope, window, cx);
+            return;
+        }
+        file_drop::load(
+            dragged,
+            window,
+            cx,
+            dropped_definitions,
+            move |panel, _, result, window, cx| {
+                // Another selected row changes neither the list nor the anchor.
+                let current = panel.command_scope(window, cx).is_some_and(|now| {
+                    now.same_list(&scope) && panel.accepts_transfer(&now, window, cx)
+                });
+                if !current {
+                    panel.report_refused_drop(&scope, window, cx);
+                    return;
+                }
+                match result {
+                    Ok(definitions) => {
+                        let after = panel
+                            .state()
+                            .and_then(|state| scope.add_anchor(state))
+                            .map(str::to_owned);
+                        panel.request_command(
+                            OpcodeCommand::Insert { after, definitions },
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(error) => alert(&error, window, cx),
+                }
+            },
+        );
+    }
+
+    /// Say why the list takes nothing, while it still shows the same document.
+    fn report_refused_drop(&self, from: &OpcodeSelection, window: &mut Window, cx: &mut App) {
+        let Some(now) = self.command_scope(window, cx) else {
+            return;
+        };
+        if !now.same_document(from) {
+            return;
+        }
+        let pending =
+            now.same_revision(from) && (self.dirty(cx) || !self.project.read(cx).can_set_range(cx));
+        let message = if pending {
+            file_drop::PENDING
+        } else {
+            file_drop::CHANGED
+        };
+        file_drop::refuse(message, window, cx);
+    }
+
     pub(super) fn import_file(
         &self,
         csound: bool,

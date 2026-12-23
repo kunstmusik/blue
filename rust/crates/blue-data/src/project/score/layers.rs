@@ -4,8 +4,9 @@ use super::{
     nodes::{ScoreNodeKind, ScoreNodeMut},
 };
 use crate::project::{
-    ChangeKind, EditError, LayerKey, Mixer, ProjectDocument,
+    BlueData, ChangeKind, EditError, LayerKey, Mixer, ProjectDocument,
     editing::{identity::Kind, target_key},
+    instrument::{GenericInstrument, track_instrument_copy},
     mixer::Channel,
     operation::{named, named_patch},
     valid_text,
@@ -37,6 +38,11 @@ pub enum LayerEdit {
     SetColor {
         color: i64,
     },
+    /// Put a detached copy of a library instrument on a Track, replacing
+    /// any instrument it has. `xml` is standalone instrument XML.
+    SetInstrument {
+        xml: String,
+    },
 }
 
 fn empty_edit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
@@ -58,6 +64,7 @@ impl LayerEdit {
             Self::SetHeight { .. } => "Set Layer Height",
             Self::ResetHeight => "Reset Layer Height",
             Self::SetColor { .. } => "Set Layer Color",
+            Self::SetInstrument { .. } => "Assign Track Instrument",
         }
     }
 }
@@ -278,6 +285,13 @@ impl ProjectDocument {
             .identities
             .score_path(key, Kind::Layer)
             .ok_or(EditError::MissingLayerTarget)?;
+        if matches!(
+            action,
+            LayerAction::Edit(LayerEdit::SetInstrument { .. })
+                | LayerAction::Restore(LayerValue::Instrument(_))
+        ) {
+            return swap_instrument(project, &path, action);
+        }
         let use_mixer = project.score.track_flags_use_mixer(project.mixer.enabled);
         let default = project.score.layer_default_height_index(&path);
         let mut layer = LayerFields::from_node(project.score.node_mut(&path))?;
@@ -325,6 +339,44 @@ impl ProjectDocument {
     }
 }
 
+fn swap_instrument(
+    project: &mut BlueData,
+    path: &[usize],
+    action: &mut LayerAction,
+) -> Result<Option<ChangeKind>, EditError> {
+    let Some(ScoreNodeMut::Layer(row)) = project.score.node_mut(path) else {
+        return Err(EditError::InvalidLayerTarget);
+    };
+    // Only Track rows have an identity, and only they hold an instrument.
+    let track = row.id.clone().ok_or(EditError::InvalidLayerTarget)?;
+    let replacement = match action {
+        LayerAction::Edit(LayerEdit::SetInstrument { xml }) => {
+            Some(Box::new(track_instrument_copy(project, xml, &track)?))
+        }
+        LayerAction::Restore(LayerValue::Instrument(value)) => value.clone(),
+        _ => unreachable!("only instrument actions reach this swap"),
+    };
+    let checked = matches!(action, LayerAction::Edit(_));
+    let previous = replace_instrument(project, path, replacement)?;
+    if checked && project.checked_save_xml().is_err() {
+        replace_instrument(project, path, previous)?;
+        return Err(EditError::TrackInstrumentXmlLimit);
+    }
+    *action = LayerAction::Restore(LayerValue::Instrument(previous));
+    Ok(Some(ChangeKind::Layer))
+}
+
+fn replace_instrument(
+    project: &mut BlueData,
+    path: &[usize],
+    value: Option<Box<GenericInstrument>>,
+) -> Result<Option<Box<GenericInstrument>>, EditError> {
+    match project.score.node_mut(path) {
+        Some(ScoreNodeMut::Layer(row)) => Ok(std::mem::replace(&mut row.instrument, value)),
+        _ => Err(EditError::MissingLayerTarget),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::project) enum LayerAction {
     Edit(LayerEdit),
@@ -342,6 +394,7 @@ pub(in crate::project) enum LayerValue {
     Solo(bool),
     Height(i64, Option<i64>),
     Color(i64),
+    Instrument(Option<Box<GenericInstrument>>),
 }
 
 struct LayerFields<'a> {
@@ -427,6 +480,7 @@ impl<'a> LayerFields<'a> {
                 }
                 LayerValue::Color(color)
             }
+            LayerEdit::SetInstrument { .. } => return Err(EditError::InvalidLayerTarget),
         };
         Ok(Some(value))
     }
@@ -480,6 +534,7 @@ impl<'a> LayerFields<'a> {
             LayerValue::Color(value) => {
                 Some(LayerValue::Color(std::mem::replace(self.color, value)))
             }
+            LayerValue::Instrument(_) => return Err(EditError::InvalidLayerTarget),
         })
     }
 }

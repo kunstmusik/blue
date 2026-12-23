@@ -193,6 +193,17 @@ pub enum ClipsEdit {
         destination_scene_id: String,
         expected: ClipsExpected,
     },
+    /// Put a new AudioClip of one recording in a bin. `path` is the
+    /// reference the project stores.
+    CreateAudioClip {
+        #[serde(deserialize_with = "named")]
+        slot: ClipsSlot,
+        expected: ClipsExpected,
+        name: String,
+        path: String,
+        channels: u32,
+        duration_seconds: f64,
+    },
     PasteClip {
         #[serde(deserialize_with = "named")]
         slot: ClipsSlot,
@@ -260,6 +271,7 @@ impl ClipsEdit {
             Self::DuplicateClip { .. } => "Duplicate clip",
             Self::MoveClip { .. } => "Move clip",
             Self::CopyClip { .. } => "Copy clip",
+            Self::CreateAudioClip { .. } => "Add Audio Clip",
             Self::PasteClip { .. } => "Paste clip",
             Self::PasteLibraryClip { .. } => "Paste Library clip",
             Self::CopyScoreClip { .. } => "Copy Score item to Clips",
@@ -855,6 +867,34 @@ fn prepare_cell(
             clip.id = fresh_id(identities, "clip")?;
             let incoming = destination.replacement(Some(clip));
             Some(Restore::Cells(vec![(destination, Some(incoming))]))
+        }
+        ClipsEdit::CreateAudioClip {
+            slot,
+            expected,
+            name,
+            path,
+            channels,
+            duration_seconds,
+        } => {
+            let index = locate(data, clips, slot)?;
+            check_expected(index.cell(clips), expected)?;
+            let clip = crate::project::audio_clip::AudioClip::from_audio_edit(
+                &crate::project::AudioClipEdit::Create {
+                    name: name.clone(),
+                    path: path.clone(),
+                    channels: *channels,
+                    duration_seconds: *duration_seconds,
+                    start_beat: 0.,
+                },
+            )?;
+            let item = Item::Audio(Box::new(clip));
+            Some(inbound_clips_cell(
+                data,
+                identities,
+                index,
+                item,
+                ClipMode::OneShot,
+            )?)
         }
         ClipsEdit::PasteClip {
             slot,

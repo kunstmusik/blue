@@ -700,3 +700,71 @@ fn row_import_uses_clicked_anchor_and_preserves_redo_after_a_late_reply(cx: &mut
     view.run_until_parked();
     cx.read(|cx| assert_eq!(project.read(cx).instruments()[1], added));
 }
+
+#[gpui::test]
+fn instrument_file_dropped_on_the_arrangement_adds_a_copy(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = open_score(cx, XML, true);
+    let project = cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        p.clone()
+    });
+    show(&mut view, &shell);
+    let ids = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            project
+                .read(cx)
+                .instruments()
+                .iter()
+                .map(|row| row.arrangement_id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = ids(cx);
+    let good = dir.path().join("voice.binstr");
+    std::fs::write(&good, "<instrument type=\"blue.orchestra.GenericInstrument\"><name>Voice</name><instrumentText>out a1</instrumentText></instrument>").unwrap();
+    use crate::workbench::file_drop::{
+        CHANGED,
+        tests::{drop_files_then_edit, said},
+    };
+    for (name, content) in [
+        ("broken.binstr", "<instrument"),
+        ("other.binstr", "<udo/>"),
+        ("empty.binstr", ""),
+        ("a.xml", "<a/>"),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        crate::test_support::drop_files(&mut view, "orchestra-table", &[path]);
+        assert_eq!(ids(cx), before, "{name}");
+        said(&mut view, cx, "");
+    }
+    drop_files_then_edit(
+        &mut view,
+        &shell,
+        "orchestra-table",
+        std::slice::from_ref(&good),
+    );
+    said(&mut view, cx, CHANGED);
+    // Only the other edit's instrument arrived.
+    assert_eq!(ids(cx).len(), before.len() + 1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(ids(cx), before);
+    crate::test_support::drop_files(&mut view, "orchestra-table", std::slice::from_ref(&good));
+    assert_eq!(ids(cx).len(), before.len() + 1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(ids(cx), before);
+    // A project prompt blocks the edit although nothing changed.
+    let kept = ids(cx);
+    view.update(|_, cx| {
+        project.update(cx, |project, cx| {
+            project.begin_prompt(cx).unwrap();
+        })
+    });
+    crate::test_support::drop_files(&mut view, "orchestra-table", std::slice::from_ref(&good));
+    said(&mut view, cx, crate::workbench::file_drop::PENDING);
+    assert_eq!(ids(cx), kept);
+}

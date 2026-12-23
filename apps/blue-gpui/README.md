@@ -736,6 +736,24 @@ preview and release its temporary copy. Previewing a file grants no project
 access to its folder. **SoundFont Viewer** reads header data and supports
 copying values. It does not synthesize the selected preset.
 
+### Drop files into the project
+
+Drag one file from the File Manager or your operating system.
+
+- A WAV on a root Track layer adds a clip at the snapped beat. It needs audio
+  folder access and follows the copy-to-media project setting.
+- A WAV on a Clips bin replaces the bin with a one-shot audio clip. Clip
+  playback does not play Score audio clips yet.
+- `.binstr` goes on the Orchestra arrangement, `.blueUDO` or `.udo` on the UDO
+  list, `.blueObject` or sound object XML on a Score layer, and effect `.xml` or
+  `.effect` on a Mixer effect chain. Blue checks the content and inserts a copy.
+- A `.blue` project opens in its own window without script or audio grants.
+
+Each drop is one Undo step. Undo keeps a copied recording in the media folder.
+A refused drop, or a project change while a file is still being read, changes
+nothing. To give a Track an instrument, drag it from a library onto the note
+icon in the Track header, or use **Paste** in that icon's menu.
+
 ### Use Scratch Pad and Undo History
 
 Open **Window → Properties → Scratch Pad** with F5 for multiline project notes.

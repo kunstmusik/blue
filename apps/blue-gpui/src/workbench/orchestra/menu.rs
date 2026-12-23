@@ -5,7 +5,12 @@ mod files;
 use super::Orchestra;
 use crate::{
     style::{palette, unit},
-    workbench::library_transfer::{self, ProjectDrag, Transfer},
+    workbench::{
+        file_drop,
+        file_manager::FileDrag,
+        files::alert,
+        library_transfer::{self, ProjectDrag, Transfer},
+    },
 };
 use blue_data::project::{
     ArrangementEdit, ArrangementPatch, InstrumentClipboard, InstrumentTarget, ProjectOperation,
@@ -571,13 +576,85 @@ impl Orchestra {
                 }
             }
         };
+        // A list that still shows the same document says why nothing happened.
+        let stale = {
+            let document = history
+                .document()
+                .arrangement_patch(ArrangementEdit::Add {})
+                .document;
+            move |panel: &Self, window: &mut Window, cx: &mut App| {
+                let Some(now) = Scope::new(panel, window, cx).filter(|now| {
+                    now.envelope.document == document && now.current(panel, window, cx)
+                }) else {
+                    return;
+                };
+                let pending = now.envelope.revision == envelope.revision
+                    && !panel.project.read(cx).can_set_range(cx);
+                let message = if pending {
+                    file_drop::PENDING
+                } else {
+                    file_drop::CHANGED
+                };
+                file_drop::refuse(message, window, cx);
+            }
+        };
+        let file_drop = {
+            let validate = validate.clone();
+            let anchor = anchor.clone();
+            move |panel: &mut Self,
+                  dragged: Vec<std::path::PathBuf>,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
+                if validate(panel, window, cx).is_none() {
+                    stale(panel, window, cx);
+                    return;
+                }
+                let validate = validate.clone();
+                let stale = stale.clone();
+                let anchor = anchor.clone();
+                file_drop::load(
+                    dragged,
+                    window,
+                    cx,
+                    |path| file_drop::read_text(path, INSTRUMENT_FILES),
+                    move |panel, _, result, window, cx| {
+                        // A newer revision or a closed list takes nothing.
+                        let Some(scope) = validate(panel, window, cx)
+                            .filter(|_| panel.accepts_library_insertion(anchor.as_deref(), cx))
+                        else {
+                            stale(panel, window, cx);
+                            return;
+                        };
+                        let parsed = result.and_then(|xml| {
+                            InstrumentClipboard::from_library_xml(&xml)
+                                .map_err(|_| "The file is not a Blue instrument.".into())
+                        });
+                        match parsed {
+                            Ok(clipboard) => cx.emit(scope.operation(ArrangementEdit::Paste {
+                                insert_after: anchor,
+                                clipboard,
+                            })),
+                            Err(error) => alert(&error, window, cx),
+                        }
+                    },
+                );
+            }
+        };
         let dropped = apply.clone();
         let direct_hover = accepts.clone();
         let project_hover = accepts.clone();
-        let element = element
+        let element = file_drop::on_files(element, cx, file_drop)
             .can_drop(move |data, window, cx| {
-                library_transfer::drag_value(data, cx)
-                    .is_some_and(|value| accepts(value, window, cx))
+                // A dropped file is read and checked after its release.
+                file_drop::paths(data).is_some()
+                    || library_transfer::drag_value(data, cx)
+                        .is_some_and(|value| accepts(value, window, cx))
+            })
+            .drag_over::<FileDrag>(|style, drag, _, _| {
+                instrument_file_style(style, std::slice::from_ref(&drag.0.path))
+            })
+            .drag_over::<ExternalPaths>(|style, dropped, _, _| {
+                instrument_file_style(style, dropped.paths())
             })
             .drag_over::<Transfer>(move |style, value, window, cx| {
                 if direct_hover(value, window, cx) {
@@ -629,6 +706,19 @@ impl Orchestra {
         } else {
             element
         }
+    }
+}
+
+const INSTRUMENT_FILES: &[&str] = &["binstr"];
+
+fn instrument_file_style(
+    style: StyleRefinement,
+    dragged: &[std::path::PathBuf],
+) -> StyleRefinement {
+    if file_drop::offers(dragged, INSTRUMENT_FILES) {
+        style.border_b_2().border_color(rgb(palette::PRIMARY))
+    } else {
+        style
     }
 }
 

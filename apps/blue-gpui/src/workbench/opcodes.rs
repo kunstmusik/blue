@@ -68,6 +68,20 @@ pub(super) struct OpcodeSelection {
     values: Option<[Rope; 5]>,
 }
 
+impl OpcodeSelection {
+    pub(super) fn same_revision(&self, other: &Self) -> bool {
+        self.revision == other.revision
+    }
+
+    fn same_list(&self, other: &Self) -> bool {
+        self.same_document(other) && self.same_revision(other) && self.owner == other.owner
+    }
+
+    fn same_document(&self, other: &Self) -> bool {
+        self.document == other.document
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(in crate::workbench) struct OpcodeRows {
     ids: Vec<String>,

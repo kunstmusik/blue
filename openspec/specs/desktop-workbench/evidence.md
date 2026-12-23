@@ -1563,3 +1563,17 @@ Limits: nothing was tested on a stock engine. Score Play with instrument or mixe
 Two rounds of independent Opus 5.6 review found keys that stopped working in powered projects with clips, a refusal caused by an unrelated Blue Live script, wrong lengths for clips in seconds, a lost early knob edit and instrument scripts that ran before clip scripts. All were fixed with tests that fail without the fix. The last round had no findings.
 
 `pnpm rust:ui:verify` passed 1,417 tests with 103 ignored. `pnpm rust:verify` passed 1,217 tests and every later stage. 75 opt-in engine tests passed and one fails without an older engine, in a serial run and in a run of four at a time. `pnpm test:governance` passed. The first full run failed because the WASM comparison has no script engine; it now expects the named refusal there. That change to the comparison scripts was made by the primary agent after the last review. No dependency, asset or C++ source changed.
+
+## File drops into a project
+
+`expand-file-manager-project-drops` accepts one file from the File Manager or the operating system. A WAV recording lands on a Track layer or a Clips bin. Instrument, UDO, sound object and effect files land on their lists. A `.blue` file opens in its own window without script or audio folder permission. A drop never runs a script. It is one undoable edit, and a refused drop says why.
+
+The drop preview and the Track instrument button were compared with `TrackLayerGroupCanvas.tsx` and `TrackInstrumentControl.tsx` at `fff17d9bf` (Electron components in Chromium at 600 by 200, GPUI in a 1300 by 920 window, dark theme, 100% zoom). The guide line, preview color, border and four-beat length match, as do the unassigned and assigned button. The GPUI button is 16 pixels high instead of 20 to fit its shorter Track header. The button highlight during a library drag was compared in source only. As in Electron, File Manager drags show the recording's length and other drags show four beats.
+
+Tests check the clip position with snap on and off, scrolled and at a second zoom. They cover changes during the copy, a removed Track or scene, read-only folders, two imports at once and dialogs in other windows.
+
+Limits: live drags from Finder and builds on Windows and Linux were not tested. A recording on an occupied bin replaces its clip without a question, as in Electron. The Track instrument button has only drop and Paste. Edit, Use New Instrument, Cut, Copy and MIDI focus remain.
+
+Three rounds of independent Opus 5.6 review found a cleanup that could delete a folder of the user, an import that could hang on a read-only folder, silent refusals and misleading messages. All were fixed with regression tests. The primary agent fixed the three minor message findings of the last round, and those fixes were not reviewed again.
+
+`pnpm rust:ui:verify` passed 1,449 tests with 103 ignored. `pnpm rust:verify` passed 1,220 tests and every later stage. 75 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed.

@@ -1,5 +1,6 @@
 //! Authored arrangement changes and their private history inverses.
 mod library;
+pub(in crate::project) use library::track_instrument_copy;
 mod references;
 
 pub(in crate::project) use references::check_always_on;

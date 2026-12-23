@@ -327,3 +327,84 @@ fn opcode_normalized_noop_clears_the_field_without_creating_history(cx: &mut Tes
     v.run_until_parked();
     assert_eq!(w.state(cx).opcodes.len(), 2);
 }
+
+#[gpui::test]
+fn udo_files_dropped_on_the_list_import_by_content(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    let initial = w.state(cx).opcodes;
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("halve.udo");
+    std::fs::write(
+        &source,
+        "opcode Halve, k, k\n\tkIn xin\n\txout kIn * 0.5\nendop\n",
+    )
+    .unwrap();
+    let xml = folder.path().join("identity.blueUDO");
+    std::fs::write(
+        &xml,
+        "<udo><opcodeName>Identity</opcodeName><outTypes>k</outTypes><inTypes>k</inTypes><codeBody>kIn xin</codeBody></udo>",
+    )
+    .unwrap();
+    use crate::workbench::file_drop::{
+        CHANGED,
+        tests::{drop_files_then_edit, said},
+    };
+    for (name, content) in [
+        ("broken.blueUDO", "<udo>"),
+        ("other.udo", "<effect/>"),
+        ("empty.udo", ""),
+        ("a.txt", ""),
+    ] {
+        let path = folder.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        crate::test_support::drop_files(&mut v, "opcode-rows", &[path]);
+        assert_eq!(w.state(cx).opcodes, initial, "{name}");
+        said(&mut v, cx, "");
+    }
+    drop_files_then_edit(
+        &mut v,
+        &w.shell,
+        "opcode-rows",
+        std::slice::from_ref(&source),
+    );
+    said(&mut v, cx, CHANGED);
+    assert_eq!(w.state(cx).opcodes, initial);
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    crate::test_support::drop_files(&mut v, "opcode-rows", &[source]);
+    crate::test_support::drop_files(&mut v, "opcode-rows", std::slice::from_ref(&xml));
+    let added = w.state(cx).opcodes;
+    assert_eq!(added.len(), initial.len() + 2);
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, initial);
+    // Selecting another row while the file is read refuses nothing.
+    let (panel, other) = (w.panel.clone(), initial[1].id.clone());
+    crate::workbench::file_drop::tests::drop_files_then(
+        &mut v,
+        "opcode-rows",
+        std::slice::from_ref(&xml),
+        move |window, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(panel.request_select(&other, window, cx));
+            });
+        },
+    );
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(w.state(cx).opcodes.len(), initial.len() + 1);
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, initial);
+    // A project prompt blocks the edit although nothing changed.
+    let kept = w.state(cx).opcodes;
+    v.update(|_, cx| {
+        w.project.update(cx, |project, cx| {
+            project.begin_prompt(cx).unwrap();
+        })
+    });
+    crate::test_support::drop_files(&mut v, "opcode-rows", std::slice::from_ref(&xml));
+    said(&mut v, cx, crate::workbench::file_drop::PENDING);
+    assert_eq!(w.state(cx).opcodes, kept);
+}
