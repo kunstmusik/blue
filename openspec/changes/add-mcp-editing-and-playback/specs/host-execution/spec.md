@@ -2,7 +2,7 @@
 
 ### Requirement: MCP edits and playback control
 
-An authorized MCP client SHALL be able to edit the selected project and control its playback only while the user allows it.
+An authorized MCP client SHALL be able to edit the active project, control its playback and render it to a new file only while the user allows it.
 
 #### Scenario: Allowed edit
 
@@ -18,6 +18,21 @@ An authorized MCP client SHALL be able to edit the selected project and control 
 
 - **WHEN** the user has not allowed editing or playback
 - **THEN** the call has no effect and its answer says that permission was not given
+
+#### Scenario: Render to disk
+
+- **WHEN** the user allowed rendering and a client names a new WAV file
+- **THEN** Blue renders it into the project folder or a folder that the user picks
+
+#### Scenario: Existing file
+
+- **WHEN** the named file exists or the name leaves the folder
+- **THEN** the call is refused and no file changes
+
+#### Scenario: Client writes a script
+
+- **WHEN** a client adds or changes a script in a project whose scripts were allowed
+- **THEN** that script does not run until the user allows the project's scripts again
 
 #### Scenario: Scripts
 

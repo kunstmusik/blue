@@ -2,7 +2,7 @@
 
 `rust/crates/blue-host/src/java.rs` refuses Clojure scripts when the project lists libraries. The Blue Java helper already contains the loader that Electron uses, `packages/blue-java/src/main/java/com/kunstmusik/bluejava/clojure/ClojureLibraryLoader.java`. It accepts strict names and versions and uses Maven Central and Clojars.
 
-Clojure itself already needs the launch option `--java-jar`. That stays. This permission never starts Java by itself.
+Clojure itself already needs the user's permission from `add-script-permission-prompt` or the launch option `--java-jar`. That stays. This permission never starts Java by itself. It uses the same prompt and store. When an action needs both permissions, one prompt asks for both and names the libraries.
 
 ## Decisions
 

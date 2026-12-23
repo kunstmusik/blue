@@ -9,6 +9,8 @@
 
 - [ ] 2.1 Show the port in use and copy client configurations.
 - [ ] 2.2 Add the OSC setting and start OSC with the application while it is on.
+- [ ] 2.3 Add the MCP setting and start MCP with the application while it is on.
+- [ ] 2.4 Keep the MCP access key in the system credential store and add Rotate.
 
 ## Delivery
 

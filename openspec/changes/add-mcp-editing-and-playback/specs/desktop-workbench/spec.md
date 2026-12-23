@@ -2,7 +2,7 @@
 
 ### Requirement: MCP permission prompt
 
-Blue SHALL ask before an MCP client first edits a project or controls its playback, and MUST treat no answer as a refusal.
+Blue SHALL ask before an MCP client first edits a project, controls its playback or renders it to disk, and MUST treat no answer as a refusal.
 
 #### Scenario: First edit
 

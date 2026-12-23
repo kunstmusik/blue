@@ -1,6 +1,6 @@
 ## Context
 
-Consoles already run only with the existing command-line runtime permission and an editable project. Electron builds the bindings in `packages/blue-app/src/main/repl-console-coordinator.ts` as a JSON copy: properties, global orchestra and score, tables and scratch pad. It does not expose the Score and changes to the copy never reach the project.
+Consoles run only with the script permission of `add-script-permission-prompt` and an editable project. Electron builds the bindings in `packages/blue-app/src/main/repl-console-coordinator.ts` as a JSON copy: properties, global orchestra and score, tables and scratch pad. It does not expose the Score and changes to the copy never reach the project.
 
 ## Decisions
 
@@ -35,5 +35,5 @@ The menus use Electron's grouping, order and text. Inserting replaces the select
 ## Constitution and license review
 
 - The JavaScript console keeps its bounded runtime without modules or host services. The bindings are plain data.
-- Python and Clojure keep their existing permission.
+- All three consoles keep the existing script permission prompt.
 - Menu tables come from existing project sources. No manual text is copied. No dependency, asset or C++ source changes.

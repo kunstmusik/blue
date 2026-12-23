@@ -5,12 +5,13 @@ GPUI's OSC and MCP controls forget their port and offer MCP clients only two rea
 ## What Changes
 
 - Add an OSC setting that is off by default. While it is on, OSC starts with the application and accepts messages from other computers.
+- Add the same on and off setting for MCP. While it is on, MCP starts with the application, on this computer only.
 - Remember the preferred OSC and MCP ports. Use the next free port when the MCP port is taken and show which one is in use.
 - Add the read-only MCP tools `get_instrument` and `generate_csd`.
 - Add Electron's read-only project resources.
 - Copy a ready client configuration for the clients that Electron supports.
 
-The project owner approved the OSC setting, its start with the application and access from other computers on 2026-12-23. MCP keeps its manual start for one project on this computer. A saved MCP credential needs a new dependency and stays open. Project changes and playback control through MCP follow in `add-mcp-editing-and-playback`.
+The project owner approved the OSC setting, its start with the application and access from other computers on 2026-12-23. On the same day the owner asked for the same setting for MCP: saved, and starting with the application while it is on. Project changes and playback control through MCP follow in `add-mcp-editing-and-playback`.
 
 ## Capabilities
 

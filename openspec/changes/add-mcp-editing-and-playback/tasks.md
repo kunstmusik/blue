@@ -7,6 +7,7 @@
 
 - [ ] 2.1 Add the four editing tools as undoable operations.
 - [ ] 2.2 Add `transport_play` and `transport_stop`.
+- [ ] 2.3 Add `render_to_disk` for new files only.
 
 ## Delivery
 

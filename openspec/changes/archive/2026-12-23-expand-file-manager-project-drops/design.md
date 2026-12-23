@@ -28,7 +28,7 @@ A dropped `.blue` file opens through the existing Open path in its own window wi
 - A second drop or file pick on the same surface cancels the first without an alert. The newer gesture is the visible intent.
 - The Track instrument control has the same button role and focus behavior as the M, S and N header buttons. Electron's Edit, Use New Instrument, Cut, Copy and MIDI focus on click remain unported.
 - One process-wide lock covers media folder and temporary file creation and folder cleanup, but not the copy. A published recording leaves no folder cleanup, so dropping its import never takes the lock. Cleanup removes a folder only if it is still the one the import created. An empty folder can remain when two imports share it and both are refused.
-- A recording dropped on an occupied bin replaces it without a prompt, as Electron does. Other GPUI bin drags prompt. The owner should confirm which is wanted.
+- A recording dropped on an occupied bin replaces it without a prompt, as Electron does. The owner confirmed this on 2026-12-23: replace at once and rely on Undo.
 - Folders that a cancelled, stale or refused import created are removed when empty. This also applies to the file picker.
 - `.blueObject` and `.xml` are read as sound objects, `.xml` and `.effect` as effects.
 - Drops on Score views that have no placement target, and on the welcome window, are ignored.

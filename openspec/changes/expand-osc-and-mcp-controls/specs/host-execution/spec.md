@@ -2,7 +2,7 @@
 
 ### Requirement: Read-only MCP inspection
 
-An authorized MCP client SHALL be able to read an instrument, generate a CSD and read project resources of the selected project without changing it.
+An authorized MCP client SHALL be able to read an instrument, generate a CSD and read project resources of the active project without changing it.
 
 #### Scenario: Read an instrument
 
