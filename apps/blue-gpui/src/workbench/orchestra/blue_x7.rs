@@ -4,7 +4,7 @@ mod algorithm;
 mod envelope;
 mod sysex;
 
-use super::{BeginField, FieldKind, Orchestra, code_frame, menu::Scope};
+use super::{BeginField, FieldKind, Orchestra, code_frame, code_repository, menu::Scope};
 use crate::{
     project::{Command, InstrumentTab, ProjectEditor},
     style::{palette, unit},
@@ -605,11 +605,25 @@ impl View<'_, '_> {
             div().flex().flex_col().gap(unit(6.)).flex_1().min_h_0()
                 .child(label("Post-processing code executed after the FM orchestra (e.g. mixer output, panning, effects):"))
                 .children(self.orchestra.project.read(self.cx).instrument_editor(InstrumentTab::Body)
-                    .map(|input| code_frame().py(unit(8.)).child(
-                        self.orchestra.viewport.element_with(input, "Csound Post Code", |editor| {
-                            editor.appearance(false).bg(rgb(super::EDITOR_FILL)).line_height(unit(18.2))
-                        }).debug_selector(|| "bluex7-post-code".into()),
-                    ))),
+                    .map(|input| {
+                        let source = input.clone();
+                        let target = self.target.id.clone();
+                        code_frame()
+                            .py(unit(8.))
+                            .on_action(self.cx.listener(
+                                move |this, action: &code_repository::InsertSnippet, window, cx| {
+                                    if action.matches(&source, window, cx) {
+                                        this.choose_snippet(action, &source, InstrumentTab::Body, &target, window, cx);
+                                    }
+                                },
+                            ))
+                            .child(
+                                self.orchestra.viewport.element_with(input, "Csound Post Code", |editor| {
+                                    let editor = editor.appearance(false).bg(rgb(super::EDITOR_FILL)).line_height(unit(18.2));
+                                    code_repository::offer(editor, input)
+                                }).debug_selector(|| "bluex7-post-code".into()),
+                            )
+                    })),
         )
     }
 

@@ -3,6 +3,7 @@
 mod blue_live;
 #[cfg(feature = "code-repository")]
 pub mod code_repository;
+mod console_bindings;
 pub mod engine;
 pub mod file_manager;
 mod java;
@@ -23,6 +24,7 @@ use blue_data::project::{
     PreparedClipScore, ProjectDocument, RenderCsdResult,
 };
 pub use blue_live::{BlueLiveWorker, prepare_blue_live_trigger};
+pub use console_bindings::ConsoleBindings;
 pub use java::{
     ConsoleEvaluation, ConsoleLanguage, JAVA_DISABLED, JavaConfig, JavaConsole, find_java,
     test_python_instrument, test_score_object,

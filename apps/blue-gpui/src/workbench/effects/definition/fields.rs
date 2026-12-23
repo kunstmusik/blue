@@ -1,11 +1,13 @@
 //! The dialog fields own transient input buffers. Only the dialog owner can
 //! turn an accepted definition and the staged widget changes into a command.
+use crate::workbench::code_repository;
 use crate::{
     csound,
     style::{palette, unit},
     workbench::{bsb::BsbSurface, opcodes::OpcodePanel},
 };
 use blue_data::project::{EffectEdit, EffectSnapshot};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme, Icon, IconName, Sizable, Size as InputSize,
@@ -481,7 +483,28 @@ impl Fields {
             )
     }
 
-    fn body(&self, cx: &App) -> Div {
+    fn choose_snippet(
+        fields: &WeakEntity<Self>,
+        action: &code_repository::InsertSnippet,
+        code: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let fields = fields.clone();
+        code_repository::choose(
+            action,
+            code,
+            move |_, cx| {
+                fields
+                    .upgrade()
+                    .is_some_and(|fields| fields.read(cx).tab == Tab::Code)
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn body(&self, cx: &Context<Self>) -> Div {
         let body = div().flex().flex_col().flex_1().min_h_0().overflow_hidden();
         match self.tab {
             Tab::Interface => body.child(self.surface.clone()),
@@ -491,11 +514,21 @@ impl Fields {
                         .italic()
                         .border_b_1(),
                 )
-                .child(editor(
-                    &self.code,
-                    "effect-definition-code",
-                    "Effect code editor",
-                ))
+                .child(
+                    editor(
+                        &self.code,
+                        "effect-definition-code",
+                        "Effect code editor",
+                        true,
+                    )
+                    .on_action({
+                        let fields = cx.weak_entity();
+                        let code = self.code.clone();
+                        move |action: &code_repository::InsertSnippet, window, cx| {
+                            Self::choose_snippet(&fields, action, &code, window, cx);
+                        }
+                    }),
+                )
                 .child(
                     code_label("effect-definition-xout", self.xout.clone(), cx)
                         .font_weight(FontWeight::BOLD)
@@ -508,6 +541,7 @@ impl Fields {
                 &self.comments,
                 "effect-definition-comments",
                 "Effect comments editor",
+                false,
             )),
         }
     }
@@ -734,7 +768,7 @@ fn code_label(id: &'static str, text: SharedString, cx: &App) -> Stateful<Div> {
         .child(text)
 }
 
-fn editor(input: &Entity<EditorState>, id: &'static str, label: &'static str) -> Div {
+fn editor(input: &Entity<EditorState>, id: &'static str, label: &'static str, csound: bool) -> Div {
     div()
         .debug_selector(move || id.into())
         .flex_1()
@@ -753,7 +787,8 @@ fn editor(input: &Entity<EditorState>, id: &'static str, label: &'static str) ->
                 .bg(rgb(EDITOR_FILL))
                 .text_size(unit(13.))
                 .line_height(unit(18.2))
-                .gutter_style(GutterStyle::default().with_gap(unit(12.))),
+                .gutter_style(GutterStyle::default().with_gap(unit(12.)))
+                .when(csound, |editor| code_repository::offer(editor, input)),
         )
 }
 

@@ -719,3 +719,16 @@ fn csound_caret_help_uses_focused_project_udo_without_changing_the_draft(cx: &mu
     assert_eq!(workspace.visible(cx), "if kA<AdjustLevel(kA) then");
     assert_eq!(workspace.state(cx), before);
 }
+
+#[gpui::test]
+fn a_blue_menu_row_reaches_the_udo_code_editor(cx: &mut TestAppContext) {
+    let (workspace, mut view) = Workspace::open(cx);
+    click(&mut view, "opcode-row-0");
+    click(&mut view, "opcode-code-editor");
+    crate::workbench::code_repository::tests::blue_row_round_trip(&mut view);
+    let inserted = workspace.visible(cx);
+    assert!(inserted.starts_with("<INSTR_ID>"));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx).opcodes[0].code, inserted);
+}

@@ -1613,3 +1613,17 @@ Limits: a nested Score object and a project library definition still reject an e
 Two rounds of independent Opus 5.6 review found that clips with an external tuning could not be copied within a project, two main requirements without a delta, and lost or weak tests. All were fixed with tests that fail without the fix. The last round found one inaccurate design sentence, which was corrected.
 
 `pnpm rust:ui:verify` passed 1,500 tests with 104 ignored. `pnpm rust:verify` passed 1,225 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed.
+
+## Console project data and Blue insertion menus
+
+`expand-repl-bindings-and-csound-tools` gives the JavaScript, Python and Clojure consoles Electron's `blueData`, `blueProject` and `blueProjectDir`, rebuilt from the committed project for every command. Data over 4 MiB is refused and the command stays in the input. The [comparison and its limits](../host-execution/evidence.md#project-data-in-consoles) are with the host evidence.
+
+The code context menu gains Blue Variables and Blue Opcodes in Global Orchestra, Global Score, Tables, instrument, UDO, effect, BlueX7 and Blue Live code. A row replaces the selection in one undo step. A menu that was opened before the text, the selection or the project changed does nothing.
+
+The operating system draws this menu, so no off-screen screenshot can show it and no test opens it. The change stays open until matched screenshots are taken from the running application. A test compares labels, order and inserted text with `csound-editor-menu.ts`, and others run the row's action in each editor.
+
+Limits: Machine code, External objects, the snippet editor and read-only generated views do not have the menu. In a dialog the two Code Repository rows are missing. Open Manual and the Opcodes menu wait in `add-csound-opcode-catalog` for a decision about the terms of the opcode data.
+
+Two rounds of independent Opus 5.6 review found an empty `blueProjectDir` for examples and imports, a Global Score menu without Blue Opcodes, missing editors and a size check that ran late. All were fixed. The last round found two gaps in the design text, which were corrected.
+
+`pnpm rust:ui:verify` passed 1,512 tests with 104 ignored. `pnpm rust:verify` passed 1,228 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. The opt-in Java tests and `pnpm test:governance` passed. `serde_json` now uses its `raw_value` feature. No dependency, asset or C++ source changed.

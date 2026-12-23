@@ -1,12 +1,13 @@
 use super::{OpcodeField, OpcodeOwner, OpcodePanel, OpcodeTab, transfer::Transfer};
 use crate::style::{palette, unit};
+use crate::workbench::code_repository;
 use crate::workbench::file_manager::FileDrag;
 use blue_data::project::ProjectOpcodeSnapshot;
 use gpui_kit::{
     base::{Tab, Tabs},
     component::{
         ActiveTheme,
-        input::{Copy, Cut, Editor, GutterStyle, Paste, Textarea, TextareaState},
+        input::{Copy, Cut, Editor, EditorState, GutterStyle, Paste, Textarea, TextareaState},
     },
     prelude::FluentBuilder,
     *,
@@ -421,6 +422,15 @@ impl OpcodePanel {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(EDITOR_FILL))
                     .py(unit(8.))
+                    .when(code, |frame| {
+                        let source = editor.clone();
+                        let panel = cx.weak_entity();
+                        frame.on_action(
+                            move |action: &code_repository::InsertSnippet, window, cx| {
+                                Self::choose_snippet(&panel, action, &source, window, cx);
+                            },
+                        )
+                    })
                     .child(
                         Editor::new(&editor)
                             .aria_label(editor_label)
@@ -432,13 +442,50 @@ impl OpcodePanel {
                             .bg(rgb(EDITOR_FILL))
                             .when_else(
                                 code,
-                                |editor| {
-                                    editor.gutter_style(GutterStyle::default().with_gap(unit(16.)))
+                                |input| {
+                                    code_repository::offer(input, &editor).gutter_style(
+                                        GutterStyle::default().with_gap(unit(16.)),
+                                    )
                                 },
                                 |editor| editor.font_family(cx.theme().font_family.clone()),
                             ),
                     ),
             )
+    }
+
+    fn choose_snippet(
+        panel: &WeakEntity<Self>,
+        action: &code_repository::InsertSnippet,
+        source: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(revision) = panel.upgrade().map(|panel| panel.read(cx).revision(cx)) else {
+            return;
+        };
+        let panel = panel.clone();
+        let id = source.entity_id();
+        code_repository::choose(
+            action,
+            source,
+            move |window, cx| {
+                let Some(panel) = panel.upgrade() else {
+                    return false;
+                };
+                let panel = panel.read(cx);
+                !panel.project.read(cx).prompt_active()
+                    && panel.tab == OpcodeTab::Code
+                    && panel
+                        .buffers
+                        .as_ref()
+                        .is_some_and(|buffers| buffers.code.entity_id() == id)
+                    && panel.revision(cx) == revision
+                    && panel.accepts_editor_commands(cx)
+                    && panel.owns_window(window, cx)
+            },
+            window,
+            cx,
+        );
     }
 
     fn tabs(&self, cx: &Context<Self>) -> Tabs {

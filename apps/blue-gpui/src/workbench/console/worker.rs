@@ -1,4 +1,4 @@
-use blue_host::{ConsoleEvaluation, ConsoleLanguage, JavaConfig, JavaConsole};
+use blue_host::{ConsoleBindings, ConsoleEvaluation, ConsoleLanguage, JavaConfig, JavaConsole};
 use std::{
     sync::{
         Arc,
@@ -11,6 +11,7 @@ use std::{
 pub(super) type Evaluation = Result<ConsoleEvaluation, String>;
 struct Request {
     code: String,
+    bindings: ConsoleBindings,
     reply: SyncSender<Evaluation>,
 }
 
@@ -30,11 +31,17 @@ impl Worker {
             .name("blue-console".into())
             .spawn(move || {
                 let mut session = None;
-                for Request { code, reply } in queue {
+                for Request {
+                    code,
+                    bindings,
+                    reply,
+                } in queue
+                {
                     if ticket.load(Ordering::Acquire) {
                         break;
                     }
-                    let result = evaluate(&mut session, language, &config, &ticket, &code);
+                    let result =
+                        evaluate(&mut session, language, &config, &ticket, &code, &bindings);
                     let failed = result.is_err();
                     if failed {
                         // Reap a failed transport before reporting it and
@@ -50,10 +57,18 @@ impl Worker {
         Ok(Self { requests, cancel })
     }
 
-    pub(super) fn submit(&self, code: String) -> Result<Receiver<Evaluation>, String> {
+    pub(super) fn submit(
+        &self,
+        code: String,
+        bindings: ConsoleBindings,
+    ) -> Result<Receiver<Evaluation>, String> {
         let (reply, response) = mpsc::sync_channel(1);
         self.requests
-            .try_send(Request { code, reply })
+            .try_send(Request {
+                code,
+                bindings,
+                reply,
+            })
             .map_err(|_| "The console worker cannot accept a command".to_owned())?;
         Ok(response)
     }
@@ -72,10 +87,11 @@ fn evaluate(
     config: &JavaConfig,
     ticket: &Arc<AtomicBool>,
     code: &str,
+    bindings: &ConsoleBindings,
 ) -> Evaluation {
     let session = match session {
         Some(session) => session,
         None => session.insert(JavaConsole::start(language, config, ticket.clone())?),
     };
-    session.evaluate(code)
+    session.evaluate(code, Some(bindings))
 }

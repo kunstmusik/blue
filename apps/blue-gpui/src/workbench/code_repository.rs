@@ -7,7 +7,7 @@ mod tree;
 mod view;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::workbench) mod tests;
 
 use crate::{
     csound,

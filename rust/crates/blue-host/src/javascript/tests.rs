@@ -9,7 +9,7 @@ fn granted() -> Options {
 
 fn evaluation(console: &JavaScriptConsole, code: &str) -> Result<crate::ConsoleEvaluation, String> {
     console
-        .submit(code.into())?
+        .submit(code.into(), None)?
         .recv_timeout(Duration::from_secs(3))
         .expect("console response")
 }
@@ -103,7 +103,7 @@ fn javascript_bounds_code_results_messages_memory_and_stack() {
             .contains("source exceeds")
     );
     let console = JavaScriptConsole::start(&options).unwrap();
-    assert!(console.submit(too_long).is_err());
+    assert!(console.submit(too_long, None).is_err());
     assert!(
         test_javascript_instrument("instrument = 'x'.repeat(1048577)".into(), &options)
             .unwrap_err()
@@ -155,7 +155,7 @@ fn deadline_covers_guest_result_conversion_and_cancellation_retires_work() {
 
     let within_deadline = granted();
     let console = JavaScriptConsole::start(&within_deadline).unwrap();
-    let response = console.submit("while (true) {}".into()).unwrap();
+    let response = console.submit("while (true) {}".into(), None).unwrap();
     within_deadline.cancelled.store(true, Ordering::Release);
     assert_eq!(
         response
@@ -164,11 +164,11 @@ fn deadline_covers_guest_result_conversion_and_cancellation_retires_work() {
             .unwrap_err(),
         "JavaScript cancelled"
     );
-    assert!(console.submit("7".into()).is_err());
+    assert!(console.submit("7".into(), None).is_err());
 
     let live_options = granted();
     let console = JavaScriptConsole::start(&live_options).unwrap();
-    let response = console.submit("while (true) {}".into()).unwrap();
+    let response = console.submit("while (true) {}".into(), None).unwrap();
     drop(console);
     assert!(!live_options.cancelled.load(Ordering::Acquire));
     assert_eq!(
@@ -312,4 +312,63 @@ fn javascript_machine_test_requires_a_grant_and_keeps_the_private_voice_local() 
     }
     assert_eq!(document.project().unwrap().save_xml(), before);
     assert_eq!(document.revision(), 0);
+}
+
+#[test]
+fn project_text_reaches_the_console_as_data() {
+    let hostile = "\"}); globalThis.pwned = 1; ({x:\" ' ` ${globalThis.pwned = 2} \\ \u{2028}";
+    let escaped = hostile.replace('&', "&amp;").replace('<', "&lt;");
+    let xml = include_str!("../../../../fixtures/sine.blue").replace(
+        "</blueData>",
+        &format!(
+            "<scratchPadData><scratchText>{escaped}</scratchText></scratchPadData></blueData>"
+        ),
+    );
+    let mut document = blue_data::project::ProjectDocument::default();
+    assert!(document.load_xml(&xml, "hostile", "test").ok);
+    let console = JavaScriptConsole::start(&granted()).unwrap();
+    let read = |code: &str| {
+        let bindings = crate::ConsoleBindings::new(&document, None, None).unwrap();
+        console
+            .submit(code.into(), Some(bindings))
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap()
+    };
+    // A guest replacement of the parser does not see the next copy.
+    read("JSON.parse = () => 'replaced'; blueData.scratchPad.text = 'changed'; 1");
+    assert_eq!(read("blueData.scratchPad.text"), hostile);
+    assert_eq!(read("typeof globalThis.pwned"), "undefined");
+    assert_eq!(read("[blueData.filePath, blueProjectDir].join('|')"), "|");
+}
+
+#[test]
+fn a_user_variable_survives_a_command_that_carries_bindings() {
+    let mut document = blue_data::project::ProjectDocument::default();
+    assert!(
+        document
+            .load_xml(
+                include_str!("../../../../fixtures/sine.blue"),
+                "kept",
+                "test"
+            )
+            .ok
+    );
+    let console = JavaScriptConsole::start(&granted()).unwrap();
+    let read = |code: &str| {
+        let bindings = crate::ConsoleBindings::new(&document, None, None).unwrap();
+        console
+            .submit(code.into(), Some(bindings))
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap()
+    };
+    read("var kept = 7; globalThis.also = 'yes'; let lexical = 1");
+    assert_eq!(read("[kept, also, lexical].join()"), "7,yes,1");
 }

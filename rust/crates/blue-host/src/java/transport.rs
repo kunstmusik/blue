@@ -1,6 +1,7 @@
 //! One serial stream per trusted compilation or console. Blocking pipe I/O runs off the
 //! owning thread so cancellation can always kill and reap a wedged helper.
 use super::JavaConfig;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -228,7 +229,7 @@ impl Helper {
     pub(super) fn call_with_output(
         &mut self,
         method: &str,
-        params: Value,
+        params: impl Serialize,
     ) -> Result<Reply, String> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("Java request cancelled".into());
@@ -236,9 +237,21 @@ impl Helper {
         let deadline = Instant::now() + self.timeout;
         let id = self.next.to_string();
         self.next += 1;
-        let mut bytes = serde_json::to_vec(
-            &json!({"id":id,"method":method,"params":params,"authToken":self.token}),
-        )
+        // Serialized directly: a `Value` would reorder the keys of `params`.
+        #[derive(Serialize)]
+        struct Request<'a, P> {
+            id: &'a str,
+            method: &'a str,
+            params: P,
+            #[serde(rename = "authToken")]
+            token: &'a str,
+        }
+        let mut bytes = serde_json::to_vec(&Request {
+            id: &id,
+            method,
+            params,
+            token: &self.token,
+        })
         .map_err(|e| e.to_string())?;
         if bytes.len() > MAX_FRAME {
             return Err("Java request exceeds 8 MiB".into());

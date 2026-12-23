@@ -1,6 +1,9 @@
 use super::{Console, ConsoleWorker, HISTORY_LIMIT, History, Kind, Language};
-use crate::project::ProjectEditor;
+use crate::project::{Grant, ProjectEditor, ProjectSession};
 use crate::test_support::{SINE, init};
+use blue_data::project::ScriptKind;
+use blue_data::project::{ProjectOperation, ProjectPropertiesEdit};
+use blue_host::ConsoleBindings;
 use gpui_kit as gpui;
 use gpui_kit::{
     AppContext as _, ClipboardItem, Entity, Focusable as _, Modifiers, TestAppContext,
@@ -120,7 +123,7 @@ fn withdrawing_retires_the_interpreter_and_keeps_the_text(cx: &mut TestAppContex
     frame.update(|_, cx| {
         let project = console.read(cx).project.clone();
         project.update(cx, |project, cx| {
-            project.withdraw(blue_data::project::ScriptKind::JavaScript);
+            project.withdraw(ScriptKind::JavaScript);
             cx.notify();
         });
     });
@@ -437,4 +440,190 @@ fn repeated_console_retirement_rejects_every_stale_reply(cx: &mut TestAppContext
         std::fs::read_to_string(directory.path().join("console.blue")).unwrap(),
         SINE
     );
+}
+
+fn commit_title(
+    project: &Entity<ProjectEditor>,
+    frame: &mut VisualTestContext,
+    title: &'static str,
+) {
+    frame.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            project.reset_draft(window, cx);
+            let patch = project
+                .history()
+                .unwrap()
+                .document()
+                .project_properties_patch(ProjectPropertiesEdit {
+                    title: Some(title.into()),
+                    ..Default::default()
+                });
+            let operation = ProjectOperation::ProjectProperties(patch);
+            assert!(project.command(operation.into(), |_| {}, window, cx));
+        });
+    });
+    frame.run_until_parked();
+}
+
+fn evaluate(console: &Entity<Console>, frame: &mut VisualTestContext, code: &str) -> String {
+    submit_javascript(console, frame, code);
+    wait_for_javascript(console, frame);
+    frame.update(|_, cx| {
+        let (kind, line) = console.read(cx).transcript.back().unwrap();
+        assert!(matches!(kind, Kind::Output), "{line}");
+        line.to_string()
+    })
+}
+
+#[gpui::test]
+fn each_evaluation_reads_a_new_copy_of_the_committed_project(cx: &mut TestAppContext) {
+    let (directory, console, mut frame) = open_console(cx, Language::JavaScript, false, true);
+    let project = frame.update(|_, cx| console.read(cx).project.clone());
+    let title = "blueData.projectProperties.title";
+    commit_title(&project, &mut frame, "First title");
+    assert_eq!(evaluate(&console, &mut frame, title), "First title");
+    assert_eq!(
+        evaluate(&console, &mut frame, "blueProjectDir"),
+        format!(
+            "{}{}",
+            directory.path().display(),
+            std::path::MAIN_SEPARATOR
+        )
+    );
+    let state = |frame: &mut VisualTestContext| {
+        frame.update(|_, cx| {
+            let history = project.read(cx).history().unwrap();
+            (history.document().revision(), history.dirty())
+        })
+    };
+    let before = state(&mut frame);
+    assert_eq!(
+        evaluate(
+            &console,
+            &mut frame,
+            "blueData.projectProperties.title = 'Changed'; blueData.projectProperties.title"
+        ),
+        "Changed"
+    );
+    assert_eq!(evaluate(&console, &mut frame, title), "First title");
+    assert_eq!(state(&mut frame), before);
+    commit_title(&project, &mut frame, "Second title");
+    assert_eq!(evaluate(&console, &mut frame, title), "Second title");
+}
+
+#[gpui::test]
+fn a_project_over_the_data_limit_is_refused_and_keeps_the_command(cx: &mut TestAppContext) {
+    let (directory, console, mut frame) = open_console(cx, Language::JavaScript, false, true);
+    let path = directory.path().join("console.blue");
+    let large = SINE.replace(
+        "</blueData>",
+        &format!(
+            "<scratchPadData><scratchText>{}</scratchText></scratchPadData></blueData>",
+            "a".repeat(4 * 1024 * 1024)
+        ),
+    );
+    std::fs::write(&path, large).unwrap();
+    frame.update(|_, cx| {
+        let project = console.read(cx).project.clone();
+        project.update(cx, |project, cx| {
+            *project = ProjectEditor::with_runtime(path, true, None, None).with_javascript();
+            cx.notify();
+        });
+    });
+    frame.run_until_parked();
+    frame.update(|window, cx| {
+        console.update(cx, |view, cx| {
+            view.input
+                .update(cx, |input, cx| input.set_value("1 + 1", window, cx));
+            view.submit(window, cx);
+            assert!(!view.busy && view.worker.is_none());
+            assert_eq!(view.input.read(cx).text().to_string(), "1 + 1");
+            let (kind, line) = view.transcript.back().unwrap();
+            assert!(
+                matches!(kind, Kind::Error) && line.contains("4 MiB"),
+                "{line}"
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn a_reply_that_arrives_after_the_project_changed_is_discarded(cx: &mut TestAppContext) {
+    let (directory, console, mut frame) = open_console(cx, Language::JavaScript, false, true);
+    let path = directory.path().join("console.blue");
+    submit_javascript(&console, &mut frame, "'earlier project'");
+    wait_for_the_reply_to_be_sent(&console, &mut frame);
+    frame.update(|_, cx| {
+        let project = console.read(cx).project.clone();
+        project.update(cx, |project, cx| {
+            *project = ProjectEditor::with_runtime(path, true, None, None).with_javascript();
+            cx.notify();
+        });
+    });
+    frame.executor().advance_clock(Duration::from_millis(100));
+    frame.run_until_parked();
+    frame.update(|_, cx| {
+        let view = console.read(cx);
+        assert!(!view.busy && view.worker.is_none());
+        assert!(!rendered_commands(view));
+    });
+}
+
+/// The worker answers in order, so once a second command is answered the first
+/// reply is waiting. The interface has not read it: the test clock stands still.
+fn wait_for_the_reply_to_be_sent(console: &Entity<Console>, frame: &mut VisualTestContext) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let response = loop {
+        let sent = frame.update(|_, cx| {
+            console.update(cx, |view, cx| {
+                let grant = view.scope.as_ref().unwrap().grant.clone().unwrap();
+                let project = view.project.read(cx);
+                let bindings = ConsoleBindings::new(project.document().unwrap(), None, None);
+                view.submit_to_worker(grant, "1".into(), bindings.unwrap())
+            })
+        });
+        // The queue holds one command, so it may still be full.
+        match sent {
+            Ok((_, response)) => break response,
+            Err(error) => assert!(Instant::now() < deadline, "{error}"),
+        }
+        thread::yield_now();
+    };
+    response
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_project_with_only_a_source_folder_still_names_it(cx: &mut TestAppContext) {
+    let (directory, console, mut frame) = open_console(cx, Language::JavaScript, false, true);
+    let folder = directory.path().to_path_buf();
+    let expected = format!(
+        "|{0}{1}|{0}|{0}",
+        folder.display(),
+        std::path::MAIN_SEPARATOR
+    );
+    for session in [
+        ProjectSession::from_source(SINE.into(), folder.clone()),
+        ProjectSession::from_example(SINE.into(), folder.clone(), folder.clone()),
+    ] {
+        frame.update(|_, cx| {
+            let project = console.read(cx).project.clone();
+            project.update(cx, |project, cx| {
+                *project = ProjectEditor::new(session.unwrap());
+                project.allow(ScriptKind::JavaScript, Grant::Once);
+                cx.notify();
+            });
+        });
+        frame.run_until_parked();
+        assert_eq!(
+            evaluate(
+                &console,
+                &mut frame,
+                "[blueData.filePath, blueProjectDir, blueData.projectDir, blueProject.projectDir].join('|')"
+            ),
+            expected
+        );
+    }
 }

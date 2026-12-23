@@ -49,6 +49,8 @@ fn blue_x7_authoring_publishes_original_assignment_through_history(cx: &mut Test
     cx.read(|cx| assert_eq!(fixed(project.read(cx), "operator.6.enabled"), 0));
 
     click(&mut view, "tab-csound");
+    click(&mut view, "bluex7-post-code");
+    crate::workbench::code_repository::tests::blue_row_round_trip(&mut view);
     const CODE: &str = "aout = aout * 0.5\nblueMixerOut aout, aout";
     view.update(|window, cx| {
         for (tab, text) in [

@@ -8,7 +8,7 @@ mod worker;
 
 use crate::project::ProjectEditor;
 use blue_data::project::ScriptKind;
-use blue_host::{ConsoleLanguage, JavaConfig, JavaScriptConsole, Options};
+use blue_host::{ConsoleBindings, ConsoleLanguage, JavaConfig, JavaScriptConsole, Options};
 use gpui_kit::{
     component::{
         WindowExt,
@@ -119,10 +119,14 @@ impl ConsoleWorker {
         }
     }
 
-    fn submit(&self, code: String) -> Result<Receiver<Evaluation>, String> {
+    fn submit(
+        &self,
+        code: String,
+        bindings: ConsoleBindings,
+    ) -> Result<Receiver<Evaluation>, String> {
         match self {
-            Self::Java(worker) => worker.submit(code),
-            Self::JavaScript { runtime, .. } => runtime.submit(code),
+            Self::Java(worker) => worker.submit(code, bindings),
+            Self::JavaScript { runtime, .. } => runtime.submit(code, Some(bindings)),
         }
     }
 }
@@ -439,7 +443,23 @@ impl Console {
         let Some(grant) = self.scope.as_ref().and_then(|scope| scope.grant.clone()) else {
             return;
         };
-        let response = self.submit_to_worker(grant, code.clone());
+        // The committed project, read again for every command.
+        let project = self.project.read(cx);
+        let bindings = project
+            .document()
+            .ok_or_else(|| "No project loaded.".to_owned())
+            .and_then(|document| {
+                ConsoleBindings::new(document, project.path(), project.directory())
+            });
+        let bindings = match bindings {
+            Ok(bindings) => bindings,
+            Err(error) => {
+                self.push(Kind::Error, &error);
+                cx.notify();
+                return;
+            }
+        };
+        let response = self.submit_to_worker(grant, code.clone(), bindings);
         let (ticket, response) = match response {
             Ok(request) => request,
             Err(error) => {
@@ -480,12 +500,13 @@ impl Console {
         &mut self,
         grant: Grant,
         code: String,
+        bindings: ConsoleBindings,
     ) -> Result<(Arc<AtomicBool>, Receiver<Evaluation>), String> {
         let worker = match &mut self.worker {
             Some(worker) => worker,
             slot @ None => slot.insert(ConsoleWorker::start(grant)?),
         };
-        Ok((Arc::clone(worker.ticket()), worker.submit(code)?))
+        Ok((Arc::clone(worker.ticket()), worker.submit(code, bindings)?))
     }
 
     fn complete(&mut self, ticket: &Arc<AtomicBool>, result: Evaluation, cx: &mut Context<Self>) {

@@ -730,3 +730,20 @@ fn definition_window_stages_line_edits(cx: &mut TestAppContext) {
     assert_eq!(shape.x, 151);
     assert_history(cx, &project, true, Some(EDIT));
 }
+
+#[gpui::test]
+fn a_blue_menu_row_stages_in_the_effect_code_until_ok(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx);
+    let pre = mixer(cx, &project).channels[2].pre[0].id.clone();
+    let original = effect(cx, &project, &pre);
+    open_definition(&mut view, PRE_GAIN);
+    click(&mut view, "effect-definition-tab-code");
+    click(&mut view, "effect-definition-code");
+    crate::workbench::code_repository::tests::blue_row_round_trip(&mut view);
+    assert_eq!(effect(cx, &project, &pre), original);
+    click(&mut view, OK);
+    assert_eq!(
+        effect(cx, &project, &pre).code,
+        format!("<INSTR_ID>{}", original.code)
+    );
+}

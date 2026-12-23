@@ -486,3 +486,169 @@ fn without_desktop_frames_the_dialog_stays_below_the_title_bar(cx: &mut TestAppC
     view.run_until_parked();
     crate::window_frame::tests::assert_dialog_stays_below_the_bar(&mut view);
 }
+
+/// Choose a Blue menu row, as the native menu does with its action.
+fn choose_blue(
+    view: &mut VisualTestContext,
+    input: &gpui::Entity<gpui::component::input::EditorState>,
+    text: &'static str,
+) {
+    view.update(|window, cx| {
+        let mut action = super::InsertSnippet::new(input, window, cx);
+        action.blue = Some(text);
+        window.dispatch_action(Box::new(action), cx);
+    });
+    view.run_until_parked();
+}
+
+fn value(
+    view: &mut VisualTestContext,
+    input: &gpui::Entity<gpui::component::input::EditorState>,
+) -> String {
+    view.update(|_, cx| input.read(cx).value().to_string())
+}
+
+#[gpui::test]
+fn a_blue_menu_row_replaces_the_selection_in_one_undo_step(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let input = orchestra_source(&mut view, &shell);
+    let original = value(&mut view, &input);
+    choose_blue(&mut view, &input, "<INSTR_ID>");
+    view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+    assert_eq!(
+        value(&mut view, &input),
+        format!("{}<INSTR_ID>{}", &original[..8], &original[10..])
+    );
+    // The caret follows the inserted text.
+    let end = 8 + "<INSTR_ID>".len();
+    view.update(|_, cx| assert_eq!(input.read(cx).selected_range(), end..end));
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui::base::input::Undo), cx);
+    });
+    view.run_until_parked();
+    assert_eq!(value(&mut view, &input), original);
+}
+
+#[gpui::test]
+fn a_blue_menu_row_reaches_the_global_score_editor(cx: &mut TestAppContext) {
+    use super::super::{PanelKey, Playback};
+    use gpui_kit::Focusable;
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    view.simulate_keystrokes(PanelKey::GlobalScore.shortcut().unwrap());
+    view.run_until_parked();
+    let input = view.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let input = project
+            .read(cx)
+            .project_code_editor(blue_data::project::ProjectCodeField::GlobalScore)
+            .unwrap()
+            .clone();
+        input.update(cx, |input, cx| {
+            input.set_value("old", window, cx);
+            input.set_selected_range(0..3, cx);
+            input.focus_handle(cx).focus(window, cx);
+        });
+        input
+    });
+    view.run_until_parked();
+    choose_blue(&mut view, &input, "<TOTAL_DUR>");
+    assert_eq!(value(&mut view, &input), "<TOTAL_DUR>");
+    // A menu that stayed open while the text changed inserts nothing.
+    view.update(|window, cx| {
+        let mut action = super::InsertSnippet::new(&input, window, cx);
+        action.blue = Some("<INSTR_ID>");
+        input.update(cx, |input, cx| input.set_value("newer", window, cx));
+        window.dispatch_action(Box::new(action), cx);
+    });
+    view.run_until_parked();
+    assert_eq!(value(&mut view, &input), "newer");
+}
+
+#[gpui::test]
+fn a_blue_menu_row_cannot_change_a_read_only_editor(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let input = orchestra_source(&mut view, &shell);
+    let original = value(&mut view, &input);
+    // No offering editor is read-only, so make this one read-only for the
+    // one update that runs the row, before its next frame restores it.
+    view.update(|window, cx| {
+        input.update(cx, |input, cx| input.set_readonly(true, cx));
+        let mut action = super::InsertSnippet::new(&input, window, cx);
+        action.blue = Some("<INSTR_ID>");
+        window.dispatch_action(Box::new(action), cx);
+    });
+    view.run_until_parked();
+    assert_eq!(value(&mut view, &input), original);
+}
+
+/// Insert a Blue row at the start of the focused code editor, undo it in one
+/// step, then insert it again for the caller to publish.
+pub(in crate::workbench) fn blue_row_round_trip(
+    view: &mut VisualTestContext,
+) -> gpui::Entity<gpui::component::input::EditorState> {
+    use gpui_kit::component::{WindowExt as _, input::AnyInputState};
+    let input = view.update(|window, cx| {
+        let Some(AnyInputState::Editor(input)) = window.focused_input(cx) else {
+            panic!("no code editor has focus");
+        };
+        input.update(cx, |input, cx| input.set_selected_range(0..0, cx));
+        input
+    });
+    let original = value(view, &input);
+    let inserted = format!("<INSTR_ID>{original}");
+    choose_blue(view, &input, "<INSTR_ID>");
+    assert_eq!(value(view, &input), inserted);
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui::base::input::Undo), cx);
+    });
+    view.run_until_parked();
+    assert_eq!(value(view, &input), original);
+    view.update(|_, cx| input.update(cx, |input, cx| input.set_selected_range(0..0, cx)));
+    choose_blue(view, &input, "<INSTR_ID>");
+    assert_eq!(value(view, &input), inserted);
+    input
+}
+
+#[gpui::test]
+fn a_blue_menu_row_reaches_the_instrument_global_editors(cx: &mut TestAppContext) {
+    use super::super::Playback;
+    use crate::project::InstrumentTab;
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    orchestra_source(&mut view, &shell);
+    for (tab, selector) in [
+        (InstrumentTab::GlobalOrc, "instrument-global-orc"),
+        (InstrumentTab::GlobalSco, "instrument-global-sco"),
+    ] {
+        view.update(|window, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!("expected editable project");
+            };
+            let project = project.clone();
+            project.update(cx, |project, cx| {
+                project.set_instrument_tab(tab, window, cx)
+            });
+        });
+        view.run_until_parked();
+        let point = view.debug_bounds(selector).unwrap().center();
+        view.simulate_click(point, Modifiers::default());
+        view.run_until_parked();
+        blue_row_round_trip(&mut view);
+    }
+}
+
+#[test]
+fn repository_rows_follow_the_editor_and_leave_dialogs_alone() {
+    let rows = |editable, selected| {
+        super::insert::repository_rows(editable, selected, false)
+            .unwrap()
+            .map(|(label, disabled, _)| (label, disabled))
+    };
+    let add = "Add to Code Repository";
+    let insert = "Insert Code Repository Snippet…";
+    assert_eq!(rows(true, true), [(add, false), (insert, false)]);
+    assert_eq!(rows(true, false), [(add, true), (insert, false)]);
+    assert_eq!(rows(false, true), [(add, true), (insert, true)]);
+    assert!(super::insert::repository_rows(true, true, true).is_none());
+}

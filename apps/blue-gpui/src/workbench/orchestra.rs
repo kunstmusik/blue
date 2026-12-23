@@ -401,8 +401,12 @@ impl Orchestra {
         } else {
             EDITOR_FILL
         };
-        let snippet_menu = active == InstrumentTab::Body
-            && (builder || kind == "blue.orchestra.GenericInstrument");
+        // Electron gives these tabs the Csound menu; other bodies are not Csound.
+        let snippet_menu = match active {
+            InstrumentTab::Body => builder || kind == "blue.orchestra.GenericInstrument",
+            InstrumentTab::AlwaysOn | InstrumentTab::GlobalOrc | InstrumentTab::GlobalSco => true,
+            _ => false,
+        };
         let target = item.id.clone();
         let source = input.clone();
         div()
@@ -415,7 +419,7 @@ impl Orchestra {
                 view.on_action(cx.listener(
                     move |this, action: &code_repository::InsertSnippet, window, cx| {
                         if action.matches(&source, window, cx) {
-                            this.choose_snippet(action, &source, &target, window, cx);
+                            this.choose_snippet(action, &source, active, &target, window, cx);
                         }
                     },
                 ))
@@ -445,6 +449,7 @@ impl Orchestra {
         &self,
         action: &code_repository::InsertSnippet,
         source: &Entity<gpui_kit::component::input::EditorState>,
+        tab: InstrumentTab,
         target: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -453,6 +458,8 @@ impl Orchestra {
             return;
         };
         let revision = history.document().revision();
+        // A BlueX7 post code editor shows the body without its tab.
+        let shown = self.project.read(cx).instrument_tab();
         let project = self.project.downgrade();
         let owner = self.owner.clone();
         let id = source.entity_id();
@@ -467,9 +474,9 @@ impl Orchestra {
                 let project = project.read(cx);
                 !project.prompt_active()
                     && project.selected_instrument() == Some(target.as_str())
-                    && project.instrument_tab() == InstrumentTab::Body
+                    && project.instrument_tab() == shown
                     && project
-                        .instrument_editor(InstrumentTab::Body)
+                        .instrument_editor(tab)
                         .is_some_and(|editor| editor.entity_id() == id)
                     && project
                         .history()

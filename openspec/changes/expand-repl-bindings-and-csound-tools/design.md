@@ -6,31 +6,29 @@ Consoles run only with the script permission of `add-script-permission-prompt` a
 
 ### Read-only copy
 
-The desktop builds the binding data from the committed document at each evaluation. The host receives it as data and creates the objects in the runtime. Project text is never placed in source code. Changing a binding in a console has no effect on the project, as in Electron. Names, fields, nesting and the trailing separator of `blueProjectDir` match Electron, including an unsaved project.
+The desktop builds the binding data from the committed document at each evaluation. The host receives it as data and creates the objects in the runtime. Project text is never placed in source code. Changing a binding in a console has no effect on the project, as in Electron. Names, fields, nesting and the trailing separator of `blueProjectDir` match Electron, including an unsaved project. One case has no counterpart: Electron opens an example as a saved copy, while GPUI keeps an example or import without a file. GPUI then gives no `filePath` but still gives the source folder as `blueProjectDir`.
 
 The data has a size limit. Over the limit, evaluation is refused with a message instead of being cut. A result that belongs to an earlier project session is discarded.
 
 Consoles do not run Process on Load by themselves. This is an existing difference from Electron.
 
-### Open Manual
-
-The opcode at the caret is found with the lookup that completion uses. Its page opens through the same path as the existing manual command: the local book when it has the page, otherwise the public manual page in the browser. The address is built from known opcode names only, so editor text cannot form an arbitrary address. The entry is disabled when there is no known opcode.
-
 ### Insertion menus
 
 The menus use Electron's grouping, order and text. Inserting replaces the selection and is one undo step. The entries are absent in editors that are not Csound and disabled in read-only editors.
+
+Machine code, External objects, the snippet editor and the read-only generated views do not have the menu yet, unlike Electron. In a dialog only the Blue submenus appear, because the Code Repository chooser cannot open over a dialog.
 
 ## Electron UI reference
 
 - Source: `packages/blue-app/src/renderer/components/workbench/panels/editors/CsoundEditorContextMenu.tsx`
 - Revision: `fff17d9bf`
-- Capture baseline: the context menu with one insertion submenu open, in the dark theme at 100% zoom.
+- Capture baseline: the context menu with the Blue Variables submenu open, in the dark theme at 100% zoom. The operating system draws this menu in GPUI, so its capture needs the running application.
 
 ## Testing
 
 - Differential test: one fixture project produces the same binding JSON in both applications.
 - Runtime tests: hostile project text stays data, changes do not reach the project, size limit, stale session.
-- Editor tests: opcode lookup, disabled states, insertion and undo.
+- Editor tests: disabled states, insertion and undo.
 
 ## Constitution and license review
 

@@ -1,9 +1,11 @@
 //! Insertion borrows one editor selection. Capture copies the selected text
 //! into a detached snippet draft.
 use super::{Content, Editor, open_in_mode};
+mod blue_menu;
 use gpui_kit::{
     self as gpui,
     base::input::InputHitArea,
+    component::WindowExt as _,
     component::input::{
         Editor as CodeInput, EditorState, InputEvent, Rope, default_context_menu,
         spelling_context_menu,
@@ -20,6 +22,8 @@ pub(in crate::workbench) struct InsertSnippet {
     selection: Range<usize>,
     text: Rope,
     pub(super) capture: bool,
+    /// Text of a Blue menu row. It replaces the selection without the chooser.
+    pub(super) blue: Option<&'static str>,
 }
 
 impl InsertSnippet {
@@ -30,6 +34,7 @@ impl InsertSnippet {
             selection: input.read(cx).selected_range(),
             text: input.read(cx).text().clone(),
             capture: false,
+            blue: None,
         }
     }
 
@@ -120,6 +125,20 @@ fn editable(input: &EditorState) -> bool {
     input.is_editable() && !input.is_composing() && input.selections().len() == 1
 }
 
+/// The Code Repository rows: label, disabled and whether the row captures. A
+/// dialog cannot open the chooser over itself, so its editors have none.
+pub(super) fn repository_rows(
+    editable: bool,
+    selected: bool,
+    in_dialog: bool,
+) -> Option<[(&'static str, bool, bool); 2]> {
+    (!in_dialog).then_some([
+        ("Add to Code Repository", !editable || !selected, true),
+        ("Insert Code Repository Snippet…", !editable, false),
+    ])
+}
+
+/// The Csound code menu.
 pub(in crate::workbench) fn offer(code: CodeInput, input: &Entity<EditorState>) -> CodeInput {
     let input = input.downgrade();
     code.context_menu(move |menu, window, cx| {
@@ -129,26 +148,28 @@ pub(in crate::workbench) fn offer(code: CodeInput, input: &Entity<EditorState>) 
         let state = input.read(cx);
         let misspelling = state.context_menu_misspelling(cx);
         let menu = spelling_context_menu(menu, misspelling.as_ref());
-        let menu = default_context_menu(menu, state.context_menu_capabilities());
+        let capabilities = state.context_menu_capabilities();
         if state
             .context_menu_hit()
             .is_some_and(|hit| matches!(hit.area, InputHitArea::Gutter { .. }))
         {
-            menu
+            default_context_menu(menu, capabilities)
         } else {
-            let mut capture = InsertSnippet::new(&input, window, cx);
-            capture.capture = true;
-            menu.separator()
-                .menu_with_disabled(
-                    "Add to Code Repository",
-                    !editable(state) || capture.selection.is_empty(),
-                    Box::new(capture),
-                )
-                .menu_with_disabled(
-                    "Insert Code Repository Snippet…",
-                    !editable(state),
-                    Box::new(InsertSnippet::new(&input, window, cx)),
-                )
+            let target = InsertSnippet::new(&input, window, cx);
+            let editable = editable(state);
+            let selected = !target.selection.is_empty();
+            let menu = blue_menu::offer(menu, target, editable).separator();
+            let mut menu = default_context_menu(menu, capabilities);
+            let in_dialog = window.has_active_dialog(cx);
+            if let Some(rows) = repository_rows(editable, selected, in_dialog) {
+                menu = menu.separator();
+                for (label, disabled, capture) in rows {
+                    let mut action = InsertSnippet::new(&input, window, cx);
+                    action.capture = capture;
+                    menu = menu.menu_with_disabled(label, disabled, Box::new(action));
+                }
+            }
+            menu
         }
     })
 }
@@ -161,6 +182,12 @@ pub(in crate::workbench) fn choose(
     cx: &mut App,
 ) {
     if !action.matches(input, window, cx) {
+        return;
+    }
+    if let Some(text) = action.blue {
+        if current(window, cx) && editable(input.read(cx)) {
+            input.update(cx, |state, cx| state.replace(text, window, cx));
+        }
         return;
     }
     if action.capture {

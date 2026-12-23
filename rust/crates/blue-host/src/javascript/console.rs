@@ -3,7 +3,7 @@ use super::{
     Budget, Interpreter, MAX_OUTPUT, OUTPUT_LIMIT, bounded_string, check_grant, check_source,
     coerce_text, diagnostic, eval,
 };
-use crate::{ConsoleEvaluation, Options};
+use crate::{ConsoleBindings, ConsoleEvaluation, Options};
 use rquickjs::{Ctx, Exception, Function, Object, Value, function::Rest};
 use std::{
     cell::RefCell,
@@ -19,7 +19,7 @@ use std::{
 type Evaluation = Result<ConsoleEvaluation, String>;
 
 enum Command {
-    Evaluate(String, SyncSender<Evaluation>),
+    Evaluate(String, Option<ConsoleBindings>, SyncSender<Evaluation>),
     Reset(SyncSender<Result<(), String>>),
 }
 
@@ -43,8 +43,8 @@ impl JavaScriptConsole {
                 let mut session = None;
                 for command in queue {
                     match command {
-                        Command::Evaluate(code, reply) => {
-                            let result = evaluate(&mut session, &code, &ticket);
+                        Command::Evaluate(code, bindings, reply) => {
+                            let result = evaluate(&mut session, &code, bindings.as_ref(), &ticket);
                             if result.is_err() {
                                 session = None;
                             }
@@ -67,9 +67,13 @@ impl JavaScriptConsole {
 
     /// Queue one evaluation without blocking the caller. An interpreter error
     /// can include captured output and leaves definitions available.
-    pub fn submit(&self, code: String) -> Result<Receiver<Evaluation>, String> {
+    pub fn submit(
+        &self,
+        code: String,
+        bindings: Option<ConsoleBindings>,
+    ) -> Result<Receiver<Evaluation>, String> {
         check_source(&code)?;
-        self.send(|reply| Command::Evaluate(code, reply))
+        self.send(|reply| Command::Evaluate(code, bindings, reply))
     }
 
     /// Queue a reset after earlier commands. Drop the console to cancel the
@@ -103,7 +107,12 @@ impl Drop for JavaScriptConsole {
     }
 }
 
-fn evaluate(session: &mut Option<Interpreter>, code: &str, budget: &Budget) -> Evaluation {
+fn evaluate(
+    session: &mut Option<Interpreter>,
+    code: &str,
+    bindings: Option<&ConsoleBindings>,
+    budget: &Budget,
+) -> Evaluation {
     if budget.cancelled() {
         return Err("JavaScript cancelled".into());
     }
@@ -115,6 +124,9 @@ fn evaluate(session: &mut Option<Interpreter>, code: &str, budget: &Budget) -> E
     let result = interpreter.with_budget(budget, |ctx| {
         let result = (|| {
             install_console(&ctx, &capture)?;
+            if let Some(bindings) = bindings {
+                install_bindings(&ctx, bindings)?;
+            }
             let value = eval(&ctx, code)?;
             let remaining = capture.borrow().as_ref().map_or(0, Output::remaining);
             let rendered = format_value(&ctx, value, remaining)?;
@@ -142,6 +154,14 @@ fn evaluate(session: &mut Option<Interpreter>, code: &str, budget: &Budget) -> E
         stdout: output.stdout.text,
         stderr: output.stderr.text,
     })
+}
+
+/// Parsed as JSON, so project text stays data. Each evaluation gets a new copy.
+fn install_bindings<'js>(ctx: &Ctx<'js>, bindings: &ConsoleBindings) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    globals.set("blueProjectDir", bindings.directory.as_str())?;
+    globals.set("blueData", ctx.json_parse(bindings.data.get())?)?;
+    globals.set("blueProject", ctx.json_parse(bindings.project.get())?)
 }
 
 #[derive(Default)]

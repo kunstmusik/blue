@@ -284,3 +284,11 @@ Four rounds of independent Opus 5.6 review found an audible probe, held notes th
 A stored permission holds the canonical project path, the kind and a SHA-256 fingerprint of every stored script of that kind, including library objects, note processors, instruments, On Load code and a Python Machine's command line. It lives in the settings folder, never in the project. A changed fingerprint, a copy, Save As to another path, a damaged store or a store from another version grants nothing. Files that a script loads are not in the fingerprint.
 
 `java` is taken from absolute `PATH` entries only, both to find and to start it. An opt-in test played a Python object after Allow Once on Blue Engine. The Windows lookup of `java.exe` was not run on Windows. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#script-permission-prompt).
+
+## Project data in consoles
+
+The three consoles receive a copy of the committed project as data. JavaScript parses it with the engine's JSON parser. Python and Clojure receive it in the helper's existing `bindings` field, so the helper is unchanged. Project text is never part of evaluated source, and changing the copy does not reach the project or a later command. No permission was added.
+
+[The comparison](../../../rust/parity/console-bindings.test.mjs) runs Electron's console coordinator and the Rust host on saved, unsaved, untitled and hostile projects. JavaScript results and the Java `bindings` are identical, including key order. An opt-in test reads fields and hostile text in Python and Clojure. Their printed results were not compared with Electron.
+
+Text is measured before it is serialized, and data over 4 MiB is refused. A reply that arrives after the project changed is discarded. An example or import has no file path, so GPUI gives its source folder as `blueProjectDir`. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#console-project-data-and-blue-insertion-menus).
