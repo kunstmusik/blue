@@ -120,7 +120,11 @@ impl Workbench {
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(size.width * 0.8)
-                .h(size.height * 0.8)
+                .h(crate::window_frame::dialog_height(
+                    size.height * 0.8,
+                    px(0.),
+                    window,
+                ))
                 .min_h_0()
                 .rounded(unit(8.).to_pixels(window.rem_size()))
                 .pb_0()

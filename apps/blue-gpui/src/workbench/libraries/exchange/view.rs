@@ -240,13 +240,15 @@ impl Libraries {
             .child(
                 div()
                     .id("library-exchange-review")
-                    .max_h(
+                    .max_h(crate::window_frame::dialog_height(
                         (window.viewport_size().height * 0.60).min(
                             (window.viewport_size().height
                                 - unit(138.).to_pixels(window.rem_size()))
                             .max(px(64.)),
                         ),
-                    )
+                        unit(138.),
+                        window,
+                    ))
                     .overflow_y_scroll()
                     .child(content),
             )

@@ -848,9 +848,11 @@ impl Render for Form {
             .id("clips-transfer-dialog")
             .debug_selector(|| "clips-transfer-dialog".into())
             .track_focus(&self.focus)
-            .max_h(
+            .max_h(crate::window_frame::dialog_height(
                 (window.viewport_size().height * 0.73).max(unit(150.).to_pixels(window.rem_size())),
-            )
+                unit(34.),
+                window,
+            ))
             .overflow_y_scroll()
             .p(unit(16.))
             .flex()

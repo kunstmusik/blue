@@ -28,7 +28,7 @@ impl Workbench {
     }
 
     pub(super) fn reflow(&mut self, window: &mut Window, cx: &mut App) {
-        let viewport = window.viewport_size();
+        let viewport = crate::window_frame::content_size(window);
         // A theme notification can arrive before Kit has updated the window's rem.
         let rem = cx.theme().font_size;
         let scale = crate::style::scale(rem);

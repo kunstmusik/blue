@@ -36,7 +36,8 @@ impl Render for ProjectProperties {
                 .text_color(rgb(palette::MUTED))
                 .child("Open a project to view its properties.");
         };
-        let wide = window.viewport_size().width >= unit(768.).to_pixels(window.rem_size());
+        let wide = crate::window_frame::content_size(window).width
+            >= unit(768.).to_pixels(window.rem_size());
         let scope = self.scope(window, cx);
         let title = (self.section == Section::Information)
             .then(|| {

@@ -566,3 +566,14 @@ fn sign_out_timeout_keeps_remote_warning_until_explicit_retry(cx: &mut TestAppCo
         );
     });
 }
+
+#[gpui::test]
+fn without_desktop_frames_the_dialog_stays_below_the_title_bar(cx: &mut TestAppContext) {
+    let (_dir, _, mut view) = crate::test_support::open_score(cx, crate::test_support::SINE, true);
+    crate::window_frame::tests::decorate(&mut view, Default::default());
+    view.update(|window, cx| {
+        mount(None, None, window, cx);
+    });
+    view.run_until_parked();
+    crate::window_frame::tests::assert_dialog_stays_below_the_bar(&mut view);
+}

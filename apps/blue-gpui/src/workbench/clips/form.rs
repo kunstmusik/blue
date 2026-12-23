@@ -319,9 +319,13 @@ impl Render for Form {
                 Fields::Text { input, .. } => form.child(
                     div()
                         .debug_selector(|| "clips-score-text".into())
-                        .h(unit(240.)
-                            .to_pixels(window.rem_size())
-                            .min(window.viewport_size().height * 0.50))
+                        .h(crate::window_frame::dialog_height(
+                            unit(240.)
+                                .to_pixels(window.rem_size())
+                                .min(window.viewport_size().height * 0.50),
+                            unit(200.),
+                            window,
+                        ))
                         .child(Editor::new(input)),
                 ),
             })

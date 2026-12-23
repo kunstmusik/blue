@@ -258,7 +258,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         });
     };
     let click = capture.clone();
-    let compact = window.viewport_size().width / window.rem_size() < 38.;
+    let compact = crate::window_frame::content_size(window).width / window.rem_size() < 38.;
     let mut row = div()
         .capture_any_mouse_down(move |_, window, cx| click(window, cx))
         // Enter and Space are consumed by the popover before raw key handlers.

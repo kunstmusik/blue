@@ -100,6 +100,7 @@ pub(crate) fn show(cx: &mut App) {
     };
     let open = gpui_kit::open_window(options, cx, |window, cx| {
         let saved = current(cx);
+        crate::window_frame::set_title(window, cx, "Settings");
         let view = cx.new(|cx| Settings::new(saved, window, cx));
         cx.set_global(SettingsWindow(Some(window.window_handle())));
         view

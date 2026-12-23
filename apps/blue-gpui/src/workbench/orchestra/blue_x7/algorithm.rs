@@ -233,7 +233,11 @@ impl View<'_, '_> {
                 dialog
                     .centered()
                     .w((window.rem_size() * 56.).min(window.viewport_size().width * 0.93))
-                    .h((window.rem_size() * 32.).min(window.viewport_size().height * 0.9))
+                    .h(crate::window_frame::dialog_height(
+                        (window.rem_size() * 32.).min(window.viewport_size().height * 0.9),
+                        px(0.),
+                        window,
+                    ))
                     .min_h_0()
                     .p(unit(12.))
                     .bg(rgb(palette::BACKGROUND))

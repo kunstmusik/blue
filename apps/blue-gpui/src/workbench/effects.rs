@@ -203,7 +203,7 @@ impl Workbench {
                 cx.defer(move |cx| {
                     _ = handle.update(cx, |_, win, cx| {
                         if crate::window_content_id(win, cx) == Some(content) {
-                            win.set_window_title(&title)
+                            crate::window_frame::set_title(win, cx, &title)
                         }
                     });
                 });
@@ -256,6 +256,7 @@ impl Workbench {
             }
         };
         let title = format!("{} - Interface", snapshot.name);
+        let bar_title = title.clone();
         let display = window.display(cx).map(|d| d.id());
         let initial = frame::fit(
             BsbSurface::measure_effect(&snapshot.interface, cx),
@@ -284,6 +285,7 @@ impl Workbench {
         let main = self.main_window;
         let id = key.clone();
         let open = gpui_kit::open_window(options, cx, move |win, cx| {
+            crate::window_frame::set_title(win, cx, &bar_title);
             cx.new(|cx| EffectFrame::new(owner, project, id, initial, win, cx))
         });
         cx.spawn(async move |owner, cx| {

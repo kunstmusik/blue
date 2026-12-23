@@ -137,7 +137,11 @@ fn shell(dialog: Dialog, title: &'static str, window: &Window) -> Dialog {
         .w(unit(700.)
             .to_pixels(window.rem_size())
             .min(viewport.width * 0.9))
-        .h(viewport.height * 0.75)
+        .h(crate::window_frame::dialog_height(
+            viewport.height * 0.75,
+            px(0.),
+            window,
+        ))
         .min_h_0()
         .p(unit(16.))
         .gap(unit(12.))

@@ -121,7 +121,7 @@ impl Split {
     }
 
     fn frame(&self, window: &Window, cx: &App) -> Frame {
-        let fallback = Frame::new(window.viewport_size().height, window, cx);
+        let fallback = Frame::new(crate::window_frame::content_size(window).height, window, cx);
         self.measured
             .get()
             .filter(|frame| {

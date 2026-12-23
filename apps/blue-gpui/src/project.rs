@@ -254,7 +254,7 @@ impl ProjectEditor {
         self.session.csd.clone().map(SharedString::from)
     }
 
-    pub fn identify(&self, window: &mut Window) {
+    pub fn identify(&self, window: &mut Window, cx: &mut App) {
         let name = self
             .path()
             .and_then(Path::file_name)
@@ -265,7 +265,7 @@ impl ProjectEditor {
         } else {
             "  ·  Read only"
         };
-        window.set_window_title(&format!("{name}{mode}  —  Blue"));
+        crate::window_frame::set_title(window, cx, &format!("{name}{mode}  —  Blue"));
         window.set_document_path(self.path());
     }
 
@@ -658,7 +658,7 @@ impl ProjectEditor {
         // Only publication under a new path changes document identity.
         // Local edits can originate in an auxiliary window.
         if retargeted {
-            self.identify(window);
+            self.identify(window, cx);
         }
         if matches!(outcome.change, Some(ChangeKind::AudioAssetsRelinked)) {
             self.invalidate_repaired_media();

@@ -148,7 +148,11 @@ impl OpcodePanel {
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(viewport.width * 0.8)
-                .h(viewport.height * 0.8)
+                .h(crate::window_frame::dialog_height(
+                    viewport.height * 0.8,
+                    px(0.),
+                    window,
+                ))
                 .min_h_0()
                 .px(unit(16.))
                 .pt(unit(14.))

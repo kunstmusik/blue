@@ -286,9 +286,13 @@ impl Review {
                     self.bank(names, &source, window),
                 ),
             };
-            let max_height = unit(384.).to_pixels(window.rem_size()).min(
-                (window.viewport_size().height - unit(164.).to_pixels(window.rem_size()))
-                    .max(px(52.)),
+            let max_height = crate::window_frame::dialog_height(
+                unit(384.).to_pixels(window.rem_size()).min(
+                    (window.viewport_size().height - unit(164.).to_pixels(window.rem_size()))
+                        .max(px(52.)),
+                ),
+                unit(164.),
+                window,
             );
             let header = div()
                 .pr(unit(24.))

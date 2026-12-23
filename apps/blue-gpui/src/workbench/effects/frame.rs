@@ -30,6 +30,8 @@ pub(in crate::workbench) struct EffectFrame {
     pub(super) surface: Entity<BsbSurface>,
     focus: FocusHandle,
     requested: Size<Pixels>,
+    /// Whether the last request made room for Blue's own frame.
+    framed: bool,
 }
 
 impl EffectFrame {
@@ -113,6 +115,7 @@ impl EffectFrame {
             surface,
             focus,
             requested,
+            framed: false,
         }
     }
 }
@@ -126,13 +129,20 @@ impl Render for EffectFrame {
             .track_focus(&self.focus)
             .debug_selector(|| "effect-interface".into());
         let wanted = fit(self.surface.read(cx).effect_size(), window, cx);
-        if self.requested != wanted {
-            self.requested = wanted;
+        let decorations = window.window_decorations();
+        let framed = matches!(decorations, Decorations::Client { .. });
+        // The window manager owns the size of a maximized or tiled window. A
+        // changed effect takes its size once the window is restored.
+        let held = window.is_maximized()
+            || window.is_fullscreen()
+            || matches!(decorations, Decorations::Client { tiling } if tiling.is_tiled());
+        if !held && (self.requested, self.framed) != (wanted, framed) {
+            (self.requested, self.framed) = (wanted, framed);
             cx.defer_in(window, move |this, win, cx| {
-                if this.requested == wanted
+                if (this.requested, this.framed) == (wanted, framed)
                     && crate::window_content_id(win, cx) == Some(cx.entity_id())
                 {
-                    win.resize(wanted);
+                    win.resize(wanted + crate::window_frame::overhead(win));
                 }
             });
         }
@@ -151,6 +161,16 @@ impl Render for EffectFrame {
                 });
             }
         }
-        body.child(self.surface.clone())
+        let route = FrameRoute {
+            owner: self.owner.clone(),
+            frame: window.window_handle(),
+            root: cx.entity_id(),
+        };
+        crate::window_frame::frame(
+            body.child(self.surface.clone()),
+            move |window, cx| route.close(window, cx),
+            window,
+            cx,
+        )
     }
 }

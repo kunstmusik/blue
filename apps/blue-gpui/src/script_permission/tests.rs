@@ -900,3 +900,30 @@ fn removing_an_entry_that_is_already_gone_still_updates_windows(cx: &mut TestApp
     f.view.run_until_parked();
     assert_eq!(f.grant(ScriptKind::JavaScript), None);
 }
+
+#[gpui::test]
+fn a_low_window_at_high_zoom_keeps_the_warning_below_the_title_bar(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &python_clips());
+    crate::window_frame::tests::decorate(&mut f.view, Default::default());
+    while f.view.update(|_, cx| crate::zoom::percent(cx)) < 300 {
+        f.view.dispatch_action(crate::zoom::ZoomIn);
+        f.view.run_until_parked();
+    }
+    f.view
+        .simulate_resize(gpui_kit::size(gpui_kit::px(1100.), gpui_kit::px(600.)));
+    f.view.run_until_parked();
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        let java = |_: &_| only(ScriptKind::Java, "a script");
+        permit(&project, java, window, cx, |_, _| {});
+    });
+    f.view.run_until_parked();
+    let content = f.view.debug_bounds("window-content").unwrap().top();
+    let warning = f.view.debug_bounds("scripts-line-0").unwrap();
+    let buttons = f.view.debug_bounds("scripts-deny").unwrap();
+    assert!(warning.top() >= content, "{warning:?} {content:?}");
+    assert!(
+        buttons.top() - warning.top() > gpui_kit::px(60.),
+        "{warning:?} {buttons:?}"
+    );
+}

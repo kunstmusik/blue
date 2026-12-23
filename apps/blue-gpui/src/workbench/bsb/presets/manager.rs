@@ -79,9 +79,13 @@ pub(super) fn open(surface: &mut BsbSurface, window: &mut Window, cx: &mut Conte
         let accept = weak.clone();
         let closed = weak.clone();
         let rem = window.rem_size();
-        let height = unit(560.)
-            .to_pixels(rem)
-            .min(window.viewport_size().height * 0.8);
+        let height = crate::window_frame::dialog_height(
+            unit(560.)
+                .to_pixels(rem)
+                .min(window.viewport_size().height * 0.8),
+            px(2.),
+            window,
+        );
         dialog
             .centered()
             .entrance(DialogEntrance::None)

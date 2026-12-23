@@ -1,6 +1,7 @@
 use super::{AudioFields, CloseWindow, Section, Settings, store};
 use crate::controls::Service;
 use crate::style::{palette, unit};
+use crate::window_frame::content_size;
 use gpui_kit::{
     base::A11yDisabledExt as _,
     component::{
@@ -57,9 +58,9 @@ impl Render for Settings {
         let dirty = self.draft(cx) != self.saved || self.composing(cx);
         let rail_width = unit(180.)
             .to_pixels(window.rem_size())
-            .min(window.viewport_size().width * 0.34);
+            .min(content_size(window).width * 0.34);
         let warning = store::warning(cx);
-        div()
+        let body = div()
             .id("settings")
             .debug_selector(|| "settings".into())
             .size_full()
@@ -116,11 +117,7 @@ impl Render for Settings {
                                     .text_color(rgb(palette::EMPHASIS))
                                     .child(self.section.label()),
                             )
-                            .child(self.panel(
-                                window.viewport_size().width - rail_width,
-                                window,
-                                cx,
-                            ))
+                            .child(self.panel(content_size(window).width - rail_width, window, cx))
                             .overflow_y_scrollbar()
                             .id("settings-form-scroll"),
                     )
@@ -131,7 +128,14 @@ impl Render for Settings {
                         content.child(message(error, palette::DANGER))
                     })
                     .child(self.footer(dirty, cx)),
-            )
+            );
+        let this = cx.entity();
+        crate::window_frame::frame(
+            body,
+            move |window, cx| this.update(cx, |this, cx| this.close(window, cx)),
+            window,
+            cx,
+        )
     }
 }
 

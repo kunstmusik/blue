@@ -19,8 +19,10 @@ mod macos;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(target_os = "macos", test))]
+use crate::engine::input::MidiTarget;
 use crate::{
-    engine::input::{MidiTarget, Port, Press, routing::Routing},
+    engine::input::{Port, Press, routing::Routing},
     settings::MidiPreferenceKey,
 };
 use blue_data::project::ProjectDocument;
@@ -67,6 +69,8 @@ pub(in crate::workbench) struct Device {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::workbench) enum State {
     Connecting,
+    // Only the macOS worker reports this.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Listening,
     Ended(String),
 }

@@ -32,7 +32,7 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn new(window: &Window) -> Self {
-        Self::for_viewport(window.viewport_size(), window.rem_size())
+        Self::for_viewport(crate::window_frame::content_size(window), window.rem_size())
     }
 
     pub(super) fn for_viewport(size: Size<Pixels>, rem: Pixels) -> Self {

@@ -46,7 +46,11 @@ impl Render for ShareDialog {
 
         div()
             .debug_selector(|| "blue-share-dialog".into())
-            .h(viewport.height * 0.85)
+            .h(crate::window_frame::dialog_height(
+                viewport.height * 0.85,
+                px(2.),
+                window,
+            ))
             .w_full()
             .flex()
             .flex_col()

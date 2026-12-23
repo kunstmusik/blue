@@ -481,7 +481,11 @@ impl Workbench {
         let owner = cx.weak_entity();
         let main = self.main_window;
         let requested_size = options.window_bounds.map(|bounds| bounds.get_bounds().size);
+        let title = options.titlebar.as_ref().and_then(|bar| bar.title.clone());
         let open = gpui_kit::open_window(options, cx, move |window, cx| {
+            if let Some(title) = title {
+                crate::window_frame::set_title(window, cx, &title);
+            }
             cx.new(|cx| Frame::new(owner, main, requested_size, window, cx))
         });
         cx.spawn(async move |owner, cx| {

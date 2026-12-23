@@ -249,9 +249,13 @@ impl Timeline {
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(760.).to_pixels(rem))
-                .h(unit(400.)
-                    .to_pixels(rem)
-                    .min(window.viewport_size().height * 0.92))
+                .h(crate::window_frame::dialog_height(
+                    unit(400.)
+                        .to_pixels(rem)
+                        .min(window.viewport_size().height * 0.92),
+                    px(0.),
+                    window,
+                ))
                 .p_0()
                 .rounded(unit(8.))
                 .bg(rgb(palette::BACKGROUND))

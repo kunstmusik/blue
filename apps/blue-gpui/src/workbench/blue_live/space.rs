@@ -265,7 +265,7 @@ impl BlueLive {
         let viewport = if measured.width > px(0.) && measured.height > px(0.) {
             measured
         } else {
-            window.viewport_size()
+            crate::window_frame::content_size(window)
         };
         let grid = Grid::new(
             &view.data,

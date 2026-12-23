@@ -20,7 +20,8 @@ impl Welcome {
         let muted = cx.theme().muted_foreground;
         let font = cx.theme().font_family.clone();
         let enabled = !self.picking;
-        let narrow = window.viewport_size().width < unit(280.).to_pixels(window.rem_size());
+        let narrow = crate::window_frame::content_size(window).width
+            < unit(280.).to_pixels(window.rem_size());
         let paths = crate::recents::paths(cx).to_vec();
         let list =
             (!paths.is_empty()).then(|| {
@@ -230,7 +231,8 @@ fn recent_row(
         .border(unit(2.))
         .border_color(transparent_black())
         .tooltip(move |window, cx| {
-            let width = window.viewport_size().width - unit(32.).to_pixels(window.rem_size());
+            let width = crate::window_frame::content_size(window).width
+                - unit(32.).to_pixels(window.rem_size());
             Tooltip::new(tip.clone()).max_w(width).build(window, cx)
         })
         .child(

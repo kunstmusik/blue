@@ -57,6 +57,7 @@ pub(crate) fn show(cx: &mut App) {
     };
     cx.set_global(AboutWindow(None));
     let open = gpui::open_window(options, cx, |window, cx| {
+        crate::window_frame::set_title(window, cx, "About Blue");
         cx.new(|cx| {
             let close = cx.focus_handle().tab_stop(true);
             close.focus(window, cx);
@@ -91,13 +92,13 @@ struct About {
 }
 
 impl Render for About {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let build = if cfg!(debug_assertions) {
             "Debug"
         } else {
             "Release"
         };
-        div()
+        let body = div()
             .id("about-blue")
             .size_full()
             .flex()
@@ -172,7 +173,8 @@ impl Render for About {
                     .px(unit(28.))
                     .py(unit(12.))
                     .child(self.close_button()),
-            )
+            );
+        crate::window_frame::frame(body, |window, _| window.remove_window(), window, cx)
     }
 }
 

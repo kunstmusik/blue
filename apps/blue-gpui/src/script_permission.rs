@@ -441,11 +441,12 @@ fn open_dialog(
                 escape(0, window, cx);
                 false
             })
-            .children(
-                lines
-                    .iter()
-                    .map(|line| div().pb(crate::style::unit(8.)).child(line.clone())),
-            )
+            .children(lines.iter().enumerate().map(|(index, line)| {
+                div()
+                    .debug_selector(move || format!("scripts-line-{index}"))
+                    .pb(crate::style::unit(8.))
+                    .child(line.clone())
+            }))
             .footer(
                 div()
                     .flex()

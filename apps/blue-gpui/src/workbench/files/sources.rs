@@ -326,7 +326,11 @@ pub(crate) fn show_examples(
             .child(
                 div()
                     .id("example-project-list")
-                    .max_h(viewport.height * 0.55)
+                    .max_h(crate::window_frame::dialog_height(
+                        viewport.height * 0.55,
+                        unit(120.),
+                        window,
+                    ))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()

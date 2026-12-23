@@ -476,3 +476,13 @@ fn repository_live_code_inserts_locally_and_rejects_a_stale_project(cx: &mut Tes
     assert!(cx.read(|cx| input.read(cx).value().is_empty()));
     assert_eq!(profile.load().unwrap(), stored);
 }
+
+#[gpui::test]
+fn without_desktop_frames_the_dialog_stays_below_the_title_bar(cx: &mut TestAppContext) {
+    let (project, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let profile = Profile::at(project.path(), &project.path().join("codeRepository.xml")).unwrap();
+    crate::window_frame::tests::decorate(&mut view, Default::default());
+    view.update(|window, cx| open(Some(profile), window, cx).unwrap());
+    view.run_until_parked();
+    crate::window_frame::tests::assert_dialog_stays_below_the_bar(&mut view);
+}

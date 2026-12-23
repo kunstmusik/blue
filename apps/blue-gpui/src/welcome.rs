@@ -26,7 +26,7 @@ pub(crate) struct Welcome {
 impl Welcome {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        window.set_window_title("Blue");
+        crate::window_frame::set_title(window, cx, "Blue");
         window.focus(&focus, cx);
         crate::recents::observe(cx);
         let mut subscriptions = vec![cx.on_focus_lost(window, |this, window, cx| {

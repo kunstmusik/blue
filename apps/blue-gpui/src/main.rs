@@ -20,6 +20,7 @@ mod style;
 #[cfg(test)]
 mod test_support;
 mod welcome;
+mod window_frame;
 mod workbench;
 mod zoom;
 #[cfg(feature = "zoom-probe")]
@@ -504,8 +505,15 @@ fn configure(cx: &mut App) {
 struct WindowContent(AnyView);
 
 impl Render for WindowContent {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.0.clone()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.0.clone();
+        // The close button follows Close Window: a project asks first.
+        let close =
+            move |window: &mut Window, cx: &mut App| match view.clone().downcast::<Workbench>() {
+                Ok(shell) => shell.update(cx, |shell, cx| shell.close(window, cx)),
+                Err(_) => window.remove_window(),
+            };
+        window_frame::frame(self.0.clone(), close, window, cx)
     }
 }
 

@@ -47,9 +47,13 @@ impl Draft {
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(unit(760.).to_pixels(rem).min(viewport.width * 0.94))
-                .h((viewport.height * 0.75)
-                    .max(unit(420.).to_pixels(rem))
-                    .min(viewport.height * 0.85))
+                .h(crate::window_frame::dialog_height(
+                    (viewport.height * 0.75)
+                        .max(unit(420.).to_pixels(rem))
+                        .min(viewport.height * 0.85),
+                    px(0.),
+                    window,
+                ))
                 .p_0()
                 .rounded(unit(8.))
                 .bg(rgb(palette::BACKGROUND))

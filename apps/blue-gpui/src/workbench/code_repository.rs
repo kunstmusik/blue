@@ -139,15 +139,19 @@ fn open_with(
             .w(unit(if capturing { 760. } else { 900. })
                 .to_pixels(window.rem_size())
                 .min(viewport.width * 0.94))
-            .h(if capturing {
-                (viewport.height * 0.72)
-                    .max(unit(420.).to_pixels(window.rem_size()))
-                    .min(viewport.height * 0.90)
-            } else {
-                unit(576.)
-                    .to_pixels(window.rem_size())
-                    .min(viewport.height * 0.90)
-            })
+            .h(crate::window_frame::dialog_height(
+                if capturing {
+                    (viewport.height * 0.72)
+                        .max(unit(420.).to_pixels(window.rem_size()))
+                        .min(viewport.height * 0.90)
+                } else {
+                    unit(576.)
+                        .to_pixels(window.rem_size())
+                        .min(viewport.height * 0.90)
+                },
+                px(0.),
+                window,
+            ))
             .min_h_0()
             .p_0()
             .gap_0()

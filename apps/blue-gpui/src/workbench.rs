@@ -406,7 +406,7 @@ impl Workbench {
         let clips_modal = clips::ModalPresence::default();
         let playback = match input {
             Input::Project(preview) => {
-                preview.identify(window);
+                preview.identify(window, cx);
                 if preview.history().is_some()
                     && let Some(path) = preview.path()
                 {
@@ -653,7 +653,7 @@ impl Workbench {
                 text,
                 directory,
             } => {
-                window.set_window_title(&format!("{name}  —  Blue"));
+                crate::window_frame::set_title(window, cx, &format!("{name}  —  Blue"));
                 let playable = std::path::Path::new(&name)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("csd"));
@@ -773,6 +773,8 @@ impl Workbench {
                 }
             }),
             cx.observe_window_bounds(window, Self::geometry_changed),
+            // A desktop can change who draws the frame.
+            cx.observe_window_appearance(window, Self::geometry_changed),
             cx.observe_global_in::<Theme>(window, Self::geometry_changed),
             cx.on_focus_lost(window, |this, window, cx| {
                 if Self::owns_window(window, cx) {
@@ -2093,6 +2095,8 @@ mod score_editor_test;
 
 #[cfg(test)]
 mod transport_test;
+#[cfg(test)]
+mod window_frame_test;
 
 #[cfg(test)]
 mod zoom_test;

@@ -537,7 +537,11 @@ fn show(result: Result<String, String>, state: &State, window: &mut Window, cx: 
             .centered()
             .entrance(DialogEntrance::None)
             .w(width.min(viewport.width - margin))
-            .h(height.min(viewport.height - margin))
+            .h(crate::window_frame::dialog_height(
+                height.min(viewport.height - margin),
+                px(0.),
+                window,
+            ))
             .min_h_0()
             .p_0()
             .gap_0()

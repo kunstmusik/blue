@@ -145,9 +145,13 @@ impl SoundObjectEditor {
                 .w(unit(760.)
                     .to_pixels(rem)
                     .min(window.viewport_size().width * 0.94))
-                .h(unit(490.)
-                    .to_pixels(rem)
-                    .min(window.viewport_size().height * 0.94))
+                .h(crate::window_frame::dialog_height(
+                    unit(490.)
+                        .to_pixels(rem)
+                        .min(window.viewport_size().height * 0.94),
+                    px(0.),
+                    window,
+                ))
                 .rounded(unit(8.))
                 .p(unit(12.))
                 .bg(rgb(palette::POPOVER))

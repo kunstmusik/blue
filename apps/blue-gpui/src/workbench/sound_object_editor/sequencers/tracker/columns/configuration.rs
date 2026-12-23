@@ -95,9 +95,13 @@ impl ColumnConfiguration {
                 .w(unit(520.)
                     .to_pixels(rem)
                     .min(window.viewport_size().width * 0.94))
-                .h(unit(590.)
-                    .to_pixels(rem)
-                    .min(window.viewport_size().height * 0.94))
+                .h(crate::window_frame::dialog_height(
+                    unit(590.)
+                        .to_pixels(rem)
+                        .min(window.viewport_size().height * 0.94),
+                    px(0.),
+                    window,
+                ))
                 .p(unit(12.))
                 .rounded(unit(8.))
                 .bg(rgb(palette::POPOVER))

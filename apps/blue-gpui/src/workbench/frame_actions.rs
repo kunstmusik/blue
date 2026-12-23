@@ -6,7 +6,6 @@ use gpui_kit::{
         ActiveTheme,
         dock::{DockPlacement, NodeId, PaneRef},
     },
-    prelude::FluentBuilder,
     *,
 };
 
@@ -142,21 +141,22 @@ impl Render for Frame {
                     }
                 });
             }
-            let checks = workbench.playback_checks(cx);
-            body = body
-                .on_action(cx.listener(|this, _: &crate::ToggleGroupZoom, window, cx| {
-                    this.toggle_local_zoom(window, cx)
-                }))
-                .when(!cfg!(target_os = "macos"), |el| {
-                    el.child(menus::row(window, cx, checks))
-                });
+            body = body.on_action(cx.listener(|this, _: &crate::ToggleGroupZoom, window, cx| {
+                this.toggle_local_zoom(window, cx)
+            }));
         }
-        super::file_drop::follow_external_drags(super::file_drop::on_files(
+        let body = super::file_drop::follow_external_drags(super::file_drop::on_files(
             body,
             cx,
             |_, _, _, _| {},
         ))
-        .child(div().min_w_0().min_h_0().flex_1().child(self.area.clone()))
+        .child(div().min_w_0().min_h_0().flex_1().child(self.area.clone()));
+        let route = FrameRoute {
+            owner: self.owner.clone(),
+            frame: window.window_handle(),
+            root: cx.entity_id(),
+        };
+        crate::window_frame::frame(body, move |window, cx| route.close(window, cx), window, cx)
     }
 }
 
@@ -168,6 +168,15 @@ pub(super) struct FrameRoute {
 }
 
 impl FrameRoute {
+    /// The close button of this window's title bar.
+    pub(super) fn close(&self, window: &mut Window, cx: &mut App) {
+        if self.owner.upgrade().is_none() {
+            window.remove_window();
+        } else {
+            self.defer(Box::new(crate::CloseWindow), cx);
+        }
+    }
+
     pub(super) fn defer(&self, action: Box<dyn Action>, cx: &mut App) {
         let render_stop = if action.as_any().is::<crate::RenderStopProject>() {
             let Some(request) = self

@@ -39,11 +39,13 @@ impl Render for MapEditor {
             .child(
                 div()
                     .id("timing-map-rows")
-                    .max_h(
+                    .max_h(crate::window_frame::dialog_height(
                         unit(200.)
                             .to_pixels(window.rem_size())
                             .min(window.viewport_size().height * 0.55),
-                    )
+                        unit(170.),
+                        window,
+                    ))
                     .min_h_0()
                     .track_scroll(&self.scroll)
                     .overflow_y_scroll()

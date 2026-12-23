@@ -59,7 +59,8 @@ impl Workbench {
         }
 
         let slideout = self.slideout(cx);
-        let (_, rail) = dock_height_and_rail_size(window.viewport_size(), window.rem_size());
+        let (_, rail) =
+            dock_height_and_rail_size(crate::window_frame::content_size(window), window.rem_size());
         let side = rail.width;
         let active = slideout.as_ref().map(|(id, _, _, _)| *id);
         let [left, right, bottom] = [

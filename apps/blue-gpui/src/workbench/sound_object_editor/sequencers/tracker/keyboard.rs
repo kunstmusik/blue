@@ -502,7 +502,11 @@ fn shortcut_help(window: &mut Window, cx: &mut App) {
                 body.child(
                     div()
                         .id("tracker-shortcuts-list")
-                        .max_h(window.viewport_size().height * 0.66)
+                        .max_h(crate::window_frame::dialog_height(
+                            window.viewport_size().height * 0.66,
+                            unit(80.),
+                            window,
+                        ))
                         .overflow_y_scroll()
                         .children(
                             [

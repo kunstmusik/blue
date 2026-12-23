@@ -108,7 +108,10 @@ impl Split {
             .filter(|frame| frame.host == window.window_handle() && frame.rem == window.rem_size())
             .unwrap_or_else(|| {
                 Frame::new(
-                    Bounds::new(point(px(0.), px(0.)), window.viewport_size()),
+                    Bounds::new(
+                        point(px(0.), px(0.)),
+                        crate::window_frame::content_size(window),
+                    ),
                     window,
                 )
             })

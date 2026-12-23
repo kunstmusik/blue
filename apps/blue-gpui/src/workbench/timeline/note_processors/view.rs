@@ -230,7 +230,11 @@ impl Render for Draft {
             .flex()
             .flex_col()
             .min_w_0()
-            .max_h(window.viewport_size().height * 0.82)
+            .max_h(crate::window_frame::dialog_height(
+                window.viewport_size().height * 0.82,
+                px(2.),
+                window,
+            ))
             .text_size(unit(13.))
             .text_color(rgb(palette::FOREGROUND))
             .child(

@@ -525,9 +525,13 @@ impl Repair {
 impl Render for Repair {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.scope.current(window, cx);
-        let list_height = unit(300.)
-            .to_pixels(window.rem_size())
-            .min(window.viewport_size().height * 0.44);
+        let list_height = crate::window_frame::dialog_height(
+            unit(300.)
+                .to_pixels(window.rem_size())
+                .min(window.viewport_size().height * 0.44),
+            unit(220.),
+            window,
+        );
         let column = || div().flex_1().min_w_0().px(unit(8.));
         let cell = |index, id: &'static str, value: SharedString| {
             column()

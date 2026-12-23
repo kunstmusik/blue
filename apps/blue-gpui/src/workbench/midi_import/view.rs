@@ -50,7 +50,11 @@ impl Render for MidiImportDialog {
         let pages = self.rows.len().div_ceil(PAGE_SIZE);
         let table_height =
             (window.viewport_size().height * 0.36).min(unit(340.).to_pixels(window.rem_size()));
-        let details_height = window.viewport_size().height * 0.62;
+        let details_height = crate::window_frame::dialog_height(
+            window.viewport_size().height * 0.62,
+            unit(150.),
+            window,
+        );
         let import_label = if self.busy { "Importing…" } else { "Import" };
         let focus = self.focus().clone();
 
