@@ -4,6 +4,12 @@ GPUI starts OSC and MCP for one selected editable project. MCP listens on the lo
 
 ## Decisions
 
+### OSC setting
+
+The application setting "Enable OSC" is off by default. Turning it on starts the server at once and at each application start. Turning it off closes the socket. While it is on, the socket listens on `0.0.0.0`, as in Electron, so other computers on the network can send messages. OSC has no password. The settings say that any device on the network can start and stop playback, and show the port. A port that cannot be opened is shown as an error in the settings and never blocks the start of the application.
+
+OSC accepts only its seven existing transport and Blue Live messages. It cannot read or edit a project. Messages act on the project that is active when they arrive and do nothing when there is none. The existing packet, queue and rate limits stay, because senders are no longer only local. A Blue Live message gives no script permission.
+
 ### Ports
 
 Preferred ports are application settings, not project data. Only the port is saved, never the token or the running state. When the MCP port is taken, the next free port is used within a bounded range and the settings show the port in use. An invalid or privileged saved port falls back to the default.
@@ -34,9 +40,10 @@ Copy produces Electron's configuration text for each client with the current add
 - Host tests: missing or wrong token, foreign Host and Origin, oversized body, port fallback, unknown resource, project replaced during a request.
 - A project with scripts, Java objects and external commands makes `generate_csd` fail without any host call.
 - Settings tests: persistence, invalid ports and no stored token.
+- OSC tests: off by default, start with the application, a busy port at start, turning it off, a sender on another interface, a flood of packets and messages without an open project.
 
 ## Constitution and license review
 
 - No command in this change can edit a project, start playback or run a script.
-- Listening stays on the loopback address and starts only by a user action.
+- MCP listens on the loopback address and starts only by a user action. OSC listens on the network only while the user's setting is on, as the owner approved on 2026-12-23.
 - Existing GPL and MIT project sources only. No dependency, asset or C++ source changes.

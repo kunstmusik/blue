@@ -1,0 +1,27 @@
+## Why
+
+Electron lets MCP clients edit a project and control playback. GPUI's MCP server can only read. The project owner approved editing and playback on 2026-12-23, off by default and allowed by permission.
+
+## What Changes
+
+- Add Electron's tools `update_instrument_code`, `upsert_instrument`, `update_score_object`, `set_project_properties`, `transport_play` and `transport_stop`.
+- Ask in Blue the first time a client wants to edit the project or control playback.
+- Show what is allowed in the MCP settings and let the user withdraw it at any time.
+
+`render_to_disk` writes files and is left for a later change.
+
+## Capabilities
+
+### New Capabilities
+
+- None.
+
+### Modified Capabilities
+
+- `host-execution`: MCP tools that edit and control playback.
+- `desktop-workbench`: Permission prompt and its settings.
+
+## Impact
+
+- `rust/crates/blue-host/src/mcp*`, `apps/blue-gpui/src/{controls,settings/controls}.rs`, the workbench prompts and tests
+- No C++, XML or dependency change. A new permission that the user gives in Blue.

@@ -3,10 +3,12 @@
 - [ ] 1.1 Remember preferred ports and fall back to a free MCP port.
 - [ ] 1.2 Add `get_instrument` and `generate_csd` and compare them with Electron.
 - [ ] 1.3 Add the read-only project resources.
+- [ ] 1.4 Accept OSC from other computers while the OSC setting is on.
 
 ## 2. Settings
 
 - [ ] 2.1 Show the port in use and copy client configurations.
+- [ ] 2.2 Add the OSC setting and start OSC with the application while it is on.
 
 ## Delivery
 

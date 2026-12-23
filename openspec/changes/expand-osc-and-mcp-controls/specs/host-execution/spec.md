@@ -32,3 +32,17 @@ The MCP server SHALL use the next free port within a bounded range when its pref
 
 - **WHEN** another program uses the preferred port
 - **THEN** the server listens on another port and reports it
+
+### Requirement: OSC from other computers
+
+While the OSC setting is on, the host SHALL accept OSC transport and Blue Live messages from any IPv4 interface and MUST NOT offer project data or edits through OSC.
+
+#### Scenario: Message from another computer
+
+- **WHEN** another computer sends `/score/play`
+- **THEN** the active project plays as if the user had pressed Play
+
+#### Scenario: Unknown or oversized message
+
+- **WHEN** a sender floods the port or sends malformed packets
+- **THEN** they are dropped within the existing limits and playback and the interface continue
