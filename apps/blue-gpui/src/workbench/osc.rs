@@ -1,5 +1,6 @@
 //! Route local OSC through the same guarded transport operations as the toolbar.
 use super::{Playback, Workbench, transport::Cue};
+use crate::script_permission::{permitted_unattended, play_needs, ready_helper};
 use blue_host::osc::Command;
 use gpui_kit::{Context, Window, component::WindowExt};
 
@@ -13,8 +14,12 @@ impl Workbench {
         let Playback::Project(project) = &self.playback else {
             return;
         };
+        let project = project.clone();
+        // Stop reaches past the permission prompt, to end what waits on it.
+        let answers_prompt =
+            matches!(command, Command::ScoreStop) && project.read(cx).script_prompt_open();
         if !Self::owns_window(window, cx)
-            || window.has_active_dialog(cx)
+            || (window.has_active_dialog(cx) && !answers_prompt)
             || project.read(cx).prompt_active()
             || self.picking
             || self.clips_modal.active()
@@ -22,28 +27,37 @@ impl Workbench {
             return;
         }
 
-        let editor = project.read(cx);
-        let player = self.player.read(cx);
         match command {
             Command::ScorePlay => {
-                if self.offline.is_none() && editor.transport().is_some() {
-                    // Play is a fresh request for ordinary Score playback. An
-                    // active launcher stays owned by its existing shared run.
-                    if player.active() && self.joinable_run(cx).is_none() {
-                        if player.clips_status().is_some() {
-                            return;
-                        }
-                        self.stop_playback(cx);
-                    }
-                    self.play_or_join(window, cx);
+                if self.offline.is_some() || project.read(cx).transport().is_none() {
+                    return;
                 }
+                let joinable = self.joinable_run(cx).is_some();
+                // An active launcher stays owned by its existing shared run.
+                let player = self.player.read(cx);
+                if player.active() && !joinable && player.clips_status().is_some() {
+                    return;
+                }
+                // Nobody is here to answer, so refuse before anything stops.
+                if !joinable
+                    && (!self.settle_timeline_edits(window, cx)
+                        || !permitted_unattended(&project, play_needs, cx))
+                {
+                    return;
+                }
+                if self.player.read(cx).active() && !joinable {
+                    self.stop_playback(cx);
+                }
+                self.play_or_join(window, cx);
             }
             Command::ScoreStop => {
-                if player.active() {
+                self.cancel_script_prompt(cx);
+                if self.player.read(cx).active() {
                     self.stop_transport(cx);
                 }
             }
             Command::ScoreRewind | Command::ScoreMarkerNext | Command::ScoreMarkerPrevious => {
+                let editor = project.read(cx);
                 if editor.transport().is_some() && editor.can_set_range(cx) {
                     let cue = match command {
                         Command::ScoreRewind => Cue::Rewind,
@@ -54,15 +68,24 @@ impl Workbench {
                 }
             }
             Command::BlueLiveOnOff => {
+                let player = self.player.read(cx);
                 let run = player.clips_status().map(|status| status.run);
-                if run.is_some() || (editor.history().is_some() && !player.active()) {
+                if run.is_none() && (project.read(cx).history().is_none() || player.active()) {
+                    return;
+                }
+                if run.is_some() {
                     self.power(run, window, cx);
+                } else {
+                    // Without permission this starts the input alone.
+                    let _ = ready_helper(&project, cx);
+                    self.start_project_audio(window, cx);
                 }
             }
             Command::BlueLiveAllNotesOff => {
-                if let Some(port) = editor
+                if let Some(port) = project
+                    .read(cx)
                     .history()
-                    .and_then(|history| player.input_port(history.document()))
+                    .and_then(|history| self.player.read(cx).input_port(history.document()))
                 {
                     self.all_notes_off(&port, cx);
                 }

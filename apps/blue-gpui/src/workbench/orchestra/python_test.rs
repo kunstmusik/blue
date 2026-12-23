@@ -6,7 +6,7 @@ use crate::{
     project::{InstrumentTab, ProjectEditor},
     style::{palette, unit},
 };
-use blue_data::project::InstrumentTarget;
+use blue_data::project::{InstrumentTarget, ScriptKind};
 use gpui_kit::{
     base::Disableable,
     component::{
@@ -24,7 +24,6 @@ use std::sync::{
 };
 
 pub(super) const KIND: &str = "blue.orchestra.PythonInstrument";
-const UNAVAILABLE: &str = "Java is disabled for this project. Open a trusted project with --java-jar to test Python instruments.";
 
 #[derive(Default)]
 pub(super) struct State {
@@ -157,7 +156,7 @@ impl Orchestra {
             prompt: project.prompt_epoch(),
             code: input.read(cx).text().to_string(),
         };
-        let config = project.java_config().cloned();
+        let config = project.java_config().cloned()?;
         self.cancel_python_test(cx);
         let ticket = Arc::new(AtomicBool::new(false));
         let pending = ticket.clone();
@@ -166,27 +165,36 @@ impl Orchestra {
                 this.cancel_python_test(cx);
             }
         });
-        let job = config.map(|config| Job {
+        let job = Job {
             host: scope.host,
             code: scope.code.clone(),
             config,
             ticket: ticket.clone(),
-        });
+        };
         self.python_test.run = Some(Run {
             scope,
             ticket,
-            phase: if job.is_some() {
-                Phase::Running
-            } else {
-                Phase::Error(UNAVAILABLE.into())
-            },
+            phase: Phase::Running,
             _input: changed,
         });
         cx.notify();
-        job
+        Some(job)
     }
 
     fn start_python_test(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        let again = target.to_owned();
+        if !crate::script_permission::permit(
+            &self.project,
+            |_| crate::script_permission::only(ScriptKind::Java, "this Python instrument"),
+            window,
+            cx,
+            move |window, cx| {
+                let _ = view.update(cx, |view, cx| view.start_python_test(&again, window, cx));
+            },
+        ) {
+            return;
+        }
         let Some(Job {
             host,
             code,
@@ -531,7 +539,7 @@ impl Orchestra {
 
 #[cfg(test)]
 mod tests {
-    use super::{KIND, Orchestra, Phase, UNAVAILABLE};
+    use super::{KIND, Orchestra};
     use crate::{
         Input,
         project::{InstrumentTab, ProjectEditor, Target},
@@ -596,15 +604,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn unauthorized_test_reports_a_local_error_and_keeps_source_editable(cx: &mut TestAppContext) {
+    fn a_test_without_permission_asks_and_keeps_source_editable(cx: &mut TestAppContext) {
         let (_, orchestra, project, mut view, _) = setup(cx, false);
         let test = view.debug_bounds("python-test").unwrap().center();
         view.simulate_click(test, Modifiers::default());
         view.run_until_parked();
-        assert!(view.debug_bounds("python-test-error").is_some());
+        assert!(view.debug_bounds("scripts-once").is_some());
         view.update(|_, cx| {
-            let run = orchestra.read(cx).python_test.run.as_ref().unwrap();
-            assert!(matches!(&run.phase, Phase::Error(message) if message == UNAVAILABLE));
+            assert!(orchestra.read(cx).python_test.run.is_none());
             let project = project.read(cx);
             assert_eq!(project.transport().unwrap().patch.revision, 0);
             assert!(!project.history().unwrap().dirty());

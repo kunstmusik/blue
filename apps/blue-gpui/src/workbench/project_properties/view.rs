@@ -1,8 +1,11 @@
 use super::{
-    ProjectProperties, Scope, Section, Snapshot,
+    Grant, ProjectProperties, Scope, ScriptKind, Section, Snapshot,
     fields::{self, DependencyAction, Row, Text},
 };
-use crate::style::{palette, unit};
+use crate::{
+    script_permission,
+    style::{palette, unit},
+};
 use gpui_kit::{
     base::{Disableable, ElementExt},
     component::{
@@ -281,16 +284,70 @@ impl ProjectProperties {
                 "Project File",
                 information_value(self.information.file.clone()),
             ))
-            .when(self.information.java_enabled, |form| {
-                form.child(field_row(
-                    wide,
-                    "Java Access",
-                    information_value("Play runs project scripts with your permissions.".into()),
-                ))
-            })
+            .children(self.script_rows(wide, cx))
             .when_some(self.information.audio_root.clone(), |form, root| {
                 form.child(field_row(wide, "Audio Root", information_value(root)))
             })
+    }
+
+    /// Whether this project's scripts are allowed, and withdrawing that.
+    fn script_rows(&self, wide: bool, cx: &Context<Self>) -> Vec<Div> {
+        let rows: Vec<_> = ScriptKind::ALL
+            .into_iter()
+            .zip(self.information.scripts)
+            .filter_map(|(kind, grant)| Some((kind, grant?)))
+            .map(|(kind, grant)| {
+                let name = script_permission::label(kind);
+                let status = match grant {
+                    Grant::Launch => "Allowed by a launch option for this run.",
+                    Grant::Once => "Allowed until the project is closed.",
+                    Grant::Always => "Always allowed for this project.",
+                };
+                let effect = if kind == ScriptKind::Java {
+                    " Scripts run with your permissions."
+                } else {
+                    ""
+                };
+                let id: &'static str = if kind == ScriptKind::Java {
+                    "scripts-withdraw-java"
+                } else {
+                    "scripts-withdraw-javascript"
+                };
+                field_row(
+                    wide,
+                    if kind == ScriptKind::Java {
+                        "Java Access"
+                    } else {
+                        "JavaScript Access"
+                    },
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(unit(8.))
+                        .child(information_value(format!("{status}{effect}").into()))
+                        .child(
+                            Button::new(id)
+                                .debug_selector(move || id.into())
+                                .outline()
+                                .compact()
+                                .label("Withdraw")
+                                .accessibility_label(format!("Withdraw {name} permission"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    script_permission::withdraw(&this.project, kind, cx);
+                                })),
+                        ),
+                )
+            })
+            .collect();
+        if rows.is_empty() && self.information.has_scripts {
+            return vec![field_row(
+                wide,
+                "Scripts",
+                information_value("Not allowed. Blue asks when an action needs them.".into()),
+            )];
+        }
+        rows
     }
 
     fn rows(

@@ -105,6 +105,7 @@ impl PlaybackSnapshot {
         blue_host::compile_playback_observed(&self.document, &host, options)
             .0
             .map(Arc::new)
+            .map_err(crate::script_permission::app_wording)
     }
 
     #[cfg(test)]
@@ -151,6 +152,7 @@ impl PlaybackSnapshot {
         if let Some(observed) = &mut completion.host_channels {
             *observed = channels;
         }
+        let plan = plan.map_err(crate::script_permission::app_wording);
         completion.result = plan.and_then(|plan| {
             let plan = Arc::new(plan);
             if emit_metering {

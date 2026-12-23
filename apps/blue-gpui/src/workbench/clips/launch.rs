@@ -837,6 +837,28 @@ impl Clips {
             };
         }
 
+        // Only a cold start prepares scripts. A running pass already has, and
+        // one that is not the launcher's refuses the launch below.
+        if actual.is_none() && !self.player.read(cx).active() {
+            let view = cx.weak_entity();
+            let retry = (fence.clone(), action.clone());
+            if !crate::script_permission::permit(
+                &self.project,
+                |document| document.clip_script_needs(),
+                window,
+                cx,
+                move |window, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        if !view.player.read(cx).active() {
+                            view.transport_action(&retry.0, retry.1, window, cx);
+                        }
+                    });
+                },
+            ) {
+                return false;
+            }
+        }
+
         let result = self.player.update(cx, |player, cx| {
             let project = self.project.read(cx);
             let history = project
@@ -848,7 +870,15 @@ impl Clips {
             } else {
                 let directory = project.directory().map(std::path::Path::to_path_buf);
                 let host = project.host_options().unwrap_or_default();
-                player.start_clips(document.clone(), directory.as_deref(), host, command, cx)?
+                let jar = project.launch_jar().map(std::path::Path::to_path_buf);
+                player.start_clips(
+                    document.clone(),
+                    directory.as_deref(),
+                    host,
+                    jar.as_deref(),
+                    command,
+                    cx,
+                )?
             };
             let run = player
                 .clips_status()

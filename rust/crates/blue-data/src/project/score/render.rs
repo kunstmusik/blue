@@ -553,6 +553,7 @@ use std::borrow::Cow;
 mod launcher;
 mod live;
 mod render_host;
+pub(super) use render_host::language as script_language;
 mod render_lines;
 mod stretch;
 use crate::project::{AudioClipSpeedMode, csd::track_clip_output, host::Session, mixer::Mixer};

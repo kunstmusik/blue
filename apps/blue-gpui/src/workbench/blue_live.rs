@@ -554,7 +554,33 @@ impl BlueLive {
         if !self.owns_frame(window, cx) {
             return;
         }
+        let again = trigger.clone();
+        let view = cx.weak_entity();
+        if !self.permit(trigger.clone(), window, cx, move |window, cx| {
+            let _ = view.update(cx, |view, cx| view.trigger(again, window, cx));
+        }) {
+            return;
+        }
         self.request(prepare::Purpose::Trigger, trigger, cx);
+    }
+
+    /// Ask before cells that run scripts, when there is Project Audio to hear
+    /// them. Without it the request reports that instead.
+    fn permit(
+        &mut self,
+        trigger: BlueLiveTrigger,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) -> bool {
+        self.input(cx).is_err()
+            || crate::script_permission::permit(
+                &self.project,
+                move |document| document.blue_live_script_needs(&trigger),
+                window,
+                cx,
+                then,
+            )
     }
 
     fn toggle_repeat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -584,6 +610,17 @@ impl BlueLive {
             );
             return;
         };
+        let view = cx.weak_entity();
+        if !self.permit(BlueLiveTrigger::Enabled, window, cx, move |window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                // Repeat also toggles off. Allowing must only arm it.
+                if !view.repeat_active() && view.port.as_ref().is_some_and(Port::ready) {
+                    view.toggle_repeat(window, cx);
+                }
+            });
+        }) {
+            return;
+        }
         self.focus.focus(window, cx);
         self.request(
             prepare::Purpose::Arm(scope, interval),
@@ -686,7 +723,8 @@ fn watch_focus(
 ) -> (Subscription, Subscription) {
     let host = window.window_handle();
     let focus_out = cx.on_focus_out(focus, window, move |this, _, _, cx| {
-        if this.host == host {
+        // The permission prompt takes focus. A running Repeat goes on.
+        if this.host == host && !this.project.read(cx).script_prompt_open() {
             this.cancel(cx);
         }
     });

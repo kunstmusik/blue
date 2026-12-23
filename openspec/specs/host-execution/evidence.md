@@ -267,7 +267,7 @@ An ordinary plan now admits the 151 unautomated BlueX7 channels. The orchestra r
 
 `add-machine-apply-to-audio` compiles a Machine's new instruments into a running ordinary pass. A spike on Csound 7.1.0 showed that a held note keeps the old code and the next note uses the new one, that rejected code changes nothing and that several instruments in one compile are all or nothing.
 
-The engine refuses the host command `COMPILE_ORC` on metered and live mixer passes, and its README says a metered performance requires a stable orchestra. A helper instrument in the engine-only orchestra therefore runs `compileorc` from inside the performance. That path does not stop the perform thread, reset the mixer host or rebuild channels. This departure awaits the project owner's confirmation. Disk and realtime CSD text is unchanged.
+The engine refuses the host command `COMPILE_ORC` on metered and live mixer passes, and its README says a metered performance requires a stable orchestra. A helper instrument in the engine-only orchestra therefore runs `compileorc` from inside the performance. That path does not stop the perform thread, reset the mixer host or rebuild channels. The project owner approved this on 2026-12-23. Disk and realtime CSD text is unchanged.
 
 The replacement is first compiled as silent probes that only initialize. Only the Machine's own instruments and freshly named UDOs can be sent. Changes that need new startup state, define other instruments, use macros, share different global variables, hold notes open or act outside the instrument at initialization are refused with "Stop and play again". A loop repeat that cannot start with a replacement goes back once to the last code that started.
 
@@ -276,3 +276,11 @@ Opt-in Blue Engine tests cover a held note and the next note on a metered mixer 
 Limits: once a replacement was applied, Csound errors from any instrument no longer end that run and stay in the console. A probe repeats initialization writes to globals, channels and tables. Orchestra code elsewhere that releases a held note through a negative `schedule` or `event` is not detected. A large instrument can cause a brief dropout. Shared-clock, launcher and Project Audio passes and Machines shared by Instances do not take replacements.
 
 Four rounds of independent Opus 5.6 review found an audible probe, held notes that never ended, code that reached other instruments, commands run by a probe, a loop that ended after an accepted Apply and errors that ended a pass late. All were fixed with tests. The last round's one finding, the missing `play` opcode, was fixed and tested by the primary agent without a further review round, as was the message row's styling.
+
+## Script permission by prompt
+
+`add-script-permission-prompt` keeps the two independent permissions and their hosts, and adds the user's answer and a stored permission as ways to grant them. The host still refuses a script without a grant. Requests without a user at Blue never ask.
+
+A stored permission holds the canonical project path, the kind and a SHA-256 fingerprint of every stored script of that kind, including library objects, note processors, instruments, On Load code and a Python Machine's command line. It lives in the settings folder, never in the project. A changed fingerprint, a copy, Save As to another path, a damaged store or a store from another version grants nothing. Files that a script loads are not in the fingerprint.
+
+`java` is taken from absolute `PATH` entries only, both to find and to start it. An opt-in test played a Python object after Allow Once on Blue Engine. The Windows lookup of `java.exe` was not run on Windows. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#script-permission-prompt).

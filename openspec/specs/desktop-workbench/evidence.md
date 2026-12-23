@@ -1577,3 +1577,17 @@ Limits: live drags from Finder and builds on Windows and Linux were not tested. 
 Three rounds of independent Opus 5.6 review found a cleanup that could delete a folder of the user, an import that could hang on a read-only folder, silent refusals and misleading messages. All were fixed with regression tests. The primary agent fixed the three minor message findings of the last round, and those fixes were not reviewed again.
 
 `pnpm rust:ui:verify` passed 1,449 tests with 103 ignored. `pnpm rust:verify` passed 1,220 tests and every later stage. 75 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed.
+
+## Script permission prompt
+
+`add-script-permission-prompt` replaces the launch options as the usual way to allow scripts. A user action that needs JavaScript, Python or Clojure asks first, with Don't Allow as the default, Allow Once and Always Allow for This Project. Settings has a Scripts page with the Java helper and the allowed projects, and Project Properties shows and withdraws the permission. Electron runs scripts without asking, so the prompt is an intended difference.
+
+Play and OSC Play ask only about the Score. Project Audio still starts input after Don't Allow, and a later clip launch says why clips were left out.
+
+The Scripts page was compared with Electron's settings layout at `fff17d9bf` (Electron component in Chromium, GPUI in a 1300 by 975 capture, dark theme, 100% zoom). Title, label, help text above the field and the button beside it match in order. The GPUI field uses the full width of its page. The prompt was inspected in a 1300 by 920 window.
+
+Limits: Tab, Space, Return and Escape were tested in the simulated window only. Linux and Windows were not tested. Refusals that `blue-data` writes to Output show project text without escaping. Packaging the Java helper is separate work.
+
+Three rounds of independent Opus 5.6 review found no path that ran a script without permission. They found scripted clips that blocked Play, a fingerprint without the Machine command line, project text that could distort the prompt, a withdrawal that failed for a missing file, a `java` taken from a relative `PATH` entry, Return on Allow choosing Don't Allow, and misleading messages. All were fixed with regression tests. The primary agent fixed the three minor findings of the last round and a needless store update on Save, which the engine tests found. Those fixes were not reviewed again.
+
+`pnpm rust:ui:verify` passed 1,483 tests with 104 ignored. `pnpm rust:verify` passed 1,224 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. The opt-in Java tests and `pnpm test:governance` passed. No dependency, asset or C++ source changed.

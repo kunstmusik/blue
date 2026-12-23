@@ -1,0 +1,135 @@
+//! The Java helper's path and the projects that may always run scripts.
+use super::{Settings, disk::heading, view::action};
+use crate::{
+    script_permission::{label, store, visible},
+    style::{palette, unit},
+};
+use gpui_kit::{
+    component::input::{Input, InputState},
+    *,
+};
+
+impl Settings {
+    fn choose_java_helper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose Java Helper".into()),
+        });
+        let field = self.java_helper.downgrade();
+        cx.spawn_in(window, async move |settings, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.first().and_then(|path| path.to_str()) else {
+                return;
+            };
+            let path = path.to_owned();
+            let _ = cx.update(|window, cx| {
+                let _ = field.update(cx, |input, cx| input.set_value(path, window, cx));
+                let _ = settings.update(cx, |settings, cx| settings.changed(cx));
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn scripts_panel(
+        &self,
+        panel: Div,
+        input: &Entity<InputState>,
+        cx: &Context<Self>,
+    ) -> Div {
+        // Label, explanation, then the field with its button, as in Electron.
+        panel
+            .child(heading("Java Helper"))
+            .child(
+                div()
+                    .debug_selector(|| "settings-java-helper-help".into())
+                    .flex()
+                    .flex_col()
+                    .child("Path to blue-java.jar")
+                    .child(div().text_color(rgb(palette::MUTED)).child(
+                        "Leave this empty to use the helper that comes with Blue. Choosing a helper does not give any project permission to run scripts.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(unit(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "settings-java-helper".into())
+                            .child(
+                                Input::new(input)
+                                    .aria_label("Path to blue-java.jar")
+                                    .h(unit(30.))
+                                    .px(unit(10.))
+                                    .w_full()
+                                    .text_size(unit(13.))
+                                    .rounded(unit(6.))
+                                    .bg(rgb(palette::CANVAS))
+                                    .border_1()
+                                    .border_color(rgb(palette::SURFACE_EDGE)),
+                            ),
+                    )
+                    .child(
+                        action("settings-java-helper-choose", "Choose…", false, true)
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_java_helper(window, cx)
+                            })),
+                    ),
+            )
+            .child(heading("Allowed Projects"))
+            .children(self.allowed.is_empty().then(|| {
+                div()
+                    .text_color(rgb(palette::MUTED))
+                    .child("No project may always run scripts.")
+            }))
+            .children(self.allowed.iter().enumerate().map(|(index, entry)| {
+                let path = visible(&entry.path.display().to_string());
+                let kind = entry.kind;
+                let name = format!("Remove {} permission for {path}", label(kind));
+                let target = entry.path.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(unit(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(path))
+                            .child(div().text_color(rgb(palette::MUTED)).child(label(kind))),
+                    )
+                    .child(
+                        div()
+                            .id(("settings-allowed-remove", index))
+                            .debug_selector(move || format!("settings-allowed-remove-{index}"))
+                            .role(accesskit::Role::Button)
+                            .aria_label(name)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .flex_none()
+                            .rounded(unit(6.))
+                            .border_1()
+                            .border_color(rgb(palette::SURFACE_EDGE))
+                            .px(unit(16.))
+                            .py(unit(5.))
+                            .hover(|style| style.border_color(rgb(palette::PRIMARY)))
+                            .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
+                            .child("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.error = store::remove(cx, &target, kind)
+                                    .err()
+                                    .map(|error| format!("Could not remove the project: {error}"));
+                                cx.notify();
+                            })),
+                    )
+            }))
+    }
+}

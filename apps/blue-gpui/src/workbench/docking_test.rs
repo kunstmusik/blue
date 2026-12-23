@@ -1081,12 +1081,27 @@ fn a_script_without_java_opt_in_never_starts_playback(cx: &mut TestAppContext) {
         "<score>i1 0 2 440 0.2</score>",
         "<pythonCode>score = 'i1 0 2 440 0.2'</pythonCode>",
     );
-    rejected(
-        cx,
-        &xml,
-        "requires an external score runtime",
-        Some("Java execution disabled"),
-    );
+    let (_dir, input) = project_input(&xml);
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    click_transport(cx, "blue-play");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scripts-once").is_some());
+    cx.update(|_, cx| assert!(!shell.read(cx).player.read(cx).active()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+        let player = shell.read(cx).player.read(cx);
+        assert!(!player.active() && !player.failed);
+        assert!(
+            player.messages().contains("Scripts were not allowed"),
+            "{}",
+            player.messages()
+        );
+    });
 }
 
 #[gpui::test]

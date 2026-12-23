@@ -9,6 +9,7 @@ pub use live_mixer::{
 };
 mod orchestra;
 mod playback;
+pub(in crate::project) use playback::clip_requirements;
 mod tempo;
 pub use meters::{MeterBindingMap, MeterChannelBinding, MeterChannelKind};
 pub(super) use orchestra::{CompiledVoice, mixer_calls, runs_once, track_clip_output};

@@ -271,6 +271,7 @@ impl Job {
         // could grant a replacement symlink's target after the original moved.
         let csd = blue_host::compile_observed(document, true, &host)
             .0
+            .map_err(crate::script_permission::app_wording)
             .map_err(|error| format!("CSD generation failed: {error}"))?;
         self.cancel.check().map_err(|e| e.to_string())?;
         let Some(plan) = &target.plan else {
@@ -340,6 +341,8 @@ struct Workers {
     before_wave_publication: Option<BeforeWavePublication>,
     #[cfg(test)]
     revealed_paths: Vec<PathBuf>,
+    #[cfg(test)]
+    failed: Option<String>,
     active: Vec<Worker>,
     quit_waiting: bool,
 }
@@ -446,6 +449,14 @@ impl Workbench {
         };
         let project = project.clone();
         if !self.settle_timeline_edits(window, cx) {
+            return;
+        }
+        if !self.permit_scripts(
+            |document| document.render_script_needs(true),
+            window,
+            cx,
+            move |shell, window, cx| shell.export_project(export, window, cx),
+        ) {
             return;
         }
         // Settings edits made while choosing or rendering do not affect this export.
@@ -609,6 +620,17 @@ impl Workbench {
             window,
             cx,
         );
+    }
+
+    /// Wait for a render and give its error. `None` if none failed.
+    #[cfg(test)]
+    pub(crate) fn script_render_error(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        self.offline.as_ref()?;
+        match cx.global_mut::<Workers>().active.pop() {
+            Some(worker) => worker.thread.join().unwrap().err(),
+            // The dialog's monitor already has the result.
+            None => cx.global::<Workers>().failed.clone(),
+        }
     }
 
     pub(super) fn show_offline(
@@ -850,6 +872,10 @@ impl Status {
     }
 
     fn finish(&mut self, result: Result<PathBuf, String>, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if let Err(error) = &result {
+            cx.default_global::<Workers>().failed = Some(error.clone());
+        }
         self.refresh(cx);
         self.finished = true;
         self.phase = match result {

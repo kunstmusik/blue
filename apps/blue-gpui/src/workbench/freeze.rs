@@ -83,10 +83,10 @@ impl Workbench {
         let Some(directory) = path.parent().map(PathBuf::from) else {
             return;
         };
-        let Some((host, snapshot)) = editor.disk_snapshot() else {
-            return;
-        };
-        if host.audio_root.is_none() {
+        if editor
+            .host_options()
+            .is_none_or(|host| host.audio_root.is_none())
+        {
             files::alert(
                 "Freeze needs local audio access. Open the saved project with --audio-root set to its directory.",
                 window,
@@ -95,10 +95,37 @@ impl Workbench {
             return;
         }
         let reserved = history.highest_freeze();
+        let items = items.to_vec();
+        let project = project.clone();
+        let targets = items
+            .iter()
+            .filter(|(_, mode)| *mode != FreezeMode::Unfreeze)
+            .map(|(target, _)| target.clone())
+            .collect::<Vec<_>>();
+        let retry = (source.clone(), request.clone());
+        if !self.permit_scripts(
+            move |document| {
+                targets.iter().fold(Default::default(), |needs, target| {
+                    let isolated = document.clone().into_freeze_render_snapshot(target);
+                    isolated.map_or_else(
+                        |_| document.stored_scripts(),
+                        |document| needs.or(document.render_script_needs(true)),
+                    )
+                })
+            },
+            window,
+            cx,
+            move |shell, window, cx| shell.freeze_score_object(&retry.0, &retry.1, window, cx),
+        ) {
+            return;
+        }
+        // Taken now: the permission may just have added the Java helper.
+        let Some((host, snapshot)) = project.read(cx).disk_snapshot() else {
+            return;
+        };
         let job = Arc::new(Job::default());
         let token = job.clone();
         let destination = directory.clone();
-        let items = items.to_vec();
         let worker = thread::Builder::new()
             .name("blue-freeze".into())
             .spawn(move || {
@@ -269,6 +296,7 @@ fn prepare_freeze(
             .map_err(|error| error.to_string())?;
         let csd = blue_host::compile_observed(&isolated, true, &host)
             .0
+            .map_err(crate::script_permission::app_wording)
             .map_err(|error| format!("CSD generation failed: {error}"))?;
         let staged = job
             .stage(&csd, &root, output, 7)

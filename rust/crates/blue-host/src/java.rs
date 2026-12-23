@@ -4,6 +4,7 @@ mod console;
 mod transport;
 
 pub use console::{ConsoleEvaluation, ConsoleLanguage, JavaConsole};
+pub use transport::find_java;
 
 use super::{HostReply, HostRequest, ProjectDocument};
 use serde_json::{Value, json};
@@ -16,6 +17,10 @@ use std::{
     time::Duration,
 };
 use transport::Helper;
+
+/// The command line's refusal. An application replaces it with its own words.
+pub const JAVA_DISABLED: &str =
+    "Java execution disabled. For a trusted project supply --java-jar PATH.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JavaConfig {
@@ -104,8 +109,7 @@ impl Session {
             },
             HostRequest::Audio { .. } => return Err("Expected a Java request".into()),
         };
-        let config = config
-            .ok_or("Java execution disabled. For a trusted project supply --java-jar PATH.")?;
+        let config = config.ok_or(JAVA_DISABLED)?;
         if !python && doc.project().is_some_and(|p| p.has_clojure_dependencies()) {
             return Err("Project Clojure dependencies require a resolver. Automatic downloads are disabled.".into());
         }

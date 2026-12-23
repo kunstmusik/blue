@@ -260,7 +260,7 @@ impl BlueLive {
         self.preparer.expects(|_| true)
     }
 
-    fn input<'a>(&'a self, cx: &'a App) -> Result<(&'a ProjectDocument, Port), String> {
+    pub(super) fn input<'a>(&'a self, cx: &'a App) -> Result<(&'a ProjectDocument, Port), String> {
         let doc = document(&self.project, cx).ok_or_else(|| "No editable project.".to_owned())?;
         let port = self
             .player

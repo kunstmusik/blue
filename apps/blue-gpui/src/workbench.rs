@@ -415,6 +415,7 @@ impl Workbench {
                 let root = cx.entity_id();
                 let preview = cx.new(|cx| {
                     let mut preview = *preview;
+                    crate::script_permission::restore(&mut preview, cx);
                     preview.reset_draft(window, cx);
                     preview.bind_media(window.window_handle(), root, cx);
                     preview
@@ -677,6 +678,20 @@ impl Workbench {
                 }
             }
         };
+        if let Playback::Project(project) = &playback {
+            subscriptions.push(cx.observe(project, |this, project, cx| {
+                if let Some(message) = project.update(cx, |p, _| p.script_notice.take()) {
+                    this.player
+                        .update(cx, |player, cx| player.report_input(message, cx));
+                }
+            }));
+            let project = project.clone();
+            subscriptions.push(
+                cx.observe_global::<crate::script_permission::store::Revision>(move |_, cx| {
+                    crate::script_permission::revoke_removed(&project, cx)
+                }),
+            );
+        }
         let output = cx.new(|cx| {
             let mut output = Output::new(&player, cx);
             match &playback {
@@ -1388,6 +1403,8 @@ impl Workbench {
 
     fn stop_transport(&mut self, cx: &mut Context<Self>) {
         use blue_host::engine::ScheduledTransport;
+        // Stop also ends an action that is waiting for permission.
+        self.cancel_script_prompt(cx);
         // Stopping the transport keeps Project Audio and its input run.
         if let Some(view) = &self.blue_live {
             view.update(cx, |view, cx| view.discard_all(cx));
@@ -1533,6 +1550,19 @@ impl Workbench {
         if !self.settle_timeline_edits(window, cx) {
             return;
         }
+        if !self.permit_scripts(
+            crate::script_permission::play_needs,
+            window,
+            cx,
+            |shell, window, cx| {
+                // The Play button also stops. Allowing must never do that.
+                if !shell.player.read(cx).active() {
+                    shell.play_or_join(window, cx);
+                }
+            },
+        ) {
+            return;
+        }
         if let Playback::Project(preview) = &self.playback
             && let Some(snapshot) = preview.read(cx).playback_snapshot()
         {
@@ -1620,6 +1650,15 @@ impl Workbench {
             return;
         };
         let project = project.clone();
+        let retry = target.clone();
+        if !self.permit_scripts(
+            |document| document.render_script_needs(false),
+            window,
+            cx,
+            |shell, window, cx| shell.apply_machine_audio(retry, window, cx),
+        ) {
+            return;
+        }
         let Some(snapshot) = project.read(cx).playback_snapshot() else {
             return;
         };
@@ -1647,6 +1686,85 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// Whether an action that runs scripts may go on now. Otherwise the user
+    /// is asked and `then` continues it.
+    pub(super) fn permit_scripts(
+        &mut self,
+        needs: impl FnOnce(&blue_data::project::ProjectDocument) -> blue_data::project::ScriptNeeds,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let Playback::Project(project) = &self.playback else {
+            return true;
+        };
+        let project = project.clone();
+        let shell = cx.weak_entity();
+        crate::script_permission::permit(&project, needs, window, cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| then(shell, window, cx));
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn script_project(&self) -> Option<Entity<ProjectEditor>> {
+        match &self.playback {
+            Playback::Project(project) => Some(project.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn script_audition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.audition_score(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn script_apply_audio(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_machine_audio(target, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn script_show_clips(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_panel(PanelKey::Clips, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn script_messages(&self, cx: &App) -> String {
+        self.player.read(cx).messages().to_string()
+    }
+
+    /// Changes whenever a pass is prepared or started.
+    #[cfg(test)]
+    pub(crate) fn script_epoch(&self, cx: &App) -> u64 {
+        self.player.read(cx).transport_epoch()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn script_playing(&self, cx: &App) -> bool {
+        self.player.read(cx).active()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn script_player(&self) -> Entity<Player> {
+        self.player.clone()
+    }
+
+    pub(crate) fn script_prompt_open(&self, cx: &App) -> bool {
+        matches!(&self.playback, Playback::Project(project) if project.read(cx).script_prompt_open())
+    }
+
+    /// An open prompt no longer has an action to continue.
+    pub(crate) fn cancel_script_prompt(&self, cx: &mut App) {
+        if let Playback::Project(project) = &self.playback {
+            crate::script_permission::cancel(project, cx);
+        }
     }
 
     fn show_output(&self, window: &mut Window, cx: &mut App) {

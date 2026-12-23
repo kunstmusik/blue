@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const SEED: &str = include_str!("../../samples/NewProject.blue");
@@ -86,6 +86,9 @@ pub(crate) struct Defaults {
     pub midi: MidiPreferences,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub midi_import_sound_object: bool,
+    /// Empty uses the helper that comes with the application.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub java_helper: String,
 }
 
 const fn follow_on_start_default() -> bool {
@@ -105,6 +108,7 @@ impl Default for Defaults {
             runtime: RuntimePreferences::default(),
             midi: MidiPreferences::default(),
             midi_import_sound_object: false,
+            java_helper: String::new(),
         }
     }
 }
@@ -217,6 +221,9 @@ impl Store {
         defaults.project_xml()?;
         defaults.runtime.validate()?;
         defaults.midi.validate()?;
+        if !defaults.java_helper.is_empty() && !Path::new(&defaults.java_helper).is_absolute() {
+            return Err("Choose the Java helper with its full path.".into());
+        }
         let bytes = serde_json::to_vec_pretty(&File {
             version: 1,
             defaults: defaults.clone(),
@@ -243,6 +250,12 @@ impl Store {
         self.defaults = defaults.clone();
         Ok(())
     }
+}
+
+/// Where Blue keeps its own files, beside the settings.
+pub(crate) fn folder(cx: &App) -> Option<PathBuf> {
+    let store = cx.try_global::<Store>()?;
+    Some(store.path.as_ref()?.parent()?.to_path_buf())
 }
 
 pub(crate) fn install(cx: &mut App) {

@@ -7,7 +7,7 @@ use crate::{
     workbench::{Input, PanelKey, Playback, Workbench},
 };
 use blue_data::project::{BlueLiveEdit, BlueLiveTrigger, ProjectDocument, ProjectOperation};
-use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::time::Duration;
 
 const PROJECT: &str = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue");
@@ -264,17 +264,48 @@ fn stop_panic_power_off_and_edits_discard_a_pending_batch(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn scripts_need_the_launch_grant(cx: &mut TestAppContext) {
-    let mut refused = fixture(cx, &[cell("a", &pattern()), cell("b", &script())], false);
-    refused.trigger_and(|_| {});
-    assert_eq!(refused.submitted(), 0);
-    let notice = refused.notice().unwrap();
-    assert!(notice.contains("needs JavaScript"), "{notice}");
+fn cells_with_scripts_ask_first_and_go_on_after_allow(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &[cell("a", &pattern()), cell("b", &script())], false);
+    f.trigger_and(|_| {});
+    assert_eq!((f.submitted(), f.notice()), (0, None));
+    let allow = f.view.debug_bounds("scripts-once").unwrap().center();
+    f.view.simulate_click(allow, Modifiers::default());
+    f.view.run_until_parked();
+    assert_eq!(f.submitted(), 1);
+    assert_eq!(f.port.queued_notes()[0].len(), 2);
+}
 
-    let mut granted = fixture(cx, &[cell("a", &pattern()), cell("b", &script())], true);
-    granted.trigger_and(|_| {});
-    assert_eq!(granted.notice(), None);
-    assert_eq!(granted.port.queued_notes()[0].len(), 2);
+#[gpui::test]
+fn a_permission_dialog_taking_focus_does_not_end_repeat(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &[cell("b", &script())], true);
+    f.repeat();
+    f.view.run_until_parked();
+    assert!(f.repeat_active());
+    f.view.update(|_, cx| {
+        f.project.update(cx, |project, cx| {
+            project.withdraw(blue_data::project::ScriptKind::JavaScript);
+            cx.notify();
+        })
+    });
+    f.trigger_and(|_| {});
+    assert!(f.view.debug_bounds("scripts-once").is_some());
+    assert!(f.repeat_active(), "the question");
+    f.view.simulate_keystrokes("escape");
+    f.view.run_until_parked();
+    assert!(f.repeat_active(), "its answer");
+
+    // The message about a missing helper is in the window too.
+    f.view.update(|window, cx| {
+        cx.set_global(crate::script_permission::TestRuntime(Err("No helper.")));
+        let needs = |_: &_| {
+            crate::script_permission::only(blue_data::project::ScriptKind::Java, "a script")
+        };
+        f.live.update(cx, |live, cx| live.focus.focus(window, cx));
+        crate::script_permission::permit(&f.project, needs, window, cx, |_, _| {});
+    });
+    f.view.run_until_parked();
+    assert!(f.view.debug_bounds("scripts-settings").is_some());
+    assert!(f.repeat_active(), "the missing helper");
 }
 
 #[gpui::test]
@@ -325,8 +356,34 @@ fn repeat_that_cannot_prepare_saves_nothing(cx: &mut TestAppContext) {
     let mut refused = fixture(cx, &[cell("b", &script())], false);
     refused.repeat();
     refused.view.run_until_parked();
-    assert!(!refused.saved_repeat());
-    assert!(refused.notice().unwrap().contains("needs JavaScript"));
+    refused.view.simulate_keystrokes("escape");
+    refused.view.run_until_parked();
+    assert!(!refused.saved_repeat() && !refused.repeat_active());
+
+    // A beat has nobody to ask: it reports the refusal.
+    let mut withdrawn = fixture(cx, &[cell("b", &script())], true);
+    withdrawn.repeat();
+    withdrawn.view.run_until_parked();
+    assert!(withdrawn.repeat_active());
+    withdrawn.view.update(|_, cx| {
+        withdrawn.project.update(cx, |project, cx| {
+            project.withdraw(blue_data::project::ScriptKind::JavaScript);
+            cx.notify();
+        })
+    });
+    withdrawn.beat();
+    withdrawn.beat();
+    withdrawn.view.run_until_parked();
+    withdrawn.view.update(|window, cx| {
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ))
+    });
+    assert!(
+        withdrawn.notice().unwrap().contains("needs JavaScript"),
+        "{:?}",
+        withdrawn.notice()
+    );
 
     let mut stopped = fixture(cx, &[cell("a", &pattern())], false);
     stopped.repeat();

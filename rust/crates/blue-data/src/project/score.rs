@@ -23,6 +23,7 @@ pub(super) mod object_properties;
 pub(super) mod pattern_grid;
 mod scheduled_track;
 pub(super) mod script_editing;
+pub(in crate::project) mod scripts;
 pub(super) mod selection;
 pub(super) mod sound_object_editing;
 pub(super) mod structure;

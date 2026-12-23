@@ -2,13 +2,12 @@
 use super::{Playback, Workbench, sound_object_editor::TestScope};
 use crate::{
     csound,
-    project::ProjectEditor,
     style::{palette, unit},
 };
 use blue_data::project::{
     MachineLanguage, MachineOutput, MachineScoreMode, PatternGridPatch, PianoRollPatch,
-    ProjectDocument, ProjectEdit, ProjectOperation, ScoreScriptLanguage, SoundObjectContent,
-    SoundObjectPatch,
+    ProjectDocument, ProjectEdit, ProjectOperation, ScoreScriptLanguage, ScriptKind,
+    SoundObjectContent, SoundObjectPatch,
 };
 use gpui_kit::{
     component::{
@@ -27,9 +26,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-
-const JAVA_DISABLED: &str = "Java is disabled for this project. Open a trusted project with --java-jar to test this SoundObject.";
-const JAVASCRIPT_DISABLED: &str = "JavaScript is disabled for this project. Open a trusted project with --javascript to test this SoundObject.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditorKind {
@@ -119,41 +115,14 @@ impl Draft {
 }
 
 #[derive(Clone)]
-pub(super) enum ScriptRuntime {
+enum ScriptRuntime {
     Java(blue_host::JavaConfig),
     JavaScript,
-}
-
-impl ScriptRuntime {
-    fn granted(
-        language: ScoreScriptLanguage,
-        project: &ProjectEditor,
-    ) -> Result<Self, &'static str> {
-        match language {
-            ScoreScriptLanguage::Python | ScoreScriptLanguage::Clojure => project
-                .java_config()
-                .cloned()
-                .map(Self::Java)
-                .ok_or(JAVA_DISABLED),
-            ScoreScriptLanguage::JavaScript => project
-                .javascript_enabled()
-                .then_some(Self::JavaScript)
-                .ok_or(JAVASCRIPT_DISABLED),
-        }
-    }
-
-    pub(super) fn matches_grant(&self, project: &ProjectEditor) -> bool {
-        match self {
-            Self::Java(config) => project.java_config() == Some(config),
-            Self::JavaScript => project.javascript_enabled(),
-        }
-    }
 }
 
 struct Run {
     ticket: Arc<AtomicBool>,
     scope: Option<TestScope>,
-    runtime: Option<ScriptRuntime>,
     _closed: Subscription,
 }
 
@@ -244,16 +213,12 @@ impl State {
         self.retire(ticket).is_some()
     }
 
-    pub(super) fn cancel_object_unless(
-        &self,
-        keep: impl FnOnce(&TestScope, Option<&ScriptRuntime>) -> bool,
-    ) -> bool {
+    pub(super) fn cancel_object_unless(&self, keep: impl FnOnce(&TestScope) -> bool) -> bool {
         let mut running = self.running.borrow_mut();
-        if running.as_ref().is_some_and(|run| {
-            run.scope
-                .as_ref()
-                .is_some_and(|scope| !keep(scope, run.runtime.as_ref()))
-        }) {
+        if running
+            .as_ref()
+            .is_some_and(|run| run.scope.as_ref().is_some_and(|scope| !keep(scope)))
+        {
             running.take();
             true
         } else {
@@ -363,12 +328,14 @@ impl Workbench {
         request: &Request,
         window: &mut Window,
         cx: &mut App,
+        retry: impl FnOnce(&mut Window, &mut App) + 'static,
     ) -> Option<(Job, Completion)> {
         if window.has_active_dialog(cx) {
             return None;
         }
         let panel = self.score_panel()?;
         let (document, epoch) = self.preview_source(request, window, cx)?;
+        let snapshot = document.clone();
         let state = &panel.score_test;
         if state.running.borrow().is_some() {
             return None;
@@ -408,17 +375,26 @@ impl Workbench {
             let Playback::Project(project) = &self.playback else {
                 return None;
             };
-            match ScriptRuntime::granted(language, project.read(cx)) {
-                Ok(runtime) => Some(runtime),
-                Err(message) => {
-                    show(Err(message.into()), state, window, cx);
-                    return None;
-                }
+            let kind = match language {
+                ScoreScriptLanguage::Python | ScoreScriptLanguage::Clojure => ScriptKind::Java,
+                ScoreScriptLanguage::JavaScript => ScriptKind::JavaScript,
+            };
+            if !crate::script_permission::permit(
+                project,
+                move |_| crate::script_permission::only(kind, "this SoundObject"),
+                window,
+                cx,
+                retry,
+            ) {
+                return None;
             }
+            Some(match kind {
+                ScriptKind::Java => ScriptRuntime::Java(project.read(cx).java_config()?.clone()),
+                ScriptKind::JavaScript => ScriptRuntime::JavaScript,
+            })
         } else {
             None
         };
-        let snapshot = document.clone();
         let ticket = Arc::new(AtomicBool::new(false));
         let job = Job {
             snapshot,
@@ -446,7 +422,6 @@ impl Workbench {
         state.running.replace(Some(Run {
             ticket,
             scope: request.scope.clone(),
-            runtime,
             _closed: closed,
         }));
         if state.object_running() {
@@ -472,12 +447,7 @@ impl Workbench {
         if run.scope.is_some() {
             panel.sound_object.update(cx, |_, cx| cx.notify());
         }
-        let same_grant = run.runtime.as_ref().is_none_or(|runtime| {
-            matches!(&self.playback, Playback::Project(project)
-                if runtime.matches_grant(project.read(cx)))
-        });
         if !run.ticket.load(Ordering::Acquire)
-            && same_grant
             && !window.has_active_dialog(cx)
             && self
                 .preview_source(&completion.request, window, cx)
@@ -494,7 +464,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((job, completion)) = self.begin_score_test(request, window, cx) else {
+        let shell = cx.weak_entity();
+        let again = request.clone();
+        let Some((job, completion)) =
+            self.begin_score_test(request, window, cx, move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.test_score_object(&again, window, cx);
+                });
+            })
+        else {
             return;
         };
         let Some(state) = self

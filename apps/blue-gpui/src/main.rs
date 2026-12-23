@@ -14,6 +14,7 @@ mod menus;
 mod panels;
 mod project;
 mod recents;
+mod script_permission;
 mod settings;
 mod style;
 #[cfg(test)]
@@ -540,7 +541,12 @@ fn replace_project(project: project::ProjectEditor, window: &mut Window, cx: &mu
     });
     if let Ok(retired) = retired.downcast::<Workbench>() {
         // Revert can replace the content from inside an update of the old Workbench.
-        cx.defer(move |cx| retired.read(cx).cancel_pending_score_test());
+        cx.defer(move |cx| {
+            retired.update(cx, |retired, cx| {
+                retired.cancel_pending_score_test();
+                retired.cancel_script_prompt(cx);
+            });
+        });
     }
 }
 fn window_content_id(window: &Window, cx: &App) -> Option<EntityId> {

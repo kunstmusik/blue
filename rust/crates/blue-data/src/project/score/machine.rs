@@ -180,6 +180,23 @@ impl Machine {
             comment: node.string_or("comment", "")?,
         })
     }
+    /// The stored script of a runtime language and its command line, as a host
+    /// would receive them.
+    pub(super) fn stored_script(&self) -> Option<(&'static str, String, &str)> {
+        let language = match self.language.as_str() {
+            "PYTHON" => "python",
+            "CLOJURE" => "clojure",
+            "JAVASCRIPT" => "javascript",
+            _ => return None,
+        };
+        // Widget values are written into the script before it runs.
+        Some((
+            language,
+            self.template.expand_score(&self.code),
+            &self.command,
+        ))
+    }
+
     pub(super) fn test_language(&self) -> Option<&'static str> {
         if !self.scripted || self.output == "AUDIO" {
             return None;

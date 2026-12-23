@@ -157,7 +157,9 @@ pub use operation::{
     ChangeKind, HistoryState, LiveEdit, ProjectChange, ProjectOperation, UndoRecord,
 };
 mod scratch_pad;
+mod scripts;
 pub use scratch_pad::{ScratchPadEdit, ScratchPadPatch, ScratchPadSnapshot};
+pub use scripts::{ScriptKind, ScriptNeeds};
 mod timing;
 mod transport;
 pub use transport::{RenderRange, Transport, TransportPatch};

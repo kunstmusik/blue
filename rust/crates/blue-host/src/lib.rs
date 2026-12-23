@@ -24,8 +24,8 @@ use blue_data::project::{
 };
 pub use blue_live::{BlueLiveWorker, prepare_blue_live_trigger};
 pub use java::{
-    ConsoleEvaluation, ConsoleLanguage, JavaConfig, JavaConsole, test_python_instrument,
-    test_score_object,
+    ConsoleEvaluation, ConsoleLanguage, JAVA_DISABLED, JavaConfig, JavaConsole, find_java,
+    test_python_instrument, test_score_object,
 };
 #[cfg(feature = "javascript")]
 pub use javascript::{JavaScriptConsole, test_javascript_instrument, test_javascript_score_object};
@@ -50,6 +50,16 @@ use std::{
 };
 
 const MAX_TIME: Duration = Duration::from_secs(15);
+
+/// The SHA-256 of a project's canonical script bytes, as hexadecimal.
+#[cfg(any(feature = "code-repository", feature = "unified-library"))]
+pub fn script_fingerprint(source: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(source)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 #[derive(Debug, Clone)]
 pub struct Options {

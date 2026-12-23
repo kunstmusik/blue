@@ -248,7 +248,9 @@ impl Workbench {
             requires_clean_drafts: shared || is_clip,
         };
         if !shared {
-            self.start_audition(request, None, window, cx);
+            if self.permit_audition(&request, window, cx) {
+                self.start_audition(request, None, window, cx);
+            }
             return;
         }
         // Check eligibility using already-read document and LauncherStatus
@@ -290,6 +292,9 @@ impl Workbench {
             super::files::alert(AUDIO_BUSY, window, cx);
             return;
         };
+        if !self.permit_audition(&request, window, cx) {
+            return;
+        }
         let answer = window.prompt(
             PromptLevel::Warning,
             "Render selection separately?",
@@ -307,6 +312,37 @@ impl Workbench {
             }
         })
         .detach();
+    }
+
+    fn permit_audition(
+        &mut self,
+        request: &Audition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let targets = request.targets.clone();
+        let preview = request.preview.clone();
+        self.permit_scripts(
+            move |document| {
+                document
+                    .clone()
+                    .into_audition_snapshot(&targets)
+                    .map_or_else(
+                        |_| document.stored_scripts(),
+                        |audition| audition.render_script_needs(false),
+                    )
+            },
+            window,
+            cx,
+            |shell, window, cx| {
+                // An audition replaces an ordinary pass, which allowing must
+                // never do. Project Audio asks before it is closed.
+                let player = shell.player.read(cx);
+                if !player.active() || player.clips_status().is_some() {
+                    shell.begin_audition(preview, window, cx);
+                }
+            },
+        )
     }
 
     fn audition_yield_fence(&self, cx: &App) -> Option<(u64, u64)> {
@@ -423,6 +459,7 @@ impl Workbench {
                     emit_metering: false,
                 },
             );
+            let plan = plan.map_err(crate::script_permission::app_wording);
             let transport = doc.transport().ok_or("Audition timing is unavailable.")?;
             plan.map(|plan| (Arc::new(plan), transport))
         });
@@ -507,13 +544,16 @@ impl Workbench {
             return;
         };
         let document = history.document().clone();
-        let host = request.project.read(cx).host_options().unwrap_or_default();
+        let project = request.project.read(cx);
+        let host = project.host_options().unwrap_or_default();
+        let jar = project.launch_jar().map(std::path::Path::to_owned);
         let outcome = self.player.update(cx, |player, cx| {
             let diagnostic = player.failed.then(|| player.messages().to_string());
             player.start_clips(
                 document,
                 request.scope.directory(),
                 host,
+                jar.as_deref(),
                 LauncherCommand::Power,
                 cx,
             )?;

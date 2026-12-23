@@ -7,6 +7,7 @@ mod view;
 mod worker;
 
 use crate::project::ProjectEditor;
+use blue_data::project::ScriptKind;
 use blue_host::{ConsoleLanguage, JavaConfig, JavaScriptConsole, Options};
 use gpui_kit::{
     component::{
@@ -29,11 +30,6 @@ use worker::{Evaluation, Worker};
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const HISTORY_LIMIT: usize = 100;
 const TRANSCRIPT_LIMIT: usize = 256;
-const NO_JAVA: &str =
-    "Open a trusted project with --edit-project and --java-jar to enable this console.";
-const NO_JAVASCRIPT: &str =
-    "Open a trusted project with --edit-project and --javascript to enable this console.";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Language {
     JavaScript,
@@ -42,6 +38,13 @@ pub(super) enum Language {
 }
 
 impl Language {
+    const fn kind(self) -> ScriptKind {
+        match self {
+            Self::JavaScript => ScriptKind::JavaScript,
+            Self::Python | Self::Clojure => ScriptKind::Java,
+        }
+    }
+
     pub(super) const fn title(self) -> &'static str {
         match self {
             Self::JavaScript => "JavaScript Console",
@@ -287,7 +290,27 @@ impl Console {
         let project = self.project.read(cx);
         let scope = Scope::capture(project, self.language);
         let title = project_title(project);
-        if self.scope != scope {
+        let same_document = self
+            .scope
+            .as_ref()
+            .zip(scope.as_ref())
+            .is_some_and(|(old, new)| old.document == new.document);
+        if same_document && self.scope != scope {
+            // Only the permission changed: the typed text and transcript stay.
+            if self
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.grant.is_some())
+            {
+                // A withdrawn permission lets the running command finish.
+                if self.busy && scope.as_ref().is_some_and(|scope| scope.grant.is_none()) {
+                    return;
+                }
+                self.retire();
+            }
+            self.scope = scope;
+            self.title = title;
+        } else if self.scope != scope {
             self.retire();
             self.scope = scope;
             self.title = title;
@@ -335,12 +358,7 @@ impl Console {
     }
 
     pub(super) fn unavailable(&self) -> Option<&'static str> {
-        match &self.scope {
-            None => Some("No project loaded."),
-            Some(scope) if scope.grant.is_some() => None,
-            Some(_) if self.language == Language::JavaScript => Some(NO_JAVASCRIPT),
-            Some(_) => Some(NO_JAVA),
-        }
+        self.scope.is_none().then_some("No project loaded.")
     }
 
     fn owns_window(&self, window: &Window) -> bool {
@@ -389,9 +407,6 @@ impl Console {
         {
             return;
         }
-        let Some(grant) = self.scope.as_ref().and_then(|scope| scope.grant.clone()) else {
-            return;
-        };
         let input = self.input.read(cx);
         if input.is_composing() {
             return;
@@ -405,6 +420,25 @@ impl Console {
             cx.notify();
             return;
         }
+        let kind = self.language.kind();
+        let name = format!("the {}", self.language.title());
+        let view = cx.weak_entity();
+        if !crate::script_permission::permit(
+            &self.project,
+            move |_| crate::script_permission::only(kind, &name),
+            window,
+            cx,
+            move |window, cx| {
+                let _ = view.update(cx, |view, cx| view.submit(window, cx));
+            },
+        ) {
+            return;
+        }
+        // The permission may have arrived just now.
+        self.refresh_project(cx);
+        let Some(grant) = self.scope.as_ref().and_then(|scope| scope.grant.clone()) else {
+            return;
+        };
         let response = self.submit_to_worker(grant, code.clone());
         let (ticket, response) = match response {
             Ok(request) => request,
@@ -482,6 +516,8 @@ impl Console {
                 self.push(Kind::Error, &error);
             }
         }
+        // Apply a permission that was withdrawn meanwhile.
+        self.refresh_project(cx);
         cx.notify();
     }
 

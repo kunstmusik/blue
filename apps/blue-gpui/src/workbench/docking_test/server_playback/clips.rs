@@ -407,7 +407,7 @@ fn start(player: &Entity<Player>, shell: &Entity<Workbench>, cx: &mut VisualTest
         let document = project.read(cx).history().unwrap().document().clone();
         player.update(cx, |player, cx| {
             player
-                .start_clips(document, None, Default::default(), launch(), cx)
+                .start_clips(document, None, Default::default(), None, launch(), cx)
                 .unwrap();
         });
     });

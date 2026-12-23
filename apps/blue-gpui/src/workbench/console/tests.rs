@@ -1,12 +1,12 @@
-use super::{
-    Console, ConsoleWorker, HISTORY_LIMIT, History, Kind, Language, NO_JAVA, NO_JAVASCRIPT,
-};
+use super::{Console, ConsoleWorker, HISTORY_LIMIT, History, Kind, Language};
 use crate::project::ProjectEditor;
 use crate::test_support::{SINE, init};
 use gpui_kit as gpui;
 use gpui_kit::{
     AppContext as _, ClipboardItem, Entity, Focusable as _, Modifiers, TestAppContext,
-    VisualTestContext, component::input::Paste, px, size,
+    VisualTestContext,
+    component::{WindowExt as _, input::Paste},
+    px, size,
 };
 use std::{
     sync::atomic::Ordering,
@@ -71,27 +71,71 @@ fn open_console(
     (directory, console.unwrap(), view)
 }
 
+/// Whether anything was run or answered, beyond the project line.
+fn rendered_commands(view: &Console) -> bool {
+    view.transcript
+        .iter()
+        .any(|(kind, _)| !matches!(kind, Kind::Status))
+}
+
 #[gpui::test]
 fn a_grant_for_one_language_does_not_start_another_console_worker(cx: &mut TestAppContext) {
-    for (language, java, javascript, diagnostic) in [
-        (Language::JavaScript, true, false, NO_JAVASCRIPT),
-        (Language::Python, false, true, NO_JAVA),
-        (Language::Clojure, false, true, NO_JAVA),
+    for (language, java, javascript) in [
+        (Language::JavaScript, true, false),
+        (Language::Python, false, true),
+        (Language::Clojure, false, true),
     ] {
         let (_directory, console, mut frame) = open_console(cx, language, java, javascript);
         frame.update(|window, cx| {
             console.update(cx, |view, cx| {
-                assert_eq!(view.unavailable(), Some(diagnostic));
                 view.input
                     .update(cx, |input, cx| input.set_value("1 + 1", window, cx));
                 view.submit(window, cx);
-                view.reset(cx);
+                assert!(window.has_active_dialog(cx));
                 assert!(view.worker.is_none());
-                assert!(view.transcript.is_empty());
+                assert!(view.history.commands.is_empty());
+                assert_eq!(view.input.read(cx).text().to_string(), "1 + 1");
                 assert!(!view.project.read(cx).history().unwrap().dirty());
             });
         });
     }
+}
+
+#[gpui::test]
+fn withdrawing_retires_the_interpreter_and_keeps_the_text(cx: &mut TestAppContext) {
+    let (_directory, console, mut frame) = open_console(cx, Language::JavaScript, false, true);
+    let ticket = frame.update(|window, cx| {
+        console.update(cx, |view, cx| {
+            let grant = view.scope.as_ref().unwrap().grant.clone().unwrap();
+            let worker = ConsoleWorker::start(grant).unwrap();
+            let ticket = worker.ticket().clone();
+            view.worker = Some(worker);
+            view.push(Kind::Status, "earlier output");
+            view.history.record("earlier".into());
+            view.input
+                .update(cx, |input, cx| input.set_value("draft", window, cx));
+            ticket
+        })
+    });
+    frame.update(|_, cx| {
+        let project = console.read(cx).project.clone();
+        project.update(cx, |project, cx| {
+            project.withdraw(blue_data::project::ScriptKind::JavaScript);
+            cx.notify();
+        });
+    });
+    frame.run_until_parked();
+    frame.update(|_, cx| {
+        let view = console.read(cx);
+        assert!(ticket.load(Ordering::Acquire) && view.worker.is_none());
+        assert_eq!(view.input.read(cx).text().to_string(), "draft");
+        assert_eq!(view.history.commands.len(), 1);
+        assert!(
+            view.transcript
+                .iter()
+                .any(|(_, text)| text.as_ref() == "earlier output")
+        );
+    });
 }
 
 #[gpui::test]
@@ -326,17 +370,17 @@ fn reopening_without_javascript_grant_clears_the_console_and_ignores_pending_res
     frame.update(|window, cx| {
         console.update(cx, |view, cx| {
             assert!(old.load(Ordering::Acquire));
-            assert_eq!(view.unavailable(), Some(NO_JAVASCRIPT));
             assert!(view.worker.is_none());
             assert!(!view.busy);
             assert!(view.history.commands.is_empty());
-            assert!(view.transcript.is_empty());
+            assert!(!rendered_commands(view));
             view.complete(&old, Err("stale".into()), cx);
             view.input
                 .update(cx, |input, cx| input.set_value("1 + 1", window, cx));
             view.submit(window, cx);
+            assert!(window.has_active_dialog(cx));
             assert!(view.worker.is_none());
-            assert!(view.transcript.is_empty());
+            assert!(!rendered_commands(view));
         });
     });
 }

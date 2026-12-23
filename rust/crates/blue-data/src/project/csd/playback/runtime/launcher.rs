@@ -241,7 +241,9 @@ fn on_launch_clock(data: &BlueData, bpm: f64) -> Result<BlueData, CompileError> 
 
 /// Runtimes the whole launch would call, each with the first thing that needs
 /// it. Objects the launcher cannot play are refused. Nothing is called.
-fn clip_requirements(data: &BlueData) -> Result<BTreeMap<&'static str, String>, CompileError> {
+pub(in crate::project) fn clip_requirements(
+    data: &BlueData,
+) -> Result<BTreeMap<&'static str, String>, CompileError> {
     type Needed = BTreeMap<&'static str, String>;
     fn note(needed: &mut Needed, runtimes: BTreeSet<&'static str>, what: &str) {
         for runtime in runtimes {
@@ -533,13 +535,13 @@ impl ProjectDocument {
         let requirements = clip_requirements(data)?;
         let scripted = !requirements.is_empty();
         for (runtime, what) in requirements {
-            let (granted, option) = match runtime {
-                "javascript" => (host.javascript, "--javascript"),
-                _ => (host.java, "--java-jar"),
+            let granted = match runtime {
+                "javascript" => host.javascript,
+                _ => host.java,
             };
             if !granted || host.callback.is_none() {
                 return Err(error(&format!(
-                    "Clips need a {runtime} runtime for {what}. Start Blue with {option} to allow it."
+                    "Clips need a {runtime} runtime for {what}. Allow scripts for this project in Blue first."
                 )));
             }
         }

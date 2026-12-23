@@ -56,6 +56,15 @@ impl Workbench {
             );
             return;
         }
+        if !self.permit_scripts(
+            move |document| document.render_script_needs(disk),
+            window,
+            cx,
+            move |shell, window, cx| shell.inspect_csd(disk, window, cx),
+        ) {
+            return;
+        }
+        let editor = project.read(cx);
         let Some((mut options, document)) = editor.disk_snapshot() else {
             return;
         };
@@ -63,9 +72,11 @@ impl Workbench {
         let cancel = Arc::new(AtomicBool::new(false));
         options.cancelled = cancel.clone();
         let panel = cx.new(|cx: &mut Context<Inspection>| {
-            let task = cx
-                .background_executor()
-                .spawn(async move { blue_host::compile_observed(&document, disk, &options).0 });
+            let task = cx.background_executor().spawn(async move {
+                blue_host::compile_observed(&document, disk, &options)
+                    .0
+                    .map_err(crate::script_permission::app_wording)
+            });
             let project = project.downgrade();
             cx.spawn_in(window, async move |view, cx| {
                 let result = task.await;

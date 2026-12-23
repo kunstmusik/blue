@@ -3,7 +3,7 @@ use super::*;
 use crate::project::{audio_clip::TrackFades, host::Session};
 use crate::time::{TimeInput, TimePosition, TimeValue};
 
-pub(super) fn language(field: &str) -> &'static str {
+pub(in crate::project::score) fn language(field: &str) -> &'static str {
     match field {
         "javaScriptCode" => "javascript",
         "pythonCode" => "python",

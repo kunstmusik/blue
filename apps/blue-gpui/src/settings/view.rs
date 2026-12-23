@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Project,
         Self::Playback,
         Self::Realtime,
@@ -22,6 +22,7 @@ impl Section {
         Self::Midi,
         Self::Osc,
         Self::Mcp,
+        Self::Scripts,
     ];
 
     fn label(self) -> &'static str {
@@ -33,6 +34,7 @@ impl Section {
             Self::Midi => "MIDI",
             Self::Osc => "OSC",
             Self::Mcp => "MCP",
+            Self::Scripts => "Scripts",
         }
     }
 
@@ -45,6 +47,7 @@ impl Section {
             Self::Midi => "settings-midi",
             Self::Osc => "settings-osc",
             Self::Mcp => "settings-mcp",
+            Self::Scripts => "settings-scripts",
         }
     }
 }
@@ -259,6 +262,7 @@ impl Settings {
                 cx,
             ),
             Section::Mcp => self.control_panel(Service::Mcp, false, cx),
+            Section::Scripts => self.scripts_panel(panel, &self.java_helper, cx),
         }
     }
 

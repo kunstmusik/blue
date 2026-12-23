@@ -5,7 +5,7 @@ use super::{
 use crate::history::{CommandError, ProjectHistory};
 use blue_data::project::{
     ChangeKind, EditError, InstrumentEdit, InstrumentTarget, MarkerState, ProjectCodePatch,
-    ProjectDocument, ProjectOperation, ProjectPatch, ScoreTarget, Transport,
+    ProjectDocument, ProjectOperation, ProjectPatch, ScoreTarget, ScriptKind, Transport,
 };
 use std::{
     io,
@@ -86,12 +86,33 @@ impl SourceDirectory {
     }
 }
 
+/// Why a kind of script may run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Grant {
+    /// A launch option, for this run.
+    Launch,
+    /// Until the project is closed.
+    Once,
+    /// Remembered for this file and these scripts.
+    Always,
+}
+
 pub(crate) struct ProjectSession {
     project: Project,
     file: ProjectFile,
     source_directory: Option<SourceDirectory>,
+    /// What the user allowed, indexed by `ScriptKind`.
+    grants: [Option<Grant>; 2],
+    /// The helper, only while Java is allowed and one was found.
     java: Option<blue_host::JavaConfig>,
-    pub(super) javascript: bool,
+    /// Where `--java-jar` said the helper is. It grants nothing by itself.
+    launch_jar: Option<PathBuf>,
+    /// The file's canonical path, kept for while the file is missing.
+    canonical: Option<PathBuf>,
+    /// Fingerprints of the file as loaded or last saved.
+    pub(super) on_disk: Option<[String; 2]>,
+    /// The file's scripts no longer match what was always allowed.
+    pub(super) changed: [bool; 2],
     pub(super) audio_root: Option<PathBuf>,
     pub(super) transport: Option<Transport>,
     pub(super) markers: Option<MarkerState>,
@@ -179,8 +200,12 @@ impl ProjectSession {
             project: Project::LoadFailure,
             file,
             source_directory,
+            grants: [None; 2],
             java: None,
-            javascript: false,
+            launch_jar: None,
+            canonical: None,
+            on_disk: None,
+            changed: [false; 2],
             audio_root: None,
             transport: None,
             markers: None,
@@ -237,8 +262,11 @@ impl ProjectSession {
         if !report.ok {
             return session;
         }
+        session.canonical = session.path().and_then(|path| path.canonicalize().ok());
         if let (Some(jar), Some(directory)) = (jar, session.directory()) {
-            session.java = Some(blue_host::JavaConfig::new(jar, directory));
+            session.java = Some(blue_host::JavaConfig::new(&jar, directory));
+            session.grants[ScriptKind::Java as usize] = Some(Grant::Launch);
+            session.launch_jar = Some(jar);
         }
         session.audio_root = audio_root;
         session.warnings = session.diagnostics.len();
@@ -257,6 +285,11 @@ impl ProjectSession {
 
     pub(super) fn path(&self) -> Option<&Path> {
         self.file.path()
+    }
+
+    /// The identity of the file for a remembered permission.
+    pub(super) fn canonical_path(&self) -> Option<&Path> {
+        self.canonical.as_deref()
     }
 
     pub(super) fn directory(&self) -> Option<&Path> {
@@ -295,9 +328,53 @@ impl ProjectSession {
 
     pub(super) fn authorize_javascript(&mut self) {
         if self.document().is_some() && self.path().is_some() {
-            self.javascript = true;
+            self.grants[ScriptKind::JavaScript as usize] = Some(Grant::Launch);
             self.replace_generation(None);
         }
+    }
+
+    pub(super) fn grant(&self, kind: ScriptKind) -> Option<Grant> {
+        self.grants[kind as usize]
+    }
+
+    /// Whether a script of this kind can run now.
+    pub(super) fn can_run(&self, kind: ScriptKind) -> bool {
+        self.grant(kind).is_some() && (kind != ScriptKind::Java || self.java.is_some())
+    }
+
+    /// The caller takes this from the user. Java also needs `use_helper`.
+    pub(super) fn allow(&mut self, kind: ScriptKind, grant: Grant) {
+        if self.document().is_some() {
+            self.grants[kind as usize] = Some(grant);
+            self.refresh(None);
+        }
+    }
+
+    pub(super) fn use_helper(&mut self, jar: &Path) {
+        if self.grant(ScriptKind::Java).is_some() && self.java.is_none() {
+            let directory = self
+                .directory()
+                .map_or_else(std::env::temp_dir, Path::to_path_buf);
+            self.java = Some(blue_host::JavaConfig::new(jar, &directory));
+            self.refresh(None);
+        }
+    }
+
+    pub(super) fn withdraw(&mut self, kind: ScriptKind) {
+        if self.grants[kind as usize].take().is_some() {
+            if kind == ScriptKind::Java {
+                self.java = None;
+            }
+            self.refresh(None);
+        }
+    }
+
+    pub(super) fn launch_jar(&self) -> Option<&Path> {
+        self.launch_jar.as_deref()
+    }
+
+    pub(super) fn set_launch_jar(&mut self, jar: Option<PathBuf>) {
+        self.launch_jar = jar;
     }
 
     pub(super) fn java_enabled(&self) -> bool {
@@ -308,14 +385,18 @@ impl ProjectSession {
         self.java.as_ref()
     }
 
+    pub(super) fn javascript_enabled(&self) -> bool {
+        self.grants[ScriptKind::JavaScript as usize].is_some()
+    }
+
     pub(super) fn host_enabled(&self) -> bool {
-        self.javascript || self.java_enabled() || self.audio_root.is_some()
+        self.javascript_enabled() || self.java_enabled() || self.audio_root.is_some()
     }
 
     pub(super) fn host_options(&self) -> Option<blue_host::Options> {
         self.host_enabled().then(|| blue_host::Options {
             java: self.java.clone(),
-            javascript: self.javascript,
+            javascript: self.javascript_enabled(),
             audio_root: self.audio_root.clone(),
             ..Default::default()
         })
@@ -491,15 +572,26 @@ impl ProjectSession {
             self.replace_generation(None);
             reconcile(self.document().zip(live));
         }
+        let before = self.canonical.clone();
         let publication = match save {
             Some(save) => self.publish(save),
             None => Ok(Publication::Skipped),
         };
         let retargeted = matches!(publication, Ok(Publication::Retargeted));
+        if matches!(
+            publication,
+            Ok(Publication::Saved | Publication::Retargeted)
+        ) {
+            self.canonical = self.path().and_then(|path| path.canonicalize().ok());
+        }
         if retargeted {
             self.source_directory = None;
-            self.java = None;
-            self.javascript = false;
+            // Saving over the same file keeps its permissions.
+            if before.is_none() || self.canonical != before {
+                self.java = None;
+                self.grants = [None; 2];
+                self.changed = [false; 2];
+            }
             self.audio_root = None;
             if !committed {
                 self.replace_generation(None);
@@ -1002,6 +1094,25 @@ mod tests {
     }
 
     #[test]
+    fn the_launch_helper_outlives_its_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("one.blue");
+        fs::write(&file, SINE).unwrap();
+        let jar = dir.path().join("java.jar");
+        let mut session = ProjectSession::open(file, true, Some(jar.clone()), None);
+        session.withdraw(ScriptKind::Java);
+        assert_eq!(session.launch_jar(), Some(jar.as_path()));
+        assert!(session.grant(ScriptKind::Java).is_none() && !session.java_enabled());
+        let original = base(&session);
+        let copy = dir.path().join("copy.blue");
+        session
+            .execute(text(&original, "Copy"), Some(Save::New(&copy)), || {})
+            .unwrap();
+        assert_eq!(session.launch_jar(), Some(jar.as_path()));
+        assert!(session.grant(ScriptKind::Java).is_none() && !session.java_enabled());
+    }
+
+    #[test]
     fn save_as_collision_and_retry_keep_history_and_scope_java() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("one.blue");
@@ -1038,7 +1149,7 @@ mod tests {
         assert_eq!(session.path(), Some(file.as_path()));
         assert_eq!(session.csd.as_deref(), Some("latest Java CSD"));
         assert!(session.java_enabled());
-        assert!(session.javascript);
+        assert!(session.javascript_enabled());
         assert!(session.history().unwrap().dirty());
 
         let mut stops = 0;
@@ -1054,7 +1165,7 @@ mod tests {
         assert_eq!(session.path(), Some(copy.as_path()));
         assert_eq!(fs::read_to_string(&copy).unwrap(), xml(&session));
         assert!(!session.java_enabled());
-        assert!(!session.javascript);
+        assert!(!session.javascript_enabled());
         assert_ne!(session.csd.as_deref(), Some("latest Java CSD"));
         assert!(!session.history().unwrap().dirty());
         assert_eq!(base(&session).revision, first.revision);

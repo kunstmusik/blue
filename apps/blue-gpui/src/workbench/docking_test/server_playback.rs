@@ -558,6 +558,38 @@ fn authorized_java_uses_the_same_automated_play_path(cx: &mut TestAppContext) {
     assert_eq!(fs::read_to_string(path).unwrap(), xml);
 }
 #[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, Csound 7 and BLUE_JAVA_JAR; null audio only"]
+fn a_python_object_plays_after_allow_once(cx: &mut TestAppContext) {
+    let xml = study(2.5, 4.5, false, false)
+        .replace("GenericScore\"", "PythonObject\"")
+        .replace(
+            "<score>i1 2.5 3.5</score>",
+            "<pythonCode>score = 'i1 2.5 3.5'</pythonCode>",
+        );
+    let (dir, path, input) = editable(&xml);
+    let jar = std::env::var_os("BLUE_JAVA_JAR").expect("Supply BLUE_JAVA_JAR");
+    let (shell, cx) = open_input(cx, input);
+    cx.update(|_, cx| {
+        cx.set_global(crate::script_permission::TestRuntime(Ok(PathBuf::from(
+            jar,
+        ))));
+    });
+    let pcm = dir.path().join("java.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(!player.read(cx).active()));
+    let allow = cx.debug_bounds("scripts-once").unwrap().center();
+    cx.simulate_click(allow, gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    let (status, log, elapsed) = finish(&player, cx, 2.1);
+    assert_eq!(status, "Finished", "{log}");
+    assert!(elapsed > 1.);
+    gain(&pcm, 0.5, -12.);
+    assert_eq!(fs::read_to_string(path).unwrap(), xml);
+}
+
+#[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7, paced null audio only"]
 fn live_level_gates_undo_and_repeat_keep_the_same_performance(cx: &mut TestAppContext) {
     use blue_data::project::{MixerEdit, ProjectOperation};

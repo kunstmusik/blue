@@ -3,6 +3,7 @@ mod controls;
 mod disk;
 mod midi;
 mod realtime;
+mod scripts;
 mod store;
 mod view;
 
@@ -10,6 +11,7 @@ mod view;
 mod tests;
 
 pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
+pub(crate) use store::folder;
 pub(crate) use store::{
     Defaults, current, follow_preferences, install, midi_preferences, observe_follow, observe_midi,
     runtime_preferences, save_follow,
@@ -33,6 +35,35 @@ use crate::CloseWindow;
 struct SettingsWindow(Option<AnyWindowHandle>);
 
 impl Global for SettingsWindow {}
+
+/// The section that a new or open Settings window should show.
+struct RequestedSection(Section);
+
+impl Global for RequestedSection {}
+
+/// Open Settings on the Scripts page.
+pub(crate) fn show_scripts(cx: &mut App) {
+    cx.set_global(RequestedSection(Section::Scripts));
+    show(cx);
+    let open = cx.try_global::<SettingsWindow>().and_then(|state| state.0);
+    if let Some(handle) = open {
+        let _ = handle.update(cx, |_, window, cx| {
+            let view = window
+                .root::<gpui_kit::component::Root>()
+                .flatten()
+                .and_then(|root| root.read(cx).view().clone().downcast::<Settings>().ok());
+            if let Some(view) = view
+                && cx.has_global::<RequestedSection>()
+            {
+                let section = cx.remove_global::<RequestedSection>().0;
+                view.update(cx, |settings, cx| {
+                    settings.section = section;
+                    cx.notify();
+                });
+            }
+        });
+    }
+}
 
 pub(crate) fn show(cx: &mut App) {
     if let Some(state) = cx.try_global::<SettingsWindow>() {
@@ -106,6 +137,7 @@ enum Section {
     Midi,
     Osc,
     Mcp,
+    Scripts,
 }
 
 struct AudioFields {
@@ -183,6 +215,8 @@ struct Settings {
     runtime: RuntimeFields,
     midi: MidiFields,
     midi_import_sound_object: bool,
+    java_helper: Entity<InputState>,
+    allowed: Vec<crate::script_permission::store::Entry>,
     controls: ControlFields,
     error: Option<String>,
     close_prompt: bool,
@@ -198,7 +232,9 @@ impl Settings {
         let controls = ControlFields::new(window, cx);
         let runtime = RuntimeFields::new(&saved.runtime, window, cx);
         let midi = MidiFields::new(&saved.midi);
-        let mut inputs: Vec<_> = std::iter::once(&author)
+        let java_helper = input(&saved.java_helper, window, cx);
+        let mut inputs: Vec<_> = [&author, &java_helper]
+            .into_iter()
             .chain(realtime.inputs())
             .chain(disk.inputs())
             .chain(output.inputs())
@@ -226,6 +262,12 @@ impl Settings {
             })
         }));
         inputs.push(observe_follow(cx, Self::refresh_follow));
+        inputs.push(
+            cx.observe_global::<crate::script_permission::store::Revision>(|settings, cx| {
+                settings.allowed = crate::script_permission::store::entries(cx);
+                cx.notify();
+            }),
+        );
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let owner = cx.weak_entity();
@@ -237,8 +279,15 @@ impl Settings {
                 .update(cx, |settings, cx| settings.should_close(window, cx))
                 .unwrap_or(true)
         });
+        let section = if cx.has_global::<RequestedSection>() {
+            cx.remove_global::<RequestedSection>().0
+        } else {
+            Section::default()
+        };
         Self {
-            section: Section::default(),
+            section,
+            java_helper,
+            allowed: crate::script_permission::store::entries(cx),
             focus,
             mixer: saved.mixer,
             follow: saved.follow,
@@ -270,6 +319,7 @@ impl Settings {
             runtime: self.runtime.value(cx),
             midi: self.midi.value(),
             midi_import_sound_object: self.midi_import_sound_object,
+            java_helper: self.java_helper.read(cx).value().to_string(),
         }
     }
 
@@ -290,7 +340,8 @@ impl Settings {
     }
 
     fn composing(&self, cx: &App) -> bool {
-        std::iter::once(&self.author)
+        [&self.author, &self.java_helper]
+            .into_iter()
             .chain(self.realtime.inputs())
             .chain(self.disk.inputs())
             .chain(self.output.inputs())
@@ -326,6 +377,9 @@ impl Settings {
                 self.disk.reset(&defaults.disk, window, cx);
                 self.output.reset(&defaults.disk_output, window, cx);
             }
+            Section::Scripts => {
+                reset_input(&self.java_helper, &defaults.java_helper, window, cx);
+            }
             Section::Osc | Section::Mcp => return,
         }
         self.changed(cx);
@@ -342,6 +396,7 @@ impl Settings {
         self.runtime.reset(&self.saved.runtime, window, cx);
         self.midi.reset(&self.saved.midi);
         self.midi_import_sound_object = self.saved.midi_import_sound_object;
+        reset_input(&self.java_helper, &self.saved.java_helper, window, cx);
         self.changed(cx);
     }
 

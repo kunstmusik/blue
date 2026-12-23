@@ -98,7 +98,7 @@ in the document. See the [font checks and remaining BSB work](../../openspec/spe
 
 Launch without a path to see the welcome screen. Choose **New Project**,
 **Open a .blue Project**, or a name under **Recent Files**. The project opens
-for editing in the same window. Opening a project here leaves Java disabled.
+for editing in the same window. Opening a project here allows no scripts by itself.
 Cancelling the picker or choosing an unreadable file leaves the screen open.
 
 **Recent Files** appears after the first successful editable open or save.
@@ -128,7 +128,7 @@ On macOS, use **File** in the system menu bar. On Windows and Linux, use
 row collapses to **Menu**.
 From an open document, New and Open each create a separate window.
 Opening a positional `.blue` path from the command line remains read-only unless you add
-`--edit-project`. The File menu opens projects for editing with Java disabled.
+`--edit-project`. The File menu opens projects for editing without allowing any scripts.
 
 The first Save and **Save As** require an unused filename. Blue adds `.blue` if
 you omit the extension. After success, ordinary **Save** updates that file.
@@ -361,7 +361,7 @@ is unreadable or incompatible, Blue opens the default layout.
 
 Opening a UTF-8 `.blue` file shows compatibility warnings in **Output**
 and tries to generate a read-only realtime CSD. A load or generation error
-prevents playback. Project scripts stay disabled by default. In edit mode a
+prevents playback. Project scripts do not run until you [allow them](#allow-project-scripts). In edit mode a
 successfully loaded project still supports title edits, undo, redo and save
 when it has no instruments, no GenericScore or no playable CSD.
 Reopen the file to pick up external changes.
@@ -469,7 +469,7 @@ A project with a pattern row that holds a Machine with controls does not play, w
 
 ### Scripted SoundObjects
 
-Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load together. Apply commits both values. Escape discards the draft. For trusted projects opened with `--java-jar`, **Test** (Cmd/Ctrl+T) evaluates the current Python or Clojure draft in a fresh helper. Only the selected script’s enabled Process on Load runs before its score. Cancel stops the request. Test leaves project history and playback unchanged. Without a grant, Test reports the missing runtime.
+Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load together. Apply commits both values. Escape discards the draft. **Test** (Cmd/Ctrl+T) evaluates the current Python or Clojure draft in a fresh helper. Only the selected script’s enabled Process on Load runs before its score. Cancel stops the request. Test leaves project history and playback unchanged. If scripts are not allowed yet, Blue [asks first](#allow-project-scripts).
 
 ### Note processors
 
@@ -672,12 +672,11 @@ text. Both editable fields survive closing the converter in this project window.
 **.csound7rc Editor** changes the selected user configuration file only
 on Save. An external edit blocks replacement.
 
-Use **Window → REPL** in an editable project. To execute Python or Clojure,
-open a trusted project with `--edit-project --java-jar /path/to/blue-java.jar`.
-Submitted code runs with your account's permissions. Each console has its own
+Use **Window → REPL** in an editable project. The first command asks you to
+[allow scripts](#allow-project-scripts). Submitted code runs with your account's permissions. Each console has its own
 interpreter. Enter runs the command, Shift+Enter starts another line, and
 Up/Down browse history. Closing the panel or moving it to another window
-retires the interpreter. For JavaScript, use the [independent JavaScript grant](#play-a-trusted-javascript-project).
+retires the interpreter. JavaScript is allowed separately from Python and Clojure.
 
 ### Set application defaults
 
@@ -1159,7 +1158,7 @@ Use **Copy to Clips…** on a root Track item or drag a library SoundObject into
 
 Choose the triangle on a bin or scene, or select it and press Space. Escape cancels preparation or the selected pending launch. The Track stop and **Stop All Clips** follow Launch Quantization. An empty cell keeps playing, while a Stop marker releases that Track. The panel distinguishes queued requests from confirmed engine changes.
 
-Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared Blue Engine. Clips play the project's instruments (including BlueX7 and Track instruments), UDOs, function tables and mixer with its effects, Sends and buses, at one constant tempo. A bin can hold any sound object that produces numbered notes (a fraction such as `i1.5` names one instance), with note processors. Script bins, instruments and processors run only when Blue was started with `--javascript` or `--java-jar`. Instrument knobs and mixer controls stay live while clips play, after later launches and after Return to Score. Other edits retire the performance.
+Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared Blue Engine. Clips play the project's instruments (including BlueX7 and Track instruments), UDOs, function tables and mixer with its effects, Sends and buses, at one constant tempo. A bin can hold any sound object that produces numbered notes (a fraction such as `i1.5` names one instance), with note processors. Script bins, instruments and processors run only after you [allow scripts](#allow-project-scripts); starting clips asks, unless Project Audio is already running without them. Instrument knobs and mixer controls stay live while clips play, after later launches and after Return to Score. Other edits retire the performance.
 
 Every occupied bin must qualify, or nothing starts and the message names the part. Outside this launcher are audio and Machine material, external commands, line objects, instrument-making sound objects, tied or text note fields, Score statements in Global Score or Tables, and Score automation or Score note processors when the Score has notes. In a project without Score notes, an automated control holds its value at beat zero until the automation is removed. Start Play (not a clip) on a project with instrument or mixer controls to hear the arrangement alone with its automation.
 
@@ -1219,9 +1218,19 @@ again before playback. If a source changes during preparation, press Play
 again to use the replacement. Live Mixer controls and meters continue to
 use ordinary playback.
 
+## Allow project scripts
+
+Opening a project runs no script. When you Play, render, freeze, Test, trigger, launch a clip or enter a console command that needs a script, Blue asks first. **Allow Once** lasts until you close the window. **Always Allow** (saved projects only) remembers the file and a fingerprint of its scripts; Blue asks again if another program changes them. Saving your own edits in Blue keeps it. **Don't Allow** is the default. Play asks only for scripts in the Score; a scripted clip asks when you launch it from silence. Turning on **Project Audio** still starts input if you refuse; a launch then says why clips were left out, and turning it off and on tries again. JavaScript and Python/Clojure are separate permissions. External commands stay refused.
+
+Allowed scripts run with no further question. Python and Clojure have your user permissions, including filesystem and network access, and can load other files, which the fingerprint does not cover. Allow only projects you trust. OSC and MCP never ask; they report that the project must be allowed first.
+
+**Settings → Scripts** lists remembered projects, with **Remove**, and holds the path of the Java helper. Project Properties shows the open project's permission and can withdraw it. A script or playback already running is not stopped.
+
+Python and Clojure need Java 17+ and Blue's helper. Blue looks for it in `--java-jar`, then the path in Settings, then beside the application, then (debug builds) in the checkout. To build it, run `pnpm --filter @blue/java-runtime build` with Maven installed.
+
 ## Play a trusted JavaScript project
 
-For a trusted file, launch from the repository root with
+To allow a trusted file for one run without being asked, launch from the repository root with
 
 ```sh
 pnpm rust:ui --edit-project --javascript /path/to/trusted.blue
@@ -1235,7 +1244,7 @@ JavaScript runs synchronously without Node, project globals, a module loader or 
 
 ## Play a trusted Java project
 
-With Java 17+ and Maven installed, build Blue's separate helper. Enable it for one trusted project from the repository root.
+With Java 17+ and Maven installed, build Blue's separate helper. To allow one trusted project for a run without being asked, use the repository root.
 
 ```sh
 pnpm --filter @blue/java-runtime build
@@ -1263,7 +1272,7 @@ Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space 
 
 A trigger accepts any cell that generates notes, including PatternObject, PianoRoll, JMask, Tracker, PolyObject and Instance cells with note processors. Unseeded random processors and JMask draws get a new seed for every batch. Preparation runs in the background. A newer trigger replaces one still being prepared. A batch already running its scripts finishes first, each within its time limit, and its notes are dropped. Escape cancels it at once. Stop, All Notes Off, Escape and turning off Project Audio discard it silently. Editing the project discards it and Blue says that the project changed, except when the edit only saves the Repeat setting. One failing cell rejects the whole batch. A batch holds up to 64 notes with up to 64 p-fields after p3, and a quoted string holds up to 1,024 bytes. The engine rejects a whole batch that names an instrument it does not have and reports it in the playback messages. External, Machine, audio, frozen, Lines and Zak objects are refused, as are external Scala tuning files, which Play cannot read either. Repeat prepares each batch ahead of its beat. If one is not ready, Blue reports the skipped beat and uses the batch on a later beat.
 
-Script cells and script note processors run only with the launch grant for their runtime (`--javascript` for JavaScript, `--java-jar` for Python and Clojure). One script session lasts while Project Audio stays on. On Load runs once in it and script variables carry over between triggers and beats. In a JavaScript cell, top-level `let`, `const` and `class` names last for that run only. Use `var`, `function` or `globalThis` to keep a value, or declare it in On Load. A cell that starts with `"use strict"` keeps only `globalThis` properties. A new session starts after Project Audio is turned off, after On Load code changes, and after a script is cancelled, times out, leaves asynchronous jobs queued or fills the JavaScript heap. Saved sets recall enabled cells. Live Code is stored with the project. Use Cmd/Ctrl+Enter to explicitly evaluate Csound in the current Project Audio run. Evaluation leaves the draft uncommitted.
+Script cells and script note processors run only after you [allow scripts](#allow-project-scripts). Trigger and turning on **Repeat** ask. Repeat beats and OSC never ask. One script session lasts while Project Audio stays on. On Load runs once in it and script variables carry over between triggers and beats. In a JavaScript cell, top-level `let`, `const` and `class` names last for that run only. Use `var`, `function` or `globalThis` to keep a value, or declare it in On Load. A cell that starts with `"use strict"` keeps only `globalThis` properties. A new session starts after Project Audio is turned off, after On Load code changes, and after a script is cancelled, times out, leaves asynchronous jobs queued or fills the JavaScript heap. Saved sets recall enabled cells. Live Code is stored with the project. Use Cmd/Ctrl+Enter to explicitly evaluate Csound in the current Project Audio run. Evaluation leaves the draft uncommitted.
 
 ## Import a MIDI file
 

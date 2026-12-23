@@ -4,8 +4,10 @@ use super::JavaConfig;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
+    ffi::OsStr,
     hash::{BuildHasher, RandomState},
     io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, PoisonError,
@@ -26,6 +28,31 @@ pub(super) struct Reply {
     pub(super) result: Result<Value, String>,
     pub(super) stdout: String,
     pub(super) stderr: String,
+}
+
+/// The `java` to run, from the absolute entries of `PATH` only. A relative or
+/// empty entry would be read from the project folder, where the helper starts.
+pub fn find_java() -> Option<PathBuf> {
+    first_java(&std::env::var_os("PATH")?)
+}
+
+fn first_java(paths: &OsStr) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "java.exe" } else { "java" };
+    std::env::split_paths(paths)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|java| executable(java))
+}
+
+fn executable(path: &Path) -> bool {
+    let Ok(found) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    found.is_file() && runs
 }
 
 pub(super) struct Helper {
@@ -78,7 +105,8 @@ impl Helper {
         if cancelled.load(Ordering::Acquire) {
             return Err("Java request cancelled".into());
         }
-        let child = Command::new("java")
+        let java = find_java().ok_or("Cannot launch java. Install Java 17 or later.")?;
+        let child = Command::new(java)
             .args([
                 "-Dfile.encoding=UTF-8",
                 "-Dpython.cachedir.skip=true",
@@ -363,5 +391,46 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("jython.evalInstrument timed out"), "{error}");
         assert!(helper.in_flight);
+    }
+}
+
+#[cfg(test)]
+mod java_lookup {
+    use super::*;
+
+    #[test]
+    fn java_comes_from_an_absolute_path_entry_only() {
+        let root = std::env::temp_dir().join(format!("blue-java-path-{}", std::process::id()));
+        let name = if cfg!(windows) { "java.exe" } else { "java" };
+        let (plain, real) = (root.join("plain"), root.join("real"));
+        for folder in [&plain, &real] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let run = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(real.join(name), run).unwrap();
+        }
+        // A planted java beside the project, named by relative and empty entries.
+        let relative = std::env::join_paths([Path::new(""), Path::new(".")]).unwrap();
+        assert_eq!(first_java(&relative), None);
+        let entries = [Path::new("."), &plain, &real];
+        let found = first_java(&std::env::join_paths(entries).unwrap());
+        // A relative entry that does reach a runnable java from here.
+        #[cfg(unix)]
+        {
+            let up = std::env::current_dir().unwrap().components().count() - 1;
+            let planted: PathBuf = std::iter::repeat_n(Path::new(".."), up)
+                .chain([real.strip_prefix("/").unwrap()])
+                .collect();
+            assert!(planted.join(name).is_file(), "{planted:?}");
+            assert_eq!(first_java(planted.as_os_str()), None);
+        }
+        // Windows has no executable bit, so the first file counts there.
+        let expected = if cfg!(unix) { &real } else { &plain };
+        assert_eq!(found, Some(expected.join(name)));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

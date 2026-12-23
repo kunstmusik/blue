@@ -254,8 +254,11 @@ fn poll(token: &Rc<()>, cx: &mut App) -> bool {
             && frames.iter().all(|handle| {
                 handle
                     .update(cx, |_, window, cx| {
-                        owner.read(cx).owns_control_frame(window, cx)
-                            && !window.has_active_dialog(cx)
+                        // Stop also ends an action waiting for permission.
+                        let stops_prompt = matches!(command, Some(osc::Command::ScoreStop))
+                            && owner.read(cx).script_prompt_open(cx);
+                        (stops_prompt || !window.has_active_dialog(cx))
+                            && owner.read(cx).owns_control_frame(window, cx)
                     })
                     .unwrap_or(false)
             })

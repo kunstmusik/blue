@@ -12,14 +12,14 @@ pub(crate) use playback::{
     PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore, meter_layout,
     metering_requested,
 };
-pub(crate) use session::{ProjectSession, SourceDirectory};
+pub(crate) use session::{Grant, ProjectSession, SourceDirectory};
 mod unavailable;
 pub(crate) use unavailable::Unavailable;
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
     ArrangementActionKind, ArrangementEdit, ArrangementPatch, ChangeKind, InstrumentTarget,
-    MarkerState, PianoNoteClipboard, ProjectOperation, ScoreTarget, Transport,
+    MarkerState, PianoNoteClipboard, ProjectOperation, ScoreTarget, ScriptKind, Transport,
 };
 use draft::{Draft, InstrumentTabs};
 pub(crate) use draft::{InstrumentTab, Selection, Target};
@@ -113,6 +113,9 @@ pub struct ProjectEditor {
     pub(crate) draft: Option<Box<Draft>>,
     instrument_tabs: InstrumentTabs,
     pub(crate) message: String,
+    /// A message for the output, taken by the window that shows it.
+    pub(crate) script_notice: Option<String>,
+    pub(crate) script_prompt: Option<crate::script_permission::Pending>,
     prompt: Option<u64>,
     // A closed prompt still invalidates requests captured before it opened.
     prompt_epoch: Option<u64>,
@@ -135,6 +138,8 @@ impl ProjectEditor {
             inspection: None,
             track_clip: None,
             message: String::new(),
+            script_notice: None,
+            script_prompt: None,
             prompt: None,
             prompt_epoch: None,
             revision: 0,
@@ -164,12 +169,16 @@ impl ProjectEditor {
             .path()
             .filter(|_| self.history().is_some())
             .ok_or("Revert requires a saved, editable project.")?;
-        let editor = Self::with_runtime(
+        let jar = self.session.launch_jar().map(Path::to_path_buf);
+        // A withdrawn launch permission does not come back with Revert.
+        let granted = self.session.grant(ScriptKind::Java) == Some(Grant::Launch);
+        let mut editor = Self::with_runtime(
             path.to_owned(),
             true,
-            self.java_config().map(|cfg| cfg.jar.clone()),
+            jar.clone().filter(|_| granted),
             self.session.audio_root.clone(),
         );
+        editor.session.set_launch_jar(jar);
         if editor.history().is_none() {
             return Err(format!(
                 "Could not revert {}.\n\n{}",
@@ -265,8 +274,65 @@ impl ProjectEditor {
         self
     }
 
+    pub(crate) fn script_prompt_open(&self) -> bool {
+        self.script_prompt
+            .as_ref()
+            .is_some_and(crate::script_permission::Pending::is_open)
+    }
+
+    pub(crate) fn document(&self) -> Option<&blue_data::project::ProjectDocument> {
+        self.session.document()
+    }
+
+    pub(crate) fn grant(&self, kind: ScriptKind) -> Option<Grant> {
+        self.session.grant(kind)
+    }
+
+    pub(crate) fn can_run(&self, kind: ScriptKind) -> bool {
+        self.session.can_run(kind)
+    }
+
+    /// The caller takes this from the user.
+    pub(crate) fn allow(&mut self, kind: ScriptKind, grant: Grant) {
+        self.session.allow(kind, grant);
+    }
+
+    pub(crate) fn use_helper(&mut self, jar: &Path) {
+        self.session.use_helper(jar);
+    }
+
+    pub(crate) fn withdraw(&mut self, kind: ScriptKind) {
+        self.session.withdraw(kind);
+    }
+
+    pub(crate) fn launch_jar(&self) -> Option<&Path> {
+        self.session.launch_jar()
+    }
+
+    pub(crate) fn canonical_path(&self) -> Option<&Path> {
+        self.session.canonical_path()
+    }
+
+    pub(crate) fn on_disk(&self, kind: ScriptKind) -> Option<&str> {
+        let on_disk = self.session.on_disk.as_ref()?;
+        Some(&on_disk[kind as usize])
+    }
+
+    pub(crate) fn set_on_disk(&mut self, fingerprints: [String; 2]) {
+        self.session.on_disk = Some(fingerprints);
+        self.session.changed = [false; 2];
+    }
+
+    pub(crate) fn scripts_changed(&self, kind: ScriptKind) -> bool {
+        self.session.changed[kind as usize]
+    }
+
+    pub(crate) fn set_scripts_changed(&mut self, kind: ScriptKind) {
+        self.session.changed[kind as usize] = true;
+    }
+
     pub(crate) fn javascript_enabled(&self) -> bool {
-        self.session.javascript
+        self.session.javascript_enabled()
     }
 
     pub fn java_enabled(&self) -> bool {
@@ -508,6 +574,7 @@ impl ProjectEditor {
                 if let Some(path) = self.path() {
                     crate::recents::record(path, cx);
                 }
+                crate::script_permission::saved(self, cx);
             }
             Ok(Publication::Skipped) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

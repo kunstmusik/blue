@@ -524,10 +524,38 @@ impl Workbench {
                 .is_some_and(|s| s.run == run)
             {
                 self.cancel_keyboard(cx);
+                self.cancel_script_prompt(cx);
                 self.stop_playback(cx);
             }
             return;
         }
+        if self.offline.is_some()
+            || self.player.read(cx).active()
+            || !self.settle_editor_drafts(window, cx)
+        {
+            return;
+        }
+        // Refusing scripts still powers the input.
+        if let Playback::Project(project) = &self.playback {
+            let project = project.clone();
+            let shell = cx.weak_entity();
+            if !crate::script_permission::permit_or_go_on(
+                &project,
+                |document| document.clip_script_needs(),
+                window,
+                cx,
+                move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.start_project_audio(window, cx));
+                },
+            ) {
+                return;
+            }
+        }
+        self.start_project_audio(window, cx);
+    }
+
+    /// Start Project Audio with whatever the project may run now.
+    pub(super) fn start_project_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.offline.is_some()
             || self.player.read(cx).active()
             || !self.settle_editor_drafts(window, cx)
@@ -552,8 +580,16 @@ impl Workbench {
         let document = history.document().clone();
         let cwd = editor.directory().map(std::path::Path::to_owned);
         let host = editor.host_options().unwrap_or_default();
+        let jar = editor.launch_jar().map(std::path::Path::to_owned);
         if let Err(error) = self.player.update(cx, |player, cx| {
-            player.start_clips(document, cwd.as_deref(), host, LauncherCommand::Power, cx)
+            player.start_clips(
+                document,
+                cwd.as_deref(),
+                host,
+                jar.as_deref(),
+                LauncherCommand::Power,
+                cx,
+            )
         }) {
             super::files::alert(&error, window, cx);
         }

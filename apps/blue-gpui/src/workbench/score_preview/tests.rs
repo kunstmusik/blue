@@ -196,22 +196,25 @@ fn begin_script_test(view: &mut VisualTestContext, shell: &Entity<Workbench>) ->
                 .scope(window, cx)
                 .unwrap();
             let request = Request::sound_object(&TestScope::Content(scope), window, cx);
-            owner.begin_score_test(&request, window, cx).unwrap()
+            owner
+                .begin_score_test(&request, window, cx, |_, _| {})
+                .unwrap()
         })
     })
 }
 
 #[gpui::test]
-fn java_disabled_score_test_reports_the_grant_and_keeps_the_project_clean(cx: &mut TestAppContext) {
+fn a_score_test_without_java_asks_and_keeps_the_project_clean(cx: &mut TestAppContext) {
     let (_, shell, mut view) = open_script_score(cx, false);
     click(&mut view, "score-script-test");
+    assert!(view.debug_bounds("scripts-once").is_some());
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
     view.update(|window, cx| {
-        assert!(window.has_active_dialog(cx));
+        assert!(!window.has_active_dialog(cx));
         let owner = shell.read(cx);
         let preview = &owner.score_panel().unwrap().score_test;
-        let text = preview.editor.borrow().as_ref().unwrap().upgrade().unwrap();
-        assert_eq!(text.read(cx).value().as_ref(), super::JAVA_DISABLED);
-        assert!(!preview.object_running());
+        assert!(preview.editor.borrow().is_none() && !preview.object_running());
         let Playback::Project(project) = &owner.playback else {
             panic!("expected a project");
         };
@@ -225,13 +228,10 @@ fn java_grant_does_not_enable_javascript_test(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = open_script_score(cx, true);
     click(&mut view, "timeline-block-0-0-2");
     click(&mut view, "score-script-test");
-    view.update(|window, cx| {
-        assert!(window.has_active_dialog(cx));
+    assert!(view.debug_bounds("scripts-once").is_some());
+    view.update(|_, cx| {
         let owner = shell.read(cx);
-        let preview = &owner.score_panel().unwrap().score_test;
-        let text = preview.editor.borrow().as_ref().unwrap().upgrade().unwrap();
-        assert_eq!(text.read(cx).value().as_ref(), super::JAVASCRIPT_DISABLED);
-        assert!(!preview.object_running());
+        assert!(!owner.score_panel().unwrap().score_test.object_running());
         assert!(!owner.player.read(cx).active());
     });
 }
@@ -479,7 +479,10 @@ fn poly_header_test_respects_its_selected_children_and_can_cancel(cx: &mut TestA
             let editor = owner.score_panel().unwrap().sound_object.read(cx);
             let scope = TestScope::Poly(editor.poly_scope(window, cx).unwrap());
             let request = Request::sound_object(&scope, window, cx);
-            owner.begin_score_test(&request, window, cx).unwrap().1
+            owner
+                .begin_score_test(&request, window, cx, |_, _| {})
+                .unwrap()
+                .1
         })
     });
     view.run_until_parked();
@@ -612,7 +615,9 @@ fn machine_javascript_test_observes_opt_in_and_previews_a_detached_draft(cx: &mu
                         .machine_scope(window, cx)
                         .unwrap();
                     let request = Request::sound_object(&TestScope::Machine(scope), window, cx);
-                    owner.begin_score_test(&request, window, cx).unwrap()
+                    owner
+                        .begin_score_test(&request, window, cx, |_, _| {})
+                        .unwrap()
                 })
             });
             view.simulate_keystrokes("escape");
@@ -639,11 +644,12 @@ fn machine_javascript_test_observes_opt_in_and_previews_a_detached_draft(cx: &mu
             cancel_test(&mut view);
         }
         click(&mut view, "machine-test");
-        let output = preview_text(&mut view, &shell);
         if enabled {
-            assert_eq!(output, "i1\t0.0\t2\t880");
+            assert_eq!(preview_text(&mut view, &shell), "i1\t0.0\t2\t880");
         } else {
-            assert!(output.contains(super::JAVASCRIPT_DISABLED), "{output}");
+            assert!(view.debug_bounds("scripts-once").is_some());
+            view.simulate_keystrokes("escape");
+            view.run_until_parked();
         }
         cx.read(|cx| {
             let owner = shell.read(cx);

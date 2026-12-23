@@ -111,7 +111,7 @@ pub(super) fn load_or_empty(path: &Path) -> io::Result<Vec<PathBuf>> {
     }
 }
 
-pub(super) fn lock(path: &Path) -> io::Result<File> {
+pub(crate) fn lock(path: &Path) -> io::Result<File> {
     let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(directory)?;
     // Keep the same lock file across replacements and process exits.
@@ -160,7 +160,7 @@ fn check_lock_type(metadata: &fs::Metadata) -> io::Result<()> {
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected a regular recent-projects lock file",
+            "expected a regular lock file",
         ))
     }
 }

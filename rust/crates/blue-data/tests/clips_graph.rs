@@ -209,21 +209,21 @@ fn scripts_need_the_launch_permission_before_anything_runs() {
         r#"<track name="Second" uniqueId="second"><noteProcessorChain><noteProcessor type="blue.noteProcessor.PythonProcessor"><code>pass</code></noteProcessor></noteProcessorChain></track>"#,
     );
     let instrument = swap(PROJECT, "GenericInstrument", "JavaScriptInstrument");
-    for (xml, javascript, java, option) in [
+    for (xml, javascript, java, runtime) in [
         (
             low("JavaScriptObject", "<javaScriptCode>x</javaScriptCode>"),
             false,
             true,
-            "--javascript",
+            "a javascript runtime",
         ),
         (
             low("PythonObject", "<pythonCode>x</pythonCode>"),
             true,
             false,
-            "--java-jar",
+            "a python runtime",
         ),
-        (python_processor, true, false, "--java-jar"),
-        (instrument, false, true, "--javascript"),
+        (python_processor, true, false, "a python runtime"),
+        (instrument, false, true, "a javascript runtime"),
     ] {
         let doc = load(&xml);
         let mut calls = 0;
@@ -242,8 +242,8 @@ fn scripts_need_the_launch_permission_before_anything_runs() {
                 },
             )
             .unwrap_err();
-        assert!(error.message.contains(option), "{error}");
-        assert_eq!(calls, 0, "{option}");
+        assert!(error.message.contains(runtime), "{error}");
+        assert_eq!(calls, 0, "{runtime}");
         assert!(
             doc.check_clip_playback("loop", None).unwrap().is_empty(),
             "Check Playback does not run scripts"

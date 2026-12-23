@@ -2,6 +2,9 @@
 mod storage;
 mod worker;
 
+/// The between-process lock that guards a shared settings file.
+pub(crate) use storage::lock;
+
 use gpui_kit::{App, Context, Global, SharedString, Task};
 use std::{
     collections::{HashMap, VecDeque},

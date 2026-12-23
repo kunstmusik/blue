@@ -420,10 +420,10 @@ impl SoundObjectEditor {
         let project = self.project.read(cx);
         let next = project.inspected_sound_object();
         let editable = project.can_set_range(cx);
-        if self.score_test.cancel_object_unless(|scope, runtime| {
-            runtime.is_none_or(|runtime| runtime.matches_grant(project))
-                && scope.current(self, window, cx)
-        }) {
+        if self
+            .score_test
+            .cancel_object_unless(|scope| scope.current(self, window, cx))
+        {
             cx.notify();
         }
         let editable_changed = std::mem::replace(&mut self.project_editable, editable) != editable;
@@ -792,7 +792,7 @@ impl SoundObjectEditor {
     }
 
     fn cancel_object_test(&self, cx: &mut Context<Self>) {
-        if self.score_test.cancel_object_unless(|_, _| false) {
+        if self.score_test.cancel_object_unless(|_| false) {
             cx.notify();
         }
     }

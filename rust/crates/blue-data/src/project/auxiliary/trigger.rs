@@ -58,9 +58,13 @@ pub struct BlueLiveRun {
 
 fn runtime_needed(language: &str) -> &'static str {
     match language {
-        "javascript" => "JavaScript, which this project has not been allowed to run (--javascript)",
-        "python" => "Python, which this project has not been allowed to run (--java-jar)",
-        _ => "Clojure, which this project has not been allowed to run (--java-jar)",
+        "javascript" => {
+            "JavaScript, which this project has not been allowed to run. Allow scripts in Blue first"
+        }
+        "python" => {
+            "Python, which this project has not been allowed to run. Allow scripts in Blue first"
+        }
+        _ => "Clojure, which this project has not been allowed to run. Allow scripts in Blue first",
     }
 }
 
@@ -87,6 +91,22 @@ pub struct BlueLiveBatch {
     pub document: String,
     pub revision: u32,
     pub notes: Vec<BlueLiveNote>,
+}
+
+impl crate::project::BlueData {
+    pub(in crate::project) fn chosen_live_sounds<'a>(
+        &'a self,
+        request: &'a BlueLiveTrigger,
+    ) -> impl Iterator<Item = &'a crate::project::score::Object> {
+        self.live
+            .objects()
+            .map(|(_, object)| object)
+            .filter(move |object| match request {
+                BlueLiveTrigger::Selected(id) => object.id == *id,
+                BlueLiveTrigger::Enabled => object.enabled,
+            })
+            .filter_map(|object| object.sound.as_deref())
+    }
 }
 
 impl ProjectDocument {
@@ -116,14 +136,7 @@ impl ProjectDocument {
             return false;
         };
         let mut needed = BTreeSet::new();
-        data.live
-            .objects()
-            .map(|(_, object)| object)
-            .filter(|object| match request {
-                BlueLiveTrigger::Selected(id) => object.id == *id,
-                BlueLiveTrigger::Enabled => object.enabled,
-            })
-            .filter_map(|object| object.sound.as_deref())
+        data.chosen_live_sounds(request)
             .all(|sound| data.score.live_runtimes(sound, &mut needed).is_ok())
             && !needed.is_empty()
     }

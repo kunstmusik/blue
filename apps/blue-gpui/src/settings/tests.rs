@@ -375,3 +375,16 @@ fn unsupported_disk_pair_keeps_the_draft_and_saved_profile(cx: &mut TestAppConte
     });
     assert!(!dir.path().join("settings.json").exists());
 }
+
+#[gpui::test]
+fn the_java_helper_is_explained_above_its_field_and_chosen_beside_it(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let (mut view, _) = open(cx);
+    click(&mut view, "settings-scripts");
+    let help = view.debug_bounds("settings-java-helper-help").unwrap();
+    let field = view.debug_bounds("settings-java-helper").unwrap();
+    let choose = view.debug_bounds("settings-java-helper-choose").unwrap();
+    assert!(help.bottom() <= field.top());
+    assert!(choose.left() >= field.right());
+    assert!(choose.top() < field.bottom() && choose.bottom() > field.top());
+}

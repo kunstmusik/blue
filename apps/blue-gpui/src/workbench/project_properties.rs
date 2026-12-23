@@ -7,9 +7,10 @@ mod view;
 
 use self::fields::Text;
 use super::{PanelKey, Workbench};
-use crate::project::ProjectEditor;
+use crate::project::{Grant, ProjectEditor};
 use blue_data::project::{
     ProjectOperation, ProjectProperties as Snapshot, ProjectPropertiesEdit, ProjectPropertiesPatch,
+    ScriptKind,
 };
 use gpui_kit::{
     component::input::{InputEvent, TextareaState},
@@ -143,7 +144,8 @@ type TitleCaret = (EntityId, usize, Bounds<Pixels>, Pixels);
 
 struct Information {
     file: SharedString,
-    java_enabled: bool,
+    scripts: [Option<Grant>; 2],
+    has_scripts: bool,
     audio_root: Option<SharedString>,
 }
 
@@ -154,7 +156,10 @@ impl Information {
                 .path()
                 .map(|path| path.display().to_string().into())
                 .unwrap_or_else(|| "Unsaved".into()),
-            java_enabled: project.java_enabled(),
+            scripts: ScriptKind::ALL.map(|kind| project.grant(kind)),
+            has_scripts: project
+                .document()
+                .is_some_and(|document| document.stored_scripts() != Default::default()),
             audio_root: project
                 .track_audio_root()
                 .map(|path| path.display().to_string().into()),

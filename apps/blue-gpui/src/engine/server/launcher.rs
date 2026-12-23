@@ -148,6 +148,8 @@ pub(super) struct Handle {
     started: u32,
     transport_request: Option<u64>,
     park_after_request: bool,
+    /// Why this session started without its clips, when scripts are why.
+    left_out: Option<String>,
 }
 
 struct Startup {
@@ -280,7 +282,10 @@ impl Handle {
                         ))
             })
         else {
-            return Err("The Clip performance is still starting.".into());
+            return Err(self
+                .left_out
+                .clone()
+                .unwrap_or_else(|| "The Clip performance is still starting.".into()));
         };
         if matches!(
             &command,
@@ -571,6 +576,7 @@ impl Player {
         document: ProjectDocument,
         cwd: Option<&Path>,
         host: blue_host::Options,
+        launch_jar: Option<&Path>,
         first: LauncherCommand,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
@@ -580,6 +586,7 @@ impl Player {
         self.audition_restore = None;
         self.failed = false;
         self.reset_messages();
+        let left_out = crate::script_permission::clips_left_out(&document, &host, launch_jar, cx);
         let startup = Startup {
             runtime: Runtime::capture(crate::settings::runtime_preferences(cx)),
             metering: crate::project::metering_requested(&document),
@@ -591,9 +598,12 @@ impl Player {
             #[cfg(test)]
             capture_path: self.test_capture_path.clone(),
         };
-        let (run, first_id) = startup
+        let (mut run, first_id) = startup
             .start(first, self.generation.clone())
             .map_err(|error| error.to_string())?;
+        if let Some(handle) = &mut run.launcher {
+            handle.left_out = left_out;
+        }
         self.server = Some(run);
         self.monitor_run(cx);
         cx.notify();
@@ -1204,6 +1214,7 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             started: document.revision(),
             transport_request: None,
             park_after_request: false,
+            left_out: None,
         },
         worker,
         first_id,
@@ -2469,7 +2480,7 @@ mod tests {
         // Refused while preparing, so no engine is ever opened.
         let mut run = start(script("score = 'i1 0 1 220 0.1';"), false);
         let error = run.worker.take().unwrap().join().unwrap().unwrap_err();
-        assert!(error.contains("--javascript"), "{error}");
+        assert!(error.contains("Allow scripts"), "{error}");
 
         let mut run = start(script("while (true) {}"), true);
         thread::sleep(Duration::from_millis(50));
