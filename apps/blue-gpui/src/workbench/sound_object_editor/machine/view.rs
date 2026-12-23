@@ -1,11 +1,14 @@
 use super::*;
+use crate::engine::MachineApplyStatus;
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
-        Disableable,
+        ActiveTheme, Disableable, Icon, IconName, Sizable, Size,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
+        live_region::LiveRegion,
         menu::{DropdownMenu, PopupMenuItem},
+        spinner::Spinner,
     },
     prelude::FluentBuilder,
 };
@@ -98,6 +101,80 @@ fn configuration(sound: &blue_data::project::MachineSound) -> MachineEdit {
         language: sound.language,
         edit_enabled: sound.edit_enabled,
     }
+}
+
+fn audio_status(status: &MachineApplyStatus) -> Option<&'static str> {
+    match status {
+        MachineApplyStatus::Applying => Some("Applying instrument"),
+        MachineApplyStatus::Pending => Some("Instrument changes pending"),
+        MachineApplyStatus::Applied => Some("Instrument applied"),
+        _ => None,
+    }
+}
+
+fn audio_message(status: &MachineApplyStatus) -> Option<&str> {
+    match status {
+        MachineApplyStatus::Delayed(message)
+        | MachineApplyStatus::Failed(message)
+        | MachineApplyStatus::NeedsPlay(message) => Some(message),
+        _ => None,
+    }
+}
+
+/// The reason an Apply did not reach the sound, above the editor body.
+fn audio_problem(message: String, cx: &Context<SoundObjectEditor>) -> Div {
+    div()
+        .debug_selector(|| "machine-audio-message".into())
+        .flex()
+        .items_start()
+        .gap(unit(8.))
+        .px(unit(8.))
+        .py(unit(6.))
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .bg(rgb(palette::PANEL_HEADER))
+        .child(
+            Icon::new(IconName::CircleAlert)
+                .size(unit(16.))
+                .mt(unit(2.))
+                .flex_shrink_0()
+                .text_color(cx.theme().warning),
+        )
+        .child(
+            div()
+                .id("machine-audio-problem")
+                .flex_1()
+                .min_w_0()
+                .max_h(unit(80.))
+                .overflow_y_scroll()
+                .child(LiveRegion::new("machine-audio-problem-text", message)),
+        )
+        .child(
+            Button::new("machine-audio-dismiss")
+                .ghost()
+                .compact()
+                .size(unit(20.))
+                .p_0()
+                .icon(
+                    Icon::new(IconName::Close)
+                        .size(unit(16.))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .debug_selector(|| "machine-audio-dismiss".into())
+                .tooltip("Dismiss audio message")
+                .accessibility_label("Dismiss audio message")
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    let message = editor
+                        .machine_apply_status(cx)
+                        .as_ref()
+                        .and_then(audio_message)
+                        .map(str::to_owned);
+                    if let Some(state) = &mut editor.machine {
+                        state.dismissed_audio = message;
+                        cx.notify();
+                    }
+                })),
+        )
 }
 
 fn choices<T: Copy + Eq + 'static>(
@@ -241,6 +318,27 @@ impl SoundObjectEditor {
                 },
                 cx,
             ));
+        let audio = self.machine_apply_status(cx);
+        let audio_message = audio.as_ref().and_then(audio_message).map(str::to_owned);
+        let expanded = audio_message.is_some() && audio_message != state.dismissed_audio;
+        if let Some(status) = &audio {
+            if let Some(message) = audio_message.clone().filter(|_| !expanded) {
+                bar = bar.child(
+                    button("machine-audio-show", "")
+                        .debug_selector(|| "machine-audio-show".into())
+                        .icon(Icon::new(IconName::CircleAlert).text_color(cx.theme().warning))
+                        .tooltip(message)
+                        .accessibility_label("Show audio message")
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            if let Some(state) = &mut editor.machine {
+                                state.dismissed_audio = None;
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            bar = bar.child(self.apply_audio_button(status, scope.clone(), cx));
+        }
 
         let body = match state.tab {
             Tab::Interface => div()
@@ -282,7 +380,89 @@ impl SoundObjectEditor {
                 }),
             )
             .child(bar)
+            .when_some(audio_message.filter(|_| expanded), |editor, message| {
+                editor.child(audio_problem(message, cx))
+            })
             .child(body)
+    }
+
+    fn apply_audio_button(
+        &self,
+        status: &MachineApplyStatus,
+        scope: Option<Scope>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let text = audio_status(status);
+        let available = !matches!(
+            status,
+            MachineApplyStatus::Unavailable
+                | MachineApplyStatus::Applying
+                | MachineApplyStatus::Delayed(_)
+        );
+        let title = if *status == MachineApplyStatus::Unavailable {
+            Some("Start playback to apply instrument changes.")
+        } else {
+            text
+        };
+        let mark = match status {
+            MachineApplyStatus::Applying => {
+                Some(Spinner::new().with_size(Size::XSmall).into_any_element())
+            }
+            MachineApplyStatus::Pending => Some(
+                div()
+                    .size(unit(6.))
+                    .rounded_full()
+                    .bg(cx.theme().primary)
+                    .into_any_element(),
+            ),
+            MachineApplyStatus::Applied => Some(
+                Icon::new(IconName::Check)
+                    .size(unit(12.))
+                    .text_color(cx.theme().success)
+                    .into_any_element(),
+            ),
+            _ => None,
+        };
+        div()
+            .flex()
+            .items_center()
+            .child(
+                Button::new("machine-apply-audio")
+                    .outline()
+                    .compact()
+                    .h(unit(22.))
+                    .px(unit(6.))
+                    .py_0()
+                    .debug_selector(|| "machine-apply-audio".into())
+                    .track_focus(&self.apply_audio_focus)
+                    .accessibility_label("Apply to Audio")
+                    .when_some(title, |button, title| button.tooltip(title))
+                    .disabled(scope.is_none() || !available)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(unit(6.))
+                            .children(mark)
+                            .child("Apply to Audio"),
+                    )
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        if let Some(scope) = &scope
+                            && editor.machine_scope_current(scope, window, cx)
+                        {
+                            if let Some(state) = &mut editor.machine {
+                                state.dismissed_audio = None;
+                            }
+                            cx.emit(Request::Machine(scope.clone(), Action::ApplyAudio));
+                        }
+                    })),
+            )
+            .children(text.map(|text| {
+                LiveRegion::new("machine-audio-status", text)
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden()
+            }))
     }
 
     pub(super) fn edit_code_control(

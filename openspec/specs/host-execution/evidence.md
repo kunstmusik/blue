@@ -262,3 +262,17 @@ An ordinary plan now admits the 151 unautomated BlueX7 channels. The orchestra r
 ## Automation ownership on a running pass
 
 `keep-playback-during-control-edits` creates, updates and deletes automation definitions on an ordinary running pass, with deletions first and values last. The catalog changes only on a confirmed reply, a refusal keeps the previous owner, and a lost reply retires the pass. Scripted peers cover refusal at each step, and 14 opt-in realtime automation tests passed on Blue Engine. A failed probe of an optional effect leaves a Csound error count. The host accepts it only when it equals the number of probe messages, so any other error still fails the pass. Audible results are in the [desktop evidence](../desktop-workbench/evidence.md#controls-that-never-stop-playback).
+
+## Replacing a Machine instrument during a pass
+
+`add-machine-apply-to-audio` compiles a Machine's new instruments into a running ordinary pass. A spike on Csound 7.1.0 showed that a held note keeps the old code and the next note uses the new one, that rejected code changes nothing and that several instruments in one compile are all or nothing.
+
+The engine refuses the host command `COMPILE_ORC` on metered and live mixer passes, and its README says a metered performance requires a stable orchestra. A helper instrument in the engine-only orchestra therefore runs `compileorc` from inside the performance. That path does not stop the perform thread, reset the mixer host or rebuild channels. This departure awaits the project owner's confirmation. Disk and realtime CSD text is unchanged.
+
+The replacement is first compiled as silent probes that only initialize. Only the Machine's own instruments and freshly named UDOs can be sent. Changes that need new startup state, define other instruments, use macros, share different global variables, hold notes open or act outside the instrument at initialization are refused with "Stop and play again". A loop repeat that cannot start with a replacement goes back once to the last code that started.
+
+Opt-in Blue Engine tests cover a held note and the next note on a metered mixer pass, rejected and failing code, a release envelope at 64 and 4,096 samples per block, a knob after Apply, loops and the return to earlier code.
+
+Limits: once a replacement was applied, Csound errors from any instrument no longer end that run and stay in the console. A probe repeats initialization writes to globals, channels and tables. Orchestra code elsewhere that releases a held note through a negative `schedule` or `event` is not detected. A large instrument can cause a brief dropout. Shared-clock, launcher and Project Audio passes and Machines shared by Instances do not take replacements.
+
+Four rounds of independent Opus 5.6 review found an audible probe, held notes that never ended, code that reached other instruments, commands run by a probe, a loop that ended after an accepted Apply and errors that ended a pass late. All were fixed with tests. The last round's one finding, the missing `play` opcode, was fixed and tested by the primary agent without a further review round, as was the message row's styling.

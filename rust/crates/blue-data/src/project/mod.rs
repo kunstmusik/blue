@@ -46,7 +46,7 @@ mod engine_plan;
 pub use engine_plan::{
     EngineAutomation, EngineAutomationValue, EngineControl, EngineControlPolicy, EngineCurve,
     EngineLiveState, EngineLiveUpdate, EngineManualValue, EnginePlan, LiveControlError,
-    MachineChannelOwner, StockScore,
+    MachineApplyReport, MachineChannelOwner, MachineReplacement, StockScore,
 };
 mod format;
 mod host;

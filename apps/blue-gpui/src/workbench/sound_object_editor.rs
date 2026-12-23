@@ -211,6 +211,10 @@ pub(crate) struct SoundObjectEditor {
     sequencer: Option<sequencers::State>,
     machine: Option<machine::State>,
     machine_surface: Entity<super::bsb::BsbSurface>,
+    player: Entity<crate::engine::Player>,
+    /// The Apply to Audio state last seen, so a worker reply redraws.
+    seen_machine_apply: Option<crate::engine::MachineApplyStatus>,
+    apply_audio_focus: FocusHandle,
     painted_machine_cursor: Option<f64>,
     track_clip: Option<track_clip::State>,
     viewport: CodeViewport,
@@ -309,7 +313,11 @@ impl SoundObjectEditor {
         });
         cx.observe(player, |view, _, cx| {
             // Against what is on screen, which other redraws also change.
-            if view.machine_cursor(cx) != view.painted_machine_cursor {
+            let apply = view.machine_apply_status(cx);
+            if view.machine_cursor(cx) != view.painted_machine_cursor
+                || apply != view.seen_machine_apply
+            {
+                view.seen_machine_apply = apply;
                 cx.notify();
             }
         })
@@ -333,6 +341,9 @@ impl SoundObjectEditor {
             sequencer: None,
             machine: None,
             machine_surface,
+            player: player.clone(),
+            seen_machine_apply: None,
+            apply_audio_focus: cx.focus_handle(),
             painted_machine_cursor: None,
             track_clip: None,
             viewport: CodeViewport::default(),

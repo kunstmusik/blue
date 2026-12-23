@@ -39,6 +39,11 @@ pub struct RenderCsdResult {
     pub(in crate::project) stubbed: Option<Stubbed>,
     #[serde(skip)]
     pub(super) live_mixer: Option<super::live_mixer::Layout>,
+    /// The private instruments and UDOs as compiled, for replacing them.
+    #[serde(skip)]
+    pub(in crate::project) voices: Vec<super::CompiledVoice>,
+    #[serde(skip)]
+    pub(in crate::project) udos: Vec<crate::project::opcode::Opcode>,
     pub parameters: Vec<PlaybackParameter>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub live_only_always_on_notes: Vec<String>,
@@ -61,6 +66,8 @@ impl RenderCsdResult {
             csd_text,
             stubbed: None,
             live_mixer: None,
+            voices: vec![],
+            udos: vec![],
             parameters: vec![],
             live_only_always_on_notes: vec![],
             midi_instrument_targets: vec![],

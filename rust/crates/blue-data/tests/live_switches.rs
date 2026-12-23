@@ -168,6 +168,22 @@ fn an_effect_that_is_off_is_not_initialized_at_play() {
 fn an_effect_that_must_not_run_twice_waits_for_the_next_play() {
     for (code, project) in [
         ("system_i 1, \"true\"\naout1 = ain1\naout2 = ain2", ""),
+        // Csound 7.1 names, call syntax and a type suffix.
+        ("systemi 1, \"true\"\naout1 = ain1\naout2 = ain2", ""),
+        (
+            "i1 = systemi:i(1, \"true\")\naout1 = ain1\naout2 = ain2",
+            "",
+        ),
+        (
+            "eventi \"i\", \"Hit\", 0, 1\naout1 = ain1\naout2 = ain2",
+            "",
+        ),
+        ("turnoff2i 1, 0, 0\naout1 = ain1\naout2 = ain2", ""),
+        (
+            "OSCinitM \"224.0.0.1\", 7000\naout1 = ain1\naout2 = ain2",
+            "",
+        ),
+        ("i1 oscinit 7000\naout1 = ain1\naout2 = ain2", ""),
         ("iq nstance \"Hit\", 0, 1\naout1 = ain1\naout2 = ain2", ""),
         ("ftfree 778, 0\naout1 = ain1\naout2 = ain2", ""),
         ("kx pycall1 \"f\", 1\naout1 = ain1\naout2 = ain2", ""),

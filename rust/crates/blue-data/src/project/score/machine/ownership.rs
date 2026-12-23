@@ -35,6 +35,10 @@ impl MachineSite<'_> {
         &self.machine.template
     }
 
+    pub fn output(&self) -> &str {
+        &self.machine.output
+    }
+
     /// The Score text its controls are substituted into, if it has any.
     pub fn score_text(&self) -> Option<String> {
         let machine = self.machine;

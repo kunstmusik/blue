@@ -7,7 +7,7 @@ mod editing;
 mod exchange;
 mod legacy;
 mod names;
-pub(super) use names::{InactiveSpan, active_code, active_code_with_spans};
+pub(super) use names::{InactiveSpan, active_code, active_code_with_spans, apply_private_renames};
 mod references;
 mod signatures;
 use super::{
@@ -48,6 +48,11 @@ impl OpcodeCompilation {
 
     pub(super) fn render(&self) -> String {
         self.list.render()
+    }
+
+    /// The definitions in compile order, under their compiled names.
+    pub(super) fn definitions(&self) -> &[Opcode] {
+        &self.list.0
     }
 }
 
@@ -218,6 +223,29 @@ impl Opcode {
         w.leaf("comments", &self.comments);
         w.close("udo");
     }
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// Whether the header can't open or close anything of its own.
+    pub(super) fn plain_header(&self) -> bool {
+        [&self.name, &self.outputs, &self.inputs]
+            .iter()
+            .all(|part| !part.contains(['\n', '\r', ';', '/', '#', '$', '"', '{', '}']))
+    }
+
+    /// The definition under another name, calling what `calls` renames.
+    pub(super) fn renamed(&self, name: &str, calls: &[(String, String)]) -> Self {
+        let mut opcode = self.clone();
+        opcode.name = name.to_owned();
+        apply_private_renames(&mut opcode.code, calls);
+        opcode
+    }
+
     pub(super) fn render(&self) -> String {
         render_source(
             &self.name,

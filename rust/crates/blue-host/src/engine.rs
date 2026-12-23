@@ -242,7 +242,7 @@ impl TryFrom<&blue_data::project::EnginePlan> for EngineProgram {
     fn try_from(plan: &blue_data::project::EnginePlan) -> Result<Self, Self::Error> {
         let (orchestra, score) = split_csd(&plan.playback.csd_text)?;
         Ok(EngineProgram {
-            orchestra: orchestra.to_owned(),
+            orchestra: engine_orchestra(plan, orchestra),
             score: score.to_owned(),
             channels: plan
                 .controls
@@ -259,6 +259,12 @@ impl TryFrom<&blue_data::project::EnginePlan> for EngineProgram {
                 .collect(),
         })
     }
+}
+
+/// A pass with Machines can also compile replacements for them. This is
+/// engine orchestra only, and no exported CSD has it.
+fn engine_orchestra(plan: &blue_data::project::EnginePlan, orchestra: &str) -> String {
+    format!("{orchestra}{}", plan.engine_helper().unwrap_or_default())
 }
 
 #[derive(Debug)]
@@ -483,6 +489,7 @@ enum Action {
     Set(String, f64),
     Wait(Duration),
     Stop,
+    Replace(Box<blue_data::project::MachineReplacement>),
 }
 
 struct RoutedMixerEdit {
@@ -629,7 +636,7 @@ impl EngineSession {
                     "Live mixer startup must keep the ordinary Score".into(),
                 ));
             }
-            program.orchestra = orchestra.into();
+            program.orchestra = engine_orchestra(plan, orchestra);
             let startup = unix::LiveMixerPreparation::new(
                 &plan.document,
                 plan.revision,
@@ -683,7 +690,7 @@ impl EngineSession {
                     "Live routing startup must keep the ordinary Score".into(),
                 ));
             }
-            program.orchestra = orchestra.into();
+            program.orchestra = engine_orchestra(plan, orchestra);
             let binding = startup.binding();
             let preparation = unix::LiveRoutingPreparation::new(
                 &plan.document,
@@ -1626,6 +1633,17 @@ impl EngineSession {
     pub fn stop(mut self) -> Result<(), EngineError> {
         self.call(Action::Stop)?;
         self.join()
+    }
+
+    /// Ask the sounding pass to compile `replacement`. It reports through the
+    /// engine output, as `MachineApplyReport` reads it. A refusal leaves the
+    /// pass as it was.
+    pub fn replace_instruments(
+        &mut self,
+        replacement: blue_data::project::MachineReplacement,
+    ) -> Result<(), EngineError> {
+        self.call(Action::Replace(Box::new(replacement)))
+            .map(|_| ())
     }
 
     fn call(&mut self, action: Action) -> Answer {

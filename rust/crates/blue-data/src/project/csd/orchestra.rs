@@ -7,7 +7,16 @@ use super::{CompileError, MeterBindingMap};
 use crate::project::{
     format::blue_number, instrument::Arrangement, mixer::Mixer, opcode::OpcodeCompilation,
 };
+pub(in crate::project) use processing::runs_once;
 pub(in crate::project) use routing::{calls as mixer_calls, track_clip_output};
+
+/// A private voice and the instrument generated for it.
+#[derive(Clone, Debug)]
+pub(in crate::project) struct CompiledVoice {
+    pub id: String,
+    pub site: crate::project::instrument::VoiceSite,
+    pub block: String,
+}
 
 const PATH: &str = "/blueData/arrangement/instrumentAssignment";
 
@@ -40,6 +49,7 @@ pub(super) struct Orchestra {
     shared: bool,
     curves: Vec<(String, String, crate::project::mixer::Automation)>,
     pub body: String,
+    pub voices: Vec<CompiledVoice>,
     pub global_orc: String,
     pub global_sco: String,
     next_id: u64,
@@ -257,6 +267,13 @@ pub(super) fn render(
                 wrap_shared(&mut block);
             }
             orc.body.push_str(&block);
+            if let Some(site) = assignment.voice {
+                orc.voices.push(CompiledVoice {
+                    id: id.to_owned(),
+                    site,
+                    block,
+                });
+            }
         }
     }
     orc.global_sco = scores.join("\n");

@@ -78,6 +78,22 @@ fn wait_for_handoff(
     }
 }
 
+/// Wait until Project Audio is parked and has published its state, and return
+/// the fence seen then. Readiness comes from the live input port, which the
+/// engine worker changes at any time, so a second read may differ.
+fn wait_until_parked(view: &mut VisualTestContext, player: &Entity<Player>) -> (u64, u64) {
+    let seen = std::cell::Cell::new(None);
+    wait_for_handoff(view, player, |p| {
+        seen.set(
+            p.clips_status()
+                .filter(|status| status.state.is_some())
+                .and_then(|_| p.audition_yield_fence()),
+        );
+        seen.get().is_some()
+    });
+    seen.get().unwrap()
+}
+
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn parked_project_audio_yields_and_rearms_only_for_a_current_audition(cx: &mut TestAppContext) {
@@ -93,11 +109,11 @@ fn parked_project_audio_yields_and_rearms_only_for_a_current_audition(cx: &mut T
     let (dir, _, input) = editable(&xml);
     let (shell, view) = open_input(cx, input);
     let player = capture(&shell, view, &dir.path().join("parked.pcm"));
-    let parked =
-        |view: &mut VisualTestContext| view.update(|_, cx| player.read(cx).audition_yield_fence());
+    // This engine can render the selection inside Project Audio, which needs
+    // no yield. It did so whenever its status arrived before the request.
+    view.update(|_, cx| player.update(cx, |p, _| p.test_without_shared_audition = true));
     super::click_transport(view, "blue-audio");
-    wait_for_handoff(view, &player, |p| p.audition_yield_fence().is_some());
-    let original = parked(view).unwrap();
+    let original = wait_until_parked(view, &player);
     let block = view.debug_bounds("timeline-block-0-0-0").unwrap();
     view.simulate_click(block.center(), Modifiers::default());
     view.run_until_parked();
@@ -110,7 +126,7 @@ fn parked_project_audio_yields_and_rearms_only_for_a_current_audition(cx: &mut T
     );
     view.simulate_prompt_answer("Cancel");
     view.run_until_parked();
-    assert_eq!(parked(view), Some(original));
+    assert_eq!(wait_until_parked(view, &player), original);
 
     view.dispatch_action(crate::AuditionScoreObjects);
     view.run_until_parked();
@@ -120,8 +136,7 @@ fn parked_project_audio_yields_and_rearms_only_for_a_current_audition(cx: &mut T
     view.update(|_, cx| assert!(!player.read(cx).active()));
 
     super::click_transport(view, "blue-audio");
-    wait_for_handoff(view, &player, |p| p.audition_yield_fence().is_some());
-    let yielded = parked(view).unwrap();
+    let yielded = wait_until_parked(view, &player);
     let previous_input = view.update(|_, cx| {
         player
             .read(cx)
@@ -191,6 +206,7 @@ fn parked_project_audio_yields_and_rearms_only_for_a_current_audition(cx: &mut T
             .any(|frame| { f64::from_le_bytes(frame[..8].try_into().unwrap()).abs() > 0.1 })
     );
 
+    wait_until_parked(view, &player);
     let block = view.debug_bounds("timeline-block-0-0-0").unwrap();
     view.simulate_click(block.center(), Modifiers::default());
     view.dispatch_action(crate::AuditionScoreObjects);

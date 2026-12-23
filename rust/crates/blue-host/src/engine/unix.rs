@@ -858,6 +858,36 @@ impl<'a> Peer<'a> {
         }
     }
 
+    /// Leave the replacement where the helper instrument reads it. The files
+    /// go with this process's private directory.
+    fn replacement_event(
+        &mut self,
+        replacement: &blue_data::project::MachineReplacement,
+    ) -> Result<String, EngineError> {
+        let mut paths = Vec::with_capacity(2);
+        for (kind, text) in [("probe", &replacement.probe), ("orc", &replacement.commit)] {
+            let path = self
+                .private
+                .dir
+                .join(format!("apply-{}.{kind}", replacement.request()));
+            let spelled = path
+                .to_str()
+                .filter(|path| !path.contains('\n'))
+                .ok_or_else(|| {
+                    EngineError::InvalidInput(
+                        "The temporary directory can't be named in a Score".into(),
+                    )
+                })?
+                .to_owned();
+            let save = |e| EngineError::Io("Save replacement instruments", e);
+            let mut file = File::create_new(&path).map_err(save)?;
+            self.private.remember_recording(path, &file)?;
+            std::io::Write::write_all(&mut file, text.as_bytes()).map_err(save)?;
+            paths.push(spelled);
+        }
+        Ok(replacement.event(&paths[0], &paths[1]))
+    }
+
     fn state(&mut self, deadline: Instant) -> Result<EngineState, EngineError> {
         let state = protocol::state(self.send(Request::State, &[], deadline)?)?;
         self.observations.observe(&state)?;
@@ -1133,6 +1163,23 @@ impl<'a> Peer<'a> {
                         state.meters_unavailable = meters_unavailable;
                     }
                     Ok(state)
+                }
+                Action::Replace(replacement) => {
+                    match self.replacement_event(&replacement).and_then(|event| {
+                        self.send(Request::Score, event.as_bytes(), deadline)
+                            .and_then(protocol::ack)
+                    }) {
+                        // Nothing was started. The pass goes on.
+                        Err(
+                            error @ (EngineError::Rejected { .. }
+                            | EngineError::InvalidInput(_)
+                            | EngineError::Io(..)),
+                        ) => {
+                            let _ = answer.send(Err(error));
+                            continue;
+                        }
+                        reply => reply.and_then(|()| self.state(deadline)),
+                    }
                 }
                 Action::Set(name, value) => {
                     if let Err(error) = protocol::validate_channel(&name, value) {

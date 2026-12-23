@@ -1,15 +1,20 @@
 //! Control edits on a running engine, including automation that is removed
 //! and restored while a note is held. Measured in the captured PCM.
+use super::STUDY;
 use super::{blue_x7, capture, click_transport, drive, editable, finish_observing, open_input};
-use crate::workbench::{Command, Playback, Workbench};
+use crate::{
+    engine::MachineApplyStatus,
+    workbench::{Command, Playback, Workbench},
+};
 use blue_data::project::{
     ArrangementEdit, AutomationEdit, BlueX7Edit, BsbEdit, BsbPresetEdit, EffectEdit, MachineEdit,
-    MixerEdit, ObjectPropertiesKind, ProjectDocument, ProjectOperation, ScoreLinePoint,
-    SoundObjectEdit,
+    MachineTextChange, MachineTextField, MixerEdit, ObjectPropertiesKind, ProjectDocument,
+    ProjectOperation, ScoreLinePoint, SoundObjectEdit,
 };
 use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
 use std::{
     path::Path,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -701,4 +706,365 @@ fn machine_knobs_and_curves_refused_by_the_pass_leave_the_knob_heard(cx: &mut Te
             "expected {expected}, got {measured} in {rms:?}"
         );
     }
+}
+
+/// A Machine alone in the study's live, metered mixer pass: a held note of
+/// more than five seconds and short notes that new code can tell apart.
+fn applied_machine(looping: bool) -> (String, String) {
+    let body = "kLevel = &lt;level&gt;\niHz = (p3 > 5 ? 440 : 550)\n\
+                aTone poscil 0.3 * kLevel, iHz\nouts aTone, a(0)";
+    let notes = if looping {
+        // The short note fails as the pass ends.
+        "i&lt;MACHINE_ID&gt; 0 2.9\ni&lt;MACHINE_ID&gt; 2.99 0.5"
+    } else {
+        "i&lt;MACHINE_ID&gt; 0 8.9\ni&lt;MACHINE_ID&gt; 2.5 0.9\n\
+         i&lt;MACHINE_ID&gt; 4.5 0.9\ni&lt;MACHINE_ID&gt; 7.5 0.5"
+    };
+    let machine = placed_machine("aTone, a(0)")
+        .replace(
+            "kLevel = &lt;level&gt;\naTone poscil 0.3 * kLevel, 440\nouts aTone, a(0)",
+            body,
+        )
+        .replace("i&lt;MACHINE_ID&gt; 0 8.95", notes)
+        // An audio Machine plays one note for its whole duration.
+        .replace("<outputMode>AUDIO", "<outputMode>BOTH");
+    let mut xml = STUDY.replace("<mixer>", "<mixer><enableMeters>true</enableMeters>");
+    let start = xml
+        .find("<soundObject type=\"blue.soundObject.GenericScore\">")
+        .unwrap();
+    let end = start + xml[start..].find("</soundObject>").unwrap() + "</soundObject>".len();
+    xml.replace_range(start..end, &machine);
+    if looping {
+        xml = xml.replace(
+            "</blueData>",
+            "<renderStartTime>0</renderStartTime><renderEndTime>3</renderEndTime>\
+             <loopRendering>true</loopRendering></blueData>",
+        );
+    }
+    // The new code is three times as loud, and a short note is higher. Its
+    // shortest note cannot start at all, which the probe doesn't find.
+    let changed = "kLevel = <level>\niHz = (p3 > 5 ? 440 : 880)\n\
+                   if p3 < 0.7 then\niBad table 0, 999\nendif\n\
+                   aTone poscil 0.9 * kLevel, iHz\nouts aTone, a(0)";
+    (xml, changed.to_owned())
+}
+
+fn set_code(doc: &ProjectDocument, value: String) -> Command<'static> {
+    let changes = vec![MachineTextChange {
+        field: MachineTextField::InstrumentText,
+        value,
+    }];
+    machine(doc, MachineEdit::SetTexts { changes })
+}
+
+/// Commit `code`, press Apply to Audio and wait for the pass to answer.
+fn apply_audio(
+    shell: &Entity<Workbench>,
+    cx: &mut VisualTestContext,
+    code: String,
+) -> MachineApplyStatus {
+    let (player, project, target) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project")
+        };
+        let target = (project.read(cx).history().unwrap().document())
+            .object_properties_targets()
+            .into_iter()
+            .find(|target| target.kind == ObjectPropertiesKind::Machine)
+            .unwrap()
+            .id;
+        (shell.read(cx).player.clone(), project.clone(), target)
+    });
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let command = set_code(project.read(cx).history().unwrap().document(), code);
+            assert!(shell.apply_project_command(command, window, cx));
+        })
+    });
+    cx.run_until_parked();
+    let status = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let document = project.read(cx).history().unwrap().document();
+            player.read(cx).machine_apply_status(document, &target)
+        })
+    };
+    assert_eq!(status(cx), MachineApplyStatus::Pending);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.apply_machine_audio(target.clone(), window, cx)
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        drive(cx);
+        let status = status(cx);
+        if status != MachineApplyStatus::Applying {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "no answer to Apply");
+    }
+}
+
+fn play_to(player: &Entity<crate::engine::Player>, cx: &mut VisualTestContext, at: f64) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while cx.update(|_, cx| player.read(cx).elapsed().unwrap_or_default()) < at {
+        cx.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(player.active(), "{} {}", player.status(), player.messages());
+        });
+        assert!(Instant::now() < deadline, "waiting for {at}");
+        drive(cx);
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn applied_machine_code_reaches_the_next_note_and_rejections_change_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (xml, changed) = applied_machine(false);
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("apply.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+
+    play_to(&player, cx, 1.);
+    let syntax = changed.replace("poscil 0.9 * kLevel,", "poscil 0.9 * kLevel,,");
+    let rejected = apply_audio(&shell, cx, syntax);
+    assert!(
+        matches!(rejected, MachineApplyStatus::Failed(_)),
+        "{rejected:?}"
+    );
+    let init = changed.replace("if p3 < 0.7 then", "if p3 > 0 then");
+    let failed = apply_audio(&shell, cx, init);
+    assert!(
+        matches!(failed, MachineApplyStatus::Failed(_)),
+        "{failed:?}"
+    );
+    play_to(&player, cx, 3.6);
+    assert_eq!(
+        apply_audio(&shell, cx, changed),
+        MachineApplyStatus::Applied
+    );
+    play_to(&player, cx, 6.);
+    apply(&shell, cx, |doc| turn_machine(doc, 0.4));
+
+    let (status, log, _) = finish_observing(&player, cx, 9., |_| {});
+    assert_eq!(status, "Finished", "{log}");
+    assert!(log.contains("Apply to Audio"), "{log}");
+    // The shortest note failed to start, and the run still finished.
+    assert!(log.contains("INIT ERROR"), "{log}");
+    let rms = [0.4..0.9, 2.7..3.3, 3.9..4.4, 4.7..5.3, 6.4..7.3]
+        .map(|window| blue_x7::tone(&pcm, window).0);
+    eprintln!("Machine RMS held, old note, held, new note, turned: {rms:?}");
+    assert!(rms[0] > 0.01, "{rms:?} {log}");
+    let expected = [1., 2f64.sqrt(), 1., 10f64.sqrt(), 2.];
+    for (measured, ratio) in rms.iter().zip(expected) {
+        assert!(
+            (measured / (rms[0] * ratio) - 1.).abs() < 0.04,
+            "expected {ratio} of the first in {rms:?} {log}"
+        );
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn applied_machine_code_is_played_by_the_next_loop_pass(cx: &mut TestAppContext) {
+    let (xml, changed) = applied_machine(true);
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("loop.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    play_to(&player, cx, 1.);
+    assert_eq!(
+        apply_audio(&shell, cx, changed),
+        MachineApplyStatus::Applied
+    );
+    // Past the failing note of two passes, into the middle of the third.
+    for _ in 0..2 {
+        play_to(&player, cx, 2.5);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while cx.update(|_, cx| !matches!(player.read(cx).elapsed(), Some(at) if at < 1.)) {
+            cx.update(|_, cx| {
+                let player = player.read(cx);
+                assert!(player.active(), "{} {}", player.status(), player.messages());
+            });
+            assert!(Instant::now() < deadline, "no next pass");
+            drive(cx);
+        }
+    }
+    play_to(&player, cx, 1.5);
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active(), "{} {}", player.status(), player.messages());
+        assert!(
+            player.messages().contains("INIT ERROR"),
+            "{}",
+            player.messages()
+        );
+    });
+    cx.update(|_, cx| shell.update(cx, |shell, cx| shell.stop_playback(cx)));
+    cx.run_until_parked();
+    // The capture is the last pass. The held note of the new code sounds
+    // three times the level of the old 0.3 * 0.2 sine.
+    thread::sleep(Duration::from_millis(500));
+    let level = blue_x7::tone(&pcm, 0.4..0.9).0;
+    let old = 0.3 * 0.2 / 2f64.sqrt();
+    eprintln!("Machine RMS in the second pass {level}, the old code was {old}");
+    assert!((level / (old * 3.) - 1.).abs() < 0.04, "{level}");
+}
+
+/// Code that compiles beside a running program need not compile from the top.
+/// Here the first Machine stops writing a global that the second reads, and
+/// still reads it itself.
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn applied_machine_code_that_cannot_start_a_loop_pass_is_taken_back(cx: &mut TestAppContext) {
+    let (xml, _) = applied_machine(true);
+    let body = "kLevel = &lt;level&gt;\ngkShared = kLevel\n\
+                aTone poscil 0.3 * gkShared, 440\nouts aTone, a(0)";
+    let start = xml.find("kLevel = &lt;level&gt;").unwrap();
+    let end = start + xml[start..].find("</instrumentText>").unwrap();
+    let mut xml = xml;
+    xml.replace_range(start..end, body);
+    // The second Machine compiles after the first and is silent.
+    let reader =
+        placed_machine("a(0), a(0)").replace("aTone poscil 0.3 * kLevel, 440", "kRead = gkShared");
+    let after = xml.find("</soundObject>").unwrap() + "</soundObject>".len();
+    xml.insert_str(after, &reader);
+    let changed = "kLevel = <level>\nkRead = gkShared\n\
+                   aTone poscil 0.9 * kLevel, 440\nouts aTone, a(0)";
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("revert.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    play_to(&player, cx, 1.);
+    assert_eq!(
+        apply_audio(&shell, cx, changed.to_owned()),
+        MachineApplyStatus::Applied
+    );
+    // Made after the replacement, and kept by the pass that goes back.
+    apply(&shell, cx, |doc| turn_machine(doc, 0.4));
+    play_to(&player, cx, 2.5);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while cx.update(|_, cx| !matches!(player.read(cx).elapsed(), Some(at) if at < 1.)) {
+        cx.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(player.active(), "{} {}", player.status(), player.messages());
+        });
+        assert!(Instant::now() < deadline, "no next pass");
+        drive(cx);
+    }
+    play_to(&player, cx, 1.5);
+    let status = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project")
+        };
+        let document = project.read(cx).history().unwrap().document();
+        let target = (document.object_properties_targets().into_iter())
+            .find(|target| target.kind == ObjectPropertiesKind::Machine)
+            .unwrap()
+            .id;
+        player.read(cx).machine_apply_status(document, &target)
+    });
+    let messages = cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active(), "{} {}", player.status(), player.messages());
+        player.messages().to_owned()
+    });
+    cx.update(|_, cx| shell.update(cx, |shell, cx| shell.stop_playback(cx)));
+    cx.run_until_parked();
+    thread::sleep(Duration::from_millis(500));
+    let level = blue_x7::tone(&pcm, 0.4..0.9).0;
+    let old = 0.3 * 0.4 / 2f64.sqrt();
+    eprintln!("Machine RMS after going back {level}, the old code at 0.4 is {old}: {status:?}");
+    assert!(
+        matches!(&status, MachineApplyStatus::Failed(reason) if reason.contains("previous one") && reason.contains("gkShared") && reason.len() < 400),
+        "{status:?} {messages}"
+    );
+    assert!(messages.contains("gkShared"), "{messages}");
+    assert!((level / old - 1.).abs() < 0.04, "{level} {messages}");
+}
+
+/// Probes of code with release time are started, turned off and released.
+/// None of that may be heard, at short or long control blocks.
+fn probes_with_release_stay_silent(cx: &mut TestAppContext, ksmps: u32) {
+    let (xml, _) = applied_machine(false);
+    let xml = xml.replace("<ksmps>64</ksmps>", &format!("<ksmps>{ksmps}</ksmps>"));
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("release.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    let tone = "kLevel = <level>\naTone poscil 0.9 * kLevel, 880\n";
+    for (at, code) in [
+        (
+            0.6,
+            format!("{tone}aEnv linsegr 1, 0.01, 1, 1, 0\nouts aTone * aEnv, a(0)"),
+        ),
+        (1.8, format!("xtratim 1\n{tone}outs aTone, a(0)")),
+    ] {
+        play_to(&player, cx, at);
+        assert_eq!(apply_audio(&shell, cx, code), MachineApplyStatus::Applied);
+    }
+    // Only the held note sounds until the next note of the score.
+    play_to(&player, cx, 2.45);
+    cx.update(|_, cx| shell.update(cx, |shell, cx| shell.stop_playback(cx)));
+    cx.run_until_parked();
+    thread::sleep(Duration::from_millis(500));
+    let level = 0.3 * 0.2 / 2f64.sqrt();
+    let rms = [0.6..1.2, 1.2..1.8, 1.8..2.4].map(|window| blue_x7::tone(&pcm, window).0);
+    eprintln!("Machine RMS around two tries at ksmps {ksmps}: {rms:?}");
+    for measured in rms {
+        assert!((measured / level - 1.).abs() < 0.03, "{rms:?}");
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn applied_machine_probes_with_release_are_silent(cx: &mut TestAppContext) {
+    probes_with_release_stay_silent(cx, 64);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn applied_machine_probes_wait_for_long_control_blocks(cx: &mut TestAppContext) {
+    probes_with_release_stay_silent(cx, 4096);
+}
+
+/// The engine loses track of a held note once its instrument is compiled
+/// again, so Apply is refused and the `i-` event still reaches the note.
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn applied_machine_code_is_refused_where_the_score_holds_notes(cx: &mut TestAppContext) {
+    let (xml, changed) = applied_machine(false);
+    let xml = xml
+        .replace(
+            "i&lt;MACHINE_ID&gt; 0 8.9\ni&lt;MACHINE_ID&gt; 2.5 0.9\n\
+             i&lt;MACHINE_ID&gt; 4.5 0.9\ni&lt;MACHINE_ID&gt; 7.5 0.5",
+            "i&lt;MACHINE_ID&gt; 4.5 0.1",
+        )
+        .replace(
+            "</blueData>",
+            "<globalOrcSco><globalSco>i2 0 -1\ni-2 3 0</globalSco></globalOrcSco></blueData>",
+        );
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("held.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    play_to(&player, cx, 1.);
+    let refused = apply_audio(&shell, cx, changed);
+    let (status, log, _) = finish_observing(&player, cx, 9., |_| {});
+    assert_eq!(status, "Finished", "{log}");
+    let rms = [0.4..0.9, 3.5..4.2].map(|window| blue_x7::tone(&pcm, window).0);
+    eprintln!("Machine RMS held and after its i- event: {rms:?}, {refused:?}");
+    assert!(rms[0] > 0.01 && rms[1] < 0.001, "{rms:?} {refused:?} {log}");
+    assert!(
+        matches!(&refused, MachineApplyStatus::NeedsPlay(reason) if reason.contains("holds or turns off")),
+        "{refused:?}"
+    );
 }

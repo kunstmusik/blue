@@ -11,7 +11,7 @@ mod orchestra;
 mod playback;
 mod tempo;
 pub use meters::{MeterBindingMap, MeterChannelBinding, MeterChannelKind};
-pub(super) use orchestra::{mixer_calls, track_clip_output};
+pub(super) use orchestra::{CompiledVoice, mixer_calls, runs_once, track_clip_output};
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, LiveOrchestraPlan, MidiInstrumentTarget,
     MixerGate, MixerGateBindings, PannerBindings, PlaybackParameter, PreparedClip,
@@ -476,6 +476,8 @@ impl BlueData {
             self.bind_playback(&mut result, &arrangement, &instruments, profile)?;
         }
         result.live_mixer = live_mixer;
+        result.voices = std::mem::take(&mut instruments.voices);
+        result.udos = instruments.opcodes.definitions().to_vec();
         result.meter_binding_map = instruments.meter_binding_map;
         Ok(result)
     }

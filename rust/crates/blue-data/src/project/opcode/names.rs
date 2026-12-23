@@ -338,6 +338,11 @@ pub(super) fn affected_machine_exports(
     affected.into_iter().collect()
 }
 
+/// Rename calls in a compiled body, resolving each original name once.
+pub(in crate::project) fn apply_private_renames(text: &mut String, renames: &[(String, String)]) {
+    Aliases::Private.apply(text, renames, false);
+}
+
 pub(super) fn append_effect(
     master: &mut OpcodeList,
     local: &OpcodeList,

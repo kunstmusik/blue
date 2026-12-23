@@ -252,6 +252,15 @@ impl ProjectDocument {
             .template
             .export_machine_preset(path)
     }
+    /// The template and output mode of a placed Machine.
+    pub(in crate::project) fn machine_source(
+        &self,
+        target: &str,
+    ) -> Option<(&crate::project::instrument::GenericInstrument, &str)> {
+        let (_, machine) = self.placed_machine(target).ok()?;
+        Some((&machine.template, &machine.output))
+    }
+
     pub fn machine_sound(&self, target: &str) -> Result<MachineSound, EditError> {
         let (key, machine) = self.placed_machine(target)?;
         let project = self.project().ok_or(EditError::NoProject)?;

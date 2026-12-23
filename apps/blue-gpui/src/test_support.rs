@@ -54,6 +54,33 @@ pub(crate) fn open(
     (shell.unwrap(), view)
 }
 
+/// One audio Machine with a `level` knob beside the sine study.
+pub(crate) fn machine_project() -> String {
+    let machine = r#"<soundObject type="Machine"><name>Voice</name><outputMode>AUDIO</outputMode>
+        <startTime>0</startTime><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name>
+          <instrumentText>kLevel = &lt;level&gt;
+aTone poscil 0.3 * kLevel, 440
+outs aTone, aTone</instrumentText>
+          <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="slider">
+              <objectName>level</objectName><automationAllowed>true</automationAllowed><value>0.2</value>
+            </bsbObject></bsbObject></graphicInterface>
+          <parameterList><parameter uniqueId="level" name="level" min="0" max="1" value="0.2" automationEnabled="false">
+            <line min="0" max="1" version="2"><linePoint x="0" y="0.2"/><linePoint x="1" y="0.2"/></line>
+          </parameter></parameterList>
+        </instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText>i&lt;MACHINE_ID&gt; 0 4</noteText><commandLine/></scoreGeneration>
+        <comment/></soundObject>"#;
+    let mut xml = SINE.to_owned();
+    let start = xml
+        .find("<soundObject type=\"blue.soundObject.GenericScore\">")
+        .unwrap();
+    let end = start + xml[start..].find("</soundObject>").unwrap() + "</soundObject>".len();
+    xml.replace_range(start..end, machine);
+    xml
+}
+
 pub(crate) fn open_score(
     cx: &mut TestAppContext,
     xml: &str,

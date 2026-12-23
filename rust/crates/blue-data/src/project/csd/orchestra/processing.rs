@@ -274,39 +274,116 @@ fn crossfade(dst: &mut String, dry: &[String], wet: &[String], amount: &str) {
 
 /// Opcodes whose init acts outside the instrument, so running it once to try
 /// it and again to sound it would do the thing twice or fail the second time.
+/// Names are those of Csound 7.1, matched as it matches them, followed by the
+/// older spellings it still accepts. Writes to global variables, channels and
+/// tables are not listed.
 const ONCE_ONLY: &[&str] = &[
     // Commands and code.
     "system",
+    "systemi",
     "system_i",
     "exitnow",
+    "exitnowk",
     "compileorc",
     "compilestr",
     "compilecsd",
     "evalstr",
     "readscore",
-    // Events and instrument starts.
+    // Instances, events and the running score.
+    "create",
+    "createinstr",
+    "getinstance",
+    "delete",
+    "splice",
+    "remove",
+    "alwayson",
+    "connect",
     "schedule",
     "nstance",
+    "play",
+    "eventi",
     "event_i",
+    "scorelinei",
     "scoreline_i",
     "turnon",
-    // Ports, devices, windows and one-time tables.
+    "turnoff2i",
+    "turnoff2_i",
+    "unschedule",
+    "unscheduleall",
+    "setscorepos",
+    "rewindscore",
+    "stmaddcondedge",
+    "stmaddedge",
+    "stmaddnode",
+    "stmadvance",
+    "stmcall",
+    "stmcompile",
+    "stmcreate",
+    "stmdelete",
+    "stmevent",
+    "stminstance",
+    "stmonenter",
+    "stmonexit",
+    "stmpause",
+    "stmrecall",
+    "stmreset",
+    "stmresume",
+    "stmtick",
+    // Shared counters and stacks.
+    "count",
+    "counti",
+    "count_i",
+    "cntreset",
+    "cntReset",
+    "cntdelete",
+    "cntDelete",
+    "cntdeletei",
+    "cntDelete_i",
+    "push",
+    "pop",
+    "push_f",
+    "pop_f",
+    "stack",
+    // Ports, devices, windows and one-time setup.
+    "oscinit",
     "OSCinit",
+    "oscinitm",
     "OSCinitM",
     "sockrecv",
     "sockrecvs",
+    "stsend",
     "websocket",
+    "remoteport",
+    "insremot",
+    "insglobal",
+    "midremot",
+    "midglobal",
+    "serialbegin",
     "serialBegin",
-    "JackoInit",
+    "serialend",
+    "serialEnd",
+    "serialflush",
+    "serialFlush",
+    "serialwritei",
+    "serialWrite_i",
+    "arduinostart",
     "arduinoStart",
+    "arduinostop",
+    "arduinoStop",
+    "JackoInit",
     "FLpanel",
     "FLrun",
     "zakinit",
+    "vco2init",
     "ftfree",
+    "imagefree",
     // Output written at init.
-    "fprints",
     "fouti",
     "foutir",
+    "fprints",
+    "writescratch",
+    // MIDI and other messages sent, and controllers set, at init.
+    "midiouti",
     "midiout_i",
     "noteon",
     "noteoff",
@@ -314,12 +391,27 @@ const ONCE_ONLY: &[&str] = &[
     "noteondur2",
     "midion",
     "midion2",
+    "mrtmsg",
     "outic",
     "outipb",
     "outiat",
     "outipat",
     "outipc",
     "outic14",
+    "initc7",
+    "initc14",
+    "initc21",
+    "ctrlinit",
+    "setctrl",
+    "midifileopen",
+    "midifileplay",
+    "midifilepause",
+    "midifilerewind",
+    "midifileloop",
+    "midifilemute",
+    "midifiletempo",
+    "fluidNote",
+    "fluidCCi",
 ];
 
 /// Python opcodes come in many arities and rates, so match them by family.
@@ -331,10 +423,15 @@ const PYTHON: &[&str] = &[
 /// Python.
 fn repeats_harm(fx: &Effect, definitions: &str) -> bool {
     let code = fx.interface.expand_bound(&fx.code, |_| None);
-    let local = fx.opcodes.render();
+    once_only(&code, &format!("{definitions}\n{}", fx.opcodes.render())).is_some()
+}
+
+/// The first opcode of `ONCE_ONLY` or Python that `code` runs, itself or
+/// through an opcode of `definitions`.
+fn once_only(code: &str, definitions: &str) -> Option<String> {
     let mut bodies: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut current = None;
-    for line in definitions.lines().chain(local.lines()) {
+    for line in definitions.lines() {
         let words = identifiers(line);
         match words.first().map(String::as_str) {
             Some("opcode") => current = words.get(1).cloned(),
@@ -348,14 +445,17 @@ fn repeats_harm(fx: &Effect, definitions: &str) -> bool {
     }
     let mut pending: Vec<String> = code.lines().flat_map(identifiers).collect();
     while let Some(word) = pending.pop() {
-        if ONCE_ONLY.contains(&word.as_str())
-            || PYTHON.iter().any(|family| word.starts_with(family))
-        {
-            return true;
+        if runs_once(&word) {
+            return Some(word);
         }
         pending.extend(bodies.remove(&word).unwrap_or_default());
     }
-    false
+    None
+}
+
+/// Whether `word` names one of `ONCE_ONLY` or a Python opcode.
+pub(in crate::project) fn runs_once(word: &str) -> bool {
+    ONCE_ONLY.contains(&word) || PYTHON.iter().any(|family| word.starts_with(family))
 }
 
 /// The names on a line of Csound, outside strings and comments.

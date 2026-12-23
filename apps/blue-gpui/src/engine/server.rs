@@ -90,6 +90,13 @@ pub(super) struct Run {
     pub(super) latest: Observation,
 }
 
+impl Run {
+    /// Identifies this run, and is set when it is stopped.
+    pub(super) fn token(&self) -> Arc<AtomicBool> {
+        self.cancelled.clone()
+    }
+}
+
 /// The meter state one run publishes. A launcher session stays alive between
 /// Score stints, where it shows no readings.
 #[derive(Clone, Default)]
@@ -320,6 +327,21 @@ fn spawn_worker(
     })
 }
 
+/// More than the engine repeats after a reason.
+const SHOWN_TAIL: usize = 16 * 1024;
+
+/// A performance error's reason and the part of the recent output after it
+/// that `shown` does not end with.
+fn unshown(shown: &[u8], message: &str) -> String {
+    let (reason, tail) = message.split_once('\n').unwrap_or((message, ""));
+    let tail = tail.as_bytes();
+    let seen = (0..=tail.len().min(shown.len()))
+        .rev()
+        .find(|&length| shown.ends_with(&tail[..length]))
+        .unwrap_or(0);
+    format!("{reason}\n{}", String::from_utf8_lossy(&tail[seen..]))
+}
+
 /// Only the compiler refusing the orchestra can be the code's fault.
 fn compile_rejected(error: &EngineError) -> bool {
     matches!(
@@ -360,12 +382,17 @@ impl FailedEffects {
     }
 
     /// Whether these failures are all that Csound holds against the pass.
-    fn account_for(&self, error: &EngineError) -> bool {
+    /// `replaced` says that Apply to Audio has sent instruments in this run.
+    /// From then on no total of Csound errors ends it, whichever instrument
+    /// they came from. Losing the engine or process is another error.
+    fn account_for(&self, error: &EngineError, replaced: bool) -> bool {
         let expected = format!("Csound reported {} performance error(s)", self.count);
         // The engine's recent output follows the reason.
-        self.count > 0
-            && matches!(error, EngineError::Performance(message)
-                if message.lines().next() == Some(expected.as_str()))
+        matches!(error, EngineError::Performance(message)
+        if message.lines().next().is_some_and(|line| {
+            (self.count > 0 && line == expected)
+                || (replaced && line.ends_with("performance error(s)"))
+        }))
     }
 }
 
@@ -398,8 +425,13 @@ impl Request {
         let null_capture = false;
         let mut pass = 1u64;
         let mut delivery = live::Delivery::default();
+        let mut machines = super::machine_apply::Sender::default();
         // The plan the passes are built and repeated from.
         let mut base = self.plan.clone();
+        // What the last pass that started was built from.
+        let mut good = base.clone();
+        // The end of the engine output already in the console.
+        let mut shown = Vec::new();
         while !cancelled.load(Ordering::Acquire) {
             let endpoint = Endpoint::open(&self.runtime, &cancelled, null_capture)?;
             let configure = || {
@@ -633,19 +665,45 @@ impl Request {
                     }
                     return self.fallback(&endpoint, &cancelled, current);
                 }
+                // Applied code can be accepted beside a running program and
+                // still not compile from the top. Go back once.
+                Err(error) if machines.has_unproven() && !cancelled.load(Ordering::Acquire) => {
+                    let mut reason = String::from(
+                        "The loop could not start with the applied instrument, so it repeats the previous one.",
+                    );
+                    let error = error.to_string();
+                    capture(format!("{reason} {error}\n").as_bytes(), self.log.clone());
+                    // The editor shows Csound's errors, not all of its output.
+                    for line in error.lines().filter(|line| line.contains("error,")).take(2) {
+                        reason.push('\n');
+                        reason.push_str(line.trim());
+                    }
+                    machines.revert(&self.queue, &good, &reason);
+                    base = good.clone();
+                    self.plan = Arc::new(delivery.repeat(&base)?);
+                    continue;
+                }
                 Err(error) => {
                     return Err(format!(
                         "Project Play failed. Check Blue Engine and Csound, then retry. {error}"
                     ));
                 }
             };
+            good = base.clone();
+            machines.started();
+            if base.engine_helper().is_some() {
+                self.queue.serve_machines();
+            }
             let mut failed = FailedEffects::default();
             // The pass ran to its end, but Csound counted the failed starts.
             let mut ended_with_failed_effects = false;
             while !cancelled.load(Ordering::Acquire) {
                 let state = match session.state() {
                     Ok(state) => state,
-                    Err(error) if failed.account_for(&error) => {
+                    Err(error) if failed.account_for(&error, machines.explains_errors()) => {
+                        if let EngineError::Performance(message) = &error {
+                            capture(unshown(&shown, message).as_bytes(), self.log.clone());
+                        }
                         self.queue.finish_pass()?;
                         ended_with_failed_effects = true;
                         break;
@@ -660,7 +718,10 @@ impl Request {
                 }
                 if !state.output.is_empty() {
                     capture(state.output.as_slice(), self.log.clone());
+                    shown.extend_from_slice(&state.output);
+                    shown.drain(..shown.len().saturating_sub(SHOWN_TAIL));
                 }
+                failed.count += machines.observe(&state.output, &mut base, &self.queue);
                 if let Some(meters) = &self.meters {
                     if state.meters_unavailable {
                         meters.invalidate();
@@ -704,6 +765,7 @@ impl Request {
                 delivery.flush(&base,&self.queue,&mut session,&self.log).map_err(|e|{
                     format!("Live edit could not be confirmed. Play again to hear committed values. {e}")
                 })?;
+                machines.send(&base, &self.queue, &mut session);
                 thread::park_timeout(Duration::from_millis(16));
             }
             if cancelled.load(Ordering::Acquire) {
@@ -712,6 +774,7 @@ impl Request {
             if !ended_with_failed_effects {
                 session.stop().map_err(|e| e.to_string())?;
             }
+            machines.end_pass(&self.queue, &cancelled);
             if !self.looping {
                 return Ok(());
             }
@@ -1166,6 +1229,7 @@ impl Player {
             launcher.refresh();
         }
         self.adopt_live_input();
+        self.take_machine_reports();
         let Some(run) = self.server.as_mut() else {
             return;
         };
@@ -1277,6 +1341,36 @@ mod shared_mixer_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_that_come_with_the_end_of_a_pass_are_logged_once() {
+        let message = "Csound reported 1 performance error(s)\nshown\nPERF ERROR at the end\n";
+        assert_eq!(
+            unshown(b"earlier\nshown\n", message),
+            "Csound reported 1 performance error(s)\nPERF ERROR at the end\n"
+        );
+        assert_eq!(unshown(b"", message), message);
+        assert_eq!(
+            unshown(b"shown\nPERF ERROR at the end\n", message),
+            "Csound reported 1 performance error(s)\n"
+        );
+    }
+
+    #[test]
+    fn after_an_apply_csound_error_totals_end_nothing_but_engine_loss_does() {
+        let csound = EngineError::Performance(
+            "Csound reported 3 performance error(s)\nPERF ERROR in instr 2".into(),
+        );
+        let failed = FailedEffects::default();
+        assert!(!failed.account_for(&csound, false));
+        assert!(failed.account_for(&csound, true));
+        for lost in [
+            EngineError::Performance("engine stopped with Error".into()),
+            EngineError::Worker,
+        ] {
+            assert!(!failed.account_for(&lost, true), "{lost}");
+        }
+    }
 
     #[test]
     fn score_follow_requires_confirmed_playback_and_excludes_audition() {

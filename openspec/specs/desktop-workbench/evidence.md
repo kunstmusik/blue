@@ -1541,3 +1541,13 @@ Opt-in Blue Engine tests play a PatternObject cell and an authorized JavaScript 
 Four rounds of independent Opus 5.6 review found a first Repeat click that never started, dropped triggers, script sessions that one faulty cell could spoil, `const` and `let` cells that ran once, and a Repeat click that could end ordinary Play. All were fixed with tests that fail without the fix. The last round had no findings. No path starts a script without its launch grant and a user trigger.
 
 `pnpm rust:ui:verify` passed 1,399 tests with 90 ignored and `pnpm rust:verify` passed 1,187 tests and every later stage. 61 opt-in engine tests passed, including the Java playback path. One fails without an older engine, and `parked_project_audio_yields_and_rearms_only_for_a_current_audition` failed in the full run from its known race and passed alone. `pnpm test:governance` passed. No dependency, asset or C++ source changed.
+
+## Machine Apply to Audio
+
+`add-machine-apply-to-audio` adds Apply to Audio to the editor of Audio and Both Machines. It commits an open code draft, compiles off the UI thread and shows pending, applying, applied or failed. A message can be dismissed and shown again. The button works by keyboard and is disabled without an ordinary running pass that contains the Machine. The [engine mechanism and its limits](../host-execution/evidence.md#replacing-a-machine-instrument-during-a-pass) are with the host evidence.
+
+The editor header was compared with `MachineEditor.tsx` at `fff17d9bf` in the idle, applying, applied, pending and failed states (Electron component in Chromium at 1300 by 300, GPUI in a 1300 by 920 window, dark theme, 100% zoom). Button size, position and state marks match. The comparison corrected the height, background, icon size and close button of the message row. GPUI keeps its text button for the output mode instead of Electron's gear. Two differences are intentional: GPUI disables the button when nothing plays, and its texts name ordinary Play instead of Project Audio.
+
+`parked_project_audio_yields_and_rearms_only_for_a_current_audition` depended on whether the launcher status had reached the UI. It now selects the older engine path explicitly and passed 20 runs alone and in every later full run.
+
+`pnpm rust:ui:verify` passed 1,414 tests with 96 ignored. `pnpm rust:verify` passed 1,205 tests and every later stage. 68 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed.

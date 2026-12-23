@@ -91,6 +91,22 @@ impl PlaybackSnapshot {
         self
     }
 
+    /// Only the plan, compiled as Play compiles it. Unlike Play this does not
+    /// wait for the running performance's job lock.
+    pub(crate) fn compile_plan(
+        self,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Arc<EnginePlan>, String> {
+        let mut host = self.host.unwrap_or_default();
+        host.cancelled = cancelled;
+        let options = CsdOptions {
+            emit_metering: self.emit_metering,
+        };
+        blue_host::compile_playback_observed(&self.document, &host, options)
+            .0
+            .map(Arc::new)
+    }
+
     #[cfg(test)]
     pub(crate) fn compile(
         self,

@@ -15,11 +15,14 @@ use std::{
 };
 
 mod live;
+mod machine;
 mod stock;
 pub use live::{
     EngineAutomationValue, EngineLiveState, EngineLiveUpdate, EngineManualValue, LiveControlError,
 };
 pub(in crate::project) use live::{add_initializer, replace_initializers};
+use machine::MachineCode;
+pub use machine::{MachineApplyReport, MachineReplacement};
 pub use stock::StockScore;
 
 const CLOCK_PATH: &str = "/blueData/score";
@@ -51,6 +54,9 @@ pub struct EnginePlan {
     /// Authored owners of the private Machine controls, by their channel ID.
     #[serde(skip)]
     machines: Arc<HashMap<String, MachineChannel>>,
+    /// What the pass was given for each Machine, for replacing it.
+    #[serde(skip)]
+    machine_code: Arc<MachineCode>,
 }
 
 #[derive(Debug)]
@@ -403,7 +409,30 @@ impl ProjectDocument {
         if let Some(id) = owners.keys().min() {
             return Err(binding_error(id, "eligible owner has no compiled binding"));
         }
+        let owned: Vec<_> = controls
+            .iter()
+            .filter_map(|control| {
+                let owner = machines.get(&control.parameter_id)?;
+                let MachineSource::Placement(id) = owner.source else {
+                    return None;
+                };
+                Some((
+                    format!("placement:{}", id.score_target_id(&self.document)),
+                    owner.parameter.clone(),
+                    control.channel.clone(),
+                ))
+            })
+            .collect();
+        let machine_code = Arc::new(MachineCode::new(
+            data,
+            &self.document,
+            &sites,
+            &playback.voices,
+            &owned,
+            &playback.udos,
+        ));
         Ok(EnginePlan {
+            machine_code,
             playback,
             document: self.document.clone(),
             revision: self.revision,
@@ -539,6 +568,7 @@ impl ProjectDocument {
             track_recordings: Default::default(),
             live_only: true,
             machines: Default::default(),
+            machine_code: Default::default(),
         })
     }
 }

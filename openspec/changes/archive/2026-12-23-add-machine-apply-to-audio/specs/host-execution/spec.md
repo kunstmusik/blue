@@ -14,6 +14,11 @@ The host SHALL replace the generated instruments of one Machine in a running pas
 - **WHEN** the engine rejects the replacement
 - **THEN** playback continues, the old instrument stays in use and the message is reported
 
+#### Scenario: A loop cannot start with the applied code
+
+- **WHEN** a loop repeat does not start after a replacement
+- **THEN** it repeats the previous instrument once, reports the Machine as not applied and keeps later control edits
+
 #### Scenario: Change that needs a new Play
 
 - **WHEN** the change adds a control, a table or global code

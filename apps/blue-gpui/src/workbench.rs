@@ -1606,6 +1606,42 @@ impl Workbench {
         });
     }
 
+    /// Compile the committed project as Play does, off the UI thread, and
+    /// send one Machine's new instruments to the running pass.
+    fn apply_machine_audio(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let project = project.clone();
+        let Some(snapshot) = project.read(cx).playback_snapshot() else {
+            return;
+        };
+        let Some(document) = project.read(cx).history().map(|h| h.document().clone()) else {
+            return;
+        };
+        let Some(ticket) = self.player.update(cx, |player, cx| {
+            cx.notify();
+            player.begin_machine_apply(&document, &target)
+        }) else {
+            return;
+        };
+        let cancelled = ticket.cancelled();
+        let worker = cx
+            .background_executor()
+            .spawn(async move { snapshot.compile_plan(cancelled) });
+        cx.spawn_in(window, async move |shell, cx| {
+            let candidate = worker.await;
+            _ = shell.update(cx, |shell, cx| {
+                let document = project.read(cx).history().map(|h| h.document().clone());
+                shell.player.update(cx, |player, cx| {
+                    player.finish_machine_apply(ticket, document.as_ref(), candidate);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     fn show_output(&self, window: &mut Window, cx: &mut App) {
         self.show_panel(self.output, window, cx);
     }

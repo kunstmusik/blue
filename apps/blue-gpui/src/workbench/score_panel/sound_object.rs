@@ -204,6 +204,12 @@ impl Workbench {
                 Action::Apply => {
                     self.settle_sound_object(window, cx);
                 }
+                Action::ApplyAudio => {
+                    let target = scope.binding.target.clone();
+                    if self.settle_sound_object(window, cx) {
+                        self.apply_machine_audio(target, window, cx);
+                    }
+                }
                 Action::Commit(edit) => {
                     if !view.read(cx).has_draft(cx) {
                         self.run_project_command(

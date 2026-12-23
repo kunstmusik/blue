@@ -1,4 +1,6 @@
 pub(crate) mod input;
+mod machine_apply;
+pub(crate) use machine_apply::MachineApplyStatus;
 mod live;
 pub(crate) use live::{MixerStartup, Preview};
 mod meter;
@@ -274,6 +276,9 @@ pub struct Player {
     live: Option<live::Live>,
     #[cfg(test)]
     pub(crate) test_capture_path: Option<PathBuf>,
+    /// Auditions as with an engine that can't render inside Project Audio.
+    #[cfg(test)]
+    pub(crate) test_without_shared_audition: bool,
     position: Option<f64>,
     finished_with_progress: bool,
     pending: Option<Arc<AtomicBool>>,

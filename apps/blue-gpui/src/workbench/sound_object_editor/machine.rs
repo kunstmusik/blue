@@ -1,4 +1,6 @@
 //! Machine drafts stay with the inspected placement and its private controls.
+#[cfg(test)]
+mod apply_tests;
 mod automation;
 mod opcodes;
 mod view;
@@ -23,6 +25,8 @@ pub(in crate::workbench) struct Scope {
 
 pub(in crate::workbench) enum Action {
     Apply,
+    /// Send the committed Machine, with any open draft, to the running pass.
+    ApplyAudio,
     Commit(MachineEdit),
     OpcodeList {
         edit: blue_data::project::ProjectOpcodeEdit,
@@ -84,6 +88,8 @@ pub(super) struct State {
     instrument_field: MachineTextField,
     automation: Option<automation::Draft>,
     opcodes: Option<opcodes::Mount>,
+    /// The audio message the user closed. Another one is shown again.
+    dismissed_audio: Option<String>,
 }
 
 impl State {
@@ -138,6 +144,23 @@ impl SoundObjectEditor {
     pub(in crate::workbench) fn machine_dirty(&self, cx: &App) -> bool {
         self.machine.as_ref().is_some_and(|state| state.changed(cx))
             || self.machine_surface.read(cx).pending_field(cx)
+    }
+
+    /// `None` without a Machine that sounds instruments.
+    pub(super) fn machine_apply_status(
+        &self,
+        cx: &App,
+    ) -> Option<crate::engine::MachineApplyStatus> {
+        let binding = &self.machine.as_ref()?.binding;
+        if binding.sound.output == MachineOutput::Score {
+            return None;
+        }
+        let document = self.project.read(cx).history()?.document();
+        Some(
+            self.player
+                .read(cx)
+                .machine_apply_status(document, &binding.target),
+        )
     }
 
     pub(in crate::workbench) fn machine_surface(&self) -> &Entity<BsbSurface> {
@@ -304,6 +327,9 @@ impl SoundObjectEditor {
                 }
             })
             .collect();
+        let dismissed_audio = previous
+            .as_ref()
+            .and_then(|last| last.dismissed_audio.clone());
         let selected_udo = previous
             .as_ref()
             .and_then(|last| last.opcodes.as_ref())
@@ -316,6 +342,7 @@ impl SoundObjectEditor {
             instrument_field,
             automation,
             opcodes: None,
+            dismissed_audio,
         });
         self.sync_machine_opcodes(selected_udo.as_ref(), window, cx);
         true

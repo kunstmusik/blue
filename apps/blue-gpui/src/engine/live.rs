@@ -10,6 +10,7 @@ use blue_host::engine::{AutomationUpdate, DeliveryError, EngineSession};
 
 mod automation;
 mod mixer;
+use super::machine_apply;
 pub(crate) use mixer::MixerStartup;
 
 enum Pending {
@@ -34,6 +35,7 @@ type RoutedValues = BTreeMap<u16, f64>;
 const RESTORE_LIMIT: u8 = 8;
 
 const DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play.";
+const MACHINE_DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play. Apply to Audio in the Machine editor sends instrument changes now.";
 const SILENT_CURVE: &str = "The curve isn't playing, so this knob change isn't heard.";
 
 /// Edits that set an existing value or switch. They never stop playback.
@@ -98,12 +100,20 @@ struct Desired {
     notice: Option<String>,
     preview: Option<Overlay>,
     changed: bool,
+    machine: machine_apply::Mail,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Queue(Arc<Mutex<Desired>>);
 
 impl Queue {
+    pub(super) fn machine_mail<R>(
+        &self,
+        use_mail: impl FnOnce(&mut machine_apply::Mail) -> R,
+    ) -> R {
+        use_mail(&mut self.lock().machine)
+    }
+
     #[cfg(test)]
     pub(super) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -161,7 +171,10 @@ impl Queue {
 pub(super) struct Live {
     pub(super) epoch: u64,
     pub(super) live_input: bool,
-    plan: Arc<EnginePlan>,
+    pub(super) plan: Arc<EnginePlan>,
+    pub(super) applies: machine_apply::Applies,
+    /// The Machine code last seen waiting for Apply to Audio.
+    pub(super) offered: Vec<(String, u64)>,
     /// The projection of the last committed revision.
     state: Arc<EngineLiveState>,
     /// What the worker has been handed. A value the pass can't take yet
@@ -183,6 +196,8 @@ impl Live {
             revision: plan.revision,
             bindings_current: true,
             plan,
+            applies: Default::default(),
+            offered: Vec::new(),
             conveyed: Arc::new(state.clone()),
             state: Arc::new(state),
             routed: None,
@@ -201,6 +216,8 @@ impl Live {
             revision: plan.revision,
             bindings_current: true,
             plan,
+            applies: Default::default(),
+            offered: Vec::new(),
             conveyed: Arc::new(state.clone()),
             state: Arc::new(state),
             routed: None,
@@ -316,6 +333,19 @@ impl Live {
                 .map_err(|e| e.to_string());
             (owners, proposal)
         });
+        let serves = self.queue.lock().machine.serves;
+        let waiting_code: Vec<_> = if serves {
+            (self.plan.pending_machines(doc).into_iter())
+                .filter_map(|target| {
+                    let mark = self.plan.machine_mark(doc, &target)?;
+                    Some((target, mark))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // Whether this edit left a Machine with code it didn't have waiting.
+        let offers = waiting_code.iter().any(|code| !self.offered.contains(code));
         let sounding = self.queue.lock().left_out.clone();
         let left_out = sounding
             .as_deref()
@@ -351,8 +381,11 @@ impl Live {
         self.bindings_current = true;
         self.state = Arc::new(next);
         self.conveyed = Arc::new(conveyed);
+        self.offered = waiting_code;
         desired.changed |= desired.preview.take().is_some();
-        if kind == LiveEdit::Compiled || change.deferred.is_some() || left_out {
+        if kind == LiveEdit::Compiled && offers {
+            desired.notice = Some(MACHINE_DEFERRED.into());
+        } else if kind == LiveEdit::Compiled || change.deferred.is_some() || left_out {
             desired.notice = Some(DEFERRED.into());
         }
         // A Master Post bypass also belongs to the fixed mixer's effects.

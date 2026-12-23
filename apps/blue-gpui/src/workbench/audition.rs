@@ -253,7 +253,10 @@ impl Workbench {
         }
         // Check eligibility using already-read document and LauncherStatus
         // before mutating entities to avoid re-entrant GPUI borrows.
-        if let Some(status) = &shared_status {
+        let eligible = shared_status.as_ref();
+        #[cfg(test)]
+        let eligible = eligible.filter(|_| !self.player.read(cx).test_without_shared_audition);
+        if let Some(status) = eligible {
             let document = request
                 .project
                 .read(cx)
