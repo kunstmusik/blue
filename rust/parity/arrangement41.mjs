@@ -5,6 +5,9 @@ import { applyReferenceDefinition, opcodeListReference } from './project-opcodes
 import { referenceRequire } from './reference-build.mjs';
 
 const reference = referenceRequire('index.js');
+const { createDefaultBsbLine } = referenceRequire(
+  'instruments/blue-synth-builder/bsb-line-object.js',
+);
 const {
   PythonInstrument,
   JavaScriptInstrument,
@@ -66,6 +69,45 @@ export function arrangementCases({ add, canonical }) {
       { type: 'presets', edit: { kind: 'update', id: 'loud' } },
       { type: 'presets', edit: { kind: 'synchronize' } },
       { type: 'recall', preset: 'capture' },
+    ].map((edit) => ({ op: { type: 'bsb', target: '1', edit }, outcome: 'bsb' })),
+  });
+  // Dropdown items and line definitions. The code reads one authored line and
+  // one added line, and the dropdown has a bound automatable parameter.
+  const entries = readProjectXml(
+    study
+      .replace('&lt;envelope_curve&gt;', '&lt;envelope_curve&gt; &lt;envelope_line1&gt;')
+      .replace('0,0 0.25,1 1,0', '0,0.25 0.25,1 1,0.75')
+      .replace(
+        '<objectName>wave</objectName>',
+        '<objectName>wave</objectName><automationAllowed>true</automationAllowed>',
+      )
+      .replace(
+        '</parameterList>',
+        '<parameter name="wave" uniqueId="wave-id" min="0" max="1" value="0" bdresolution="1"/></parameterList>',
+      ),
+    { kind: 'project', label: 'BSB entries' },
+  );
+  assert.ok(entries.ok, JSON.stringify(entries.diagnostics));
+  const item = (edit) => ({ type: 'dropdownItem', widget: 'wave', edit });
+  const line = (edit) => ({ type: 'lineDefinition', widget: 'envelope', edit });
+  add('arrangement BSB dropdown items and lines', entries.value.saveToString(), {
+    arrangementSteps: [
+      item({ type: 'add', item: 'noise' }),
+      item({ type: 'setName', item: 'noise', name: 'Noise & <hum>' }),
+      item({ type: 'setValue', item: 'noise', value: '' }),
+      item({ type: 'move', item: 'sine', to: 2 }),
+      { type: 'selectItem', widget: 'wave', item: 'noise' },
+      item({ type: 'remove', item: 'noise' }),
+      item({ type: 'add', item: 'last' }),
+      item({ type: 'setValue', item: 'last', value: '7' }),
+      line({ type: 'add' }),
+      line({ type: 'add' }),
+      line({ type: 'setName', index: 1, expected: 'line0', name: 'bright & new' }),
+      line({ type: 'setRange', index: 2, expected: 'line1', minimum: -2, maximum: 0.75 }),
+      line({ type: 'setColor', index: 0, expected: 'curve', color: 0xff123456 | 0 }),
+      line({ type: 'setLinked', index: 0, expected: 'curve', linked: true }),
+      line({ type: 'move', index: 0, expected: 'curve', to: 2 }),
+      line({ type: 'remove', index: 0, expected: 'bright & new' }),
     ].map((edit) => ({ op: { type: 'bsb', target: '1', edit }, outcome: 'bsb' })),
   });
   const opcodeStudy = readFileSync(
@@ -220,6 +262,47 @@ export function arrangementCases({ add, canonical }) {
       { op: { type: 'setEnabled', target: 'paste', enabled: true }, outcome: 'enable' },
     ],
   });
+}
+
+// Electron's editors replace the whole list. Build the list their controls
+// produce and let the live model store it. Electron keeps the selected index;
+// GPUI intentionally keeps the selected item.
+function editDropdownItems(instr, { widget, edit }) {
+  const node = instr.getGraphicInterface().findWidgetById(widget);
+  const items = node.dropdownItems.map((item) => ({ ...item }));
+  const selected = items[node.selectedIndex]?.uniqueId;
+  const at = items.findIndex((item) => item.uniqueId === edit.item);
+  if (edit.type === 'add') {
+    items.push({ name: 'New Item', value: String(items.length), uniqueId: edit.item });
+  } else if (edit.type === 'remove') items.splice(at, 1);
+  else if (edit.type === 'move') items.splice(edit.to, 0, ...items.splice(at, 1));
+  else if (edit.type === 'setName') items[at].name = edit.name;
+  else items[at].value = edit.value;
+  const kept = items.findIndex((item) => item.uniqueId === selected);
+  const selectedIndex =
+    kept >= 0 ? kept : Math.max(0, Math.min(node.selectedIndex, items.length - 1));
+  instr.updateWidgetProperties(widget, { dropdownItems: items, selectedIndex });
+}
+
+function editLines(instr, { widget, edit }) {
+  const lines = instr
+    .getGraphicInterface()
+    .findWidgetById(widget)
+    .lines.map((line) => ({ ...line, points: line.points.map((point) => ({ ...point })) }));
+  const line = lines[edit.index];
+  if (edit.type !== 'add') assert.equal(line.varName, edit.expected);
+  if (edit.type === 'add') lines.push(createDefaultBsbLine(lines));
+  else if (edit.type === 'remove') lines.splice(edit.index, 1);
+  else if (edit.type === 'move') lines.splice(edit.to, 0, ...lines.splice(edit.index, 1));
+  else if (edit.type === 'setName') line.varName = edit.name;
+  else if (edit.type === 'setRange') Object.assign(line, { min: edit.minimum, max: edit.maximum });
+  else if (edit.type === 'setColor')
+    line.color = '#' + (edit.color >>> 0).toString(16).slice(2);
+  else {
+    line.endPointsLinked = edit.linked;
+    if (edit.linked) line.points.at(-1).y = line.points[0].y;
+  }
+  instr.updateWidgetProperties(widget, { lines });
 }
 
 export function arrangementReference(name, xml, steps, inspect, load) {
@@ -398,6 +481,21 @@ export function arrangementReference(name, xml, steps, inspect, load) {
             case 'removeWidgets':
               for (const id of change.widgets) assert.ok(instr.removeWidget(id));
               break;
+            case 'dropdownItem':
+              editDropdownItems(instr, change);
+              break;
+            case 'lineDefinition':
+              editLines(instr, change);
+              break;
+            case 'selectItem': {
+              const items = tree.findWidgetById(change.widget).dropdownItems;
+              instr.updateWidgetProperties(change.widget, {
+                selectedIndex: items.findIndex((item) => item.uniqueId === change.item),
+              });
+              // A performance choice marks the recalled preset as changed.
+              instr.getPresetGroup().setCurrentPresetModified(true);
+              break;
+            }
             default:
               assert.fail('Unknown designer fixture operation');
           }

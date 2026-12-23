@@ -299,7 +299,11 @@ impl ProjectDocument {
         let mut live_channels = std::mem::take(&mut playback.manual_channels);
         let eligible: HashSet<_> = controls
             .iter()
-            .filter(|control| control.policy == EngineControlPolicy::Continuous)
+            // Unlocked note-rate controls are BlueX7 values, read when a note
+            // starts. Private copies stay locked.
+            .filter(|control| {
+                control.policy == EngineControlPolicy::Continuous || !control.manual_locked
+            })
             .map(|control| control.channel.as_str())
             .collect();
         live_channels.retain(|channel| eligible.contains(channel.as_str()));

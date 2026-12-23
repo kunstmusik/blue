@@ -9,7 +9,7 @@ mod design;
 pub(super) mod editing;
 use super::mixer::Parameter;
 use super::xml::{Element, Issue, Result, Writer};
-pub use controls::BsbEdit;
+pub use controls::{BsbDropdownItemEdit, BsbEdit, BsbLineEdit};
 pub use design::*;
 pub(super) use preset::Preset;
 pub use preset::author::BsbPresetEdit;
@@ -97,7 +97,9 @@ impl Interface {
             | BsbEdit::MoveWidgets { .. }
             | BsbEdit::ResizeFrom { .. }
             | BsbEdit::Resize { .. }
-            | BsbEdit::SetProperty { .. } => self.root.edit_design(parameters, presets, edit),
+            | BsbEdit::SetProperty { .. }
+            | BsbEdit::DropdownItem { .. }
+            | BsbEdit::LineDefinition { .. } => self.root.edit_design(parameters, presets, edit),
             _ => self.root.edit_controls(parameters, presets, channels, edit),
         }
     }

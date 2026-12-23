@@ -489,6 +489,27 @@ impl Player {
         self.position = Some(0.5);
     }
 
+    /// Committed control batches waiting for the worker, by parameter.
+    /// `None` once no performance can take them.
+    #[cfg(test)]
+    pub(crate) fn take_committed_values(&self) -> Option<Vec<Vec<(String, f64)>>> {
+        let live = self.live.as_ref()?;
+        let pending = std::mem::take(&mut live.queue.lock().pending);
+        Some(
+            pending
+                .into_iter()
+                .map(|edit| match edit {
+                    Pending::Controls(update) => update
+                        .values
+                        .into_iter()
+                        .map(|v| (v.parameter_id, v.value))
+                        .collect(),
+                    _ => panic!("expected control batches only"),
+                })
+                .collect(),
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn preview_values(&self) -> Vec<Target> {
         self.live
@@ -916,6 +937,46 @@ mod tests {
         let mut desired = queue.lock();
         desired.preview = Some(overlay(sends));
         desired.changed = true;
+    }
+
+    #[test]
+    fn a_refused_blue_x7_write_ends_delivery_without_adopting_the_value() {
+        use blue_data::project::{ArrangementEdit, BlueX7Edit};
+
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(crate::test_support::SINE, "voice.blue", "live")
+                .ok
+        );
+        let patch = doc.arrangement_patch(ArrangementEdit::AddBlueX7 {});
+        doc.submit(ProjectOperation::Arrangement(patch)).unwrap();
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
+        let target = doc.instrument_targets().pop().unwrap().id;
+        let edit = BlueX7Edit::SetControl {
+            key: "common.feedback".into(),
+            value: 3,
+        };
+        let patch = doc.arrangement_patch(ArrangementEdit::BlueX7 { target, edit });
+        let change = doc
+            .submit(ProjectOperation::Arrangement(patch))
+            .unwrap()
+            .unwrap();
+        live.commit(&doc, change.inverse.live_edit().unwrap())
+            .unwrap();
+
+        // The worker turns this error into the same stop notice as for any
+        // other manual control.
+        let mut delivery = Delivery::default();
+        let error = delivery
+            .deliver(&plan, &live.queue(), |values| {
+                assert_eq!(values.len(), 1);
+                Err("refused".into())
+            })
+            .unwrap_err();
+        assert!(error.contains("refused"), "{error}");
+        assert!(delivery.committed.is_empty() && delivery.sounding.is_empty());
+        assert_eq!(delivery.repeat(&plan).unwrap().controls, plan.controls);
     }
 
     fn move_to(queue: &Queue, sends: &[(u16, f64)]) {

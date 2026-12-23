@@ -136,6 +136,10 @@ impl BlueX7 {
         }
     }
 
+    pub(in crate::project) fn has_default_post(&self) -> bool {
+        self.post == DEFAULT_POST
+    }
+
     pub(in crate::project) fn prepare_edit(
         &self,
         edit: &BlueX7Edit,

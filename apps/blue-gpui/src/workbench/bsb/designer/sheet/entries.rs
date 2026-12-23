@@ -402,9 +402,9 @@ impl WidgetRows<'_> {
     fn separator(&mut self, current: BsbLineSeparator) {
         use BsbLineSeparator::*;
         let values = [
-            (Space, "Space", "space"),
+            (Space, "None", "space"),
             (Comma, "Comma", "comma"),
-            (Quote, "Quote", "quote"),
+            (Quote, "Single Quote", "quote"),
         ];
         let choices = values
             .into_iter()

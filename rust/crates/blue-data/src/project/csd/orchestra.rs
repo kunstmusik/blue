@@ -210,6 +210,14 @@ pub(super) fn render(
             globals.push(BlueX7::global(base, first_blue_x7));
             first_blue_x7 = false;
             orc.register_parameters(voice.parameters(), disk, false);
+            if !disk && !assignment.private {
+                orc.manual_channels.extend(
+                    (base..)
+                        .zip(voice.parameters())
+                        .filter(|(_, parameter)| !parameter.automation.enabled)
+                        .map(|(index, _)| format!("gk_blue_auto{index}")),
+                );
+            }
             orc.add_always(
                 id,
                 &BlueX7::coordinator(base),

@@ -114,6 +114,76 @@ pub enum BsbEdit {
     Recall {
         preset: String,
     },
+    DropdownItem {
+        widget: String,
+        #[serde(deserialize_with = "crate::project::operation::named")]
+        edit: BsbDropdownItemEdit,
+    },
+    LineDefinition {
+        widget: String,
+        #[serde(deserialize_with = "crate::project::operation::named")]
+        edit: BsbLineEdit,
+    },
+}
+
+/// Dropdown choices are addressed by their stable identity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BsbDropdownItemEdit {
+    Add { item: String },
+    SetName { item: String, name: String },
+    SetValue { item: String, value: String },
+    Move { item: String, to: usize },
+    Remove { item: String },
+}
+
+/// Lines have no stored identity. `expected` is the name the author saw, so
+/// that a stale index cannot change another line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BsbLineEdit {
+    // Braces, not a unit variant: unit variants ignore unknown fields.
+    Add {},
+    SetName {
+        index: usize,
+        expected: String,
+        name: String,
+    },
+    SetRange {
+        index: usize,
+        expected: String,
+        minimum: f64,
+        maximum: f64,
+    },
+    SetColor {
+        index: usize,
+        expected: String,
+        color: i32,
+    },
+    SetLinked {
+        index: usize,
+        expected: String,
+        linked: bool,
+    },
+    Move {
+        index: usize,
+        expected: String,
+        to: usize,
+    },
+    Remove {
+        index: usize,
+        expected: String,
+    },
 }
 
 impl BsbEdit {
@@ -132,6 +202,22 @@ impl BsbEdit {
             Self::Presets { edit } => edit.label(),
             Self::Recall { .. } => "Recall BlueSynthBuilder preset",
             Self::SetLine { .. } => "Edit BlueSynthBuilder line",
+            Self::DropdownItem { edit, .. } => match edit {
+                BsbDropdownItemEdit::Add { .. } => "Add dropdown item",
+                BsbDropdownItemEdit::SetName { .. } => "Rename dropdown item",
+                BsbDropdownItemEdit::SetValue { .. } => "Change dropdown item value",
+                BsbDropdownItemEdit::Move { .. } => "Move dropdown item",
+                BsbDropdownItemEdit::Remove { .. } => "Remove dropdown item",
+            },
+            Self::LineDefinition { edit, .. } => match edit {
+                BsbLineEdit::Add {} => "Add line",
+                BsbLineEdit::SetName { .. } => "Rename line",
+                BsbLineEdit::SetRange { .. } => "Change line range",
+                BsbLineEdit::SetColor { .. } => "Change line color",
+                BsbLineEdit::SetLinked { .. } => "Link line end points",
+                BsbLineEdit::Move { .. } => "Move line",
+                BsbLineEdit::Remove { .. } => "Remove line",
+            },
             _ => "Change BlueSynthBuilder control",
         }
     }

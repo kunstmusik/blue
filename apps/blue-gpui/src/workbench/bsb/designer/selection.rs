@@ -44,7 +44,7 @@ impl BsbSurface {
                 }
             }
         }
-        self.designer.selection = selection;
+        self.designer.select(selection);
     }
 }
 

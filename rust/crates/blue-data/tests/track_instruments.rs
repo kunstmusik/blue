@@ -317,8 +317,8 @@ fn machine_self_targets_remain_distinct_from_the_track_voice() {
 }
 
 #[test]
-fn unqualified_blue_x7_controls_require_replay() {
-    use blue_data::project::{EngineControlPolicy, LiveControlError};
+fn track_blue_x7_values_are_writable() {
+    use blue_data::project::EngineControlPolicy;
 
     let document = load(&fixture(&legacy_x7()));
     let plan = document.to_realtime_engine_plan().unwrap();
@@ -331,15 +331,12 @@ fn unqualified_blue_x7_controls_require_replay() {
             .iter()
             .find(|control| control.policy == policy)
             .unwrap();
-        assert_eq!(
-            plan.manual_preview(
-                &document,
-                &control.owner,
-                &control.parameter_id,
-                control.value
-            )
-            .unwrap_err(),
-            LiveControlError::Unsupported,
-        );
+        plan.manual_preview(
+            &document,
+            &control.owner,
+            &control.parameter_id,
+            control.value,
+        )
+        .unwrap();
     }
 }

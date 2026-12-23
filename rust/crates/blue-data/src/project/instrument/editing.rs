@@ -274,6 +274,18 @@ impl ProjectDocument {
         Ok(voice.view())
     }
 
+    pub(in crate::project) fn blue_x7_has_default_post(&self, target: &str) -> bool {
+        resolve(&self.document, &self.identities, target).is_ok_and(|(_, slot)| {
+            self.project().is_some_and(|project| {
+                project.assignment.0[slot]
+                    .instrument
+                    .blue_x7
+                    .as_ref()
+                    .is_some_and(|voice| voice.has_default_post())
+            })
+        })
+    }
+
     /// Project UDO fields for one supported, keyed Orchestra assignment.
     pub fn instrument_opcode_state(&self, target: &str) -> Result<ProjectOpcodeState, EditError> {
         let (key, owner) = self.instrument_opcode_owner(target)?;
@@ -505,6 +517,8 @@ fn prepare(
                     | BsbEdit::Presets { .. }
                     | BsbEdit::MakeGroup { .. }
                     | BsbEdit::PasteWidgets { .. }
+                    | BsbEdit::DropdownItem { .. }
+                    | BsbEdit::LineDefinition { .. }
                     | BsbEdit::SetProperty {
                         property: crate::project::BsbProperty::SliderCount { .. },
                         ..

@@ -1,7 +1,7 @@
 //! Only typed mutations known to preserve the sounding graph can reconcile.
 use super::{UndoOperation, UndoRecord};
 use crate::project::{
-    ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, MixerTap,
+    ArrangementEdit, BlueX7Edit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, MixerTap,
     ProjectDocument,
     editing::target_key,
     instrument::{BSB, GENERIC, editing::ArrangementAction},
@@ -125,6 +125,15 @@ impl UndoOperation {
                     .numeric_parameter_ids(edit)
                     .map(|_| LiveEdit::Manual)
             }
+            // A whole voice also restores the default post code, which is compiled.
+            Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::BlueX7 {
+                target,
+                edit,
+            })) => (!matches!(
+                edit,
+                BlueX7Edit::ResetVoice {} | BlueX7Edit::ImportSysex { .. }
+            ) || document.blue_x7_has_default_post(target))
+            .then_some(LiveEdit::Manual),
             Self::Text { edit, .. } => edit.instrument.as_ref().and_then(|edit| {
                 let key = target_key(&document.document, edit.target.strip_prefix("instrument:")?)?;
                 let slot = document.identities.assignment_slot(key)?;

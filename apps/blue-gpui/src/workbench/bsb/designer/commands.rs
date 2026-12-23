@@ -135,10 +135,10 @@ impl BsbSurface {
                 .map(|i| i.widget.id.clone())
             {
                 if !self.designer.selection.contains(&id) {
-                    self.designer.selection = vec![id];
+                    self.designer.select(vec![id]);
                 }
             } else {
-                self.designer.selection.clear();
+                self.designer.select(vec![]);
             }
             cx.notify();
         }
@@ -261,7 +261,7 @@ impl Menu {
     }
 }
 impl BsbSurface {
-    fn next_design_id(&mut self) -> String {
+    pub(super) fn next_design_id(&mut self) -> String {
         loop {
             self.designer.next_id += 1;
             // The interface root is intentionally absent from the flat layout.
@@ -376,8 +376,8 @@ impl BsbSurface {
         if mods.platform || mods.control {
             if !mods.shift && !self.designer.dragging() {
                 if key == "a" {
-                    self.designer.selection =
-                        self.siblings().iter().map(|w| w.id.clone()).collect();
+                    let all = self.siblings().iter().map(|w| w.id.clone()).collect();
+                    self.designer.select(all);
                     cx.notify();
                     cx.stop_propagation();
                 } else if self.clipboard_action(key, window, cx) {
@@ -388,7 +388,7 @@ impl BsbSurface {
         }
         if key == "escape" {
             self.cancel(cx);
-            self.designer.selection.clear();
+            self.designer.select(vec![]);
             cx.stop_propagation();
             cx.notify();
             return;

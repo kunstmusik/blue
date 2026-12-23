@@ -1,7 +1,10 @@
 //! Properties and Grid render from detached BSB projections and issue typed edits.
 //! BsbSurface owns draft and command settlement.
+mod collections;
 mod edit;
 mod entries;
+
+pub(super) use collections::LineColor;
 
 pub(in crate::workbench::bsb) use edit::SheetEntry;
 
@@ -80,6 +83,7 @@ pub(super) fn render(
                 rows.into_iter()
                     .map(|field| render_row(field, view, false, cx)),
             )
+            .children(collections::render(view, widget, cx))
             .child(
                 div()
                     .border_t_1()
@@ -168,13 +172,17 @@ fn tab(cx: &mut Context<BsbSurface>, grid: bool, selected: bool) -> impl IntoEle
 }
 
 fn heading(text: &str) -> Div {
-    div()
+    heading_text(text)
         .flex()
         .items_center()
         .h(unit(21.))
         .pb(unit(4.))
         .border_b_1()
         .border_color(rgb(palette::SURFACE_EDGE))
+}
+
+fn heading_text(text: &str) -> Div {
+    div()
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette::MUTED))
         .child(text.to_uppercase())
@@ -183,7 +191,7 @@ fn heading(text: &str) -> Div {
 fn render_row(row: Row, view: &BsbSurface, grid: bool, cx: &mut Context<BsbSurface>) -> Div {
     let fill = if grid { INPUT } else { RAISED };
     let control = match row.control {
-        Control::Text(entry) => text_field(view, entry, row.label, fill, cx),
+        Control::Text(entry) => text_field(view, entry, row.label, Look::row(fill), cx),
         Control::Font(value) => div()
             .flex()
             .items_center()
@@ -246,21 +254,46 @@ fn render_row(row: Row, view: &BsbSurface, grid: bool, cx: &mut Context<BsbSurfa
         .child(div().flex_1().min_w_0().child(control))
 }
 
+/// Geometry of one staged text field.
+#[derive(Clone, Copy)]
+struct Look {
+    fill: u32,
+    height: f32,
+    padding: f32,
+    border: bool,
+    right: bool,
+    placeholder: &'static str,
+}
+
+impl Look {
+    fn row(fill: u32) -> Self {
+        Self {
+            fill,
+            height: 26.,
+            padding: 8.,
+            border: true,
+            right: false,
+            placeholder: "",
+        }
+    }
+}
+
 fn text_field(
     view: &BsbSurface,
     entry: SheetEntry,
     label: &'static str,
-    fill: u32,
+    look: Look,
     cx: &mut Context<BsbSurface>,
 ) -> AnyElement {
     let id = entry.id.clone();
-    let foreground = if fill == INPUT {
+    let foreground = if look.fill == INPUT {
         palette::FOREGROUND
     } else {
         palette::BRIGHT
     };
     if let Some(input) = view.property_input(&entry.id) {
-        return field_shell(fill, true, view.property_invalid(&entry.id))
+        return field_shell(look.fill, true, view.property_invalid(&entry.id))
+            .h(unit(look.height))
             .debug_selector(move || id.clone())
             .child(
                 Textarea::new(&input)
@@ -268,7 +301,7 @@ fn text_field(
                     .aria_label(label)
                     .w_full()
                     .h(unit(16.))
-                    .px(unit(8.))
+                    .px(unit(look.padding))
                     .py_0()
                     .text_size(unit(13.))
                     .line_height(unit(16.))
@@ -277,27 +310,34 @@ fn text_field(
             )
             .into_any_element();
     }
+    let empty = entry.value.is_empty();
     Button::new(SharedString::from(entry.id.clone()))
         .ghost()
         .debug_selector(move || id.clone())
         .accessibility_label(label)
         .w_full()
-        .h(unit(26.))
+        .h(unit(look.height))
         .justify_start()
-        .px(unit(8.))
+        .px(unit(look.padding))
         .py_0()
         .rounded(ButtonRounded::Small)
-        .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
-        .bg(rgb(fill))
-        .text_color(rgb(foreground))
+        .when(look.border, |field| {
+            field.border_1().border_color(rgb(palette::SURFACE_EDGE))
+        })
+        .bg(rgb(look.fill))
+        .text_color(rgb(if empty { palette::MUTED } else { foreground }))
         .text_size(unit(13.))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .child(entry.value.clone()),
+                .when(look.right, |text| text.text_right())
+                .child(if empty {
+                    look.placeholder.to_owned()
+                } else {
+                    entry.value.clone()
+                }),
         )
         .on_click(cx.listener(move |s, _, window, cx| s.start_property(entry.clone(), window, cx)))
         .into_any_element()

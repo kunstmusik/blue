@@ -21,7 +21,9 @@ impl Widget {
             | BsbEdit::PasteWidgets { .. }
             | BsbEdit::AddWidget { .. }
             | BsbEdit::RemoveWidgets { .. }
-            | BsbEdit::RenameWidget { .. } => structure::apply(self, parameters, presets, edit),
+            | BsbEdit::RenameWidget { .. }
+            | BsbEdit::DropdownItem { .. }
+            | BsbEdit::LineDefinition { .. } => structure::apply(self, parameters, presets, edit),
             BsbEdit::SetProperty {
                 property: BsbProperty::SliderCount { .. },
                 ..

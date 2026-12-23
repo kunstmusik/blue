@@ -1,5 +1,6 @@
 //! Construction, removal, and renaming of controls on the detached builder.
 mod defaults;
+mod entries;
 mod selection;
 
 use super::super::{
@@ -43,6 +44,12 @@ pub(super) fn apply(
             widget,
             property: BsbProperty::SliderCount { value },
         } => slider_count(root, parameters, presets.as_ref(), widget, *value),
+        BsbEdit::DropdownItem { widget, edit } => {
+            entries::dropdown(root, parameters, presets.as_ref(), widget, edit)
+        }
+        BsbEdit::LineDefinition { widget, edit } => {
+            entries::line(root, parameters, presets.as_ref(), widget, edit)
+        }
         _ => Err(EditError::InvalidBsbDesign),
     }
 }

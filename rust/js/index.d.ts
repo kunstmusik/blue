@@ -1698,7 +1698,29 @@ export type BsbEdit =
   | { type: 'setX' | 'setY'; widget: string; value: number }
   | { type: 'setXy'; widget: string; x: number; y: number }
   | { type: 'setLine'; widget: string; index: number; points: [number, number][] }
-  | { type: 'recall'; preset: string };
+  | { type: 'recall'; preset: string }
+  | { type: 'dropdownItem'; widget: string; edit: BsbDropdownItemEdit }
+  | { type: 'lineDefinition'; widget: string; edit: BsbLineEdit };
+
+/** Dropdown choices are addressed by their stable identity. */
+export type BsbDropdownItemEdit =
+  | { type: 'add'; item: string }
+  | { type: 'setName'; item: string; name: string }
+  | { type: 'setValue'; item: string; value: string }
+  | { type: 'move'; item: string; to: number }
+  | { type: 'remove'; item: string };
+
+/** Lines are addressed by index. `expected` is the current name of that line. */
+export type BsbLineEdit =
+  | { type: 'add' }
+  | ({ index: number; expected: string } & (
+      | { type: 'setName'; name: string }
+      | { type: 'setRange'; minimum: number; maximum: number }
+      | { type: 'setColor'; color: number }
+      | { type: 'setLinked'; linked: boolean }
+      | { type: 'move'; to: number }
+      | { type: 'remove' }
+    ));
 
 export type BlueX7Edit =
   | { type: 'setControl'; key: string; value: number }

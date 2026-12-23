@@ -137,6 +137,7 @@ pub(in crate::project) fn verify_design_links<const N: usize>(
         }
         BsbEdit::RemoveWidgets { .. }
         | BsbEdit::RenameWidget { .. }
+        | BsbEdit::LineDefinition { .. }
         | BsbEdit::SetProperty {
             property: BsbProperty::SliderCount { .. },
             ..

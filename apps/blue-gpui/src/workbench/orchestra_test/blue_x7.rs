@@ -163,3 +163,85 @@ fn numeric_draft_stays_visible_during_composition_and_rejection(cx: &mut TestApp
     assert!(view.debug_bounds("operator.1.frequencyCoarse").is_some());
     cx.read(|cx| assert_eq!(fixed(project.read(cx), "common.feedback"), 4));
 }
+
+#[gpui::test]
+fn blue_x7_voice_edits_reach_the_playing_performance_as_single_batches(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    create(&mut view);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let id = |key: &str, cx: &gpui::App| {
+        let project = project.read(cx);
+        project
+            .history()
+            .unwrap()
+            .document()
+            .blue_x7(project.selected_instrument().unwrap())
+            .unwrap()
+            .controls
+            .into_iter()
+            .find(|c| c.key == key)
+            .unwrap()
+            .parameter_id
+    };
+    let sent = |view: &mut VisualTestContext| {
+        view.run_until_parked();
+        view.update(|_, cx| player.read(cx).take_committed_values())
+    };
+
+    // Stopped playback has nothing to write to.
+    click(&mut view, "operator.6.enabled");
+    assert_eq!(sent(&mut view), None);
+    view.dispatch_action(crate::UndoProject);
+    assert_eq!(sent(&mut view), None);
+
+    view.update(|_, cx| {
+        let document = project.read(cx).history().unwrap().document().clone();
+        player.update(cx, |player, _| player.enable_preview_test(&document));
+    });
+    let feedback = cx.read(|cx| id("common.feedback", cx));
+    click(&mut view, "common.feedback");
+    view.simulate_keystrokes("3 enter");
+    let batch = |value| Some(vec![vec![(feedback.clone(), value)]]);
+    assert_eq!(sent(&mut view), batch(3.));
+    click(&mut view, "blue-x7-undo");
+    assert_eq!(sent(&mut view), batch(6.));
+    click(&mut view, "blue-x7-redo");
+    assert_eq!(sent(&mut view), batch(3.));
+
+    // A whole-voice reset is one batch of every value it changes.
+    view.dispatch_action(crate::UndoProject);
+    assert_eq!(sent(&mut view), batch(6.));
+    for key in ["operator.5.enabled", "operator.6.enabled"] {
+        click(&mut view, key);
+        assert_eq!(sent(&mut view).unwrap()[0].len(), 1);
+    }
+    view.update(|window, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let target = project.read(cx).selected_instrument().unwrap().to_owned();
+        let edit = blue_data::project::ArrangementEdit::BlueX7 {
+            target,
+            edit: blue_data::project::BlueX7Edit::ResetVoice {},
+        };
+        let op = blue_data::project::ProjectOperation::Arrangement(doc.arrangement_patch(edit));
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(op.into(), window, cx))
+        });
+    });
+    let reset = sent(&mut view).unwrap();
+    assert_eq!((reset.len(), reset[0].len()), (1, 2), "{reset:?}");
+
+    // Compiled text cannot change under a performance.
+    click(&mut view, "tab-csound");
+    view.update(|window, cx| {
+        let input = project
+            .read(cx)
+            .instrument_editor(InstrumentTab::Body)
+            .unwrap()
+            .clone();
+        input.update(cx, |input, cx| {
+            input.set_value("outs aout, aout", window, cx)
+        });
+    });
+    view.dispatch_action(crate::SaveProject);
+    assert_eq!(sent(&mut view), None);
+}

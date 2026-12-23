@@ -30,6 +30,7 @@ pub(super) struct Designer {
     viewport: Rc<Cell<(f32, f32)>>,
     anchor: (f32, f32),
     next_id: u64,
+    line_color: Option<sheet::LineColor>,
 }
 
 enum Action {
@@ -78,6 +79,7 @@ impl Designer {
     }
 
     pub(super) fn discard(&mut self) {
+        self.line_color = None;
         self.drag = None;
         self.layout = None;
     }
@@ -107,6 +109,14 @@ impl Designer {
     }
     pub(super) fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// The line color picker belongs to the selection it was opened for.
+    fn select(&mut self, selection: Vec<String>) {
+        if self.selection != selection {
+            self.line_color = None;
+            self.selection = selection;
+        }
     }
 
     fn selected(&self) -> Option<&Placed> {
@@ -267,6 +277,7 @@ impl BsbSurface {
             return;
         }
         self.cancel(cx);
+        self.designer.line_color = None;
         self.designer.grid_tab = show;
         cx.notify();
     }
@@ -280,6 +291,7 @@ impl BsbSurface {
         cx: &mut Context<Self>,
     ) {
         let pos = frame.point(event.position);
+        self.designer.line_color = None;
         window.prevent_default();
         cx.stop_propagation();
         window.focus(&self.focus, cx);

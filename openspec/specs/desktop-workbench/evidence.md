@@ -1457,3 +1457,28 @@ A level edited while paused sounded after Resume at the expected ratio of 0.5012
 An independent Opus 5.6 review found that the first version removed live inserts from some Track audio projects, that a knob drag could make the next note move stop playback, an overstated ordering promise and a remaining first-drag case. A second round found a startup race in the first drag. All were fixed, and the third round reported no actionable findings. `pnpm rust:ui:verify` passed 1,347 tests with 65 ignored, `pnpm rust:verify` passed, and 14 desktop and 25 host opt-in engine and scripted peer tests passed.
 
 No control changed appearance, so the Mixer and transport comparisons in earlier entries still apply and no new screenshots were taken. Physical output, Linux and Windows remain follow-up checks.
+
+## Dropdown Items, Lines and live BlueX7
+
+`expand-bsb-designer-and-bluex7-live` adds Electron's Dropdown Items and Lines editors to the BSB property sheet for instruments, Machines, effects and detached library definitions. BlueX7 voice edits now reach ordinary and powered performances without restarting them. A reset or import that also replaces custom post code, and an edit of a disabled instrument, still need replay.
+
+Matched screenshots of both apps used `bsb-controls.blue` at 1500 × 917, scale 2, dark theme. Layout, column widths, scrolling and controls agree. The comparison found faults that tests had missed: the "+ Add" button and line swatch were painted at 20% strength, table borders were green, and the Separator choices read Space and Quote instead of None and Single Quote. All were corrected. Headings keep the sheet's existing spacing without Electron's letter tracking. A Move button is dimmed at either end of the list.
+
+Opt-in tests on Blue Engine and Csound 7.1.0 with paced null audio measured one BlueX7 voice:
+
+| Stage                               | RMS    | Frequency |
+| ----------------------------------- | ------ | --------- |
+| Held note before an edit            | 0.0405 | 222.2 Hz  |
+| Same note after an output level cut | 0.0143 | 222.2 Hz  |
+| Same note after a ratio change      | 0.0143 | 222.2 Hz  |
+| Next note                           | 0.0143 | 444.4 Hz  |
+| That note after a voice import      | 0.0405 | 444.4 Hz  |
+| Note after the import               | 0.0405 | 660.0 Hz  |
+
+An unedited pass stayed at 0.0405 and 222.2 Hz. On powered Project Audio, the level cut and ratio change gave the same steps on keys. A voice import was not measured there.
+
+An independent Opus 5.6 review found that a new line could adopt a stale preset record, that automation toggled during playback could leave a BlueX7 value out of step with the engine, that moving an item could change what an automated dropdown plays, a color picker that outlived its selection and several test gaps. A second round found a repeated prompt from the color swatch. All were fixed with tests.
+
+A BlueX7 project without a render end finishes up to 15 s late, because `bluex7.orc` reserves its release tail with `xtratim`. This predates the change. Engine readback of automated values in the open BlueX7 editor, inserting a library instrument into a Track, physical output, Linux and Windows remain open.
+
+`pnpm rust:ui:verify` passed 1,357 tests with 67 ignored and both opt-in BlueX7 engine tests passed. Every stage of `pnpm rust:verify` passed, including 38 host CSD comparisons on native, Node WASM and Chromium WASM. One run stalled in the corpus stage, where Node and the native reader waited on each other's pipe. That stage and those after it passed when run separately. `pnpm test:governance` passed 25 tests. `pnpm test` and `pnpm lint` were not run because no TypeScript package changed.

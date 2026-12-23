@@ -369,6 +369,15 @@ impl EngineLiveState {
         if parameter.enabled || self.automation.installed_lock(&parameter.id) {
             return Err(LiveControlError::Automated);
         }
+        self.bound_value(parameter, value)
+    }
+
+    /// A write checked against the running pass alone.
+    fn bound_value(
+        &self,
+        parameter: &AutomationParameter,
+        value: f64,
+    ) -> Result<EngineManualValue, LiveControlError> {
         let binding = self
             .writable
             .get(&(parameter.owner.clone(), parameter.id.clone()))
@@ -405,9 +414,18 @@ impl EngineLiveState {
             if expected != *current {
                 return Err(LiveControlError::BindingChanged);
             }
+            let value = current.manual.unwrap_or(current.fixed);
+            // A whole BlueX7 voice also moves automated fallbacks. The running
+            // pass decides which channels its automation holds, because a
+            // deferred change can leave the document disagreeing with it.
+            if current.semantic_group.is_some() {
+                if !after.automation.installed_lock(&current.id) {
+                    values.push(after.bound_value(current, value)?);
+                }
+                continue;
+            }
             // Both authorities must permit the write, including restoration
             // via undo when the destination happens to equal the compile seed.
-            let value = current.manual.unwrap_or(current.fixed);
             self.value(before, value)?;
             values.push(after.value(current, value)?);
         }

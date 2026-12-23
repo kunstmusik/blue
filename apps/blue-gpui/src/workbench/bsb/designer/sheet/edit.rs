@@ -1,6 +1,8 @@
 //! Interpret a staged field against the projection that supplied its base value.
 use super::grid_edit;
-use blue_data::project::{BsbEdit, BsbGrid, BsbPosition, BsbProperty};
+use blue_data::project::{
+    BsbDropdownItemEdit, BsbEdit, BsbGrid, BsbLineEdit, BsbPosition, BsbProperty,
+};
 
 #[derive(Clone)]
 pub(in crate::workbench::bsb) struct SheetEntry {
@@ -31,7 +33,10 @@ pub(super) enum WidgetField {
     Content,
     Text(fn(String) -> BsbProperty),
     Color(fn(String) -> BsbProperty),
-    Value { min: f64, max: f64 },
+    Value {
+        min: f64,
+        max: f64,
+    },
     Min(f64),
     Max(f64),
     XMin(f64),
@@ -43,6 +48,22 @@ pub(super) enum WidgetField {
     SliderCount,
     ItemIndex(Vec<String>),
     FontSize,
+    ItemName(String),
+    ItemValue(String),
+    LineName {
+        index: usize,
+        expected: String,
+    },
+    LineMin {
+        index: usize,
+        expected: String,
+        maximum: f64,
+    },
+    LineMax {
+        index: usize,
+        expected: String,
+        minimum: f64,
+    },
 }
 
 impl SheetEntry {
@@ -187,6 +208,47 @@ impl WidgetField {
             Self::FontSize => Prop::FontSize {
                 value: integer(text, 8, 36)?,
             },
+            Self::ItemName(ref item) => {
+                return Ok(BsbEdit::DropdownItem {
+                    widget,
+                    edit: BsbDropdownItemEdit::SetName {
+                        item: item.clone(),
+                        name: text.into(),
+                    },
+                });
+            }
+            Self::ItemValue(ref item) => {
+                return Ok(BsbEdit::DropdownItem {
+                    widget,
+                    edit: BsbDropdownItemEdit::SetValue {
+                        item: item.clone(),
+                        value: text.into(),
+                    },
+                });
+            }
+            Self::LineName {
+                index,
+                ref expected,
+            } => {
+                return Ok(BsbEdit::LineDefinition {
+                    widget,
+                    edit: BsbLineEdit::SetName {
+                        index,
+                        expected: expected.clone(),
+                        name: text.into(),
+                    },
+                });
+            }
+            Self::LineMin {
+                index,
+                ref expected,
+                maximum,
+            } => return line_range(widget, index, expected, number(text)?, maximum),
+            Self::LineMax {
+                index,
+                ref expected,
+                minimum,
+            } => return line_range(widget, index, expected, minimum, number(text)?),
         };
         if let Prop::Range { minimum, maximum }
         | Prop::XRange { minimum, maximum }
@@ -197,6 +259,27 @@ impl WidgetField {
         }
         Ok(BsbEdit::SetProperty { widget, property })
     }
+}
+
+fn line_range(
+    widget: String,
+    index: usize,
+    expected: &str,
+    minimum: f64,
+    maximum: f64,
+) -> Result<BsbEdit, &'static str> {
+    if minimum >= maximum || !(maximum - minimum).is_finite() {
+        return Err("Enter an increasing range with a finite span.");
+    }
+    Ok(BsbEdit::LineDefinition {
+        widget,
+        edit: BsbLineEdit::SetRange {
+            index,
+            expected: expected.into(),
+            minimum,
+            maximum,
+        },
+    })
 }
 
 fn position(widget: String, x: i64, y: i64) -> BsbEdit {

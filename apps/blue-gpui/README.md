@@ -901,8 +901,7 @@ as a `.preset` file. Import it on a folder to create an independent copy.
 
 Under **Code**, choose **Instrument**, **Always On**, **Global Orc** or
 **Global Sco**. Apply or discard pending changes before adjusting controls.
-**Comments** shares the same draft. **UDO** edits local definitions. Editing bank counts,
-dropdown item lists and line definitions remains future work. Restart playback
+**Comments** shares the same draft. **UDO** edits local definitions. The property sheet also edits bank counts, dropdown items and line definitions. Restart playback
 to hear changes.
 Other instrument classes keep their data.
 

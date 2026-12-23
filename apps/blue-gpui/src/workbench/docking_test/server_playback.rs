@@ -1,6 +1,7 @@
 //! Explicit engine acceptance through the ordinary Workbench Play controls.
 //! Each Player gets a disposable capture, which selects the paced null backend.
 mod audition;
+mod blue_x7;
 mod scheduled;
 use super::{click_transport, open_input};
 use crate::{

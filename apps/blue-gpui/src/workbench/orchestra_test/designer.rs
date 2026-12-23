@@ -454,3 +454,5 @@ fn shift_selection_can_copy_and_paste_independent_nested_controls(cx: &mut TestA
     view.run_until_parked();
     cx.read(|cx| assert_history(project.read(cx), &before, None, false));
 }
+
+mod entries;

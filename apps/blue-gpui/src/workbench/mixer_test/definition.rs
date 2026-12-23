@@ -645,3 +645,88 @@ fn new_effect_in_floating_mixer_rejects_a_stale_destination_and_can_reopen(
     assert!(added.interface.widgets.is_empty());
     assert_history(cx, &project, true, Some("Add Project Effect"));
 }
+
+#[gpui::test]
+fn definition_window_stages_dropdown_items(cx: &mut TestAppContext) {
+    // A dropdown beside the pre effect's controls.
+    let source = STUDY.replacen(
+        "<bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBLabel\" uniqueId=\"pre-label\"",
+        "<bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBDropdown\" uniqueId=\"menu\" version=\"2\"><objectName>menu</objectName><x>150</x><y>10</y></bsbObject><bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBLabel\" uniqueId=\"pre-label\"",
+        1,
+    );
+    let (_dir, _shell, project, mut view) = setup_with_xml(cx, &source);
+    let pre = &mixer(cx, &project).channels[2].pre[0].id.clone();
+    open_definition(&mut view, PRE_GAIN);
+    click(&mut view, "bsb-edit-mode");
+    let canvas = view.debug_bounds("bsb-design-canvas").unwrap();
+    let zoom = view.update(|window, _| crate::style::scale(window.rem_size()));
+    view.simulate_click(
+        canvas.origin + point(px(170. * zoom), px(17. * zoom)),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    click(&mut view, "bsb-item-add");
+    replace(&mut view, "bsb-item-0-name", "Soft");
+    key(&mut view, "enter");
+    assert_history(cx, &project, false, None);
+    click(&mut view, OK);
+    let effect = effect(cx, &project, pre);
+    let menu = effect
+        .interface
+        .widgets
+        .iter()
+        .find(|w| w.id == "menu")
+        .unwrap();
+    let BsbKind::Dropdown { items, .. } = &menu.kind else {
+        panic!("dropdown");
+    };
+    assert_eq!((items.len(), items[0].name.as_str()), (1, "Soft"));
+    assert_history(cx, &project, true, Some(EDIT));
+}
+
+#[gpui::test]
+fn definition_window_stages_line_edits(cx: &mut TestAppContext) {
+    let source = STUDY.replacen(
+        "<bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBLabel\" uniqueId=\"pre-label\"",
+        "<bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBLineObject\" uniqueId=\"shape\"><objectName>shape</objectName><x>150</x><y>10</y></bsbObject><bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBLabel\" uniqueId=\"pre-label\"",
+        1,
+    );
+    let (_dir, _shell, project, mut view) = setup_with_xml(cx, &source);
+    let pre = &mixer(cx, &project).channels[2].pre[0].id.clone();
+    open_definition(&mut view, PRE_GAIN);
+    click(&mut view, "bsb-edit-mode");
+    let canvas = view.debug_bounds("bsb-design-canvas").unwrap();
+    let zoom = view.update(|window, _| crate::style::scale(window.rem_size()));
+    view.simulate_click(
+        canvas.origin + point(px(170. * zoom), px(17. * zoom)),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    click(&mut view, "bsb-line-add");
+    replace(&mut view, "bsb-line-0-name", "Bright");
+    key(&mut view, "enter");
+    click(&mut view, "bsb-line-0-color");
+    click(&mut view, "color-picker-preset-0");
+    // A swatch press that only commits a draft leaves the canvas with the keys.
+    replace(&mut view, "bsb-line-0-name", "Dim");
+    click(&mut view, "bsb-line-0-color");
+    key(&mut view, "right");
+    assert_history(cx, &project, false, None);
+    click(&mut view, OK);
+    let effect = effect(cx, &project, pre);
+    let shape = effect
+        .interface
+        .widgets
+        .iter()
+        .find(|w| w.id == "shape")
+        .unwrap();
+    let BsbKind::LineObject { lines, .. } = &shape.kind else {
+        panic!("line object");
+    };
+    assert_eq!(
+        (lines.len(), lines[0].name.as_str(), lines[0].color as u32),
+        (1, "Dim", 0xffef4444)
+    );
+    assert_eq!(shape.x, 151);
+    assert_history(cx, &project, true, Some(EDIT));
+}

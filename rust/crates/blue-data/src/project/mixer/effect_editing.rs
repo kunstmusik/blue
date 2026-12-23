@@ -279,6 +279,8 @@ impl Effect {
                         BsbEdit::AddWidget { .. }
                             | BsbEdit::MakeGroup { .. }
                             | BsbEdit::PasteWidgets { .. }
+                            | BsbEdit::DropdownItem { .. }
+                            | BsbEdit::LineDefinition { .. }
                             | BsbEdit::SetProperty {
                                 property: crate::project::BsbProperty::SliderCount { .. },
                                 ..
@@ -308,6 +310,7 @@ impl Effect {
                         edit,
                         BsbEdit::RemoveWidgets { .. }
                             | BsbEdit::RenameWidget { .. }
+                            | BsbEdit::LineDefinition { .. }
                             | BsbEdit::SetProperty { .. }
                     ) {
                         // A key may be created and removed within one draft.

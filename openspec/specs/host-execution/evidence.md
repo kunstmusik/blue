@@ -254,3 +254,7 @@ The opt-in test `real_offline_engine_renders_every_container_advanced_options_an
 [open.rs](../../../apps/blue-gpui/src/engine/offline/open.rs) starts the Render and Open command directly with null standard streams, reaps it on its own thread and never kills it. The project owner approved this single external command on 2026-12-22: it comes only from Program Settings and runs only after a successful Render to Disk and Open. External SoundObjects and other commands remain unapproved.
 
 The format table describes one installed Csound library. Linux and Windows renders, the Windows path conversion at runtime and SD2 outside macOS, which is refused, remain unverified.
+
+## BlueX7 values on a running performance
+
+An ordinary plan now admits the 151 unautomated BlueX7 channels. The orchestra reads each with `i()` at note start and watches the active-note values at control rate. A voice import or reset is one queue entry and one engine batch holding only the changed values, unless it replaces custom post code, which needs replay. The lock of the running pass, not the document, decides whether a channel can be written. [Measured results](../desktop-workbench/evidence.md#dropdown-items-lines-and-live-bluex7) are with the desktop evidence.

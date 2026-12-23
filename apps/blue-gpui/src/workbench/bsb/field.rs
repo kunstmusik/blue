@@ -407,6 +407,25 @@ impl BsbSurface {
         self.finish_field(false, window, cx)
     }
 
+    /// Take focus back after a press whose target refused to act. A draft still
+    /// pending keeps its input, before any frame can report a second blur.
+    pub(super) fn reclaim_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &self.field else {
+            window.focus(&self.focus, cx);
+            return;
+        };
+        field.input.focus_handle(cx).focus(window, cx);
+        // The host accepts or rejects the draft after at most two deferrals. An
+        // accepted one is gone, and not every host moves focus off its input.
+        cx.defer_in(window, |_, window, cx| {
+            cx.defer_in(window, |view, window, cx| {
+                if view.field.is_none() {
+                    window.focus(&view.focus, cx);
+                }
+            });
+        });
+    }
+
     fn finish_field(
         &mut self,
         from_blur: bool,
