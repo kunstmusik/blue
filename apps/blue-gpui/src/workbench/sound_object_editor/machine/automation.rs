@@ -123,6 +123,16 @@ fn parse(text: &str) -> Result<Vec<ScoreLinePoint>, String> {
 }
 
 impl SoundObjectEditor {
+    /// Where playback is within the open automation graph's placement.
+    pub(in crate::workbench::sound_object_editor) fn machine_cursor(
+        &self,
+        cx: &App,
+    ) -> Option<f64> {
+        let state = self.machine.as_ref()?;
+        (state.tab == Tab::Automation)
+            .then(|| (self.machine_surface.read(cx)).machine_cursor(&state.binding.target, cx))?
+    }
+
     pub(super) fn machine_automation(
         &self,
         state: &State,
@@ -250,7 +260,16 @@ impl SoundObjectEditor {
                         .machine_timeline_range(&state.binding.target)
                 },
             )))
-            .child(self.machine_automation_graph(draft, scope, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(unit(96.))
+                    .child(self.machine_automation_graph(draft, scope, cx))
+                    .children(self.machine_cursor(cx).map(cursor)),
+            )
             .child(
                 view::toolbar()
                     .child("Automation")
@@ -290,6 +309,26 @@ impl SoundObjectEditor {
             )
             .into_any_element()
     }
+}
+
+/// Inset like the plot so that the line meets the envelope at the same phase.
+fn cursor(phase: f64) -> Div {
+    div()
+        .absolute()
+        .top(unit(6.))
+        .bottom(unit(6.))
+        .left(unit(6.))
+        .right(unit(6.))
+        .child(
+            div()
+                .debug_selector(|| "machine-automation-cursor".into())
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(phase as f32))
+                .w(px(1.))
+                .bg(rgb(palette::MACHINE_CURSOR)),
+        )
 }
 
 // Show the score range where a single clock exists. Nested or repeated

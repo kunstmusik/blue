@@ -755,6 +755,7 @@ fn attach_new(
         id,
         enabled: true,
         private: false,
+        voice: None,
         track: None,
         instrument,
     };

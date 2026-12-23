@@ -474,6 +474,7 @@ fn startup(
             target.clone(),
             GenericInstrument::audio("Prepared Track Audio", text),
             Some(track_id.into()),
+            None,
         );
         target_markers.push(target);
     }

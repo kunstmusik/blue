@@ -34,6 +34,7 @@ type RoutedValues = BTreeMap<u16, f64>;
 const RESTORE_LIMIT: u8 = 8;
 
 const DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play.";
+const SILENT_CURVE: &str = "The curve isn't playing, so this knob change isn't heard.";
 
 /// Edits that set an existing value or switch. They never stop playback.
 pub(super) fn is_control(kind: LiveEdit) -> bool {
@@ -53,9 +54,14 @@ pub(super) fn is_control(kind: LiveEdit) -> bool {
 /// Engine-sized write batches. One owner's values share a batch when they
 /// fit, so a BlueX7 voice is never half written.
 fn batches(mut changed: Vec<(String, f64)>, values: &Values) -> Vec<Vec<(String, f64)>> {
-    changed.sort_by(|a, b| values[&a.0].owner.cmp(&values[&b.0].owner));
+    // Every channel of one Machine counts as one owner.
+    let owner = |channel: &str| {
+        let value = &values[channel];
+        value.machine.as_ref().unwrap_or(&value.owner)
+    };
+    changed.sort_by(|a, b| owner(&a.0).cmp(owner(&b.0)));
     let mut batches: Vec<Vec<(String, f64)>> = Vec::new();
-    for owned in changed.chunk_by(|a, b| values[&a.0].owner == values[&b.0].owner) {
+    for owned in changed.chunk_by(|a, b| owner(&a.0) == owner(&b.0)) {
         for part in owned.chunks(256) {
             match batches.last_mut() {
                 Some(batch) if batch.len() + part.len() <= 256 => batch.extend_from_slice(part),
@@ -315,7 +321,9 @@ impl Live {
             .as_deref()
             .unwrap_or(&self.plan)
             .switches_on_left_out(&self.state, &next);
-        let (delta, conveyed) = self.conveyed.advance_to(&next).map_err(|e| e.to_string())?;
+        let (mut delta, conveyed) = self.conveyed.advance_to(&next).map_err(|e| e.to_string())?;
+        // Only this edit's knobs are worth a word, not all that stay unsaid.
+        delta.curved = change.curved;
         self.refresh_routed(doc, waiting);
         let mut desired = self.queue.lock();
         if desired.epoch != self.epoch && kind != LiveEdit::Clips {
@@ -333,7 +341,7 @@ impl Live {
         {
             edits.push(Pending::Automation(doc.revision(), owners, proposal));
         }
-        if !delta.values.is_empty() || delta.gates.is_some() {
+        if !delta.values.is_empty() || delta.gates.is_some() || !delta.curved.is_empty() {
             edits.push(Pending::Controls(delta));
         }
         if desired.pending.len() + edits.len() > 128 && !merge_values(&mut desired, &mut edits) {
@@ -382,6 +390,7 @@ fn merge_values(desired: &mut Desired, edits: &mut Vec<Pending>) -> bool {
     last.values
         .retain(|old| !next.values.iter().any(|new| new.channel == old.channel));
     last.values.append(&mut next.values);
+    last.curved.append(&mut next.curved);
     last.gates = next.gates.take();
     edits.clear();
     true
@@ -413,9 +422,10 @@ fn resolve(
                 return None;
             }
         } else {
-            let value = state.manual_preview(&owner, &id, value).ok()?;
-            if values.insert(value.channel.clone(), value).is_some() {
-                return None;
+            for value in state.preview_values(&owner, &id, value).ok()? {
+                if values.insert(value.channel.clone(), value).is_some() {
+                    return None;
+                }
             }
         }
     }
@@ -856,6 +866,12 @@ impl Delivery {
             let count = edit.values.len();
             edit.values
                 .retain(|value| !self.lane(plan, &value.channel).0);
+            // A knob is silent beneath a curve the engine never took.
+            let unheard = |channel: &String| !self.lane(plan, channel).0;
+            // The next Play may refuse that curve too, so promise nothing.
+            if edit.curved.iter().any(unheard) {
+                queue.lock().notice = Some(SILENT_CURVE.into());
+            }
             if edit.values.len() != count {
                 queue.lock().notice = Some(DEFERRED.into());
             }
@@ -1796,6 +1812,32 @@ mod tests {
             batches,
             [(155, vec!["voice0".into()]), (155, vec!["voice1".into()])]
         );
+
+        // The channels of one Machine stay together although each is private.
+        for (index, value) in values.values_mut().enumerate() {
+            value.owner = value.channel.clone();
+            value.machine = Some(format!("voice{}", index % 2));
+        }
+        delivery.unknown.extend(values.keys().cloned());
+        let mut machines = Vec::new();
+        delivery
+            .apply(&plan, &Queue::default(), values.clone(), &mut |write| {
+                let Write::Controls(batch) = write else {
+                    panic!("unexpected write");
+                };
+                let mut owners: Vec<_> = batch
+                    .iter()
+                    .map(|(channel, _)| values[channel].machine.clone().unwrap())
+                    .collect();
+                owners.dedup();
+                machines.push((batch.len(), owners));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            machines,
+            [(155, vec!["voice0".into()]), (155, vec!["voice1".into()])]
+        );
     }
 
     #[test]
@@ -1815,5 +1857,315 @@ mod tests {
         let writes = declining(&mut Delivery::default(), &plan, &queue, None);
         assert_eq!(writes.last().unwrap(), "write -21");
         assert!(queue.take_notice().is_none());
+    }
+
+    /// A Machine channel reader and its independent copy.
+    fn machines() -> (ProjectDocument, Player, Vec<String>) {
+        let voice = |start: u32| {
+            format!(
+                r#"<soundObject type="Machine"><outputMode>AUDIO</outputMode>
+                <startTime>{start}</startTime><subjectiveDuration>2</subjectiveDuration>
+                <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name>
+                  <instrumentText>kGain = &lt;level&gt;</instrumentText>
+                  <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+                    <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="slider">
+                      <objectName>level</objectName><automationAllowed>true</automationAllowed><value>0.2</value>
+                    </bsbObject></bsbObject></graphicInterface>
+                  <parameterList><parameter uniqueId="level" name="level" min="0" max="1" value="0.2" automationEnabled="false">
+                    <line min="0" max="1" version="2"><linePoint x="0" y="0"/><linePoint x="1" y="1"/></line>
+                  </parameter></parameterList>
+                </instrument>
+                <scoreGeneration mode="CSOUND_SCORE" languageType="JAVASCRIPT"><code/><noteText/><commandLine/></scoreGeneration>
+                <comment/></soundObject>"#
+            )
+        };
+        let xml = crate::test_support::SINE.replace(
+            "</soundLayer>",
+            &format!("{}{}</soundLayer>", voice(0), voice(3)),
+        );
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "machines.blue", "live").ok);
+        let mut player = Player::default();
+        player.enable_preview_test(&doc);
+        let targets = doc
+            .object_properties_targets()
+            .into_iter()
+            .filter(|t| t.kind == blue_data::project::ObjectPropertiesKind::Machine)
+            .map(|t| t.id)
+            .collect();
+        (doc, player, targets)
+    }
+
+    fn machine_edit(
+        doc: &mut ProjectDocument,
+        player: &mut Player,
+        target: &str,
+        edit: blue_data::project::MachineEdit,
+    ) -> blue_data::project::ProjectChange {
+        let edit = blue_data::project::SoundObjectEdit::Machine { edit };
+        let patch = doc.sound_object_patch(target.into(), edit);
+        let change = doc
+            .submit(ProjectOperation::SoundObject(patch))
+            .unwrap()
+            .unwrap();
+        player.reconcile(Some((doc, change.inverse.live_edit().unwrap())));
+        change
+    }
+
+    /// Drain once, returning every write. `refuse` declines that one.
+    fn drained(
+        delivery: &mut Delivery,
+        plan: &EnginePlan,
+        queue: &Queue,
+        refuse: bool,
+    ) -> Vec<String> {
+        let mut writes = Vec::new();
+        delivery
+            .drain(plan, queue, |write| {
+                writes.push(match write {
+                    Write::Controls(values) => format!("{values:?}"),
+                    Write::Create(_) => "create".into(),
+                    Write::Automation(_) => "automation".into(),
+                    Write::Delete(_) => "delete".into(),
+                    _ => panic!("unexpected write"),
+                });
+                if refuse {
+                    Err(DeliveryError::Rejected("refused".into()))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        writes
+    }
+
+    #[test]
+    fn machine_values_preview_commit_replay_decline_and_repeat_on_their_channel() {
+        use blue_data::project::{
+            BsbEdit, BsbPresetEdit, MachineEdit, ScoreLinePoint, SelectionEdit,
+        };
+
+        let (mut doc, mut player, targets) = machines();
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let mut delivery = Delivery::default();
+        let mut drain = |refuse| drained(&mut delivery, &plan, &queue, refuse);
+        let write = |value: f64| format!("[(\"gk_blue_auto1\", {value:?})]");
+        let bsb = |edit| MachineEdit::Bsb {
+            edit: Box::new(edit),
+            phase: None,
+        };
+        let turn = |value| MachineEdit::SetParameterValue {
+            parameter: "level".into(),
+            value,
+        };
+
+        let drag = player
+            .preview(
+                &plan.document,
+                doc.revision(),
+                vec![(targets[1].clone(), "level".into(), 0.5)],
+            )
+            .unwrap();
+        assert_eq!(drain(false), [write(0.5)]);
+        drop(drag);
+        assert_eq!(drain(false), [write(0.2)]);
+
+        let preset = BsbPresetEdit::AddPreset {
+            parent: vec![],
+            name: "held".into(),
+            id: "held".into(),
+        };
+        let stored = BsbEdit::Presets { edit: preset };
+        machine_edit(&mut doc, &mut player, &targets[1], bsb(stored));
+        assert!(drain(false).is_empty());
+
+        let change = machine_edit(&mut doc, &mut player, &targets[1], turn(0.4));
+        assert_eq!(drain(false), [write(0.4)]);
+        let undone = doc.replay(&change.inverse).unwrap();
+        player.reconcile(Some((&doc, undone.inverse.live_edit().unwrap())));
+        assert_eq!(drain(false), [write(0.2)]);
+        doc.replay(&undone.inverse).unwrap();
+        player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        assert_eq!(drain(false), [write(0.4)]);
+        let preset = "held".into();
+        machine_edit(
+            &mut doc,
+            &mut player,
+            &targets[1],
+            bsb(BsbEdit::Recall { preset }),
+        );
+        assert_eq!(drain(false), [write(0.2)]);
+
+        // A declined value is reported and offered again with the next edit.
+        machine_edit(&mut doc, &mut player, &targets[1], turn(0.6));
+        assert_eq!(drain(true), [write(0.6)]);
+        assert!(queue.take_notice().unwrap().contains("refused"));
+        machine_edit(&mut doc, &mut player, &targets[1], turn(0.7));
+        assert_eq!(drain(false), [write(0.7)]);
+
+        let curve = |enabled| MachineEdit::SetAutomation {
+            parameter: "level".into(),
+            enabled,
+            curve: "LINEAR".into(),
+            resolution: "-1".into(),
+            points: [0., 1.].map(|x| ScoreLinePoint { x, y: x }).into(),
+        };
+        machine_edit(&mut doc, &mut player, &targets[1], curve(true));
+        assert!(drain(false).contains(&"create".into()));
+        machine_edit(&mut doc, &mut player, &targets[1], curve(false));
+        let removed = drain(false);
+        assert_eq!(removed, ["delete".into(), write(0.7)]);
+
+        let repeated = delivery.repeat(&plan).unwrap();
+        let values: Vec<_> = repeated.controls.iter().map(|c| c.value).collect();
+        assert_eq!(values, [0.2, 0.7]);
+
+        // Removing a placement is a structural edit and ends the pass.
+        let patch = doc.selection_patch(SelectionEdit::Remove {
+            targets: vec![targets[0].clone()],
+        });
+        let change = doc
+            .submit(ProjectOperation::Selection(patch))
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.inverse.live_edit(), None);
+    }
+
+    #[test]
+    fn machine_edits_keep_playing_and_only_waiting_ones_say_so() {
+        use blue_data::project::{BsbEdit, MachineEdit, MachineTextField, ScoreLinePoint};
+
+        let (mut doc, mut player, targets) = machines();
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let mut delivery = Delivery::default();
+        let mut drain = || drained(&mut delivery, &plan, &queue, false);
+        // Flat on every grid, so only the definition tells resolutions apart.
+        let curve = |resolution: &str| MachineEdit::SetAutomation {
+            parameter: "level".into(),
+            enabled: true,
+            curve: "LINEAR".into(),
+            resolution: resolution.into(),
+            points: [0., 1.].map(|x| ScoreLinePoint { x, y: 0.5 }).into(),
+        };
+        machine_edit(&mut doc, &mut player, &targets[0], curve("0.5"));
+        assert!(!drain().is_empty());
+        machine_edit(&mut doc, &mut player, &targets[0], curve("0.25"));
+        assert!(!drain().is_empty(), "a resolution change was not sent");
+
+        // Performing the automated knob is heard through its curve.
+        let performed = MachineEdit::Bsb {
+            edit: Box::new(BsbEdit::SetValue {
+                widget: "slider".into(),
+                value: 0.75,
+            }),
+            phase: Some(0.25),
+        };
+        machine_edit(&mut doc, &mut player, &targets[0], performed);
+        assert!(!drain().is_empty());
+        assert_eq!(queue.take_notice(), None);
+
+        let text = |field, value: &str| MachineEdit::SetText {
+            field,
+            value: value.into(),
+        };
+        let quiet = [
+            MachineEdit::SetInterfaceEditEnabled { enabled: false },
+            text(MachineTextField::Comment, "later"),
+        ];
+        for edit in quiet {
+            machine_edit(&mut doc, &mut player, &targets[0], edit);
+            assert!(player.live.is_some());
+            assert!(drain().is_empty());
+            assert_eq!(queue.take_notice(), None);
+        }
+        let code = text(MachineTextField::InstrumentText, "kGain = 2 * <level>");
+        machine_edit(&mut doc, &mut player, &targets[0], code);
+        assert!(player.live.is_some(), "a code edit stopped playback");
+        assert!(drain().is_empty());
+        assert_eq!(queue.take_notice().as_deref(), Some(DEFERRED));
+        // A loop repeats the code its pass was given.
+        let repeated = delivery.repeat(&plan).unwrap();
+        assert!(!repeated.playback.csd_text.contains("kGain = 2 *"));
+    }
+
+    #[test]
+    fn a_refused_curve_leaves_the_knob_to_be_written_when_it_goes() {
+        use blue_data::project::{BsbEdit, MachineEdit, ScoreLinePoint};
+
+        let (mut doc, mut player, targets) = machines();
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let mut delivery = Delivery::default();
+        let mut drain = |refuse| drained(&mut delivery, &plan, &queue, refuse);
+        let curve = |enabled| MachineEdit::SetAutomation {
+            parameter: "level".into(),
+            enabled,
+            curve: "LINEAR".into(),
+            resolution: "-1".into(),
+            points: [0., 0.5, 1.].map(|x| ScoreLinePoint { x, y: x }).into(),
+        };
+        machine_edit(&mut doc, &mut player, &targets[0], curve(true));
+        assert_eq!(drain(true), ["create"]);
+        assert!(queue.take_notice().is_some());
+
+        // Performed where the curve already has that value: no curve to send.
+        let performed = MachineEdit::Bsb {
+            edit: Box::new(BsbEdit::SetValue {
+                widget: "slider".into(),
+                value: 0.5,
+            }),
+            phase: Some(0.5),
+        };
+        machine_edit(&mut doc, &mut player, &targets[0], performed);
+        assert!(drain(false).is_empty());
+        assert_eq!(queue.take_notice().as_deref(), Some(SILENT_CURVE));
+
+        machine_edit(&mut doc, &mut player, &targets[0], curve(false));
+        assert_eq!(drain(false), ["[(\"gk_blue_auto0\", 0.5)]"]);
+    }
+
+    #[test]
+    fn a_curve_no_play_could_take_is_not_promised_to_the_next_one() {
+        use blue_data::project::{LiveControlError, MachineEdit, ScoreLinePoint};
+
+        // Curves can't be placed beneath a layer's note processor.
+        let voice = r#"<soundObject type="Machine"><outputMode>BOTH</outputMode>
+          <startTime>0</startTime><subjectiveDuration>2</subjectiveDuration>
+          <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name>
+            <instrumentText>kGain = &lt;level&gt;</instrumentText><graphicInterface/>
+            <parameterList><parameter uniqueId="level" name="level" min="0" max="1" value="0.2"/>
+            </parameterList></instrument>
+          <scoreGeneration mode="CSOUND_SCORE" languageType="JAVASCRIPT"><code/>
+          <noteText>i&lt;MACHINE_ID&gt; 0 2</noteText><commandLine/></scoreGeneration>
+          <comment/></soundObject>"#;
+        let chain = r#"<noteProcessorChain><noteProcessor type="blue.noteProcessor.AddProcessor">
+          <pfield>2</pfield><value>0</value></noteProcessor></noteProcessorChain>"#;
+        let xml = crate::test_support::SINE
+            .replace("</soundLayer>", &format!("{voice}{chain}</soundLayer>"));
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "machines.blue", "live").ok);
+        let mut player = Player::default();
+        player.enable_preview_test(&doc);
+        let target = (doc.object_properties_targets().into_iter())
+            .find(|t| t.kind == blue_data::project::ObjectPropertiesKind::Machine)
+            .unwrap()
+            .id;
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let mut delivery = Delivery::default();
+        let edit = MachineEdit::SetAutomation {
+            parameter: "level".into(),
+            enabled: true,
+            curve: "LINEAR".into(),
+            resolution: "-1".into(),
+            points: [0., 1.].map(|x| ScoreLinePoint { x, y: x }).into(),
+        };
+        machine_edit(&mut doc, &mut player, &target, edit);
+        assert!(drained(&mut delivery, &plan, &queue, false).is_empty());
+        let notice = queue.take_notice().unwrap();
+        assert!(notice.contains(LiveControlError::UNPLAYABLE), "{notice}");
+        assert!(!notice.contains("next Play"), "{notice}");
     }
 }

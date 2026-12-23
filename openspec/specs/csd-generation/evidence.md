@@ -319,3 +319,13 @@ Portable comparison passed with 659 XML, 442 CSD and 338 playback and Blue Live 
 ## Note moves after live control edits
 
 `prepare_scheduled_note_move` compares a moved Score with the running startup after restoring the startup's manual values and gate states. Text, parameters, ranges, gate banks and panner bindings must then be equal, and the candidate keeps the running startup and its dependency signature. Values of a disabled automation curve are ignored. A move also accepts an instrument value that ten-decimal text cannot reproduce, because the performer already holds it. The initial start still refuses such a value. Tests cover level, pan, knob and gate changes and refusals for identity, range, resolution, pan law, boost, pan mode, instrument body and control period.
+
+## Machine channel ownership and Both output
+
+The realtime plan records the source Machine, placement, parameter and envelope of each private channel outside the CSD text. `live_machine_plan.rs` covers two placements, linked sources, an independent copy, equal parameter IDs, nested placements, render ranges, curve shape and resolution edits, and release of a curve that the pass refused.
+
+A Both Machine with controls now compiles. `node rust/dev.mjs parity --fixture Both` and `--fixture Machine` compare 23 and 39 CSD cases with live TypeScript, including notes cut at the render start and end, a voice without notes in range, note processors, Instances, scaled groups, notes sent to another instrument by a parent processor, and notes that ring past their placement. Notes keep their Machine through a PythonProcessor.
+
+A normalized Instance or scaled group with a Both Machine generates its whole source, as Electron does, so its events count toward the event limit at any render range. When it also holds audio, the clipped range is kept so that sounding audio continues. In that case an earlier sibling can still shift the origin compared with Electron.
+
+Quantized automation can start after the render start for Machines and ordinary lanes. It previously refused to compile, while Electron plays it. Repeated placements and pattern rows of a Both Machine with controls are still refused, because Electron gives each repetition its own instrument. In a scaled group, the plan metadata of a disabled curve lists more points than Electron; the curve is not played and the CSD is equal.

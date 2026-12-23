@@ -4,7 +4,8 @@
 //! @blue/data automation/parameter-runtime.ts reference.
 use super::{
     AutomationParameter, CompileError, PlaybackParameter, ProjectDocument, RenderCsdResult,
-    csd::authored_tempo, mixer::Resolution,
+    csd::authored_tempo, editing::identity::NodeId, instrument::envelope::Envelope,
+    mixer::Resolution, score::machine::ownership::MachineSource,
 };
 use crate::time::{TempoMap, TempoPoint};
 use serde::Serialize;
@@ -47,6 +48,28 @@ pub struct EnginePlan {
     pub(super) track_recordings: std::collections::HashMap<String, super::HostReply>,
     #[serde(skip)]
     live_only: bool,
+    /// Authored owners of the private Machine controls, by their channel ID.
+    #[serde(skip)]
+    machines: Arc<HashMap<String, MachineChannel>>,
+}
+
+#[derive(Debug)]
+struct MachineChannel {
+    source: MachineSource,
+    placement: NodeId,
+    parameter: String,
+    envelope: Option<Envelope>,
+}
+
+/// The authored owner of one private Machine channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineChannelOwner {
+    pub channel: String,
+    /// The placement of the Machine, or `shared:{definition}` for an Instance.
+    pub source: String,
+    /// The placed object through which it sounds.
+    pub placement: String,
+    pub parameter_id: String,
 }
 
 impl EnginePlan {
@@ -171,6 +194,26 @@ impl EnginePlan {
             })
     }
 
+    /// Who owns each private Machine channel of this pass, in channel order.
+    pub fn machine_channels(&self) -> Vec<MachineChannelOwner> {
+        let placement = |id: NodeId| format!("placement:{}", id.score_target_id(&self.document));
+        self.controls
+            .iter()
+            .filter_map(|control| {
+                let owner = self.machines.get(&control.parameter_id)?;
+                Some(MachineChannelOwner {
+                    channel: control.channel.clone(),
+                    source: match &owner.source {
+                        MachineSource::Placement(id) => placement(*id),
+                        MachineSource::Shared(id, _) => format!("shared:{id}"),
+                    },
+                    placement: placement(owner.placement),
+                    parameter_id: owner.parameter.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// Convert pass-relative audible time to the project playhead beat.
     pub fn playhead(&self, elapsed: f64) -> f64 {
         self.render_start + self.clock.map.seconds_to_beats(elapsed.max(0.0))
@@ -186,7 +229,8 @@ pub struct EngineControl {
     pub min: f64,
     pub max: f64,
     pub policy: EngineControlPolicy,
-    /// Automated and pass-local private controls refuse manual writes.
+    /// Automated controls refuse manual writes, as does a private control
+    /// with no authored Machine.
     pub manual_locked: bool,
     pub resolution: String,
     pub value: f64,
@@ -294,6 +338,8 @@ impl ProjectDocument {
                 return Err(binding_error(&id, "more than one eligible owner"));
             }
         }
+        let sites = data.score.machine_sites(&self.identities);
+        let mut machines = HashMap::new();
         let mut channels = HashSet::new();
         let mut controls = Vec::with_capacity(playback.parameters.len());
         for playback in &playback.parameters {
@@ -313,13 +359,33 @@ impl ProjectDocument {
                         "private binding conflicts with an authored owner",
                     ));
                 }
-                EngineControl::bind_private(
+                let mut control = EngineControl::bind_private(
                     playback,
                     private.bounds,
                     &private.resolution,
                     &clock,
                     (data.render_start, data.render_end),
-                )?
+                )?;
+                // Voices from Pattern sources have no authored editor and
+                // stay as compiled.
+                if let Some(voice) = private.voice
+                    && let Some(site) = sites
+                        .iter()
+                        .find(|site| site.compiled(voice.machine, voice.placement))
+                {
+                    // Only the Machine's own automation locks the channel.
+                    control.manual_locked = playback.automation_enabled;
+                    machines.insert(
+                        id.clone(),
+                        MachineChannel {
+                            source: site.source.clone(),
+                            placement: site.placement,
+                            parameter: private.parameter.clone(),
+                            envelope: voice.envelope,
+                        },
+                    );
+                }
+                control
             } else {
                 let parameter = owners.remove(id).ok_or_else(|| {
                     binding_error(id, "no unique authored owner for the compiled binding")
@@ -353,6 +419,7 @@ impl ProjectDocument {
             source_state: self.history_state.clone(),
             track_recordings: Default::default(),
             live_only: false,
+            machines: Arc::new(machines),
         })
     }
 
@@ -471,6 +538,7 @@ impl ProjectDocument {
             source_state: self.history_state.clone(),
             track_recordings: Default::default(),
             live_only: true,
+            machines: Default::default(),
         })
     }
 }
@@ -739,9 +807,6 @@ fn project_curve(
     let first_future = authored.partition_point(|p| p.0 <= start);
     if first_future == authored.len() {
         return Ok(None);
-    }
-    if first_future == 0 && quantized {
-        return Err("quantized automation has no authored start value");
     }
     let mut last = authored.len();
     if end > start {

@@ -1,5 +1,5 @@
 pub(super) mod editing;
-mod envelope;
+pub(in crate::project) mod envelope;
 mod library;
 pub(super) mod machine_controls;
 use super::blue_x7::{BLUE_X7, BlueX7};
@@ -37,11 +37,13 @@ impl Arrangement {
         id: String,
         instrument: GenericInstrument,
         track: Option<String>,
+        voice: Option<VoiceSite>,
     ) {
         self.0.push(Assignment {
             id,
             enabled: true,
             private: true,
+            voice,
             track,
             instrument,
         });
@@ -51,6 +53,7 @@ impl Arrangement {
             id: id.to_string(),
             enabled: true,
             private: false,
+            voice: None,
             track: Some(track.into()),
             instrument: instrument.clone(),
         });
@@ -75,6 +78,15 @@ impl Arrangement {
     }
 }
 
+/// The authored origin of a private voice. The addresses name score objects
+/// and are only compared against the score that was just rendered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::project) struct VoiceSite {
+    pub machine: usize,
+    pub placement: usize,
+    pub envelope: Option<envelope::Envelope>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Assignment {
     pub id: String,
@@ -82,6 +94,7 @@ pub(super) struct Assignment {
     pub instrument: GenericInstrument,
     // Render-only assignments are appended to a disposable arrangement.
     pub private: bool,
+    pub voice: Option<VoiceSite>,
     pub track: Option<String>,
 }
 
@@ -149,6 +162,7 @@ impl Assignment {
             id,
             enabled,
             private: false,
+            voice: None,
             track: None,
             instrument: GenericInstrument::read(embedded, warnings, prefix)?,
         })

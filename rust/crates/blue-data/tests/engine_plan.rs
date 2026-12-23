@@ -527,7 +527,11 @@ fn machine_private_controls_bind_the_prepared_pass_and_stay_out_of_live_writes()
     for control in [automated, fixed] {
         assert_eq!((control.min, control.max), (0., 1.));
         assert_eq!(control.policy, EngineControlPolicy::NextNote);
-        assert!(control.manual_locked);
+        // A placement's channel follows its own knob once no curve holds it.
+        assert_eq!(
+            control.manual_locked,
+            control.parameter_id == format!("{collision}_")
+        );
         assert!(matches!(
             plan.manual_preview(&doc, &control.owner, &control.parameter_id, 0.5),
             Err(LiveControlError::Unsupported),
@@ -563,12 +567,52 @@ fn machine_private_controls_bind_the_prepared_pass_and_stay_out_of_live_writes()
         .unwrap();
     assert_eq!(quantized.controls[public_count].resolution, "0.2500");
     assert!(quantized.controls[public_count].automation.is_some());
-    let refused = load(&xml.replace(&linear, &delayed))
+    // A quantized curve that begins later holds its first value until then.
+    let later = load(&xml.replace(&linear, &delayed))
         .to_realtime_engine_plan()
-        .unwrap_err();
+        .unwrap();
+    let control = &later.controls[public_count];
+    let points = &control.automation.as_ref().unwrap().points;
+    assert_eq!(points[0], (0., control.value));
     assert!(
-        refused
-            .message
-            .contains("quantized automation has no authored start value")
+        points[1].0 > 0. && points[1].1 == control.value,
+        "{points:?}"
     );
+}
+
+/// Electron seeds time zero with the value at the render start, so a line
+/// that begins later is playable, quantized or not.
+#[test]
+fn a_quantized_line_may_begin_after_the_render_start() {
+    let xml = automate(
+        r#"<linePoint x="1" y="-6"/><linePoint x="2" y="-6"/><linePoint x="4" y="-18"/>"#,
+        "0.250",
+        "LINEAR",
+    );
+    let plan = load(&xml).to_realtime_engine_plan().unwrap();
+    let control = gain(&plan.controls);
+    let points = &control.automation.as_ref().unwrap().points;
+    assert_eq!(points[..2], [(0., control.value), (1., -6.)]);
+}
+
+/// Between time zero and its first point a line extends its first segment
+/// backwards. A later render start takes that value and ramps to the point, as
+/// Electron does.
+#[test]
+fn a_quantized_line_ramps_from_its_extrapolated_start() {
+    let xml = automate(
+        r#"<linePoint x="1" y="-8"/><linePoint x="2" y="-10"/>"#,
+        "0.250",
+        "LINEAR",
+    );
+    let xml = range(&xml, "<renderStartTime>0.5</renderStartTime>");
+    let plan = load(&xml).to_realtime_engine_plan().unwrap();
+    let control = gain(&plan.controls);
+    assert!(
+        control.value > -7.25 && control.value < -6.5,
+        "{}",
+        control.value
+    );
+    let points = &control.automation.as_ref().unwrap().points;
+    assert_eq!(points, &[(0., control.value), (0.5, -8.), (1.5, -10.)]);
 }

@@ -106,10 +106,7 @@ impl Drag {
         if matches!(self.sounding, Sounding::Unavailable) {
             return;
         }
-        if surface.source.is_definition()
-            || surface.source.is_machine()
-            || !surface.project.read(cx).can_set_range(cx)
-        {
+        if surface.source.is_definition() || !surface.project.read(cx).can_set_range(cx) {
             self.sounding = Sounding::Unavailable;
             return;
         }

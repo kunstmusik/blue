@@ -1509,3 +1509,23 @@ Three rounds of independent Opus 5.6 review found seven, seven and one defects. 
 Remaining limits: on a routed pass an unmute does not wait behind a level that the engine declined. An effect that fails while performing, after its init passed, can still end the sound. The scan for opcodes that must not run twice does not follow `#include` or global macros. `parked_project_audio_yields_and_rearms_only_for_a_current_audition` fails in some runs because the test requests an audition before or after the first published state. No control changed appearance, so no screenshots were taken. Physical output, Linux and Windows remain open.
 
 `pnpm rust:ui:verify` passed 1,378 tests with 87 ignored. `pnpm rust:verify` passed its 1,149 tests and stopped at the generation manifest until the TimewaveCanon digests were updated; that stage and all later ones then passed separately. After the last correction the `blue-data` suite passed 988 tests, clippy was clean and 58 opt-in engine tests passed. Two opt-in tests failed for lack of an older engine and a Blue Java JAR. `pnpm test:governance` passed 25 tests. `pnpm test` passed, including 7,894 `blue-app` and 4,029 `blue-data` tests. `pnpm lint` fails on formatting of files that this change did not touch, and its other stages passed separately.
+
+## Live Machine controls and automation
+
+`expand-machine-and-sound-automation` gives Machines the live controls of other instruments in ordinary Play. Values, previews, presets, undo, redo and curves reach every sounding placement of the edited Machine. Electron does this only in Project Audio, so ordinary Play is an intentional difference requested by the project owner. Edits to Machine code, UDOs, layout, language and output mode keep playing and are heard on the next Play. Adding, moving or deleting an object still stops playback.
+
+Opt-in Blue Engine tests with paced null audio measured one held Machine note beside an independent copy, which stayed at 0.0424 throughout:
+
+| Edit                                         | RMS after each step                    |
+| -------------------------------------------- | -------------------------------------- |
+| Start, knob, knob, undo, preset              | 0.0424, 0.0849, 0.1273, 0.0849, 0.0424 |
+| Curve added, edited, removed, knob           | 0.1697, 0.1061, 0.0424, 0.1273         |
+| Refused curve, performed knob, curve removed | 0.0424, 0.0424, 0.1273                 |
+
+The Sound Automation editor was compared with `SoundAutomationPanel.tsx` at `fff17d9bf` using the same three curves, idle and at phase 0.4 (Electron component in Chromium at 800 by 320, GPUI in a 1300 by 920 window, dark theme, 100% zoom). Line order, colors, selected and background widths and cursor position match. The comparison corrected the selected line's width and kept the cursor out of the ruler. GPUI keeps its parameter menu, Enabled box and points field instead of Electron's Edit dialog.
+
+Limits: powered Project Audio plays live input only, so it has no sounding Machine. GPUI refuses Instances of an Audio Machine with controls, so linked placements were tested on the plan and not as audio. A project does not compile with a Machine that has controls in a pattern row, or with a repeated Both Machine that has controls. A curve that a placement cannot play is saved with a message that says so. Each commit rebuilds the control list of every Machine; the cost on very large Scores was not measured.
+
+Five rounds of independent Opus 5.6 review found a curve shape edit that was lost without a notice, a knob that stayed silent after a refused curve was removed, a Machine toggle that stopped playback, notes missing from render ranges and an audio sibling silenced by one of the fixes. All were fixed with tests that fail without the fix, and the last round had no findings.
+
+`pnpm rust:ui:verify` passed 1,387 tests with 89 ignored. `pnpm rust:verify` passed its 1,169 tests and then exceeded the comparison tool's output limit because of the new cases. With a larger limit, the full comparison and every later stage passed separately. 59 opt-in engine tests passed. Two fail without an older engine and a Blue Java JAR, and `parked_project_audio_yields_and_rearms_only_for_a_current_audition` failed in the full run because of its known race. `pnpm test:governance` passed. No dependency, asset or C++ source changed.

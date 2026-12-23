@@ -26,13 +26,20 @@ struct AudioEnvelope {
 #[derive(Clone)]
 enum PlacedEnvelope {
     Audio(AudioEnvelope),
-    Zak { onset: Option<f64> },
+    /// A Both Machine's note for its own instrument, which the render window
+    /// cuts. Its curves, if any, come from the envelope the voice's notes
+    /// share, and their own onsets are unaffected by it.
+    Group(Option<AudioEnvelope>),
+    Zak {
+        onset: Option<f64>,
+    },
 }
 
 impl PlacedEnvelope {
     fn onset(&self) -> Option<f64> {
         match self {
             Self::Audio(envelope) => Some(envelope.onset),
+            Self::Group(_) => None,
             Self::Zak { onset } => *onset,
         }
     }
@@ -75,11 +82,19 @@ impl Note {
         {
             *onset = None;
         }
-        self.place_start(start);
+        // Moving one note of a voice does not move the span the voice shares.
+        if matches!(self.envelope, Some(PlacedEnvelope::Group(_))) {
+            self.start = start;
+            self.p2 = None;
+        } else {
+            self.place_start(start);
+        }
     }
 
     fn place_start(&mut self, start: f64) {
-        if let Some(PlacedEnvelope::Audio(envelope)) = &mut self.envelope {
+        if let Some(PlacedEnvelope::Audio(envelope) | PlacedEnvelope::Group(Some(envelope))) =
+            &mut self.envelope
+        {
             // Match Note.setStartTime's operation order. Rounding here
             // affects which side of a step the next interpolation sees.
             envelope.origin = envelope.origin + start - self.start;
@@ -492,7 +507,16 @@ impl Chain {
                 let value = numeric(&text)
                     .ok_or_else(|| CompileError::new(PATH, "Invalid processor value."))?;
                 match field {
-                    1 => n.instrument = text,
+                    1 => {
+                        // A note sent to another instrument leaves its Machine
+                        // voice at once, whichever parent sends it.
+                        if matches!(n.envelope, Some(PlacedEnvelope::Group(_)))
+                            && instrument_id(&text) != instrument_id(&n.instrument)
+                        {
+                            n.envelope = None;
+                        }
+                        n.instrument = text;
+                    }
                     2 => {
                         n.set_start(value);
                         n.p2 = Some(text);
@@ -518,7 +542,7 @@ impl Chain {
 }
 
 use super::{Group, SoundLayer};
-use crate::project::instrument::{Arrangement, GenericInstrument};
+use crate::project::instrument::{Arrangement, GenericInstrument, VoiceSite, envelope::Envelope};
 use std::borrow::Cow;
 
 // Allocate private voices only as audible placements are visited. All state
@@ -549,7 +573,23 @@ struct Generation<'a, 'h> {
     sample_rate: f64,
     track: Option<String>,
     track_instrument: Option<String>,
-    private: Vec<(String, GenericInstrument, Option<String>)>,
+    /// The outermost Instance being expanded, which places its Machines.
+    instance: Option<usize>,
+    /// Inside a repeated object or a pattern row.
+    repeated: bool,
+    private: Vec<PrivateVoice>,
+}
+
+struct PrivateVoice {
+    /// A Both Machine's, which plays only while one of its notes does.
+    both: bool,
+    /// Whether a curve may be placed over its notes.
+    placeable: bool,
+    id: String,
+    template: GenericInstrument,
+    track: Option<String>,
+    /// Set for the voice of an authored Machine.
+    site: Option<VoiceSite>,
 }
 impl<'a, 'h> Generation<'a, 'h> {
     fn standalone(session: &'a mut Session<'h>) -> Self {
@@ -572,6 +612,8 @@ impl<'a, 'h> Generation<'a, 'h> {
             sample_rate: 0.,
             track: None,
             track_instrument: None,
+            instance: None,
+            repeated: false,
             private: vec![],
         }
     }
@@ -606,13 +648,21 @@ impl<'a, 'h> Generation<'a, 'h> {
             })?;
         Ok(template.clone())
     }
-    fn reserve(&mut self, template: &GenericInstrument) -> Result<String, CompileError> {
-        if !template.parameters().is_empty() {
-            return Err(CompileError::new(
-                PATH,
-                "Machine parameter bindings require Audio output.",
-            ));
+    // Beats the curves of `template` are placed over. Its points count against
+    // one budget for the compilation.
+    fn charge_envelope(&mut self, template: &GenericInstrument) -> Result<(), CompileError> {
+        for p in template.parameters() {
+            self.envelope_points = self
+                .envelope_points
+                .checked_sub(p.automation.points.len() + 2)
+                .ok_or_else(|| {
+                    CompileError::new(PATH, "Machine automation exceeds the point limit.")
+                })?;
         }
+        Ok(())
+    }
+
+    fn reserve(&mut self, template: &GenericInstrument) -> Result<String, CompileError> {
         let copy = self.copy_voice(template)?;
         self.reserve_voice(copy)
     }
@@ -622,21 +672,23 @@ impl<'a, 'h> Generation<'a, 'h> {
             return self.reserve(template);
         }
         if !self.envelope_allowed {
-            return Err(CompileError::new(
-                PATH,
-                "Machine automation requires an untransformed audio placement.",
-            ));
+            return Err(untransformed_audio());
         }
-        for p in template.parameters() {
-            self.envelope_points = self
-                .envelope_points
-                .checked_sub(p.automation.points.len() + 2)
-                .ok_or_else(|| {
-                    CompileError::new(PATH, "Machine automation exceeds the point limit.")
-                })?;
+        self.charge_envelope(template)?;
+        self.reserve(template)
+    }
+
+    /// Record that the voice reserved last belongs to this Machine object.
+    fn own(&mut self, object: &Object) {
+        let machine = std::ptr::from_ref(object).addr();
+        if let Some(voice) = self.private.last_mut() {
+            voice.both = matches!(&object.content, Content::Machine(m) if m.output == "BOTH");
+            voice.site = Some(VoiceSite {
+                machine,
+                placement: self.instance.unwrap_or(machine),
+                envelope: None,
+            });
         }
-        let voice = self.copy_voice(template)?;
-        self.reserve_voice(voice)
     }
 
     fn reserve_voice(&mut self, template: GenericInstrument) -> Result<String, CompileError> {
@@ -651,10 +703,23 @@ impl<'a, 'h> Generation<'a, 'h> {
                 "Machine private voices require a nonempty body without always-on helpers.",
             ));
         }
-        self.private
-            .push((id.to_string(), template, self.track.clone()));
+        self.private.push(PrivateVoice {
+            both: false,
+            placeable: true,
+            id: id.to_string(),
+            template,
+            track: self.track.clone(),
+            site: None,
+        });
         Ok(id.to_string())
     }
+}
+
+fn untransformed_audio() -> CompileError {
+    CompileError::new(
+        PATH,
+        "Machine automation requires an untransformed audio placement.",
+    )
 }
 
 fn external_runtime_required(object: &Object) -> CompileError {
@@ -804,7 +869,7 @@ fn score_object_test_notes(
     let mut generation = Generation {
         next: Some(1),
         lines: render_lines::LineResources::new(Some(crate::project::TableNumbers::empty())),
-        envelope_allowed: matches!(&object.content, Content::Machine(machine) if machine.output == "AUDIO"),
+        envelope_allowed: matches!(&object.content, Content::Machine(machine) if machine.output != "SCORE"),
         ..Generation::standalone(session)
     };
     let notes = score.generate(object, 0., -1., None, &mut generation)?;
@@ -941,7 +1006,9 @@ impl Score {
                         // only to a render-local object, preserving authored XML.
                         let mut source = row.object.clone();
                         source.basic.start.beats = 0.;
+                        generation.repeated = true;
                         let events = self.generate(&source, -1., -1., None, &mut generation)?;
+                        generation.repeated = false;
                         for (i, step) in row.steps.bytes().enumerate().skip(first) {
                             if step != b'1' {
                                 continue;
@@ -987,31 +1054,137 @@ impl Score {
             stretch_tables: generation.stretch_tables,
             ..Default::default()
         };
-        for note in notes {
-            if let Some(PlacedEnvelope::Audio(envelope)) = &note.envelope {
-                let (_, voice, _) = &mut generation.private[envelope.voice];
-                voice.place_envelope(
-                    envelope.origin + start,
-                    envelope.length,
-                    envelope.onset,
-                    envelope.finish,
-                )?;
+        let mut groups = std::collections::BTreeMap::<usize, Envelope>::new();
+        let mut sounding = std::collections::HashSet::new();
+        for mut note in notes {
+            // Electron cuts a Both Machine's notes to the render range.
+            if matches!(note.envelope, Some(PlacedEnvelope::Group(_))) {
+                if note.start + note.duration <= 0. || end > start && note.start >= end - start {
+                    continue;
+                }
+                if note.start < 0. {
+                    note.duration = finite(note.duration + note.start)?;
+                    note.start = 0.;
+                }
+                if end > start {
+                    note.duration = note.duration.min(finite(end - start - note.start)?);
+                }
             }
-            output.duration = output.duration.max(finite(note.start + note.duration)?);
+            sounding.insert(instrument_id(&note.instrument).to_owned());
+            let finish = finite(note.start + note.duration)?;
+            match &note.envelope {
+                Some(PlacedEnvelope::Audio(envelope)) => {
+                    let voice = &mut generation.private[envelope.voice];
+                    let placed = Envelope {
+                        origin: envelope.origin + start,
+                        length: envelope.length,
+                        start: envelope.onset,
+                        end: envelope.finish,
+                    };
+                    voice.template.place_envelope(placed)?;
+                    if let Some(site) = &mut voice.site {
+                        site.envelope = Some(placed);
+                    }
+                }
+                Some(PlacedEnvelope::Group(Some(envelope))) => {
+                    let onset = (note.start + start).max(start);
+                    let until = finite(finish + start)?;
+                    groups
+                        .entry(envelope.voice)
+                        .and_modify(|group| {
+                            group.start = group.start.min(onset);
+                            group.end = group.end.max(until);
+                        })
+                        .or_insert(Envelope {
+                            origin: envelope.origin + start,
+                            length: envelope.length,
+                            start: onset,
+                            end: until,
+                        });
+                }
+                _ => {}
+            }
+            output.duration = output.duration.max(finish);
             output.lines.push(note.score_text());
         }
+        for (voice, envelope) in groups {
+            // A voice whose notes all miss the window is dropped below.
+            if envelope.end > envelope.start {
+                let voice = &mut generation.private[voice];
+                voice.template.place_envelope(envelope)?;
+                if let Some(site) = &mut voice.site {
+                    site.envelope = voice.placeable.then_some(envelope);
+                }
+            }
+        }
+        // Electron creates no instrument for notes that all miss the window.
+        generation
+            .private
+            .retain(|voice| !voice.both || sounding.contains(&voice.id));
         if let Some(arrangement) = arrangement {
             // Blue registers ordinary helpers as they are encountered and
             // appends Machine builders during finalization, retaining the
             // numbers reserved at the original placement.
             generation
                 .private
-                .sort_by_key(|(_, voice, _)| voice.has_widgets());
-            for (id, template, track) in generation.private {
-                arrangement.to_mut().append_private(id, template, track);
+                .sort_by_key(|voice| voice.template.has_widgets());
+            for voice in generation.private {
+                arrangement.to_mut().append_private(
+                    voice.id,
+                    voice.template,
+                    voice.track,
+                    voice.site,
+                );
             }
         }
         Ok(output)
+    }
+
+    /// Whether a Both Machine is here or inside. With `uncut`, only where
+    /// time behavior None lets its notes outlast this placement.
+    fn holds_both(&self, object: &Object, uncut: bool, depth: usize) -> bool {
+        if uncut && object.basic.behavior != TimeBehavior::None || depth > 64 {
+            return false;
+        }
+        match &object.content {
+            Content::Machine(machine) => machine.output == "BOTH",
+            Content::Instance(id) => self
+                .library
+                .iter()
+                .any(|(key, source)| key == id && self.holds_both(source, uncut, depth + 1)),
+            Content::Poly(poly) => poly
+                .layers
+                .iter()
+                .flat_map(|layer| &layer.objects)
+                .any(|child| self.holds_both(child, uncut, depth + 1)),
+            _ => false,
+        }
+    }
+
+    /// Whether to generate all of a normalized source, as Electron does for one
+    /// with a Both Machine, so that its origin is the same at any render start.
+    /// Audio is cut to the render range as it is generated, so a source that
+    /// holds some keeps its clipped window.
+    fn whole_source(&self, object: &Object) -> bool {
+        self.holds_both(object, false, 0) && !self.holds_audio(object, 0)
+    }
+
+    fn holds_audio(&self, object: &Object, depth: usize) -> bool {
+        match &object.content {
+            _ if depth > 64 => true,
+            Content::Audio { .. } | Content::Frozen { .. } => true,
+            Content::Machine(machine) => machine.output == "AUDIO",
+            Content::Instance(id) => self
+                .library
+                .iter()
+                .any(|(key, source)| key == id && self.holds_audio(source, depth + 1)),
+            Content::Poly(poly) => poly
+                .layers
+                .iter()
+                .flat_map(|layer| &layer.objects)
+                .any(|child| self.holds_audio(child, depth + 1)),
+            _ => false,
+        }
     }
 
     fn layer_notes(
@@ -1050,7 +1223,9 @@ impl Score {
                 Content::Poly(poly) => poly.audition.render_end.unwrap_or(natural_end),
                 _ => natural_end,
             };
-            if placement_end <= left || (right > left && at >= right) {
+            if placement_end <= left && !self.holds_both(child, true, 0)
+                || (right > left && at >= right)
+            {
                 continue;
             }
             if let Some(lines) = self.line_source(child)? {
@@ -1270,6 +1445,11 @@ impl Score {
         // Machine curves are in absolute beats. Do not publish a partial
         // envelope if a later transform can move or duplicate its owner.
         let previous = generation.envelope_allowed;
+        let repeated = generation.repeated;
+        generation.repeated |= matches!(
+            object.basic.behavior,
+            TimeBehavior::Repeat | TimeBehavior::RepeatClassic
+        );
         let zak_window = generation.lines.absolute_zak;
         generation.lines.absolute_zak &= start >= 0.;
         generation.envelope_allowed &= start >= 0.
@@ -1282,6 +1462,7 @@ impl Score {
             };
         let result = self.generate_object(object, start, end, global_solo, generation);
         generation.envelope_allowed = previous;
+        generation.repeated = repeated;
         generation.lines.absolute_zak = zak_window;
         result
     }
@@ -1458,7 +1639,11 @@ impl Score {
                         finish,
                     })),
                     private_instrument_target: true,
-                    instrument: generation.reserve_audio(&m.template)?,
+                    instrument: {
+                        let id = generation.reserve_audio(&m.template)?;
+                        generation.own(object);
+                        id
+                    },
                     start: placed,
                     duration,
                     p2: None,
@@ -1482,6 +1667,10 @@ impl Score {
                         note.private_instrument_target = true;
                         if machine_id.is_none() {
                             machine_id = Some(generation.reserve(&m.template)?);
+                            generation.own(object);
+                        }
+                        if m.output == "BOTH" {
+                            note.envelope = Some(PlacedEnvelope::Group(None));
                         }
                         note.instrument = note.instrument.replacen(
                             "<MACHINE_ID>",
@@ -1571,7 +1760,17 @@ impl Score {
                 generation.lines.absolute_zak = false;
                 generation.beat_origin =
                     finite(origin + timing.start.beats - target.1.basic.start.beats)?;
-                let mut notes = self.generate(&target.1, start, end, None, generation)?;
+                let instance = generation.instance;
+                generation
+                    .instance
+                    .get_or_insert_with(|| std::ptr::from_ref(object).addr());
+                let (from, until) = if self.whole_source(&target.1) {
+                    (0., -1.)
+                } else {
+                    (start, end)
+                };
+                let mut notes = self.generate(&target.1, from, until, None, generation)?;
+                generation.instance = instance;
                 generation.beat_origin = origin;
                 normalize(&mut notes)?;
                 notes
@@ -1621,7 +1820,8 @@ impl Score {
                 length_override = group.audition.source_span;
                 // The render window is in transformed beats. Apply it after
                 // generating the retained children in their original clock.
-                let (source_start, source_end) = if length_override.is_some() {
+                let whole = transformed && self.whole_source(object);
+                let (source_start, source_end) = if length_override.is_some() || whole {
                     (0., -1.)
                 } else {
                     (start, end)
@@ -1639,9 +1839,11 @@ impl Score {
             }
         };
         timing.chain.apply(&mut notes, generation, true)?;
-        if let Some(id) = machine_id
+        if let Some(id) = machine_id.as_ref()
             && timing.behavior != TimeBehavior::None
-            && notes.iter().any(|n| instrument_id(&n.instrument) == id)
+            && notes
+                .iter()
+                .any(|n| instrument_id(&n.instrument) == id.as_str())
             && !notes.iter().any(|n| n.start + n.duration > 0.)
         {
             return Err(CompileError::new(
@@ -1649,8 +1851,52 @@ impl Score {
                 "Machine private envelope requires a positive source span.",
             ));
         }
+        // A Both Machine's curves span its placement.
+        let mut voice_span = None;
+        if let Some(id) = machine_id.as_ref()
+            && let Content::Machine(m) = &object.content
+            && !m.template.parameters().is_empty()
+        {
+            let automated = (m.template.parameters().iter())
+                .any(|p| p.automation.enabled && !p.automation.points.is_empty());
+            // Electron gives each repetition its own instrument.
+            if generation.repeated {
+                return Err(CompileError::new(
+                    PATH,
+                    "A Machine with Both output and controls isn't supported in a repeated placement or pattern row.",
+                ));
+            }
+            if automated && !generation.envelope_allowed {
+                return Err(untransformed_audio());
+            }
+            generation.charge_envelope(&m.template)?;
+            voice_span = Some((id.clone(), timing.duration.beats));
+        }
+        if let Some((id, length)) = voice_span {
+            let voice = generation.private.iter().position(|voice| voice.id == id);
+            if let Some(voice) = voice {
+                // A live curve could not be placed where compiling refuses one.
+                generation.private[voice].placeable = generation.envelope_allowed;
+            }
+            for n in &mut notes {
+                if let Some(voice) = voice
+                    && instrument_id(&n.instrument) == id.as_str()
+                {
+                    n.envelope = Some(PlacedEnvelope::Group(Some(AudioEnvelope {
+                        voice,
+                        origin: 0.,
+                        length,
+                        onset: 0.,
+                        finish: 0.,
+                    })));
+                }
+            }
+        }
         transform(&mut notes, timing, length_override, &mut generation.fields)?;
-        if matches!(object.content, Content::Poly(_)) && end > start {
+        if matches!(object.content, Content::Poly(_))
+            && end > start
+            && (timing.behavior == TimeBehavior::None || !self.whole_source(object))
+        {
             notes.retain(|n| {
                 n.envelope
                     .as_ref()
@@ -1683,7 +1929,9 @@ fn rebase(local: &mut Vec<Note>, start: f64) -> Result<(), CompileError> {
         }
     }
     if start > 0. {
-        local.retain(|n| n.start >= 0.);
+        // A Both Machine's notes are cut only after every processor, so one
+        // that is already sounding stays until then.
+        local.retain(|n| n.start >= 0. || matches!(n.envelope, Some(PlacedEnvelope::Group(_))));
     }
     Ok(())
 }

@@ -232,6 +232,19 @@ pub(super) fn process_notes(
     if notes.len() > MAX_REPEAT_EVENTS {
         return Err(error("Too many input notes.".into()));
     }
+    // The host sees only text. A Machine voice has an instrument ID of its
+    // own, so its notes are marked again by the ID they come back with. An ID
+    // shared with ordinary notes stays ordinary.
+    let mut marks = std::collections::HashMap::<String, (Option<PlacedEnvelope>, bool)>::new();
+    for note in notes.iter() {
+        let mark = marks
+            .entry(instrument_id(&note.instrument).to_owned())
+            .or_insert((None, true));
+        if let Some(envelope @ PlacedEnvelope::Group(_)) = &note.envelope {
+            mark.0 = Some(envelope.clone());
+        }
+        mark.1 &= note.private_instrument_target;
+    }
     let input = notes
         .drain(..)
         .map(|note| {
@@ -283,9 +296,13 @@ pub(super) fn process_notes(
         {
             return Err(invalid());
         }
+        let (envelope, private_instrument_target) = marks
+            .get(instrument_id(&instrument))
+            .cloned()
+            .unwrap_or_default();
         notes.push(Note {
-            envelope: None,
-            private_instrument_target: false,
+            envelope,
+            private_instrument_target,
             instrument,
             p2: Some(p2),
             p3,

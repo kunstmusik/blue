@@ -1,5 +1,5 @@
 //! A Machine's controls read the authenticated placement on the project clock.
-//! This view never writes arrangement automation or sends live channel updates.
+//! Its edits change the Machine; playback reconciles them from the project.
 use super::{Binding, BsbSurface, Source, layout::Placed};
 use crate::workbench::{
     Playback,
@@ -165,6 +165,30 @@ impl BsbSurface {
         }
         let binding = self.binding.as_ref()?;
         self.machine_preview(self.machine_phase(binding, cx))
+    }
+
+    /// The playback position within a placement, only while this placement
+    /// follows the project clock and playback is inside it.
+    pub(in crate::workbench) fn machine_cursor(&self, target: &str, cx: &App) -> Option<f64> {
+        let project = self.project.read(cx);
+        let transport = project.transport()?;
+        let (start, end) = self.document(cx)?.machine_timeline_range(target)?;
+        let owner = self.owner.upgrade()?;
+        let owner = owner.read(cx);
+        if !matches!(&owner.playback, Playback::Project(project) if project == &self.project)
+            || !owner.player.read(cx).active()
+        {
+            return None;
+        }
+        let clock = owner.machine_playhead_clock(target, cx);
+        if matches!(clock, PlayheadClock::Idle) {
+            return None;
+        }
+        let (beat, _) = display_position(transport, transport.patch.range.start, clock);
+        let start = transport.project_seconds_at(start);
+        let phase = (transport.project_seconds_at(beat) - start)
+            / (transport.project_seconds_at(end) - start);
+        (0. ..=1.).contains(&phase).then_some(phase)
     }
 
     pub(super) fn machine_phase(&self, binding: &Binding, cx: &App) -> Option<f64> {

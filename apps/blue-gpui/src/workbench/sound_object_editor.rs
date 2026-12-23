@@ -211,6 +211,7 @@ pub(crate) struct SoundObjectEditor {
     sequencer: Option<sequencers::State>,
     machine: Option<machine::State>,
     machine_surface: Entity<super::bsb::BsbSurface>,
+    painted_machine_cursor: Option<f64>,
     track_clip: Option<track_clip::State>,
     viewport: CodeViewport,
     host: AnyWindowHandle,
@@ -306,6 +307,13 @@ impl SoundObjectEditor {
         let machine_surface = cx.new(|cx| {
             super::bsb::BsbSurface::machine(project.clone(), owner, machine_editor, player, cx)
         });
+        cx.observe(player, |view, _, cx| {
+            // Against what is on screen, which other redraws also change.
+            if view.machine_cursor(cx) != view.painted_machine_cursor {
+                cx.notify();
+            }
+        })
+        .detach();
         let mut field_pending = false;
         cx.observe(&machine_surface, move |view, surface, cx| {
             let pending = surface.read(cx).pending_field(cx);
@@ -325,6 +333,7 @@ impl SoundObjectEditor {
             sequencer: None,
             machine: None,
             machine_surface,
+            painted_machine_cursor: None,
             track_clip: None,
             viewport: CodeViewport::default(),
             host: window.window_handle(),

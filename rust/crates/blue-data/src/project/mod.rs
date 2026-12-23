@@ -44,7 +44,8 @@ pub use csound_import::{CsoundImport, CsoundScoreImport, import_csd, import_orc_
 mod engine_plan;
 pub use engine_plan::{
     EngineAutomation, EngineAutomationValue, EngineControl, EngineControlPolicy, EngineCurve,
-    EngineLiveState, EngineLiveUpdate, EngineManualValue, EnginePlan, LiveControlError, StockScore,
+    EngineLiveState, EngineLiveUpdate, EngineManualValue, EnginePlan, LiveControlError,
+    MachineChannelOwner, StockScore,
 };
 mod format;
 mod host;

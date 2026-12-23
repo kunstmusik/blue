@@ -933,6 +933,22 @@ impl Player {
         Some((run.cancelled.clone(), self.elapsed().is_some()))
     }
 
+    /// A confirmed ordinary pass at `elapsed` seconds, without an engine.
+    #[cfg(test)]
+    pub(crate) fn set_test_pass(&mut self, elapsed: f64) {
+        self.server = Some(Run {
+            audition: None,
+            schedule: None,
+            launcher: None,
+            pause: None,
+            cancelled: Arc::default(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        self.set_test_elapsed(Some(elapsed));
+    }
+
     /// The transport bar also follows detached auditions. A private Machine
     /// may only write against an observed clock that includes this placement.
     pub(crate) fn machine_clock_active(&self, target: &str) -> bool {
@@ -942,8 +958,8 @@ impl Player {
         if let Some(audition) = &run.audition {
             return audition.targets.iter().any(|id| id == target) && self.elapsed().is_some();
         }
-        // The current shared launcher admits no Machine voices. Project
-        // Audio plays them through the ordinary Score pass.
+        // Only the ordinary Score pass sounds Machines. The shared launcher
+        // admits no Machine voices and Project Audio powers live input only.
         !self.clips_active() && self.elapsed().is_some()
     }
 

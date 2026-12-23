@@ -69,6 +69,8 @@ fn generation<'a, 'h>(session: &'a mut Session<'h>) -> Generation<'a, 'h> {
         sample_rate: 0.,
         track: None,
         track_instrument: None,
+        instance: None,
+        repeated: false,
         private: vec![],
     }
 }

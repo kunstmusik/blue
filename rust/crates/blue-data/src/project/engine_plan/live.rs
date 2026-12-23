@@ -7,6 +7,7 @@ use crate::project::{
     csd::{running_gates, uncompiled_switches},
     format::blue_number,
     mixer::Mixer,
+    score::machine::ownership::MachineSource,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -14,9 +15,12 @@ use std::{
     sync::Arc,
 };
 
+/// The parameter kind that marks a private Machine channel.
+const MACHINE: &str = "machine";
+
 mod automation;
-use automation::AutomationProjection;
 pub use automation::EngineAutomationValue;
+use automation::{AutomationProjection, Placement};
 
 #[derive(Clone, Debug)]
 pub struct EngineManualValue {
@@ -26,6 +30,8 @@ pub struct EngineManualValue {
     pub value: f64,
     /// A Mixer level. A declined one holds back gate openings.
     pub level: bool,
+    /// The Machine whose channels belong in one batch with this one.
+    pub machine: Option<String>,
     generation: Arc<()>,
 }
 
@@ -36,6 +42,9 @@ pub struct EngineLiveUpdate {
     pub gates: Option<Vec<u8>>,
     /// Why a changed value has no write on this pass, if any has none.
     pub deferred: Option<LiveControlError>,
+    /// Channels whose knob changed beneath an unchanged curve. It is silent
+    /// only if the pass really holds that curve, which the host knows.
+    pub curved: Vec<String>,
 }
 
 /// Small authored projection for a live candidate revision. No document,
@@ -52,7 +61,31 @@ pub struct EngineLiveState {
     /// Effects and Sends that are on and have no code in the pass.
     uncompiled: Vec<String>,
     routed_sends: Option<Arc<HashSet<String>>>,
+    machines: Arc<Machines>,
 }
+
+/// What a revision says about the Machines of its score.
+#[derive(Debug, Default)]
+struct Machines {
+    sounds: HashMap<MachineSource, MachineSound>,
+    /// The private channel IDs of a placed Machine, by its target and parameter.
+    channels: HashMap<(String, String), Vec<String>>,
+    /// The Machine that owns each private channel ID.
+    owners: HashMap<String, MachineSource>,
+}
+
+#[derive(Debug)]
+struct MachineSound {
+    /// Every audible setting of its parameters.
+    controls: Vec<ControlSound>,
+    score_text: Option<String>,
+    /// Some placement of it has no channel in the pass.
+    unheard: bool,
+}
+
+/// A parameter's ID, fixed value and enabled curve with its shape.
+type ControlSound = (String, f64, Option<CurveSound>);
+type CurveSound = (Vec<(f64, f64)>, &'static str, String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveControlError {
@@ -61,6 +94,8 @@ pub enum LiveControlError {
     BindingChanged,
     UnqualifiedAutomation,
     AutomationProjection(&'static str),
+    /// Compiling the project would refuse this curve too.
+    UnplayableCurve(&'static str),
     Unsupported,
     Automated,
     InvalidValue,
@@ -75,6 +110,9 @@ impl fmt::Display for LiveControlError {
             Self::BindingChanged => "The active engine binding has changed.",
             Self::UnqualifiedAutomation => "This parameter's update policy requires replay.",
             Self::AutomationProjection(reason) => reason,
+            Self::UnplayableCurve(reason) => {
+                return write!(f, "{} {reason}", Self::UNPLAYABLE);
+            }
             Self::Unsupported => "This control requires replay.",
             Self::Automated => "Automation owns this control.",
             Self::InvalidValue => "The control value is outside its compiled domain.",
@@ -84,6 +122,10 @@ impl fmt::Display for LiveControlError {
 }
 
 impl std::error::Error for LiveControlError {}
+
+impl LiveControlError {
+    pub const UNPLAYABLE: &str = "This curve can't be played for this placement.";
+}
 
 impl EnginePlan {
     /// Project authored values without compiling or running scripts. Callers
@@ -163,8 +205,8 @@ impl EnginePlan {
         let mut has_private_controls = false;
         for (binding, compiled) in self.controls.iter().zip(&self.playback.parameters) {
             if compiled.private.is_some() {
-                // Private score render instances belong to this pass. They
-                // are not writable from the current authored owner catalog.
+                // Private score render instances belong to this pass, and
+                // only their own Machine reaches them.
                 has_private_controls = true;
                 continue;
             }
@@ -186,7 +228,7 @@ impl EnginePlan {
             // A running pass keeps reading what it compiled, whatever has
             // been switched off since.
             let live = running || p.live;
-            automation.bind(binding, live);
+            automation.bind(binding, live, Placement::Score);
             // Every channel in the pass takes writes, however the Csound reads
             // it. The host tracks which channels a definition still holds.
             if live {
@@ -196,7 +238,11 @@ impl EnginePlan {
         if !running && !by_id.is_empty() {
             return Err(LiveControlError::BindingChanged);
         }
+        let mut parameters = parameters;
+        let machines =
+            self.machine_state(document, &mut parameters, &mut writable, &mut automation);
         Ok(EngineLiveState {
+            machines: Arc::new(machines),
             generation: self.binding_generation.clone(),
             revision: document.revision,
             parameters,
@@ -207,6 +253,112 @@ impl EnginePlan {
             uncompiled,
             routed_sends: None,
         })
+    }
+
+    /// Offer each private channel the current parameter of its Machine,
+    /// placed over that voice as compilation places it.
+    fn machine_state(
+        &self,
+        document: &ProjectDocument,
+        parameters: &mut Vec<AutomationParameter>,
+        writable: &mut HashMap<(String, String), EngineControl>,
+        automation: &mut AutomationProjection,
+    ) -> Machines {
+        let mut state = Machines::default();
+        let Some(project) = document.project() else {
+            return state;
+        };
+        let sites = project.score.machine_sites(&document.identities);
+        let heard: HashSet<_> = self
+            .machines
+            .values()
+            .map(|channel| (&channel.source, channel.placement))
+            .collect();
+        for site in &sites {
+            let sound = state
+                .sounds
+                .entry(site.source.clone())
+                .or_insert_with(|| MachineSound {
+                    controls: (site.template().parameters().iter())
+                        .map(|p| {
+                            let lane = &p.automation;
+                            (
+                                p.id.clone(),
+                                lane.fixed,
+                                lane.enabled.then(|| {
+                                    (
+                                        lane.points.clone(),
+                                        lane.curve_name(),
+                                        lane.resolution_text().into(),
+                                    )
+                                }),
+                            )
+                        })
+                        .collect(),
+                    score_text: site.score_text(),
+                    unheard: false,
+                });
+            sound.unheard |= !heard.contains(&(&site.source, site.placement));
+        }
+        let templates: HashMap<_, _> = sites.iter().map(|site| (&site.source, site)).collect();
+        for (binding, compiled) in self.controls.iter().zip(&self.playback.parameters) {
+            let Some(channel) = self.machines.get(&binding.parameter_id) else {
+                continue;
+            };
+            let Some(p) = templates.get(&channel.source).and_then(|site| {
+                (site.template().parameters().iter()).find(|p| p.id == channel.parameter)
+            }) else {
+                continue;
+            };
+            let bounds = p.control().bounds;
+            let mut lane = p.automation.clone();
+            let placement = match channel.envelope {
+                Some(envelope) if envelope.place(&mut lane).is_ok() => {
+                    Placement::Voice(envelope.start, envelope.end)
+                }
+                _ => Placement::Unplaced,
+            };
+            let id = binding.parameter_id.clone();
+            parameters.push(AutomationParameter {
+                owner: binding.owner.clone(),
+                owner_label: String::new(),
+                mixer_channel: None,
+                mixer_entry_index: None,
+                semantic_group: None,
+                path: vec![],
+                name: compiled.name.clone(),
+                label: compiled.name.clone(),
+                unit: String::new(),
+                min: bounds.0,
+                max: bounds.1,
+                id: id.clone(),
+                enabled: lane.enabled,
+                points: lane.points.clone(),
+                color: None,
+                resolution: lane.resolution_text().into(),
+                curve: lane.curve_name().into(),
+                fixed: lane.fixed,
+                manual: None,
+                eligible: true,
+                menu: false,
+                track: None,
+                kind: MACHINE.into(),
+                policy: "next-note".into(),
+                live: true,
+            });
+            automation.bind(binding, true, placement);
+            writable.insert((binding.owner.clone(), id.clone()), binding.clone());
+            state.owners.insert(id.clone(), channel.source.clone());
+            if let MachineSource::Placement(node) = channel.source {
+                let target = node.score_target_id(&self.document);
+                state
+                    .channels
+                    .entry((format!("placement:{target}"), channel.parameter.clone()))
+                    .or_default()
+                    .push(id);
+            }
+        }
+        state
     }
 
     /// Resolve a preview from current authored and sounding authorities. Hosts
@@ -260,7 +412,8 @@ impl EnginePlan {
                 if !Arc::ptr_eq(&self.binding_generation, &value.generation)
                     || binding.owner != value.owner
                     || binding.parameter_id != value.parameter_id
-                    || compiled.private.is_some()
+                    || (compiled.private.is_some()
+                        && !self.machines.contains_key(&binding.parameter_id))
                 {
                     return Err(LiveControlError::BindingChanged);
                 }
@@ -346,9 +499,28 @@ impl EngineLiveState {
         let parameter = self
             .parameters
             .iter()
-            .find(|p| p.owner == owner && p.id == parameter_id)
+            // A private channel is never reached by its own name.
+            .find(|p| p.owner == owner && p.id == parameter_id && p.kind != MACHINE)
             .ok_or(LiveControlError::Unsupported)?;
         self.value(parameter, value)
+    }
+
+    /// The writes of one authored control: one, or every channel of a Machine.
+    pub fn preview_values(
+        &self,
+        owner: &str,
+        parameter_id: &str,
+        value: f64,
+    ) -> Result<Vec<EngineManualValue>, LiveControlError> {
+        let key = (owner.to_owned(), parameter_id.to_owned());
+        let Some(channels) = self.machines.channels.get(&key) else {
+            return Ok(vec![self.manual_preview(owner, parameter_id, value)?]);
+        };
+        self.parameters
+            .iter()
+            .filter(|p| p.kind == MACHINE && channels.contains(&p.id))
+            .map(|p| self.value(p, value))
+            .collect()
     }
 
     /// Validate a transient preview value for a routed post-fader Send amount.
@@ -410,6 +582,10 @@ impl EngineLiveState {
             channel: binding.channel.clone(),
             value,
             level: parameter.kind == "mixer",
+            machine: (parameter.kind == MACHINE)
+                .then(|| self.machines.owners.get(&parameter.id))
+                .flatten()
+                .map(|source| format!("{source:?}")),
             generation: self.generation.clone(),
         })
     }
@@ -435,10 +611,25 @@ impl EngineLiveState {
         let mut held = after.clone();
         let mut values = vec![];
         let mut deferred = None;
+        let mut curved = vec![];
         for current in &mut held.parameters {
             let Some(&old) = before.get(&(current.owner.as_str(), current.id.as_str())) else {
                 continue;
             };
+            // A knob under a curve writes the curve. Its fallback stays
+            // unsaid, so that releasing the channel writes it.
+            if current.enabled && current.kind == MACHINE {
+                if (old.fixed, old.manual) != (current.fixed, current.manual)
+                    && automation::same_lane(old, current)
+                    && let Some(binding) = self
+                        .writable
+                        .get(&(current.owner.clone(), current.id.clone()))
+                {
+                    curved.push(binding.channel.clone());
+                }
+                (current.fixed, current.manual) = (old.fixed, old.manual);
+                continue;
+            }
             let value = current.manual.unwrap_or(current.fixed);
             if old.manual.unwrap_or(old.fixed) == value
                 || after
@@ -468,6 +659,15 @@ impl EngineLiveState {
                 }
             }
         }
+        // A Machine value with no channel waits for the next Play: Score text,
+        // and placements the pass never compiled.
+        for (source, now) in &after.machines.sounds {
+            if let Some(old) = self.machines.sounds.get(source)
+                && (old.score_text != now.score_text || now.unheard && old.controls != now.controls)
+            {
+                deferred = Some(LiveControlError::Unsupported);
+            }
+        }
         if after
             .uncompiled
             .iter()
@@ -488,6 +688,7 @@ impl EngineLiveState {
                 values,
                 gates,
                 deferred,
+                curved,
             },
             held,
         ))
@@ -519,6 +720,11 @@ fn ignore_live_fields(expected: &mut AutomationParameter, current: &AutomationPa
     expected.color = current.color;
     expected.live = current.live;
     expected.eligible = current.eligible;
+    // A Machine's curve is projected from the parameter as it now stands.
+    if current.kind == MACHINE {
+        expected.curve.clone_from(&current.curve);
+        expected.resolution.clone_from(&current.resolution);
+    }
 }
 
 fn check_manual_value(binding: &EngineControl, value: f64) -> Result<(), LiveControlError> {

@@ -98,7 +98,7 @@ function native() {
       execFileSync(fileURLToPath(path), [], {
         input: JSON.stringify(fixtures),
         encoding: 'utf8',
-        maxBuffer: 64 * 1024 * 1024,
+        maxBuffer: 256 * 1024 * 1024,
       }),
     );
   }

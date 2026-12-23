@@ -1,7 +1,7 @@
 //! Deliver an authored transaction whole. The inbox holds adjacent project
 //! edits, while this worker alone knows which definitions actually sound.
 use super::{Delivery, Queue, Write};
-use blue_data::project::{EngineAutomation, EngineAutomationValue, EnginePlan};
+use blue_data::project::{EngineAutomation, EngineAutomationValue, EnginePlan, LiveControlError};
 use blue_host::engine::{AutomationUpdate, DeliveryError};
 
 pub(super) type Group = std::collections::BTreeSet<String>;
@@ -62,6 +62,8 @@ impl Delivery {
                     let (owned, automation, value) = self.lane(plan, &next.channel);
                     owned != next.owned
                         || automation != next.automation.as_ref()
+                        || next.automation.is_some()
+                            && self.resolution(plan, &next.channel) != Some(&next.resolution)
                         || owned && value != next.value
                 });
                 match self.hand_over(plan, changes, send) {
@@ -75,14 +77,32 @@ impl Delivery {
             Ok(()) => self.deferred.retain(|g| !g.is_subset(&owners)),
             Err(reason) => {
                 fence(&mut self.deferred, owners);
+                // The next Play would refuse such a curve as well.
+                let when = if reason.starts_with(LiveControlError::UNPLAYABLE) {
+                    "It is saved."
+                } else {
+                    "It is saved and is heard on the next Play."
+                };
                 queue.lock().notice = Some(format!(
-                    "Automation edit at revision {revision} was deferred. It is saved and is heard on the next Play. {reason}"
+                    "Automation edit at revision {revision} was deferred. {when} {reason}"
                 ));
             }
         }
         // Released channels take their values only after the deletions.
         self.apply(plan, queue, self.committed.clone(), send)?;
         Ok(())
+    }
+
+    /// The resolution of a channel's definition, as last confirmed.
+    fn resolution<'a>(&'a self, plan: &'a EnginePlan, channel: &str) -> Option<&'a String> {
+        self.confirmed
+            .get(channel)
+            .map(|lane| &lane.resolution)
+            .or_else(|| {
+                (plan.controls.iter())
+                    .find(|control| control.channel == channel)
+                    .map(|control| &control.resolution)
+            })
     }
 
     /// Whether automation owns a channel, its installed curve and its value,

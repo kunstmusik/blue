@@ -676,6 +676,24 @@ impl BsbInterface {
     /// Resolve every scalar of a numeric gesture in widget order. An unbound,
     /// ambiguous, automated or nonnumeric component makes the edit ineligible.
     pub fn numeric_parameter_ids(&self, edit: &crate::project::BsbEdit) -> Option<Vec<&str>> {
+        self.value_bindings(edit)?
+            .into_iter()
+            .map(BsbBinding::manual_id)
+            .collect()
+    }
+
+    /// Whether a value edit only sets parameters, automated ones included.
+    pub(in crate::project) fn sets_parameters(&self, edit: &crate::project::BsbEdit) -> bool {
+        self.value_bindings(edit).is_some_and(|bindings| {
+            bindings.iter().all(|b| {
+                b.automation_allowed
+                    && b.parameter_id.is_some()
+                    && matches!(b.lock, None | Some(BsbBindingLock::Automated))
+            })
+        })
+    }
+
+    fn value_bindings(&self, edit: &crate::project::BsbEdit) -> Option<Vec<&BsbBinding>> {
         use crate::project::BsbEdit;
         let id = match edit {
             BsbEdit::SetValue { widget, .. }
@@ -705,7 +723,7 @@ impl BsbInterface {
             }
             _ => return None,
         };
-        bindings.into_iter().map(BsbBinding::manual_id).collect()
+        Some(bindings)
     }
 
     pub(in crate::project) fn matches_except_bound_values(mut self, mut other: Self) -> bool {

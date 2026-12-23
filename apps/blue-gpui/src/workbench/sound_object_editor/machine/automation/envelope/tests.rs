@@ -1,4 +1,7 @@
-use super::{MachineParameter, Plot, ScoreLinePoint, ensure_points, insert_point, move_point};
+use super::{
+    MachineParameter, PAINTED, Plot, ScoreLinePoint, background, ensure_points, insert_point,
+    move_point,
+};
 use crate::{
     test_support::{SINE, open_score},
     workbench::Playback,
@@ -219,4 +222,243 @@ fn envelope_edits_clamp_between_neighbors_and_sample_the_visible_curve() {
     assert_eq!(points[0], ScoreLinePoint { x: 0., y: 0.2 });
     move_point(&mut points, 3, ScoreLinePoint { x: 0., y: 0.8 });
     assert_eq!(points[3], ScoreLinePoint { x: 1., y: 0.8 });
+}
+
+#[gpui::test]
+fn machine_cursor_follows_only_the_placement_playback_is_inside(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, &fixture(), true);
+    view.update(|window, cx| {
+        window.activate_window();
+        let area = shell.read(cx).area.clone();
+        area.update(cx, |area, cx| {
+            area.set_dock_size(DockPlacement::Bottom, px(480.), window, cx)
+        });
+    });
+    view.run_until_parked();
+    let player = view.update(|_, cx| shell.read(cx).player.clone());
+    let at = |view: &mut VisualTestContext, seconds| {
+        view.update(|_, cx| {
+            player.update(cx, |player, cx| {
+                player.set_test_pass(seconds);
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+        view.debug_bounds("machine-automation-cursor")
+    };
+    for (block, inside, phase, outside) in [
+        ("timeline-block-0-0-0", 0.5, 0.25, 3.),
+        ("timeline-block-0-0-1", 5.5, 0.75, 1.),
+    ] {
+        click(&mut view, block);
+        click(&mut view, "machine-tab-automation");
+        let graph = view.debug_bounds("machine-automation-graph").unwrap();
+        let plot = view.update(|window, _| Plot::new(graph, window).unwrap());
+        let line = at(&mut view, inside).expect("cursor");
+        let expected = plot.area.left() + plot.area.size.width * phase;
+        assert!((line.left() - expected).abs() <= px(1.), "{line:?}");
+        // It spans the plot and leaves the ruler clear, as in Electron.
+        assert!((line.top() - plot.area.top()).abs() <= px(1.));
+        assert!((line.bottom() - plot.area.bottom()).abs() <= px(1.));
+        assert_eq!(at(&mut view, outside), None, "{block}");
+    }
+    view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.stop();
+            player.set_test_elapsed(Some(5.5));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds("machine-automation-cursor"), None);
+}
+
+#[gpui::test]
+fn a_cursor_drawn_while_paused_is_removed_on_stop(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, &fixture(), true);
+    view.update(|window, cx| {
+        window.activate_window();
+        let area = shell.read(cx).area.clone();
+        area.update(cx, |area, cx| {
+            area.set_dock_size(DockPlacement::Bottom, px(480.), window, cx)
+        });
+    });
+    view.run_until_parked();
+    let player = view.update(|_, cx| shell.read(cx).player.clone());
+    // The pass holds still before any graph is on screen.
+    view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.set_test_pass(5.5);
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    // Opening the graph, or choosing another Machine, draws the line without
+    // any word from the player.
+    for (block, tab) in [
+        ("timeline-block-0-0-0", false),
+        ("timeline-block-0-0-1", true),
+    ] {
+        click(&mut view, block);
+        click(&mut view, "machine-tab-automation");
+        assert_eq!(
+            view.debug_bounds("machine-automation-cursor").is_some(),
+            tab
+        );
+    }
+    // The editor asks to be drawn again itself. Nothing else need redraw it.
+    let redraws = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _watch = view.update(|_, cx| {
+        let editor = shell.read(cx).score_panel().unwrap().sound_object.clone();
+        let redraws = redraws.clone();
+        cx.observe(&editor, move |_, _| redraws.set(redraws.get() + 1))
+    });
+    view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.stop();
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert!(redraws.get() > 0, "the drawn line was left to chance");
+    assert_eq!(view.debug_bounds("machine-automation-cursor"), None);
+}
+
+#[test]
+fn other_enabled_lines_sit_behind_in_name_order_with_darkened_colors() {
+    let parameter = |id: &str, name: &str, enabled| MachineParameter {
+        id: id.into(),
+        name: name.into(),
+        value: 0.5,
+        min: 0.,
+        max: 1.,
+        enabled,
+        curve: "LINEAR".into(),
+        resolution: "-1".into(),
+        points: vec![
+            ScoreLinePoint { x: 0., y: 0. },
+            ScoreLinePoint { x: 1., y: 1. },
+        ],
+        value_editable: false,
+    };
+    let parameters = [
+        parameter("z", "tone", true),
+        parameter("a", "Attack", true),
+        parameter("b", "muted", false),
+        parameter("c", "level", true),
+    ];
+    let drawn = |selected| {
+        background(&parameters, selected)
+            .into_iter()
+            .map(|(parameter, color)| (parameter.id.as_str(), color))
+            .collect::<Vec<_>>()
+    };
+    // Java's first three colors, at seven tenths.
+    assert_eq!(drawn("c"), [("a", 0x169a00), ("z", 0xb27300)]);
+    assert_eq!(drawn("a"), [("c", 0x0000b2), ("z", 0xb27300)]);
+}
+
+#[gpui::test]
+fn a_machine_knob_drag_previews_every_channel_of_its_placement_only(cx: &mut TestAppContext) {
+    let xml = fixture().replace("automationEnabled=\"true\"", "automationEnabled=\"false\"");
+    // Perform rather than lay out the interface.
+    let xml = xml.replace(
+        "<graphicInterface>",
+        "<graphicInterface editEnabled=\"false\">",
+    );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    view.update(|window, cx| {
+        window.activate_window();
+        let area = shell.read(cx).area.clone();
+        area.update(cx, |area, cx| {
+            area.set_dock_size(DockPlacement::Bottom, px(480.), window, cx)
+        });
+    });
+    view.run_until_parked();
+    let player = view.update(|_, cx| {
+        let player = shell.read(cx).player.clone();
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("Machine project");
+        };
+        let project = project.clone();
+        player.update(cx, |player, cx| {
+            player.enable_preview_test(project.read(cx).history().unwrap().document())
+        });
+        player
+    });
+    click(&mut view, "timeline-block-0-0-1");
+    let interface = view.debug_bounds("bsb-performance").unwrap();
+    let zoom = view.update(|window, _| crate::style::scale(window.rem_size()));
+    let at = interface.origin + gpui::point(px(60. * zoom), px(8. * zoom));
+    press(&mut view, at);
+    let previewed = view.update(|_, cx| player.read(cx).preview_values());
+    assert_eq!(previewed.len(), 1, "{previewed:?}");
+    assert_ne!(previewed[0].2, 0.25);
+    release(&mut view, at);
+    assert!(
+        view.update(|_, cx| player.read(cx).preview_values())
+            .is_empty()
+    );
+    // The second placement's channel, not the first's.
+    let committed = view.update(|_, cx| player.read(cx).take_committed_values());
+    assert_eq!(
+        committed,
+        Some(vec![vec![("private:1".into(), previewed[0].2)]])
+    );
+}
+
+#[gpui::test]
+fn a_line_drawn_behind_takes_no_pointer_input(cx: &mut TestAppContext) {
+    let xml = fixture()
+        .replace(
+            "</bsbObject>\n         </bsbObject></graphicInterface>",
+            "</bsbObject>\n           <bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBHSlider\" uniqueId=\"other\">\
+             <objectName>tone</objectName><automationAllowed>true</automationAllowed><value>0.75</value>\
+             </bsbObject></bsbObject></graphicInterface>",
+        )
+        .replace(
+            "</parameterList>",
+            "<parameter uniqueId=\"behind\" name=\"tone\" min=\"0\" max=\"1\" value=\"0.75\" automationEnabled=\"true\">\
+             <line min=\"0\" max=\"1\" version=\"2\"><linePoint x=\"0\" y=\"0.75\"/><linePoint x=\"0.5\" y=\"0.75\"/>\
+             <linePoint x=\"1\" y=\"0.75\"/></line></parameter></parameterList>",
+        );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    view.update(|window, cx| {
+        window.activate_window();
+        let area = shell.read(cx).area.clone();
+        area.update(cx, |area, cx| {
+            area.set_dock_size(DockPlacement::Bottom, px(480.), window, cx)
+        });
+    });
+    view.run_until_parked();
+    click(&mut view, "timeline-block-0-0-0");
+    click(&mut view, "machine-tab-automation");
+    let lines = |view: &mut VisualTestContext| {
+        view.update(|_, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!("Machine project");
+            };
+            let doc = project.read(cx).history().unwrap().document();
+            let target = doc.keyed_score_timeline()[0].layers[0].objects[0]
+                .key
+                .to_opaque_id();
+            doc.machine_sound(&target).unwrap().parameters
+        })
+    };
+    let original = lines(&mut view);
+    assert_eq!(original.len(), 2);
+    let graph = view.debug_bounds("machine-automation-graph").unwrap();
+    let plot = view.update(|window, _| Plot::new(graph, window).unwrap());
+    // The middle point of the line behind, which the selected line passes under.
+    // It is on screen under the pointer.
+    assert_eq!(
+        PAINTED.with_borrow(|lines| lines.last().cloned()),
+        Some("behind".into())
+    );
+    let at = plot.position(&original[1], &original[1].points[1]);
+    press(&mut view, at);
+    release(&mut view, at);
+    let edited = lines(&mut view);
+    assert_eq!(edited[0].points.len(), 3);
+    assert_eq!(edited[1], original[1]);
 }

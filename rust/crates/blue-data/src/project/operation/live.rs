@@ -8,7 +8,7 @@ use crate::project::{
     mixer::{Entry, MixerAction, MixerChannelSlot},
     score::layers::LayerAction,
     score::{
-        machine::editing::MachineEdit,
+        machine::editing::{MachineEdit, MachineTextField},
         sound_object_editing::{SoundObjectAction, SoundObjectEdit},
     },
 };
@@ -47,6 +47,8 @@ pub(super) enum Candidate {
     Incompatible,
     Classified(LiveEdit),
     Preset(String, Box<BsbInterface>),
+    /// A preset recalled on the Machine of a placement.
+    MachinePreset(String, Box<BsbInterface>),
 }
 
 impl Candidate {
@@ -56,11 +58,11 @@ impl Candidate {
             Self::Classified(kind) => Some(kind),
             Self::Preset(owner, before) => {
                 let after = document.bsb_interface(&owner).ok()?;
-                Some(if before.matches_except_bound_values(after) {
-                    LiveEdit::Manual
-                } else {
-                    LiveEdit::Compiled
-                })
+                Some(recalled(*before, after))
+            }
+            Self::MachinePreset(target, before) => {
+                let after = document.machine_sound(&target).ok()?.interface;
+                Some(recalled(*before, after))
             }
         }
     }
@@ -176,19 +178,56 @@ impl UndoOperation {
                     LiveEdit::Manual
                 },
             ),
-            // Machine controls belong to private copies that no pass can write.
+            // Each private channel of a Machine takes its values and curves.
+            // Its code and layout are compiled, so a pass keeps what it has.
             Self::SoundObject {
+                target,
                 action: SoundObjectAction::Edit(SoundObjectEdit::Machine { edit }),
-                ..
             } => match edit {
-                MachineEdit::Bsb { edit, .. } => match &**edit {
-                    BsbEdit::Recall { .. } => Some(LiveEdit::Compiled),
-                    edit => widget_edit(None, edit),
-                },
-                MachineEdit::SetParameterValue { .. } | MachineEdit::SetAutomation { .. } => {
-                    Some(LiveEdit::Compiled)
+                MachineEdit::Bsb { edit, phase } => {
+                    let Ok(sound) = document.machine_sound(target) else {
+                        return Candidate::Incompatible;
+                    };
+                    let interface = sound.interface;
+                    Some(match &**edit {
+                        BsbEdit::Recall { .. } => {
+                            return Candidate::MachinePreset(target.clone(), Box::new(interface));
+                        }
+                        // An automated control takes a point at the phase.
+                        edit if phase.is_some() && interface.sets_parameters(edit) => {
+                            LiveEdit::Manual
+                        }
+                        edit => widget_edit(Some(&interface), edit).unwrap_or(LiveEdit::Compiled),
+                    })
                 }
-                _ => None,
+                MachineEdit::SetParameterValue { .. } => Some(LiveEdit::Manual),
+                MachineEdit::SetAutomation { .. } => Some(LiveEdit::Automation),
+                // Edit Mode only changes the editor.
+                MachineEdit::SetInterfaceEditEnabled { .. } => Some(LiveEdit::Stored),
+                MachineEdit::SetConfiguration {
+                    output,
+                    score_mode,
+                    language,
+                    ..
+                } => {
+                    let Ok(sound) = document.machine_sound(target) else {
+                        return Candidate::Incompatible;
+                    };
+                    Some(
+                        if (sound.output, sound.score_mode, sound.language)
+                            == (*output, *score_mode, *language)
+                        {
+                            LiveEdit::Stored
+                        } else {
+                            LiveEdit::Compiled
+                        },
+                    )
+                }
+                MachineEdit::SetText { field, .. } => Some(machine_text([*field])),
+                MachineEdit::SetTexts { changes } => {
+                    Some(machine_text(changes.iter().map(|change| change.field)))
+                }
+                MachineEdit::Opcode { .. } => Some(LiveEdit::Compiled),
             },
             Self::Text { edit, .. } => edit.instrument.as_ref().and_then(|edit| {
                 let key = target_key(&document.document, edit.target.strip_prefix("instrument:")?)?;
@@ -225,6 +264,26 @@ impl UndoOperation {
             _ => None,
         };
         kind.map_or(Candidate::Incompatible, Candidate::Classified)
+    }
+}
+
+/// Comments are never compiled.
+fn machine_text(fields: impl IntoIterator<Item = MachineTextField>) -> LiveEdit {
+    if fields
+        .into_iter()
+        .all(|field| field == MachineTextField::Comment)
+    {
+        LiveEdit::Stored
+    } else {
+        LiveEdit::Compiled
+    }
+}
+
+fn recalled(before: BsbInterface, after: BsbInterface) -> LiveEdit {
+    if before.matches_except_bound_values(after) {
+        LiveEdit::Manual
+    } else {
+        LiveEdit::Compiled
     }
 }
 

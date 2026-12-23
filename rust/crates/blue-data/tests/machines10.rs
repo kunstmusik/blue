@@ -104,19 +104,11 @@ fn unsupported_voice_contexts_and_inactive_sources_are_atomic() {
         <subjectiveDuration>3</subjectiveDuration><soundLayer>{}</soundLayer></soundObject>"#,
         machine("0")
     );
-    let both = machine("0").replace(">AUDIO<", ">BOTH<").replace(
-        "<noteText/>",
-        "<noteText>i&lt;MACHINE_ID&gt; 0 1</noteText>",
-    );
     let always = machine("0").replace(
         "</instrument>",
         "<alwaysOnInstrumentText>kA = 1</alwaysOnInstrumentText></instrument>",
     );
-    for (voice, reason) in [
-        (poly, "untransformed"),
-        (both, "Audio output"),
-        (always, "always-on"),
-    ] {
+    for (voice, reason) in [(poly, "untransformed"), (always, "always-on")] {
         let xml = layer(&voice);
         let doc = load(&xml);
         let before = doc.project().unwrap().save_xml();

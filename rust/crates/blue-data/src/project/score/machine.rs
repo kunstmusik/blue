@@ -3,6 +3,7 @@
 //! instruments for Audio placements and Both notes that target the Machine.
 mod conversion;
 pub(in crate::project) mod editing;
+pub(in crate::project) mod ownership;
 use super::{Element, Issue, Result, Writer};
 
 use crate::project::instrument::GenericInstrument;

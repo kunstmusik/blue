@@ -50,6 +50,16 @@ pub(crate) mod palette {
     pub(crate) const CURVE_POINT: u32 = 0x05070d;
     // The first selected line in Electron's EditableLineCanvas.
     pub(crate) const MACHINE_ENVELOPE: u32 = 0x20dd00;
+    // Electron's `--color-app-accent`, its automation playhead.
+    pub(crate) const MACHINE_CURSOR: u32 = 0x6b9ee8;
+    // Java's automation line colors, which Electron darkens behind the
+    // selected line.
+    pub(crate) const MACHINE_LINES: [u32; 30] = [
+        0x20dd00, 0x0000ff, 0xffa500, 0x008b00, 0xff00ff, 0xcd3700, 0x68228b, 0x00688b, 0x2f4f4f,
+        0xcd1076, 0x8b6914, 0x458b74, 0x8b4513, 0x4169e1, 0x8b7d6b, 0x000080, 0x7cfc00, 0x483d8b,
+        0xffd700, 0x838b8b, 0x8b1a1a, 0x7fff00, 0x8b2323, 0x8b7355, 0x458b74, 0xfa8072, 0x8b3e2f,
+        0x008b8b, 0x458b00, 0xa020f0,
+    ];
     pub(crate) const AUTOMATION_LOCAL: u32 = 0x4ade80;
     pub(crate) const AUTOMATION_ELSEWHERE: u32 = 0xfb923c;
     pub(crate) const DIALOG_SCRIM: u32 = 0x000000;

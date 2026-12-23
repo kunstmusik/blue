@@ -9,14 +9,33 @@ fn invalid_envelope() -> CompileError {
     )
 }
 
+/// Where one voice reads its normalized curves, in score beats. `origin` and
+/// `length` scale them, `start` and `end` bound the sounding interval.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::project) struct Envelope {
+    pub origin: f64,
+    pub length: f64,
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Envelope {
+    pub(in crate::project) fn place(&self, lane: &mut Automation) -> Result<(), CompileError> {
+        place(lane, self.origin, self.length, self.start, self.end)
+    }
+}
+
 impl GenericInstrument {
     pub(in crate::project) fn place_envelope(
         &mut self,
-        origin: f64,
-        length: f64,
-        start: f64,
-        end: f64,
+        envelope: Envelope,
     ) -> Result<(), CompileError> {
+        let Envelope {
+            origin,
+            length,
+            start,
+            end,
+        } = envelope;
         let finish = origin + length;
         if !origin.is_finite()
             || !finish.is_finite()

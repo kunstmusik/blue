@@ -5,6 +5,7 @@ use super::{
     BlueData, CompileError, CsdOptions, MeterBindingMap, Profile, ProjectDocument,
     orchestra::Orchestra,
 };
+use crate::project::instrument::VoiceSite;
 use serde::Serialize;
 use std::fmt::Write;
 pub(super) mod gates;
@@ -97,6 +98,9 @@ pub struct PlaybackParameter {
 pub(in crate::project) struct PrivateControl {
     pub(in crate::project) bounds: (f64, f64),
     pub(in crate::project) resolution: String,
+    /// The authored parameter and the voice it was placed for.
+    pub(in crate::project) parameter: String,
+    pub(in crate::project) voice: Option<VoiceSite>,
 }
 
 impl PlaybackParameter {
@@ -441,6 +445,8 @@ impl BlueData {
                 parameter.private = Some(PrivateControl {
                     bounds: source.bounds,
                     resolution: source.automation.resolution_text().into(),
+                    parameter: p.id.clone(),
+                    voice: a.voice,
                 });
                 result.parameters.push(parameter);
             }

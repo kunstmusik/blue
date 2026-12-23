@@ -3,8 +3,9 @@
 use super::{blue_x7, capture, click_transport, drive, editable, finish_observing, open_input};
 use crate::workbench::{Command, Playback, Workbench};
 use blue_data::project::{
-    ArrangementEdit, AutomationEdit, BlueX7Edit, BsbEdit, EffectEdit, MixerEdit, ProjectDocument,
-    ProjectOperation,
+    ArrangementEdit, AutomationEdit, BlueX7Edit, BsbEdit, BsbPresetEdit, EffectEdit, MachineEdit,
+    MixerEdit, ObjectPropertiesKind, ProjectDocument, ProjectOperation, ScoreLinePoint,
+    SoundObjectEdit,
 };
 use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
 use std::{
@@ -500,4 +501,204 @@ fn blue_x7_level_edits_and_operator_disable_reach_a_held_note(cx: &mut TestAppCo
         );
     }
     assert!(full > 0.01 && disabled < full / 1000., "{rms:?}");
+}
+
+/// One Machine holding a note on one output channel.
+fn placed_machine(output: &str) -> String {
+    format!(
+        r#"<soundObject type="Machine"><outputMode>AUDIO</outputMode>
+        <startTime>0</startTime><subjectiveDuration>8.95</subjectiveDuration>
+        <timeBehavior>2</timeBehavior>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name>
+          <instrumentText>kLevel = &lt;level&gt;
+aTone poscil 0.3 * kLevel, 440
+outs {output}</instrumentText>
+          <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="slider">
+              <objectName>level</objectName><automationAllowed>true</automationAllowed><value>0.2</value>
+            </bsbObject></bsbObject></graphicInterface>
+          <parameterList><parameter uniqueId="level" name="level" min="0" max="1" value="0.2" automationEnabled="false">
+            <line min="0" max="1" version="2"><linePoint x="0" y="0.2"/><linePoint x="1" y="0.2"/></line>
+          </parameter></parameterList>
+        </instrument>
+        <scoreGeneration mode="CSOUND_SCORE" languageType="PYTHON"><code/><noteText>i&lt;MACHINE_ID&gt; 0 8.95</noteText><commandLine/></scoreGeneration>
+        <comment/></soundObject>"#
+    )
+}
+
+/// An edit of the first Machine. The second is a copy with the same control IDs.
+fn machine(doc: &ProjectDocument, edit: MachineEdit) -> Command<'static> {
+    let target = doc
+        .object_properties_targets()
+        .into_iter()
+        .find(|target| target.kind == ObjectPropertiesKind::Machine)
+        .unwrap()
+        .id;
+    let patch = doc.sound_object_patch(target, SoundObjectEdit::Machine { edit });
+    ProjectOperation::SoundObject(patch).into()
+}
+
+fn widget(doc: &ProjectDocument, edit: BsbEdit) -> Command<'static> {
+    let edit = MachineEdit::Bsb {
+        edit: Box::new(edit),
+        phase: None,
+    };
+    machine(doc, edit)
+}
+
+fn turn_machine(doc: &ProjectDocument, value: f64) -> Command<'static> {
+    let edit = BsbEdit::SetValue {
+        widget: "slider".into(),
+        value,
+    };
+    widget(doc, edit)
+}
+
+fn machine_curve(doc: &ProjectDocument, enabled: bool, level: f64) -> Command<'static> {
+    let edit = MachineEdit::SetAutomation {
+        parameter: "level".into(),
+        enabled,
+        curve: "LINEAR".into(),
+        resolution: "-1".into(),
+        points: [0., 1.].map(|x| ScoreLinePoint { x, y: level }).into(),
+    };
+    machine(doc, edit)
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn machine_knobs_and_curves_reach_a_held_note_and_leave_its_copy_alone(cx: &mut TestAppContext) {
+    let xml = include_str!("../../../../../../rust/fixtures/sine.blue").replace(
+        "</soundLayer>",
+        &format!(
+            "{}{}</soundLayer>",
+            placed_machine("aTone, a(0)"),
+            placed_machine("a(0), aTone")
+        ),
+    );
+    let start = xml
+        .find("<soundObject type=\"blue.soundObject.GenericScore\">")
+        .unwrap();
+    let end = start + xml[start..].find("</soundObject>").unwrap() + "</soundObject>".len();
+    let mut xml = xml;
+    xml.replace_range(start..end, "");
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let steps: [(f64, Step); 9] = [
+        (0.3, |doc| {
+            let preset = BsbPresetEdit::AddPreset {
+                parent: vec![],
+                name: "held".into(),
+                id: "held".into(),
+            };
+            widget(doc, BsbEdit::Presets { edit: preset })
+        }),
+        (1., |doc| turn_machine(doc, 0.4)),
+        (2., |doc| turn_machine(doc, 0.6)),
+        (3., undo),
+        (4., |doc| {
+            let preset = "held".into();
+            widget(doc, BsbEdit::Recall { preset })
+        }),
+        (5., |doc| machine_curve(doc, true, 0.8)),
+        (6., |doc| machine_curve(doc, true, 0.5)),
+        (7., |doc| machine_curve(doc, false, 0.5)),
+        (8., |doc| turn_machine(doc, 0.6)),
+    ];
+    let levels = [0.2, 0.4, 0.6, 0.4, 0.2, 0.8, 0.5, 0.2, 0.6];
+    let windows: [_; 9] = std::array::from_fn(|index| {
+        let at = index as f64;
+        at + 0.45..at + 0.9
+    });
+    let pcm = dir.path().join("machine.pcm");
+    let (left, log) = perform(&shell, cx, &pcm, &steps, windows.clone());
+    let bytes = std::fs::read(&pcm).unwrap();
+    let right = windows.map(|window| {
+        let frames = bytes[16..].as_chunks::<16>().0;
+        let frames = &frames[(window.start * 44_100.) as usize..(window.end * 44_100.) as usize];
+        let power: f64 = (frames.iter())
+            .map(|frame| f64::from_le_bytes(frame[8..].try_into().unwrap()).powi(2))
+            .sum();
+        (power / frames.len() as f64).sqrt()
+    });
+    eprintln!("Machine RMS turned {left:?}\nMachine RMS copy {right:?}");
+    assert!(!log.contains("next Play"), "{log}");
+    assert!(left[0] > 0.01, "{left:?}");
+    for (measured, level) in left.iter().zip(levels) {
+        let expected = left[0] * level / 0.2;
+        assert!(
+            (measured / expected - 1.).abs() < 0.03,
+            "expected {expected}, got {measured} in {left:?}"
+        );
+    }
+    for measured in right {
+        assert!((measured / left[0] - 1.).abs() < 0.03, "{left:?} {right:?}");
+    }
+}
+
+/// A changing curve across a tempo ramp can't be played. The knob performed
+/// beneath it must be heard once the curve is switched off.
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn machine_knobs_and_curves_refused_by_the_pass_leave_the_knob_heard(cx: &mut TestAppContext) {
+    let xml = include_str!("../../../../../../rust/fixtures/sine.blue").replace(
+        "</soundLayer>",
+        &format!("{}</soundLayer>", placed_machine("aTone, a(0)")),
+    );
+    let start = xml
+        .find("<soundObject type=\"blue.soundObject.GenericScore\">")
+        .unwrap();
+    let end = start + xml[start..].find("</soundObject>").unwrap() + "</soundObject>".len();
+    let mut xml = xml;
+    xml.replace_range(start..end, "");
+    // A ramp after every measured window.
+    let xml = xml.replacen(
+        "<score>",
+        r#"<score><timeContext><tempoMap><enabled>true</enabled>
+        <tempoPoint beat="0" tempo="60" curve="CONSTANT"/>
+        <tempoPoint beat="8.5" tempo="60" curve="LINEAR"/>
+        <tempoPoint beat="8.9" tempo="90"/></tempoMap></timeContext>"#,
+        1,
+    );
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let steps: [(f64, Step); 3] = [
+        (1., |doc| {
+            let edit = MachineEdit::SetAutomation {
+                parameter: "level".into(),
+                enabled: true,
+                curve: "LINEAR".into(),
+                resolution: "-1".into(),
+                points: [(0., 0.5), (1., 0.9)]
+                    .map(|(x, y)| ScoreLinePoint { x, y })
+                    .into(),
+            };
+            machine(doc, edit)
+        }),
+        (2., |doc| {
+            let edit = BsbEdit::SetValue {
+                widget: "slider".into(),
+                value: 0.6,
+            };
+            let edit = MachineEdit::Bsb {
+                edit: Box::new(edit),
+                phase: Some(0.5),
+            };
+            machine(doc, edit)
+        }),
+        (3., |doc| machine_curve(doc, false, 0.6)),
+    ];
+    let windows = [0.45, 1.45, 2.45, 3.45].map(|at| at..at + 0.45);
+    let pcm = dir.path().join("refused.pcm");
+    let (rms, log) = perform(&shell, cx, &pcm, &steps, windows);
+    eprintln!("Machine RMS beneath a refused curve {rms:?}");
+    assert!(log.contains("can't be played"), "{log}");
+    assert!(rms[0] > 0.01, "{rms:?}");
+    for (measured, level) in rms.iter().zip([0.2, 0.2, 0.2, 0.6]) {
+        let expected = rms[0] * level / 0.2;
+        assert!(
+            (measured / expected - 1.).abs() < 0.03,
+            "expected {expected}, got {measured} in {rms:?}"
+        );
+    }
 }

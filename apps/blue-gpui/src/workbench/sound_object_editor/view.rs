@@ -12,6 +12,7 @@ use gpui_kit::{
 
 impl Render for SoundObjectEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.painted_machine_cursor = self.machine_cursor(cx);
         let base = div()
             .debug_selector(|| "sound-object-editor".into())
             .size_full()

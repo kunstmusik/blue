@@ -398,7 +398,11 @@ impl SoundObjectEditor {
                         };
                         window.paint_quad(fill(bounds, rgb(palette::CANVAS)));
                         if let Some(plot) = plot {
-                            paint(plot, draft, window, cx);
+                            let others =
+                                (editor.read(cx).machine.as_ref()).map_or_else(Vec::new, |state| {
+                                    background(&state.binding.sound.parameters, &draft.parameter.id)
+                                });
+                            paint(plot, draft, &others, window, cx);
                             if let Some(scope) = scope.clone() {
                                 let weak = view.clone();
                                 window.on_mouse_event(
@@ -484,7 +488,63 @@ fn dragging(editor: &WeakEntity<SoundObjectEditor>, cx: &App) -> Option<Entity<S
     })
 }
 
-fn paint(plot: Plot, draft: &Draft, window: &mut Window, cx: &App) {
+/// The other enabled lines in Electron's drawing order, each with the color of
+/// its place among the enabled parameters sorted by name.
+fn background<'a>(
+    parameters: &'a [MachineParameter],
+    selected: &str,
+) -> Vec<(&'a MachineParameter, u32)> {
+    let mut enabled: Vec<_> = parameters.iter().filter(|p| p.enabled).collect();
+    enabled.sort_by_cached_key(|p| (parameter_name(p).to_lowercase(), parameter_name(p)));
+    enabled
+        .into_iter()
+        .zip(palette::MACHINE_LINES.iter().cycle())
+        .filter(|(parameter, _)| parameter.id != selected && valid_graph(parameter))
+        .map(|(parameter, &color)| (parameter, darken(color)))
+        .collect()
+}
+
+fn darken(color: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |dark, shift| {
+        dark | ((color >> shift & 0xff) * 7 / 10) << shift
+    })
+}
+
+fn stroke(
+    plot: Plot,
+    parameter: &MachineParameter,
+    points: &[ScoreLinePoint],
+    curve: &AutomationCurve,
+    width: f32,
+    color: u32,
+    window: &mut Window,
+) {
+    let Some(first) = points.first() else { return };
+    let mut line = PathBuilder::stroke(unit(width).to_pixels(plot.rem));
+    line.move_to(plot.position(parameter, first));
+    for pair in points.windows(2) {
+        for sample in segment(&pair[0], &pair[1], curve) {
+            line.line_to(plot.position(parameter, &sample));
+        }
+    }
+    if let Ok(path) = line.build() {
+        window.paint_path(path, rgb(color));
+    }
+}
+
+// The lines last stroked behind the selected one.
+#[cfg(test)]
+std::thread_local! {
+    static PAINTED: std::cell::RefCell<Vec<String>> = Default::default();
+}
+
+fn paint(
+    plot: Plot,
+    draft: &Draft,
+    others: &[(&MachineParameter, u32)],
+    window: &mut Window,
+    cx: &App,
+) {
     if !valid_graph(&draft.parameter) {
         return;
     }
@@ -494,6 +554,22 @@ fn paint(plot: Plot, draft: &Draft, window: &mut Window, cx: &App) {
             .border_widths(px(1.))
             .border_color(rgb(palette::MUTED)),
     );
+    #[cfg(test)]
+    PAINTED.with_borrow_mut(Vec::clear);
+    for &(parameter, color) in others {
+        #[cfg(test)]
+        PAINTED.with_borrow_mut(|lines| lines.push(parameter.id.clone()));
+        let curve = AutomationCurve::from_snapshot(&parameter.curve, &parameter.resolution);
+        stroke(
+            plot,
+            parameter,
+            &parameter.points,
+            &curve,
+            1.8,
+            color,
+            window,
+        );
+    }
     let curve = draft.curve(cx);
     let graph;
     let points = if let Some(drag) = draft.drag.as_ref().filter(|drag| drag.plot == plot) {
@@ -502,23 +578,17 @@ fn paint(plot: Plot, draft: &Draft, window: &mut Window, cx: &App) {
         graph = draft.graph_points(cx);
         graph.as_ref()
     };
-    let Some(first) = points.first() else { return };
+    if points.is_empty() {
+        return;
+    }
     let position = |value: &ScoreLinePoint| plot.position(&draft.parameter, value);
-    let color = rgb(if draft.enabled {
+    let color = if draft.enabled {
         palette::MACHINE_ENVELOPE
     } else {
         palette::MUTED
-    });
-    let mut line = PathBuilder::stroke(unit(1.5).to_pixels(plot.rem));
-    line.move_to(position(first));
-    for pair in points.windows(2) {
-        for sample in segment(&pair[0], &pair[1], &curve) {
-            line.line_to(position(&sample));
-        }
-    }
-    if let Ok(path) = line.build() {
-        window.paint_path(path, color);
-    }
+    };
+    stroke(plot, &draft.parameter, points, &curve, 2.2, color, window);
+    let color = rgb(color);
     let radius = unit(3.).to_pixels(plot.rem);
     for sample in points {
         window.paint_quad(
