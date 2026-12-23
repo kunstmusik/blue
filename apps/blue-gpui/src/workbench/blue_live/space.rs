@@ -525,10 +525,6 @@ impl BlueLive {
                 ("Cut", copyable.map(|cell| Action::Cut(cell.id.clone()))),
                 ("Copy", copyable.map(|cell| Action::Copy(cell.id.clone()))),
                 ("Paste", self.paste_action(slot, cell, cx)),
-                (
-                    "Copy to Clips…",
-                    copyable.map(|cell| Action::CopyToClips(cell.id.clone())),
-                ),
             ],
             vec![
                 (

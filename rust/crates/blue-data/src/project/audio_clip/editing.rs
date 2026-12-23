@@ -6,7 +6,7 @@ use crate::{
         editing::identity::{DetachedKeys, NodeId},
         operation::{named, named_patch},
         timing::{authored_time_for_beat, time_base},
-        xml::valid_text,
+        xml::{Element, valid_text},
     },
     time::{TimeContext, TimeInput, TimePosition, TimeValue},
 };
@@ -77,6 +77,11 @@ pub enum AudioClipEdit {
     FadeOut {
         seconds: f64,
     },
+    /// Place a copied `audioClip` element on a Track layer.
+    Paste {
+        xml: String,
+        start_beat: f64,
+    },
 }
 
 impl AudioClipEdit {
@@ -90,6 +95,7 @@ impl AudioClipEdit {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Create { .. } => "Add Audio Clip",
+            Self::Paste { .. } => "Paste Audio Clip",
             Self::Relink { .. } => "Replace Audio Clip File",
             Self::Move { .. } | Self::MoveToTrack { .. } => "Move Audio Clip",
             Self::TrimLeft { .. }
@@ -178,6 +184,17 @@ impl AudioClipAction {
 
 impl AudioClip {
     pub(in crate::project) fn from_audio_edit(edit: &AudioClipEdit) -> Result<Self, EditError> {
+        if let AudioClipEdit::Paste { xml, start_beat } = edit {
+            let mut clip = Element::parse(xml)
+                .ok()
+                .filter(|node| node.name == "audioClip")
+                .and_then(|node| Self::read(&node).ok())
+                .filter(|clip| !clip.file.trim().is_empty())
+                .ok_or(EditError::InvalidClipContent)?;
+            // The score's bounds check refuses a bad start.
+            clip.set_clip_start(*start_beat);
+            return Ok(clip);
+        }
         let AudioClipEdit::Create {
             name,
             path,
@@ -297,7 +314,9 @@ impl AudioClip {
             }
             AudioClipEdit::FadeIn { seconds } => candidate.fade_in = *seconds,
             AudioClipEdit::FadeOut { seconds } => candidate.fade_out = *seconds,
-            AudioClipEdit::Create { .. } => unreachable!("creation is handled by the score"),
+            AudioClipEdit::Create { .. } | AudioClipEdit::Paste { .. } => {
+                unreachable!("creation is handled by the score")
+            }
         }
         let (start, duration) = candidate.edit_bounds(clock)?;
         // Original excerpts save their exact source span. The XML loader

@@ -3,7 +3,7 @@
 
 use super::{Cell, Clip, Clips, Item, Scene};
 use crate::project::{
-    BlueData, ChangeKind, EditError, ProjectDocument,
+    BlueData, ChangeKind, EditError, ProjectDocument, ScoreClipboard,
     editing::identity::{IdentityIndex, allocate_id},
     format::is_ecmascript_whitespace,
     operation::{named, named_patch},
@@ -442,6 +442,22 @@ impl ProjectDocument {
         let clips = data.clips.as_ref().ok_or(EditError::MissingClipsScene)?;
         let clip = clip_at(clips, &locate(data, clips, slot)?, id)?;
         Self::snapshot_xml(data, &clip.item)
+    }
+
+    /// The standalone XML and Score clipboard of a clip's sound, for pasting
+    /// outside Clips. An audio clip has neither.
+    pub fn copy_clip_forms(
+        &self,
+        slot: &ClipsSlot,
+        id: &str,
+    ) -> Result<(Option<String>, Option<ScoreClipboard>), EditError> {
+        let data = self.current.as_ref().ok_or(EditError::NoProject)?;
+        let clips = data.clips.as_ref().ok_or(EditError::MissingClipsScene)?;
+        let clip = clip_at(clips, &locate(data, clips, slot)?, id)?;
+        Ok(match &clip.item {
+            Item::Sound(object) => data.score.clip_copy_forms(object, &self.document),
+            Item::Audio(_) => (None, None),
+        })
     }
 
     /// Capture the content at Copy time. Only the same document may paste
@@ -1014,7 +1030,7 @@ fn clipboard_item(data: &BlueData, xml: &str) -> Result<Item, EditError> {
             .map_err(|_| EditError::InvalidClipContent)?;
         Ok(Item::Audio(Box::new(clip)))
     } else {
-        Ok(Item::Sound(Box::new(data.score.clipboard_sound(node)?)))
+        Ok(Item::Sound(Box::new(data.score.snapshot_sound(node)?)))
     }
 }
 

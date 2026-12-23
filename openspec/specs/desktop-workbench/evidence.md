@@ -1601,3 +1601,15 @@ A probe on macOS with simulated client decorations found that panels took presse
 The title bar was inspected on the project and Settings windows in a macOS capture that forced the bar on, without the Linux buttons, border and shadow. Nothing was compiled or run on Linux or Windows. Moving, minimizing, maximizing, closing with the bar's buttons and the actual resize are unverified.
 
 Three rounds of independent Opus 5.6 review found an effect window that shrank when maximized, a resize that snapped back at some zoom levels, menus that stayed open, and dialogs under the bar. All were fixed with tests. The primary agent fixed the last round's two findings, a script warning that could be hidden at 300% zoom and a notification offset, and those fixes were not reviewed again.
+
+## Shared clipboard for clips
+
+`paste-clips-with-shared-clipboard` replaces the Copy to Clips, single-clip Place in Score and Copy to bin dialogs with Copy, Cut and Paste between Clips, the Score and Blue Live. A clip keeps its content, name, color and, between slots, its mode. An audio clip pastes onto a Track layer with its excerpt, fades and speed. Placing a whole scene in the Score keeps its dialog. Pasting, moving or dropping onto an occupied slot and deleting a scene are one undoable step without a question. This supersedes the dialog behavior recorded in [Phase 97](#phase-97-clip-transfers), [Phase 99](#phase-99-score-and-clips-handoff) and [Phase 148](#phase-148-focused-input-and-live-space).
+
+The clip and scene menus were compared with `ClipsPanel.tsx` at `fff17d9bf` (Electron component in Chromium at 900 by 760, GPUI in a 1300 by 920 window, dark theme, 100% zoom). Colors, border and position match. GPUI rows are 28 pixels high instead of 32. Three differences are intentional: GPUI has no Duplicate clip, Move to bin, Copy to bin or single-clip Place in Score entries, a scene is deleted without a dialog, and Paste is left out until something was copied. GPUI also has no Open SoundObject or audio file entry in this menu, as before. The Score and Blue Live menus were not captured. Tests exercise their entries.
+
+Limits: a nested Score object and a project library definition still reject an external tuning file when pasted into Clips. A copied clip pasted into the user library keeps the name of an external tuning without its file, as a Score copy already did. A mixer Send copy or effect Cut clears the shared clipboard, after which the Score can still paste its older copy. That behavior predates this change.
+
+Two rounds of independent Opus 5.6 review found that clips with an external tuning could not be copied within a project, two main requirements without a delta, and lost or weak tests. All were fixed with tests that fail without the fix. The last round found one inaccurate design sentence, which was corrected.
+
+`pnpm rust:ui:verify` passed 1,500 tests with 104 ignored. `pnpm rust:verify` passed 1,225 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed.

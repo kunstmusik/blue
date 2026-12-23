@@ -1,6 +1,7 @@
 //! A workbench resource clipboard, separate from ordinary text paste. A
 //! project row resolves its detached contents only when the drag starts.
 use crate::style::{palette, unit};
+use blue_data::project::ClipMode;
 use blue_host::libraries::LibraryType;
 use gpui_kit::*;
 use std::{any::Any, cell::OnceCell, rc::Rc};
@@ -65,38 +66,77 @@ impl Transfer {
     }
 }
 
-struct Clipboard(Option<Transfer>, u64, bool);
+/// The clip form of a copy. It alone keeps a launch mode and can hold an
+/// audio clip.
+#[derive(Clone)]
+pub(super) struct ClipCopy {
+    pub document: String,
+    pub xml: Rc<str>,
+    pub mode: ClipMode,
+    /// The project's Score clipboard holds this same copy.
+    pub score: bool,
+}
+
+impl ClipCopy {
+    pub fn is_audio(&self) -> bool {
+        self.xml.trim_start().starts_with("<audioClip")
+    }
+}
+
+/// Every form of the latest copy, under one generation.
+#[derive(Default)]
+struct Clipboard {
+    value: Option<Transfer>,
+    clip: Option<ClipCopy>,
+    generation: u64,
+    reserved: bool,
+}
 
 /// Reserve the resource clipboard while the selected XML is read. A late
 /// completion must never replace a newer copy or expose an older local paste.
 pub(super) fn reserve(cx: &mut App) -> u64 {
     let next = generation(cx) + 1;
-    cx.set_global(Clipboard(None, next, true));
+    cx.set_global(Clipboard {
+        generation: next,
+        reserved: true,
+        ..Default::default()
+    });
     next
 }
 pub(super) fn generation(cx: &App) -> u64 {
-    cx.try_global::<Clipboard>().map_or(0, |v| v.1)
+    cx.try_global::<Clipboard>().map_or(0, |v| v.generation)
 }
 impl Global for Clipboard {}
 
 pub(super) fn current(cx: &App) -> Option<Transfer> {
-    let value = cx.try_global::<Clipboard>()?.0.as_ref()?;
+    let value = cx.try_global::<Clipboard>()?.value.as_ref()?;
     value.valid(cx).then(|| value.clone())
+}
+
+pub(super) fn clip(cx: &App) -> Option<ClipCopy> {
+    cx.try_global::<Clipboard>()?.clip.clone()
 }
 
 /// A stale resource still occupies the clipboard. Destinations must not
 /// fall back to an older local copy after its origin is invalidated.
 pub(super) fn has_clipboard_value(cx: &App) -> bool {
     cx.try_global::<Clipboard>()
-        .is_some_and(|clipboard| clipboard.0.is_some() || clipboard.2)
+        .is_some_and(|c| c.value.is_some() || c.clip.is_some() || c.reserved)
 }
 
 pub(super) fn allows_score_clipboard(document: &str, cx: &App) -> bool {
-    if cx.try_global::<Clipboard>().is_some_and(|c| c.2) {
+    let Some(clipboard) = cx.try_global::<Clipboard>() else {
+        return true;
+    };
+    if clipboard.reserved {
         return false;
     }
-    cx.try_global::<Clipboard>()
-        .and_then(|clipboard| clipboard.0.as_ref())
+    if let Some(clip) = &clipboard.clip {
+        return clip.score && clip.document == document;
+    }
+    clipboard
+        .value
+        .as_ref()
         .is_none_or(|value| value.score_document.as_deref() == Some(document))
 }
 
@@ -106,12 +146,27 @@ pub(super) fn is_current(value: &Transfer, cx: &App) -> bool {
 
 pub(super) fn copy(value: Transfer, cx: &mut App) {
     if value.valid(cx) {
-        cx.set_global(Clipboard(Some(value), generation(cx) + 1, false));
+        set(Some(value), None, cx);
     }
 }
 
+/// Publish a clip with the resource form that Blue Live and libraries read,
+/// when its content has one.
+pub(super) fn copy_clip(clip: ClipCopy, value: Option<Transfer>, cx: &mut App) {
+    set(value, Some(clip), cx);
+}
+
 pub(super) fn clear(cx: &mut App) {
-    cx.set_global(Clipboard(None, generation(cx) + 1, false));
+    set(None, None, cx);
+}
+
+fn set(value: Option<Transfer>, clip: Option<ClipCopy>, cx: &mut App) {
+    cx.set_global(Clipboard {
+        value,
+        clip,
+        generation: generation(cx) + 1,
+        reserved: false,
+    });
 }
 
 /// Kit fixes the type and value of a drag at render. Keep the captured

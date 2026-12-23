@@ -15,6 +15,16 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
     view.run_until_parked();
 }
 
+fn right_click(view: &mut VisualTestContext, id: &'static str) {
+    let at = view
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"))
+        .center();
+    view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+}
+
 #[gpui::test]
 fn clips_grid_authors_stops_and_score_text_through_history(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = open_score(cx, SINE, true);
@@ -221,10 +231,18 @@ fn clips_transfer_pastes_library_places_at_typed_beat_and_replays(cx: &mut TestA
         cx.read(snapshot).scenes[0].cells[0].content,
         ClipsCellContent::Clip { .. }
     ));
-    let at = view.debug_bounds("clips-slot-0-0").unwrap().center();
-    view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
-    view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
-    view.run_until_parked();
+    // A clip has no destination dialogs. Scenes keep their placement.
+    right_click(&mut view, "clips-slot-0-0");
+    assert!(view.debug_bounds("clips-menu-Copy").is_some());
+    for removed in [
+        "clips-menu-Copy to…",
+        "clips-menu-Move to…",
+        "clips-menu-Place in Score…",
+    ] {
+        assert!(view.debug_bounds(removed).is_none(), "{removed}");
+    }
+    view.simulate_keystrokes("escape");
+    click(&mut view, "clips-scene-actions-0");
     click(&mut view, "clips-menu-Place in Score…");
     assert!(view.debug_bounds("clips-transfer-dialog").is_some());
     view.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -319,6 +337,43 @@ fn clips_transfer_pastes_library_places_at_typed_beat_and_replays(cx: &mut TestA
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(ids.len(), 3);
 
+    // Pasting or dragging onto a filled slot replaces it without a question,
+    // and one undo brings the earlier clips back.
+    let scenes = |view: &blue_data::project::ClipsSnapshot| format!("{:?}", view.scenes);
+    for drag in [false, true] {
+        if drag {
+            let from = view.debug_bounds("clips-slot-0-0").unwrap().center();
+            let to = view.debug_bounds("clips-slot-2-0").unwrap().center();
+            view.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            for at in [
+                from + gpui_kit::point(gpui_kit::px(8.), gpui_kit::px(8.)),
+                to,
+                to,
+            ] {
+                view.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+            }
+            view.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        } else {
+            click(&mut view, "clips-slot-2-0");
+            view.simulate_keystrokes(&format!("{platform_key}-v"));
+        }
+        view.run_until_parked();
+        assert!(cx.pending_prompt().is_none());
+        assert_ne!(scenes(&cx.read(snapshot)), scenes(&pasted), "{drag}");
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        assert_eq!(scenes(&cx.read(snapshot)), scenes(&pasted));
+    }
+
+    // A scene goes at once too, with the clips in it.
+    click(&mut view, "clips-scene-actions-2");
+    click(&mut view, "clips-menu-Delete scene");
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(cx.read(snapshot).scenes.len(), 2);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(scenes(&cx.read(snapshot)), scenes(&pasted));
+
     click(&mut view, "clips-slot-0-0");
     view.simulate_keystrokes("backspace");
     view.run_until_parked();
@@ -329,21 +384,18 @@ fn clips_transfer_pastes_library_places_at_typed_beat_and_replays(cx: &mut TestA
         });
     });
     view.run_until_parked();
-    for apply in [false, true] {
-        let at = view.debug_bounds("timeline-block-1-0-0").unwrap().center();
-        view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
-        view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
-        view.run_until_parked();
-        click(&mut view, "score-copy-to-clips");
-        assert!(view.debug_bounds("clips-transfer-dialog").is_some());
-        if apply {
-            click(&mut view, "clips-transfer-apply");
-        } else {
-            view.simulate_keystrokes("escape");
-            view.run_until_parked();
-            assert!(cx.read(snapshot).scenes[0].cells.is_empty());
-        }
-    }
+    right_click(&mut view, "timeline-block-1-0-0");
+    assert!(view.debug_bounds("score-copy-to-clips").is_none());
+    click(&mut view, "score-copy");
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::Clips, window, cx)
+        });
+    });
+    view.run_until_parked();
+    click(&mut view, "clips-slot-0-0");
+    view.simulate_keystrokes(&format!("{platform_key}-v"));
+    view.run_until_parked();
     let result = cx.read(snapshot);
     assert!(matches!(
         result.scenes[0].cells[0].content,
@@ -433,10 +485,9 @@ fn copying_a_track_instance_keeps_both_score_and_clips_paste(cx: &mut TestAppCon
         assert!(super::library_transfer::allows_score_clipboard(
             document, cx
         ));
-        let bin = cx.try_global::<super::BinClipboard>().unwrap();
-        assert_eq!(&bin.document, document);
-        assert_eq!(bin.generation, super::library_transfer::generation(cx));
-        assert!(bin.xml.contains("soundObjectLibraryID=\"phrase\""));
+        let clip = super::library_transfer::clip(cx).unwrap();
+        assert_eq!(&clip.document, document);
+        assert!(clip.xml.contains("soundObjectLibraryID=\"phrase\""));
     });
     view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
@@ -545,5 +596,373 @@ fn clips_add_track_provisions_mixer_strip_in_audio_mode_and_round_trips(cx: &mut
         let doc = project.read(cx).history().unwrap().document();
         assert_eq!(doc.project().unwrap().save_xml(), added.1);
         assert_eq!(doc.mixer_snapshot(), added.0);
+    });
+}
+
+/// A loop, an audio clip and an Instance, over a SoundObject layer and Tracks.
+const CLIPBOARD_PROJECT: &str = r##"<blueData>
+    <soundObjectLibrary><soundObject type="GenericScore" objRefId="shared">
+        <name>Shared</name><subjectiveDuration>2</subjectiveDuration><score>i1 0 2</score></soundObject>
+    </soundObjectLibrary>
+    <score>
+        <soundObject type="blue.soundObject.PolyObject"><name>Group</name><soundLayer name="Layer"/>
+            <soundLayer name="Holder"><soundObject type="blue.soundObject.PolyObject"><name>Nested</name>
+                <subjectiveDuration>8</subjectiveDuration><soundLayer name="Inner"/></soundObject></soundLayer>
+        </soundObject>
+        <trackLayerGroup name="Tracks" uniqueId="group"><tracks>
+            <track name="One" uniqueId="one"/><track name="Two" uniqueId="two"/><track name="Three" uniqueId="three"/>
+        </tracks></trackLayerGroup>
+    </score>
+    <clips version="1">
+        <scene id="full" name="Full" color="#404040">
+            <clip id="loop" groupId="group" trackId="one" mode="loop"><soundObject type="blue.soundObject.GenericScore">
+                <name>Loop</name><subjectiveDuration>2</subjectiveDuration><score>i1 0 2</score></soundObject></clip>
+            <clip id="audio" groupId="group" trackId="two" mode="oneShot"><audioClip>
+                <name>Take</name><audioFile>take.wav</audioFile><numChannels>2</numChannels>
+                <audioDuration>1</audioDuration><duration>1</duration></audioClip></clip>
+            <clip id="linked" groupId="group" trackId="three" mode="oneShot"><soundObject type="blue.soundObject.Instance">
+                <name>Linked</name><subjectiveDuration>2</subjectiveDuration>
+                <soundObjectReference soundObjectLibraryID="shared"/></soundObject></clip>
+        </scene>
+        <scene id="empty" name="Empty" color="#404040"/>
+    </clips>
+</blueData>"##;
+
+#[gpui::test]
+fn copied_and_cut_clips_paste_wherever_their_content_fits(cx: &mut TestAppContext) {
+    use crate::workbench::library_transfer::{self, Transfer};
+    use blue_data::project::ClipMode;
+    use blue_host::libraries::LibraryType;
+
+    let (_dir, shell, mut view) = open_score(cx, CLIPBOARD_PROJECT, true);
+    let project = cx.read(|cx| match &shell.read(cx).playback {
+        Playback::Project(project) => project.clone(),
+        _ => panic!(),
+    });
+    let show = |view: &mut VisualTestContext, panel| {
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.activate_panel(panel, window, cx))
+        });
+        view.run_until_parked();
+    };
+    let key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let keys = |view: &mut VisualTestContext, keys: &str| {
+        view.simulate_keystrokes(keys);
+        view.run_until_parked();
+    };
+    // Sound objects and audio clips on the SoundObject layer and first Track.
+    let score = |cx: &gpui::App| {
+        let groups = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline();
+        [&groups[0].layers[0], &groups[1].layers[0]]
+            .map(|layer| (layer.objects.clone(), layer.clips.len()))
+    };
+    let counts = |cx: &gpui::App| score(cx).map(|(objects, clips)| (objects.len(), clips));
+    let clips = |cx: &gpui::App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .clips_snapshot()
+            .unwrap()
+    };
+    let live = |cx: &gpui::App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .blue_live()
+            .unwrap()
+            .cells
+            .len()
+    };
+    let history = |view: &mut VisualTestContext, command| {
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(shell.apply_project_command(command, window, cx))
+            })
+        });
+        view.run_until_parked();
+    };
+    // Paste from a Score layer's menu, if it is offered there.
+    let paste_at = |view: &mut VisualTestContext, lane: &'static str, x: f32| {
+        show(view, PanelKey::Score);
+        let row = view.debug_bounds(lane).unwrap();
+        let at = gpui_kit::point(row.left() + gpui_kit::px(x), row.center().y);
+        view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        view.run_until_parked();
+        if view.debug_bounds("score-paste").is_none() {
+            keys(view, "escape");
+            return false;
+        }
+        click(view, "score-paste");
+        true
+    };
+    let paste = |view: &mut VisualTestContext, lane| paste_at(view, lane, 36.);
+    let copy = |view: &mut VisualTestContext, slot: &'static str, letter: &str| {
+        show(view, PanelKey::Clips);
+        click(view, slot);
+        keys(view, &format!("{key}-{letter}"));
+    };
+    let paste_live = |view: &mut VisualTestContext| {
+        show(view, PanelKey::BlueLive);
+        click(view, "blue-live-cell-0-0");
+        keys(view, &format!("{key}-v"));
+    };
+    let paste_slot = |view: &mut VisualTestContext, slot: &'static str| {
+        show(view, PanelKey::Clips);
+        click(view, slot);
+        keys(view, &format!("{key}-v"));
+    };
+
+    // A looped clip makes one pass in the Score and keeps its mode in Clips.
+    copy(&mut view, "clips-slot-0-0", "c");
+    assert!(paste(&mut view, "timeline-lane-0-0"));
+    assert_eq!(cx.read(counts), [(1, 0), (0, 0)]);
+    let first = cx.read(score)[0].0[0].clone();
+    assert_eq!((first.name.as_str(), first.duration_beats), ("Loop", 2.));
+    history(&mut view, Command::Undo);
+    assert_eq!(cx.read(counts), [(0, 0), (0, 0)]);
+    history(&mut view, Command::Redo);
+    assert!(paste(&mut view, "timeline-lane-1-0"));
+    assert!(paste_at(&mut view, "timeline-lane-1-0", 600.));
+    assert_eq!(cx.read(counts), [(1, 0), (2, 0)]);
+    let ids = cx
+        .read(score)
+        .into_iter()
+        .flat_map(|(objects, _)| objects)
+        .map(|object| object.key.to_opaque_id())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(ids.len(), 3);
+    paste_live(&mut view);
+    assert_eq!(cx.read(live), 1);
+    history(&mut view, Command::Undo);
+    assert_eq!(cx.read(live), 0);
+    paste_slot(&mut view, "clips-slot-1-0");
+    assert!(matches!(
+        cx.read(clips).scenes[1].cells[0].content,
+        ClipsCellContent::Clip {
+            mode: ClipMode::Loop,
+            ..
+        }
+    ));
+    history(&mut view, Command::Undo);
+
+    // Cut removes the clip in one step, and what was cut still pastes.
+    let full = |cx: &gpui::App| clips(cx).scenes[0].cells.len();
+    copy(&mut view, "clips-slot-0-0", "x");
+    assert_eq!(cx.read(full), 2);
+    history(&mut view, Command::Undo);
+    assert_eq!(cx.read(full), 3);
+    history(&mut view, Command::Redo);
+    assert_eq!(cx.read(full), 2);
+    assert!(paste_at(&mut view, "timeline-lane-0-0", 600.));
+    assert_eq!(cx.read(counts), [(2, 0), (2, 0)]);
+    paste_live(&mut view);
+    assert_eq!(cx.read(live), 1);
+    history(&mut view, Command::Undo);
+    history(&mut view, Command::Undo);
+    history(&mut view, Command::Undo);
+    assert_eq!(cx.read(full), 3);
+
+    // Audio goes only on a Track layer. Start from empty Score layers.
+    for _ in 0..3 {
+        history(&mut view, Command::Undo);
+    }
+    assert_eq!(cx.read(counts), [(0, 0), (0, 0)]);
+    let before = cx.read(counts);
+    for letter in ["c", "x"] {
+        copy(&mut view, "clips-slot-0-1", letter);
+        assert!(!paste(&mut view, "timeline-lane-0-0"));
+        assert!(paste(&mut view, "timeline-lane-1-0"));
+        assert_eq!(cx.read(counts), [before[0], (before[1].0, 1)]);
+        history(&mut view, Command::Undo);
+        assert_eq!(cx.read(counts), before);
+        history(&mut view, Command::Redo);
+        assert_eq!(cx.read(counts)[1].1, 1);
+        history(&mut view, Command::Undo);
+        paste_live(&mut view);
+        assert_eq!(cx.read(live), 0);
+        assert!(cx.read(library_transfer::current).is_none());
+        paste_slot(&mut view, "clips-slot-1-1");
+        assert_eq!(cx.read(clips).scenes[1].cells.len(), 1);
+        history(&mut view, Command::Undo);
+    }
+    history(&mut view, Command::Undo);
+    assert_eq!(cx.read(full), 3);
+
+    // An Instance follows the rules of a Score copy: its own project's Score
+    // and Clips take it, and Blue Live doesn't.
+    for letter in ["c", "x"] {
+        copy(&mut view, "clips-slot-0-2", letter);
+        assert!(paste(&mut view, "timeline-lane-0-0"));
+        assert!(cx.read(score)[0].0[0].kind.ends_with(".Instance"));
+        history(&mut view, Command::Undo);
+        paste_live(&mut view);
+        assert_eq!(cx.read(live), 0);
+        paste_slot(&mut view, "clips-slot-1-2");
+        assert_eq!(cx.read(clips).scenes[1].cells.len(), 1);
+        history(&mut view, Command::Undo);
+    }
+    history(&mut view, Command::Undo);
+
+    // Every form stays in its project.
+    copy(&mut view, "clips-slot-0-0", "c");
+    cx.read(|cx| {
+        let document = &project.read(cx).transport().unwrap().patch.document;
+        assert!(library_transfer::allows_score_clipboard(document, cx));
+        assert!(!library_transfer::allows_score_clipboard("other", cx));
+        assert!(
+            !library_transfer::current(cx)
+                .unwrap()
+                .can_paste_into("other")
+        );
+        assert_eq!(&library_transfer::clip(cx).unwrap().document, document);
+    });
+
+    // A newer copy from a library replaces every form, and a clip replaces it.
+    view.update(|_, cx| {
+        library_transfer::copy(
+            Transfer::detached(
+                LibraryType::SoundObject,
+                "Library".into(),
+                r#"<soundObject type="GenericScore"><name>Library</name>
+                    <subjectiveDuration>1</subjectiveDuration><score>i1 0 1</score></soundObject>"#
+                    .into(),
+            ),
+            cx,
+        )
+    });
+    assert!(cx.read(library_transfer::clip).is_none());
+    paste_slot(&mut view, "clips-slot-1-0");
+    assert!(matches!(
+        &cx.read(clips).scenes[1].cells[0].content,
+        ClipsCellContent::Clip { name, .. } if name == "Library"
+    ));
+    history(&mut view, Command::Undo);
+    copy(&mut view, "clips-slot-0-1", "c");
+    assert!(cx.read(library_transfer::current).is_none());
+
+    // So does a Score or Blue Live copy.
+    paste(&mut view, "timeline-lane-1-0");
+    history(&mut view, Command::Undo);
+    copy(&mut view, "clips-slot-0-0", "c");
+    paste_live(&mut view);
+    keys(&mut view, &format!("{key}-c"));
+    assert!(cx.read(library_transfer::clip).is_none());
+    copy(&mut view, "clips-slot-0-1", "c");
+    assert!(paste(&mut view, "timeline-lane-1-0"));
+    show(&mut view, PanelKey::Score);
+    right_click(&mut view, "timeline-clip-1-0-0");
+    click(&mut view, "score-copy");
+    assert!(cx.read(library_transfer::clip).unwrap().is_audio());
+
+    // A nested Score takes sound objects, and no audio.
+    let loops = |cx: &gpui::App| {
+        let document = project.read(cx).history().unwrap().document();
+        document
+            .project()
+            .unwrap()
+            .save_xml()
+            .matches("<name>Loop</name>")
+            .count()
+    };
+    show(&mut view, PanelKey::Score);
+    let block = view.debug_bounds("timeline-block-0-1-0").unwrap();
+    let at = gpui_kit::point(block.left() + gpui_kit::px(8.), block.center().y);
+    for click_count in [1, 2] {
+        view.simulate_event(gpui_kit::MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count,
+            ..Default::default()
+        });
+        view.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    }
+    view.run_until_parked();
+    assert!(!paste(&mut view, "timeline-lane-0-0"));
+    copy(&mut view, "clips-slot-0-0", "c");
+    let before = cx.read(loops);
+    assert!(paste(&mut view, "timeline-lane-0-0"));
+    assert_eq!(cx.read(loops), before + 1);
+    history(&mut view, Command::Undo);
+    assert_eq!(cx.read(loops), before);
+}
+
+#[gpui::test]
+fn an_external_tuning_stays_usable_between_the_score_and_clips(cx: &mut TestAppContext) {
+    const PROJECT: &str = r##"<blueData><score><trackLayerGroup name="Tracks" uniqueId="group"><tracks>
+        <track name="Music" uniqueId="music"><soundObject type="blue.soundObject.GenericScore">
+            <name>Tuned</name><subjectiveDuration>2</subjectiveDuration><noteProcessorChain>
+            <noteProcessor type="blue.noteProcessor.TuningProcessor"><pfield>4</pfield>
+            <scale>unavailable.scl</scale></noteProcessor></noteProcessorChain>
+            <score>i1 0 2 440</score></soundObject></track>
+    </tracks></trackLayerGroup></score>
+    <clips version="1"><scene id="a" name="A" color="#404040"/><scene id="b" name="B" color="#404040"/></clips>
+    </blueData>"##;
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let project = cx.read(|cx| match &shell.read(cx).playback {
+        Playback::Project(project) => project.clone(),
+        _ => panic!(),
+    });
+    let show = |view: &mut VisualTestContext, panel| {
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.activate_panel(panel, window, cx))
+        });
+        view.run_until_parked();
+    };
+    let key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let keys = |view: &mut VisualTestContext, letter: &str| {
+        view.simulate_keystrokes(&format!("{key}-{letter}"));
+        view.run_until_parked();
+    };
+    let cells = |cx: &gpui::App| {
+        let document = project.read(cx).history().unwrap().document();
+        let snapshot = document.clips_snapshot().unwrap();
+        [0, 1].map(|scene| snapshot.scenes[scene].cells.len())
+    };
+
+    // Score to Clips.
+    right_click(&mut view, "timeline-block-0-0-0");
+    click(&mut view, "score-copy");
+    show(&mut view, PanelKey::Clips);
+    click(&mut view, "clips-slot-0-0");
+    keys(&mut view, "v");
+    assert_eq!(cx.read(cells), [1, 0]);
+    // Slot to slot, after Copy and after Cut.
+    for (from, letter) in [("clips-slot-0-0", "c"), ("clips-slot-0-0", "x")] {
+        click(&mut view, from);
+        keys(&mut view, letter);
+        click(&mut view, "clips-slot-1-0");
+        keys(&mut view, "v");
+        assert_eq!(cx.read(cells), [usize::from(letter == "c"), 1]);
+    }
+    // Clips to Score.
+    show(&mut view, PanelKey::Score);
+    let row = view.debug_bounds("timeline-lane-0-0").unwrap();
+    let at = gpui_kit::point(row.left() + gpui_kit::px(600.), row.center().y);
+    view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    click(&mut view, "score-paste");
+    cx.read(|cx| {
+        let document = project.read(cx).history().unwrap().document();
+        let saved = document.project().unwrap().save_xml();
+        assert_eq!(saved.matches("unavailable.scl").count(), 3);
     });
 }

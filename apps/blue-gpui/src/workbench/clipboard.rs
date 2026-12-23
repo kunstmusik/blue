@@ -6,7 +6,7 @@ use super::{
     timeline::{ClipboardCommand, LibraryPaste, ScoreClipboardRequest},
 };
 use crate::style::{palette, unit};
-use blue_data::project::{InstrumentClipboard, ProjectDocument, SelectionEdit};
+use blue_data::project::{AudioClipEdit, InstrumentClipboard, ProjectDocument, SelectionEdit};
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
     component::{
@@ -68,29 +68,32 @@ impl Workbench {
                             // A FrozenSoundObject can be a standalone resource even
                             // though destructive structural editing is unavailable.
                             // Don't attach a previous local Score clipboard to it.
-                            if matches!(request, Copy)
-                                && let Some(target) = single
-                                && let Ok(xml) = doc.placed_sound_object_xml(target)
-                            {
-                                let name = source
-                                    .read(cx)
-                                    .copied_name(target)
-                                    .unwrap_or_else(|| "SoundObject".into());
-                                library_transfer::copy(
-                                    Transfer::detached(LibraryType::SoundObject, name, xml)
-                                        .restrict_project_paste(command.document.clone()),
+                            let value = matches!(request, Copy)
+                                .then_some(single)
+                                .flatten()
+                                .and_then(|target| {
+                                    let xml = doc.placed_sound_object_xml(target).ok()?;
+                                    let name = source
+                                        .read(cx)
+                                        .copied_name(target)
+                                        .unwrap_or_else(|| "SoundObject".into());
+                                    Some(
+                                        Transfer::detached(LibraryType::SoundObject, name, xml)
+                                            .restrict_project_paste(command.document.clone()),
+                                    )
+                                });
+                            let item = matches!(request, Copy)
+                                .then_some(single)
+                                .flatten()
+                                .and_then(|target| doc.copy_track_item_xml(target).ok());
+                            if let Some(xml) = item {
+                                library_transfer::copy_clip(
+                                    track_clip(command.document.clone(), xml, false),
+                                    value,
                                     cx,
                                 );
-                            } else if matches!(request, Copy)
-                                && let Some(xml) =
-                                    single.and_then(|target| doc.copy_track_item_xml(target).ok())
-                            {
-                                super::clips::copy_clipboard(
-                                    command.document.clone(),
-                                    xml.into(),
-                                    blue_data::project::ClipMode::OneShot,
-                                    cx,
-                                );
+                            } else if let Some(value) = value {
+                                library_transfer::copy(value, cx);
                             } else {
                                 files::alert(&error.to_string(), window, cx);
                             }
@@ -98,6 +101,9 @@ impl Workbench {
                         }
                     }
                     if let Some(target) = single {
+                        // A root Track item also keeps the clip form, which
+                        // stays in the project.
+                        bin_copy = doc.copy_track_item_xml(target).ok();
                         if let Ok(xml) = doc.placed_sound_object_xml(target) {
                             let name = source
                                 .read(cx)
@@ -107,8 +113,6 @@ impl Workbench {
                                 .restrict_project_paste(command.document.clone());
                             value.score_document = Some(command.document.clone());
                             detached = Some(value);
-                        } else {
-                            bin_copy = doc.copy_track_item_xml(target).ok();
                         }
                     }
                 }
@@ -173,6 +177,27 @@ impl Workbench {
                     },
                 )))
             }
+            PasteAudioClip {
+                layer,
+                start,
+                generation,
+            } => {
+                if *generation != library_transfer::generation(cx) {
+                    return;
+                }
+                let Some(clip) = library_transfer::clip(cx)
+                    .filter(|clip| clip.is_audio() && clip.document == command.document)
+                else {
+                    return;
+                };
+                Some(ProjectOperation::AudioClip(doc.audio_clip_patch(
+                    layer.clone(),
+                    AudioClipEdit::Paste {
+                        xml: clip.xml.to_string(),
+                        start_beat: *start,
+                    },
+                )))
+            }
             PasteBsbAsMachine {
                 layer,
                 start,
@@ -229,13 +254,15 @@ impl Workbench {
             }
         }
         if let Some(contents) = copied {
-            // The latest local multi-object copy supersedes a previous transfer.
+            project.update(cx, |editor, cx| editor.set_score_clipboard(contents, cx));
+            // The latest local copy supersedes a previous transfer.
+            if let Some(xml) = bin_copy {
+                let clip = track_clip(command.document.clone(), xml, true);
+                library_transfer::copy_clip(clip, detached, cx);
+                return;
+            }
             if detached.is_none() {
                 library_transfer::clear(cx);
-            }
-            project.update(cx, |editor, cx| editor.set_score_clipboard(contents, cx));
-            if let Some(xml) = bin_copy {
-                super::clips::copy_with_score_clipboard(command.document.clone(), xml.into(), cx);
             }
         }
         if let Some(value) = detached {
@@ -426,6 +453,16 @@ impl Workbench {
             window,
             cx,
         );
+    }
+}
+
+/// A Score copy of one Track item, which can also fill a Clips slot.
+fn track_clip(document: String, xml: String, score: bool) -> library_transfer::ClipCopy {
+    library_transfer::ClipCopy {
+        document,
+        xml: xml.into(),
+        mode: blue_data::project::ClipMode::OneShot,
+        score,
     }
 }
 

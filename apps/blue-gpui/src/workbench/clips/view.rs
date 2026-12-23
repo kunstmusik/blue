@@ -570,7 +570,12 @@ impl Clips {
                 name: view.scenes[row].name.clone(),
             }),
         ));
-        entries.push(("Delete scene…".into(), Action::DeleteScene(scene_id.into())));
+        entries.push((
+            "Delete scene".into(),
+            Action::Edit(ClipsEdit::RemoveScene {
+                scene_id: scene_id.into(),
+            }),
+        ));
         entries
     }
 
@@ -758,7 +763,6 @@ impl Clips {
         }
         if let Some(ClipsCellContent::Clip {
             id,
-            name,
             mode,
             object_type,
             ..
@@ -804,22 +808,6 @@ impl Clips {
                 (
                     "Cut".into(),
                     Action::Copy(target.clone(), clip_id.clone(), true),
-                ),
-                (
-                    "Copy to…".into(),
-                    Action::Choose(target.clone(), clip_id.clone(), false),
-                ),
-                (
-                    "Move to…".into(),
-                    Action::Choose(target.clone(), clip_id.clone(), true),
-                ),
-                (
-                    "Place in Score…".into(),
-                    Action::Place(transfer::Placement {
-                        scene_id: target.scene_id.clone(),
-                        clip_id: Some(clip_id),
-                        name: name.clone(),
-                    }),
                 ),
             ]);
             entries.push((

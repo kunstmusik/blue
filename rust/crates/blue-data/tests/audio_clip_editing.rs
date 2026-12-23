@@ -880,3 +880,100 @@ fn cross_track_preview_and_edit_reject_bad_destinations_without_a_revision() {
     assert!(doc.submit(edit(&doc, &key, noop)).unwrap().is_none());
     assert_eq!(doc.revision(), revision);
 }
+
+#[test]
+fn a_copied_audio_clip_pastes_once_and_rejects_anything_else() {
+    let authored = "<audioClip><name>Take</name><audioFile>media/take.wav</audioFile>\
+        <numChannels>2</numChannels><audioDuration>4</audioDuration><fileStart>0.25</fileStart>\
+        <startTime>1</startTime>\
+        <subjectiveDuration type=\"BEATS\"><csoundBeats>1.5</csoundBeats></subjectiveDuration>\
+        <audioTiming version=\"1\" mode=\"repitch\" endSeconds=\"1.25\" sourceBpm=\"90\"/>\
+        <audioProcessing version=\"1\" reverse=\"true\"/>\
+        <fadeIn>0.2</fadeIn><fadeInType>Slow</fadeInType><fadeOut>0.1</fadeOut>\
+        <fadeOutType>Fast</fadeOutType><looping>true</looping>\
+        <backgroundColor>255</backgroundColor></audioClip>";
+    let source = XML.replacen("<audioClip>", &format!("{authored}<audioClip>"), 1);
+    let mut doc = load(&source, "paste");
+    let original = xml(&doc);
+    let revision = doc.revision();
+    let track = doc.keyed_score_timeline()[0].layers[0].clone();
+    let layer = track.key.to_opaque_id();
+    let copied = doc
+        .copy_track_item_xml(&track.clips[0].key.to_opaque_id())
+        .unwrap();
+    for field in [
+        "<audioFile>media/take.wav<",
+        "mode=\"repitch\"",
+        "endSeconds=\"1.25\"",
+        "sourceBpm=\"90\"",
+        "reverse=\"true\"",
+        "<fadeIn>0.2<",
+        "<fadeInType>Slow<",
+        "<fadeOut>0.1<",
+        "<fadeOutType>Fast<",
+        "<looping>true<",
+    ] {
+        assert!(copied.contains(field), "{field} in {copied}");
+    }
+    let paste = |xml: &str, start_beat: f64| AudioClipEdit::Paste {
+        xml: xml.into(),
+        start_beat,
+    };
+    let group = "layer:missing";
+    for (target, op, error) in [
+        (
+            layer.as_str(),
+            paste("<soundObject type=\"GenericScore\"/>", 6.),
+            EditError::InvalidClipContent,
+        ),
+        (
+            layer.as_str(),
+            paste(&copied.replace("media/take.wav", " "), 6.),
+            EditError::InvalidClipContent,
+        ),
+        (
+            layer.as_str(),
+            paste("<audioClip>", 6.),
+            EditError::InvalidClipContent,
+        ),
+        (
+            layer.as_str(),
+            paste(&copied, -1.),
+            EditError::InvalidAudioClipGeometry,
+        ),
+        (
+            layer.as_str(),
+            paste(&copied, f64::NAN),
+            EditError::InvalidAudioClipGeometry,
+        ),
+        (group, paste(&copied, 6.), EditError::InvalidLayerTarget),
+    ] {
+        let patch = edit(&doc, target, op.clone());
+        assert_eq!(doc.submit(patch).unwrap_err(), error, "{target} {op:?}");
+        assert_eq!(xml(&doc), original);
+        assert_eq!(doc.revision(), revision);
+    }
+    let patch = edit(&doc, &layer, paste(&copied, 6.));
+    let added = doc.submit(patch).unwrap().unwrap();
+    let ChangeKind::Selection(SelectionChange::Added { ref targets }) = added.kind else {
+        panic!("expected a pasted clip");
+    };
+    // Everything but the start survives.
+    let moved = copied.replacen("<csoundBeats>1<", "<csoundBeats>6<", 1);
+    assert_eq!(doc.copy_track_item_xml(&targets[0]).unwrap(), moved);
+    let pasted = doc.keyed_score_timeline()[0].layers[0].clips.clone();
+    assert_eq!(pasted.last().unwrap().start_beat, Some(6.));
+    doc.replay(&added.inverse).unwrap();
+    assert_eq!(xml(&doc), original);
+
+    // Only Track layers hold audio.
+    let mut score = load(include_str!("../../../fixtures/sine.blue"), "sound");
+    let before = xml(&score);
+    let sound_layer = score.keyed_score_timeline()[0].layers[0].key.to_opaque_id();
+    let patch = edit(&score, &sound_layer, paste(&copied, 0.));
+    assert_eq!(
+        score.submit(patch).unwrap_err(),
+        EditError::InvalidLayerTarget
+    );
+    assert_eq!(xml(&score), before);
+}

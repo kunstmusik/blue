@@ -420,68 +420,21 @@ impl Timeline {
         Some((origin, source, placement))
     }
 
-    fn clips_copy_source(&self, target: &str) -> Option<(String, (String, String))> {
+    /// A root Track item can be copied, even where the Score selection can't.
+    fn root_track_item(&self, target: &str) -> bool {
         self.groups
             .iter()
             .filter(|group| group.kind == "tracks")
             .flat_map(|group| &group.layers)
-            .find_map(|layer| {
-                let address = self.track_addresses.get(&layer.key.to_opaque_id())?;
-                let name = layer
-                    .objects
+            .filter(|layer| self.track_addresses.contains_key(&layer.key.to_opaque_id()))
+            .any(|layer| {
+                layer.objects.iter().any(|object| {
+                    object.target.as_deref() == Some(target) || object.key.to_opaque_id() == target
+                }) || layer
+                    .clips
                     .iter()
-                    .find(|object| {
-                        object.target.as_deref() == Some(target)
-                            || object.key.to_opaque_id() == target
-                    })
-                    .map(|object| object.name.clone())
-                    .or_else(|| {
-                        layer
-                            .clips
-                            .iter()
-                            .find(|clip| clip.key.to_opaque_id() == target)
-                            .map(|clip| clip.name.clone())
-                    })?;
-                Some((name, address.clone()))
+                    .any(|clip| clip.key.to_opaque_id() == target)
             })
-    }
-
-    fn open_clips_destinations(
-        &self,
-        scope: &StructureScope,
-        generation: u64,
-        target: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.structure_generation != generation || !self.structure_current(scope, window, cx) {
-            return;
-        }
-        let Some((name, address)) = self.clips_copy_source(&target) else {
-            return;
-        };
-        let Some(origin) = clips_transfer::Origin::capture(
-            self.owner.clone(),
-            self.project.clone(),
-            PanelKey::Score,
-            window,
-            cx,
-        ) else {
-            return;
-        };
-        let host = window.window_handle();
-        let timeline = cx.weak_entity();
-        let scope = scope.clone();
-        cx.defer(move |cx| {
-            let _ = host.update(cx, |_, window, cx| {
-                if timeline
-                    .upgrade()
-                    .is_some_and(|timeline| timeline.read(cx).structure_current(&scope, window, cx))
-                {
-                    clips_transfer::score_destination(origin, target, name, address, window, cx);
-                }
-            });
-        });
     }
 
     pub(super) fn structure_menu(
@@ -661,7 +614,7 @@ impl Timeline {
                         Choices::Create(options, requests, track.then(|| (layer.clone(), start)))
                     }
                     StructureMenu::TrackClip { target } => {
-                        if s.clips_copy_source(target).is_none() {
+                        if !s.root_track_item(target) {
                             return;
                         }
                         Choices::TrackClip {
@@ -686,8 +639,7 @@ impl Timeline {
                         let transforms = eligible
                             .then(|| s.selection_transforms(&targets, poly_layer.clone(), cx))
                             .flatten();
-                        let copyable =
-                            transforms.is_some() || s.clips_copy_source(target).is_some();
+                        let copyable = transforms.is_some() || s.root_track_item(target);
                         let removable = if targets.len() == 1 {
                             *removable
                         } else {
@@ -758,36 +710,6 @@ impl Timeline {
                     timeline.clone(),
                     menu_scope.clone(),
                     generation,
-                )
-            };
-            let copy_to_clips = |menu: PopupMenu, target: &str, cx: &App| {
-                if !timeline
-                    .upgrade()
-                    .is_some_and(|entity| entity.read(cx).clips_copy_source(target).is_some())
-                {
-                    return menu;
-                }
-                let timeline = timeline.clone();
-                let scope = menu_scope.clone();
-                let target = target.to_owned();
-                menu.item(
-                    PopupMenuItem::element(|_, _| {
-                        div()
-                            .debug_selector(|| "score-copy-to-clips".into())
-                            .child("Copy to Clips…")
-                    })
-                    .accessibility_label("Copy to Clips…")
-                    .on_click(move |_, window, cx| {
-                        let _ = timeline.update(cx, |s, cx| {
-                            s.open_clips_destinations(
-                                &scope,
-                                generation,
-                                target.clone(),
-                                window,
-                                cx,
-                            );
-                        });
-                    }),
                 )
             };
             let processors = |menu: PopupMenu, target: &str| {
@@ -871,11 +793,7 @@ impl Timeline {
                         target.clone(),
                         cx,
                     );
-                    copy_to_clips(menu, &target, cx).item(clipboard(
-                        "Copy",
-                        ScoreClipboardRequest::Copy,
-                        &[target],
-                    ))
+                    menu.item(clipboard("Copy", ScoreClipboardRequest::Copy, &[target]))
                 }
                 Choices::Create(options, paste, audio_target) => {
                     let menu = menu.submenu("Add SoundObject", window, cx, {
@@ -941,7 +859,6 @@ impl Timeline {
                             ));
                         }
                         menu = processors(freeze(menu, &targets), target);
-                        menu = copy_to_clips(menu, target, cx);
                     } else {
                         menu = freeze(menu, &targets);
                         if removable {
@@ -1009,7 +926,9 @@ fn clipboard_item(
         ScoreClipboardRequest::PasteBsbAsMachine { .. } => "score-paste-bsb-as-machine",
         ScoreClipboardRequest::ReplaceWithBuffer { .. } => "score-replace-with-buffer",
         ScoreClipboardRequest::Copy => "score-copy",
-        ScoreClipboardRequest::Paste { .. } => "score-paste",
+        ScoreClipboardRequest::Paste { .. } | ScoreClipboardRequest::PasteAudioClip { .. } => {
+            "score-paste"
+        }
         _ => "",
     };
     let item = if selector.is_empty() {

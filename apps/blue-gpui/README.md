@@ -1148,11 +1148,15 @@ Cmd+Option+Shift+Z to redo. Elsewhere substitute Ctrl and Alt for Cmd and Option
 
 ### Author scenes and clips
 
-Open **Window → Editors → Clips**. If there are no Tracks, use **Add Track Layer**. Choose **Create Scene** and use a bin's menu to create a GenericScore, PianoRoll or PatternObject. Use the scene menu to edit its name and color, duplicate it, move it or remove it. Drag a clip to move it. Editing a GenericScore changes the clip's local text.
+Open **Window → Editors → Clips**. If there are no Tracks, use **Add Track Layer**. Choose **Create Scene** and use a bin's menu to create a GenericScore, PianoRoll or PatternObject. Use the scene menu to edit its name and color, duplicate it, move it or remove it. A scene and its clips go at once; Undo restores them. Drag a clip to move it. Editing a GenericScore changes the clip's local text.
 
 A blank bin means Keep Playing. A Stop marker releases its Track when that scene is launched. Launch Quantization and Launch Mode are project settings. Removing a Track removes its bins in the same undo step.
 
-Use **Copy to Clips…** on a root Track item or drag a library SoundObject into a bin. Copy a bin with Option-drag on macOS or Ctrl-drag elsewhere. Cut and Paste use a project-local snapshot. **Place in Score** on a clip or scene previews a finite passage. Type an insertion beat and optional duration, refresh the preview and resolve any collision before applying. Undo restores the whole passage in one step.
+Copy a root Track item and paste it into a bin, or drag a library SoundObject there. Copy a bin with Option-drag on macOS or Ctrl-drag elsewhere. Dropping, moving or pasting onto a filled bin replaces it without asking; Undo restores it.
+
+Copy or Cut on a clip also pastes into the Score and Blue Live, within the same project. A Score paste makes one pass of the clip, without its launch mode; pasting into another bin keeps the mode. Audio clips paste only on a Track layer. Blue Live takes only the sound objects it can hold, so no audio and nothing tied to project definitions or automation.
+
+Drag a clip onto its Score Track, or choose **Place in Score** on a scene, to preview a finite passage. Type an insertion beat and optional duration, refresh the preview and resolve any collision before applying. Undo restores the whole passage in one step.
 
 ### Launch clips
 
@@ -1268,7 +1272,7 @@ helper and discards its result.
 
 ## Perform with Blue Live
 
-Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space cell and press Enter to add a GenericScore. Press Enter again to edit it. Right-click for the nine Add SoundObject choices, Rename, Cut, Copy, Paste and Remove. Use Cmd/Ctrl+C, X or V for a single object within the project. New or replaced cells start disabled. Copy to Clips opens the destination picker for existing Track layers and scenes. Confirming creates an independent one-shot clip and can replace the displayed occupant. Undo restores it. Apply or revert text in its editor before saving. The cell menu controls whether it participates in **Trigger**. **Trigger Selected** plays one cell. Turn on Project Audio before playing. **Repeat** schedules the enabled cells according to Live tempo and beat count. All Notes Off cancels the current repeat.
+Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space cell and press Enter to add a GenericScore. Press Enter again to edit it. Right-click for the nine Add SoundObject choices, Rename, Cut, Copy, Paste and Remove. Use Cmd/Ctrl+C, X or V for a single object within the project. New or replaced cells start disabled. A copied or cut cell also pastes into a Clips bin as a one-shot clip. Apply or revert text in its editor before saving. The cell menu controls whether it participates in **Trigger**. **Trigger Selected** plays one cell. Turn on Project Audio before playing. **Repeat** schedules the enabled cells according to Live tempo and beat count. All Notes Off cancels the current repeat.
 
 A trigger accepts any cell that generates notes, including PatternObject, PianoRoll, JMask, Tracker, PolyObject and Instance cells with note processors. Unseeded random processors and JMask draws get a new seed for every batch. Preparation runs in the background. A newer trigger replaces one still being prepared. A batch already running its scripts finishes first, each within its time limit, and its notes are dropped. Escape cancels it at once. Stop, All Notes Off, Escape and turning off Project Audio discard it silently. Editing the project discards it and Blue says that the project changed, except when the edit only saves the Repeat setting. One failing cell rejects the whole batch. A batch holds up to 64 notes with up to 64 p-fields after p3, and a quoted string holds up to 1,024 bytes. The engine rejects a whole batch that names an instrument it does not have and reports it in the playback messages. External, Machine, audio, frozen, Lines and Zak objects are refused, as are external Scala tuning files, which Play cannot read either. Repeat prepares each batch ahead of its beat. If one is not ready, Blue reports the skipped beat and uses the batch on a later beat.
 

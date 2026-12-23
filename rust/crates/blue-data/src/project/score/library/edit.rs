@@ -4,6 +4,7 @@ use super::super::{
     nodes::{ScoreNode, ScoreNodeKind},
     placement::{Coordinate, SoundObjectFields, TimeBehavior, edit::checked_end},
     processors::{Processor, Tuning},
+    selection::ScoreClipboard,
 };
 use crate::{
     project::{
@@ -161,10 +162,32 @@ pub(in crate::project::score) fn replace_definition(
 }
 
 impl Score {
+    /// Read a clip snapshot that stays in its own project, where an external
+    /// tuning still names the same file.
+    pub(in crate::project) fn snapshot_sound(&self, node: Element) -> Result<Object, EditError> {
+        Ok(decode_object(node, self.time_context())?.0)
+    }
+
     pub(in crate::project) fn clipboard_sound(&self, node: Element) -> Result<Object, EditError> {
         let (object, _) = decode_object(node, self.time_context())?;
         require_embedded_clip_scales(self, &object)?;
         Ok(object)
+    }
+
+    /// The forms in which a clip's sound can leave Clips: standalone XML for
+    /// Blue Live and libraries, and a Score clipboard. Each is absent when
+    /// the sound can't travel that way.
+    pub(in crate::project) fn clip_copy_forms(
+        &self,
+        object: &Object,
+        document: &str,
+    ) -> (Option<String>, Option<ScoreClipboard>) {
+        let mut object = object.clone();
+        object.basic.start = Coordinate::beats(0.);
+        (
+            standalone_xml(&object, self.time_context()).ok(),
+            ScoreClipboard::from_object(&object, self.time_context(), document).ok(),
+        )
     }
 
     pub(in crate::project) fn library_clip_xml(&self, node: Element) -> Result<Object, EditError> {

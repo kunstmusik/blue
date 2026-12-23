@@ -19,6 +19,7 @@ use blue_data::project::{
     ClipSoundType, ClipsCellContent, ClipsEdit, ClipsExpected, ClipsSlot, ClipsSnapshot,
     ProjectOperation, ScoreGroupType, StructureEdit,
 };
+use blue_host::libraries::LibraryType;
 use gpui_kit::{component::WindowExt, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -50,10 +51,8 @@ impl Target {
 enum Action {
     Edit(ClipsEdit),
     Open(form::Seed),
-    DeleteScene(String),
     AddTrack,
     Transfer(ClipsSlot, transfer::Source),
-    Choose(ClipsSlot, String, bool),
     Place(transfer::Placement),
     CheckPlayback(String, Option<String>),
     Copy(ClipsSlot, String, bool),
@@ -81,52 +80,6 @@ impl Drop for ModalLease {
             self.0.0.set(None);
         }
     }
-}
-
-struct BinClipboard {
-    generation: u64,
-    document: String,
-    xml: Rc<str>,
-    mode: blue_data::project::ClipMode,
-}
-
-impl Global for BinClipboard {}
-
-pub(super) fn copy_clipboard(
-    document: String,
-    xml: Rc<str>,
-    mode: blue_data::project::ClipMode,
-    cx: &mut App,
-) {
-    let generation = library_transfer::reserve(cx);
-    set_bin_clipboard(generation, document, xml, mode, cx);
-}
-
-pub(super) fn copy_with_score_clipboard(document: String, xml: Rc<str>, cx: &mut App) {
-    // The Score copy already superseded older transfers. Keep this local bin
-    // transfer on the same generation without reserving the library clipboard.
-    set_bin_clipboard(
-        library_transfer::generation(cx),
-        document,
-        xml,
-        blue_data::project::ClipMode::OneShot,
-        cx,
-    );
-}
-
-fn set_bin_clipboard(
-    generation: u64,
-    document: String,
-    xml: Rc<str>,
-    mode: blue_data::project::ClipMode,
-    cx: &mut App,
-) {
-    cx.set_global(BinClipboard {
-        generation,
-        document,
-        xml,
-        mode,
-    });
 }
 
 pub(super) struct Clips {
@@ -443,22 +396,6 @@ impl Clips {
                 self.transfer_to(scope, slot, source, window, cx);
                 return true;
             }
-            Action::Choose(slot, clip_id, moving) => {
-                let Some(ClipsCellContent::Clip { name, .. }) = self.cell(&slot) else {
-                    return false;
-                };
-                let name = name.clone();
-                let Some(origin) = self.origin(window, cx) else {
-                    return false;
-                };
-                let source = transfer::Source::Bin {
-                    slot: slot.clone(),
-                    clip_id,
-                    moving,
-                };
-                transfer::destination(origin, source, name, None, Some(&slot), window, cx);
-                return true;
-            }
             Action::Place(source) => {
                 let Some(origin) = self.origin(window, cx) else {
                     return false;
@@ -467,12 +404,16 @@ impl Clips {
                 return true;
             }
             Action::Copy(slot, clip_id, cut) => {
-                let Some(ClipsCellContent::Clip { mode, .. }) = self.cell(&slot) else {
+                let Some(ClipsCellContent::Clip { name, mode, .. }) = self.cell(&slot) else {
                     return false;
                 };
-                let mode = *mode;
-                let xml = match doc.copy_clip_xml(&slot, &clip_id) {
-                    Ok(xml) => xml.into(),
+                let (name, mode) = (name.clone(), *mode);
+                let copied = doc.copy_clip_xml(&slot, &clip_id).and_then(|xml| {
+                    let forms = doc.copy_clip_forms(&slot, &clip_id)?;
+                    Ok((xml, forms))
+                });
+                let (xml, (sound, score)) = match copied {
+                    Ok(copied) => copied,
                     Err(error) => {
                         files::alert(&error.to_string(), window, cx);
                         return false;
@@ -488,48 +429,29 @@ impl Clips {
                         return false;
                     }
                 }
-                copy_clipboard(scope.document.clone(), xml, mode, cx);
+                let document = scope.document.clone();
+                let value = sound.map(|xml| {
+                    let mut value =
+                        library_transfer::Transfer::detached(LibraryType::SoundObject, name, xml)
+                            .restrict_project_paste(document.clone());
+                    value.score_document = score.is_some().then(|| document.clone());
+                    value
+                });
+                let clip = library_transfer::ClipCopy {
+                    document,
+                    xml: xml.into(),
+                    mode,
+                    score: score.is_some(),
+                };
+                if let Some(score) = score {
+                    self.project
+                        .update(cx, |project, cx| project.set_score_clipboard(score, cx));
+                }
+                library_transfer::copy_clip(clip, value, cx);
                 return true;
             }
             Action::Open(seed) => {
                 self.open_form(scope.clone(), seed, window, cx);
-                return true;
-            }
-            Action::DeleteScene(scene_id) => {
-                let scope = scope.clone();
-                let Some((index, scene)) = self.snapshot.as_ref().and_then(|view| {
-                    view.scenes
-                        .iter()
-                        .enumerate()
-                        .find(|(_, scene)| scene.id == scene_id)
-                }) else {
-                    return false;
-                };
-                let detail = format!(
-                    "Remove scene {} “{}” and its Clips and Stop markers?",
-                    index + 1,
-                    scene.name,
-                );
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    "Delete scene?",
-                    Some(&detail),
-                    &["Cancel", "Delete"],
-                    cx,
-                );
-                cx.spawn_in(window, async move |view, cx| {
-                    if matches!(answer.await, Ok(1)) {
-                        let _ = view.update_in(cx, |view, window, cx| {
-                            view.act(
-                                &scope,
-                                Action::Edit(ClipsEdit::RemoveScene { scene_id }),
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                })
-                .detach();
                 return true;
             }
         };
@@ -573,69 +495,7 @@ impl Clips {
         if matches!(&source, transfer::Source::Bin { slot: original, .. } if original == &slot) {
             return;
         }
-        let expected = self.expected(&slot);
-        let displaced = match self.cell(&slot) {
-            Some(ClipsCellContent::Stop) => Some("the Stop marker".to_owned()),
-            Some(ClipsCellContent::Clip { name, .. }) => Some(format!("clip “{name}”")),
-            None => None,
-        };
-        let Some(displaced) = displaced else {
-            self.finish_transfer(scope, slot, source, expected, window, cx);
-            return;
-        };
-        let Some(view) = &self.snapshot else { return };
-        let Some((row, scene)) = view
-            .scenes
-            .iter()
-            .enumerate()
-            .find(|(_, scene)| scene.id == slot.scene_id)
-        else {
-            return;
-        };
-        let Some((column, track)) =
-            view.tracks.iter().enumerate().find(|(_, track)| {
-                track.group_id == slot.group_id && track.track_id == slot.track_id
-            })
-        else {
-            return;
-        };
-        let detail = format!(
-            "{} into scene {} “{}”, {} / {}, and replace {}?",
-            source.verb(),
-            row + 1,
-            scene.name,
-            track.group_name,
-            view::track_name(track, column),
-            displaced
-        );
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Replace this slot?",
-            Some(&detail),
-            &["Cancel", "Replace"],
-            cx,
-        );
-        let scope = scope.clone();
-        cx.spawn_in(window, async move |view, cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = view.update_in(cx, |view, window, cx| {
-                    view.finish_transfer(&scope, slot, source, expected, window, cx);
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn finish_transfer(
-        &mut self,
-        scope: &Scope,
-        slot: ClipsSlot,
-        source: transfer::Source,
-        expected: ClipsExpected,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.current(scope, window, cx) || self.expected(&slot) != expected {
+        if !self.current(scope, window, cx) {
             return;
         }
         if let transfer::Source::Bin {
@@ -643,15 +503,12 @@ impl Clips {
             clip_id,
             ..
         } = &source
+            && !matches!(self.cell(original), Some(ClipsCellContent::Clip { id, .. }) if id == clip_id)
         {
-            if original == &slot {
-                return;
-            }
-            if !matches!(self.cell(original), Some(ClipsCellContent::Clip { id, .. }) if id == clip_id)
-            {
-                return;
-            }
+            return;
         }
+        // An occupied slot is replaced at once. Undo brings its content back.
+        let expected = self.expected(&slot);
         let edit = source.edit(slot.clone(), expected, self.project.read(cx), cx);
         match edit {
             Ok(edit) => {
@@ -665,15 +522,14 @@ impl Clips {
 
     fn paste_source(&self, independent: bool, cx: &App) -> Option<transfer::Source> {
         if !independent
-            && let Some(value) = cx.try_global::<BinClipboard>()
-            && value.generation == library_transfer::generation(cx)
-            && self.snapshot.as_ref()?.document == value.document
+            && let Some(clip) = library_transfer::clip(cx)
+            && self.snapshot.as_ref()?.document == clip.document
         {
             return Some(transfer::Source::Clipboard {
-                generation: value.generation,
-                document: value.document.clone(),
-                xml: value.xml.clone(),
-                mode: value.mode,
+                generation: library_transfer::generation(cx),
+                document: clip.document,
+                xml: clip.xml,
+                mode: clip.mode,
             });
         }
         let value = library_transfer::current(cx)?;

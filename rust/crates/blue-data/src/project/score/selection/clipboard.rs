@@ -14,6 +14,7 @@ use crate::project::{
     },
     xml::{Element, Writer},
 };
+use crate::time::TimeContext;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,32 +81,38 @@ impl ProjectDocument {
             .map(|(row, object)| {
                 let layer_offset =
                     u32::try_from(row).map_err(|_| EditError::InvalidScoreClipboard)?;
-                let start_offset = object.basic.start.beats - first_beat;
-                let duration_beats = object.basic.duration.beats;
-                let start_time_base = object.basic.start.authoring_base().into();
-                let duration_time_base = object.basic.duration.authoring_base().into();
-
-                // Normalize the clipboard geometry to detached beats. The original
-                // units travel separately so paste can convert in another context.
-                let mut object = object.clone();
-                object.basic.start = Coordinate::beats(start_offset);
-                object.basic.duration = Coordinate::beats(duration_beats);
-                let mut writer = Writer::for_effect_transfer();
-                object.write(&mut writer, None);
-                Ok(ScoreClipboardEntry {
+                Ok(entry(
+                    object,
                     layer_offset,
-                    start_offset,
-                    duration_beats,
-                    start_time_base,
-                    duration_time_base,
-                    xml: writer.finish(),
-                })
+                    object.basic.start.beats - first_beat,
+                ))
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, EditError>>()?;
         Ok(ScoreClipboard {
             entries,
             linked_document,
         })
+    }
+}
+
+// Normalize the clipboard geometry to detached beats. The original units
+// travel separately so paste can convert in another context.
+fn entry(object: &Object, layer_offset: u32, start_offset: f64) -> ScoreClipboardEntry {
+    let duration_beats = object.basic.duration.beats;
+    let start_time_base = object.basic.start.authoring_base().into();
+    let duration_time_base = object.basic.duration.authoring_base().into();
+    let mut detached = object.clone();
+    detached.basic.start = Coordinate::beats(start_offset);
+    detached.basic.duration = Coordinate::beats(duration_beats);
+    let mut writer = Writer::for_effect_transfer();
+    detached.write(&mut writer, None);
+    ScoreClipboardEntry {
+        layer_offset,
+        start_offset,
+        duration_beats,
+        start_time_base,
+        duration_time_base,
+        xml: writer.finish(),
     }
 }
 
@@ -117,23 +124,24 @@ impl ScoreClipboard {
         if !duration_beats.is_finite() || duration_beats <= 0. {
             return Err(EditError::InvalidScoreClipboard);
         }
-        let start_time_base = object.basic.start.authoring_base().into();
-        let duration_time_base = object.basic.duration.authoring_base().into();
-        let mut detached = object.clone();
-        detached.basic.start = Coordinate::beats(0.);
-        detached.basic.duration = Coordinate::beats(duration_beats);
-        let mut writer = Writer::for_effect_transfer();
-        detached.write(&mut writer, None);
         Ok(Self {
-            entries: vec![ScoreClipboardEntry {
-                layer_offset: 0,
-                start_offset: 0.,
-                duration_beats,
-                start_time_base,
-                duration_time_base,
-                xml: writer.finish(),
-            }],
+            entries: vec![entry(object, 0, 0.)],
             linked_document: None,
+        })
+    }
+
+    /// One detached object, under the rules that a Score selection follows.
+    pub(in crate::project::score) fn from_object(
+        object: &Object,
+        context: &TimeContext,
+        document: &str,
+    ) -> Result<Self, EditError> {
+        require_removable(object)?;
+        checked_end(0., object.basic.duration.beats, context)?;
+        let linked = library::has_instance(ScoreNode(ScoreNodeKind::Placement(object)));
+        Ok(Self {
+            entries: vec![entry(object, 0, 0.)],
+            linked_document: linked.then(|| document.to_owned()),
         })
     }
 

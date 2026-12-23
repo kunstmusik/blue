@@ -58,7 +58,10 @@ impl ProjectDocument {
         target: &str,
         edit: &AudioClipEdit,
     ) -> Result<((f64, f64), AudioClipMediaView), EditError> {
-        if matches!(edit, AudioClipEdit::Create { .. }) {
+        if matches!(
+            edit,
+            AudioClipEdit::Create { .. } | AudioClipEdit::Paste { .. }
+        ) {
             return Err(EditError::InvalidClipTarget);
         }
         let (_, path) = self.placed_clip_address(target)?;
@@ -87,9 +90,14 @@ impl ProjectDocument {
             return self.relocate_audio_clip(target, action);
         }
         let document = Arc::from(self.document.as_str());
-        let fresh = matches!(action, AudioClipAction::Edit(AudioClipEdit::Create { .. }));
+        let fresh = matches!(
+            action,
+            AudioClipAction::Edit(AudioClipEdit::Create { .. } | AudioClipEdit::Paste { .. })
+        );
         let (track, keys, clip) = match action {
-            AudioClipAction::Edit(edit @ AudioClipEdit::Create { .. }) => {
+            AudioClipAction::Edit(
+                edit @ (AudioClipEdit::Create { .. } | AudioClipEdit::Paste { .. }),
+            ) => {
                 let score = &self.project().ok_or(EditError::NoProject)?.score;
                 let track = target
                     .strip_prefix("layer:")

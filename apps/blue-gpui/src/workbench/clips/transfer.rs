@@ -1,5 +1,6 @@
-//! Transfer choices capture the originating panel, project revision and exact
-//! destination occupancy. Only confirmation publishes through project history.
+//! Content arriving in Clips, and scene or dragged-clip placement in the Score.
+//! Placement captures the originating panel and project revision, and only
+//! confirmation publishes through project history.
 use super::*;
 use crate::style::{palette, unit};
 use blue_data::project::{
@@ -12,7 +13,6 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
     dialog::{DialogEntrance, DialogId},
     input::{Input, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
 };
 use gpui_kit::prelude::FluentBuilder;
 
@@ -21,8 +21,6 @@ use std::collections::HashMap;
 
 #[derive(Clone)]
 pub(in crate::workbench) enum Source {
-    Score(String),
-    BlueLive(String),
     Bin {
         slot: ClipsSlot,
         clip_id: String,
@@ -67,22 +65,6 @@ impl Source {
         cx: &App,
     ) -> Result<ClipsEdit, String> {
         Ok(match self {
-            Self::BlueLive(id) => ClipsEdit::PasteClip {
-                slot,
-                expected,
-                mode: ClipMode::OneShot,
-                xml: project
-                    .history()
-                    .ok_or("The project closed.")?
-                    .document()
-                    .blue_live_object_xml(id)
-                    .map_err(|err| err.to_string())?,
-            },
-            Self::Score(source) => ClipsEdit::CopyScoreClip {
-                source: source.clone(),
-                slot,
-                expected,
-            },
             Self::Bin {
                 slot: source,
                 clip_id,
@@ -168,14 +150,6 @@ impl Source {
                 }
             }
         })
-    }
-
-    pub(super) fn verb(&self) -> &'static str {
-        match self {
-            Self::Score(_) | Self::BlueLive(_) | Self::Bin { moving: false, .. } => "Copy",
-            Self::Bin { moving: true, .. } => "Move",
-            Self::Clipboard { .. } | Self::Library { .. } => "Paste",
-        }
     }
 }
 
@@ -307,47 +281,6 @@ pub(in crate::workbench) struct Placement {
     pub name: String,
 }
 
-struct Destination {
-    source: Source,
-    name: String,
-    snapshot: ClipsSnapshot,
-    tracks: Vec<usize>,
-    scene: usize,
-    track: usize,
-}
-
-impl Destination {
-    fn slot(&self) -> ClipsSlot {
-        let track = &self.snapshot.tracks[self.track];
-        ClipsSlot {
-            scene_id: self.snapshot.scenes[self.scene].id.clone(),
-            group_id: track.group_id.clone(),
-            track_id: track.track_id.clone(),
-        }
-    }
-
-    fn occupant(&self) -> Option<&ClipsCellContent> {
-        let track = &self.snapshot.tracks[self.track];
-        self.snapshot.scenes[self.scene]
-            .cells
-            .iter()
-            .find(|cell| cell.group_id == track.group_id && cell.track_id == track.track_id)
-            .map(|cell| &cell.content)
-    }
-
-    fn displaced(&self) -> Option<String> {
-        match self.occupant() {
-            Some(ClipsCellContent::Stop) => Some("Stop marker".into()),
-            Some(ClipsCellContent::Clip { name, .. }) => Some(format!("clip “{name}”")),
-            None => None,
-        }
-    }
-
-    fn unchanged(&self) -> bool {
-        matches!(&self.source, Source::Bin {slot, ..} if *slot == self.slot())
-    }
-}
-
 struct ScoreFields {
     source: Placement,
     start: Entity<InputState>,
@@ -399,15 +332,10 @@ impl ScoreFields {
     }
 }
 
-enum Fields {
-    Destination(Destination),
-    Score(ScoreFields),
-}
-
 struct Form {
     origin: Origin,
     drag: Option<Origin>,
-    fields: Fields,
+    fields: ScoreFields,
     message: Option<String>,
     focus: FocusHandle,
     dialog: Option<DialogId>,
@@ -435,110 +363,6 @@ pub(in crate::workbench) fn track_addresses(
         .zip(view.tracks)
         .map(|(layer, track)| (layer.key.to_opaque_id(), (track.group_id, track.track_id)))
         .collect()
-}
-
-pub(in crate::workbench) fn live_destination(
-    origin: Origin,
-    id: String,
-    name: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    destination(origin, Source::BlueLive(id), name, None, None, window, cx);
-}
-
-pub(in crate::workbench) fn score_destination(
-    origin: Origin,
-    source: String,
-    name: String,
-    address: (String, String),
-    window: &mut Window,
-    cx: &mut App,
-) {
-    destination(
-        origin,
-        Source::Score(source),
-        name,
-        Some(address),
-        None,
-        window,
-        cx,
-    );
-}
-
-pub(super) fn destination(
-    origin: Origin,
-    source: Source,
-    name: String,
-    track: Option<(String, String)>,
-    initial: Option<&ClipsSlot>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if !origin.current(window, cx) {
-        return;
-    }
-    let Some(snapshot) = origin
-        .project
-        .read(cx)
-        .history()
-        .and_then(|h| h.document().clips_snapshot().ok())
-    else {
-        return;
-    };
-    let tracks = snapshot
-        .tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| {
-            track
-                .as_ref()
-                .is_none_or(|track| row.group_id == track.0 && row.track_id == track.1)
-        })
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let Some(&first_track) = tracks.first() else {
-        files::alert("Add a Track Layer before copying to Clips.", window, cx);
-        return;
-    };
-    if snapshot.scenes.is_empty() {
-        files::alert(
-            "Create a scene in Clips before transferring an item.",
-            window,
-            cx,
-        );
-        return;
-    }
-    let scene = initial
-        .and_then(|slot| {
-            snapshot
-                .scenes
-                .iter()
-                .position(|scene| scene.id == slot.scene_id)
-        })
-        .unwrap_or(0);
-    let track = initial
-        .and_then(|slot| {
-            tracks.iter().copied().find(|index| {
-                let track = &snapshot.tracks[*index];
-                track.group_id == slot.group_id && track.track_id == slot.track_id
-            })
-        })
-        .unwrap_or(first_track);
-    show(
-        origin,
-        None,
-        Fields::Destination(Destination {
-            source,
-            name,
-            snapshot,
-            tracks,
-            track,
-            scene,
-        }),
-        window,
-        cx,
-    );
 }
 
 pub(in crate::workbench) fn place(
@@ -587,20 +411,26 @@ pub(in crate::workbench) fn place(
     show(
         origin,
         drag,
-        Fields::Score(ScoreFields {
+        ScoreFields {
             source,
             start,
             duration,
             preview: None,
             tracks,
             rows: vec![],
-        }),
+        },
         window,
         cx,
     );
 }
 
-fn show(origin: Origin, drag: Option<Origin>, fields: Fields, window: &mut Window, cx: &mut App) {
+fn show(
+    origin: Origin,
+    drag: Option<Origin>,
+    fields: ScoreFields,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if window.has_active_dialog(cx) {
         return;
     }
@@ -613,14 +443,10 @@ fn show(origin: Origin, drag: Option<Origin>, fields: Fields, window: &mut Windo
     }
     let restore = window.focused(cx);
     let form = cx.new(|cx: &mut Context<Form>| {
-        let observers = if let Fields::Score(fields) = &fields {
-            vec![
-                cx.observe(&fields.start, |_, _, cx| cx.notify()),
-                cx.observe(&fields.duration, |_, _, cx| cx.notify()),
-            ]
-        } else {
-            vec![]
-        };
+        let observers = vec![
+            cx.observe(&fields.start, |_, _, cx| cx.notify()),
+            cx.observe(&fields.duration, |_, _, cx| cx.notify()),
+        ];
         Form {
             origin,
             drag,
@@ -671,22 +497,9 @@ fn show(origin: Origin, drag: Option<Origin>, fields: Fields, window: &mut Windo
     });
     form.update(cx, |form, cx| {
         form.dialog = Some(id);
-        let focus = match &form.fields {
-            Fields::Score(fields) => fields.start.focus_handle(cx),
-            _ => form.focus.clone(),
-        };
+        let focus = form.fields.start.focus_handle(cx);
         window.focus(&focus, cx);
     });
-}
-
-fn expected(content: Option<&ClipsCellContent>) -> ClipsExpected {
-    match content {
-        None => ClipsExpected::Keep,
-        Some(ClipsCellContent::Stop) => ClipsExpected::Stop,
-        Some(ClipsCellContent::Clip { id, .. }) => ClipsExpected::Clip {
-            clip_id: id.clone(),
-        },
-    }
 }
 
 impl Form {
@@ -720,7 +533,7 @@ impl Form {
     }
 
     fn composing(&self, cx: &App) -> bool {
-        matches!(&self.fields, Fields::Score(fields) if fields.start.read(cx).is_composing() || fields.duration.read(cx).is_composing())
+        self.fields.start.read(cx).is_composing() || self.fields.duration.read(cx).is_composing()
     }
 
     fn valid(&self, window: &Window, cx: &App) -> bool {
@@ -736,7 +549,8 @@ impl Form {
         if !self.valid(window, cx) {
             self.message =
                 Some("The project or source panel changed. Open the transfer again.".into());
-        } else if let Fields::Score(fields) = &mut self.fields {
+        } else {
+            let fields = &mut self.fields;
             fields.preview = None;
             let result = Self::request(fields, cx).and_then(|request| {
                 self.origin
@@ -769,15 +583,10 @@ impl Form {
     }
 
     fn operative(&self, cx: &App) -> bool {
-        match &self.fields {
-            Fields::Destination(fields) => !fields.unchanged(),
-            Fields::Score(fields) => {
-                Self::unchanged_preview(fields, cx)
-                    && fields.preview.as_ref().is_some_and(|preview| {
-                        preview.blockers.is_empty() && !preview.placements.is_empty()
-                    })
-            }
-        }
+        Self::unchanged_preview(&self.fields, cx)
+            && self.fields.preview.as_ref().is_some_and(|preview| {
+                preview.blockers.is_empty() && !preview.placements.is_empty()
+            })
     }
 
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -787,24 +596,12 @@ impl Form {
         let result = if !self.valid(window, cx) {
             Err("The project or source panel changed. Open the transfer again.".into())
         } else {
-            let project = self.origin.project.read(cx);
-            match &self.fields {
-                Fields::Destination(fields) => fields
-                    .source
-                    .edit(fields.slot(), expected(fields.occupant()), project, cx)
-                    .and_then(|edit| {
-                        let history = project.history().ok_or("The project closed.")?;
-                        Ok(ProjectOperation::Clips(
-                            history.document().clips_patch(edit),
-                        ))
-                    }),
-                Fields::Score(fields) => fields
-                    .preview
-                    .as_ref()
-                    .map(|preview| ProjectOperation::ClipsPlacement(preview.patch()))
-                    .ok_or_else(|| "Refresh the preview first.".into()),
-            }
-            .and_then(|operation| self.origin.submit(operation, window, cx))
+            self.fields
+                .preview
+                .as_ref()
+                .map(|preview| ProjectOperation::ClipsPlacement(preview.patch()))
+                .ok_or_else(|| "Refresh the preview first.".into())
+                .and_then(|operation| self.origin.submit(operation, window, cx))
         };
         match result {
             Ok(()) => self.close(window, cx),
@@ -860,201 +657,102 @@ impl Render for Form {
             .gap(unit(10.))
             .text_size(unit(13.))
             .text_color(rgb(palette::FOREGROUND));
-        let (title, name, label) = match &self.fields {
-            Fields::Destination(fields) => {
-                let scene_items = fields
-                    .snapshot
-                    .scenes
-                    .iter()
-                    .enumerate()
-                    .map(|(index, scene)| (index, format!("{}. {}", index + 1, scene.name)))
-                    .collect::<Vec<_>>();
-                let track_items = fields
-                    .tracks
-                    .iter()
-                    .map(|&index| (index, track_title(&fields.snapshot.tracks[index], index)))
-                    .collect::<Vec<_>>();
-                let chooser =
-                    |id, title, selected: String, items: Vec<(usize, String)>, (scene, locked)| {
-                        let view = cx.weak_entity();
-                        field(
-                            title,
-                            Button::new(id)
-                                .compact()
-                                .w_full()
-                                .label(selected)
-                                .accessibility_label(title)
-                                .disabled(locked)
-                                .dropdown_menu(move |menu, _, _| {
-                                    items.iter().fold(menu, |menu, (index, name)| {
-                                        let view = view.clone();
-                                        let index = *index;
-                                        menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                            move |_, _, cx| {
-                                                let _ = view.update(cx, |form, cx| {
-                                                    if let Fields::Destination(fields) =
-                                                        &mut form.fields
-                                                    {
-                                                        if scene {
-                                                            fields.scene = index;
-                                                        } else {
-                                                            fields.track = index;
-                                                        }
-                                                        form.message = None;
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            },
-                                        ))
-                                    })
-                                }),
-                        )
-                    };
-                root = root
-                    .child(chooser(
-                        "clips-transfer-scene",
-                        "Scene",
-                        scene_items[fields.scene].1.clone(),
-                        scene_items,
-                        (true, false),
-                    ))
-                    .child(chooser(
-                        "clips-transfer-track",
-                        "Track",
-                        track_title(&fields.snapshot.tracks[fields.track], fields.track),
-                        track_items,
-                        (false, fields.tracks.len() == 1),
-                    ))
-                    .children(
-                        fields
-                            .displaced()
-                            .filter(|_| !fields.unchanged())
-                            .map(|name| {
-                                div().text_color(rgb(palette::MUTED)).child(format!(
-                                    "This replaces the {name} in the selected slot."
-                                ))
-                            }),
-                    );
-                (
-                    format!("{} to Clips", fields.source.verb()),
-                    fields.name.clone(),
-                    if fields.displaced().is_some() {
-                        format!("{} and replace", fields.source.verb())
-                    } else {
-                        fields.source.verb().into()
-                    },
-                )
-            }
-            Fields::Score(fields) => {
-                root = root
-                    .child(field(
-                        "Insertion beat",
-                        div().id("clips-placement-start").w(unit(152.)).child(
-                            Input::new(&fields.start)
-                                .aria_label("Insertion beat")
-                                .w_full(),
-                        ),
-                    ))
-                    .child(field(
-                        "Duration in beats",
+        let fields = &self.fields;
+        root = root
+            .child(field(
+                "Insertion beat",
+                div().id("clips-placement-start").w(unit(152.)).child(
+                    Input::new(&fields.start)
+                        .aria_label("Insertion beat")
+                        .w_full(),
+                ),
+            ))
+            .child(field(
+                "Duration in beats",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(unit(8.))
+                    .flex_wrap()
+                    .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(unit(8.))
-                            .flex_wrap()
+                            .id("clips-placement-duration")
+                            .min_w(unit(96.))
+                            .flex_1()
                             .child(
-                                div()
-                                    .id("clips-placement-duration")
-                                    .min_w(unit(96.))
-                                    .flex_1()
-                                    .child(
-                                        Input::new(&fields.duration)
-                                            .aria_label("Duration in beats")
-                                            .w_full(),
-                                    ),
-                            )
-                            .child(
-                                Button::new("clips-placement-preview")
-                                    .debug_selector(|| "clips-placement-preview".into())
-                                    .compact()
-                                    .flex_shrink_0()
-                                    .label("Refresh Preview")
-                                    .on_click(
-                                        cx.listener(|form, _, window, cx| form.refresh(window, cx)),
-                                    ),
+                                Input::new(&fields.duration)
+                                    .aria_label("Duration in beats")
+                                    .w_full(),
                             ),
-                    ));
-                if !self.valid(window, cx) {
-                    root =
-                        root.child("The project or source panel changed. Open the transfer again.");
-                } else if !Self::unchanged_preview(fields, cx) && fields.preview.is_some() {
-                    root = root.child("Refresh the preview before placing in Score.");
-                } else if let Some(preview) = &fields.preview {
-                    root = root
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                            "{} placements · Beat {} · {} beats",
-                            preview.placements.len(),
-                            preview.start_beat,
-                            preview.duration_beats
-                        )))
-                        .children(preview.blockers.iter().map(|message| {
+                    )
+                    .child(
+                        Button::new("clips-placement-preview")
+                            .debug_selector(|| "clips-placement-preview".into())
+                            .compact()
+                            .flex_shrink_0()
+                            .label("Refresh Preview")
+                            .on_click(cx.listener(|form, _, window, cx| form.refresh(window, cx))),
+                    ),
+            ));
+        if !self.valid(window, cx) {
+            root = root.child("The project or source panel changed. Open the transfer again.");
+        } else if !Self::unchanged_preview(fields, cx) && fields.preview.is_some() {
+            root = root.child("Refresh the preview before placing in Score.");
+        } else if let Some(preview) = &fields.preview {
+            root = root
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                    "{} placements · Beat {} · {} beats",
+                    preview.placements.len(),
+                    preview.start_beat,
+                    preview.duration_beats
+                )))
+                .children(preview.blockers.iter().map(|message| {
+                    div()
+                        .text_color(rgb(palette::DANGER))
+                        .child(message.clone())
+                }))
+                .child(
+                    div()
+                        .id("clips-placement-rows")
+                        .max_h(unit(143.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(unit(6.))
+                        .children(fields.rows.iter().map(|track| {
+                            let noun = if track.item_count == 1 {
+                                "item"
+                            } else {
+                                "items"
+                            };
                             div()
-                                .text_color(rgb(palette::DANGER))
-                                .child(message.clone())
-                        }))
-                        .child(
-                            div()
-                                .id("clips-placement-rows")
-                                .max_h(unit(143.))
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
-                                .gap(unit(6.))
-                                .children(fields.rows.iter().map(|track| {
-                                    let noun = if track.item_count == 1 {
-                                        "item"
-                                    } else {
-                                        "items"
-                                    };
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                                    "{} · {} {noun}",
+                                    track.title, track.item_count
+                                )))
+                                .children(track.rows.iter().map(|interval| {
                                     div()
-                                        .child(div().font_weight(FontWeight::SEMIBOLD).child(
-                                            format!(
-                                                "{} · {} {noun}",
-                                                track.title, track.item_count
-                                            ),
-                                        ))
-                                        .children(track.rows.iter().map(|interval| {
-                                            div()
-                                                .pl(unit(10.))
-                                                .text_color(rgb(palette::MUTED))
-                                                .child(interval.clone())
-                                        }))
-                                        .children((track.rows.len() < track.item_count).then(
-                                            || {
-                                                div()
-                                                    .pl(unit(10.))
-                                                    .text_color(rgb(palette::MUTED))
-                                                    .child(format!(
-                                                        "{} additional intervals",
-                                                        track.item_count - track.rows.len()
-                                                    ))
-                                            },
-                                        ))
-                                })),
-                        );
-                }
-                (
-                    if fields.source.clip_id.is_some() {
-                        "Place Clip in Score"
-                    } else {
-                        "Place Scene in Score"
-                    }
-                    .into(),
-                    fields.source.name.clone(),
-                    "Place in Score".into(),
-                )
-            }
+                                        .pl(unit(10.))
+                                        .text_color(rgb(palette::MUTED))
+                                        .child(interval.clone())
+                                }))
+                                .children((track.rows.len() < track.item_count).then(|| {
+                                    div().pl(unit(10.)).text_color(rgb(palette::MUTED)).child(
+                                        format!(
+                                            "{} additional intervals",
+                                            track.item_count - track.rows.len()
+                                        ),
+                                    )
+                                }))
+                        })),
+                );
+        }
+        let title = if fields.source.clip_id.is_some() {
+            "Place Clip in Score"
+        } else {
+            "Place Scene in Score"
         };
+        let name = fields.source.name.clone();
         div()
             .flex()
             .flex_col()
@@ -1112,7 +810,7 @@ impl Render for Form {
                                     .text_color(rgb(palette::ON_PRIMARY))
                             })
                             .disabled(disabled)
-                            .label(label)
+                            .label("Place in Score")
                             .on_click(cx.listener(Self::apply_click)),
                     ),
             )

@@ -121,7 +121,6 @@ enum Action {
         generation: u64,
     },
     Rename(String),
-    CopyToClips(String),
 }
 
 fn document<'a>(project: &'a Entity<ProjectEditor>, cx: &'a App) -> Option<&'a ProjectDocument> {
@@ -367,13 +366,6 @@ impl BlueLive {
                 }
             }
             Action::Rename(id) => self.rename_object(scope, id, window, cx),
-            Action::CopyToClips(id) => {
-                if self.has_draft(cx) {
-                    self.report("Apply or revert the pending Blue Live edit first.", cx);
-                    return;
-                }
-                self.copy_to_clips(&id, window, cx);
-            }
         }
     }
 
@@ -395,23 +387,6 @@ impl BlueLive {
             self.target = previous;
             false
         }
-    }
-
-    fn copy_to_clips(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        use super::clips::transfer;
-        let Some(cell) = self.projection.as_ref().and_then(|view| view.by_id(id)) else {
-            return;
-        };
-        let Some(origin) = transfer::Origin::capture(
-            self.owner.clone(),
-            self.project.clone(),
-            PanelKey::BlueLive,
-            window,
-            cx,
-        ) else {
-            return;
-        };
-        transfer::live_destination(origin, id.to_owned(), cell.name.clone(), window, cx);
     }
 
     fn copy_object(

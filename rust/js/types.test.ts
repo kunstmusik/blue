@@ -1867,6 +1867,9 @@ export function checkClipEditing(project: BlueProject) {
   project.applyAudioClip({ ...clip, op: { type: 'fadeOut', seconds: 0.3 } });
   project.applyAudioClip({ ...clip, op: { type: 'fitToBeats', beats: 4 } });
   project.applyAudioClip({ ...clip, op: { type: 'setSpeedMode', mode: 'repitch' } });
+  project.applyAudioClip({ ...clip, op: { type: 'paste', xml: '<audioClip/>', startBeat: 2 } });
+  // @ts-expect-error Pasting needs a start beat.
+  project.applyAudioClip({ ...clip, op: { type: 'paste', xml: '<audioClip/>' } });
   // @ts-expect-error Only supported playback modes may cross the document boundary.
   project.applyAudioClip({ ...clip, op: { type: 'setSpeedMode', mode: 'tape' } });
   // @ts-expect-error Fitting requires a beat count.

@@ -25,6 +25,11 @@ pub(in crate::workbench) enum ScoreClipboardRequest {
     ReplaceWithBuffer {
         generation: u64,
     },
+    PasteAudioClip {
+        layer: String,
+        start: f64,
+        generation: u64,
+    },
     PasteBsbAsMachine {
         layer: String,
         start: f64,
@@ -225,6 +230,22 @@ impl Timeline {
         if !self.placement_mode() || !self.paste_layer_visible(&point.layer) {
             return None;
         }
+        // Only a Track layer holds audio.
+        if let Some(clip) = library_transfer::clip(cx).filter(|clip| clip.is_audio()) {
+            let track_layer = self
+                .groups
+                .iter()
+                .filter(|group| group.kind == "tracks")
+                .flat_map(|group| &group.layers)
+                .any(|layer| layer.key.to_opaque_id() == point.layer);
+            return (clip.document == *document && track_layer).then(|| {
+                ScoreClipboardRequest::PasteAudioClip {
+                    layer: point.layer.clone(),
+                    start: point.start,
+                    generation: library_transfer::generation(cx),
+                }
+            });
+        }
         if project.has_score_clipboard() && library_transfer::allows_score_clipboard(document, cx) {
             return Some(ScoreClipboardRequest::Paste {
                 layer: point.layer.clone(),
@@ -370,6 +391,7 @@ impl Timeline {
                 request,
                 ScoreClipboardRequest::Paste { .. }
                     | ScoreClipboardRequest::PasteAsPolyObject { .. }
+                    | ScoreClipboardRequest::PasteAudioClip { .. }
                     | ScoreClipboardRequest::PasteBsbAsMachine { .. }
                     | ScoreClipboardRequest::PasteLibrary(_)
             )

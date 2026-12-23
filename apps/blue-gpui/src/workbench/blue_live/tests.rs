@@ -333,11 +333,9 @@ fn blue_live_copy_cut_and_replace_share_the_score_buffer(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn live_scene_copy_checks_owner_cancellation_occupancy_and_undo(cx: &mut TestAppContext) {
+fn live_rename_cancels_and_a_copy_stays_in_its_project(cx: &mut TestAppContext) {
     let xml = r##"<blueData><score><trackLayerGroup name="Group" uniqueId="group"><tracks><track name="Music" uniqueId="music"/></tracks></trackLayerGroup></score>
-    <clips version="1" launchQuantization="1 bar" launchMode="triggerFromStart"><scene id="a" name="Scene" color="#abcdef"><clip id="old" groupId="group" trackId="music" mode="loop">
-    <soundObject type="blue.soundObject.GenericScore"><name>Old clip</name><subjectiveDuration>2</subjectiveDuration><score>i1 0 1</score></soundObject>
-    </clip></scene></clips>
+    <clips version="1"><scene id="a" name="Scene" color="#abcdef"/></clips>
     <liveData><liveObjectBins columns="1" rows="1"><bin><liveObject uniqueId="phrase">
     <soundObject type="blue.soundObject.GenericScore"><name>A&#9;B&#10;C</name><subjectiveDuration>2</subjectiveDuration><score>i1 0 2</score></soundObject>
     </liveObject></bin></liveObjectBins></liveData></blueData>"##;
@@ -356,16 +354,6 @@ fn live_scene_copy_checks_owner_cancellation_occupancy_and_undo(cx: &mut TestApp
         })
     });
     view.run_until_parked();
-    let name = |cx: &App| {
-        let doc = document(&project, cx).unwrap();
-        let snapshot = doc.clips_snapshot().unwrap();
-        let blue_data::project::ClipsCellContent::Clip { name, .. } =
-            &snapshot.scenes[0].cells[0].content
-        else {
-            panic!()
-        };
-        name.clone()
-    };
     let state = |cx: &App| document(&project, cx).unwrap().blue_live().unwrap();
     let original = cx.read(state);
     assert_eq!(original.cells[0].name, "A\tB\nC");
@@ -388,37 +376,61 @@ fn live_scene_copy_checks_owner_cancellation_occupancy_and_undo(cx: &mut TestApp
         assert!(copy.can_paste_into(&original.document));
         assert!(!copy.can_paste_into("other-document"));
     });
-    let transfer =
-        |view: &mut VisualTestContext| invoke(view, super::Action::CopyToClips("phrase".into()));
-    transfer(&mut view);
-    click(&mut view, "clips-transfer-cancel");
-    assert_eq!(cx.read(state), original);
-    assert_eq!(cx.read(name), "Old clip");
-    transfer(&mut view);
-    click(&mut view, "clips-transfer-apply");
-    assert_eq!(cx.read(name), "A\tB\nC");
-    assert_eq!(cx.read(state).cells, original.cells);
-    let undo = |view: &mut VisualTestContext| {
+
+    // Copy and Cut both paste into a slot as a one-shot clip with the name.
+    let key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let slot = |cx: &App| {
+        let doc = document(&project, cx).unwrap();
+        let cells = &doc.clips_snapshot().unwrap().scenes[0].cells;
+        cells.first().map(|cell| match &cell.content {
+            blue_data::project::ClipsCellContent::Clip { name, mode, .. } => (name.clone(), *mode),
+            _ => panic!(),
+        })
+    };
+    let clip = Some(("A\tB\nC".to_owned(), blue_data::project::ClipMode::OneShot));
+    let history = |view: &mut VisualTestContext, command| {
         view.update(|window, cx| {
             shell.update(cx, |shell, cx| {
-                assert!(shell.apply_project_command(Command::Undo, window, cx))
+                assert!(shell.apply_project_command(command, window, cx))
             })
         });
         view.run_until_parked();
     };
-    transfer(&mut view);
-    undo(&mut view);
-    assert_eq!(cx.read(name), "Old clip");
-    click(&mut view, "clips-transfer-apply");
-    assert_eq!(cx.read(name), "Old clip");
-    click(&mut view, "clips-transfer-cancel");
-    view.update(|window, cx| {
-        shell.update(cx, |shell, cx| {
-            assert!(shell.apply_project_command(Command::Redo, window, cx))
-        })
-    });
-    view.run_until_parked();
-    assert_eq!(cx.read(name), "A\tB\nC");
+    for cut in [false, true] {
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.activate_panel(PanelKey::BlueLive, window, cx)
+            })
+        });
+        view.run_until_parked();
+        click(&mut view, "blue-live-cell-0-0");
+        view.simulate_keystrokes(&format!("{key}-{}", if cut { "x" } else { "c" }));
+        view.run_until_parked();
+        assert_eq!(cx.read(state).cells.len(), usize::from(!cut));
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.activate_panel(PanelKey::Clips, window, cx)
+            })
+        });
+        view.run_until_parked();
+        click(&mut view, "clips-slot-0-0");
+        view.simulate_keystrokes(&format!("{key}-v"));
+        view.run_until_parked();
+        assert_eq!(cx.read(slot), clip);
+        history(&mut view, Command::Undo);
+        assert_eq!(cx.read(slot), None);
+        history(&mut view, Command::Redo);
+        assert_eq!(cx.read(slot), clip);
+        history(&mut view, Command::Undo);
+    }
+    history(&mut view, Command::Undo);
+    assert_eq!(cx.read(state).cells, original.cells);
+    history(&mut view, Command::Redo);
+    assert!(cx.read(state).cells.is_empty());
 }
 
 #[gpui::test]

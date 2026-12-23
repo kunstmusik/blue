@@ -1134,7 +1134,9 @@ export interface AudioClipPatch {
     | { type: 'trimRight'; endBeat: number }
     | { type: 'fadeIn' | 'fadeOut'; seconds: number }
     | { type: 'fitToBeats'; beats: number }
-    | { type: 'setSpeedMode'; mode: 'original' | 'sync' | 'repitch' };
+    | { type: 'setSpeedMode'; mode: 'original' | 'sync' | 'repitch' }
+    /** Place a copied `audioClip` element on a Track layer. */
+    | { type: 'paste'; xml: string; startBeat: number };
 }
 
 export interface ScoreLinePoint {
