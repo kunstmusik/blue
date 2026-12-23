@@ -1761,6 +1761,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         scheduledScoreMoves,
         scheduledScoreFallback,
         launcher,
+        launcherScript,
         preparedTrackMedia,
         requiresHost,
         nested,
@@ -1807,6 +1808,19 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
           if (handle.saveXml() !== previous)
             throw new Error('Failed load changed project for ' + name);
           return { report };
+        }
+        if (launcherScript) {
+          // The bindings have no script engine, so they refuse the launch.
+          let refused = '';
+          expectError(() => {
+            try {
+              handle.prepareClipScore();
+            } catch (error) {
+              refused = error.message;
+              throw error;
+            }
+          });
+          return { report, launcherRefused: refused };
         }
         if (launcher) return { report, launcher: JSON.parse(handle.prepareClipScore()).clips };
         if (preparedTrackMedia)

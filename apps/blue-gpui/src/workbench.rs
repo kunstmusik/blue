@@ -1571,10 +1571,11 @@ impl Workbench {
                                     project.read(cx).history().map(|history| history.document());
                                 let live = doc.and_then(|doc| plan.live_state(doc).ok());
                                 if let Some(document) = doc.filter(|doc| doc.has_launch_items()) {
+                                    let host = project.read(cx).host_options().unwrap_or_default();
                                     player.start_score_with_clips(
                                         (document.clone(), plan, runtime),
                                         (live, candidate),
-                                        scope.directory(),
+                                        (scope.directory(), host),
                                         scope.looping(),
                                         meters,
                                         cx,

@@ -42,7 +42,13 @@ import {
 import { meterCases, meterReference, prepareMeterFixture } from './meters63.mjs';
 import { scoreCases } from './score4.mjs';
 import { preparedTrackCases, preparedTrackReference } from './prepared-track.mjs';
-import { clipsReference, launcherReference } from './clips.mjs';
+import {
+  clipsReference,
+  generatedLauncherReference,
+  launcherExampleCases,
+  launcherObjectCases,
+  launcherReference,
+} from './clips.mjs';
 import { scoreTimingCases, scoreTimingReference } from './score-timing.mjs';
 import { orchestraCases } from './orchestra4.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
@@ -278,10 +284,11 @@ export function projectSuite(matches, prefixes = new Map()) {
       cases.push({ name, xml, edit, prefix: prefixes.get(name) ?? randomUUID() });
       expected.push(null);
     } else if (options?.launcher) {
-      cases.push({ name, xml, prefix: prefixes.get(name) ?? randomUUID(), edit: {}, ...options });
+      const { generated, ...rest } = options;
+      cases.push({ name, xml, prefix: prefixes.get(name) ?? randomUUID(), edit: {}, ...rest });
       expected.push({
         report: { ok: true, diagnostics: [] },
-        launcher: launcherReference(load(xml)),
+        launcher: (generated ? generatedLauncherReference : launcherReference)(load(xml)),
       });
     } else if (options?.preparedTrackMedia) {
       cases.push({ name, xml, prefix: prefixes.get(name) ?? randomUUID(), edit: {}, ...options });
@@ -1067,6 +1074,20 @@ add(
     .replace('i1 0 3.9 220 0.12', 'i1 2 1 220 0.12\ni1 0 1 330 0.1'),
   { launcher: true },
 );
+launcherObjectCases({ add, study: launcherStudy });
+launcherExampleCases({
+  add,
+  study: launcherStudy,
+  load,
+  examples: [
+    ['PianoRoll', 'PianoRoll', 'pianoRoll'],
+    ['PatternObject', 'PatternObject', 'patternObject'],
+  ].map(([name, type, file]) => [
+    name,
+    type,
+    readFileSync(new URL(`../../examples/soundObjects/${file}.blue`, import.meta.url), 'utf8'),
+  ]),
+});
 add(
   'address second nested score',
   readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8'),
@@ -1262,6 +1283,11 @@ function verifyProjects(host, results, cases, expected) {
         host,
         label,
       );
+      continue;
+    }
+    if (cases[i].launcherScript && host !== 'Native Rust') {
+      assert.deepEqual(result.report, reference.report, label);
+      assert.match(result.launcherRefused, /need a javascript runtime for scene/, label);
       continue;
     }
     if (

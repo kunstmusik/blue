@@ -18,6 +18,40 @@ const edited = {
   scoreText: 'i1 0 0.5 500 0.5 8.02\ni1 0.5 1 400 0.25 8.00\ni1 2 0.5 250 0.125 9.01',
 };
 
+const tuning = processor(
+  'Tuning',
+  '<pfield>6</pfield><scale><scaleName>Rational fixture</scaleName>' +
+    '<baseFrequency>256</baseFrequency><octave>2</octave>' +
+    '<ratios><ratio>1</ratio><ratio>1.25</ratio><ratio>1.5</ratio></ratios></scale>',
+);
+export const processorFamilies = [
+  ['Add', field('Add', 12.5)],
+  ['Multiply', field('Multiply', 1.25)],
+  ['Equals', field('Equals', '321.00')],
+  ['Inversion', field('Inversion', 500)],
+  ['PchAdd', field('PchAdd', 3, 6)],
+  ['PchInversion', field('PchInversion', '8.02', 6)],
+  ['Switch', processor('Switch', '<pfield1>4</pfield1><pfield2>5</pfield2>')],
+  ['Tuning', tuning],
+  ['SubList', processor('SubList', '<start>1</start><end>2</end>')],
+  ['Rotate', processor('Rotate', '<noteIndex>2</noteIndex>')],
+  ['Retrograde', processor('Retrograde')],
+  ['RandomAdd', random('RandomAdd', -2.5, 3.125, '-9223372036854775808')],
+  ['RandomMultiply', random('RandomMultiply', 0.5, 1.5, '9223372036854775807')],
+  [
+    'LineAdd',
+    processor('LineAdd', '<pfield>4</pfield><lineAddString>0 1\n1 2.5\t2 -1.25</lineAddString>'),
+  ],
+  [
+    'LineMultiply',
+    processor(
+      'LineMultiply',
+      '<pfield>4</pfield><lineMultiplyString>0 1\n1 1.5\t2 0.5</lineMultiplyString>',
+    ),
+  ],
+  ['TimeWarp', processor('TimeWarp', '<timeWarpString>0 120\n1 60\t3 120</timeWarpString>')],
+];
+
 export function processorExecutionCases({ add, canonical, replace }) {
   const project = ({
     score = '',
@@ -48,41 +82,8 @@ export function processorExecutionCases({ add, canonical, replace }) {
         '</score>',
     );
 
-  const tuning = processor(
-    'Tuning',
-    '<pfield>6</pfield><scale><scaleName>Rational fixture</scaleName>' +
-      '<baseFrequency>256</baseFrequency><octave>2</octave>' +
-      '<ratios><ratio>1</ratio><ratio>1.25</ratio><ratio>1.5</ratio></ratios></scale>',
-  );
-  const families = [
-    ['Add', field('Add', 12.5)],
-    ['Multiply', field('Multiply', 1.25)],
-    ['Equals', field('Equals', '321.00')],
-    ['Inversion', field('Inversion', 500)],
-    ['PchAdd', field('PchAdd', 3, 6)],
-    ['PchInversion', field('PchInversion', '8.02', 6)],
-    ['Switch', processor('Switch', '<pfield1>4</pfield1><pfield2>5</pfield2>')],
-    ['Tuning', tuning],
-    ['SubList', processor('SubList', '<start>1</start><end>2</end>')],
-    ['Rotate', processor('Rotate', '<noteIndex>2</noteIndex>')],
-    ['Retrograde', processor('Retrograde')],
-    ['RandomAdd', random('RandomAdd', -2.5, 3.125, '-9223372036854775808')],
-    ['RandomMultiply', random('RandomMultiply', 0.5, 1.5, '9223372036854775807')],
-    [
-      'LineAdd',
-      processor('LineAdd', '<pfield>4</pfield><lineAddString>0 1\n1 2.5\t2 -1.25</lineAddString>'),
-    ],
-    [
-      'LineMultiply',
-      processor(
-        'LineMultiply',
-        '<pfield>4</pfield><lineMultiplyString>0 1\n1 1.5\t2 0.5</lineMultiplyString>',
-      ),
-    ],
-    ['TimeWarp', processor('TimeWarp', '<timeWarpString>0 120\n1 60\t3 120</timeWarpString>')],
-  ];
   for (const scope of ['score', 'group', 'layer', 'placement']) {
-    for (const [kind, row] of families) {
+    for (const [kind, row] of processorFamilies) {
       add(`processor execution ${scope} ${kind}`, project({ [scope]: chain(row) }), {
         change: edited,
       });

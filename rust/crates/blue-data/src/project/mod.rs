@@ -165,8 +165,8 @@ mod xml;
 
 use auxiliary::LiveData;
 pub use csd::{
-    BlueX7Binding, ChannelPannerBinding, CompileError, CsdOptions, EFFECT_FAILED, GateLocator,
-    LiveOrchestraPlan, MeterBindingMap, MeterChannelBinding, MeterChannelKind,
+    BlueX7Binding, ChannelPannerBinding, ClipHost, CompileError, CsdOptions, EFFECT_FAILED,
+    GateLocator, LiveOrchestraPlan, MeterBindingMap, MeterChannelBinding, MeterChannelKind,
     MidiInstrumentTarget, MixerGate, MixerGateBindings, PannerBindings, PlaybackParameter,
     PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedTrackEvent, PreparedTrackScore,
     PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,

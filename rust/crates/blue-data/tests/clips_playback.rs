@@ -81,16 +81,34 @@ fn saved_shared_loop_projects_qualified_bounds_for_its_document_revision() {
 
 #[test]
 fn unsupported_notes_or_tracks_reject_the_entire_shared_session() {
-    for (from, to) in [
-        ("i1 0 3.9 220", "i2 0 3.9 220"),
-        ("i1 0 3.9 440", "i1 0 4.1 440"),
-        ("i1 0 3.9 220 0.12", "i1 0 3.9 220"),
-        ("name=\"First\"", "name=\"First\" muted=\"true\""),
+    for (from, to, reason) in [
+        ("i1 0 3.9 220", "i2 0 3.9 220", "p1 2 is not an enabled"),
+        ("i1 0 3.9 440", "i1 0 4.1 440", "end within the clip"),
+        (
+            "i1 0 3.9 220 0.12",
+            "i1 0 3.9 \"a\" 0.12",
+            "supported p-fields",
+        ),
+        ("i1 0 3.9 220", "i1 0 -3.9 220", "tied notes"),
     ] {
         assert!(PROJECT.contains(from));
         let doc = load(&PROJECT.replace(from, to));
-        assert!(doc.prepare_clip_score().is_err(), "{to}");
+        let error = doc.prepare_clip_score().unwrap_err();
+        assert!(error.message.contains(reason), "{to}: {error}");
         assert!(doc.to_runtime_score_csd(true).is_ok());
+    }
+}
+
+// Electron plays clips through unmuted copies of their Tracks and leaves a
+// missing p-field to Csound.
+#[test]
+fn muted_tracks_and_short_notes_keep_their_clips() {
+    for (from, to) in [
+        ("i1 0 3.9 220 0.12", "i1 0 3.9 220"),
+        ("name=\"First\"", "name=\"First\" muted=\"true\""),
+    ] {
+        let doc = load(&PROJECT.replace(from, to));
+        assert_eq!(doc.prepare_clip_score().unwrap().clips.len(), 3, "{to}");
     }
 }
 

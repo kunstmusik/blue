@@ -48,12 +48,23 @@ pub(super) fn project() -> String {
             "i2 0 2.6 220 100\ni2 2.8 2 220 100\ni2 5 1 220 100",
         );
     assert!(doc.load_xml(&score, "voice.blue", "voice").ok);
+    single_operator(&mut doc);
+    // bluex7.orc reserves release time with `xtratim`, up to 15 s, so a pass
+    // without a render end finishes that much late.
+    let mut range = doc.transport().unwrap().patch;
+    range.range.end = 6.;
+    doc.apply_transport(range).unwrap();
+    doc.project().unwrap().checked_save_xml().unwrap()
+}
+
+/// Replace the first instrument with that voice, numbered 2.
+pub(super) fn single_operator(doc: &mut ProjectDocument) {
     let generic = doc.instrument_targets()[0].id.clone();
-    let ChangeKind::Arrangement(added) = arrange(&mut doc, ArrangementEdit::AddBlueX7 {}) else {
+    let ChangeKind::Arrangement(added) = arrange(doc, ArrangementEdit::AddBlueX7 {}) else {
         panic!("expected an arrangement change")
     };
     let target = added.target;
-    arrange(&mut doc, ArrangementEdit::Remove { target: generic });
+    arrange(doc, ArrangementEdit::Remove { target: generic });
     let mut edits = vec![
         set("common.algorithm", 32),
         set("common.feedback", 0),
@@ -75,12 +86,6 @@ pub(super) fn project() -> String {
         // Some values already match the default voice.
         doc.submit(ProjectOperation::Arrangement(patch)).unwrap();
     }
-    // bluex7.orc reserves release time with `xtratim`, up to 15 s, so a pass
-    // without a render end finishes that much late.
-    let mut range = doc.transport().unwrap().patch;
-    range.range.end = 6.;
-    doc.apply_transport(range).unwrap();
-    doc.project().unwrap().checked_save_xml().unwrap()
 }
 
 /// The same single-operator voice at coarse ratio 3, as a DX7 dump.

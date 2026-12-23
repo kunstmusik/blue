@@ -209,7 +209,7 @@ fn an_unmetered_live_orchestra_replacement_keeps_its_metering_decision() {
 }
 
 #[test]
-fn plain_shared_and_clips_refuse_an_enabled_mixer_with_or_without_metering() {
+fn only_the_launcher_plays_an_enabled_mixer_on_a_shared_clock() {
     // The Score graph admits one dry source strip, so reuse that fixture's mixer.
     let start = PARAMETER_MIXER.find("<mixer ").unwrap();
     let end = PARAMETER_MIXER.find("</mixer>").unwrap() + "</mixer>".len();
@@ -226,21 +226,22 @@ fn plain_shared_and_clips_refuse_an_enabled_mixer_with_or_without_metering() {
     assert!(metered_clips.realtime_meter_dimensions().is_some());
     let mixed = load(PARAMETER_MIXER);
 
-    for (plain, metered) in [
-        (
-            mixed.to_runtime_score_csd(true).unwrap_err(),
-            mixed.to_runtime_score_csd_with(true, true).unwrap_err(),
-        ),
-        (
-            metered_clips.prepare_clip_score().unwrap_err(),
-            metered_clips.prepare_clip_score_with(true).unwrap_err(),
-        ),
-    ] {
-        assert!(
-            plain.message.contains("Scheduler mixer automation"),
-            "{}",
-            plain.message
-        );
-        assert_eq!(metered.message, plain.message);
-    }
+    let plain = mixed.to_runtime_score_csd(true).unwrap_err();
+    assert!(
+        plain.message.contains("Scheduler mixer automation"),
+        "{}",
+        plain.message
+    );
+    assert_eq!(
+        mixed
+            .to_runtime_score_csd_with(true, true)
+            .unwrap_err()
+            .message,
+        plain.message
+    );
+    // The launcher plays the mixer, metered on request.
+    let plain = metered_clips.prepare_clip_score().unwrap();
+    assert!(plain.startup.meter_binding_map.is_none());
+    let metered = metered_clips.prepare_clip_score_with(true).unwrap();
+    assert!(metered.startup.meter_binding_map.is_some());
 }

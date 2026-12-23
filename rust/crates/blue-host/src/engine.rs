@@ -85,7 +85,7 @@ fn inherited_capture_and_profiling_are_not_launch_options() {
     assert_eq!(retained, ["LIBCSOUND_PATH"]);
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EngineConfig {
     /// Explicit desktop playback. Proof sessions default to the null backend.
     pub project: Option<ProjectOutput>,
@@ -128,7 +128,7 @@ impl EngineConfig {
 
 /// Project playback is qualified before the first block. A requested meter
 /// layout is part of admission, so a new pass cannot inherit stale meters.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ProjectOutput {
     pub meter_manifest: Option<String>,
 }
@@ -185,6 +185,19 @@ fn check_catalog(
             "The control catalog differs from the shared Score startup".into(),
         ))
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn check_clips_catalog(
+    score: &blue_data::project::PreparedClipScore,
+    plan: Option<&blue_data::project::EnginePlan>,
+) -> Result<(), EngineError> {
+    if plan.is_some_and(|plan| plan.playback.csd_text != score.startup.csd_text) {
+        return Err(EngineError::InvalidInput(
+            "The control catalog differs from the launcher startup".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Channels without automation and the gate banks of a shared performance.
@@ -996,8 +1009,22 @@ impl EngineSession {
         id: u64,
         loop_range: Option<(f64, f64)>,
     ) -> Result<Self, EngineError> {
+        Self::prepare_clips_with_plan(config, score, None, id, loop_range)
+    }
+
+    /// The same launcher with the plan's control channels and mixer gates, so
+    /// edits reach the running performance.
+    pub fn prepare_clips_with_plan(
+        config: EngineConfig,
+        score: &blue_data::project::PreparedClipScore,
+        plan: Option<&blue_data::project::EnginePlan>,
+        id: u64,
+        loop_range: Option<(f64, f64)>,
+    ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
+            check_clips_catalog(score, plan)?;
+            let (channels, gates) = shared_catalog(plan);
             let (orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
             Self::start_worker(
                 config,
@@ -1009,9 +1036,9 @@ impl EngineSession {
                 EngineProgram {
                     orchestra: orchestra.into(),
                     score: startup_score.into(),
-                    channels: Vec::new(),
+                    channels,
                 },
-                None,
+                gates,
                 Some(Preparation::Clips {
                     score: Box::new(score.clone()),
                     loop_range,
@@ -1020,7 +1047,7 @@ impl EngineSession {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (config, score, id, loop_range);
+            let _ = (config, score, plan, id, loop_range);
             Err(EngineError::UnsupportedPlatform)
         }
     }

@@ -19,8 +19,8 @@ pub mod midi_import;
 pub mod osc;
 pub mod soundfont;
 use blue_data::project::{
-    CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest, ProjectDocument,
-    RenderCsdResult,
+    ClipHost, CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest,
+    PreparedClipScore, ProjectDocument, RenderCsdResult,
 };
 pub use blue_live::{BlueLiveWorker, prepare_blue_live_trigger};
 pub use java::{
@@ -37,8 +37,9 @@ pub use media::{
     select_track_audio, select_track_audio_open, unresolved_audio_paths,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::RandomState},
     fs::File,
+    hash::{BuildHasher, Hasher},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
@@ -135,6 +136,28 @@ pub fn compile_playback_observed(
 ) -> (Result<EnginePlan, String>, HashMap<String, u32>) {
     compile_with_media(doc, options, |python, channels, callback| {
         doc.compile_playback_with_host(python, channels, csd_options, callback)
+    })
+}
+
+/// Prepare the launcher graph, running only the scripts the options allow.
+pub fn prepare_clips(
+    doc: &ProjectDocument,
+    metering: bool,
+    options: &Options,
+) -> Result<(PreparedClipScore, EnginePlan), String> {
+    let mut media = media::Media::inspect(Vec::new(), options);
+    generate(doc, options, &mut media, |java, _, callback| {
+        doc.prepare_clips(
+            metering,
+            ClipHost {
+                javascript: options.javascript && cfg!(feature = "javascript"),
+                java,
+                // Random processors without a seed differ at each launch.
+                seed: Some(RandomState::new().build_hasher().finish()),
+                cancelled: Some(options.cancelled.clone()),
+                callback: Some(callback),
+            },
+        )
     })
 }
 

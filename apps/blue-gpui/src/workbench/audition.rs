@@ -507,11 +507,13 @@ impl Workbench {
             return;
         };
         let document = history.document().clone();
+        let host = request.project.read(cx).host_options().unwrap_or_default();
         let outcome = self.player.update(cx, |player, cx| {
             let diagnostic = player.failed.then(|| player.messages().to_string());
             player.start_clips(
                 document,
                 request.scope.directory(),
+                host,
                 LauncherCommand::Power,
                 cx,
             )?;

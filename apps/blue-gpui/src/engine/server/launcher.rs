@@ -130,7 +130,7 @@ struct Job {
     command: LauncherCommand,
 }
 
-pub(super) type LiveReady = (Arc<EnginePlan>, EngineLiveState, crate::engine::live::Queue);
+pub(super) type LiveReady = crate::engine::live::Live;
 
 pub(super) type Unheard = (Box<ProjectDocument>, bool);
 
@@ -140,7 +140,7 @@ pub(super) struct Handle {
     live_ready: Arc<Mutex<Option<LiveReady>>>,
     /// The newest edit of a project whose Project Audio is still compiling,
     /// and whether any such edit has to wait for the next Play.
-    unheard: Option<Unheard>,
+    unheard: Arc<Mutex<Option<Unheard>>>,
     /// Cleared once the worker knows whether a live pass is coming.
     compiling: Arc<AtomicBool>,
     latest: LauncherStatus,
@@ -154,6 +154,8 @@ struct Startup {
     runtime: Runtime,
     document: ProjectDocument,
     directory: Option<PathBuf>,
+    /// The runtimes granted at launch.
+    host: blue_host::Options,
     ordinary: Option<Request>,
     /// The metering decision of the ordinary plan, kept by every shared
     /// startup of this run.
@@ -357,17 +359,21 @@ impl Handle {
 
     /// Whether edits are being held for a live pass that is still coming.
     pub(super) fn holds_edits(&self) -> bool {
-        self.latest.powered && self.compiling.load(Ordering::Acquire)
+        !self.latest.ordinary && self.compiling.load(Ordering::Acquire)
     }
 
     /// Edits that were held for a live pass which is not coming.
     pub(super) fn drop_held_edits(&mut self) -> bool {
-        !self.compiling.load(Ordering::Acquire) && self.unheard.take().is_some()
+        !self.compiling.load(Ordering::Acquire) && self.take_unheard().is_some()
     }
 
     pub(super) fn take_live_ready(&mut self) -> Option<(LiveReady, Option<Unheard>)> {
         let ready = self.live_ready.lock().ok()?.take()?;
-        Some((ready, self.unheard.take()))
+        Some((ready, self.take_unheard()))
+    }
+
+    fn take_unheard(&self) -> Option<Unheard> {
+        self.unheard.lock().ok()?.take()
     }
 
     pub(super) fn refresh(&mut self) {
@@ -544,11 +550,16 @@ impl Player {
         document: &ProjectDocument,
         deferred: bool,
     ) {
-        let waiting = self.live.is_none();
+        // A Score pass keeps its own controls until the launcher publishes
+        // the graph that replaces them.
+        let waiting = self.live.as_ref().is_none_or(|live| !live.live_input);
         if let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) {
-            if waiting && handle.latest.powered {
-                let earlier = handle.unheard.take().is_some_and(|(_, deferred)| deferred);
-                handle.unheard = Some((Box::new(document.clone()), earlier || deferred));
+            if waiting
+                && !handle.latest.ordinary
+                && let Ok(mut unheard) = handle.unheard.lock()
+            {
+                let earlier = unheard.take().is_some_and(|(_, deferred)| deferred);
+                *unheard = Some((Box::new(document.clone()), earlier || deferred));
             }
             handle.latest.input.advance_revision(document);
             handle.latest.revision = document.revision();
@@ -559,6 +570,7 @@ impl Player {
         &mut self,
         document: ProjectDocument,
         cwd: Option<&Path>,
+        host: blue_host::Options,
         first: LauncherCommand,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
@@ -573,6 +585,7 @@ impl Player {
             metering: crate::project::metering_requested(&document),
             document,
             directory: cwd.map(Path::to_owned),
+            host,
             ordinary: None,
             log: self.log.clone(),
             #[cfg(test)]
@@ -612,7 +625,7 @@ impl Player {
         &mut self,
         prepared: (ProjectDocument, Arc<EnginePlan>, Runtime),
         bindings: (Option<EngineLiveState>, Option<SharedScore>),
-        cwd: Option<&Path>,
+        (cwd, host): (Option<&Path>, blue_host::Options),
         looping: bool,
         meters: Option<MeterLayout>,
         cx: &mut Context<Self>,
@@ -650,6 +663,7 @@ impl Player {
             metering,
             document,
             directory: cwd.map(Path::to_owned),
+            host,
             ordinary: Some(ordinary),
             log: self.log.clone(),
             #[cfg(test)]
@@ -704,7 +718,10 @@ impl Startup {
         let (handle, pending, first_id) = channel(&self.document, first);
         let run = handle.latest.run;
         let published = handle.published.clone();
-        let live_ready = handle.live_ready.clone();
+        let hand_over = HandOver {
+            ready: handle.live_ready.clone(),
+            unheard: handle.unheard.clone(),
+        };
         let compiling = handle.compiling.clone();
         let cancelled = Arc::<AtomicBool>::default();
         let token = cancelled.clone();
@@ -729,7 +746,7 @@ impl Startup {
         };
         let worker = spawn_worker("blue-clip-launcher", generation, move || {
             self.perform(
-                run, pending, published, live_ready, compiling, token, pause_rx, monitor,
+                run, pending, published, hand_over, compiling, token, pause_rx, monitor,
             )
         })?;
         Ok((
@@ -753,7 +770,7 @@ impl Startup {
         run: u64,
         pending: Receiver<Job>,
         published: Arc<Mutex<LauncherStatus>>,
-        live_ready: Arc<Mutex<Option<LiveReady>>>,
+        hand_over: HandOver,
         compiling: Arc<AtomicBool>,
         token: Arc<AtomicBool>,
         pause: Option<super::PauseEndpoint>,
@@ -767,10 +784,11 @@ impl Startup {
         #[cfg(not(test))]
         let null_capture = false;
         let attempt = (|| {
-            let clips = self.document.prepare_clip_score_with(self.metering);
-            if clips.is_ok() {
-                compiling.store(false, Ordering::Release);
-            }
+            // Scripts run here, under the launch permissions and this run's
+            // cancellation.
+            let mut options = self.host.clone();
+            options.cancelled = token.clone();
+            let clips = blue_host::prepare_clips(&self.document, self.metering, &options);
             if clips.is_err()
                 && published
                     .lock()
@@ -795,8 +813,26 @@ impl Startup {
                         (score, Some(plan))
                     }
                 };
+                if self.document.has_launch_items()
+                    && let Err(reason) = &clips
+                {
+                    capture(
+                        format!("Clips unavailable. {reason}\n").as_bytes(),
+                        self.log.clone(),
+                    );
+                }
                 let live_only = live_plan.is_some();
-                compiling.store(live_only, Ordering::Release);
+                // Controls reach a shared Score too, not only an input pass.
+                let live_plan =
+                    live_plan.or_else(|| self.document.bind_launcher_plan(&score.startup).ok());
+                let controls = match live_plan {
+                    Some(plan) => {
+                        let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
+                        Some((Arc::new(plan), state))
+                    }
+                    None => None,
+                };
+                compiling.store(controls.is_some(), Ordering::Release);
                 // A Score-only project can use the same participant queue as
                 // a launcher. Publish its qualified events without inventing a
                 // Track or Clip. A backend without Clip feedback can still
@@ -828,6 +864,11 @@ impl Startup {
                             meters
                                 .clone()
                                 .map(|pass| Pass::new(pass, observation.clone())),
+                            controls.as_ref().map(|(plan, state)| Controls {
+                                plan: plan.clone(),
+                                state: state.clone(),
+                                hand_over: hand_over.clone(),
+                            }),
                         ),
                         configure(),
                         run,
@@ -845,12 +886,8 @@ impl Startup {
                         ),
                     }
                 }
-                let mut live_bundle = if let Some(plan) = live_plan {
-                    let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
-                    Some((Arc::new(plan), state, crate::engine::live::Queue::default()))
-                } else {
-                    None
-                };
+                let mut live_bundle = controls
+                    .map(|(plan, state)| (plan, state, crate::engine::live::Queue::default()));
                 let prepare = |score: &ScheduledScore, plan: Option<&EnginePlan>| {
                     EngineSession::prepare_input_with_plan(configure(), score, plan, run)
                 };
@@ -883,9 +920,7 @@ impl Startup {
                     };
                 let mut meters = meters.map(|pass| Pass::new(pass, observation.clone()));
                 let mut live_delivery = live_bundle.map(|(plan, state, queue)| {
-                    if let Ok(mut slot) = live_ready.lock() {
-                        *slot = Some((plan.clone(), state, queue.clone()));
-                    }
+                    hand_over.publish(plan.clone(), state, queue.clone());
                     (plan, queue, crate::engine::live::Delivery::default())
                 });
                 let port = published
@@ -946,7 +981,8 @@ impl Startup {
                 }
                 return Ok(());
             }
-            let score = clips.map_err(|error| LauncherError::Unavailable(error.to_string()))?;
+            let (score, plan) = clips.map_err(LauncherError::Unavailable)?;
+            let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
             if token.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -977,6 +1013,11 @@ impl Startup {
                     score,
                     saved,
                     meters.map(|pass| Pass::new(pass, observation.clone())),
+                    Some(Controls {
+                        plan: Arc::new(plan),
+                        state,
+                        hand_over: hand_over.clone(),
+                    }),
                 ),
                 config,
                 run,
@@ -999,6 +1040,7 @@ impl Startup {
                     .lock()
                     .map_err(|_| "Clip observation failed")?
                     .ordinary = true;
+                compiling.store(false, Ordering::Release);
                 // The ordinary pass owns the run's meters from here on.
                 observation
                     .lock()
@@ -1156,7 +1198,7 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             requests,
             published: Arc::new(Mutex::new(latest.clone())),
             live_ready: Arc::default(),
-            unheard: None,
+            unheard: Arc::default(),
             compiling: Arc::new(AtomicBool::new(true)),
             latest,
             started: document.revision(),
@@ -1175,6 +1217,55 @@ fn capture_config(mut config: EngineConfig, path: Option<std::path::PathBuf>) ->
     config
 }
 
+/// The controls of a launcher startup, handed to the UI once it runs.
+struct Controls {
+    plan: Arc<EnginePlan>,
+    state: EngineLiveState,
+    hand_over: HandOver,
+}
+
+/// Where the worker gives the UI its running controls.
+#[derive(Clone)]
+struct HandOver {
+    ready: Arc<Mutex<Option<LiveReady>>>,
+    /// Edits the UI made while the worker was still starting.
+    unheard: Arc<Mutex<Option<Unheard>>>,
+}
+
+impl HandOver {
+    /// Queue the edits made while starting, so that they are delivered before
+    /// the first note is asked for, then hand the UI the controls.
+    fn publish(
+        &self,
+        plan: Arc<EnginePlan>,
+        state: EngineLiveState,
+        queue: crate::engine::live::Queue,
+    ) {
+        let mut live = LiveReady::new_live_input(plan, state, queue);
+        // Held meanwhile so the UI sees these controls with any later edit.
+        let Ok(mut ready) = self.ready.lock() else {
+            return;
+        };
+        if let Some(unheard) = self.unheard.lock().ok().and_then(|mut slot| slot.take()) {
+            live.catch_up(unheard);
+        }
+        *ready = Some(live);
+    }
+}
+
+/// A clip pass plays a whole project, so keys follow the instruments it
+/// declared. A scheduled Score keeps the single voice it was checked for.
+fn performer(port: Port, score: &PreparedClipScore) -> Performer {
+    if score.clips.is_empty() {
+        Performer::new(port)
+    } else {
+        Performer::live_only(
+            port,
+            LiveTargets::from_startup(&score.startup.midi_instrument_targets),
+        )
+    }
+}
+
 // perform only reports Unavailable on capability refusal during preparation.
 // Never restart a failed or ambiguously completed performance.
 fn powered_admission(
@@ -1189,8 +1280,16 @@ fn powered_admission(
     }
 }
 
+/// What one launcher pass plays: score, saved loop, meters and controls.
+type Performance = (
+    PreparedClipScore,
+    Option<(f64, f64)>,
+    Option<Pass>,
+    Option<Controls>,
+);
+
 fn perform(
-    (score, saved_loop, mut meters): (PreparedClipScore, Option<(f64, f64)>, Option<Pass>),
+    (score, saved_loop, mut meters, controls): Performance,
     config: EngineConfig,
     run: u64,
     pending: &Receiver<Job>,
@@ -1221,8 +1320,28 @@ fn perform(
         .first()
         .map(|point| (score.start_beat, 60. / point.bpm));
     let startup_timeout = config.request_timeout;
-    let mut session = match EngineSession::prepare_clips_with_loop(config, &score, run, saved_loop)
+    let queue = crate::engine::live::Queue::default();
+    let mut plan = controls.as_ref().map(|controls| controls.plan.clone());
+    let prepare = |score: &PreparedClipScore, plan: Option<&EnginePlan>| {
+        EngineSession::prepare_clips_with_plan(config.clone(), score, plan, run, saved_loop)
+    };
+    let mut admission = prepare(&score, plan.as_deref());
+    // Code of an effect that is off must not keep the launcher from starting.
+    if let Err(error) = &admission
+        && compile_rejected(error)
+        && !cancelled.load(Ordering::Acquire)
+        && let Some(sounding) = &mut plan
+        && let Some(without) = sounding.without_closed_effects()
     {
+        let mut stubbed = score.clone();
+        sounding.stub_closed_effects(&mut stubbed.startup.csd_text);
+        admission = prepare(&stubbed, Some(&without));
+        if admission.is_ok() {
+            *sounding = Arc::new(without);
+            queue.left_out(sounding.clone());
+        }
+    }
+    let mut session = match admission {
         Ok(session) => session,
         Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
         Err(EngineError::UnsupportedCapability(reason)) => {
@@ -1235,12 +1354,21 @@ fn perform(
         .supports_managed_input()
         .map_err(|e| e.to_string())?
     {
-        Some(Performer::new(status.input.clone()))
+        Some(performer(status.input.clone(), &score))
     } else if status.powered {
         return Err("Project Audio requires managed note input in Blue Engine.".into());
     } else {
         None
     };
+    // Hand the UI the running controls. Edits made since the compile follow.
+    let mut live = controls.map(|controls| {
+        let plan = plan.unwrap_or(controls.plan);
+        controls
+            .hand_over
+            .publish(plan.clone(), controls.state, queue.clone());
+        (plan, crate::engine::live::Delivery::default())
+    });
+    let mut failed = FailedEffects::default();
     let mut reports: VecDeque<Report> = VecDeque::new();
     let mut first = true;
     let mut score_first = false;
@@ -1251,11 +1379,17 @@ fn perform(
             Err(_) if cancelled.load(Ordering::Acquire) => return Ok(()),
             Err(error) => return Err(error.to_string().into()),
         };
+        if live.is_some() && failed.observe(&state.output) {
+            queue.notify(blue_data::project::EFFECT_FAILED);
+        }
         if !state.output.is_empty() {
             capture(state.output.as_slice(), log.clone());
         }
         if let Some(pass) = &mut meters {
             pass.deliver(&mut state, status.powered, log);
+        }
+        if let Some((plan, delivery)) = &mut live {
+            delivery.flush(plan, &queue, &mut session, log)?;
         }
         if let Some(input) = &mut input {
             input.pump(&mut session, log)?;
@@ -1292,6 +1426,7 @@ fn perform(
                 if let LauncherCommand::YieldAudition { token, reply } = &job.command {
                     if !token.load(Ordering::Acquire)
                         && status.audition_fence() == Some((run, job.observed_run))
+                        && !queue.has_pending()
                         && input.as_ref().is_some_and(Performer::suspend_if_idle)
                     {
                         drop(session);
@@ -2142,7 +2277,7 @@ mod tests {
             "{}",
             player.messages()
         );
-        *ready.lock().unwrap() = Some((plan, state, crate::engine::live::Queue::default()));
+        *ready.lock().unwrap() = Some(LiveReady::new_live_input(plan, state, Default::default()));
         // The next poll adopts the pass; no further edit is needed.
         player.adopt_live_input();
         let notice = player.live.as_ref().unwrap().queue().take_notice();
@@ -2155,6 +2290,203 @@ mod tests {
             .map(|(_, value)| value)
             .collect();
         assert_eq!(written, [-3.]);
+    }
+
+    /// A launcher as the UI sees it while its worker compiles.
+    fn starting(doc: &ProjectDocument) -> (Player, Arc<Mutex<Option<LiveReady>>>, Performer) {
+        let (mut handle, _, _) = channel(doc, launch());
+        observe_run(&mut handle, 0);
+        let ready = handle.live_ready.clone();
+        let performer = Performer::new(handle.latest.input.clone());
+        let mut player = Player::default();
+        player.server = Some(Run {
+            schedule: None,
+            audition: None,
+            launcher: Some(handle),
+            pause: None,
+            cancelled: Arc::default(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        (player, ready, performer)
+    }
+
+    #[test]
+    fn clip_controls_are_heard_before_and_after_the_graph_is_published() {
+        use blue_data::project::{MixerEdit, ProjectOperation};
+
+        let mut doc = ProjectDocument::default();
+        let xml = FIXTURE.replace(
+            "<clips ",
+            "<mixer><enabled>true</enabled><channel><name>Master</name>\
+             <outChannel>Master</outChannel><level>-6</level></channel></mixer><clips ",
+        );
+        assert!(doc.load_xml(&xml, "gain.blue", "clip-controls").ok);
+        fn level(
+            doc: &mut ProjectDocument,
+            player: &mut Player,
+            level: f64,
+        ) -> blue_data::project::ProjectChange {
+            let target = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+            let patch = doc.mixer_patch(MixerEdit::SetChannelLevel { target, level });
+            let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            player.reconcile(Some((doc, change.inverse.live_edit().unwrap())));
+            change
+        }
+        let written = |player: &mut Player| -> Vec<f64> {
+            player
+                .take_committed_values()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|(_, value)| value)
+                .collect()
+        };
+        let publish = |doc: &ProjectDocument, ready: &Mutex<Option<LiveReady>>| {
+            let (_, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+            let state = plan.live_state(doc).unwrap();
+            let queue = crate::engine::live::Queue::default();
+            let values: Vec<_> = plan.controls.iter().map(|c| c.value).collect();
+            *ready.lock().unwrap() = Some(LiveReady::new_live_input(Arc::new(plan), state, queue));
+            values
+        };
+        let (mut player, ready, _performer) = starting(&doc);
+        // The worker compiled the revision before these edits.
+        let compiled = doc.clone();
+        level(&mut doc, &mut player, -3.);
+        assert!(player.live.is_none() && !player.messages().contains("next Play"));
+        // The worker hands over with the edit already queued, ahead of the
+        // first note it goes on to ask for.
+        let (_, plan) = compiled.prepare_clips(false, Default::default()).unwrap();
+        let state = plan.live_state(&compiled).unwrap();
+        let queue = crate::engine::live::Queue::default();
+        let unheard = player.server.as_ref().unwrap().launcher.as_ref().unwrap();
+        HandOver {
+            ready: ready.clone(),
+            unheard: unheard.unheard.clone(),
+        }
+        .publish(Arc::new(plan), state, queue.clone());
+        assert!(queue.has_pending());
+        player.adopt_live_input();
+        assert_eq!(written(&mut player), [-3.]);
+
+        let change = level(&mut doc, &mut player, -9.);
+        assert_eq!(written(&mut player), [-9.]);
+        let undo = doc.replay(&change.inverse).unwrap();
+        player.reconcile(Some((&doc, undo.inverse.live_edit().unwrap())));
+        assert_eq!(written(&mut player), [-3.]);
+        assert!(!player.messages().contains("next Play"));
+        assert!(player.clips_active() && !player.failed);
+
+        // A second launch starts from the edited project with nothing queued.
+        let (mut player, ready, _performer) = starting(&doc);
+        assert!(publish(&doc, &ready).contains(&-3.));
+        player.adopt_live_input();
+        assert!(written(&mut player).is_empty());
+    }
+
+    #[test]
+    fn keys_follow_every_instrument_of_a_prepared_clips_graph() {
+        use crate::engine::input::{
+            MidiTarget,
+            routing::{FocusedTarget, Mode, Routing},
+        };
+
+        let second = |id: u32, body: &str| {
+            format!(
+                "<instrumentAssignment arrangementId=\"{id}\" isEnabled=\"true\">\
+                 <instrument type=\"blue.orchestra.GenericInstrument\">\
+                 <instrumentText>{body}</instrumentText></instrument></instrumentAssignment>"
+            )
+        };
+        let xml = FIXTURE.replace(
+            "</arrangement>",
+            &format!(
+                "{}{}</arrangement>",
+                second(2, "outs p5, p5"),
+                second(3, "")
+            ),
+        );
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "keys.blue", "clip-keys").ok);
+        let (score, _) = doc.prepare_clips(false, Default::default()).unwrap();
+        let port = crate::engine::input::Port::default();
+        let _performer = performer(port.clone(), &score);
+        let routing = Routing::default();
+        let resolve = |index: usize| {
+            let target = doc.instrument_targets()[index].id.clone();
+            routing.focus(FocusedTarget::Orchestra(
+                doc.assignment_key(&target).unwrap(),
+            ));
+            routing.resolve_active(&doc, &port, 1)
+        };
+        assert_eq!(resolve(1), Ok(MidiTarget::Number(2)));
+        // An instrument without code is not in the graph.
+        assert!(resolve(2).is_err());
+        routing.set_mode(Mode::Direct);
+        assert_eq!(
+            routing.resolve_active(&doc, &port, 2),
+            Ok(MidiTarget::Number(2))
+        );
+        assert!(routing.resolve_active(&doc, &port, 3).is_err());
+    }
+
+    #[test]
+    fn script_clips_start_only_with_their_grant_and_stop_when_cancelled() {
+        let script = |code: &str| {
+            let xml = FIXTURE
+                .replacen(
+                    "blue.soundObject.GenericScore",
+                    "blue.soundObject.JavaScriptObject",
+                    1,
+                )
+                .replacen(
+                    "<score>i1 0 3.9 220 0.12</score>",
+                    &format!("<javaScriptCode>{code}</javaScriptCode>"),
+                    1,
+                );
+            let mut doc = ProjectDocument::default();
+            assert!(doc.load_xml(&xml, "script.blue", "clip-script").ok);
+            doc
+        };
+        let start = |doc: ProjectDocument, javascript| {
+            let startup = Startup {
+                runtime: Runtime::default(),
+                document: doc,
+                directory: None,
+                host: blue_host::Options {
+                    javascript,
+                    ..Default::default()
+                },
+                ordinary: None,
+                metering: false,
+                log: Log::default(),
+                capture_path: None,
+            };
+            startup.start(launch(), Arc::default()).unwrap().0
+        };
+        // Refused while preparing, so no engine is ever opened.
+        let mut run = start(script("score = 'i1 0 1 220 0.1';"), false);
+        let error = run.worker.take().unwrap().join().unwrap().unwrap_err();
+        assert!(error.contains("--javascript"), "{error}");
+
+        let mut run = start(script("while (true) {}"), true);
+        thread::sleep(Duration::from_millis(50));
+        run.cancelled.store(true, Ordering::Release);
+        let worker = run.worker.take().unwrap();
+        let began = std::time::Instant::now();
+        worker.join().unwrap().unwrap();
+        assert!(began.elapsed() < Duration::from_secs(5));
+        assert!(
+            run.launcher
+                .take()
+                .unwrap()
+                .live_ready
+                .lock()
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -2192,7 +2524,8 @@ mod tests {
                 player.messages()
             );
             if live_pass {
-                *ready.lock().unwrap() = Some((plan, state, crate::engine::live::Queue::default()));
+                *ready.lock().unwrap() =
+                    Some(LiveReady::new_live_input(plan, state, Default::default()));
                 player.adopt_live_input();
                 let notice = player.live.as_ref().unwrap().queue().take_notice();
                 assert!(notice.is_some_and(|notice| notice.contains("next Play")));
@@ -2331,6 +2664,7 @@ mod tests {
         let mut doc = ProjectDocument::default();
         assert!(doc.load_xml(&xml, "mix.blue", "powered-meters").ok);
         let startup = Startup {
+            host: Default::default(),
             runtime: Runtime::default(),
             metering: crate::project::metering_requested(&doc),
             document: doc,
@@ -2468,7 +2802,7 @@ mod tests {
         let run = handle.latest.run;
         let worker = spawn_worker("test-clip-launcher", Arc::default(), move || {
             perform(
-                (score, None, None),
+                (score, None, None, None),
                 config,
                 run,
                 &pending,
@@ -2553,6 +2887,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let log = Log::default();
             let startup = Startup {
+                host: Default::default(),
                 runtime: Runtime::default(),
                 document: doc,
                 directory: Some(directory.path().into()),
@@ -2579,7 +2914,7 @@ mod tests {
             worker.thread().unpark();
             let result = worker.join().unwrap();
             if starts {
-                let (plan, ..) = ready.expect("a live pass");
+                let plan = ready.expect("a live pass").plan;
                 assert!(!plan.playback.csd_text.contains("nosuchopcode"));
                 result.unwrap();
             } else {
@@ -2619,6 +2954,7 @@ mod tests {
             capture_path: Some(path.clone()),
         };
         let startup = Startup {
+            host: Default::default(),
             runtime: Runtime::default(),
             document: doc,
             directory: Some(directory.path().into()),

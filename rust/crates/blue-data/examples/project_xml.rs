@@ -56,6 +56,10 @@ struct Case {
     scheduled_score_fallback: bool,
     #[serde(default, rename = "launcher")]
     launcher: bool,
+    /// The launcher runs a JavaScript object here, which this reader answers
+    /// the way the object's code does.
+    #[serde(default, rename = "launcherScript")]
+    launcher_script: bool,
     #[serde(rename = "preparedTrackMedia")]
     prepared_track_media: Option<blue_data::project::HostReply>,
     #[serde(default, rename = "requiresHost")]
@@ -1262,7 +1266,25 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         return json!({"report":report});
     }
     if case.launcher {
-        let plan = doc.prepare_clip_score().unwrap();
+        let mut script = |request: blue_data::project::HostRequest| match request {
+            blue_data::project::HostRequest::Script { duration, .. } => {
+                Ok(blue_data::project::HostReply::Text {
+                    text: format!("i1 0 {} 100 0.125", duration / 4.),
+                })
+            }
+            _ => Err("Only scripts are answered.".into()),
+        };
+        let plan = doc
+            .prepare_clips(
+                false,
+                blue_data::project::ClipHost {
+                    javascript: case.launcher_script,
+                    callback: case.launcher_script.then_some(&mut script),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0;
         return json!({"report":report,"launcher":plan.clips});
     }
     if let Some(media) = case.prepared_track_media {

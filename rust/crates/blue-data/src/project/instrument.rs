@@ -243,6 +243,15 @@ impl GenericInstrument {
         matches!(self.kind, PYTHON | JS)
     }
 
+    /// The runtime a scripted instrument's source needs.
+    pub(super) fn script_runtime(&self) -> &'static str {
+        if self.kind == JS {
+            "javascript"
+        } else {
+            "python"
+        }
+    }
+
     pub(super) fn supports_code_editing(&self) -> bool {
         self.kind == GENERIC || self.has_widgets() || self.scripted()
     }

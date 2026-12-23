@@ -100,6 +100,22 @@ impl TimeContext {
         })
     }
 
+    /// This context's meters and sample rate on one constant tempo.
+    pub(crate) fn with_constant_tempo(&self, bpm: f64) -> Result<Self, &'static str> {
+        Ok(Self {
+            sample_rate: self.sample_rate,
+            meters: self.meters.clone(),
+            tempo: TempoMap::new(
+                true,
+                vec![TempoPoint {
+                    beat: 0.,
+                    bpm,
+                    curve: Curve::Constant,
+                }],
+            )?,
+        })
+    }
+
     /// Elapsed seconds on this context's authored project tempo map.
     pub fn seconds_at_beat(&self, beat: f64) -> f64 {
         self.tempo.beats_to_seconds(beat)

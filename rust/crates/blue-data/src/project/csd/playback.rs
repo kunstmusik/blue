@@ -13,9 +13,9 @@ mod runtime;
 pub use gates::{GateLocator, MixerGate, MixerGateBindings};
 pub(in crate::project) use gates::{running as running_gates, uncompiled as uncompiled_switches};
 pub use runtime::{
-    LiveOrchestraPlan, PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedTrackEvent,
-    PreparedTrackScore, PreparedTrackStretch, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
-    ScheduledScoreEvent, ScheduledTempoPoint,
+    ClipHost, LiveOrchestraPlan, PreparedClip, PreparedClipEvent, PreparedClipScore,
+    PreparedTrackEvent, PreparedTrackScore, PreparedTrackStretch, RuntimeScoreCsd,
+    ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
 };
 
 /// How to take the code of effects that are off out of a pass that would

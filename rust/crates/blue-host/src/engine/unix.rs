@@ -724,7 +724,7 @@ impl<'a> Peer<'a> {
         let catalog = !program.channels.is_empty() || self.gates.is_some();
         let scheduled = matches!(preparation, Some(Preparation::Scheduled(_)));
         if catalog
-            && (scheduled || track_media)
+            && (scheduled || track_media || clips)
             && (!has("batch-gate-writes-v1") || self.gates.is_some() && !has("batch-channels-v1"))
         {
             return Err(EngineError::UnsupportedCapability(
@@ -739,7 +739,7 @@ impl<'a> Peer<'a> {
                 project.meter_manifest.as_deref(),
             )?;
         }
-        if !stock && !clips && (!track_media || catalog) {
+        if !stock && (!clips && !track_media || catalog) {
             self.negotiate_writes(
                 &capabilities,
                 context,

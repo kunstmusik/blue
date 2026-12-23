@@ -329,3 +329,11 @@ A Both Machine with controls now compiles. `node rust/dev.mjs parity --fixture B
 A normalized Instance or scaled group with a Both Machine generates its whole source, as Electron does, so its events count toward the event limit at any render range. When it also holds audio, the clipped range is kept so that sounding audio continues. In that case an earlier sibling can still shift the origin compared with Electron.
 
 Quantized automation can start after the render start for Machines and ordinary lanes. It previously refused to compile, while Electron plays it. Repeated placements and pattern rows of a Both Machine with controls are still refused, because Electron gives each repetition its own instrument. In a scaled group, the plan metadata of a disabled curve lists more points than Electron; the curve is not played and the CSD is equal.
+
+## General Clips graphs and generated clips
+
+`expand-clips-live-and-instruments` replaces the single-synth Clips graph with a Clips profile of the runtime Score compiler. It accepts several instruments, Track instruments, BlueX7, UDOs, function tables, one constant tempo, effects, Sends and buses. Clips may hold any sound object that produces numeric notes, with object, Track and Score note processors. Fractional instrument numbers keep their fraction.
+
+Launcher parity compares 52 fixture pairs with live TypeScript, with Electron's constant playback context for lengths in seconds, clock time, frames and bars. Electron's launcher admits only PianoRoll, GenericScore and Instance with Add or Multiply processors, so other objects are compared with its Score generation. The JavaScript clip case compares the duration given to the script and the processing of its notes, because the comparison program has no script engine. Data tests record that notes are generated before the orchestra and that On Load runs only when the launch needs a script runtime.
+
+Refused by name before any sound: Machine, audio-file and external clips, external Scala files, tied notes, text fields, notes past the clip end, a changing tempo and Global Score or table statements other than `f`. Electron would play `i` statements from the Global Score. Score material beside clips cannot use Score note processors or enabled automation when it has notes.

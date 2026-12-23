@@ -236,6 +236,14 @@ impl Live {
         let _ = self.commit(doc, LiveEdit::ManagedInput);
     }
 
+    /// Take the edits made while this pass was starting.
+    pub(super) fn catch_up(&mut self, (document, deferred): (Box<ProjectDocument>, bool)) {
+        self.advance(&document);
+        if deferred {
+            self.queue.notify(DEFERRED);
+        }
+    }
+
     /// Routing can be admitted after an edit. Until then its state follows
     /// the document. Afterwards every commit already uses the routed layout.
     /// `waiting` is the admission the caller's own state was built for.
@@ -623,18 +631,14 @@ impl Player {
     /// Project Audio compiles while edits continue. Its pass starts behind
     /// them, so hand it the newest revision as it arrives.
     pub(super) fn adopt_live_input(&mut self) {
-        let Some(((plan, state, queue), unheard)) = self.take_live_input_ready() else {
+        let Some((mut live, unheard)) = self.take_live_input_ready() else {
             if self.drop_held_live_edits() {
                 self.note_deferred();
             }
             return;
         };
-        let mut live = Live::new_live_input(plan, state, queue);
-        if let Some((document, deferred)) = unheard {
-            live.advance(&document);
-            if deferred {
-                live.queue().notify(DEFERRED);
-            }
+        if let Some(unheard) = unheard {
+            live.catch_up(unheard);
         }
         self.live = Some(live);
     }

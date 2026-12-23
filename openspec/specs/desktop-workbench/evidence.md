@@ -1551,3 +1551,15 @@ The editor header was compared with `MachineEditor.tsx` at `fff17d9bf` in the id
 `parked_project_audio_yields_and_rearms_only_for_a_current_audition` depended on whether the launcher status had reached the UI. It now selects the older engine path explicitly and passed 20 runs alone and in every later full run.
 
 `pnpm rust:ui:verify` passed 1,414 tests with 96 ignored. `pnpm rust:verify` passed 1,205 tests and every later stage. 68 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed.
+
+## Live controls while Clips play
+
+`expand-clips-live-and-instruments` delivers BSB, BlueX7, mixer, Send and effect switch edits to a running Clips session and to a powered Score that joined Project Audio. Values hold across scene changes, Stop, relaunch, Play Score and Return to Score. The worker queues edits made while it starts before the first launch, so an init-rate knob is heard on the first note. MIDI and on-screen keys reach every instrument of a powered Clips project.
+
+Opt-in Blue Engine tests measure two Tracks with different instruments, an effect and a Send at 220 and 880 Hz, a knob, a fader and its undo, a Send switched off and a bypassed effect on a sounding loop, a BlueX7 edit with undo, fractional instances over three repeats, a knob on a joined Score and keys for an Orchestra and a Track instrument. No control changed appearance, so no screenshots were compared.
+
+Limits: nothing was tested on a stock engine. Score Play with instrument or mixer controls stays on ordinary playback. In one untested startup case with Score Play, the log can show an unnecessary next-Play notice.
+
+Two rounds of independent Opus 5.6 review found keys that stopped working in powered projects with clips, a refusal caused by an unrelated Blue Live script, wrong lengths for clips in seconds, a lost early knob edit and instrument scripts that ran before clip scripts. All were fixed with tests that fail without the fix. The last round had no findings.
+
+`pnpm rust:ui:verify` passed 1,417 tests with 103 ignored. `pnpm rust:verify` passed 1,217 tests and every later stage. 75 opt-in engine tests passed and one fails without an older engine, in a serial run and in a run of four at a time. `pnpm test:governance` passed. The first full run failed because the WASM comparison has no script engine; it now expects the named refusal there. That change to the comparison scripts was made by the primary agent after the last review. No dependency, asset or C++ source changed.

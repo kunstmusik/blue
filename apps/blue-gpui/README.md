@@ -1141,7 +1141,9 @@ Use **Copy to Clips…** on a root Track item or drag a library SoundObject into
 
 Choose the triangle on a bin or scene, or select it and press Space. Escape cancels preparation or the selected pending launch. The Track stop and **Stop All Clips** follow Launch Quantization. An empty cell keeps playing, while a Stop marker releases that Track. The panel distinguishes queued requests from confirmed engine changes.
 
-Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared Blue Engine. The initial launcher supports one eligible synth, fixed tempo and numeric GenericScore, PianoRoll and linked bins. Every occupied bin must qualify. Audio, Machine and automated or mixed projects are outside this launcher. Editing the project retires the current performance.
+Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared Blue Engine. Clips play the project's instruments (including BlueX7 and Track instruments), UDOs, function tables and mixer with its effects, Sends and buses, at one constant tempo. A bin can hold any sound object that produces numbered notes (a fraction such as `i1.5` names one instance), with note processors. Script bins, instruments and processors run only when Blue was started with `--javascript` or `--java-jar`. Instrument knobs and mixer controls stay live while clips play, after later launches and after Return to Score. Other edits retire the performance.
+
+Every occupied bin must qualify, or nothing starts and the message names the part. Outside this launcher are audio and Machine material, external commands, line objects, instrument-making sound objects, tied or text note fields, Score statements in Global Score or Tables, and Score automation or Score note processors when the Score has notes. In a project without Score notes, an automated control holds its value at beat zero until the automation is removed. Start Play (not a clip) on a project with instrument or mixer controls to hear the arrangement alone with its automation.
 
 ### Switch between Clips and Score
 

@@ -11,7 +11,7 @@ mod launcher;
 mod live_orchestra;
 pub use live_orchestra::LiveOrchestraPlan;
 mod scheduled;
-pub use launcher::{PreparedClip, PreparedClipEvent, PreparedClipScore};
+pub use launcher::{ClipHost, PreparedClip, PreparedClipEvent, PreparedClipScore};
 mod track_media;
 pub use scheduled::{ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint};
 pub use track_media::{PreparedTrackEvent, PreparedTrackScore, PreparedTrackStretch};
@@ -48,6 +48,8 @@ enum RuntimeScoreProfile {
     Shared,
     QualifiedScheduled,
     LiveOnly,
+    /// The launcher graph. The host schedules every note.
+    Clips,
 }
 
 impl BlueData {
@@ -72,6 +74,7 @@ impl BlueData {
                 RuntimeScoreProfile::Stock
             },
             metering,
+            None,
         )
     }
 
@@ -79,17 +82,21 @@ impl BlueData {
         &self,
         profile: RuntimeScoreProfile,
         metering: bool,
+        session: Option<&mut crate::project::host::Session<'_>>,
     ) -> Result<RuntimeScoreCsd, CompileError> {
         let shared = profile != RuntimeScoreProfile::Stock;
         let live_only = profile == RuntimeScoreProfile::LiveOnly;
-        let qualified = profile == RuntimeScoreProfile::QualifiedScheduled || live_only;
+        let clips = profile == RuntimeScoreProfile::Clips;
+        // Whole projects: Track instruments, effects and no events of its own.
+        let graph = live_only || clips;
+        let qualified = profile == RuntimeScoreProfile::QualifiedScheduled || graph;
         if self.mixer.enabled && !qualified {
             return Err(CompileError::new(
                 "/blueData/mixer",
                 "Scheduler mixer automation is not supported.",
             ));
         }
-        if !live_only
+        if !graph
             && self
                 .score
                 .track_instruments()
@@ -110,10 +117,10 @@ impl BlueData {
             ));
         }
         let mut arrangement = std::borrow::Cow::Borrowed(&self.assignment);
-        if live_only {
+        if graph {
             self.prepare_track_instruments(&mut arrangement)?;
         }
-        let (arrangement, opcodes) = self.compile_opcodes(arrangement, None)?;
+        let (arrangement, opcodes) = self.compile_opcodes(arrangement, session)?;
         self.validate_automation_bindings(&arrangement)?;
         let render = |opcodes, stub| {
             orchestra::render(
@@ -124,7 +131,7 @@ impl BlueData {
                     count,
                     mono_tracks: &Default::default(),
                     emit_metering: metering,
-                    switches: live_only,
+                    switches: graph,
                     stub,
                     definitions: &self.global_orc,
                 },
@@ -135,7 +142,7 @@ impl BlueData {
         };
         let original = opcodes.clone();
         let mut instruments = render(opcodes, false)?;
-        let effect_opcodes = if live_only {
+        let effect_opcodes = if graph {
             &instruments.effect_opcodes
         } else {
             ""
@@ -155,7 +162,7 @@ impl BlueData {
                 ));
             }
             if a.instrument.blue_x7.is_none() && a.instrument.text.is_empty() {
-                if live_only {
+                if graph {
                     continue;
                 }
                 return Err(CompileError::new(
@@ -194,7 +201,16 @@ impl BlueData {
                 .unwrap();
             }
         }
-        let events = if live_only {
+        if clips {
+            launcher::qualify_statements("Global Score", &self.global_sco, true)?;
+            launcher::qualify_statements(
+                "an instrument's Global Score",
+                &instruments.global_sco,
+                false,
+            )?;
+            launcher::qualify_statements("Tables", &self.tables, false)?;
+        }
+        let events = if graph {
             vec![]
         } else {
             self.score.render_notes(0., -1.)?.lines
@@ -241,7 +257,19 @@ impl BlueData {
                 applied: false,
             });
         }
-        self.bind_playback(
+        // Clips run no Score automation: every automated control starts at
+        // its beat zero value, as the orchestra initializers do.
+        let at_zero;
+        let source = if clips && self.render_start != 0. {
+            at_zero = BlueData {
+                render_start: 0.,
+                ..self.clone()
+            };
+            &at_zero
+        } else {
+            self
+        };
+        source.bind_playback(
             &mut startup,
             &arrangement,
             &instruments,
@@ -251,7 +279,7 @@ impl BlueData {
                 Profile::Playback
             },
         )?;
-        if live_only {
+        if graph {
             let emitted_numbers: std::collections::HashSet<String> =
                 enabled_targets.iter().map(u32::to_string).collect();
             let emitted_names: std::collections::HashSet<&str> = named.iter().copied().collect();
@@ -348,9 +376,9 @@ impl ProjectDocument {
 
     /// Park the live-input orchestra with an explicit metering request.
     pub fn prepare_live_input_with(&self, metering: bool) -> Result<ScheduledScore, CompileError> {
-        let prepared = self
-            .compilable()?
-            .runtime_score_csd(RuntimeScoreProfile::LiveOnly, metering)?;
+        let prepared =
+            self.compilable()?
+                .runtime_score_csd(RuntimeScoreProfile::LiveOnly, metering, None)?;
         Ok(ScheduledScore {
             source: std::sync::Arc::new(self.clone()),
             document: self.document_id().into(),

@@ -318,7 +318,8 @@ impl ProjectDocument {
                 "Scheduled Score exceeds the candidate byte limit.",
             ));
         }
-        let prepared = data.runtime_score_csd(RuntimeScoreProfile::QualifiedScheduled, metering)?;
+        let prepared =
+            data.runtime_score_csd(RuntimeScoreProfile::QualifiedScheduled, metering, None)?;
         let attributed = events.iter().zip(&prepared.events).all(|(event, score)| {
             score.strip_prefix('i').is_some_and(|line| {
                 let fields = line.split_ascii_whitespace();

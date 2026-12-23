@@ -551,8 +551,9 @@ impl Workbench {
         }
         let document = history.document().clone();
         let cwd = editor.directory().map(std::path::Path::to_owned);
+        let host = editor.host_options().unwrap_or_default();
         if let Err(error) = self.player.update(cx, |player, cx| {
-            player.start_clips(document, cwd.as_deref(), LauncherCommand::Power, cx)
+            player.start_clips(document, cwd.as_deref(), host, LauncherCommand::Power, cx)
         }) {
             super::files::alert(&error, window, cx);
         }

@@ -1,0 +1,672 @@
+//! A whole project in the launcher on a running engine: two instruments, an
+//! effect and a Send, with controls moved on the sounding loop. Measured in PCM.
+use super::{blue_x7, capture, click_transport, control_edits, drive, editable, open_input};
+use crate::{
+    engine::{
+        LauncherChange, LauncherCommand, Player,
+        input::{MidiTarget, routing::FocusedTarget},
+    },
+    workbench::{Command, Playback, Workbench},
+};
+use blue_data::project::{
+    ArrangementEdit, BlueX7Edit, BsbEdit, MixerEdit, ProjectDocument, ProjectOperation,
+};
+use blue_host::engine::{ClipEntry, ClipGrid, ClipSource, ScheduledTransport};
+use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const FIXTURE: &str =
+    include_str!("../../../../../../rust/crates/blue-host/tests/fixtures/clips-launcher.blue");
+
+/// Instrument 1 has a knob and sounds 220 Hz on the First Track, over a long
+/// line of 440 Hz Score notes. The Second Track has its own instrument at 880 Hz, dry
+/// and through a Send to a bus whose effect halves it.
+fn study(score_notes: usize) -> String {
+    let score: String = (0..score_notes)
+        .map(|beat| format!("i1 {beat} 1 440 0.12\n"))
+        .collect();
+    let start = FIXTURE.find("<arrangement>").unwrap();
+    let end = FIXTURE.find("<score>").unwrap();
+    let graph = r#"<arrangement><instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.BlueSynthBuilder" editEnabled="false"><name>Knob</name>
+        <instrumentText>aTone poscil p5 * &lt;gain&gt;, p4
+blueMixerOut aTone, aTone</instrumentText>
+        <graphicInterface editEnabled="false">
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="gain-control" version="2">
+              <objectName>gain</objectName><x>10</x><y>10</y><minimum>0</minimum><maximum>1</maximum>
+              <value>1</value><automationAllowed>true</automationAllowed>
+            </bsbObject>
+          </bsbObject>
+        </graphicInterface>
+        <parameterList><parameter name="gain" uniqueId="gain" min="0" max="1" value="1" bdresolution="-1"/></parameterList>
+      </instrument>
+    </instrumentAssignment></arrangement>
+  <mixer><enabled>true</enabled><extraRenderTime>0</extraRenderTime>
+    <channelList list="channels">
+      <channel><name>1</name><outChannel>Master</outChannel><level>0</level></channel>
+      <channel association="second"><name>Second</name><outChannel>Master</outChannel><level>0</level>
+        <effectsChain bin="post"><send><sendChannel>Room</sendChannel><level>1</level><enabled>true</enabled></send></effectsChain>
+      </channel>
+    </channelList>
+    <channelList list="subChannels">
+      <channel><name>Room</name><outChannel>Master</outChannel><level>0</level>
+        <effectsChain bin="pre"><effect><name>Half</name><enabled>true</enabled><numIns>2</numIns><numOuts>2</numOuts>
+          <code>aout1 = ain1 * 0.5
+aout2 = ain2 * 0.5</code></effect></effectsChain>
+      </channel>
+    </channelList>
+    <channel><name>Master</name><outChannel>Master</outChannel><level>0</level></channel>
+  </mixer>
+  "#;
+    let xml = format!("{}{graph}{}", &FIXTURE[..start], &FIXTURE[end..]).replace(
+        r#"<track name="Second" uniqueId="second"/>"#,
+        r#"<track name="Second" uniqueId="second"><instrument type="blue.orchestra.GenericInstrument" enabled="true">
+          <name>Track voice</name><instrumentText>aTone poscil p5, p4 * 2
+blueMixerOut aTone, aTone</instrumentText></instrument></track>"#,
+    );
+    if score.is_empty() {
+        // An empty layer to hold the curve.
+        return xml.replace(
+            "<score>\n    <trackLayerGroup",
+            r#"<score><soundObject type="blue.soundObject.PolyObject"><startTime>0</startTime>
+              <subjectiveDuration>8</subjectiveDuration><timeBehavior>2</timeBehavior>
+              <soundLayer name="Curves"/></soundObject><trackLayerGroup"#,
+        );
+    }
+    xml.replace(
+        r#"<track name="First" uniqueId="first"/>"#,
+        &format!(
+            r#"<track name="First" uniqueId="first"><soundObject type="blue.soundObject.GenericScore">
+          <startTime>0</startTime><subjectiveDuration>64</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <score>{score}</score></soundObject></track>"#
+        ),
+    )
+}
+
+fn apply(
+    shell: &Entity<Workbench>,
+    cx: &mut VisualTestContext,
+    step: impl FnOnce(&ProjectDocument) -> Command<'static>,
+) {
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!("expected editable project")
+            };
+            let project = project.clone();
+            let command = step(project.read(cx).history().unwrap().document());
+            assert!(shell.apply_project_command(command, window, cx));
+        })
+    });
+    cx.run_until_parked();
+}
+
+fn command(
+    shell: &Entity<Workbench>,
+    player: &Entity<Player>,
+    cx: &mut VisualTestContext,
+    command: LauncherCommand,
+) {
+    cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project")
+        };
+        let document = project.read(cx).history().unwrap().document().clone();
+        player.update(cx, |player, _| {
+            let run = player.clips_status().unwrap().run;
+            player.command_clips_for(&document, run, command).unwrap();
+        })
+    });
+}
+
+fn launch() -> LauncherCommand {
+    LauncherCommand::Scene {
+        changes: ["low", "high"]
+            .map(|clip| LauncherChange::Play {
+                clip_id: clip.into(),
+                entry: ClipEntry::FromStart,
+            })
+            .into(),
+        grid: ClipGrid::Immediate,
+    }
+}
+
+/// Drive until both Tracks report `clips` sounding bins, then let it settle.
+fn settle(player: &Entity<Player>, cx: &mut VisualTestContext, clips: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        drive(cx);
+        let ready = cx.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(player.active() && !player.failed, "{}", player.messages());
+            player.clips_status().is_some_and(|status| {
+                !player.transport_pending()
+                    && status.state.as_ref().is_some_and(|state| {
+                        state.transport == ScheduledTransport::Playing
+                            && state
+                                .tracks
+                                .iter()
+                                .filter(|t| matches!(t.source, ClipSource::Clip(_)))
+                                .count()
+                                == clips
+                    })
+            })
+        });
+        if ready {
+            break;
+        }
+        assert!(Instant::now() < deadline, "waiting for {clips} clips");
+    }
+}
+
+/// Levels of 220 and 880 Hz in a quarter second of what sounds now, and its peak.
+fn levels(cx: &mut VisualTestContext, path: &Path) -> [f64; 3] {
+    let wait = |cx: &mut VisualTestContext, millis| {
+        let stop = Instant::now() + Duration::from_millis(millis);
+        while Instant::now() < stop {
+            drive(cx);
+        }
+    };
+    wait(cx, 300);
+    let first = fs::metadata(path).unwrap().len() as usize;
+    wait(cx, 600);
+    let data = fs::read(path).unwrap();
+    let rate = f64::from(u32::from_le_bytes(data[8..12].try_into().unwrap()));
+    let first = (first - 16) / 16;
+    let window: Vec<_> = data[16..].as_chunks::<16>().0[first..first + (rate / 4.) as usize]
+        .iter()
+        .map(|frame| f64::from_le_bytes(frame[..8].try_into().unwrap()))
+        .collect();
+    let [low, high] = [220., 880.].map(|hz| {
+        let (s, c) = window.iter().enumerate().fold((0., 0.), |(s, c), (i, v)| {
+            let phase = std::f64::consts::TAU * hz * i as f64 / rate;
+            (s + v * phase.sin(), c + v * phase.cos())
+        });
+        2. * f64::hypot(s, c) / window.len() as f64
+    });
+    let peak = window.iter().fold(0f64, |peak, v| peak.max(v.abs()));
+    [low, high, peak]
+}
+
+fn near(measured: f64, expected: f64, what: &str) {
+    assert!(
+        (measured - expected).abs() < 0.006,
+        "{what}: expected {expected}, got {measured}"
+    );
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn clips_keep_their_controls_through_launches_and_the_return_to_score(cx: &mut TestAppContext) {
+    // 0.12 is each clip note. The Send adds half of the second voice.
+    const NOTE: f64 = 0.12;
+    let (dir, _, input) = editable(&study(64));
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("clips.pcm");
+    let player = capture(&shell, cx, &pcm);
+    power_and_launch(&shell, &player, cx);
+    let [low, high, _] = levels(cx, &pcm);
+    near(low, NOTE, "instrument 1");
+    near(high, NOTE * 1.5, "Track instrument, Send and effect");
+
+    let knob = |doc: &ProjectDocument| -> Command<'static> {
+        let target = doc.instrument_targets()[0].id.clone();
+        let edit = BsbEdit::SetValue {
+            widget: "gain-control".into(),
+            value: 0.5,
+        };
+        ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Bsb { target, edit }))
+            .into()
+    };
+    apply(&shell, cx, knob);
+    let [low, high, _] = levels(cx, &pcm);
+    near(low, NOTE * 0.5, "knob on the sounding loop");
+    near(high, NOTE * 1.5, "other Track");
+
+    let channel = |doc: &ProjectDocument, name: &str| {
+        let channels = doc.mixer_snapshot().channels;
+        channels.into_iter().find(|c| c.name == name).unwrap()
+    };
+    apply(&shell, cx, |doc| {
+        let target = channel(doc, "Second").id;
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelLevel {
+            target,
+            level: -6.0206,
+        }))
+        .into()
+    });
+    near(
+        levels(cx, &pcm)[1],
+        NOTE * 0.75,
+        "fader on the sounding loop",
+    );
+    apply(&shell, cx, |_| Command::Undo);
+    near(levels(cx, &pcm)[1], NOTE * 1.5, "fader undone");
+
+    apply(&shell, cx, |doc| {
+        let target = channel(doc, "Second").post[0].id.clone();
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetEntryEnabled {
+            target,
+            enabled: false,
+        }))
+        .into()
+    });
+    near(levels(cx, &pcm)[1], NOTE, "Send off");
+    apply(&shell, cx, |_| Command::Undo);
+    apply(&shell, cx, |doc| {
+        let target = channel(doc, "Room").pre[0].id.clone();
+        let patch = doc.mixer_patch(MixerEdit::SetEntryEnabled {
+            target,
+            enabled: false,
+        });
+        ProjectOperation::Mixer(patch).into()
+    });
+    near(levels(cx, &pcm)[1], NOTE * 2., "effect bypassed");
+    apply(&shell, cx, |_| Command::Undo);
+
+    // The knob holds over the next launch, loop repeats and a Score pass.
+    command(
+        &shell,
+        &player,
+        cx,
+        LauncherCommand::StopAll(ClipGrid::Immediate),
+    );
+    settle(&player, cx, 0);
+    let [low, high, _] = levels(cx, &pcm);
+    near(low, 0., "stopped");
+    near(high, 0., "stopped");
+    command(&shell, &player, cx, launch());
+    settle(&player, cx, 2);
+    near(levels(cx, &pcm)[0], NOTE * 0.5, "next launch");
+    command(&shell, &player, cx, LauncherCommand::PlayScore);
+    settle(&player, cx, 2);
+    let tracks = cx.update(|_, cx| {
+        let status = player.read(cx).clips_status().unwrap().clone();
+        status
+            .bindings
+            .iter()
+            .map(|b| b.track_key)
+            .collect::<std::collections::BTreeSet<_>>()
+    });
+    command(
+        &shell,
+        &player,
+        cx,
+        LauncherCommand::Return(tracks.into_iter().collect(), ClipGrid::Immediate),
+    );
+    settle(&player, cx, 0);
+    // Only the Score's 440 Hz notes remain. Their phase restarts each note, so
+    // the peak gives their level.
+    let [low, high, score] = levels(cx, &pcm);
+    near(low, 0., "returned clip");
+    near(high, 0., "returned clip");
+    near(score, NOTE * 0.5, "Score after the return");
+    apply(&shell, cx, |_| Command::Undo);
+    apply(&shell, cx, |_| Command::Undo);
+    apply(&shell, cx, |_| Command::Undo);
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active() && !player.failed, "{}", player.messages());
+        assert!(
+            !player.messages().contains("next Play"),
+            "{}",
+            player.messages()
+        );
+    });
+    click_transport(cx, "blue-stop");
+    cx.update(|_, cx| {
+        shell.update(cx, |shell, cx| shell.stop_playback(cx));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(!player.read(cx).active()));
+}
+
+/// Wait for Project Audio, then launch both clips.
+fn power_and_launch(
+    shell: &Entity<Workbench>,
+    player: &Entity<Player>,
+    cx: &mut VisualTestContext,
+) {
+    click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active(), "{}", player.messages());
+        player
+            .clips_status()
+            .is_some_and(|s| s.state.is_some() && s.input.ready())
+    }) {
+        assert!(Instant::now() < deadline, "Project Audio not ready");
+        drive(cx);
+    }
+    command(shell, player, cx, launch());
+    settle(player, cx, 2);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn removing_automation_frees_a_clip_knob_at_once(cx: &mut TestAppContext) {
+    // A curve cannot play on the launcher clock, so the knob holds the value
+    // at beat zero until the curve is removed.
+    let xml = control_edits::automated(&study(0), |id| id == "gain", 0.25);
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("automated.pcm");
+    let player = capture(&shell, cx, &pcm);
+    power_and_launch(&shell, &player, cx);
+    near(levels(cx, &pcm)[0], 0.12 * 0.25, "curve at beat zero");
+    apply(&shell, cx, control_edits::remove_lane);
+    near(levels(cx, &pcm)[0], 0.12, "knob after removal");
+    apply(&shell, cx, |_| Command::Undo);
+    near(levels(cx, &pcm)[0], 0.12 * 0.25, "curve restored");
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active() && !player.failed, "{}", player.messages());
+    });
+    cx.update(|_, cx| shell.update(cx, |shell, cx| shell.stop_playback(cx)));
+    cx.run_until_parked();
+}
+
+/// The captured rate and left channel.
+fn captured(path: &Path) -> (f64, Vec<f64>) {
+    let data = fs::read(path).unwrap_or_default();
+    if data.len() < 16 {
+        return (48_000., vec![]);
+    }
+    let rate = f64::from(u32::from_le_bytes(data[8..12].try_into().unwrap()));
+    let left = data[16..].as_chunks::<16>().0.iter();
+    let left = left.map(|frame| f64::from_le_bytes(frame[..8].try_into().unwrap()));
+    (rate, left.collect())
+}
+
+fn amplitude(window: &[f64], rate: f64, hz: f64) -> f64 {
+    let (s, c) = window.iter().enumerate().fold((0., 0.), |(s, c), (i, v)| {
+        let phase = std::f64::consts::TAU * hz * i as f64 / rate;
+        (s + v * phase.sin(), c + v * phase.cos())
+    });
+    2. * f64::hypot(s, c) / window.len() as f64
+}
+
+fn listen(cx: &mut VisualTestContext, millis: u64) {
+    let stop = Instant::now() + Duration::from_millis(millis);
+    while Instant::now() < stop {
+        drive(cx);
+    }
+}
+
+fn start(player: &Entity<Player>, shell: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project")
+        };
+        let document = project.read(cx).history().unwrap().document().clone();
+        player.update(cx, |player, cx| {
+            player
+                .start_clips(document, None, Default::default(), launch(), cx)
+                .unwrap();
+        });
+    });
+}
+
+fn stop(shell: &Entity<Workbench>, player: &Entity<Player>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active() && !player.failed, "{}", player.messages());
+    });
+    cx.update(|_, cx| shell.update(cx, |shell, cx| shell.stop_playback(cx)));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn a_knob_turned_while_clips_start_is_heard_on_their_first_note(cx: &mut TestAppContext) {
+    // The knob is read only when a note starts.
+    let xml = study(0).replace("p5 * &lt;gain&gt;", "p5 * i(&lt;gain&gt;)");
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("first.pcm");
+    let player = capture(&shell, cx, &pcm);
+    start(&player, &shell, cx);
+    apply(&shell, cx, |doc| {
+        let target = doc.instrument_targets()[0].id.clone();
+        let edit = BsbEdit::SetValue {
+            widget: "gain-control".into(),
+            value: 0.25,
+        };
+        ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Bsb { target, edit }))
+            .into()
+    });
+    settle(&player, cx, 2);
+    listen(cx, 800);
+    let (rate, samples) = captured(&pcm);
+    let onset = samples.iter().position(|v| v.abs() > 1e-4).expect("sound");
+    let first = &samples[onset..onset + (rate * 0.2) as usize];
+    near(amplitude(first, rate, 220.), 0.12 * 0.25, "first note");
+    stop(&shell, &player, cx);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn keys_reach_each_instrument_of_a_powered_clips_project(cx: &mut TestAppContext) {
+    let (dir, _, input) = editable(&study(0));
+    let (shell, cx) = open_input(cx, input);
+    let player = capture(&shell, cx, &dir.path().join("keys.pcm"));
+    power_and_launch(&shell, &player, cx);
+    cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project")
+        };
+        let project = project.read(cx);
+        let doc = project.history().unwrap().document();
+        let port = player.read(cx).clips_status().unwrap().input.clone();
+        let routing = &project.midi_routing;
+        let target = doc.instrument_targets()[0].id.clone();
+        routing.focus(FocusedTarget::Orchestra(
+            doc.assignment_key(&target).unwrap(),
+        ));
+        assert_eq!(
+            routing.resolve_active(doc, &port, 1),
+            Ok(MidiTarget::Number(1))
+        );
+        let track = doc
+            .keyed_score_timeline()
+            .into_iter()
+            .flat_map(|group| group.layers)
+            .find(|layer| layer.name == "Second")
+            .unwrap();
+        routing.focus(FocusedTarget::Track(track.key));
+        assert_eq!(
+            routing.resolve_active(doc, &port, 1),
+            Ok(MidiTarget::Number(2))
+        );
+    });
+    stop(&shell, &player, cx);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn a_blue_x7_edit_is_heard_on_a_looping_clip(cx: &mut TestAppContext) {
+    let mut doc = ProjectDocument::default();
+    let xml = FIXTURE
+        .replace("i1 0 3.9 220 0.12", "i2 0 3.9 220 100")
+        .replace("i1 0 3.9 440 0.12", "i2 0 3.9 440 100")
+        .replace("i1 0 .75 660 0.12", "i2 0 .75 660 100");
+    assert!(doc.load_xml(&xml, "voice.blue", "voice").ok);
+    blue_x7::single_operator(&mut doc);
+    let (dir, _, input) = editable(&doc.project().unwrap().checked_save_xml().unwrap());
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("voice.pcm");
+    let player = capture(&shell, cx, &pcm);
+    power_and_launch(&shell, &player, cx);
+    let loud = levels(cx, &pcm)[0];
+    assert!(loud > 0.01, "{loud}");
+    apply(&shell, cx, |doc| {
+        let target = doc.instrument_targets()[0].id.clone();
+        let edit = BlueX7Edit::SetControl {
+            key: "operator.1.outputLevel".into(),
+            value: 78,
+        };
+        ProjectOperation::Arrangement(
+            doc.arrangement_patch(ArrangementEdit::BlueX7 { target, edit }),
+        )
+        .into()
+    });
+    listen(cx, 1000);
+    // Level 90 over level 78, as measured by the BlueX7 voice test.
+    let ratio = levels(cx, &pcm)[0] / loud;
+    assert!((ratio - 0.354).abs() < 0.04, "{ratio}");
+    apply(&shell, cx, |_| Command::Undo);
+    listen(cx, 1000);
+    let ratio = levels(cx, &pcm)[0] / loud;
+    assert!((ratio - 1.).abs() < 0.08, "{ratio}");
+    stop(&shell, &player, cx);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn fractional_instrument_numbers_end_their_notes_on_every_repeat(cx: &mut TestAppContext) {
+    // Two instances of one instrument, then a quarter second of rest in a
+    // one second loop.
+    // A Score note with a fraction is published beside them.
+    let notes: String = (0..64)
+        .map(|beat| format!("i1.5 {beat} 1 660 0.12\n"))
+        .collect();
+    let xml = FIXTURE
+        .replace("i1 0 3.9 220 0.12", "i1.5 0 2 220 0.12\ni1.25 1 2 440 0.12")
+        .replace(
+            r#"<track name="First" uniqueId="first"/>"#,
+            &format!(
+                r#"<track name="First" uniqueId="first"><soundObject type="blue.soundObject.GenericScore">
+          <startTime>0</startTime><subjectiveDuration>64</subjectiveDuration><timeBehavior>2</timeBehavior>
+          <score>{notes}</score></soundObject></track>"#
+            ),
+        );
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("fraction.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !cx.update(|_, cx| {
+        let status = player.read(cx).clips_status();
+        status.is_some_and(|s| s.state.is_some() && s.input.ready())
+    }) {
+        assert!(Instant::now() < deadline, "Project Audio not ready");
+        drive(cx);
+    }
+    command(
+        &shell,
+        &player,
+        cx,
+        LauncherCommand::Scene {
+            changes: vec![LauncherChange::Play {
+                clip_id: "low".into(),
+                entry: ClipEntry::FromStart,
+            }],
+            grid: ClipGrid::Immediate,
+        },
+    );
+    settle(&player, cx, 1);
+    listen(cx, 3500);
+    let (rate, samples) = captured(&pcm);
+    let onset = samples.iter().position(|v| v.abs() > 1e-4).expect("sound");
+    let beat = (rate / 4.) as usize;
+    for pass in 0..3 {
+        let at = onset + pass * 4 * beat;
+        // The middle of each beat: one voice, both, the second, neither.
+        for (index, expected) in [[0.12, 0.], [0.12, 0.12], [0., 0.12], [0., 0.]]
+            .into_iter()
+            .enumerate()
+        {
+            let from = at + index * beat + beat / 5;
+            let window = &samples[from..from + beat * 3 / 5];
+            for (hz, expected) in [220., 440.].into_iter().zip(expected) {
+                let what = format!("pass {pass}, beat {index}, {hz} Hz");
+                near(amplitude(window, rate, hz), expected, &what);
+            }
+        }
+    }
+    command(
+        &shell,
+        &player,
+        cx,
+        LauncherCommand::StopAll(ClipGrid::Immediate),
+    );
+    settle(&player, cx, 0);
+    let [_, _, peak] = levels(cx, &pcm);
+    near(peak, 0., "stopped");
+    command(&shell, &player, cx, LauncherCommand::PlayScore);
+    settle(&player, cx, 0);
+    let tracks = cx.update(|_, cx| {
+        let status = player.read(cx).clips_status().unwrap();
+        let state = status.state.as_ref().unwrap();
+        state.tracks.iter().map(|t| t.track_key).collect()
+    });
+    command(
+        &shell,
+        &player,
+        cx,
+        LauncherCommand::Return(tracks, ClipGrid::Immediate),
+    );
+    listen(cx, 300);
+    let (rate, samples) = captured(&pcm);
+    listen(cx, 300);
+    let (_, later) = captured(&pcm);
+    // Each short note restarts its phase, so the peak gives the level.
+    let window = &later[samples.len()..samples.len() + (rate * 0.2) as usize];
+    let peak = window.iter().fold(0f64, |peak, v| peak.max(v.abs()));
+    near(peak, 0.12, "Score note");
+    stop(&shell, &player, cx);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn a_knob_reaches_a_score_that_joined_project_audio(cx: &mut TestAppContext) {
+    // No clips: Project Audio and one Piano Roll share a launcher session.
+    let study = study(0);
+    let knob = study.find("<instrument type").unwrap();
+    let knob_end = study.find("</instrument>").unwrap() + "</instrument>".len();
+    let score = include_str!("../../../../../../rust/fixtures/scheduled-piano-roll.blue");
+    let start = score.find("<instrument type").unwrap();
+    let end = score.find("</instrument>").unwrap() + "</instrument>".len();
+    let xml = format!(
+        "{}{}{}",
+        &score[..start],
+        &study[knob..knob_end],
+        &score[end..]
+    )
+    .replace("blueMixerOut aTone, aTone", "outs aTone, aTone");
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("score.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !cx.update(|_, cx| {
+        let status = player.read(cx).clips_status();
+        status.is_some_and(|s| s.state.is_some() && s.input.ready())
+    }) {
+        assert!(Instant::now() < deadline, "Project Audio not ready");
+        drive(cx);
+    }
+    command(&shell, &player, cx, LauncherCommand::PlayScore);
+    listen(cx, 1000);
+    near(levels(cx, &pcm)[2], 0.12, "Score");
+    apply(&shell, cx, |doc| {
+        let target = doc.instrument_targets()[0].id.clone();
+        let edit = BsbEdit::SetValue {
+            widget: "gain-control".into(),
+            value: 0.5,
+        };
+        ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Bsb { target, edit }))
+            .into()
+    });
+    listen(cx, 300);
+    near(levels(cx, &pcm)[2], 0.06, "knob on the joined Score");
+    stop(&shell, &player, cx);
+}

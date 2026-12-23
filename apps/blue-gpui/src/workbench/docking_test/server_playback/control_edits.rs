@@ -34,7 +34,7 @@ fn parameter(doc: &ProjectDocument, find: impl Fn(&str) -> bool) -> (String, Str
 }
 
 /// Save the project with one parameter driven by a constant curve.
-fn automated(xml: &str, find: impl Fn(&str) -> bool, value: f64) -> String {
+pub(super) fn automated(xml: &str, find: impl Fn(&str) -> bool, value: f64) -> String {
     let mut doc = load(xml);
     let (owner, id) = parameter(&doc, find);
     let mut lane = |edit: AutomationEdit| {
@@ -112,7 +112,7 @@ fn perform<const N: usize>(
     (windows.map(|window| blue_x7::tone(path, window).0), log)
 }
 
-fn remove_lane(doc: &ProjectDocument) -> Command<'static> {
+pub(super) fn remove_lane(doc: &ProjectDocument) -> Command<'static> {
     let snapshot = doc.automation_snapshot();
     let parameter = snapshot.parameters.iter().find(|p| p.enabled).unwrap();
     let edit = AutomationEdit::Remove {

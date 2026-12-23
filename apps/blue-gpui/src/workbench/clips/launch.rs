@@ -847,7 +847,8 @@ impl Clips {
                 player.command_clips_for(document, run, command)?
             } else {
                 let directory = project.directory().map(std::path::Path::to_path_buf);
-                player.start_clips(document.clone(), directory.as_deref(), command, cx)?
+                let host = project.host_options().unwrap_or_default();
+                player.start_clips(document.clone(), directory.as_deref(), host, command, cx)?
             };
             let run = player
                 .clips_status()

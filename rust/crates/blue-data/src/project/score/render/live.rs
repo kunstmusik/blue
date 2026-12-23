@@ -16,17 +16,25 @@ impl Score {
         object: &Object,
         runtimes: &mut BTreeSet<&'static str>,
     ) -> Result<(), CompileError> {
-        self.live_requirements(object, runtimes, &mut MAX_REPEAT_EVENTS.clone(), 0)
+        self.live_requirements(
+            object,
+            runtimes,
+            "Blue Live",
+            &mut MAX_REPEAT_EVENTS.clone(),
+            0,
+        )
     }
 
-    fn live_requirements(
+    /// `host` names the feature in refusals, since Clips share these rules.
+    pub(super) fn live_requirements(
         &self,
         object: &Object,
         runtimes: &mut BTreeSet<&'static str>,
+        host: &str,
         budget: &mut usize,
         depth: usize,
     ) -> Result<(), CompileError> {
-        let refuse = |reason: &str| Err(CompileError::new(PATH, reason));
+        let refuse = |reason: &str| Err(CompileError::new(PATH, format!("{host} {reason}")));
         *budget = budget
             .checked_sub(1)
             .filter(|_| depth < super::super::MAX_REFERENCE_DEPTH)
@@ -40,7 +48,7 @@ impl Score {
                 .any(|p| matches!(p, Processor::Tune(_, Tuning::External { .. })))
         };
         const SCALA: &str =
-            "Blue Live cannot read external Scala tuning files. Use a scale saved in the project.";
+            "cannot read external Scala tuning files. Use a scale saved in the project.";
         if external(&object.basic.chain) {
             return refuse(SCALA);
         }
@@ -48,25 +56,25 @@ impl Score {
             runtimes.insert("python");
         }
         match &object.content {
-            Content::Machine(_) => return refuse("Blue Live does not run Machine objects yet."),
+            Content::Machine(_) => return refuse("does not run Machine objects yet."),
             Content::External { text, command, .. }
                 if !text.trim().is_empty() || !command.trim().is_empty() =>
             {
-                return refuse("Blue Live does not run external commands.");
+                return refuse("does not run external commands.");
             }
             Content::Audio { file, .. } if !file.is_empty() => {
-                return refuse("Blue Live cannot trigger audio files.");
+                return refuse("cannot trigger audio files.");
             }
-            Content::Frozen { .. } => return refuse("Blue Live cannot trigger audio files."),
+            Content::Frozen { .. } => return refuse("cannot trigger audio files."),
             Content::Lines(_) | Content::Zak { .. } => {
-                return refuse("Blue Live cannot trigger line objects.");
+                return refuse("cannot trigger line objects.");
             }
             Content::Script { field, .. } => {
                 runtimes.insert(render_host::language(field));
             }
             Content::Instance(id) if id != "null" => {
                 if let Some((_, target)) = self.library.iter().find(|(key, _)| key == id) {
-                    self.live_requirements(target, runtimes, budget, depth + 1)?;
+                    self.live_requirements(target, runtimes, host, budget, depth + 1)?;
                 }
             }
             Content::Poly(poly) => {
@@ -82,7 +90,7 @@ impl Score {
                         runtimes.insert("python");
                     }
                     for child in &layer.objects {
-                        self.live_requirements(child, runtimes, budget, depth + 1)?;
+                        self.live_requirements(child, runtimes, host, budget, depth + 1)?;
                     }
                 }
             }
