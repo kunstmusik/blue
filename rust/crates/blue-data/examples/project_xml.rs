@@ -1374,15 +1374,14 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     if let Some(blue_live) = case.blue_live_case {
         use blue_data::project::BlueLiveTrigger;
         let state = |doc: &ProjectDocument| {
-            let selected = doc
-                .prepare_blue_live_trigger(BlueLiveTrigger::Selected(blue_live.selected_id.clone()))
-                .unwrap()
-                .notes;
-            let enabled = doc
-                .prepare_blue_live_trigger(BlueLiveTrigger::Enabled)
-                .unwrap()
-                .notes;
-            json!({"selected": selected, "enabled": enabled})
+            let read = |request| match doc.prepare_blue_live_trigger(request) {
+                Ok(batch) => json!(batch.notes),
+                Err(_) => json!({"failed": true}),
+            };
+            json!({
+                "selected": read(BlueLiveTrigger::Selected(blue_live.selected_id.clone())),
+                "enabled": read(BlueLiveTrigger::Enabled),
+            })
         };
         let before = state(doc);
         for edit in blue_live.edits {

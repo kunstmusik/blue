@@ -231,11 +231,6 @@ impl ProjectDocument {
         ))
     }
 
-    pub(in crate::project) fn blue_live_fixed_voice(&self) -> Result<(u32, usize), CompileError> {
-        let graph = self.scheduled_graph()?;
-        Ok((graph.target, graph.required_fields))
-    }
-
     pub fn prepare_scheduled_score(&self) -> Result<ScheduledScore, CompileError> {
         self.prepare_scheduled_score_with(false)
     }

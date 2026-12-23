@@ -593,8 +593,18 @@ fn project_audio_plays_an_enabled_live_cell_and_panics_repeat(cx: &mut TestAppCo
     wait(cx, 200);
     click_transport(cx, "blue-live-trigger");
     wait(cx, 350);
+    // The project has no saved preference, so this first click both saves it
+    // on the powered run and arms.
+    let repeating = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let live = shell.read(cx).blue_live.as_ref().expect("Blue Live");
+            live.read(cx).repeat_active()
+        })
+    };
+    assert!(!repeating(cx));
     click_transport(cx, "blue-live-repeat");
-    wait(cx, 900);
+    wait(cx, 1400);
+    assert!(repeating(cx));
     click_transport(cx, "blue-notes-off");
     wait(cx, 850);
     let owner = cx.update(|_, cx| player.read(cx).clips_status().unwrap().run);
@@ -624,6 +634,19 @@ fn project_audio_plays_an_enabled_live_cell_and_panics_repeat(cx: &mut TestAppCo
     assert!(samples.len() > 80000);
     assert!(samples[..4000].iter().all(|v| *v < 1e-6));
     assert!(samples.iter().filter(|v| **v > 0.05).count() > 7500);
+    // Short Live notes, apart from the long Score note: the manual trigger and
+    // at least two repeat beats.
+    let mut onsets = 0;
+    let mut silent = usize::MAX;
+    for sample in &samples {
+        if *sample > 0.05 {
+            onsets += usize::from(silent > 4000);
+            silent = 0;
+        } else {
+            silent = silent.saturating_add(1);
+        }
+    }
+    assert!(onsets >= 4, "{onsets} onsets");
     // Repeat releases into silence, then the long Score note survives
     // the second input panic in the same captured process.
     let first = samples.iter().position(|v| *v > 0.05).unwrap();

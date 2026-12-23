@@ -450,7 +450,9 @@ impl<'a> LivePcm<'a> {
         let authored = self.plan.live_state(doc).unwrap();
         let update = self.authored.update_to(&authored).unwrap();
         match kind {
-            LiveEdit::Compiled | LiveEdit::Stored => panic!("No write to reconcile"),
+            LiveEdit::Compiled | LiveEdit::Stored | LiveEdit::Preference => {
+                panic!("No write to reconcile")
+            }
             LiveEdit::Manual | LiveEdit::MixerSendAmount => {
                 assert!(update.gates.is_none());
                 assert!(!update.values.is_empty());

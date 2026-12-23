@@ -1,0 +1,467 @@
+//! Triggers prepare off the UI thread and publish only while still current.
+use super::{BlueLive, prepare::Purpose};
+use crate::{
+    engine::input::{Performer, Port},
+    project::{Command, ProjectEditor},
+    test_support::{init, open},
+    workbench::{Input, PanelKey, Playback, Workbench},
+};
+use blue_data::project::{BlueLiveEdit, BlueLiveTrigger, ProjectDocument, ProjectOperation};
+use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext, px, size};
+use std::time::Duration;
+
+const PROJECT: &str = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue");
+
+fn cell(id: &str, sound: &str) -> String {
+    format!(r#"<liveObject uniqueId="{id}"><enabled>true</enabled>{sound}</liveObject>"#)
+}
+
+fn pattern() -> String {
+    r#"<soundObject type="blue.soundObject.GenericScore"><name>Plain</name><score>i1 0 1 440 0.1</score></soundObject>"#.into()
+}
+
+fn script() -> String {
+    r#"<soundObject type="blue.soundObject.JavaScriptObject"><name>Script</name><timeBehavior>2</timeBehavior><javaScriptCode>score = "i1 0 1 550 0.1";</javaScriptCode></soundObject>"#.into()
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    shell: Entity<Workbench>,
+    view: VisualTestContext,
+    live: Entity<BlueLive>,
+    project: Entity<ProjectEditor>,
+    port: Port,
+    _worker: Performer,
+}
+
+fn fixture(cx: &mut TestAppContext, cells: &[String], javascript: bool) -> Fixture {
+    fixture_with(cx, cells, javascript, "")
+}
+
+/// Also places objects in the Score, where On Load scripts live.
+fn fixture_with(
+    cx: &mut TestAppContext,
+    cells: &[String],
+    javascript: bool,
+    score_objects: &str,
+) -> Fixture {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.blue");
+    let project = PROJECT.replacen("</soundLayer>", &format!("{score_objects}</soundLayer>"), 1);
+    let xml = project.replace(
+        "</blueData>",
+        &format!(
+            r#"<liveData><tempo>60</tempo><repeat>4</repeat><liveObjectBins columns="1" rows="{}"><bin>{}</bin></liveObjectBins></liveData></blueData>"#,
+            cells.len(),
+            cells.concat()
+        ),
+    );
+    std::fs::write(&path, xml).unwrap();
+    let editor = ProjectEditor::with_runtime(path, true, None, None);
+    let editor = if javascript {
+        editor.with_javascript()
+    } else {
+        editor
+    };
+    let (shell, mut view) = open(cx, Input::from(editor));
+    view.simulate_resize(size(px(1300.), px(920.)));
+    let (live, project) = view.update(|window, cx| {
+        window.activate_window();
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            (shell.blue_live.clone().unwrap(), project.clone())
+        })
+    });
+    view.run_until_parked();
+    let port = view.update(|_, cx| Port::for_document(document(&project, cx)));
+    let worker = Performer::new(port.clone());
+    let mut fixture = Fixture {
+        _dir: dir,
+        shell,
+        view,
+        live,
+        project,
+        port,
+        _worker: worker,
+    };
+    fixture.power(true);
+    fixture
+}
+
+fn document<'a>(project: &Entity<ProjectEditor>, cx: &'a gpui::App) -> &'a ProjectDocument {
+    project.read(cx).history().unwrap().document()
+}
+
+impl Fixture {
+    fn power(&mut self, on: bool) {
+        let port = on.then(|| self.port.clone());
+        self.view.update(|_, cx| {
+            let player = self.shell.read(cx).player.clone();
+            player.update(cx, |player, cx| {
+                player.set_test_input_port(port);
+                cx.notify();
+            })
+        });
+        self.view.run_until_parked();
+    }
+
+    /// Run `then` in the same UI turn as the trigger, before any worker.
+    fn trigger_and(&mut self, then: impl FnOnce(&mut Self)) {
+        self.trigger();
+        then(self);
+        self.view.run_until_parked();
+    }
+
+    fn trigger(&mut self) {
+        self.view.update(|window, cx| {
+            self.live.update(cx, |live, cx| {
+                live.trigger(BlueLiveTrigger::Enabled, window, cx)
+            })
+        });
+    }
+
+    fn repeat(&mut self) {
+        self.view.update(|window, cx| {
+            self.live
+                .update(cx, |live, cx| live.toggle_repeat(window, cx))
+        });
+    }
+
+    fn command(&mut self, edit: BlueLiveEdit) {
+        self.view.update(|window, cx| {
+            let patch = document(&self.project, cx).blue_live_patch(edit);
+            self.shell.update(cx, |shell, cx| {
+                assert!(shell.apply_project_command(
+                    Command::from(ProjectOperation::BlueLive(patch)),
+                    window,
+                    cx
+                ));
+            });
+        });
+    }
+
+    fn submitted(&mut self) -> usize {
+        self.port.queued_notes().len()
+    }
+
+    fn notice(&mut self) -> Option<String> {
+        self.view.update(|_, cx| self.live.read(cx).notice.clone())
+    }
+
+    fn saved_repeat(&mut self) -> bool {
+        self.view.update(|_, cx| {
+            document(&self.project, cx)
+                .blue_live()
+                .unwrap()
+                .repeat_enabled
+        })
+    }
+
+    fn repeat_active(&mut self) -> bool {
+        self.view.update(|_, cx| self.live.read(cx).repeat_active())
+    }
+
+    fn snapshots(&mut self) -> usize {
+        self.view
+            .update(|_, cx| self.live.read(cx).preparer.snapshots)
+    }
+
+    /// The p-fields of every note of the newest batch.
+    fn newest(&mut self) -> Vec<String> {
+        let batch = self.port.queued_notes().pop().expect("a queued batch");
+        batch
+            .iter()
+            .map(|note| format!("{:?}", note.pfields))
+            .collect()
+    }
+
+    fn beat(&mut self) {
+        self.view.executor().advance_clock(Duration::from_secs(4));
+        self.view.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn trigger_returns_at_once_and_replaces_what_is_still_pending(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &[cell("a", &pattern())], false);
+    f.trigger_and(|f| {
+        f.trigger();
+        f.trigger();
+        assert_eq!(f.submitted(), 0);
+        f.view.update(|_, cx| {
+            assert_eq!(f.live.read(cx).preparer.pending(), 2);
+        });
+    });
+    assert_eq!(f.submitted(), 1);
+    f.view.update(|_, cx| {
+        let preparer = &f.live.read(cx).preparer;
+        // The first ran and was dropped, the second never started.
+        assert_eq!((preparer.started, preparer.pending()), (2, 0));
+    });
+}
+
+#[gpui::test]
+fn stop_panic_power_off_and_edits_discard_a_pending_batch(cx: &mut TestAppContext) {
+    type Interrupt = fn(&mut Fixture);
+    let interrupts: [(&str, Interrupt); 5] = [
+        ("stop", |f| {
+            f.view
+                .update(|_, cx| f.shell.update(cx, |shell, cx| shell.stop_transport(cx)));
+            // A stopped test port stands in for Project Audio, which stays on.
+            f.view.update(|_, cx| {
+                let player = f.shell.read(cx).player.clone();
+                player.update(cx, |player, _| {
+                    player.set_test_input_port(Some(f.port.clone()))
+                })
+            });
+        }),
+        ("panic", |f| {
+            let port = f.port.lease().unwrap();
+            port.all_notes_off();
+        }),
+        ("power off", |f| {
+            f.view.update(|_, cx| {
+                let player = f.shell.read(cx).player.clone();
+                player.update(cx, |player, cx| {
+                    player.set_test_input_port(None);
+                    cx.notify();
+                })
+            });
+        }),
+        ("cell edit", |f| {
+            f.command(BlueLiveEdit::SetScoreText {
+                id: "a".into(),
+                text: "i1 0 1 660 0.1".into(),
+            })
+        }),
+        ("escape", |f| {
+            f.view.update(|window, cx| {
+                let focus = f.live.read(cx).focus.clone();
+                focus.focus(window, cx);
+            });
+            f.view.simulate_keystrokes("escape");
+        }),
+    ];
+    let mut f = fixture(cx, &[cell("a", &pattern())], false);
+    for (name, interrupt) in interrupts {
+        f.port = f
+            .view
+            .update(|_, cx| Port::for_document(document(&f.project, cx)));
+        f._worker = Performer::new(f.port.clone());
+        f.power(true);
+        f.view
+            .update(|_, cx| f.live.update(cx, |live, _| live.notice = None));
+        f.trigger_and(interrupt);
+        assert_eq!(f.submitted(), 0, "{name}");
+        let notice = (name == "cell edit")
+            .then(|| "The project changed before the trigger could complete.".to_owned());
+        assert_eq!(f.notice(), notice, "{name}");
+    }
+}
+
+#[gpui::test]
+fn scripts_need_the_launch_grant(cx: &mut TestAppContext) {
+    let mut refused = fixture(cx, &[cell("a", &pattern()), cell("b", &script())], false);
+    refused.trigger_and(|_| {});
+    assert_eq!(refused.submitted(), 0);
+    let notice = refused.notice().unwrap();
+    assert!(notice.contains("needs JavaScript"), "{notice}");
+
+    let mut granted = fixture(cx, &[cell("a", &pattern()), cell("b", &script())], true);
+    granted.trigger_and(|_| {});
+    assert_eq!(granted.notice(), None);
+    assert_eq!(granted.port.queued_notes()[0].len(), 2);
+}
+
+#[gpui::test]
+fn repeat_saves_after_its_first_batch_and_reports_a_late_beat(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &[cell("a", &pattern())], false);
+    f.repeat();
+    assert!(!f.saved_repeat());
+    f.view.run_until_parked();
+    assert!(f.saved_repeat());
+    assert!(f.repeat_active());
+    assert_eq!(f.submitted(), 0);
+    f.beat();
+    assert_eq!((f.submitted(), f.notice()), (1, None));
+    f.beat();
+    assert_eq!((f.submitted(), f.notice()), (2, None));
+
+    // Two beats in one turn: the second batch cannot be ready.
+    f.view.update(|window, cx| {
+        f.live.update(cx, |live, cx| {
+            let (id, port) = (live.repeats, live.port.clone().unwrap());
+            assert!(live.repeat_tick(id, &port, window, cx));
+            let started = live.preparer.started;
+            assert!(live.repeat_tick(id, &port, window, cx));
+            assert_eq!(live.preparer.started, started);
+        })
+    });
+    assert_eq!(f.submitted(), 3);
+    assert!(f.notice().unwrap().contains("skipped a beat"));
+    f.view.run_until_parked();
+    // The late batch waits for the next beat.
+    assert_eq!(f.submitted(), 3);
+    let snapshots = f.snapshots();
+    f.beat();
+    assert_eq!((f.submitted(), f.notice()), (4, None));
+    f.beat();
+    assert_eq!((f.submitted(), f.snapshots()), (5, snapshots));
+
+    // Off and on again, with no settling between.
+    f.repeat();
+    assert!(!f.repeat_active() && !f.saved_repeat());
+    f.repeat();
+    f.view.run_until_parked();
+    assert!(f.repeat_active() && f.saved_repeat());
+}
+
+#[gpui::test]
+fn repeat_that_cannot_prepare_saves_nothing(cx: &mut TestAppContext) {
+    let mut refused = fixture(cx, &[cell("b", &script())], false);
+    refused.repeat();
+    refused.view.run_until_parked();
+    assert!(!refused.saved_repeat());
+    assert!(refused.notice().unwrap().contains("needs JavaScript"));
+
+    let mut stopped = fixture(cx, &[cell("a", &pattern())], false);
+    stopped.repeat();
+    stopped
+        .view
+        .update(|_, cx| stopped.live.update(cx, |live, cx| live.discard_all(cx)));
+    stopped.view.run_until_parked();
+    assert!(!stopped.saved_repeat());
+    stopped.beat();
+    assert_eq!(stopped.submitted(), 0);
+}
+
+#[test]
+fn dropping_the_preparer_cancels_its_scripts() {
+    let (preparer, cancelled) = super::prepare::Preparer::with_running(Purpose::Trigger);
+    assert!(!cancelled.load(std::sync::atomic::Ordering::Acquire));
+    drop(preparer);
+    assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[gpui::test]
+fn a_pending_manual_trigger_survives_the_repeat_preference_edit(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &[cell("a", &pattern())], false);
+    // It waits behind the first repeat batch, which saves the preference.
+    f.repeat();
+    f.trigger();
+    f.view.run_until_parked();
+    assert!(f.saved_repeat() && f.repeat_active());
+    assert_eq!((f.submitted(), f.notice()), (1, None));
+
+    // And while one is running as Repeat is turned off.
+    f.trigger_and(|f| f.repeat());
+    assert!(!f.saved_repeat());
+    assert_eq!((f.submitted(), f.notice()), (2, None));
+}
+
+#[gpui::test]
+fn one_script_session_serves_a_powered_run(cx: &mut TestAppContext) {
+    let marked = r#"<soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="true"><name>Load</name><javaScriptCode>var loads = (typeof loads === 'number' ? loads : 0) + 1; var beat = 0;</javaScriptCode></soundObject>"#;
+    let counter = r#"<soundObject type="blue.soundObject.JavaScriptObject"><name>Count</name><timeBehavior>2</timeBehavior><javaScriptCode>beat += 1; score = 'i1 0 1 ' + loads + ' ' + beat;</javaScriptCode></soundObject>"#;
+    let random = r#"<soundObject type="blue.soundObject.GenericScore"><name>Random</name><score>i1 0 1 0 0.1</score><noteProcessorChain><noteProcessor type="blue.noteProcessor.RandomAddProcessor"><pfield>4</pfield><min>0</min><max>100</max><seedUsed>false</seedUsed><seed>1</seed></noteProcessor></noteProcessorChain></soundObject>"#;
+    let mut f = fixture_with(cx, &[cell("a", counter), cell("b", random)], true, marked);
+    let mut drawn = Vec::new();
+    let expect = |f: &mut Fixture, beat: u32| {
+        let notes = f.newest();
+        assert!(
+            notes[0].starts_with(&format!("[Number(1.0), Number({beat}.0)")),
+            "{notes:?} {:?}",
+            f.notice()
+        );
+        notes[1].clone()
+    };
+    f.trigger_and(|_| {});
+    drawn.push(expect(&mut f, 1));
+    f.repeat();
+    f.view.run_until_parked();
+    // The batch armed before the first beat is already the second.
+    for beat in 2..=4 {
+        f.beat();
+        drawn.push(expect(&mut f, beat));
+    }
+    drawn.sort();
+    drawn.dedup();
+    assert_eq!(drawn.len(), 4, "Each batch draws a fresh seed");
+
+    f.repeat();
+    f.power(false);
+    f.power(true);
+    f.trigger_and(|_| {});
+    expect(&mut f, 1);
+}
+
+#[gpui::test]
+fn arming_repeat_keeps_notes_already_waiting_for_the_engine(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &[cell("a", &pattern())], false);
+    f.trigger_and(|_| {});
+    assert_eq!(f.submitted(), 1);
+    // Published but not yet taken by the engine worker.
+    f.repeat();
+    f.view.run_until_parked();
+    assert!(f.saved_repeat() && f.repeat_active());
+    assert_eq!(f.submitted(), 1);
+    f.repeat();
+    assert_eq!(f.submitted(), 1);
+    // Any other input edit still starts a new lease.
+    f.command(BlueLiveEdit::SetScoreText {
+        id: "a".into(),
+        text: "i1 0 1 660 0.1".into(),
+    });
+    assert_eq!(f.submitted(), 0);
+}
+
+#[gpui::test]
+fn a_replaced_trigger_lets_its_script_finish_and_keeps_the_session(cx: &mut TestAppContext) {
+    let marked = r#"<soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="true"><name>Load</name><javaScriptCode>var loads = (typeof loads === 'number' ? loads : 0) + 1; var beat = 0;</javaScriptCode></soundObject>"#;
+    // Still running when the second trigger replaces it.
+    let slow = r#"<soundObject type="blue.soundObject.JavaScriptObject"><name>Slow</name><timeBehavior>2</timeBehavior><javaScriptCode>beat += 1; var end = Date.now() + 400; while (Date.now() - end &lt; 0) {} score = 'i1 0 1 ' + loads + ' ' + beat;</javaScriptCode></soundObject>"#;
+    let mut f = fixture_with(cx, &[cell("a", slow)], true, marked);
+    f.trigger_and(|f| {
+        std::thread::sleep(Duration::from_millis(150));
+        f.trigger();
+    });
+    assert_eq!((f.submitted(), f.notice()), (1, None));
+    assert!(
+        f.newest()[0].starts_with("[Number(1.0), Number(2.0)"),
+        "{:?}",
+        f.newest()
+    );
+}
+
+#[gpui::test]
+fn an_edit_that_stops_project_audio_reports_the_lost_trigger(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &[cell("a", &pattern())], false);
+    f.trigger_and(|f| {
+        f.view.update(|window, cx| {
+            let patch = document(&f.project, cx).blue_live_patch(BlueLiveEdit::SetScoreText {
+                id: "a".into(),
+                text: "i1 0 1 660 0.1".into(),
+            });
+            f.shell.update(cx, |shell, cx| {
+                shell.apply_project_command(
+                    Command::from(ProjectOperation::BlueLive(patch)),
+                    window,
+                    cx,
+                );
+                shell.player.update(cx, |player, cx| {
+                    player.set_test_input_port(None);
+                    cx.notify();
+                });
+            });
+        });
+    });
+    assert_eq!(f.submitted(), 0);
+    assert_eq!(
+        f.notice().as_deref(),
+        Some("The project changed before the trigger could complete.")
+    );
+}

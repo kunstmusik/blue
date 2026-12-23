@@ -1,6 +1,6 @@
 use blue_data::project::{
-    BlueLiveEdit, BlueLiveNote, BlueLiveSlot, BlueLiveTrigger, ChangeKind, EditError,
-    ProjectDocument, ProjectOperation, UndoRecord,
+    BlueLiveEdit, BlueLiveField, BlueLiveNote, BlueLiveSlot, BlueLiveTrigger, ChangeKind,
+    EditError, ProjectDocument, ProjectOperation, UndoRecord,
 };
 
 const FIXTURE: &str = include_str!("../../../fixtures/scheduled-piano-roll.blue");
@@ -10,6 +10,10 @@ fn load(xml: &str) -> ProjectDocument {
     let report = doc.load_xml(xml, "live.blue", "live");
     assert!(report.ok, "{report:?}");
     doc
+}
+
+fn number(value: f64) -> BlueLiveField {
+    BlueLiveField::Number(value)
 }
 
 fn slot(column: usize, row: usize) -> BlueLiveSlot {
@@ -183,7 +187,7 @@ i1.06 + . . .</score>
       </liveObject>
       <liveObject uniqueId="unsupported">
         <enabled>true</enabled>
-        <soundObject type="blue.soundObject.Comment"><name>Retained Comment</name><commentText>Kept</commentText></soundObject>
+        <soundObject type="blue.soundObject.External"><name>Retained External</name><commandLine>sh</commandLine><text>echo</text></soundObject>
       </liveObject>
     </bin></liveObjectBins></liveData></blueData>"#)
 }
@@ -201,10 +205,10 @@ fn trigger_scales_and_keeps_order_and_rejects_a_whole_batch_on_bad_content() {
     assert_eq!(
         batch.notes,
         [1.5, 2.5].map(|onset_seconds| BlueLiveNote {
-            instrument: 1.06,
+            instrument: number(1.06),
             onset_seconds,
             duration_seconds: 1.,
-            pfields: vec![330., 0.2],
+            pfields: vec![number(330.), number(0.2)],
         })
     );
     let error = doc
@@ -227,10 +231,10 @@ fn trigger_scales_and_keeps_order_and_rejects_a_whole_batch_on_bad_content() {
     assert_eq!(
         batch.notes,
         vec![BlueLiveNote {
-            instrument: 1.,
+            instrument: number(1.),
             onset_seconds: 0.125,
             duration_seconds: -0.595,
-            pfields: vec![440., 0.125],
+            pfields: vec![number(440.), number(0.125)],
         }]
     );
     assert!(
@@ -238,20 +242,7 @@ fn trigger_scales_and_keeps_order_and_rejects_a_whole_batch_on_bad_content() {
             .unwrap()
             .cells
             .iter()
-            .any(|cell| cell.kind == "blue.soundObject.Comment")
-    );
-    edit(
-        &mut doc,
-        BlueLiveEdit::SetScoreText {
-            id: "enabled".into(),
-            text: "i1 0 1 440 0.2\ni9 0 1 440 0.2".into(),
-        },
-    );
-    assert!(
-        doc.prepare_blue_live_trigger(BlueLiveTrigger::Enabled)
-            .unwrap_err()
-            .message
-            .contains("fixed instrument")
+            .any(|cell| cell.kind == "blue.soundObject.External")
     );
     edit(
         &mut doc,
@@ -327,11 +318,11 @@ fn typed_live_families_persist_without_changing_trigger_admission() {
         let detached = doc.blue_live_object_xml(&cell.id).unwrap();
         assert!(detached.starts_with("<soundObject"), "{detached}");
         assert!(doc.validate_blue_live_clipboard(&detached).is_ok());
-        if kind != BlueLiveSoundType::GenericScore {
-            assert!(
-                doc.prepare_blue_live_trigger(BlueLiveTrigger::Selected(cell.id.clone()))
-                    .is_err()
-            );
+        // New cells need no host unless they are scripts or commands, and
+        // Machine and audio objects are not generated at all.
+        let prepared = doc.prepare_blue_live_trigger(BlueLiveTrigger::Selected(cell.id.clone()));
+        if cell.kind.ends_with("Machine") || cell.script_text.is_some() {
+            assert!(prepared.is_err(), "{}", cell.kind);
         }
         let redo = doc.replay(&inverse).unwrap();
         assert_eq!(

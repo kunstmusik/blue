@@ -2,6 +2,7 @@
 use super::CompileError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::{Arc, atomic::AtomicBool};
 
 /// Numeric note exchanged with a PythonProcessor host. P-fields include p1 through p3.
 /// Duration and tie are authoritative, matching @blue/data python-processor.ts (MIT).
@@ -65,6 +66,9 @@ pub(super) struct Session<'a> {
     pub track_channels: HashMap<String, u32>,
     // Unlike layout hints these are verified resolutions for this compilation.
     pub resolved_audio: HashMap<String, (String, u32, u64)>,
+    // Blue Live only. Seeds what a Score render requires an authored seed for.
+    pub live_seed: Option<u64>,
+    pub cancelled: Option<Arc<AtomicBool>>,
 }
 pub(super) struct AudioSource {
     pub path: String,
@@ -75,6 +79,16 @@ pub(super) struct AudioSource {
 }
 
 impl Session<'_> {
+    /// The next well mixed seed of this Live batch (SplitMix64).
+    pub fn next_live_seed(&mut self) -> Option<i64> {
+        let state = self.live_seed.as_mut()?;
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        Some((z ^ (z >> 31)) as i64)
+    }
+
     pub fn script(
         &mut self,
         path: &'static str,

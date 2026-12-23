@@ -696,7 +696,7 @@ impl Workbench {
             port.all_notes_off();
             self.cancel_keyboard(cx);
             if let Some(view) = &self.blue_live {
-                view.update(cx, |view, cx| view.cancel(cx));
+                view.update(cx, |view, cx| view.discard_all(cx));
             }
         }
     }

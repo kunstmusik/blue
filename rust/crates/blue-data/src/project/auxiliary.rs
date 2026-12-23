@@ -11,7 +11,10 @@ pub use editing::{
     BlueLiveSoundType,
 };
 mod trigger;
-pub use trigger::{BlueLiveBatch, BlueLiveNote, BlueLiveTrigger, BlueLiveTriggerRequest};
+pub use trigger::{
+    BlueLiveBatch, BlueLiveField, BlueLiveNote, BlueLiveOnLoad, BlueLiveRun, BlueLiveRuntimes,
+    BlueLiveTrigger, BlueLiveTriggerRequest,
+};
 
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 

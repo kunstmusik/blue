@@ -16,6 +16,9 @@ use crate::project::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveEdit {
     ManagedInput,
+    /// A saved preference of the managed input workspace. No input target or
+    /// compiled value changes, so queued notes stay valid.
+    Preference,
     /// A control edit whose changed values all have a channel.
     Manual,
     /// A control edit with a value that a running pass holds in compiled form.
@@ -71,6 +74,7 @@ impl Candidate {
 impl UndoOperation {
     pub(super) fn live_edit_candidate(&self, document: &ProjectDocument) -> Candidate {
         let kind = match self {
+            Self::BlueLive(action) if action.is_preference() => Some(LiveEdit::Preference),
             Self::MidiInput(_) | Self::BlueLive(_) => Some(LiveEdit::ManagedInput),
             Self::Mixer(MixerAction::Edit(edit)) => match edit {
                 MixerEdit::SetChannelLevel { .. } | MixerEdit::SetPanValue { .. } => {

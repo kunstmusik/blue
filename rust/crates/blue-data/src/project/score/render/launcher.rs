@@ -72,6 +72,7 @@ fn generation<'a, 'h>(session: &'a mut Session<'h>) -> Generation<'a, 'h> {
         instance: None,
         repeated: false,
         private: vec![],
+        live: false,
     }
 }
 

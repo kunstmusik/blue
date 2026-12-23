@@ -249,6 +249,15 @@ type Cell = Option<LiveObject>;
 #[derive(Clone, Debug)]
 pub(in crate::project) struct BlueLiveAction(Action);
 
+impl BlueLiveAction {
+    pub(in crate::project) fn is_preference(&self) -> bool {
+        matches!(
+            self.0,
+            Action::RepeatEnabled(_) | Action::Edit(BlueLiveEdit::SetRepeatEnabled { .. })
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Action {
     Edit(BlueLiveEdit),

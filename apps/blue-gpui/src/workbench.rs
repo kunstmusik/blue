@@ -1133,6 +1133,10 @@ impl Workbench {
                 |cx, edit| {
                     self.player.update(cx, |player, cx| {
                         // A stale failure must not reopen Output on the next edit.
+                        #[cfg(test)]
+                        if player.follow_test_input(edit) {
+                            cx.notify();
+                        }
                         if player.active() || player.elapsed().is_some() {
                             player.reconcile(edit);
                             cx.notify();
@@ -1378,6 +1382,10 @@ impl Workbench {
 
     fn stop_transport(&mut self, cx: &mut Context<Self>) {
         use blue_host::engine::ScheduledTransport;
+        // Stopping the transport keeps Project Audio and its input run.
+        if let Some(view) = &self.blue_live {
+            view.update(cx, |view, cx| view.discard_all(cx));
+        }
         if let Playback::Project(project) = &self.playback {
             let pending = self.player.read(cx).transport_pending();
             let powered_status = self

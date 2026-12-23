@@ -523,8 +523,8 @@ impl Player {
         if self.live.is_none() {
             self.adopt_live_input();
         }
-        if let Some((doc, LiveEdit::ManagedInput)) = edit
-            && self.accept_input_revision(doc)
+        if let Some((doc, kind @ (LiveEdit::ManagedInput | LiveEdit::Preference))) = edit
+            && self.accept_input_revision(doc, kind)
         {
             if let Some(live) = self.live.as_mut()
                 && live.live_input
@@ -533,6 +533,11 @@ impl Player {
             }
             return;
         }
+        // Without a powered input a saved preference is an edit no pass hears.
+        let edit = edit.map(|(document, kind)| match kind {
+            LiveEdit::Preference => (document, LiveEdit::Stored),
+            kind => (document, kind),
+        });
         if let Some((document, kind)) = edit
             && is_control(kind)
         {
@@ -1469,6 +1474,22 @@ mod tests {
         assert!(run.1.take_notice().unwrap().contains("could not restore"));
         assert_eq!(attempts(&mut run, |_, _| true), []);
         assert!(run.1.lock().preview.is_some());
+    }
+
+    #[test]
+    fn saving_the_live_repeat_setting_never_ends_an_ordinary_pass() {
+        let (mut doc, mut player) = project();
+        let queue = player.live.as_ref().unwrap().queue();
+        for enabled in [true, false] {
+            // The pass ended and the next repetition is not observed yet.
+            queue.finish_pass().unwrap();
+            let edit = blue_data::project::BlueLiveEdit::SetRepeatEnabled { enabled };
+            let edit = ProjectOperation::BlueLive(doc.blue_live_patch(edit));
+            let change = doc.submit(edit).unwrap().unwrap();
+            player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+            assert!(player.live.is_some(), "the pass goes on");
+            assert!(!player.failed);
+        }
     }
 
     #[test]

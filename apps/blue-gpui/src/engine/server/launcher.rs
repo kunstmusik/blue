@@ -478,7 +478,11 @@ impl Player {
         true
     }
 
-    pub(in crate::engine) fn accept_input_revision(&mut self, document: &ProjectDocument) -> bool {
+    pub(in crate::engine) fn accept_input_revision(
+        &mut self,
+        document: &ProjectDocument,
+        kind: blue_data::project::LiveEdit,
+    ) -> bool {
         let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) else {
             return false;
         };
@@ -488,7 +492,7 @@ impl Player {
             && status.document == document.document_id()
             && status.revision.checked_add(1) == Some(document.revision())
         {
-            status.input.bind(document);
+            status.input.follow_edit(document, kind);
             status.revision = document.revision();
             true
         } else {

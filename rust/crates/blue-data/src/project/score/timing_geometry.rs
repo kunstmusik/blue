@@ -272,6 +272,42 @@ impl GeometryChange {
     }
 }
 
+impl super::Score {
+    /// Resolve a detached object's authored times against the project's maps.
+    pub(super) fn resolve_live_timing(
+        &self,
+        object: &mut Object,
+    ) -> Result<(), crate::project::CompileError> {
+        let context = self.time_context();
+        let mut failed = false;
+        visit_object_mut(
+            object,
+            &mut |object| {
+                let timing = &mut object.basic;
+                for (value, duration) in [
+                    (Some(&mut timing.start), false),
+                    (Some(&mut timing.duration), true),
+                    (timing.repeat.as_mut(), true),
+                ] {
+                    let Some(value) = value else { continue };
+                    match resolve(value.authored, duration, context) {
+                        Ok(resolved) => *value = resolved,
+                        Err(_) => failed = true,
+                    }
+                }
+            },
+            &mut |_| {},
+        );
+        if failed {
+            return Err(crate::project::CompileError::new(
+                "/blueData/liveData/liveObjectBins",
+                "A time is outside the project's timing maps.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn visit_object_mut(
     object: &mut Object,
     visit_object: &mut impl FnMut(&mut Object),

@@ -1,0 +1,81 @@
+//! Generated Live cells reaching the powered engine.
+use super::{capture, drive, open_input};
+use crate::project::ProjectEditor;
+use gpui_kit::{self as gpui, TestAppContext};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+const PROJECT: &str = include_str!("../../../../../../rust/fixtures/scheduled-piano-roll.blue");
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_plays_a_pattern_cell_and_a_granted_javascript_cell(cx: &mut TestAppContext) {
+    let live = r#"<liveData><tempo>60</tempo><repeat>4</repeat><liveObjectBins columns="1" rows="2"><bin>
+      <liveObject uniqueId="pattern"><enabled>true</enabled><soundObject type="blue.soundObject.PatternObject">
+        <name>Pulse</name><startTime>0.0</startTime><subjectiveDuration>4</subjectiveDuration>
+        <patterns><pattern><patternName>Pulse</patternName><patternScore>i1 0 0.5 440 0.15</patternScore>
+          <values>1000000000000000</values></pattern></patterns></soundObject></liveObject>
+      <liveObject uniqueId="script"><enabled>true</enabled><soundObject type="blue.soundObject.JavaScriptObject">
+        <name>Script</name><timeBehavior>2</timeBehavior>
+        <javaScriptCode>score = "i1 0 0.5 660 0.15";</javaScriptCode></soundObject></liveObject>
+      </bin></liveObjectBins></liveData></blueData>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cells.blue");
+    fs::write(&path, PROJECT.replace("</blueData>", live)).unwrap();
+    let editor = ProjectEditor::with_runtime(path, true, None, None).with_javascript();
+    let (shell, cx) = open_input(cx, editor.into());
+    let pcm = dir.path().join("cells.pcm");
+    let player = capture(&shell, cx, &pcm);
+    cx.update(|window, _| window.activate_window());
+    cx.dispatch_action(crate::ShowBlueLive);
+    cx.run_until_parked();
+    super::click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(player.active(), "{}", player.messages());
+        player.clips_status().is_some_and(|s| s.input.ready())
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "Project Audio did not become ready"
+        );
+        drive(cx);
+    }
+    let wait = |cx: &mut gpui_kit::VisualTestContext, millis| {
+        let stop = Instant::now() + Duration::from_millis(millis);
+        while Instant::now() < stop {
+            drive(cx);
+        }
+    };
+    wait(cx, 200);
+    super::click_transport(cx, "blue-live-trigger");
+    wait(cx, 900);
+    super::click_transport(cx, "blue-audio");
+
+    let data = fs::read(pcm).unwrap();
+    let rate = f64::from(u32::from_le_bytes(data[8..12].try_into().unwrap()));
+    let samples = data[16..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|frame| f64::from_le_bytes(frame[..8].try_into().unwrap()))
+        .collect::<Vec<_>>();
+    let first = samples.iter().position(|v| v.abs() > 0.02).expect("sound");
+    // Both half-second notes start together.
+    let window = &samples[first + 2000..first + 2000 + (rate / 5.) as usize];
+    let level = |hz: f64| {
+        let (sine, cosine) = window.iter().enumerate().fold((0., 0.), |(s, c), (i, v)| {
+            let phase = std::f64::consts::TAU * hz * i as f64 / rate;
+            (s + v * phase.sin(), c + v * phase.cos())
+        });
+        2. * f64::hypot(sine, cosine) / window.len() as f64
+    };
+    let (pattern, script, other) = (level(440.), level(660.), level(550.));
+    assert!(
+        pattern > 0.1 && script > 0.1 && other < 0.01,
+        "{pattern} {script} {other}"
+    );
+}

@@ -16,20 +16,25 @@ impl Score {
         &'a self,
         live: impl Iterator<Item = &'a Object>,
         session: &mut Session<'_>,
+        // A Score render needs its note processors. Blue Live runs no chain
+        // of the arrangement, so theirs cannot block On Load there.
+        chains: bool,
     ) -> Result<(), CompileError> {
         let mut budget = MAX_REPEAT_EVENTS;
-        self.chain.check_dependencies(session)?;
+        if chains {
+            self.chain.check_dependencies(session)?;
+        }
         for group in &self.groups {
             match group {
                 Group::Patterns(_) => {}
-                Group::Poly(o) => self.load_object(o, session, &mut budget, Ok(()))?,
+                Group::Poly(o) => self.load_object(o, session, &mut budget, Ok(()), chains)?,
                 Group::Tracks { layers, .. } => {
-                    self.load_layers(layers, session, &mut budget, Ok(()))?
+                    self.load_layers(layers, session, &mut budget, Ok(()), chains)?
                 }
             }
         }
         for object in live {
-            self.load_object(object, session, &mut budget, Ok(()))?;
+            self.load_object(object, session, &mut budget, Ok(()), chains)?;
         }
         Ok(())
     }
@@ -40,13 +45,14 @@ impl Score {
         session: &mut Session<'_>,
         budget: &mut usize,
         parent: Result<(), CompileError>,
+        chains: bool,
     ) -> Result<(), CompileError> {
         for layer in layers {
             let dependencies = parent
                 .clone()
                 .and_then(|_| layer.chain.check_dependencies(session));
             for child in &layer.objects {
-                self.load_object(child, session, budget, dependencies.clone())?;
+                self.load_object(child, session, budget, dependencies.clone(), chains)?;
             }
         }
         Ok(())
@@ -57,6 +63,7 @@ impl Score {
         session: &mut Session<'_>,
         budget: &mut usize,
         parent: Result<(), CompileError>,
+        chains: bool,
     ) -> Result<(), CompileError> {
         *budget = budget
             .checked_sub(1)
@@ -67,11 +74,11 @@ impl Score {
         match &object.content {
             Content::Instance(id) if id != "null" => {
                 if let Some((_, target)) = self.library.iter().find(|(key, _)| key == id) {
-                    self.load_object(target, session, budget, dependencies)?;
+                    self.load_object(target, session, budget, dependencies, chains)?;
                 }
             }
             Content::Poly(poly) => {
-                self.load_layers(&poly.layers, session, budget, dependencies)?;
+                self.load_layers(&poly.layers, session, budget, dependencies, chains)?;
             }
             Content::Script {
                 field,
@@ -79,7 +86,9 @@ impl Score {
                 on_load: true,
                 ..
             } => {
-                dependencies?;
+                if chains {
+                    dependencies?;
+                }
                 session.script(
                     PATH,
                     language(field),

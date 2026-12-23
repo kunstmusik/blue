@@ -7,10 +7,11 @@ pub use console::JavaScriptConsole;
 use crate::{MAX_TIME, Options};
 use blue_data::project::{HostReply, HostRequest, ProjectDocument};
 use rquickjs::{
-    Coerced, Context, Ctx, Error, Exception, FromJs, Runtime, String as JsString, Value,
+    Coerced, Context, Ctx, Error, Exception, FromJs, Function, Runtime, String as JsString, Value,
     context::EvalOptions,
 };
 use std::{
+    cell::Cell,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -45,6 +46,24 @@ fn eval<'js>(ctx: &Ctx<'js>, source: &str) -> rquickjs::Result<Value<'js>> {
     let mut options = EvalOptions::default();
     options.strict = false;
     ctx.eval_with_options(source.as_bytes(), options)
+}
+
+/// An indirect eval gives the code its own lexical scope, while its var and
+/// function declarations and undeclared assignments stay global. The result is
+/// read inside that scope, so `let score` works. Strict code keeps even var to
+/// itself, as any strict eval does.
+fn eval_local<'js>(
+    ctx: &Ctx<'js>,
+    code: &str,
+    name: &str,
+) -> rquickjs::Result<Option<Coerced<JsString<'js>>>> {
+    // Parsed alone first, so the appended read cannot complete unfinished code.
+    let function: Function = ctx.globals().get("Function")?;
+    let _: Value = function.call((code,))?;
+    let eval: Function = ctx.globals().get("eval")?;
+    eval.call((format!(
+        "{code}\n;typeof {name} === 'undefined' ? undefined : {name}"
+    ),))
 }
 
 fn bounded_string<'js>(
@@ -115,6 +134,8 @@ impl Budget {
 struct Interpreter {
     context: Context,
     runtime: Runtime,
+    /// Set when a run left state that would fail or distort later runs.
+    broken: Cell<bool>,
 }
 
 impl Interpreter {
@@ -125,7 +146,11 @@ impl Interpreter {
         // Standard language intrinsics only. In particular, do not register a
         // module loader or expose filesystem, process, network or timer APIs.
         let context = Context::full(&runtime).map_err(|error| error.to_string())?;
-        Ok(Self { context, runtime })
+        Ok(Self {
+            context,
+            runtime,
+            broken: Cell::new(false),
+        })
     }
 
     fn with_budget<T>(&self, budget: &Budget, run: impl FnOnce(Ctx<'_>) -> T) -> Result<T, String> {
@@ -142,9 +167,11 @@ impl Interpreter {
         let result = self.context.with(run);
         self.runtime.set_interrupt_handler(None);
         if budget.cancelled() {
+            self.broken.set(true);
             return Err("JavaScript cancelled".into());
         }
         if Instant::now() >= deadline {
+            self.broken.set(true);
             return Err("JavaScript timed out".into());
         }
         Ok(result)
@@ -156,6 +183,8 @@ impl Interpreter {
         code: &str,
         duration: f64,
         budget: &Budget,
+        // Keep the code's let, const and class declarations to this run.
+        local: bool,
     ) -> Result<String, String> {
         check_source(code)?;
         let text = self.with_budget(budget, |ctx| {
@@ -169,15 +198,27 @@ impl Interpreter {
             };
             let result = (|| {
                 eval(&ctx, &setup)?;
-                eval(&ctx, code)?;
-                let value: Option<Coerced<JsString>> = ctx.globals().get(name)?;
+                let value: Option<Coerced<JsString>> = if local {
+                    eval_local(&ctx, code, name)?
+                } else {
+                    eval(&ctx, code)?;
+                    ctx.globals().get(name)?
+                };
                 value.map_or_else(
                     || Ok(String::new()),
                     |value| bounded_string(&ctx, value.0, MAX_OUTPUT),
                 )
             })();
             result.map_err(|error| diagnostic(&ctx, error))
-        })??;
+        })?;
+        // Pending jobs stay queued, and a heap that is still mostly full
+        // after a failure stays full.
+        if self.runtime.is_job_pending()
+            || text.is_err() && self.runtime.memory_usage().malloc_size > (MAX_HEAP / 2) as i64
+        {
+            self.broken.set(true);
+        }
+        let text = text?;
         if self.runtime.is_job_pending() {
             return Err("Asynchronous JavaScript jobs are unsupported during generation".into());
         }
@@ -189,9 +230,24 @@ impl Interpreter {
 pub(super) struct Session {
     interpreter: Option<Interpreter>,
     output_bytes: usize,
+    /// A session that serves several batches.
+    lasting: bool,
 }
 
 impl Session {
+    /// The output budget is per batch in a session that outlives one.
+    pub(super) fn start_batch(&mut self) {
+        self.output_bytes = 0;
+        self.lasting = true;
+    }
+
+    /// The interpreter cannot be relied on for another batch.
+    pub(super) fn broken(&self) -> bool {
+        self.interpreter
+            .as_ref()
+            .is_some_and(|interpreter| interpreter.broken.get())
+    }
+
     pub(super) fn resolve(
         &mut self,
         request: HostRequest,
@@ -216,7 +272,9 @@ impl Session {
             Some(session) => session,
             slot @ None => slot.insert(Interpreter::new()?),
         };
-        let text = session.run(&phase, &code, duration, &Budget::new(options))?;
+        // On Load definitions stay visible to the cells.
+        let local = self.lasting && phase == "score";
+        let text = session.run(&phase, &code, duration, &Budget::new(options), local)?;
         if text.len() > MAX_COMPILE_OUTPUT - self.output_bytes {
             return Err("Combined JavaScript output exceeds 16 MiB for this compilation".into());
         }
@@ -230,7 +288,7 @@ impl Session {
 pub fn test_javascript_instrument(code: String, options: &Options) -> Result<String, String> {
     check_grant(options)?;
     check_source(&code)?;
-    Interpreter::new()?.run("instrument", &code, 0., &Budget::new(options))
+    Interpreter::new()?.run("instrument", &code, 0., &Budget::new(options), false)
 }
 
 /// Generate note text for one selected JavaScript sound object. The test may

@@ -131,12 +131,13 @@ impl Helper {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let stopped = helper.cancelled.clone();
+        // call() checks cancellation, which differs between the operations
+        // of a lasting helper.
         thread::Builder::new()
             .name("blue-java-rpc".into())
             .spawn(move || {
                 for (frame, deadline) in requests {
-                    if stopped.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    if Instant::now() >= deadline {
                         break;
                     }
                     let response = writer
@@ -169,6 +170,15 @@ impl Helper {
             .as_bool()
             .ok_or("Missing Jython status")?;
         Ok((helper, ready))
+    }
+
+    pub(super) fn in_flight(&self) -> bool {
+        self.in_flight
+    }
+
+    /// A helper kept between operations obeys the cancellation of each.
+    pub(super) fn follow(&mut self, cancelled: Arc<AtomicBool>) {
+        self.cancelled = cancelled;
     }
 
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {

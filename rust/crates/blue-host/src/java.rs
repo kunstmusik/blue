@@ -83,6 +83,11 @@ pub(super) struct Session {
 }
 
 impl Session {
+    /// A request that never completed leaves the helper's stream unusable.
+    pub(super) fn broken(&self) -> bool {
+        self.helper.as_ref().is_some_and(Helper::in_flight)
+    }
+
     pub(super) fn resolve(
         &mut self,
         doc: &ProjectDocument,
@@ -136,7 +141,10 @@ impl Session {
         python: bool,
     ) -> Result<&mut Helper, String> {
         let helper = match &mut self.helper {
-            Some(helper) => helper,
+            Some(helper) => {
+                helper.follow(cancelled.clone());
+                helper
+            }
             slot @ None => {
                 let (helper, ready) = Helper::start(config, cancelled.clone())?;
                 self.jython_ready = ready;

@@ -1,15 +1,17 @@
 //! Prepare immutable managed notes from explicitly selected or enabled cells.
 //! Native audio owns admission, voices, performance timing and cancellation.
 use super::LiveObject;
-use crate::project::{
-    CompileError, ProjectDocument,
-    operation::named,
-    score::{LiveVoice, live_generic_notes},
-};
+use crate::project::{CompileError, CompileHost, HostReply, ProjectDocument, operation::named};
+use crate::project::{HostRequest, host::Session};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeSet;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const PATH: &str = "/blueData/liveData/liveObjectBins";
-// This profile shares the desktop host's bounded managed voice capacity.
+// One managed input batch, and all voices outstanding in the engine client.
 const MAX_BATCH_NOTES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,13 +20,65 @@ pub enum BlueLiveTrigger {
     Enabled,
 }
 
+/// Script runtimes the caller has already granted to this project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlueLiveRuntimes {
+    pub javascript: bool,
+    /// Python and Clojure run in the Java helper.
+    pub java: bool,
+}
+
+impl BlueLiveRuntimes {
+    fn allows(self, language: &str) -> bool {
+        if language == "javascript" {
+            self.javascript
+        } else {
+            self.java
+        }
+    }
+}
+
+/// One On Load script, as (language, code, duration).
+pub type BlueLiveOnLoad = (String, String, f64);
+
+/// What the caller of one Live batch supplies.
+#[derive(Clone, Debug, Default)]
+pub struct BlueLiveRun {
+    pub runtimes: BlueLiveRuntimes,
+    /// Seeds unseeded random processors and JMask. None refuses them.
+    pub seed: Option<u64>,
+    /// Whether a scripted batch runs On Load first. A script session that
+    /// already ran it says false.
+    pub on_load: bool,
+    /// `blue_live_on_load` of this document when the caller already has it.
+    pub on_load_scripts: Option<Arc<[BlueLiveOnLoad]>>,
+    /// Checked between cells and between the objects of a cell.
+    pub cancelled: Arc<AtomicBool>,
+}
+
+fn runtime_needed(language: &str) -> &'static str {
+    match language {
+        "javascript" => "JavaScript, which this project has not been allowed to run (--javascript)",
+        "python" => "Python, which this project has not been allowed to run (--java-jar)",
+        _ => "Clojure, which this project has not been allowed to run (--java-jar)",
+    }
+}
+
+/// An instrument or p-field value, a number or a string.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum BlueLiveField {
+    Number(f64),
+    Text(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlueLiveNote {
-    pub instrument: f64,
+    pub instrument: BlueLiveField,
     pub onset_seconds: f64,
     pub duration_seconds: f64,
-    pub pfields: Vec<f64>,
+    pub pfields: Vec<BlueLiveField>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -36,12 +90,84 @@ pub struct BlueLiveBatch {
 }
 
 impl ProjectDocument {
+    /// Prepare cells that need no script runtime.
     pub fn prepare_blue_live_trigger(
         &self,
         request: BlueLiveTrigger,
     ) -> Result<BlueLiveBatch, CompileError> {
+        self.prepare_blue_live(request, &BlueLiveRun::default(), None)
+    }
+
+    /// Prepare cells, running scripts in the caller's host. A batch needing a
+    /// runtime that is not granted is refused before the host is called.
+    pub fn prepare_blue_live_trigger_with_host<'a>(
+        &self,
+        request: BlueLiveTrigger,
+        run: &BlueLiveRun,
+        host: &'a mut CompileHost<'a>,
+    ) -> Result<BlueLiveBatch, CompileError> {
+        self.prepare_blue_live(request, run, Some(host))
+    }
+
+    /// Whether a batch needs a script runtime. A batch that cannot be prepared
+    /// answers no and reports why when it is.
+    pub fn blue_live_is_scripted(&self, request: &BlueLiveTrigger) -> bool {
+        let Ok(data) = self.compilable() else {
+            return false;
+        };
+        let mut needed = BTreeSet::new();
+        data.live
+            .objects()
+            .map(|(_, object)| object)
+            .filter(|object| match request {
+                BlueLiveTrigger::Selected(id) => object.id == *id,
+                BlueLiveTrigger::Enabled => object.enabled,
+            })
+            .filter_map(|object| object.sound.as_deref())
+            .all(|sound| data.score.live_runtimes(sound, &mut needed).is_ok())
+            && !needed.is_empty()
+    }
+
+    /// What On Load would run for Blue Live. A script session is current only
+    /// while this is unchanged.
+    pub fn blue_live_on_load(&self) -> Result<Vec<BlueLiveOnLoad>, CompileError> {
         let data = self.compilable()?;
-        let mut notes = Vec::new();
+        let mut loaded = Vec::new();
+        let mut probe = |request| {
+            if let HostRequest::Script {
+                language,
+                code,
+                duration,
+                ..
+            } = request
+            {
+                loaded.push((language, code, duration));
+            }
+            Ok(HostReply::Text {
+                text: String::new(),
+            })
+        };
+        data.score.on_load(
+            data.live
+                .objects()
+                .filter_map(|(_, object)| object.sound.as_deref()),
+            &mut Session {
+                callback: Some(&mut probe),
+                ..Session::default()
+            },
+            false,
+        )?;
+        Ok(loaded)
+    }
+
+    fn prepare_blue_live<'a>(
+        &self,
+        request: BlueLiveTrigger,
+        run: &BlueLiveRun,
+        host: Option<&'a mut CompileHost<'a>>,
+    ) -> Result<BlueLiveBatch, CompileError> {
+        let data = self.compilable()?;
+        let runtimes = run.runtimes;
         let chosen: Vec<_> = match request {
             BlueLiveTrigger::Selected(id) => vec![
                 data.live
@@ -59,24 +185,82 @@ impl ProjectDocument {
                 .filter(|object| object.enabled && object.sound.is_some())
                 .collect(),
         };
-        if !chosen.is_empty() {
-            let (target, required_fields) = self.blue_live_fixed_voice()?;
-            let voice = LiveVoice {
-                target,
-                required_fields,
-                tempo_scale: 60. / data.live.tempo as f64,
-            };
-            for cell in chosen {
-                let result = prepare_cell(
+        let mut scripted = false;
+        for cell in &chosen {
+            let mut needed = BTreeSet::new();
+            let sound = cell
+                .sound
+                .as_deref()
+                .ok_or_else(|| in_cell(cell, "No SoundObject is available."))?;
+            data.score
+                .live_runtimes(sound, &mut needed)
+                .map_err(|error| in_cell(cell, &error.message))?;
+            if let Some(language) = needed.iter().find(|name| !runtimes.allows(name)) {
+                return Err(in_cell(
                     cell,
-                    voice,
-                    data.score.time_context(),
-                    MAX_BATCH_NOTES - notes.len(),
-                );
-                notes.extend(result.map_err(|error| {
-                    CompileError::new(PATH, format!("Live cell {}: {}", cell.id, error.message))
-                })?);
+                    &format!("needs {}.", runtime_needed(language)),
+                ));
             }
+            scripted |= !needed.is_empty();
+        }
+
+        let mut session = Session::default();
+        if scripted {
+            // Scripts may depend on On Load definitions, as in a Score render.
+            // Check all of it first, so a missing grant runs nothing.
+            let loaded = match &run.on_load_scripts {
+                Some(loaded) => loaded.clone(),
+                None => self.blue_live_on_load()?.into(),
+            };
+            if let Some((language, ..)) = loaded
+                .iter()
+                .find(|(language, ..)| !runtimes.allows(language))
+            {
+                return Err(CompileError::new(
+                    PATH,
+                    format!("An On Load script needs {}.", runtime_needed(language)),
+                ));
+            }
+            session = Session {
+                callback: host,
+                python_processor: runtimes.java,
+                ..Session::default()
+            };
+            if run.on_load {
+                let live = data
+                    .live
+                    .objects()
+                    .filter_map(|(_, object)| object.sound.as_deref());
+                data.score
+                    .on_load(live, &mut session, false)
+                    .map_err(|error| {
+                        CompileError::new(
+                            PATH,
+                            format!("An On Load script failed: {}", error.message),
+                        )
+                    })?;
+            }
+        }
+        session.live_seed = run.seed;
+        session.cancelled = Some(run.cancelled.clone());
+
+        let mut notes = Vec::new();
+        for cell in chosen {
+            if run.cancelled.load(Ordering::Acquire) {
+                return Err(CompileError::new(PATH, "Preparation was cancelled."));
+            }
+            let sound = cell.sound.as_deref().expect("checked above");
+            let generated = data
+                .score
+                .live_notes(sound, 60. / data.live.tempo as f64, &mut session)
+                .map_err(|error| in_cell(cell, &error.message))?;
+            if generated.len() > MAX_BATCH_NOTES - notes.len() {
+                return Err(in_cell(
+                    cell,
+                    &format!("The Blue Live batch exceeds {MAX_BATCH_NOTES} notes."),
+                ));
+            }
+            notes.extend(generated);
         }
         Ok(BlueLiveBatch {
             document: self.document.clone(),
@@ -86,17 +270,15 @@ impl ProjectDocument {
     }
 }
 
-fn prepare_cell(
-    cell: &LiveObject,
-    voice: LiveVoice,
-    context: &crate::time::TimeContext,
-    remaining: usize,
-) -> Result<Vec<BlueLiveNote>, CompileError> {
-    let sound = cell
+fn in_cell(cell: &LiveObject, message: &str) -> CompileError {
+    let name = cell
         .sound
         .as_deref()
-        .ok_or_else(|| CompileError::new(PATH, "No SoundObject is available."))?;
-    live_generic_notes(sound, voice, context, remaining)
+        .map_or("", |sound| sound.clip_metadata().0);
+    CompileError::new(
+        PATH,
+        format!("Live cell \"{name}\" ({}): {message}", cell.id),
+    )
 }
 
 /// Strictly named wire request. Authored cells always use their stable IDs.

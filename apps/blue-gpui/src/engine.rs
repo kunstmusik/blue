@@ -311,6 +311,37 @@ impl Player {
             .and_then(|s| s.input.lease())
     }
 
+    /// The powered input run, whether or not it can take notes right now.
+    pub(crate) fn input_run(&self) -> Option<input::Port> {
+        #[cfg(test)]
+        if let Some(port) = &self.test_input {
+            return Some(port.clone());
+        }
+        self.clips_status().map(|s| s.input.clone())
+    }
+
+    /// A powered engine follows input edits at once. A test port does the same.
+    #[cfg(test)]
+    pub(crate) fn follow_test_input(
+        &mut self,
+        edit: Option<(
+            &blue_data::project::ProjectDocument,
+            blue_data::project::LiveEdit,
+        )>,
+    ) -> bool {
+        use blue_data::project::LiveEdit;
+        match (&self.test_input, edit) {
+            (
+                Some(port),
+                Some((document, kind @ (LiveEdit::ManagedInput | LiveEdit::Preference))),
+            ) => {
+                port.follow_edit(document, kind);
+                true
+            }
+            _ => false,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_input_port(&mut self, port: Option<input::Port>) {
         self.test_input = port;

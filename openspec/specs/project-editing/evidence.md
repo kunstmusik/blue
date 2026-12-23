@@ -680,3 +680,13 @@ Independent adversarial review identified and verified fixes for: rejecting `UNL
 `BsbEdit::DropdownItem` addresses items by identity and `BsbEdit::LineDefinition` addresses lines by index and expected name, so a stale row is refused. [entries.rs](../../../rust/crates/blue-data/src/project/bsb/widget/design/structure/entries.rs) proves that presets and enabled automation still select the same entries before it publishes a change. The selected dropdown item keeps its identity through a move, and a narrower line range clamps its points. Both are intended differences from Electron. A live TypeScript, native, Node WASM and Chromium WASM comparison covers the edited XML and CSD.
 
 [Library tests](../../../rust/crates/blue-data/tests/library_instrument_automation.rs) carried enabled automation from a project to a library, into another project and back with the same curves and generated CSD. No loss was found and no transfer code changed. GPUI has no command that inserts a library instrument into a Track.
+
+## Generated and scripted Blue Live cells
+
+Live cells generate through the Score generator with Electron's time behavior, tempo scaling, target order and whole-batch failure. The `Blue Live` parity fixture compares PatternObject, PianoRoll, JMask, Tracker, PolyObject, Instance and processor cases with live TypeScript. Triggering changes no project state.
+
+Python, JavaScript and Clojure cells run only under the existing launch options. Every runtime that the cells, nested objects, processors and On Load code need is checked before the first host call. One script session lasts for a powered run and runs On Load once. JavaScript `const`, `let` and `class` names last for one run of a cell. Electron evaluates them globally, where the second run of such a cell appears to fail, so this difference is intentional.
+
+Unseeded random processors and JMask draws get a new seed for each batch, supplied by the host. Score and disk rendering still need authored seeds. Tests cover equal and different seeds, zero host calls without a grant, On Load counts, recovery after a faulty script and a real Java helper across batches.
+
+Limits: 64 notes for each batch, 64 p-fields after p3 and 1,024 bytes of quoted text, as the engine client requires. External, Machine, audio, frozen, Lines and Zak cells and external Scala tunings are refused. One large native generator cannot be interrupted while it runs.

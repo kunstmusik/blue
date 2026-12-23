@@ -1,8 +1,12 @@
 //! Blue Live separates committed project authoring from run-owned input.
-//! A repeat captures one validated batch, revision, frame and input port.
+//! A repeat keeps one revision, frame and input port and prepares each batch
+//! ahead of its beat.
 mod controls;
 mod editor;
 mod names;
+#[cfg(test)]
+mod preparation_tests;
+mod prepare;
 mod space;
 #[cfg(test)]
 mod tests;
@@ -42,6 +46,8 @@ pub(super) struct BlueLive {
     scroll: ScrollHandle,
     port: Option<Port>,
     repeat: Option<Repeat>,
+    repeats: u64,
+    preparer: prepare::Preparer,
     notice: Option<String>,
     _project_observe: Subscription,
     _player_observe: Subscription,
@@ -97,7 +103,9 @@ struct Scope {
 }
 
 struct Repeat {
+    id: u64,
     scope: Scope,
+    ready: Option<BlueLiveBatch>,
     _task: Task<()>,
 }
 
@@ -155,6 +163,8 @@ impl BlueLive {
             score: None,
             scroll: ScrollHandle::new(),
             repeat: None,
+            repeats: 0,
+            preparer: Default::default(),
             notice: None,
             _project_observe: project_observe,
             _player_observe: player_observe,
@@ -163,14 +173,17 @@ impl BlueLive {
         }
     }
 
+    /// End the repeat and what is being prepared for it.
     pub(super) fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.repeat.take().is_some() {
+        let arming = self.arming();
+        self.discard_repeat_jobs();
+        if self.repeat.take().is_some() || arming {
             cx.notify();
         }
     }
 
     pub(super) fn repeat_active(&self) -> bool {
-        self.repeat.is_some()
+        self.repeat.is_some() || self.arming()
     }
 
     pub(super) fn has_draft(&self, cx: &App) -> bool {
@@ -191,6 +204,8 @@ impl BlueLive {
         if unchanged {
             return;
         }
+        self.discard_stale(cx);
+        let doc = document(&self.project, cx);
         let next = doc
             .and_then(|doc| doc.blue_live().ok())
             .map(Projection::new)
@@ -261,6 +276,7 @@ impl BlueLive {
     }
 
     fn refresh_port(&mut self, cx: &mut Context<Self>) {
+        self.discard_stale(cx);
         let next = document(&self.project, cx)
             .and_then(|doc| self.player.read(cx).input_port(doc))
             .filter(Port::ready);
@@ -534,34 +550,11 @@ impl BlueLive {
         cx.notify();
     }
 
-    fn batch(&self, trigger: BlueLiveTrigger, cx: &App) -> Result<(Port, BlueLiveBatch), String> {
-        let doc = document(&self.project, cx).ok_or_else(|| "No editable project.".to_owned())?;
-        let port = self
-            .player
-            .read(cx)
-            .input_port(doc)
-            .filter(Port::ready)
-            .ok_or_else(|| "Turn on Project Audio to trigger Live cells.".to_owned())?;
-        let batch = doc
-            .prepare_blue_live_trigger(trigger)
-            .map_err(|error| error.to_string())?;
-        Ok((port, batch))
-    }
-
     fn trigger(&mut self, trigger: BlueLiveTrigger, window: &mut Window, cx: &mut Context<Self>) {
         if !self.owns_frame(window, cx) {
             return;
         }
-        match self
-            .batch(trigger, cx)
-            .and_then(|(port, batch)| port.trigger(batch))
-        {
-            Ok(()) => {
-                self.notice = None;
-                cx.notify();
-            }
-            Err(error) => self.report(error, cx),
-        }
+        self.request(prepare::Purpose::Trigger, trigger, cx);
     }
 
     fn toggle_repeat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -574,18 +567,16 @@ impl BlueLive {
         let Some(view) = self.projection.as_ref() else {
             return;
         };
+        let enabled = view.data.repeat_enabled;
         let powered = self.port.as_ref().is_some_and(Port::ready);
-        if self.repeat.is_some() || !powered {
-            let enabled = !powered && !view.data.repeat_enabled;
+        if self.repeat_active() || !powered {
             self.cancel(cx);
-            self.apply(
-                &scope,
-                BlueLiveEdit::SetRepeatEnabled { enabled },
-                window,
-                cx,
-            );
+            self.apply_repeat_preference(&scope, !powered && !enabled, window, cx);
             return;
         }
+        let Some(view) = self.projection.as_ref() else {
+            return;
+        };
         let Some(interval) = repeat_interval(view.data.tempo, view.data.repeat) else {
             self.report(
                 "The Live Repeat interval is outside the supported timer range.",
@@ -593,91 +584,13 @@ impl BlueLive {
             );
             return;
         };
-        // Validate the enabled batch before committing the saved preference.
-        if let Err(error) = self.batch(BlueLiveTrigger::Enabled, cx) {
-            self.report(error, cx);
-            return;
-        }
-        if !view.data.repeat_enabled
-            && !self.apply(
-                &scope,
-                BlueLiveEdit::SetRepeatEnabled { enabled: true },
-                window,
-                cx,
-            )
-        {
-            return;
-        }
-        let Some(scope) = self.scope(window, cx) else {
-            return;
-        };
-        let Ok((port, batch)) = self.batch(BlueLiveTrigger::Enabled, cx) else {
-            self.report(
-                "Project Audio changed. Arm Repeat again when it is ready.",
-                cx,
-            );
-            return;
-        };
         self.focus.focus(window, cx);
-        self.port = Some(port.clone());
-        let tick_scope = scope.clone();
-        let task = cx.spawn_in(window, async move |weak, cx| {
-            let mut deadline = Instant::now() + interval;
-            loop {
-                cx.background_executor()
-                    .timer(deadline.saturating_duration_since(Instant::now()))
-                    .await;
-                let now = Instant::now();
-                if now >= deadline + interval {
-                    deadline = now + interval;
-                    continue;
-                }
-                deadline += interval;
-                let again = cx
-                    .update(|window, cx| {
-                        weak.update(cx, |this, cx| {
-                            this.repeat_tick(&tick_scope, &port, &batch, window, cx)
-                        })
-                        .unwrap_or(false)
-                    })
-                    .unwrap_or(false);
-                if !again {
-                    break;
-                }
-            }
-        });
-        self.repeat = Some(Repeat { scope, _task: task });
-        self.notice = None;
+        self.request(
+            prepare::Purpose::Arm(scope, interval),
+            BlueLiveTrigger::Enabled,
+            cx,
+        );
         cx.notify();
-    }
-
-    fn repeat_tick(
-        &mut self,
-        scope: &Scope,
-        port: &Port,
-        batch: &BlueLiveBatch,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let current_port =
-            document(&self.project, cx).and_then(|doc| self.player.read(cx).input_port(doc));
-        if !self
-            .repeat
-            .as_ref()
-            .is_some_and(|repeat| &repeat.scope == scope)
-            || !window.is_window_active()
-            || !self.current(scope, window, cx)
-            || !current_port.is_some_and(|current| current.ready() && current.same_run(port))
-        {
-            self.cancel(cx);
-            return false;
-        }
-        if let Err(error) = port.trigger(batch.clone()) {
-            self.cancel(cx);
-            self.report(error, cx);
-            return false;
-        }
-        true
     }
 
     fn selected_id(&self) -> Option<String> {
@@ -692,8 +605,8 @@ impl BlueLive {
             return;
         }
         let key = &event.keystroke;
-        if key.key == "escape" && self.repeat.is_some() {
-            self.cancel(cx);
+        if key.key == "escape" && (self.repeat.is_some() || self.preparing()) {
+            self.discard_all(cx);
         } else if key.key == "t"
             && key.modifiers.secondary(cx)
             && !key.modifiers.alt

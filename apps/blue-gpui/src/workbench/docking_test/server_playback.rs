@@ -3,6 +3,7 @@
 mod audition;
 mod blue_x7;
 mod control_edits;
+mod live_cells;
 mod scheduled;
 use super::{click_transport, open_input};
 use crate::{

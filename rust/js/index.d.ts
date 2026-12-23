@@ -259,10 +259,10 @@ export type BlueLiveEdit =
 export type BlueLivePatch = { document: string; revision: number; edit: BlueLiveEdit };
 export type BlueLiveTrigger = { kind: 'selected'; id: string } | { kind: 'enabled' };
 export type BlueLiveNote = {
-  instrument: number;
+  instrument: number | string;
   onsetSeconds: number;
   durationSeconds: number;
-  pfields: number[];
+  pfields: (number | string)[];
 };
 export type BlueLiveBatch = { document: string; revision: number; notes: BlueLiveNote[] };
 

@@ -167,8 +167,11 @@ impl ProjectDocument {
             python_processor,
             track_channels: HashMap::new(),
             resolved_audio: HashMap::new(),
+            ..Default::default()
         };
-        project.score.on_load(project.live.sounds(), &mut session)?;
+        project
+            .score
+            .on_load(project.live.sounds(), &mut session, true)?;
         // Only an engine pass compiles this way.
         let switches = profile == Profile::Playback;
         let render = project.compile_session(profile, options, &mut session, channels, switches)?;

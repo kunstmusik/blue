@@ -163,18 +163,44 @@ impl Port {
         }
     }
 
+    /// Take an accepted input edit. A preference keeps the lease and what is
+    /// queued under it; any other edit starts a new lease.
+    pub(crate) fn follow_edit(
+        &self,
+        document: &blue_data::project::ProjectDocument,
+        kind: blue_data::project::LiveEdit,
+    ) {
+        if kind == blue_data::project::LiveEdit::Preference {
+            self.advance_revision(document);
+        } else {
+            self.bind(document);
+        }
+    }
+
     pub(crate) fn trigger(&self, batch: blue_data::project::BlueLiveBatch) -> Result<(), String> {
         let notes = batch
             .notes
             .into_iter()
             .map(|note| ManagedInputNote {
-                instrument: Field::Number(note.instrument),
+                instrument: live_field(note.instrument),
                 onset_seconds: note.onset_seconds,
                 duration_seconds: note.duration_seconds,
-                pfields: note.pfields.into_iter().map(Field::Number).collect(),
+                pfields: note.pfields.into_iter().map(live_field).collect(),
             })
             .collect();
         self.enqueue(notes, None, Some((batch.document, batch.revision)))
+    }
+
+    /// Note batches waiting for the engine worker.
+    #[cfg(test)]
+    pub(crate) fn queued_notes(&self) -> Vec<Vec<ManagedInputNote>> {
+        let queue = self.0.lock().unwrap();
+        queue.jobs.iter().map(|job| job.notes.clone()).collect()
+    }
+
+    /// One powered input run, across its panics and revisions.
+    pub(crate) fn same_port(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub(crate) fn same_run(&self, other: &Self) -> bool {
@@ -337,6 +363,13 @@ impl Port {
             queue.epoch = queue.epoch.wrapping_add(1);
             queue.panic = true;
         }
+    }
+}
+
+fn live_field(value: blue_data::project::BlueLiveField) -> Field {
+    match value {
+        blue_data::project::BlueLiveField::Number(number) => Field::Number(number),
+        blue_data::project::BlueLiveField::Text(text) => Field::Text(text),
     }
 }
 

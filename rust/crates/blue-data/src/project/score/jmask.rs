@@ -135,11 +135,12 @@ impl JMask {
         &self,
         duration: f64,
         limit: usize,
+        unseeded: Option<i64>,
     ) -> std::result::Result<String, CompileError> {
         if matches!(self.fields[1].generator, JMaskGenerator::Constant { value } if value <= 0.) {
             return Err(CompileError::new(PATH, "JMask step must be positive."));
         }
-        let mut rng = Draws::new(self.seed_used.then_some(self.seed));
+        let mut rng = Draws::new(self.seed_used.then_some(self.seed).or(unseeded));
         let mut runs = self
             .fields
             .iter()
@@ -227,7 +228,7 @@ mod tests {
         mask.fields[1].generator = JMaskGenerator::Constant { value: 0.001 };
         mask.fields.resize(1024, mask.fields[0].clone());
         assert!(
-            mask.generate(4., 8192)
+            mask.generate(4., 8192, None)
                 .unwrap_err()
                 .message
                 .contains("field expansion")

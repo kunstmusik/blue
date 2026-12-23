@@ -297,7 +297,7 @@ impl Chain {
                             seed_used: false, ..
                         },
                     ..
-                } => {
+                } if session.live_seed.is_none() => {
                     return Err(CompileError::new(
                         PATH,
                         "Random note processor generation requires an enabled seed.",
@@ -448,7 +448,10 @@ impl Chain {
                 } => Some(JavaRandom::seeded(*seed)),
                 Op::Random {
                     seed_used: false, ..
-                } => return self.check_dependencies(session),
+                } => match session.next_live_seed() {
+                    Some(seed) => Some(JavaRandom::seeded(seed)),
+                    None => return self.check_dependencies(session),
+                },
                 _ => None,
             };
             for n in &mut *notes {
@@ -548,11 +551,13 @@ use std::borrow::Cow;
 // Allocate private voices only as audible placements are visited. All state
 // belongs to one compilation, including repeated occurrences of a template.
 mod launcher;
+mod live;
 mod render_host;
 mod render_lines;
 mod stretch;
 use crate::project::{AudioClipSpeedMode, csd::track_clip_output, host::Session, mixer::Mixer};
 use render_lines::NestedResources;
+use std::sync::atomic::Ordering;
 pub use stretch::PreparedTrackStretch;
 struct Generation<'a, 'h> {
     session: &'a mut Session<'h>,
@@ -578,6 +583,8 @@ struct Generation<'a, 'h> {
     /// Inside a repeated object or a pattern row.
     repeated: bool,
     private: Vec<PrivateVoice>,
+    /// Blue Live preparation, which also takes quoted names and strings.
+    live: bool,
 }
 
 struct PrivateVoice {
@@ -615,6 +622,7 @@ impl<'a, 'h> Generation<'a, 'h> {
             instance: None,
             repeated: false,
             private: vec![],
+            live: false,
         }
     }
 
@@ -623,6 +631,19 @@ impl<'a, 'h> Generation<'a, 'h> {
             InstrumentSyntax::Track
         } else {
             InstrumentSyntax::Numeric
+        };
+        self.parse_events(text, syntax)
+    }
+
+    fn parse_events(
+        &mut self,
+        text: &str,
+        syntax: InstrumentSyntax,
+    ) -> Result<Vec<Note>, CompileError> {
+        let syntax = if self.live {
+            InstrumentSyntax::PianoAudition
+        } else {
+            syntax
         };
         self.fields.parse_score(text, syntax)
     }
@@ -1442,6 +1463,14 @@ impl Score {
         global_solo: Option<bool>,
         generation: &mut Generation<'_, '_>,
     ) -> Result<Vec<Note>, CompileError> {
+        if generation
+            .session
+            .cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(CompileError::new(PATH, "Preparation was cancelled."));
+        }
         // Machine curves are in absolute beats. Do not publish a partial
         // envelope if a later transform can move or duplicate its owner.
         let previous = generation.envelope_allowed;
@@ -1558,9 +1587,11 @@ impl Score {
                 )?;
                 generation.parse_score(&text)?
             }
-            Content::JMask(m) => generation
-                .fields
-                .parse(&m.generate(timing.duration.beats, MAX_REPEAT_EVENTS)?)?,
+            Content::JMask(m) => {
+                let seed = generation.session.next_live_seed();
+                let text = m.generate(timing.duration.beats, MAX_REPEAT_EVENTS, seed)?;
+                generation.parse_events(&text, InstrumentSyntax::Numeric)
+            }?,
             Content::Tracker(tracker) => {
                 let (rows, steps) = tracker.generate(MAX_REPEAT_EVENTS)?;
                 length_override = Some(steps);
@@ -1575,8 +1606,7 @@ impl Score {
                         )
                     };
                     let mut batch = generation
-                        .fields
-                        .parse(&row.text)
+                        .parse_events(&row.text, InstrumentSyntax::Numeric)
                         .map_err(|e| invalid(&e.message))?;
                     if batch.len() != 1 {
                         return Err(invalid("Expected one numeric event per tracker row."));
@@ -1686,9 +1716,7 @@ impl Score {
                 for line in p.lines() {
                     append(
                         &mut events,
-                        generation
-                            .fields
-                            .parse_score(&line?, InstrumentSyntax::PianoRoll)?,
+                        generation.parse_events(&line?, InstrumentSyntax::PianoRoll)?,
                     )?;
                 }
                 events.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -1783,7 +1811,7 @@ impl Score {
                     if row.muted || (solo && !row.solo) || !row.steps.contains('1') {
                         continue;
                     }
-                    let source = generation.fields.parse(&row.score)?;
+                    let source = generation.parse_events(&row.score, InstrumentSyntax::Numeric)?;
                     for (i, step) in row.steps.bytes().enumerate() {
                         if step == b'1' {
                             let mut placed = generation.fields.copy(&source)?;
@@ -2137,86 +2165,4 @@ mod tests {
             Some(super::super::Coordinate::beats(1e-30));
         assert!(score.render_notes(0.0, -1.0).is_err());
     }
-}
-
-/// The fixed instrument prepared for the managed Blue Live phase.
-#[derive(Clone, Copy)]
-pub(in crate::project) struct LiveVoice {
-    pub target: u32,
-    pub required_fields: usize,
-    pub tempo_scale: f64,
-}
-
-pub(in crate::project) fn live_generic_notes(
-    object: &Object,
-    voice: LiveVoice,
-    context: &crate::time::TimeContext,
-    remaining: usize,
-) -> Result<Vec<super::super::BlueLiveNote>, CompileError> {
-    use crate::time::{TimeInput, TimePosition};
-    let invalid = |reason| CompileError::new(PATH, reason);
-    let Content::Generic(source) = &object.content else {
-        return Err(invalid(
-            "This input profile supports GenericScore Live cells.",
-        ));
-    };
-    if !object.basic.chain.0.is_empty() {
-        return Err(invalid(
-            "This input profile cannot evaluate Live note processors.",
-        ));
-    }
-    let start = context
-        .resolve(
-            TimeInput::Position(TimePosition(object.basic.start.authored)),
-            None,
-        )
-        .map_err(invalid)?
-        .beats;
-    // Electron prepares a detached GenericScore with TimeBehavior.NONE and
-    // shifts its note positions before scaling both p2 and p3 by Live tempo.
-    // Parse the authored notes directly so SCALE, REPEAT and duration cannot
-    // change the triggered material. No score text is sent to the host.
-    let notes = FieldBudget::new().parse(source)?;
-    if notes.len() > remaining {
-        return Err(invalid("The Blue Live batch exceeds 64 notes."));
-    }
-    notes
-        .into_iter()
-        .map(|note| {
-            let instrument = numeric(&note.instrument)
-                .filter(|n| n.trunc() == f64::from(voice.target))
-                .ok_or_else(|| invalid("The note does not target the fixed instrument."))?;
-            if !(voice.required_fields..=67).contains(&(note.fields.len() + 3)) {
-                return Err(invalid(
-                    "The note has an incompatible p-field count for the fixed instrument.",
-                ));
-            }
-            let pfields = note
-                .fields
-                .iter()
-                .map(|field| {
-                    numeric(field)
-                        .ok_or_else(|| invalid("Managed Blue Live requires numeric p-fields."))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let onset_seconds = finite((note.start + start) * voice.tempo_scale)?;
-            let magnitude = finite(note.duration * voice.tempo_scale)?;
-            let duration_seconds = blue_number(magnitude)
-                .parse::<f64>()
-                .map_err(|_| invalid("The note duration is outside the managed clock."))?;
-            if onset_seconds < 0. {
-                return Err(invalid("Managed Blue Live requires a nonnegative onset."));
-            }
-            Ok(super::super::BlueLiveNote {
-                instrument,
-                onset_seconds,
-                duration_seconds: if note.tied {
-                    -duration_seconds
-                } else {
-                    duration_seconds
-                },
-                pfields,
-            })
-        })
-        .collect()
 }

@@ -220,7 +220,7 @@ impl ProjectDocument {
         }
         // Live objects can cause an ordinary on-load host request.
         data.score
-            .on_load(data.live.sounds(), &mut Session::default())?;
+            .on_load(data.live.sounds(), &mut Session::default(), true)?;
         let mut recordings = HashMap::new();
         let mut targets: Vec<(&str, u32, bool)> = Vec::new();
         let mut track_channels: Vec<Vec<u32>> = vec![Vec::new(); tracks.len()];

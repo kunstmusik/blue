@@ -1529,3 +1529,15 @@ Limits: powered Project Audio plays live input only, so it has no sounding Machi
 Five rounds of independent Opus 5.6 review found a curve shape edit that was lost without a notice, a knob that stayed silent after a refused curve was removed, a Machine toggle that stopped playback, notes missing from render ranges and an audio sibling silenced by one of the fixes. All were fixed with tests that fail without the fix, and the last round had no findings.
 
 `pnpm rust:ui:verify` passed 1,387 tests with 89 ignored. `pnpm rust:verify` passed its 1,169 tests and then exceeded the comparison tool's output limit because of the new cases. With a larger limit, the full comparison and every later stage passed separately. 59 opt-in engine tests passed. Two fail without an older engine and a Blue Java JAR, and `parked_project_audio_yields_and_rearms_only_for_a_current_audition` failed in the full run because of its known race. `pnpm test:governance` passed. No dependency, asset or C++ source changed.
+
+## Background Blue Live preparation
+
+`expand-blue-live-triggers` prepares Live cells on a worker. One preparation runs at a time and at most one manual and one Repeat request wait. A result is published only for the same document, revision and powered run. A manual trigger survives saving the Repeat setting. When another project edit drops it, a message says so. Stop, All Notes Off, Escape, power off and close discard work silently and interrupt a running script. A replaced script finishes first, within its time limit, so that its session keeps its state.
+
+Repeat prepares each batch ahead of its beat. A beat without a ready batch is reported and skipped. The batch then plays on a later beat and never holds older content, because any edit cancels it. Saving the Repeat setting never ends an ordinary or Clips performance.
+
+Opt-in Blue Engine tests play a PatternObject cell and an authorized JavaScript cell, and count the onsets of a Repeat armed from a project without a saved setting. No control changed appearance, so no screenshots were compared.
+
+Four rounds of independent Opus 5.6 review found a first Repeat click that never started, dropped triggers, script sessions that one faulty cell could spoil, `const` and `let` cells that ran once, and a Repeat click that could end ordinary Play. All were fixed with tests that fail without the fix. The last round had no findings. No path starts a script without its launch grant and a user trigger.
+
+`pnpm rust:ui:verify` passed 1,399 tests with 90 ignored and `pnpm rust:verify` passed 1,187 tests and every later stage. 61 opt-in engine tests passed, including the Java playback path. One fails without an older engine, and `parked_project_audio_yields_and_rearms_only_for_a_current_audition` failed in the full run from its known race and passed alone. `pnpm test:governance` passed. No dependency, asset or C++ source changed.

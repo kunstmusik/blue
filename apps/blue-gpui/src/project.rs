@@ -277,6 +277,11 @@ impl ProjectEditor {
         self.session.java_config()
     }
 
+    /// The runtimes and files granted at launch, for one host request.
+    pub(crate) fn host_options(&self) -> Option<blue_host::Options> {
+        self.session.host_options()
+    }
+
     pub fn host_enabled(&self) -> bool {
         self.session.host_enabled()
     }

@@ -1842,8 +1842,13 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         if (blueLiveCase) {
           const { selectedId, edits } = blueLiveCase;
           const state = () => {
-            const read = (request) =>
-              JSON.parse(handle.prepareBlueLiveTrigger(JSON.stringify(request))).notes;
+            const read = (request) => {
+              try {
+                return JSON.parse(handle.prepareBlueLiveTrigger(JSON.stringify(request))).notes;
+              } catch {
+                return { failed: true };
+              }
+            };
             return {
               selected: read({ kind: 'selected', id: selectedId }),
               enabled: read({ kind: 'enabled' }),

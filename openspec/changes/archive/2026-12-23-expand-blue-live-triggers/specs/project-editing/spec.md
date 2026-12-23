@@ -19,6 +19,16 @@ The project SHALL apply validated Live edits through history and prepare immutab
 - **WHEN** a pattern, piano roll, JMask, tracker, PolyObject or Instance cell with note processors is triggered
 - **THEN** its notes match Electron for the same tempo
 
+#### Scenario: Unseeded random generation
+
+- **WHEN** a cell uses an unseeded random processor or JMask draw
+- **THEN** the caller's seed for the batch decides its values, and a host supplies a new seed for every batch
+
+#### Scenario: Lexical names in a repeated JavaScript cell
+
+- **WHEN** a cell with top-level `const`, `let` or `class` runs again in the same session
+- **THEN** it succeeds, and its `var`, function and undeclared names persist
+
 #### Scenario: Script without permission
 
 - **WHEN** a batch contains a script cell, directly or nested, whose runtime is not authorized
