@@ -13,8 +13,8 @@ mod tests;
 pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
 pub(crate) use store::folder;
 pub(crate) use store::{
-    Defaults, current, follow_preferences, install, midi_preferences, observe_follow, observe_midi,
-    runtime_preferences, save_follow,
+    Control, Defaults, SavedKey, current, follow_preferences, install, midi_preferences,
+    observe_follow, observe_midi, runtime_preferences, save_control, save_follow,
 };
 #[cfg(test)]
 pub(crate) use store::{install_at, install_disk_output};
@@ -262,7 +262,7 @@ impl Settings {
                 }
             })
         }));
-        inputs.push(observe_follow(cx, Self::refresh_follow));
+        inputs.push(observe_follow(cx, Self::refresh_saved));
         inputs.push(
             cx.observe_global::<crate::script_permission::store::Revision>(|settings, cx| {
                 settings.allowed = crate::script_permission::store::entries(cx);
@@ -321,7 +321,17 @@ impl Settings {
             midi: self.midi.value(),
             midi_import_sound_object: self.midi_import_sound_object,
             java_helper: self.java_helper.read(cx).value().to_string(),
+            // Control services apply at once, outside this draft.
+            osc: self.saved.osc,
+            mcp: self.saved.mcp,
         }
+    }
+
+    fn refresh_saved(&mut self, cx: &mut Context<Self>) {
+        let now = current(cx);
+        (self.saved.osc, self.saved.mcp) = (now.osc, now.mcp);
+        self.refresh_follow(cx);
+        cx.notify();
     }
 
     fn refresh_follow(&mut self, cx: &mut Context<Self>) {

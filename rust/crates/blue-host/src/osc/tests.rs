@@ -136,13 +136,13 @@ fn successive_datagrams_only_use_bytes_from_the_current_receive() {
 }
 
 #[test]
-fn loopback_listener_rebinds_and_discards_old_commands() {
+fn listener_skips_a_busy_port_rebinds_and_discards_old_commands() {
     let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let preferred = client.local_addr().unwrap().port();
     let server = Server::start(preferred).unwrap();
     assert_eq!(
         server.socket.local_addr().unwrap().ip(),
-        Ipv4Addr::LOCALHOST
+        Ipv4Addr::UNSPECIFIED
     );
     assert_ne!(server.port(), preferred);
     let address = (Ipv4Addr::LOCALHOST, server.port());
@@ -185,4 +185,99 @@ fn loopback_listener_rebinds_and_discards_old_commands() {
     let replacement = Server::start(port).unwrap();
     assert_eq!(replacement.port(), port);
     assert_eq!(replacement.next_command(), None);
+}
+
+#[test]
+fn accepts_a_sender_on_another_interface() {
+    // Choosing a route sends nothing. A computer without a network has none.
+    let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let Ok(local) = route
+        .connect((Ipv4Addr::new(192, 0, 2, 1), 9))
+        .and_then(|()| route.local_addr())
+    else {
+        eprintln!("skipped: no network interface");
+        return;
+    };
+    if local.ip().is_loopback() || local.ip().is_unspecified() {
+        eprintln!("skipped: no network interface");
+        return;
+    }
+    let server = Server::start(0).unwrap();
+    let client = UdpSocket::bind((local.ip(), 0)).unwrap();
+    client
+        .send_to(
+            &message("/score/play", ",", &[]),
+            (local.ip(), server.port()),
+        )
+        .unwrap();
+    wait_for(&server, ScorePlay);
+}
+
+/// Wait for a datagram to reach the socket, without reading it.
+fn arrive(server: &Server) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while server.socket.peek_from(&mut [0; 16 * 1024]).is_err() {
+        assert!(Instant::now() < deadline, "OSC datagram was not received");
+        std::thread::yield_now();
+    }
+}
+
+// Both floods fit a default receive buffer, which is 212,992 bytes on Linux.
+#[test]
+fn a_flood_stays_within_the_read_budget() {
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let server = Server::start(0).unwrap();
+    let address = (Ipv4Addr::LOCALHOST, server.port());
+    for _ in 0..4 * READ_BUDGET {
+        client.send_to(b"not OSC", address).unwrap();
+    }
+    client
+        .send_to(&message("/score/stop", ",", &[]), address)
+        .unwrap();
+    arrive(&server);
+    // One poll reads at most its budget, so it cannot reach the command.
+    assert_eq!(server.next_command(), None);
+    assert!(server.take_diagnostic().is_some());
+    wait_for(&server, ScoreStop);
+    // Large datagrams, but few of them.
+    for _ in 0..4 {
+        client.send_to(&[0; 9000], address).unwrap();
+    }
+    client
+        .send_to(&message("/score/play", ",", &[]), address)
+        .unwrap();
+    wait_for(&server, ScorePlay);
+}
+
+#[test]
+fn input_queued_at_a_switch_does_not_swallow_the_next_command() {
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let server = Server::start(0).unwrap();
+    let address = (Ipv4Addr::LOCALHOST, server.port());
+    // Decoded commands of one datagram, then an unread datagram.
+    let stop = message("/score/stop", ",", &[]);
+    client
+        .send_to(&bundle(&[&stop, &stop, &stop]), address)
+        .unwrap();
+    wait_for(&server, ScoreStop);
+    client.send_to(&stop, address).unwrap();
+    arrive(&server);
+    server.discard_pending();
+    client
+        .send_to(&message("/score/play", ",", &[]), address)
+        .unwrap();
+    wait_for(&server, ScorePlay);
+}
+
+#[test]
+fn repeated_bad_input_is_reported_at_most_once_a_second() {
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let server = Server::start(0).unwrap();
+    let address = (Ipv4Addr::LOCALHOST, server.port());
+    for expected in [true, false] {
+        client.send_to(b"not OSC", address).unwrap();
+        arrive(&server);
+        assert_eq!(server.next_command(), None);
+        assert_eq!(server.take_diagnostic().is_some(), expected);
+    }
 }

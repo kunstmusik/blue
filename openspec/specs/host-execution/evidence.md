@@ -292,3 +292,13 @@ The three consoles receive a copy of the committed project as data. JavaScript p
 [The comparison](../../../rust/parity/console-bindings.test.mjs) runs Electron's console coordinator and the Rust host on saved, unsaved, untitled and hostile projects. JavaScript results and the Java `bindings` are identical, including key order. An opt-in test reads fields and hostile text in Python and Clojure. Their printed results were not compared with Electron.
 
 Text is measured before it is serialized, and data over 4 MiB is refused. A reply that arrives after the project changed is discarded. An example or import has no file path, so GPUI gives its source folder as `blueProjectDir`. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#console-project-data-and-blue-insertion-menus).
+
+## MCP inspection and network OSC
+
+MCP adds `get_instrument`, `generate_csd` and the read-only project resources. [Six comparisons](../../../rust/parity/mcp.test.mjs) check schemas, results and errors against live Electron tools. The server binds to 127.0.0.1 only, checks the key, Host and Origin before it reads project data, and tries the next 31 ports when its port is taken.
+
+`generate_csd` compiles the committed document off the UI thread without any script, Java, file or command host, one at a time, with a 1 MiB output limit and a reply after at most 10 seconds. A project that changed meanwhile is refused.
+
+OSC listens on every IPv4 interface while its setting is on. It accepts the same seven messages, reads at most eight datagrams per poll and drops input that was queued for another project. A message never opens a permission prompt or gives a script permission. A test sends from the computer's own network address. No message was sent from a second computer.
+
+Differences from Electron: a CSD that needs an audio file is refused, while Electron accepts some. Electron refuses some Blue Synth Builder content that GPUI accepts. MCP protocol 2026-07-28 and subscriptions are absent. Console text is left out of the engine status. A CSD compile cannot be cancelled. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#osc-and-mcp-settings).

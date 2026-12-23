@@ -89,6 +89,43 @@ pub(crate) struct Defaults {
     /// Empty uses the helper that comes with the application.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub java_helper: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub osc: Control,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub mcp: Control,
+}
+
+/// The saved state of a local control service. It never holds the access key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Control {
+    pub enabled: bool,
+    /// Zero is the service's usual port.
+    #[serde(deserialize_with = "saved_port")]
+    pub port: u16,
+    /// What the credential store holds for MCP.
+    pub key: SavedKey,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SavedKey {
+    #[default]
+    None,
+    Saved,
+    /// Rotation started. A stored key must not be used again.
+    Revoked,
+}
+
+/// A value that is not a port number must not discard the other settings.
+fn saved_port<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let port = value.as_u64().and_then(|port| u16::try_from(port).ok());
+    Ok(port.unwrap_or(0))
+}
+
+fn is_default(control: &Control) -> bool {
+    *control == Control::default()
 }
 
 const fn follow_on_start_default() -> bool {
@@ -109,6 +146,8 @@ impl Default for Defaults {
             midi: MidiPreferences::default(),
             midi_import_sound_object: false,
             java_helper: String::new(),
+            osc: Control::default(),
+            mcp: Control::default(),
         }
     }
 }
@@ -167,6 +206,8 @@ struct Store {
     bytes: Option<Vec<u8>>,
     defaults: Defaults,
     warning: Option<String>,
+    /// A control setting in memory has not reached the disk.
+    unpublished: bool,
 }
 impl Global for Store {}
 
@@ -191,6 +232,7 @@ impl Store {
             bytes: None,
             defaults: Defaults::default(),
             warning: None,
+            unpublished: false,
         };
         if let Err(e) = store.load() {
             store.warning = Some(format!("Using defaults. {e} Settings were left untouched."));
@@ -248,6 +290,7 @@ impl Store {
         .map_err(|e| e.to_string())?;
         self.bytes = Some(bytes);
         self.defaults = defaults.clone();
+        self.unpublished = false;
         Ok(())
     }
 }
@@ -321,6 +364,26 @@ pub(crate) fn save_follow(follow: bool, follow_on_start: bool, cx: &mut App) -> 
     defaults.follow = follow;
     defaults.follow_on_start = follow_on_start;
     save(&defaults, cx)
+}
+
+/// Save a control service's state at once, apart from the Settings draft. The
+/// change applies to this session even when it cannot be saved.
+pub(crate) fn save_control(change: impl FnOnce(&mut Defaults), cx: &mut App) -> Result<(), String> {
+    if !cx.has_global::<Store>() {
+        cx.set_global(Store::open(None));
+    }
+    let mut next = current(cx);
+    change(&mut next);
+    if next == current(cx) && !cx.global::<Store>().unpublished {
+        return Ok(());
+    }
+    let store = cx.global_mut::<Store>();
+    let result = store.publish(&next);
+    // A change that is only in memory is written again on the next save.
+    store.unpublished = result.is_err();
+    store.defaults.osc = next.osc;
+    store.defaults.mcp = next.mcp;
+    result
 }
 
 pub(super) fn warning(cx: &App) -> Option<String> {

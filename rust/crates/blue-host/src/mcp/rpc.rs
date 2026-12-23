@@ -1,46 +1,94 @@
-use super::{InspectionResult, http::Response};
+use super::{Failure, InspectionResult, http::Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 const SUMMARY: &str = "get_project_summary";
+const INSTRUMENT: &str = "get_instrument";
 const LIST: &str = "list_score_objects";
+const CSD: &str = "generate_csd";
+const MAX_INSTRUMENT_ID: usize = 200;
+const SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
 const MAX_PATH_ELEMENT: usize = 10_000;
 const MAX_PATH_LEN: usize = 32;
 const MAX_PAGE: usize = 500;
 const DEFAULT_PAGE: usize = 100;
 const MAX_OFFSET: u64 = 9_007_199_254_740_991;
 const VERSION: &str = "2025-11-25";
-const SUMMARY_LIMIT: usize = 64 * 1024;
-const RESPONSE_LIMIT: usize = 192 * 1024;
+
+/// URI, name, title, description and MIME type, as Electron lists them.
+const RESOURCES: [[&str; 5]; 4] = [
+    [
+        "blue://project/summary",
+        "project-summary",
+        "Blue Project Summary",
+        "Live project metadata, receipt, file path, dirty state, instruments, and sound layers.",
+        "application/json",
+    ],
+    [
+        "blue://project/csd",
+        "project-csd",
+        "Blue Project Disk-Profile CSD",
+        "Observation-only disk-profile Csound CSD generated for the current project receipt.",
+        "text/plain",
+    ],
+    [
+        "blue://project/instruments",
+        "project-instruments",
+        "Blue Project Instruments",
+        "Assignment IDs, names, instrument types, and enabled state.",
+        "application/json",
+    ],
+    [
+        "blue://engine/status",
+        "engine-status",
+        "Blue Engine Status",
+        "Csound engine connection, playback state, active document ID, and bounded console tail.",
+        "application/json",
+    ],
+];
 
 pub(super) enum Action {
     Respond(Response),
-    Inspect { id: Value, query: Query },
+    Inspect { id: Value, query: Query, form: Form },
+}
+
+/// Whether the client asked with a tool or read a resource.
+pub(super) enum Form {
+    Tool,
+    Resource(&'static str),
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Query {
     ProjectSummary,
+    Instruments,
+    Instrument(String),
     ScoreObjects(ScoreObjectsQuery),
+    Csd,
+    EngineStatus,
 }
 
 impl Query {
     pub(super) fn subject(&self) -> &'static str {
         match self {
             Self::ProjectSummary => "project summary",
+            Self::Instruments => "instrument list",
+            Self::Instrument(_) => "instrument",
             Self::ScoreObjects(_) => "score object list",
+            Self::Csd => "generated CSD",
+            Self::EngineStatus => "engine status",
         }
     }
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScoreLayerLocator {
     pub layer_group_path: Vec<usize>,
     pub layer_index: usize,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScoreObjectsQuery {
     pub layer: ScoreLayerLocator,
@@ -150,19 +198,23 @@ pub(super) fn dispatch(body: &[u8]) -> Action {
         "initialize" => initialize(&message.params),
         "ping" if only_metadata(&message.params) => Some(json!({})),
         "tools/list" if only_metadata(&message.params) => Some(tools()),
-        "tools/call" => {
-            if let Some(query) = tool_call(message.params) {
-                return Action::Inspect { id, query };
-            }
-            None
+        "resources/list" if only_metadata(&message.params) => Some(resources()),
+        "resources/templates/list" if only_metadata(&message.params) => {
+            Some(json!({"resourceTemplates": []}))
         }
-        "ping" | "tools/list" => None,
+        "tools/call" => return tool_call(id, message.params),
+        "resources/read" => return resource_read(id, message.params),
+        "ping" | "tools/list" | "resources/list" | "resources/templates/list" => None,
         _ => return Action::Respond(error_response(id, -32601, "Method not found")),
     };
     Action::Respond(match result {
         Some(result) => result_response(&id, result),
-        None => error_response(id, -32602, "Invalid parameters"),
+        None => invalid_parameters(id),
     })
+}
+
+fn invalid_parameters(id: Value) -> Response {
+    error_response(id, -32602, "Invalid parameters")
 }
 
 fn initialize(params: &Map<String, Value>) -> Option<Value> {
@@ -178,26 +230,45 @@ fn initialize(params: &Map<String, Value>) -> Option<Value> {
     };
     Some(json!({
         "protocolVersion": version,
-        "capabilities": {"tools": {}},
+        "capabilities": {"resources": {}, "tools": {}},
         "serverInfo": {"name": "blue-gpui", "version": env!("CARGO_PKG_VERSION")}
     }))
 }
 
 fn tools() -> Value {
-    json!({
-        "tools": [{
-            "name": SUMMARY,
-            "description": "Read the active Blue project's committed summary.",
-            "inputSchema": {"type": "object", "additionalProperties": false},
-            "annotations": {"readOnlyHint": true}
-        }, {
-            "name": LIST,
-            "title": "List Score Objects",
-            "description": "List committed placement metadata on one score layer, with an optional half-open beat range and paging.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["layer"],
+    let tool = |name: &str, title: &str, description: &str, mut schema: Value| {
+        schema["$schema"] = SCHEMA.into();
+        schema["type"] = "object".into();
+        schema["additionalProperties"] = false.into();
+        json!({
+            "name": name, "title": title, "description": description, "inputSchema": schema,
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true}
+        })
+    };
+    let index = json!({"type": "integer", "minimum": 0, "maximum": MAX_PATH_ELEMENT});
+    json!({"tools": [
+        tool(
+            SUMMARY,
+            "Get Project Summary",
+            "Return the active project receipt, metadata, file path, dirty state, instruments, and sound layers.",
+            json!({"properties": {}}),
+        ),
+        tool(
+            INSTRUMENT,
+            "Get Instrument",
+            "Return metadata and supported code fields for an arrangement instrument by ID.",
+            json!({
+                "properties": {
+                    "instrumentId": {"type": "string", "minLength": 1, "maxLength": MAX_INSTRUMENT_ID}
+                },
+                "required": ["instrumentId"]
+            }),
+        ),
+        tool(
+            LIST,
+            "List Score Objects",
+            "List ordered score objects on a layer, optionally filtered by a half-open [start, end) beat range and paginated.",
+            json!({
                 "properties": {
                     "layer": {
                         "type": "object",
@@ -206,21 +277,65 @@ fn tools() -> Value {
                         "properties": {
                             "layerGroupPath": {
                                 "type": "array", "minItems": 1, "maxItems": MAX_PATH_LEN,
-                                "description": "Odd-length path from the project summary.",
-                                "items": {"type": "integer", "minimum": 0, "maximum": MAX_PATH_ELEMENT}
+                                "items": index
                             },
-                            "layerIndex": {"type": "integer", "minimum": 0, "maximum": MAX_PATH_ELEMENT}
+                            "layerIndex": index
                         }
                     },
                     "start": {"type": "number", "minimum": 0},
                     "end": {"type": "number", "exclusiveMinimum": 0},
                     "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE, "default": DEFAULT_PAGE}
-                }
-            },
-            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true}
-        }]
-    })
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE}
+                },
+                "required": ["layer"]
+            }),
+        ),
+        tool(
+            CSD,
+            "Generate Observation-Only CSD",
+            "Generate a disk-profile CSD for the active project when observation-only generation is eligible.",
+            json!({"properties": {}}),
+        ),
+    ]})
+}
+
+fn resources() -> Value {
+    let resources = RESOURCES.map(|[uri, name, title, description, mime]| {
+        json!({
+            "uri": uri, "name": name, "title": title,
+            "description": description, "mimeType": mime
+        })
+    });
+    json!({"resources": resources})
+}
+
+fn resource_read(id: Value, params: Map<String, Value>) -> Action {
+    let uri = params.get("uri").and_then(Value::as_str);
+    let extra = params
+        .iter()
+        .any(|(key, value)| key != "uri" && !(key == "_meta" && value.is_object()));
+    let Some(uri) = uri.filter(|_| !extra) else {
+        return Action::Respond(invalid_parameters(id));
+    };
+    let (uri, query) = match RESOURCES.iter().position(|resource| resource[0] == uri) {
+        Some(0) => (RESOURCES[0][0], Query::ProjectSummary),
+        Some(1) => (RESOURCES[1][0], Query::Csd),
+        Some(2) => (RESOURCES[2][0], Query::Instruments),
+        Some(3) => (RESOURCES[3][0], Query::EngineStatus),
+        _ => {
+            return Action::Respond(error_with_data(
+                id,
+                -32602,
+                &format!("Resource not found: {uri}"),
+                json!({"uri": uri}),
+            ));
+        }
+    };
+    Action::Inspect {
+        id,
+        query,
+        form: Form::Resource(uri),
+    }
 }
 
 fn only_metadata(params: &Map<String, Value>) -> bool {
@@ -229,60 +344,102 @@ fn only_metadata(params: &Map<String, Value>) -> bool {
         .all(|(key, value)| key == "_meta" && value.is_object())
 }
 
-fn tool_call(mut params: Map<String, Value>) -> Option<Query> {
-    let name = params.remove("name")?;
+fn tool_call(id: Value, mut params: Map<String, Value>) -> Action {
+    let name = params.remove("name");
     let arguments = params.remove("arguments");
-    if !only_metadata(&params) {
-        return None;
-    }
-    match name.as_str()? {
-        SUMMARY
-            if arguments
-                .as_ref()
-                .is_none_or(|v| v.as_object().is_some_and(Map::is_empty)) =>
-        {
-            Some(Query::ProjectSummary)
-        }
-        LIST => {
-            let arguments = arguments?;
-            // Serde also accepts positional sequences for structs. Both wire
-            // records are named objects in the Electron and MCP schemas.
-            arguments.as_object()?.get("layer")?.as_object()?;
-            let query: ScoreObjectsQuery = serde_json::from_value(arguments).ok()?;
-            query.valid().then_some(Query::ScoreObjects(query))
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn inspection_response(id: Value, subject: &str, summary: InspectionResult) -> Response {
-    let result = match summary {
-        Ok(data) => {
-            let text = data.to_string();
-            if text.len() <= SUMMARY_LIMIT {
-                json!({
-                    "content": [{"type": "text", "text": text}],
-                    "structuredContent": data
-                })
-            } else {
-                tool_error(&format!("The {subject} exceeds the response limit."))
-            }
-        }
-        Err(message) if message.len() <= SUMMARY_LIMIT => tool_error(&message),
-        Err(_) => tool_error(&format!("The {subject} is unavailable.")),
+    let Some(name) = name
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|_| only_metadata(&params))
+    else {
+        return Action::Respond(invalid_parameters(id));
     };
-    let response = result_bytes(&id, result);
-    if response.len() > RESPONSE_LIMIT {
-        return result_response(
-            &id,
-            tool_error(&format!("The {subject} exceeds the response limit.")),
-        );
+    let none = arguments
+        .as_ref()
+        .is_none_or(|v| v.as_object().is_some_and(Map::is_empty));
+    let query = match name {
+        SUMMARY => none.then_some(Query::ProjectSummary),
+        CSD => none.then_some(Query::Csd),
+        INSTRUMENT => arguments.and_then(instrument_arguments),
+        LIST => arguments.and_then(score_arguments),
+        _ => {
+            let message = format!("Tool {name} not found");
+            return Action::Respond(error_response(id, -32602, &message));
+        }
+    };
+    match query {
+        Some(query) => Action::Inspect {
+            id,
+            query,
+            form: Form::Tool,
+        },
+        // Electron reports bad arguments as a tool error that the model reads.
+        None => {
+            let message = format!("Input validation error: Invalid arguments for tool {name}");
+            let result = json!({"isError": true, "content": [{"type": "text", "text": message}]});
+            Action::Respond(result_response(&id, result))
+        }
     }
-    Response::json("200 OK", response)
 }
 
-fn tool_error(message: &str) -> Value {
-    json!({"isError": true, "content": [{"type": "text", "text": message}]})
+fn instrument_arguments(arguments: Value) -> Option<Query> {
+    let arguments = arguments.as_object()?;
+    let id = arguments.get("instrumentId")?.as_str()?;
+    (arguments.len() == 1 && !id.trim().is_empty() && id.chars().count() <= MAX_INSTRUMENT_ID)
+        .then(|| Query::Instrument(id.to_owned()))
+}
+
+fn score_arguments(arguments: Value) -> Option<Query> {
+    // Serde also accepts positional sequences for structs. Both wire records
+    // are named objects in the Electron and MCP schemas.
+    arguments.as_object()?.get("layer")?.as_object()?;
+    let query: ScoreObjectsQuery = serde_json::from_value(arguments).ok()?;
+    query.valid().then_some(Query::ScoreObjects(query))
+}
+
+pub(super) fn inspection_response(id: Value, form: Form, result: InspectionResult) -> Response {
+    let result = match (form, result) {
+        (Form::Tool, Ok(data)) => json!({
+            "content": [{"type": "text", "text": data.to_string()}],
+            "structuredContent": data
+        }),
+        (Form::Tool, Err(failure)) => {
+            let data = failure_data(&failure);
+            json!({
+                "isError": true,
+                "content": [{"type": "text", "text": data.to_string()}],
+                "structuredContent": data
+            })
+        }
+        (Form::Resource(uri), Ok(data)) => {
+            let csd = uri == RESOURCES[1][0];
+            let text = match data.get("csd").and_then(Value::as_str) {
+                Some(text) if csd => text.to_owned(),
+                _ => data.to_string(),
+            };
+            let mime = if csd {
+                "text/plain"
+            } else {
+                "application/json"
+            };
+            json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]})
+        }
+        (Form::Resource(_), Err(failure)) => {
+            // Electron's split between a bad request and a server fault.
+            let code = match failure.code {
+                "ACCESS_DENIED" | "ENGINE_UNAVAILABLE" | "CANCELLED" | "BUSY"
+                | "OUTPUT_REJECTED" | "RESPONSE_TOO_LARGE" => -32603,
+                _ => -32602,
+            };
+            let message = format!("{}: {}", failure.code, failure.message);
+            return error_with_data(id, code, &message, failure_data(&failure));
+        }
+    };
+    result_response(&id, result)
+}
+
+fn failure_data(failure: &Failure) -> Value {
+    json!({"code": failure.code, "message": failure.message})
 }
 
 fn result_bytes(id: &Value, result: Value) -> Vec<u8> {
@@ -297,5 +454,11 @@ fn result_response(id: &Value, result: Value) -> Response {
 
 fn error_response(id: Value, code: i32, message: &str) -> Response {
     let body = json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
+    Response::json("200 OK", body.to_string().into_bytes())
+}
+
+fn error_with_data(id: Value, code: i32, message: &str, data: Value) -> Response {
+    let error = json!({"code": code, "message": message, "data": data});
+    let body = json!({"jsonrpc": "2.0", "id": id, "error": error});
     Response::json("200 OK", body.to_string().into_bytes())
 }

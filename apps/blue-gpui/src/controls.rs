@@ -1,20 +1,58 @@
-//! Listeners belong to one explicitly selected workbench. A different project
-//! (including replacement in the same native window) requires a fresh Start.
+//! Application-wide OSC and MCP servers. Each command and request goes to the
+//! project that is active when it arrives.
+use crate::settings::{self, Control};
 use crate::workbench::Workbench;
-use blue_host::{mcp, osc};
+use blue_host::{mcp, mcp::inspect, osc};
 use gpui_kit::{component::WindowExt, *};
 use std::{rc::Rc, time::Duration};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+mod key;
+#[cfg(test)]
+pub(crate) use key::{FakeStore, Keys};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Service {
     Osc,
     Mcp,
+}
+
+impl Service {
+    pub(crate) fn usual_port(self) -> u16 {
+        match self {
+            Self::Osc => 8000,
+            Self::Mcp => 8765,
+        }
+    }
+
+    /// Ports below this need privileges.
+    pub(crate) const MINIMUM_PORT: u16 = 1024;
+
+    pub(crate) fn saved(self, cx: &App) -> Control {
+        let all = settings::current(cx);
+        match self {
+            Self::Osc => all.osc,
+            Self::Mcp => all.mcp,
+        }
+    }
+
+    pub(crate) fn preferred_port(self, cx: &App) -> u16 {
+        match self.saved(cx).port {
+            port if port >= Self::MINIMUM_PORT => port,
+            _ => self.usual_port(),
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Status {
     pub port: Option<u16>,
     pub error: Option<String>,
+    /// The credential store is being read or written.
+    pub loading: bool,
+    /// A saved access key cannot be read.
+    pub locked: bool,
+    /// Whether the access key outlives this session, once there is one.
+    pub key_saved: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -34,8 +72,35 @@ struct Services {
     osc_received: usize,
     osc_error: Option<String>,
     mcp_error: Option<String>,
+    /// The key of this session and whether the store holds it.
+    key: Option<(String, bool)>,
+    key_locked: bool,
+    key_busy: bool,
+    /// A rotated key could neither be removed nor marked as refused.
+    old_may_return: bool,
+    compiling: bool,
 }
 impl Global for Services {}
+
+/// Start the servers that are saved as enabled. Failures show in Settings.
+pub(crate) fn start_saved(cx: &mut App) {
+    for service in [Service::Osc, Service::Mcp] {
+        if service.saved(cx).enabled {
+            start(service, service.preferred_port(cx), cx);
+        }
+    }
+}
+
+pub(crate) fn has_target(cx: &App) -> bool {
+    cx.try_global::<Services>()
+        .is_some_and(|services| services.target.is_some())
+}
+
+pub(crate) fn targets_window(window: AnyWindowHandle, cx: &App) -> bool {
+    cx.try_global::<Services>()
+        .and_then(|services| services.target.as_ref())
+        .is_some_and(|target| target.main == window)
+}
 
 pub(crate) fn select(
     owner: WeakEntity<Workbench>,
@@ -44,23 +109,36 @@ pub(crate) fn select(
     cx: &mut App,
 ) {
     let services = cx.default_global::<Services>();
-    if let Some(target) = &mut services.target
-        && target.owner == owner
-    {
-        if target.source != source {
-            target.source = source;
-            if let Some(osc) = &services.osc {
-                osc.discard_pending();
-            }
-        }
-        return;
+    let unchanged = services
+        .target
+        .as_ref()
+        .is_some_and(|target| target.owner == owner && target.source == source);
+    if !unchanged {
+        set_target(
+            Some(Target {
+                owner,
+                main,
+                source,
+            }),
+            cx,
+        );
     }
-    clear(cx);
-    cx.default_global::<Services>().target = Some(Target {
-        owner,
-        main,
-        source,
-    });
+}
+
+/// No project is active.
+pub(crate) fn deselect(cx: &mut App) {
+    if has_target(cx) {
+        set_target(None, cx);
+    }
+}
+
+fn set_target(target: Option<Target>, cx: &mut App) {
+    let services = cx.default_global::<Services>();
+    services.target = target;
+    // Input that arrived for the previous project must not reach the next.
+    if let Some(osc) = &services.osc {
+        osc.discard_pending();
+    }
 }
 
 pub(crate) fn retire(id: EntityId, cx: &mut App) {
@@ -69,18 +147,7 @@ pub(crate) fn retire(id: EntityId, cx: &mut App) {
         .and_then(|s| s.target.as_ref())
         .is_some_and(|target| target.owner.entity_id() == id)
     {
-        clear(cx);
-    }
-}
-
-pub(crate) fn clear(cx: &mut App) {
-    if let Some(current) = cx.try_global::<Services>() {
-        let refresh =
-            current.monitor.is_some() || current.osc_error.is_some() || current.mcp_error.is_some();
-        *cx.global_mut::<Services>() = Services::default();
-        if refresh {
-            cx.refresh_windows();
-        }
+        deselect(cx);
     }
 }
 
@@ -92,15 +159,195 @@ pub(crate) fn status(service: Service, cx: &App) -> Status {
         Service::Osc => Status {
             port: s.osc.as_ref().map(osc::Server::port),
             error: s.osc_error.clone(),
+            ..Status::default()
         },
         Service::Mcp => Status {
             port: s.mcp.as_ref().map(mcp::Server::port),
-            error: s.mcp_error.clone(),
+            error: match (&s.mcp_error, s.old_may_return) {
+                (error, false) => error.clone(),
+                (None, true) => Some(OLD_MAY_RETURN.into()),
+                (Some(error), true) => Some(format!("{error} {OLD_MAY_RETURN}")),
+            },
+            loading: s.key_busy,
+            locked: s.key_locked,
+            key_saved: s.key.as_ref().map(|(_, saved)| *saved),
         },
     }
 }
 
-pub(crate) fn copy_credential(cx: &mut App) -> bool {
+const OLD_MAY_RETURN: &str = "The old key could not be removed or marked as refused. It may be accepted again after a restart.";
+
+fn report(service: Service, error: String, cx: &mut App) {
+    let services = cx.default_global::<Services>();
+    match service {
+        Service::Osc => services.osc_error = Some(error),
+        Service::Mcp => services.mcp_error = Some(error),
+    }
+    cx.refresh_windows();
+}
+
+/// Save the setting and apply it at once.
+pub(crate) fn set_enabled(service: Service, enabled: bool, port: Option<u16>, cx: &mut App) {
+    let saved = settings::save_control(
+        |all| {
+            let control = match service {
+                Service::Osc => &mut all.osc,
+                Service::Mcp => &mut all.mcp,
+            };
+            control.enabled = enabled;
+            if let Some(port) = port {
+                control.port = port;
+            }
+        },
+        cx,
+    );
+    if enabled {
+        start(service, service.preferred_port(cx), cx);
+    } else {
+        stop(service, cx);
+    }
+    if let Err(error) = saved {
+        report(service, error, cx);
+    }
+    cx.refresh_windows();
+}
+
+/// Save the preferred port and move a running server to it.
+pub(crate) fn set_port(service: Service, port: u16, cx: &mut App) {
+    let enabled = service.saved(cx).enabled;
+    let saved = settings::save_control(
+        |all| match service {
+            Service::Osc => all.osc.port = port,
+            Service::Mcp => all.mcp.port = port,
+        },
+        cx,
+    );
+    if enabled {
+        restart(service, port, cx);
+    }
+    if let Err(error) = saved {
+        report(service, error, cx);
+    }
+    cx.refresh_windows();
+}
+
+pub(crate) fn start(service: Service, preferred: u16, cx: &mut App) {
+    let s = cx.default_global::<Services>();
+    match service {
+        Service::Osc if s.osc.is_none() => match osc::Server::start(preferred) {
+            Ok(server) => {
+                s.osc = Some(server);
+                s.osc_error = None;
+            }
+            Err(error) => s.osc_error = Some(error),
+        },
+        // A locked key waits for Retry or Rotate, and keeps its error.
+        Service::Mcp if s.mcp.is_none() && !s.key_locked => {
+            s.mcp_error = None;
+            if let Some((key, _)) = &s.key {
+                match mcp::Server::start(preferred, key) {
+                    Ok(server) => s.mcp = Some(server),
+                    Err(error) => s.mcp_error = Some(error),
+                }
+            } else if !s.key_busy {
+                s.key_busy = true;
+                cx.spawn(async move |cx| {
+                    let found = key::provision(None, cx).await;
+                    cx.update(|cx| install(found, cx));
+                })
+                .detach();
+            }
+        }
+        _ => return,
+    }
+    watch(cx);
+    cx.refresh_windows();
+}
+
+/// The credential store has answered.
+fn install(found: key::Provision, cx: &mut App) {
+    let enabled = Service::Mcp.saved(cx).enabled;
+    let s = cx.default_global::<Services>();
+    s.key_busy = false;
+    match found {
+        key::Provision::Ready { key, saved } => {
+            if s.key.as_ref().is_none_or(|(old, _)| *old != key) {
+                s.mcp = None;
+            }
+            s.key = Some((key, saved));
+            s.old_may_return &= !saved;
+        }
+        // Turned off while reading: the next start reads again.
+        key::Provision::Locked if !enabled => {}
+        key::Provision::Locked => {
+            s.mcp = None;
+            s.key = None;
+            s.key_locked = true;
+            s.mcp_error = Some(
+                "The saved access key is locked or unreadable. Unlock the system credential store and Retry, or rotate the credential to replace it."
+                    .into(),
+            );
+        }
+        key::Provision::Unavailable(error) => s.mcp_error = Some(error),
+    }
+    // The setting may have been turned off while the store was busy.
+    if s.key.is_some() && enabled {
+        start(Service::Mcp, Service::Mcp.preferred_port(cx), cx);
+    }
+    cx.refresh_windows();
+}
+
+/// Read the store again, for a locked key or one that is not saved.
+pub(crate) fn retry(cx: &mut App) {
+    let s = cx.default_global::<Services>();
+    if s.key_busy || s.key.as_ref().is_some_and(|(_, saved)| *saved) {
+        return;
+    }
+    let session = s.key.as_ref().map(|(key, _)| key.clone());
+    s.key_locked = false;
+    s.key_busy = true;
+    s.mcp_error = None;
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let found = key::provision(session, cx).await;
+        cx.update(|cx| install(found, cx));
+    })
+    .detach();
+}
+
+/// Refuse the old key at once, then replace it.
+pub(crate) fn rotate(cx: &mut App) {
+    let s = cx.default_global::<Services>();
+    if s.key_busy {
+        return;
+    }
+    // Dropping the server closes its connections.
+    s.mcp = None;
+    s.mcp_error = None;
+    s.key = None;
+    s.key_locked = false;
+    s.key_busy = true;
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let (next, old_may_return) = key::replace(cx).await;
+        cx.update(|cx| {
+            let unsaved = matches!(next, key::Provision::Ready { saved: false, .. });
+            cx.global_mut::<Services>().old_may_return = old_may_return;
+            install(next, cx);
+            if unsaved && !old_may_return {
+                report(
+                    Service::Mcp,
+                    "The new key could not be saved. The old key stays refused. This key lasts until Blue quits."
+                        .into(),
+                    cx,
+                );
+            }
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn copy_key(cx: &mut App) -> bool {
     let Some(server) = cx.try_global::<Services>().and_then(|s| s.mcp.as_ref()) else {
         return false;
     };
@@ -108,97 +355,75 @@ pub(crate) fn copy_credential(cx: &mut App) -> bool {
     true
 }
 
-pub(crate) fn start(service: Service, preferred: u16, cx: &mut App) {
-    let s = cx.default_global::<Services>();
-    let target = s
-        .target
-        .as_ref()
-        .and_then(|t| t.owner.upgrade())
-        .ok_or_else(|| "Select an editable project first.".to_owned());
-    match service {
-        Service::Osc if s.osc.is_none() => match target.and_then(|_| osc::Server::start(preferred))
-        {
-            Ok(server) => {
-                s.osc = Some(server);
-                s.osc_error = None;
-            }
-            Err(error) => s.osc_error = Some(error),
-        },
-        Service::Mcp if s.mcp.is_none() => match target.and_then(|_| mcp::Server::start(preferred))
-        {
-            Ok(server) => {
-                s.mcp = Some(server);
-                s.mcp_error = None;
-            }
-            Err(error) => s.mcp_error = Some(error),
-        },
-        _ => return,
-    }
-    if s.monitor.is_none() && (s.osc.is_some() || s.mcp.is_some()) {
-        let token = Rc::new(());
-        s.monitor = Some(token.clone());
-        cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(25))
-                    .await;
-                if !cx.update(|cx| poll(&token, cx)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-    cx.refresh_windows();
+pub(crate) fn copy_config(client: mcp::Client, cx: &mut App) -> bool {
+    let Some(server) = cx.try_global::<Services>().and_then(|s| s.mcp.as_ref()) else {
+        return false;
+    };
+    let text = client.config(server.port(), server.credential());
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    true
 }
 
-pub(crate) fn restart_osc(preferred: u16, cx: &mut App) -> bool {
-    restart_osc_with(preferred, cx, osc::Server::start)
+fn restart(service: Service, preferred: u16, cx: &mut App) {
+    match service {
+        Service::Osc => restart_osc_with(preferred, cx, osc::Server::start),
+        Service::Mcp => {
+            let s = cx.default_global::<Services>();
+            match (&s.mcp, &s.key) {
+                (Some(current), Some((key, _))) if current.port() != preferred => {
+                    let active = current.port();
+                    // Bind first so a failed restart cannot stop the listener.
+                    // Never move from one fallback port to another.
+                    match mcp::Server::start(preferred, key) {
+                        Ok(server) if preferred == 0 || server.port() == preferred => {
+                            s.mcp = Some(server);
+                            s.mcp_error = None;
+                        }
+                        Ok(_) => s.mcp_error = Some(still_busy(preferred, active)),
+                        Err(error) => s.mcp_error = Some(error),
+                    }
+                    cx.refresh_windows();
+                }
+                (Some(_), _) => s.mcp_error = None,
+                (None, _) => start(service, preferred, cx),
+            }
+        }
+    }
 }
 
 fn restart_osc_with(
     preferred: u16,
     cx: &mut App,
     bind: impl FnOnce(u16) -> Result<osc::Server, String>,
-) -> bool {
+) {
     let s = cx.default_global::<Services>();
     let Some(current) = &s.osc else {
-        return false;
+        return start(Service::Osc, preferred, cx);
     };
-    if s.target
-        .as_ref()
-        .and_then(|target| target.owner.upgrade())
-        .is_none()
-    {
-        clear(cx);
-        return false;
-    }
-    let result = if preferred == current.port() {
+    let active = current.port();
+    if preferred == active {
         current.discard_pending();
-        let _ = current.take_diagnostic();
-        Ok(None)
+        s.osc_error = None;
     } else {
         // Bind first so a failed restart cannot stop the running listener.
-        bind(preferred).map(Some)
-    };
-    let success = match result {
-        Ok(replacement) => {
-            if let Some(server) = replacement {
-                s.osc = Some(server);
+        // Never move from one fallback port to another.
+        match bind(preferred) {
+            Ok(replacement) if preferred == 0 || replacement.port() == preferred => {
+                s.osc = Some(replacement);
+                s.osc_error = None;
             }
-            s.osc_error = None;
-            true
+            Ok(_) => s.osc_error = Some(still_busy(preferred, active)),
+            Err(error) => s.osc_error = Some(error),
         }
-        Err(error) => {
-            s.osc_error = Some(error);
-            false
-        }
-    };
+    }
     cx.refresh_windows();
-    success
 }
 
-pub(crate) fn stop(service: Service, cx: &mut App) {
+fn still_busy(preferred: u16, active: u16) -> String {
+    format!("Port {preferred} is busy. Still listening on port {active}.")
+}
+
+fn stop(service: Service, cx: &mut App) {
     let s = cx.default_global::<Services>();
     match service {
         Service::Osc => {
@@ -208,12 +433,54 @@ pub(crate) fn stop(service: Service, cx: &mut App) {
         Service::Mcp => {
             s.mcp = None;
             s.mcp_error = None;
+            // Turning MCP on again reads a locked store again.
+            s.key_locked = false;
         }
     }
     if s.osc.is_none() && s.mcp.is_none() {
         s.monitor = None;
     }
     cx.refresh_windows();
+}
+
+/// Poll the running servers.
+fn watch(cx: &mut App) {
+    let s = cx.global_mut::<Services>();
+    if s.monitor.is_some() || (s.osc.is_none() && s.mcp.is_none()) {
+        return;
+    }
+    let token = Rc::new(());
+    s.monitor = Some(token.clone());
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+            if !cx.update(|cx| poll(&token, cx)) {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// The active project, after dropping one that has been replaced or closed.
+fn active_target(cx: &mut App) -> Option<(Target, Entity<Workbench>)> {
+    let target = cx.try_global::<Services>()?.target.clone()?;
+    let owner = target.owner.upgrade();
+    let shown = owner.as_ref().is_some_and(|owner| {
+        target
+            .main
+            .update(cx, |_, window, cx| {
+                crate::window_content_id(window, cx) == Some(owner.entity_id())
+            })
+            .unwrap_or(false)
+    });
+    if !shown {
+        deselect(cx);
+        return None;
+    }
+    Some((target, owner?))
 }
 
 fn poll(token: &Rc<()>, cx: &mut App) -> bool {
@@ -225,68 +492,101 @@ fn poll(token: &Rc<()>, cx: &mut App) -> bool {
     {
         return false;
     }
-    let Some(target) = s.target.clone() else {
-        return false;
-    };
-    let Some(owner) = target.owner.upgrade() else {
-        clear(cx);
-        return false;
-    };
+    let active = active_target(cx);
+    let s = cx.global::<Services>();
     let request = s.mcp.as_ref().and_then(mcp::Server::next_request);
+    // Without a project the command is read and dropped.
     let command = s.osc.as_ref().and_then(osc::Server::next_command);
     if let Some(error) = s.osc.as_ref().and_then(osc::Server::take_diagnostic)
         && s.osc_error.as_ref() != Some(&error)
     {
-        cx.global_mut::<Services>().osc_error = Some(error);
-        cx.refresh_windows();
-    }
-    if request.is_none() && command.is_none() {
-        return true;
+        report(Service::Osc, error, cx);
     }
     #[cfg(test)]
     if command.is_some() {
         cx.global_mut::<Services>().osc_received += 1;
     }
-    // A modal in another window can still own an uncommitted operation.
-    let allow_command = command.is_some() && {
+    if let Some(request) = request {
+        answer(request, active.as_ref().map(|(_, owner)| owner), cx);
+    }
+    if let Some(command) = command
+        && let Some((target, owner)) = active
+    {
+        // A modal in another window can still own an uncommitted operation.
         let frames = owner.read(cx).control_frames();
-        (target.source == target.main || frames.contains(&target.source))
+        let allowed = (target.source == target.main || frames.contains(&target.source))
             && frames.iter().all(|handle| {
                 handle
                     .update(cx, |_, window, cx| {
                         // Stop also ends an action waiting for permission.
-                        let stops_prompt = matches!(command, Some(osc::Command::ScoreStop))
+                        let stops_prompt = matches!(command, osc::Command::ScoreStop)
                             && owner.read(cx).script_prompt_open(cx);
                         (stops_prompt || !window.has_active_dialog(cx))
                             && owner.read(cx).owns_control_frame(window, cx)
                     })
                     .unwrap_or(false)
-            })
-    };
-    let valid = target
-        .main
-        .update(cx, |_, window, cx| {
-            if crate::window_content_id(window, cx) != Some(owner.entity_id()) {
-                return false;
-            }
-            if let Some(request) = request {
-                let workbench = owner.read(cx);
-                let response = match request.query() {
-                    mcp::Query::ProjectSummary => workbench.control_summary(cx),
-                    mcp::Query::ScoreObjects(query) => workbench.control_score_objects(query, cx),
-                };
-                request.respond(response);
-            }
-            if allow_command && let Some(command) = command {
+            });
+        if allowed {
+            let _ = target.main.update(cx, |_, window, cx| {
                 owner.update(cx, |view, cx| view.osc_command(command, window, cx));
-            }
-            true
-        })
-        .unwrap_or(false);
-    if !valid {
-        retire(owner.entity_id(), cx);
+            });
+        }
     }
-    valid
+    true
+}
+
+/// Answer from committed data only. Reads never ask for permission.
+fn answer(request: mcp::Request, owner: Option<&Entity<Workbench>>, cx: &mut App) {
+    let Some(owner) = owner else {
+        let result = match request.query() {
+            mcp::Query::EngineStatus => Ok(inspect::engine_status(false, "stopped", None)),
+            _ => Err(inspect::no_project()),
+        };
+        return request.respond(result);
+    };
+    if *request.query() == mcp::Query::Csd {
+        return generate_csd(request, owner, cx);
+    }
+    let result = owner.read(cx).control_inspect(request.query(), cx);
+    request.respond(result);
+}
+
+fn generate_csd(request: mcp::Request, owner: &Entity<Workbench>, cx: &mut App) {
+    // One compile at a time, however many clients ask.
+    if cx.global::<Services>().compiling {
+        return request.respond(Err(mcp::Failure::new(
+            "BUSY",
+            "A CSD is already being generated. Try again.",
+        )));
+    }
+    let Some((document, receipt)) = owner.read(cx).control_document(cx) else {
+        return request.respond(Err(inspect::no_project()));
+    };
+    cx.global_mut::<Services>().compiling = true;
+    let compile = cx
+        .background_executor()
+        .spawn(async move { inspect::csd(&document) });
+    let owner = owner.downgrade();
+    cx.spawn(async move |cx| {
+        let csd = compile.await;
+        cx.update(|cx| {
+            cx.global_mut::<Services>().compiling = false;
+            let current = active_target(cx).is_some_and(|(_, active)| {
+                Some(&active) == owner.upgrade().as_ref()
+                    && active.read(cx).control_document(cx).map(|found| found.1)
+                        == Some(receipt.clone())
+            });
+            request.respond(if current {
+                csd.and_then(|csd| inspect::csd_result(receipt, csd))
+            } else {
+                Err(mcp::Failure::new(
+                    "CONFLICT",
+                    "The active project changed while generating the CSD. Reread the current project receipt and retry.",
+                ))
+            });
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]

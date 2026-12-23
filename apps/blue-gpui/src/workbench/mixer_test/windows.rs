@@ -72,8 +72,8 @@ pub(super) fn double_click(view: &mut VisualTestContext, selector: &'static str)
 }
 
 #[gpui::test]
-fn focusing_another_projects_effect_retires_the_selected_listener(cx: &mut TestAppContext) {
-    use crate::controls::{Service, start, status};
+fn focusing_another_projects_effect_moves_control_to_it(cx: &mut TestAppContext) {
+    use crate::controls::{Service, start, status, targets_window};
     let (_dir, shell, project, mut main) = setup(cx);
     let pre = mixer(cx, &project).channels[2].pre[0].id.clone();
     menu(&mut main, PRE_GAIN);
@@ -90,7 +90,11 @@ fn focusing_another_projects_effect_retires_the_selected_listener(cx: &mut TestA
     });
     child.update(|window, _| window.activate_window());
     child.run_until_parked();
-    cx.read(|cx| assert!(status(Service::Osc, cx).port.is_none()));
+    let first = main.update(|window, _| window.window_handle());
+    cx.read(|cx| {
+        assert!(status(Service::Osc, cx).port.is_some());
+        assert!(targets_window(first, cx));
+    });
 }
 
 #[gpui::test]

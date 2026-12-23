@@ -138,21 +138,16 @@ fn apply_persists_for_future_clean_projects_only(cx: &mut TestAppContext) {
 fn service_port_validation_matches_the_bind_ranges() {
     use super::controls::preferred_port;
 
-    assert_eq!(preferred_port(Service::Osc, "1"), Some(1));
-    assert_eq!(preferred_port(Service::Mcp, "1023"), None);
-    assert_eq!(preferred_port(Service::Mcp, " 1024 "), Some(1024));
-    for service in [Service::Osc, Service::Mcp] {
-        assert_eq!(preferred_port(service, "65535"), Some(65535));
-        for invalid in ["", "0", "65536", "+1024", "1024.0", "1 024", "１２３４"] {
-            assert_eq!(preferred_port(service, invalid), None, "{invalid:?}");
-        }
+    assert_eq!(preferred_port("1023"), None);
+    assert_eq!(preferred_port(" 1024 "), Some(1024));
+    assert_eq!(preferred_port("65535"), Some(65535));
+    for invalid in ["", "0", "65536", "+1024", "1024.0", "1 024", "１２３４"] {
+        assert_eq!(preferred_port(invalid), None, "{invalid:?}");
     }
 }
 
 #[gpui::test]
-fn service_fields_and_disabled_actions_do_not_create_a_saved_settings_draft(
-    cx: &mut TestAppContext,
-) {
+fn service_fields_reject_invalid_ports_without_changing_settings(cx: &mut TestAppContext) {
     crate::test_support::init(cx);
     let saved = cx.read(current);
     let (mut view, settings) = open(cx);
@@ -165,15 +160,16 @@ fn service_fields_and_disabled_actions_do_not_create_a_saved_settings_draft(
         view.update(|window, cx| {
             let field = settings.read(cx).controls.field(service).clone();
             assert_eq!(field.read(cx).value().as_ref(), default);
-            super::reset_input(&field, "0", window, cx);
+            super::reset_input(&field, "1023", window, cx);
         });
         view.run_until_parked();
         assert!(view.debug_bounds("settings-control-invalid-port").is_some());
-        click(&mut view, "settings-control-start");
+        click(&mut view, "settings-control-apply-port");
         cx.read(|cx| {
             assert!(status(service, cx).port.is_none());
             assert!(status(service, cx).error.is_none());
             assert_eq!(settings.read(cx).draft(cx), saved);
+            assert_eq!(current(cx), saved);
         });
     }
 
@@ -182,6 +178,70 @@ fn service_fields_and_disabled_actions_do_not_create_a_saved_settings_draft(
     view.run_until_parked();
     assert!(cx.read(|cx| cx.windows().is_empty()));
     assert_eq!(cx.read(current), saved);
+}
+
+#[gpui::test]
+fn enabling_a_service_applies_at_once_and_copies_a_client_configuration(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    view.simulate_resize(size(px(1100.), px(2000.)));
+    click(&mut view, "settings-mcp");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    view.update(|window, cx| {
+        let field = settings.read(cx).controls.field(Service::Mcp).clone();
+        super::reset_input(&field, &port.to_string(), window, cx);
+    });
+    view.run_until_parked();
+
+    click(&mut view, "settings-control-enabled");
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(status(Service::Mcp, cx).port, Some(port));
+        assert!(current(cx).mcp.enabled);
+        assert_eq!(settings.read(cx).draft(cx), current(cx));
+    });
+    assert!(view.debug_bounds("settings-control-fallback").is_none());
+    click(&mut view, "settings-copy-config");
+    let copied = cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert!(copied.contains(&format!("http://127.0.0.1:{port}/mcp")));
+    assert!(copied.contains("Bearer "));
+    assert!(view.debug_bounds("settings-copied").is_some());
+
+    assert!(view.debug_bounds("settings-client-target").is_some());
+    view.update(|_, cx| {
+        settings.update(cx, |settings, cx| {
+            settings.choose_client(blue_host::mcp::Client::Codex, cx)
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "settings-copy-config");
+    let copied = cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert!(copied.contains("bearer_token_env_var"));
+
+    // A port that was typed and not applied stays unsaved on the way off.
+    view.update(|window, cx| {
+        let field = settings.read(cx).controls.field(Service::Mcp).clone();
+        super::reset_input(&field, "2000", window, cx);
+    });
+    view.run_until_parked();
+    click(&mut view, "settings-control-enabled");
+    cx.read(|cx| {
+        assert_eq!(status(Service::Mcp, cx).port, None);
+        assert!(!current(cx).mcp.enabled);
+        assert_eq!(current(cx).mcp.port, port);
+    });
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains(&port.to_string())
+    );
 }
 
 #[gpui::test]

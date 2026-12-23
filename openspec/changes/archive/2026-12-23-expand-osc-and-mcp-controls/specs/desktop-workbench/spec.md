@@ -30,7 +30,12 @@ The desktop SHALL offer an OSC setting that is off by default, applies to the wh
 
 #### Scenario: Port not available at start
 
-- **WHEN** the OSC port cannot be opened
+- **WHEN** the preferred OSC port is taken
+- **THEN** the application starts normally, OSC uses the next free port and the settings show the port that senders must use
+
+#### Scenario: No port available
+
+- **WHEN** no OSC port can be opened
 - **THEN** the application starts normally and the settings show the error
 
 ### Requirement: MCP setting
@@ -63,7 +68,7 @@ The desktop SHALL keep the MCP access key in the operating system's credential s
 
 #### Scenario: Locked credential store
 
-- **WHEN** the saved key cannot be read
+- **WHEN** the settings record a saved key and it cannot be read
 - **THEN** MCP stays stopped, the key is not replaced and the settings offer Retry and Rotate
 
 #### Scenario: Rotate

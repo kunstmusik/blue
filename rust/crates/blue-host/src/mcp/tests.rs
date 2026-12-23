@@ -1,11 +1,15 @@
 use super::*;
 use serde_json::json;
 use std::io::{Read, Write};
-use std::net::Shutdown;
+use std::net::{Shutdown, TcpListener};
 
 const PING: &str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
 const SUMMARY: &str =
     r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_project_summary"}}"#;
+
+fn start() -> Server {
+    Server::start(0, &new_credential().unwrap()).unwrap()
+}
 
 fn connect(server: &Server) -> TcpStream {
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
@@ -69,14 +73,17 @@ fn next_request(server: &Server) -> Request {
 
 #[test]
 fn negotiates_lists_and_returns_a_read_only_summary() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     let init = parse(rpc(
         &server,
         r#"{"jsonrpc":"2.0","id":"setup","method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
     ));
     assert_eq!(init["id"], "setup");
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(init["result"]["capabilities"], json!({"tools": {}}));
+    assert_eq!(
+        init["result"]["capabilities"],
+        json!({"resources": {}, "tools": {}})
+    );
     let notification = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
     assert_eq!(rpc(&server, notification), (202, String::new()));
     assert_eq!(parse(rpc(&server, PING))["result"], json!({}));
@@ -84,11 +91,12 @@ fn negotiates_lists_and_returns_a_read_only_summary() {
     let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
     let result = parse(rpc(&server, list));
     let tools = result["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
-    assert_eq!(tools[1]["name"], "list_score_objects");
-    assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
-    assert_eq!(tools[0]["name"], "get_project_summary");
-    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools.len(), 4);
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["annotations"]["readOnlyHint"] == true)
+    );
     assert!(server.next_request().is_none());
 
     let socket = send(&server, &headers(&server, "POST", "/mcp", SUMMARY), SUMMARY);
@@ -105,7 +113,7 @@ fn negotiates_lists_and_returns_a_read_only_summary() {
 
 #[test]
 fn validates_address_origin_and_bearer_before_dispatch() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     let valid = headers(&server, "POST", "/mcp", SUMMARY);
     for (header, status) in [
         (valid.replace("127.0.0.1", "untrusted.invalid"), 403),
@@ -137,7 +145,7 @@ fn validates_address_origin_and_bearer_before_dispatch() {
 
 #[test]
 fn rejects_unsafe_framing_and_unavailable_endpoints() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     let valid = headers(&server, "POST", "/mcp", PING);
     for (header, status) in [
         (valid.replace("POST", "GET"), 405),
@@ -185,7 +193,7 @@ fn rejects_unsafe_framing_and_unavailable_endpoints() {
 
 #[test]
 fn malformed_messages_and_write_tools_never_reach_the_host() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     for (body, code) in [
         ("{", -32700),
         ("[]", -32600),
@@ -193,20 +201,41 @@ fn malformed_messages_and_write_tools_never_reach_the_host() {
         (r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, -32600),
         (r#"{"jsonrpc":"2.0","id":9,"id":8,"method":"ping"}"#, -32600),
         (
-            r#"{"jsonrpc":"2.0","id":4,"method":"resources/read"}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"resources/write"}"#,
             -32601,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":4,"method":"resources/read"}"#,
+            -32602,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"file:///etc/passwd"}}"#,
+            -32602,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"blue://project/summary","path":"other.blue"}}"#,
+            -32602,
         ),
         (
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"render_to_disk"}}"#,
             -32602,
         ),
-        (
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_project_summary","arguments":{"path":"anything"}}}"#,
-            -32602,
-        ),
     ] {
         let response = parse(rpc(&server, body));
         assert_eq!(response["error"]["code"], code);
+        assert!(server.next_request().is_none());
+    }
+    for arguments in [
+        r#""get_project_summary","arguments":{"path":"anything"}"#,
+        r#""generate_csd","arguments":{"path":"anything"}"#,
+        r#""get_instrument","arguments":{}"#,
+        r#""get_instrument","arguments":{"instrumentId":" "}"#,
+        r#""get_instrument","arguments":{"instrumentId":"1","path":"a"}"#,
+    ] {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":{arguments}}}}}"#
+        );
+        assert_eq!(parse(rpc(&server, &body))["result"]["isError"], true);
         assert!(server.next_request().is_none());
     }
     let notification = r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#;
@@ -227,7 +256,7 @@ fn a_full_summary_queue_rejects_only_the_competing_request() {
     .unwrap();
     assert_eq!(
         request_project(&send, Query::ProjectSummary, expires, &stop).unwrap_err(),
-        "The project summary is busy. Try again."
+        Failure::new("BUSY", "The project summary is busy. Try again.")
     );
     pending
         .recv()
@@ -245,36 +274,108 @@ fn a_full_summary_queue_rejects_only_the_competing_request() {
 }
 
 #[test]
-fn reports_unavailable_oversized_and_expired_summaries() {
-    let server = Server::start(0).unwrap();
-    for (value, message) in [
-        (Err("No active project.".into()), "No active project."),
-        (
-            Ok(json!({"title": "a".repeat(70 * 1024)})),
-            "The project summary exceeds the response limit.",
-        ),
-    ] {
-        let socket = send(&server, &headers(&server, "POST", "/mcp", SUMMARY), SUMMARY);
-        next_request(&server).respond(value);
-        let result = &parse(receive(socket))["result"];
-        assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], message);
-    }
+fn reports_unavailable_and_expired_summaries() {
+    let server = start();
+    let socket = send(&server, &headers(&server, "POST", "/mcp", SUMMARY), SUMMARY);
+    next_request(&server).respond(Err(inspect::no_project()));
+    let result = &parse(receive(socket))["result"];
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["structuredContent"]["code"], "NO_ACTIVE_PROJECT");
+    assert_eq!(
+        result["content"][0]["text"],
+        result["structuredContent"].to_string()
+    );
     let socket = send(&server, &headers(&server, "POST", "/mcp", SUMMARY), SUMMARY);
     let result = &parse(receive(socket))["result"];
     assert_eq!(result["isError"], true);
     assert_eq!(
-        result["content"][0]["text"],
-        "The project summary request expired."
+        result["structuredContent"],
+        json!({"code": "CANCELLED", "message": "The project summary request expired."})
     );
     assert!(server.next_request().is_none());
 }
 
 #[test]
+fn a_taken_port_falls_back_on_loopback() {
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let server = Server::start(port, &new_credential().unwrap()).unwrap();
+    assert!(server.port() > port && server.port() < port.saturating_add(PORT_ATTEMPTS));
+    assert_eq!(rpc(&server, PING).0, 200);
+    let address = bind(0).unwrap().local_addr().unwrap();
+    assert!(address.ip().is_loopback());
+}
+
+#[test]
+fn only_a_complete_access_key_starts_a_server() {
+    for key in ["", "abc", &"A".repeat(64), &"g".repeat(64), &"a".repeat(65)] {
+        assert!(Server::start(0, key).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn a_project_that_needs_a_runtime_fails_without_running_it() {
+    let marker = std::env::temp_dir().join(format!("blue-mcp-ran-{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let sine = include_str!("../../../../fixtures/sine.blue");
+    let object = |kind: &str, content: &str| {
+        sine.replace("blue.soundObject.GenericScore", kind)
+            .replace("<score>i1 0 2 440 0.2</score>", content)
+    };
+    let command = format!("touch {}", marker.display());
+    let script = format!("open('{}', 'w')", marker.display());
+    for xml in [
+        object(
+            "blue.soundObject.External",
+            &format!("<text>i1 0 1</text><commandLine>{command}</commandLine>"),
+        ),
+        object(
+            "blue.soundObject.PythonObject",
+            &format!("<pythonCode>{script}</pythonCode>"),
+        ),
+        object(
+            "blue.soundObject.JavaScriptObject",
+            "<javaScriptCode>score = ''</javaScriptCode>",
+        ),
+    ] {
+        let mut document = blue_data::project::ProjectDocument::default();
+        let report = document.load_xml(&xml, "script.blue", "script");
+        assert!(report.ok, "{:?}", report.diagnostics);
+        let failure = inspect::csd(&document).unwrap_err();
+        assert_eq!(failure.code, "EXECUTION_REQUIRED", "{}", failure.message);
+        assert!(!marker.exists());
+    }
+}
+
+#[test]
+fn a_project_with_audio_says_that_the_files_are_not_read() {
+    let file = include_str!("../../../../fixtures/sine.blue")
+        .replace(
+            "blue.soundObject.GenericScore",
+            "blue.soundObject.AudioFile",
+        )
+        .replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<soundFileName>private-take.wav</soundFileName>",
+        );
+    let clip = include_str!("../../../../fixtures/scheduled-track-media.blue");
+    for xml in [file.as_str(), clip] {
+        let mut document = blue_data::project::ProjectDocument::default();
+        let report = document.load_xml(xml, "audio.blue", "audio");
+        assert!(report.ok, "{:?}", report.diagnostics);
+        let failure = inspect::csd(&document).unwrap_err();
+        assert_eq!(failure.code, "UNSUPPORTED_CONTENT");
+        assert_eq!(
+            failure.message,
+            "The CSD needs audio files, and this tool does not read them."
+        );
+    }
+}
+
+#[test]
 fn stop_releases_the_port_and_revokes_inflight_requests_and_credentials() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     let port = server.port();
-    assert!(Server::start(port).is_err());
     let credential = server.credential().to_owned();
     assert_eq!(credential.len(), 64);
     assert!(credential.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -287,7 +388,12 @@ fn stop_releases_the_port_and_revokes_inflight_requests_and_credentials() {
     socket.read_to_end(&mut contents).unwrap();
     assert!(contents.is_empty());
 
-    let restarted = Server::start(port).unwrap();
+    // The same port and key work again. A new key refuses the old one.
+    let restarted = Server::start(port, &credential).unwrap();
+    assert_eq!(restarted.port(), port);
+    assert_eq!(rpc(&restarted, PING).0, 200);
+    drop(restarted);
+    let restarted = start();
     assert_ne!(restarted.credential(), credential);
     let stale =
         headers(&restarted, "POST", "/mcp", PING).replace(restarted.credential(), &credential);
@@ -297,7 +403,7 @@ fn stop_releases_the_port_and_revokes_inflight_requests_and_credentials() {
 
 #[test]
 fn a_partial_body_does_not_keep_the_worker_alive_on_stop() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     let mut socket = connect(&server);
     let header = headers(&server, "POST", "/mcp", PING);
     socket
@@ -311,7 +417,7 @@ fn a_partial_body_does_not_keep_the_worker_alive_on_stop() {
 
 #[test]
 fn a_second_client_finishes_while_the_first_request_is_incomplete() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     let header = headers(&server, "POST", "/mcp", PING);
     let mut stalled = send(&server, &header, &PING[..1]);
 
@@ -322,7 +428,7 @@ fn a_second_client_finishes_while_the_first_request_is_incomplete() {
 
 #[test]
 fn a_released_worker_admits_the_next_client_and_stop_cancels_the_rest() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     let header = headers(&server, "POST", "/mcp", SUMMARY);
     let mut active = Vec::new();
     for _ in 0..CONNECTION_WORKERS {
@@ -353,7 +459,7 @@ fn a_released_worker_admits_the_next_client_and_stop_cancels_the_rest() {
 #[ignore = "loopback timing measurement"]
 fn measure_partial_body_and_stop_latency() {
     for _ in 0..5 {
-        let server = Server::start(0).unwrap();
+        let server = start();
         let header = headers(&server, "POST", "/mcp", PING);
 
         let started = Instant::now();
@@ -380,7 +486,7 @@ fn measure_partial_body_and_stop_latency() {
 
 #[test]
 fn score_objects_dispatches_a_bounded_metadata_request() {
-    let server = Server::start(0).unwrap();
+    let server = start();
     let layer = json!({"layerGroupPath": [0, 1, 2], "layerIndex": 3});
     let call = |arguments| {
         json!({
@@ -407,7 +513,7 @@ fn score_objects_dispatches_a_bounded_metadata_request() {
         json!({"layer": layer, "includeText": true}),
         json!({"layer": layer, "projectPath": "other.blue"}),
     ] {
-        assert_eq!(parse(rpc(&server, &call(bad)))["error"]["code"], -32602);
+        assert_eq!(parse(rpc(&server, &call(bad)))["result"]["isError"], true);
         assert!(server.next_request().is_none());
     }
 

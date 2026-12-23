@@ -31,11 +31,11 @@ The MCP server SHALL use the next free port within a bounded range when its pref
 #### Scenario: Preferred port taken
 
 - **WHEN** another program uses the preferred port
-- **THEN** the server listens on another port and reports it
+- **THEN** the server listens on another port, reports it and warns that clients set up for the preferred port send their key to that program
 
 ### Requirement: OSC from other computers
 
-While the OSC setting is on, the host SHALL accept OSC transport and Blue Live messages from any IPv4 interface and MUST NOT offer project data or edits through OSC.
+While the OSC setting is on, the host SHALL accept OSC transport and Blue Live messages from any IPv4 interface and MUST NOT offer project data or edits through OSC other than moving the saved start position with the rewind and marker messages. A message MUST act on the project only as the matching transport button does.
 
 #### Scenario: Message from another computer
 

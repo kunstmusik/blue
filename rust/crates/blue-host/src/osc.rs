@@ -1,4 +1,5 @@
-//! Opt-in IPv4 loopback OSC input. The caller owns project routing and polling.
+//! Opt-in IPv4 OSC input from any interface, without a password. The caller
+//! owns project routing and polling. Commands carry no project data.
 mod packet;
 #[cfg(test)]
 mod tests;
@@ -8,10 +9,15 @@ use std::{
     collections::VecDeque,
     io::{self, ErrorKind},
     net::{Ipv4Addr, UdpSocket},
+    time::{Duration, Instant},
 };
 
 const READ_BUDGET: usize = 8;
 const BIND_ATTEMPTS: u16 = 32;
+// Enough for the queue of an ordinary sender. A flood can fill a large receive
+// buffer beyond this.
+const DRAIN_LIMIT: usize = 4096;
+const DIAGNOSTIC_INTERVAL: Duration = Duration::from_secs(1);
 // Receive an entire IPv4 UDP datagram on each platform before applying our packet limit.
 const UDP_BUFFER_SIZE: usize = 65_536;
 
@@ -47,7 +53,7 @@ struct Inbox {
     buffer: Box<[u8]>,
     commands: VecDeque<Command>,
     diagnostic: Option<String>,
-    discarding: bool,
+    reported: Option<Instant>,
 }
 
 /// Owns the socket and commands from at most one decoded packet. Dropping the
@@ -75,7 +81,7 @@ impl Server {
                 buffer: vec![0; UDP_BUFFER_SIZE].into_boxed_slice(),
                 commands: VecDeque::new(),
                 diagnostic: None,
-                discarding: false,
+                reported: None,
             }),
         })
     }
@@ -94,7 +100,7 @@ impl Server {
 
         for _ in 0..READ_BUDGET {
             match self.socket.recv_from(&mut inbox.buffer) {
-                Ok((size, sender)) if sender.ip().is_loopback() && !inbox.discarding => {
+                Ok((size, _)) => {
                     match packet::decode(&inbox.buffer[..size]) {
                         Ok(commands) => inbox.commands = commands,
                         Err(diagnostic) => inbox.diagnostic = Some(diagnostic.into()),
@@ -103,12 +109,8 @@ impl Server {
                         return Some(command);
                     }
                 }
-                Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    inbox.discarding = false;
-                    break;
-                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) => {
                     inbox.diagnostic = Some(format!("Could not receive OSC: {error}"));
                     break;
@@ -119,18 +121,33 @@ impl Server {
     }
 
     /// Invalidate both decoded commands and unread datagrams on a project
-    /// change. If input keeps arriving, discard through the next idle read.
+    /// change. The drain is bounded, so steady input cannot hold it.
     pub fn discard_pending(&self) {
-        {
-            let mut inbox = self.inbox.borrow_mut();
-            inbox.commands.clear();
-            inbox.discarding = true;
+        let mut inbox = self.inbox.borrow_mut();
+        inbox.commands.clear();
+        inbox.diagnostic = None;
+        for _ in 0..DRAIN_LIMIT {
+            match self.socket.recv_from(&mut inbox.buffer) {
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                _ => {}
+            }
         }
-        let _ = self.next_command();
     }
 
+    /// The last problem, at most once a second however often it happens.
     pub fn take_diagnostic(&self) -> Option<String> {
-        self.inbox.borrow_mut().diagnostic.take()
+        let mut inbox = self.inbox.borrow_mut();
+        if inbox
+            .reported
+            .is_some_and(|at| at.elapsed() < DIAGNOSTIC_INTERVAL)
+        {
+            return None;
+        }
+        let diagnostic = inbox.diagnostic.take();
+        if diagnostic.is_some() {
+            inbox.reported = Some(Instant::now());
+        }
+        diagnostic
     }
 }
 
@@ -138,7 +155,7 @@ fn bind(preferred: u16) -> io::Result<UdpSocket> {
     let last = preferred.saturating_add(BIND_ATTEMPTS - 1);
     let mut port = preferred;
     loop {
-        match UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
+        match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
             Err(error) if error.kind() == ErrorKind::AddrInUse && port < last => port += 1,
             result => return result,
         }

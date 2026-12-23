@@ -1627,3 +1627,17 @@ Limits: Machine code, External objects, the snippet editor and read-only generat
 Two rounds of independent Opus 5.6 review found an empty `blueProjectDir` for examples and imports, a Global Score menu without Blue Opcodes, missing editors and a size check that ran late. All were fixed. The last round found two gaps in the design text, which were corrected.
 
 `pnpm rust:ui:verify` passed 1,512 tests with 104 ignored. `pnpm rust:verify` passed 1,228 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. The opt-in Java tests and `pnpm test:governance` passed. `serde_json` now uses its `raw_value` feature. No dependency, asset or C++ source changed.
+
+## OSC and MCP settings
+
+`expand-osc-and-mcp-controls` makes OSC and MCP application settings. Both are off by default, are saved, and start with the application while they are on. Each command and request goes to the project that is active when it arrives. OSC accepts other computers. MCP stays on this computer. This replaces the session-only controls of [Phase 126](#phase-126-local-controls).
+
+The MCP access key is kept in the system credential store through GPUI, off the UI thread, and never in the settings file. The settings file records only whether a key was saved or withdrawn. Rotate refuses the old key at once and after a restart. When a key cannot be read, saved or withdrawn, the settings say so and offer Retry.
+
+The OSC and MCP pages were compared with `OscSettings.tsx` and `McpSettings.tsx` at `fff17d9bf`, off and on a fallback port (Electron components in Chromium at 900 by 1000, GPUI in a 900 by 1000 window, dark theme, 100% zoom). Order, labels, port descriptions, status card, message table and client list match. Intentional differences: GPUI has an Enable OSC setting and Apply Port, applies the switch at once, places help below a field, writes the warnings without a box, warns that a program on the busy port may receive the access key, and has no Access Mode, because `add-mcp-editing-and-playback` asks in a prompt instead.
+
+Limits: the real Keychain, Secret Service and Windows credential store were never used, and nothing ran on Linux or Windows. Each OSC rewind or marker message is one undo step. A second running copy of Blue keeps the old key after Rotate.
+
+Two rounds of independent Opus 5.6 security review found no critical or high problem. They found a repeated Rotate that wrongly reported success, unclear network and fallback warnings, a port that moved on every Apply, OSC that could stay silent after a project switch, and tests that could fail on Linux or under load. All were fixed or documented. The primary agent fixed the four small findings of the last round, and those fixes were not reviewed again.
+
+`pnpm rust:ui:verify` passed 1,525 tests with 104 ignored. `pnpm rust:verify` passed 1,236 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed.

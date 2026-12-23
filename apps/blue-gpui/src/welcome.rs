@@ -54,7 +54,7 @@ impl Welcome {
 
     fn sync_native_menu(window: &Window, cx: &mut Context<Self>) {
         if window.is_window_active() && Self::owns_window(window, cx) {
-            crate::controls::clear(cx);
+            crate::controls::deselect(cx);
             if cfg!(any(target_os = "macos", test)) {
                 menus::sync_native(PlaybackChecks::default(), cx);
             }

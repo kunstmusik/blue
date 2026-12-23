@@ -39,6 +39,9 @@ pub(crate) fn init(cx: &mut TestAppContext) {
         // Never depend on the helper or Java of this computer.
         let helper = std::env::temp_dir().join("test-blue-java.jar");
         cx.set_global(crate::script_permission::TestRuntime(Ok(helper)));
+        // Never the credential store of this computer.
+        let keys = std::rc::Rc::<crate::controls::FakeStore>::default();
+        cx.set_global(crate::controls::Keys(keys));
     });
 }
 

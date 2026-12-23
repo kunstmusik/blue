@@ -619,6 +619,7 @@ fn main() -> std::io::Result<()> {
             recents::install(cx);
             settings::install(cx);
             workbench::preferences::install(cx);
+            controls::start_saved(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     workbench::offline::quit(cx);

@@ -1,47 +1,43 @@
 use super::{
     Settings, input,
-    view::{action, text_field},
+    view::{action, checkbox, text_field},
 };
 use crate::{
     controls::{self, Service, Status},
     style::{palette, unit},
 };
+use blue_host::mcp::Client;
 use gpui_kit::{
     base::A11yDisabledExt as _,
-    component::{ActiveTheme as _, input::InputState},
+    component::{
+        ActiveTheme as _, Sizable as _, Size,
+        button::Button,
+        input::InputState,
+        menu::{DropdownMenu as _, PopupMenuItem},
+    },
     prelude::FluentBuilder as _,
     *,
 };
 
-#[derive(Clone, Copy)]
-struct ControlPorts {
-    osc: u16,
-    mcp: u16,
-}
-
-impl Global for ControlPorts {}
-
-impl Default for ControlPorts {
-    fn default() -> Self {
-        Self {
-            osc: 8000,
-            mcp: 8765,
-        }
-    }
-}
-
 pub(super) struct ControlFields {
     osc: Entity<InputState>,
     mcp: Entity<InputState>,
-    copied: Option<bool>,
+    /// The client whose configuration Copy Client Config writes.
+    client: Client,
+    /// What the last copy put on the clipboard.
+    copied: Option<String>,
 }
 
 impl ControlFields {
     pub(super) fn new(window: &mut Window, cx: &mut App) -> Self {
-        let ports = cx.try_global::<ControlPorts>().copied().unwrap_or_default();
+        let [osc, mcp] = [Service::Osc, Service::Mcp].map(|service| {
+            let port = service.preferred_port(cx).to_string();
+            input(&port, window, cx)
+        });
         Self {
-            osc: input(&ports.osc.to_string(), window, cx),
-            mcp: input(&ports.mcp.to_string(), window, cx),
+            osc,
+            mcp,
+            client: Client::Cursor,
             copied: None,
         }
     }
@@ -62,79 +58,40 @@ impl ControlFields {
         if field.is_composing() {
             return None;
         }
-        preferred_port(service, &field.value())
+        preferred_port(&field.value())
     }
 }
 
-fn minimum_port(service: Service) -> u16 {
-    match service {
-        Service::Osc => 1,
-        Service::Mcp => 1024,
-    }
-}
-
-pub(super) fn preferred_port(service: Service, text: &str) -> Option<u16> {
+pub(super) fn preferred_port(text: &str) -> Option<u16> {
     let text = text.trim();
     if !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     text.parse::<u16>()
         .ok()
-        .filter(|&port| port >= minimum_port(service))
+        .filter(|&port| port >= Service::MINIMUM_PORT)
 }
 
 impl Settings {
-    fn start_control(&mut self, service: Service, cx: &mut Context<Self>) {
-        let Some(port) = self.controls.port(service, cx) else {
-            return;
-        };
-        let mut ports = cx.try_global::<ControlPorts>().copied().unwrap_or_default();
-        if controls::status(service, cx).port.is_some() {
-            if service == Service::Osc && controls::restart_osc(port, cx) {
-                ports.osc = port;
-                cx.set_global(ports);
-            }
-            cx.notify();
-            return;
-        }
-        match service {
-            Service::Osc => ports.osc = port,
-            Service::Mcp => {
-                ports.mcp = port;
-                self.controls.copied = None;
-            }
-        }
-        cx.set_global(ports);
-        controls::start(service, port, cx);
-        cx.notify();
-    }
-
     pub(super) fn control_panel(&self, service: Service, wide: bool, cx: &Context<Self>) -> Div {
         let status = controls::status(service, cx);
         let running = status.port.is_some();
+        let enabled = service.saved(cx).enabled;
         let field = self.controls.field(service);
-        let valid = self.controls.port(service, cx).is_some();
+        let port = self.controls.port(service, cx);
+        let valid = port.is_some();
         let show_invalid = !valid && !field.read(cx).is_composing();
-        let can_start = valid && (!running || service == Service::Osc);
-        let start_label = if running && service == Service::Osc {
-            "Restart"
-        } else {
-            "Start"
-        };
-        let port_help = match service {
-            Service::Osc => "Use Start or Restart to apply the port for this session.",
-            Service::Mcp => {
-                "Start and Stop take effect immediately for this app session. The port is used at the next Start."
-            }
-        };
-        let osc_preferred = cx.try_global::<ControlPorts>().map(|ports| ports.osc);
-        let note = match service {
-            Service::Osc => {
-                "OSC listens for local UDP messages. If the port is busy, Blue tries a higher port."
-            }
-            Service::Mcp => {
-                "MCP reads the selected project’s summary and score object metadata. Clients connect with a bearer credential."
-            }
+        let (toggle, description, warning) = match service {
+            Service::Osc => (
+                "Enable OSC",
+                "Blue tries this inbound UDP port first. If it is already in use, it scans upward to the first available port without changing this preference.",
+                "While OSC is enabled, any device on your network can start and stop playback and move the saved start position, which adds undo steps: OSC has no password. It listens for UDP on every IPv4 interface and controls the active project.",
+            ),
+            Service::Mcp => (
+                "Enable MCP Server",
+                "Blue tries this loopback port first. If it is already in use, it binds an available fallback port without changing this preference.",
+                "MCP lets programs on this computer read the active project. Cursor, OpenCode and Antigravity configurations contain the credential. Keep them private: they work until the credential is rotated.",
+            ),
         };
         div()
             .flex()
@@ -142,116 +99,261 @@ impl Settings {
             .flex_col()
             .gap(unit(16.))
             .child(
+                checkbox("settings-control-enabled", toggle, enabled).on_click(cx.listener(
+                    move |this, value: &bool, _, cx| {
+                        // Turning a service off leaves an unapplied port alone.
+                        let port = this
+                            .controls
+                            .port(service, cx)
+                            .filter(|&port| *value && port != service.preferred_port(cx));
+                        this.controls.copied = None;
+                        controls::set_enabled(service, *value, port, cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(unit(6.))
-                    .child(text_field(
-                        "settings-control-port",
-                        "Preferred Server Port",
-                        field,
-                        172.,
-                    ))
-                    .child(muted(note))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap(unit(8.))
+                            .child(text_field(
+                                "settings-control-port",
+                                "Preferred Server Port",
+                                field,
+                                172.,
+                            ))
+                            .child(button(
+                                "settings-control-apply-port",
+                                "Apply Port",
+                                valid,
+                                cx,
+                                move |this, cx| {
+                                    if let Some(port) = this.controls.port(service, cx) {
+                                        this.controls.copied = None;
+                                        controls::set_port(service, port, cx);
+                                    }
+                                },
+                            )),
+                    )
+                    .child(muted(description))
                     .when(show_invalid, |panel| {
                         panel.child(diagnostic(
                             "settings-control-invalid-port",
                             format!(
                                 "Enter a whole port number from {} through 65535.",
-                                minimum_port(service)
+                                Service::MINIMUM_PORT
                             ),
                         ))
                     }),
             )
-            .child(
-                service_status(service, status, osc_preferred).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(unit(8.))
-                        .child(muted("Open an editable project before starting. Switching projects stops the service."))
-                        .child(muted(port_help))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(unit(8.))
-                                .child(
-                                    action("settings-control-start", start_label, true, can_start)
-                                        .when(can_start, |button| {
-                                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                                this.start_control(service, cx);
-                                            }))
-                                        })
-                                        .a11y_disabled(!can_start),
-                                )
-                                .child(
-                                    action("settings-control-stop", "Stop", false, running)
-                                        .when(running, |button| {
-                                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                                controls::stop(service, cx);
-                                                if service == Service::Mcp {
-                                                    this.controls.copied = None;
-                                                }
-                                                cx.notify();
-                                            }))
-                                        })
-                                        .a11y_disabled(!running),
-                                ),
-                        ),
-                ),
-            )
+            .child(service_status(service, status, enabled, cx))
             .child(match service {
                 Service::Osc => osc_messages(wide, cx),
-                Service::Mcp => self.mcp_credentials(running, cx),
+                Service::Mcp => self.mcp_clients(running, enabled, cx),
             })
+            .child(div().text_color(rgb(palette::WARNING)).child(warning))
     }
 
-    fn mcp_credentials(&self, running: bool, cx: &Context<Self>) -> Div {
+    fn mcp_clients(&self, running: bool, enabled: bool, cx: &Context<Self>) -> Div {
+        let status = controls::status(Service::Mcp, cx);
+        let retry = status.locked || (enabled && status.key_saved == Some(false));
+        let client = self.controls.client;
         div()
             .flex()
             .flex_col()
             .gap(unit(8.))
-            .child(heading("Credentials"))
+            .child(heading("Credentials and Client Configuration"))
             .child(muted(
-                "Copy the session-only credential to connect a client. Keep it private. Stop and start MCP to create a new credential.",
+                "The credential is kept in the system credential store, never in Blue’s settings. Rotating it refuses the old one at once, so clients need the new one.",
             ))
+            .when_some(status.key_saved, |panel, saved| {
+                panel.child(
+                    div()
+                        .id("settings-key-storage")
+                        .role(accesskit::Role::Status)
+                        .when(!saved, |line| line.text_color(rgb(palette::WARNING)))
+                        .child(if saved {
+                            "Saved in the system credential store."
+                        } else {
+                            "The system credential store could not be read or written. This key lasts until Blue quits."
+                        }),
+                )
+            })
             .child(
-                div().flex().child(
-                    action("settings-copy-credential", "Copy Credential", false, running)
-                        .when(running, |button| {
-                            button.on_click(cx.listener(|this, _, _, cx| {
-                                this.controls.copied = Some(controls::copy_credential(cx));
-                                cx.notify();
-                            }))
-                        })
-                        .a11y_disabled(!running),
-                ),
-            )
-            .when_some(self.controls.copied.filter(|_| running), |panel, copied| {
-                if copied {
-                    panel.child(
-                        div()
-                            .id("settings-credential-copied")
-                            .role(accesskit::Role::Status)
-                            .child("Credential copied to clipboard."),
-                    )
-                } else {
-                    panel.child(diagnostic(
-                        "settings-credential-unavailable",
-                        "Could not copy the MCP credential.".into(),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(unit(8.))
+                    .child(button(
+                        "settings-copy-key",
+                        "Copy Credential",
+                        running,
+                        cx,
+                        |this, cx| {
+                            this.controls.copied = controls::copy_key(cx)
+                                .then(|| "Bearer credential copied to clipboard.".into());
+                        },
                     ))
-                }
+                    .child(button(
+                        "settings-rotate-key",
+                        "Rotate Credential",
+                        !status.loading,
+                        cx,
+                        |this, cx| {
+                            this.controls.copied = None;
+                            controls::rotate(cx);
+                        },
+                    ))
+                    .when(retry, |row| {
+                        row.child(button(
+                            "settings-retry-key",
+                            "Retry",
+                            !status.loading,
+                            cx,
+                            |this, cx| {
+                                this.controls.copied = None;
+                                controls::retry(cx);
+                            },
+                        ))
+                    }),
+            )
+            .child(client_select(client, cx))
+            .child(muted(client_text(client).1))
+            .child(div().flex().child(button(
+                "settings-copy-config",
+                "Copy Client Config",
+                running,
+                cx,
+                move |this, cx| {
+                    let label = client_text(client).0;
+                    this.controls.copied = controls::copy_config(client, cx)
+                        .then(|| format!("Copied {label} configuration to clipboard."));
+                },
+            )))
+            .when_some(self.controls.copied.clone(), |panel, copied| {
+                panel.child(
+                    div()
+                        .id("settings-copied")
+                        .debug_selector(|| "settings-copied".into())
+                        .role(accesskit::Role::Status)
+                        .child(copied),
+                )
             })
     }
 }
 
-fn service_status(service: Service, status: Status, osc_preferred: Option<u16>) -> Div {
+fn client_select(client: Client, cx: &Context<Settings>) -> Div {
+    let owner = cx.weak_entity();
+    let selected = client_text(client).0;
+    let select = Button::new("settings-client-target")
+        .with_size(Size::Small)
+        .outline()
+        .label(selected)
+        .accessibility_label(format!("Client Target, {selected}"))
+        .dropdown_caret(true)
+        .w(unit(260.))
+        .h(unit(30.))
+        .px(unit(10.))
+        .text_size(unit(13.))
+        .bg(rgb(palette::CANVAS))
+        .border_color(rgb(palette::SURFACE_EDGE))
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            Client::ALL.into_iter().fold(menu, |menu, choice| {
+                let owner = owner.clone();
+                menu.item(
+                    PopupMenuItem::new(client_text(choice).0).on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |settings, cx| {
+                            settings.choose_client(choice, cx);
+                        });
+                    }),
+                )
+            })
+        });
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(unit(4.))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette::MUTED))
+                .child("Client Target"),
+        )
+        .child(
+            div()
+                .debug_selector(|| "settings-client-target".into())
+                .child(select),
+        )
+}
+
+/// Electron's label and description.
+fn client_text(client: Client) -> (&'static str, &'static str) {
+    match client {
+        Client::Cursor => (
+            "Cursor",
+            "Copies Cursor mcpServers JSON with the active loopback URL and Bearer header.",
+        ),
+        Client::VsCode => (
+            "VS Code",
+            "Copies VS Code mcp.json using a password prompt input without embedding the raw token.",
+        ),
+        Client::Codex => (
+            "Codex CLI / ChatGPT Desktop",
+            "In ChatGPT Desktop, open Settings → MCP servers → Add server. Choose Streamable HTTP, use the endpoint above, and set the Authorization header to Bearer followed by a space and the value from Copy Credential. Save and restart ChatGPT. For Codex CLI, copy the TOML and set BLUE_MCP_TOKEN.",
+        ),
+        Client::OpenCode => (
+            "OpenCode",
+            "Add the snippet to your private ~/.config/opencode/opencode.json. It contains the credential and uses mcp.servers for OpenCode 2.x. For 1.x, put blue directly under mcp.",
+        ),
+        Client::Antigravity => (
+            "Google Antigravity",
+            "Add the snippet to your private mcp_config.json. In the app, find it under Customizations → Installed → MCP Servers → Copy Config File Path. In the IDE, use MCP Servers → Manage MCP Servers → View raw config.",
+        ),
+    }
+}
+
+impl Settings {
+    pub(super) fn choose_client(&mut self, client: Client, cx: &mut Context<Self>) {
+        self.controls.client = client;
+        self.controls.copied = None;
+        cx.notify();
+    }
+}
+
+fn button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    cx: &Context<Settings>,
+    act: impl Fn(&mut Settings, &mut Context<Settings>) + 'static,
+) -> AnyElement {
+    action(id, label, false, enabled)
+        .when(enabled, |button| {
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                act(this, cx);
+                cx.notify();
+            }))
+        })
+        .a11y_disabled(!enabled)
+        .into_any_element()
+}
+
+fn service_status(service: Service, status: Status, enabled: bool, cx: &App) -> Div {
     let (phase, color) = match (status.port, status.error.is_some()) {
         (Some(_), _) => ("Listening", palette::SYNTAX_VALID),
         (None, true) => ("Error", palette::DANGER),
+        (None, false) if enabled && status.loading => ("Starting", palette::PRIMARY),
         (None, false) => ("Stopped", palette::PRIMARY),
     };
+    let preferred = service.preferred_port(cx);
     div()
         .flex()
         .flex_col()
@@ -284,20 +386,27 @@ fn service_status(service: Service, status: Status, osc_preferred: Option<u16>) 
         )
         .when_some(status.port, |card, port| {
             let endpoint = match service {
-                Service::Osc => format!("UDP 127.0.0.1:{port}"),
+                Service::Osc => format!("UDP port {port}"),
                 Service::Mcp => format!("http://127.0.0.1:{port}/mcp"),
             };
             card.child(div().text_color(rgb(palette::MUTED)).child(endpoint))
-                .when_some(
-                    osc_preferred.filter(|&preferred| service == Service::Osc && preferred != port),
-                    |card, preferred| {
-                        card.child(
-                            div()
-                                .text_color(rgb(palette::WARNING))
-                                .child(format!("Preferred port {preferred} was busy.")),
-                        )
-                    },
-                )
+                .when(port != preferred, |card| {
+                    let warning = match service {
+                        Service::Osc => format!(
+                            "Port {preferred} was busy. Senders must use port {port}."
+                        ),
+                        Service::Mcp => format!(
+                            "Port {preferred} is held by another program. Clients still set up for it may be sending that program your access key. Rotate the credential, then copy the configuration again."
+                        ),
+                    };
+                    card.child(
+                        div()
+                            .id("settings-control-fallback")
+                            .debug_selector(|| "settings-control-fallback".into())
+                            .text_color(rgb(palette::WARNING))
+                            .child(warning),
+                    )
+                })
         })
         .when_some(status.error, |card, error| {
             card.child(diagnostic("settings-control-error", error))

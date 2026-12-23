@@ -697,29 +697,41 @@ and its GFDL notice.
 
 ### Local control services
 
-Select an editable project and open **Settings → OSC** or **Settings → MCP**.
-Choose a port and press **Start**. The status shows the address in use.
-Use **Restart** to change an active OSC port. If binding fails, the previous
-listener stays active. Restarting on the same port clears queued input.
-Start, Restart and Stop take effect immediately, independently of Apply or Cancel.
-Changing projects or quitting stops both services. Neither starts automatically.
+**Enable OSC** in **Settings → OSC** and **Enable MCP** in **Settings → MCP**
+are off by default. Each applies at once, independently of Apply or Cancel, and
+starts its server with Blue while it is on. Each request or message goes to the
+project that is active when it arrives. **Apply Port** saves the preferred port
+(1024 through 65535) and moves a running server to it. If that port is busy, a
+running server stays where it is. When a server starts and its port is busy,
+Blue tries up to 31 higher ports and the status shows the port in use. OSC
+senders must then use that port. An MCP client that still uses the preferred
+port may be sending the access key to the program that holds it: rotate the
+credential and copy the configuration again.
 
-OSC accepts unauthenticated UDP messages from local programs on this computer.
-Use it only when you trust those programs. See Settings for the supported
-Score and Blue Live addresses. If the preferred port is busy, Blue tries
-up to 31 higher ports.
+While OSC is on, any device on your network can start and stop playback and
+move the saved start position, which marks the project as changed. Each such
+message adds its own undo step. OSC has no password and listens for UDP on every IPv4 interface. It accepts only
+the Score and Blue Live messages listed in Settings, and drops them while no
+project is open.
 
-MCP clients use the displayed loopback HTTP endpoint and a bearer credential.
-**Copy Credential** puts the current secret on the system clipboard. Keep it
-private and use Stop to revoke it. A new Start issues a new credential.
-The read-only tool `get_project_summary` exposes committed project metadata
-including notes and the file path, instrument names and layer information.
-Use `list_score_objects` with a `layer` containing a summary's `layerGroupPath`
-and `layerIndex` to inspect placement names, types and timing. Supply both
-`start` and `end` for a half-open beat range. Use `offset` and `limit`
-(default 100, maximum 500) for paging. Check the receipt before combining
-pages. Requests exceeding the response budget can require a smaller page.
-Neither tool can run code, control playback or edit a project.
+MCP listens on the loopback address only. Its access key is kept in the system
+credential store, never in Blue's settings. Without a store, the key lasts until
+Blue quits, and **Retry** reads the store again. A saved key that is locked or
+unreadable is never replaced: use **Retry** or **Rotate Credential**. **Copy
+Credential** and **Copy Client Config** put text on the system clipboard. The
+Cursor, OpenCode and Antigravity configurations contain the key, which works
+until you rotate it. Rotating does not reach another running copy of Blue: it
+accepts the old key until it is restarted.
+
+The tools `get_project_summary`, `list_score_objects`, `get_instrument` and
+`generate_csd`, and the matching resources, read committed project data.
+`list_score_objects` takes a `layer` with a summary's `layerGroupPath` and
+`layerIndex`, an optional `start` and `end` half-open beat range, and `offset`
+and `limit` (default 100, maximum 500). Check the receipt before combining
+pages. `generate_csd` runs no script, Java or external command and reports a
+project that needs one. It does not read audio files, so it also reports a
+project whose CSD needs them. Nothing here can run code, control playback or edit a
+project. Engine status leaves out console text.
 
 ### Inspect recordings and SoundFonts
 

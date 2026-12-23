@@ -844,8 +844,14 @@ impl Workbench {
             if Self::owns_window(window, cx)
                 && let Some(Some(root)) = window.root::<component::Root>()
             {
-                if window.is_window_active() {
-                    this.select_for_control(window.window_handle(), cx);
+                // A first project is active even before its window has focus, and
+                // a project that replaces the active one takes its place.
+                let host = window.window_handle();
+                if window.is_window_active()
+                    || !crate::controls::has_target(cx)
+                    || crate::controls::targets_window(host, cx)
+                {
+                    this.select_for_control(host, cx);
                 }
                 this._subscriptions
                     .push(cx.observe_release(&root, move |this, _, cx| {

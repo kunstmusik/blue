@@ -116,7 +116,8 @@ pub struct PolyObjectChild {
     pub duration_beats: f64,
 }
 
-/// An authored placement's metadata, without body text or references to media.
+/// An authored placement's metadata, without references to media. Only a
+/// GenericScore carries its text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreLayerEntry<'a> {
     pub object_index: usize,
@@ -124,6 +125,7 @@ pub struct ScoreLayerEntry<'a> {
     pub name: &'a str,
     pub start_beat: f64,
     pub duration_beats: f64,
+    pub text: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,6 +179,10 @@ impl ProjectDocument {
                 name: &object.basic.name,
                 start_beat: object.basic.start.beats,
                 duration_beats: object.basic.duration.beats,
+                text: match &object.content {
+                    Content::Generic(text) => Some(text),
+                    _ => None,
+                },
             });
         }
         for (clip_index, (before, clip)) in layer.audio.iter().enumerate() {
@@ -194,6 +200,7 @@ impl ProjectDocument {
                 name: clip.name(),
                 start_beat: start.beats,
                 duration_beats: duration.beats,
+                text: None,
             });
         }
         if entries
