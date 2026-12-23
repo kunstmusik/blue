@@ -35,7 +35,7 @@ pub(super) use references::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct OpcodeList(Vec<Opcode>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct OpcodeCompilation {
     list: OpcodeList,
     counter: usize,

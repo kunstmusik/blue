@@ -258,3 +258,7 @@ The format table describes one installed Csound library. Linux and Windows rende
 ## BlueX7 values on a running performance
 
 An ordinary plan now admits the 151 unautomated BlueX7 channels. The orchestra reads each with `i()` at note start and watches the active-note values at control rate. A voice import or reset is one queue entry and one engine batch holding only the changed values, unless it replaces custom post code, which needs replay. The lock of the running pass, not the document, decides whether a channel can be written. [Measured results](../desktop-workbench/evidence.md#dropdown-items-lines-and-live-bluex7) are with the desktop evidence.
+
+## Automation ownership on a running pass
+
+`keep-playback-during-control-edits` creates, updates and deletes automation definitions on an ordinary running pass, with deletions first and values last. The catalog changes only on a confirmed reply, a refusal keeps the previous owner, and a lost reply retires the pass. Scripted peers cover refusal at each step, and 14 opt-in realtime automation tests passed on Blue Engine. A failed probe of an optional effect leaves a Csound error count. The host accepts it only when it equals the number of probe messages, so any other error still fails the pass. Audible results are in the [desktop evidence](../desktop-workbench/evidence.md#controls-that-never-stop-playback).

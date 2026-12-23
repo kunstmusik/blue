@@ -1,18 +1,19 @@
 //! One render-local allocator for ordered gate, parameter and effect numbers.
 use super::{
-    CompileError, Orchestra, manual,
+    CompileError, Orchestra,
     routing::{control, error},
 };
 use crate::project::{
+    csd::{EFFECT_FAILED, playback::gates},
     format::blue_number as number,
     mixer::{
-        Automation, Channel, Effect, Entry,
-        gates::{ChannelRoutes, compute_for_channels, target_name},
+        Automation, Channel, Effect, Entry, Mixer,
+        gates::{ChannelRoutes, target_name},
     },
     opcode::OpcodeCompilation,
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fmt::Write,
 };
 
@@ -21,6 +22,11 @@ pub(super) struct Processing {
     disk: bool,
     gate: usize,
     effect: usize,
+    /// The next gate of an effect switch, after every route gate.
+    switch: usize,
+    /// Flags and one-shot instruments for effects that are off.
+    pub flags: String,
+    pub probes: String,
     parameter: usize,
     pub names: BTreeMap<String, String>,
     pub params: String,
@@ -29,9 +35,11 @@ pub(super) struct Processing {
 
 impl Processing {
     pub fn plan(
-        channels: &[&Channel],
         routes: &[ChannelRoutes],
+        mixer: &Mixer,
         sources: usize,
+        width: usize,
+        definitions: &str,
         o: &mut Orchestra,
         disk: bool,
     ) -> Result<Self, CompileError> {
@@ -46,13 +54,107 @@ impl Processing {
                 }
             }
         }
-        o.gates = compute_for_channels(channels, routes).gates;
+        let channels = gates::ordered_channels(mixer);
+        let definitions = format!("{definitions}\n{}\n{}", o.global_orc, o.opcodes.render());
+        // A Send or effect that is off can't break Play. One the pass can't
+        // compile is left out, so it only waits for the next Play.
+        if let Some(excluded) = &mut o.switches {
+            for (i, (kind, channel)) in channels.iter().enumerate() {
+                let owner = gates::channel_identity(kind, channel);
+                for (chain, tap) in channel.chains.iter().zip(["pre", "post"]) {
+                    for (position, entry) in chain.iter().enumerate() {
+                        match entry {
+                            Entry::Send(send) if !send.enabled => {
+                                let target = channels
+                                    .iter()
+                                    .position(|(_, c)| c.name == target_name(&send.target));
+                                if !target.is_some_and(|t| t >= sources && t > i) {
+                                    excluded.insert(gates::send_identity(&send.id));
+                                }
+                            }
+                            Entry::Effect(fx)
+                                if !fx.enabled
+                                    && (unfit(fx, width).is_some()
+                                        || repeats_harm(fx, &definitions)) =>
+                            {
+                                excluded.insert(format!("effect:{owner}:{tap}:{position}"));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        let (mut values, switch) =
+            gates::initial(&channels, &|id, enabled| o.compiled(id, enabled));
+        if o.switches.is_none() {
+            values.truncate(switch);
+        }
+        o.gates = values;
         Ok(Self {
             disk,
+            switch,
             parameter: o.parameter_base,
             ..Self::default()
         })
     }
+    /// An effect that is off initializes nothing until its gate first
+    /// opens. A one-shot instrument tries its init first, so a failure ends
+    /// that instrument alone and the dry signal goes on.
+    fn deferred_effect(
+        &mut self,
+        dst: &mut String,
+        modern: bool,
+        id: usize,
+        gate: usize,
+        bus: &[String],
+        wet: &[String],
+    ) {
+        let (open, fade) = (format!("kBlueOpen{id}"), format!("kBlueFade{id}"));
+        write!(
+            dst,
+            "{open} init 0\n{fade} init 0\nkBlueAsked{id} init 0\nkBlueTold{id} init 0\n\
+             if kMixGateState_{gate} > 0 then\n\
+             if kBlueAsked{id} == 0 then\n\
+             kBlueAsked{id} = 1\n\
+             schedulek \"BlueFxProbe{id}\", 0, 1\n\
+             endif\n\
+             if gkBlueFxTried{id} == 1 && gkBlueFxReady{id} == 0 && kBlueTold{id} == 0 then\n\
+             kBlueTold{id} = 1\n\
+             printsk \"{EFFECT_FAILED}\\n\"\n\
+             endif\n\
+             if {open} == 0 && gkBlueFxReady{id} == 1 then\n\
+             {open} = 1\n\
+             reinit BLUEOPEN{id}\n\
+             endif\n\
+             BLUEOPEN{id}:\n\
+             if i({open}) == 0 igoto BLUESKIP{id}\n\
+             if {open} == 0 kgoto BLUESKIP{id}\n"
+        )
+        .unwrap();
+        write_call(dst, modern, id, &wet.join(", "), &bus.join(", "));
+        write!(
+            dst,
+            "BLUESKIP{id}:\nrireturn\nendif\n\
+             {fade} += limit(kMixGateState_{gate} * {open} - {fade}, -kMixGateStep, kMixGateStep)\n\
+             if {fade} > 0 && kMixGateState_{gate} > 0 then\n"
+        )
+        .unwrap();
+        crossfade(dst, bus, wet, &fade);
+        dst.push_str("endif\n");
+        writeln!(
+            self.flags,
+            "gkBlueFxTried{id} init 0\ngkBlueFxReady{id} init 0"
+        )
+        .unwrap();
+        let silent = vec!["aBlueSilent"; bus.len()].join(", ");
+        // `turnoff` ends the instance before it performs a single block.
+        let mut probe = format!("turnoff\naBlueSilent = 0\ngkBlueFxTried{id} init 1\n");
+        write_call(&mut probe, modern, id, &wet.join(", "), &silent);
+        writeln!(probe, "gkBlueFxReady{id} init 1").unwrap();
+        write!(self.probes, "\n\n\tinstr BlueFxProbe{id}\n{probe}\tendin").unwrap();
+    }
+
     pub fn output_gate(&mut self) -> usize {
         let current = self.gate;
         self.gate += 1;
@@ -82,43 +184,62 @@ impl Processing {
         &mut self,
         o: &mut Orchestra,
         c: &Channel,
+        owner: &str,
         bus: &[String],
         body: &mut String,
     ) -> Result<usize, CompileError> {
         let mut post = String::new();
         for (index, chain) in c.chains.iter().enumerate() {
             let dst = if index == 0 { &mut *body } else { &mut post };
-            for entry in chain {
+            let tap = ["pre", "post"][index];
+            for (position, entry) in chain.iter().enumerate() {
                 match entry {
-                    Entry::Effect(fx) if fx.enabled && !fx.code.is_empty() => {
+                    Entry::Effect(fx) if !fx.code.is_empty() => {
+                        let identity = format!("effect:{owner}:{tap}:{position}");
+                        if !o.compiled(&identity, fx.enabled) {
+                            continue;
+                        }
                         let id = self.effect;
+                        let udo = if o.stub && !fx.enabled {
+                            passthrough_udo(fx, id, bus.len(), &self.names)
+                        } else {
+                            effect_udo(fx, id, bus.len(), &self.names, &mut o.opcodes)
+                        }?;
                         self.effect += 1;
-                        let udo = effect_udo(
-                            fx,
-                            id,
-                            bus.len(),
-                            &self.names,
-                            &mut o.opcodes,
-                            (!self.disk).then_some(&mut o.manual_channels),
-                        )?;
+                        if !fx.enabled {
+                            o.closed_effects.push(identity);
+                        }
                         o.effect_opcodes.push_str(&udo);
                         let args = bus.join(", ");
-                        if fx.modern {
-                            writeln!(dst, "{args} = blueEffect{id}({args})").unwrap();
+                        if o.switches.is_none() {
+                            write_call(dst, fx.modern, id, &args, &args);
+                            continue;
+                        }
+                        // Closed, the dry signal passes and the call is
+                        // skipped. In between, the two are crossfaded.
+                        let gate = self.switch;
+                        self.switch += 1;
+                        let wet: Vec<_> = (0..bus.len())
+                            .map(|lane| format!("aBlueWet{id}_{lane}"))
+                            .collect();
+                        if fx.enabled {
+                            writeln!(dst, "if kMixGateState_{gate} > 0 then").unwrap();
+                            write_call(dst, fx.modern, id, &wet.join(", "), &args);
+                            crossfade(dst, bus, &wet, &format!("kMixGateState_{gate}"));
+                            dst.push_str("endif\n");
                         } else {
-                            writeln!(dst, "{args}\tblueEffect{id}\t{args}").unwrap();
+                            self.deferred_effect(dst, fx.modern, id, gate, bus, &wet);
                         }
                     }
                     Entry::Effect(_) => {}
                     Entry::Send(send) => {
                         let amount = self.names[&send.id].clone();
-                        if !send.enabled {
+                        if !o.compiled(&gates::send_identity(&send.id), send.enabled) {
                             continue;
                         }
                         let target = super::routing::alias(target_name(&send.target));
                         let gate = self.output_gate();
                         if !self.disk {
-                            o.manual_channels.insert(amount.clone());
                             writeln!(dst, "kMixSendGain = {amount} * kMixGateState_{gate}")
                                 .unwrap();
                         }
@@ -136,9 +257,6 @@ impl Processing {
             }
         }
         let param = &self.names[&c.ids[0]];
-        if !self.disk {
-            o.manual_channels.insert(param.clone());
-        }
         writeln!(body, "ktempdb = ampdb({param})").unwrap();
         for v in bus {
             writeln!(body, "{v} *= ktempdb").unwrap();
@@ -148,19 +266,164 @@ impl Processing {
         Ok(post_start)
     }
 }
+fn crossfade(dst: &mut String, dry: &[String], wet: &[String], amount: &str) {
+    for (dry, wet) in dry.iter().zip(wet) {
+        writeln!(dst, "{dry} = {dry} + ({wet} - {dry}) * {amount}").unwrap();
+    }
+}
+
+/// Opcodes whose init acts outside the instrument, so running it once to try
+/// it and again to sound it would do the thing twice or fail the second time.
+const ONCE_ONLY: &[&str] = &[
+    // Commands and code.
+    "system",
+    "system_i",
+    "exitnow",
+    "compileorc",
+    "compilestr",
+    "compilecsd",
+    "evalstr",
+    "readscore",
+    // Events and instrument starts.
+    "schedule",
+    "nstance",
+    "event_i",
+    "scoreline_i",
+    "turnon",
+    // Ports, devices, windows and one-time tables.
+    "OSCinit",
+    "OSCinitM",
+    "sockrecv",
+    "sockrecvs",
+    "websocket",
+    "serialBegin",
+    "JackoInit",
+    "arduinoStart",
+    "FLpanel",
+    "FLrun",
+    "zakinit",
+    "ftfree",
+    // Output written at init.
+    "fprints",
+    "fouti",
+    "foutir",
+    "midiout_i",
+    "noteon",
+    "noteoff",
+    "noteondur",
+    "noteondur2",
+    "midion",
+    "midion2",
+    "outic",
+    "outipb",
+    "outiat",
+    "outipat",
+    "outipc",
+    "outic14",
+];
+
+/// Python opcodes come in many arities and rates, so match them by family.
+const PYTHON: &[&str] = &[
+    "pyinit", "pyrun", "pycall", "pyeval", "pyexec", "pyassign", "pyl",
+];
+
+/// Whether the effect, or an opcode it uses, names one of `ONCE_ONLY` or runs
+/// Python.
+fn repeats_harm(fx: &Effect, definitions: &str) -> bool {
+    let code = fx.interface.expand_bound(&fx.code, |_| None);
+    let local = fx.opcodes.render();
+    let mut bodies: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut current = None;
+    for line in definitions.lines().chain(local.lines()) {
+        let words = identifiers(line);
+        match words.first().map(String::as_str) {
+            Some("opcode") => current = words.get(1).cloned(),
+            Some("endop") => current = None,
+            _ => {
+                if let Some(name) = &current {
+                    bodies.entry(name.clone()).or_default().extend(words);
+                }
+            }
+        }
+    }
+    let mut pending: Vec<String> = code.lines().flat_map(identifiers).collect();
+    while let Some(word) = pending.pop() {
+        if ONCE_ONLY.contains(&word.as_str())
+            || PYTHON.iter().any(|family| word.starts_with(family))
+        {
+            return true;
+        }
+        pending.extend(bodies.remove(&word).unwrap_or_default());
+    }
+    false
+}
+
+/// The names on a line of Csound, outside strings and comments.
+fn identifiers(line: &str) -> Vec<String> {
+    let mut code = String::with_capacity(line.len());
+    let mut quoted = false;
+    let mut previous = ' ';
+    for c in line.chars() {
+        if quoted {
+            quoted = c != '"' || previous == '\\';
+        } else if c == ';' || (c == '/' && previous == '/') {
+            break;
+        } else if c == '"' {
+            quoted = true;
+            code.push(' ');
+        } else {
+            code.push(c);
+        }
+        previous = c;
+    }
+    code.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn passthrough_udo(
+    fx: &Effect,
+    id: usize,
+    width: usize,
+    names: &BTreeMap<String, String>,
+) -> Result<String, CompileError> {
+    let mut stub = fx.clone();
+    stub.code = (1..=width)
+        .map(|lane| format!("aout{lane} = ain{lane}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    stub.opcodes = Default::default();
+    effect_udo(&stub, id, width, names, &mut OpcodeCompilation::default())
+}
+
+fn write_call(dst: &mut String, modern: bool, id: usize, outputs: &str, inputs: &str) {
+    if modern {
+        writeln!(dst, "{outputs} = blueEffect{id}({inputs})").unwrap();
+    } else {
+        writeln!(dst, "{outputs}\tblueEffect{id}\t{inputs}").unwrap();
+    }
+}
+/// Why an effect has no code for a mixer of this width.
+fn unfit(fx: &Effect, width: usize) -> Option<&'static str> {
+    if fx.inputs != width as i64 || fx.outputs != width as i64 {
+        Some("Effect widths must match the mixer.")
+    } else if fx.interface.requires_string_channels() {
+        Some("Effect file selector requires a string channel.")
+    } else {
+        None
+    }
+}
+
 fn effect_udo(
     fx: &Effect,
     id: usize,
     width: usize,
     names: &BTreeMap<String, String>,
     opcodes: &mut OpcodeCompilation,
-    manual_channels: Option<&mut HashSet<String>>,
 ) -> Result<String, CompileError> {
-    if fx.inputs != width as i64 || fx.outputs != width as i64 {
-        return Err(error("Effect widths must match the mixer."));
-    }
-    if fx.interface.requires_string_channels() {
-        return Err(error("Effect file selector requires a string channel."));
+    if let Some(reason) = unfit(fx, width) {
+        return Err(error(reason));
     }
     let mut bindings = HashMap::with_capacity(fx.parameters.len());
     for p in &fx.parameters {
@@ -183,16 +446,6 @@ fn effect_udo(
     // Effect::compileProcessingCode applies aliases after widget and parameter
     // expansion, which can introduce a reference to a local opcode.
     opcodes.append_effect(&fx.opcodes, &mut code);
-    if let Some(channels) = manual_channels
-        && let Some(gains) = manual::effect_gains(&code, width)
-    {
-        channels.extend(
-            gains
-                .into_iter()
-                .filter(|gain| bindings.values().any(|channel| channel.as_str() == *gain))
-                .map(str::to_owned),
-        );
-    }
     let name = fx.name.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let comment = if name.is_empty() {
         String::new()
@@ -276,7 +529,6 @@ mod tests {
                 2,
                 &parameter_names,
                 &mut OpcodeCompilation::default(),
-                None,
             )
             .unwrap();
             assert!(

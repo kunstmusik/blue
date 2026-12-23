@@ -7,13 +7,24 @@ use crate::project::{
     instrument::{BSB, GENERIC, editing::ArrangementAction},
     mixer::{Entry, MixerAction, MixerChannelSlot},
     score::layers::LayerAction,
+    score::{
+        machine::editing::MachineEdit,
+        sound_object_editing::{SoundObjectAction, SoundObjectEdit},
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveEdit {
     ManagedInput,
+    /// A control edit whose changed values all have a channel.
     Manual,
+    /// A control edit with a value that a running pass holds in compiled form.
+    Compiled,
     Gates,
+    /// An effect switched on or off.
+    Bypass,
+    /// A stored setting with nothing to hear.
+    Stored,
     MixerEffects,
     MixerRouting,
     MixerSendAmount,
@@ -45,9 +56,11 @@ impl Candidate {
             Self::Classified(kind) => Some(kind),
             Self::Preset(owner, before) => {
                 let after = document.bsb_interface(&owner).ok()?;
-                before
-                    .matches_except_bound_values(after)
-                    .then_some(LiveEdit::Manual)
+                Some(if before.matches_except_bound_values(after) {
+                    LiveEdit::Manual
+                } else {
+                    LiveEdit::Compiled
+                })
             }
         }
     }
@@ -63,9 +76,21 @@ impl UndoOperation {
                 }
                 MixerEdit::SetSendAmount { .. } => Some(LiveEdit::MixerSendAmount),
                 MixerEdit::SetChannelGates { .. } => Some(LiveEdit::Gates),
-                MixerEdit::SetEntryEnabled { target, .. } if mixer_send(document, target) => {
-                    Some(LiveEdit::MixerSendEnabled)
+                MixerEdit::SetEntryEnabled { target, .. } => {
+                    Some(if mixer_send(document, target) {
+                        LiveEdit::MixerSendEnabled
+                    } else {
+                        LiveEdit::Bypass
+                    })
                 }
+                MixerEdit::SetEnabled { .. }
+                | MixerEdit::SetPanningEnabled { .. }
+                | MixerEdit::SetPanLaw { .. }
+                | MixerEdit::SetPanBoost { .. }
+                | MixerEdit::SetPanMode { .. }
+                | MixerEdit::SetMetersEnabled { .. }
+                | MixerEdit::SetExtraRenderTime { .. } => Some(LiveEdit::Compiled),
+                MixerEdit::SetMeterProfile { .. } => Some(LiveEdit::Stored),
                 MixerEdit::SetOutput { .. } | MixerEdit::SetSendDestination { .. } => {
                     Some(LiveEdit::MixerRouting)
                 }
@@ -84,7 +109,6 @@ impl UndoOperation {
                     ..
                 }
                 | MixerEdit::DuplicateEffect { target }
-                | MixerEdit::SetEntryEnabled { target, .. }
                 | MixerEdit::RemoveEntry { target }
                     if master_post_effect(document, target) =>
                 {
@@ -98,22 +122,36 @@ impl UndoOperation {
                 {
                     Some(LiveEdit::MixerEffects)
                 }
-                MixerEdit::EditEffect { target, edits } => document
-                    .effect_snapshot(target)
-                    .ok()
-                    .filter(|effect| {
-                        edits.iter().all(|edit| {
-                            matches!(edit, EffectEdit::Widget { edit }
-                            if effect.interface.numeric_parameter_ids(edit).is_some())
+                MixerEdit::EditEffect { target, edits } => {
+                    document.effect_snapshot(target).ok().and_then(|effect| {
+                        edits.iter().try_fold(LiveEdit::Stored, |class, edit| {
+                            let EffectEdit::Widget { edit } = edit else {
+                                return None;
+                            };
+                            let next = widget_edit(Some(&effect.interface), edit)?;
+                            Some(match (class, next) {
+                                (LiveEdit::Compiled, _) | (_, LiveEdit::Compiled) => {
+                                    LiveEdit::Compiled
+                                }
+                                (LiveEdit::Stored, next) => next,
+                                (class, _) => class,
+                            })
                         })
                     })
-                    .map(|_| LiveEdit::Manual),
+                }
                 _ => None,
             },
             Self::Layer {
                 target,
                 action: LayerAction::Edit(LayerEdit::SetMuted { .. } | LayerEdit::SetSolo { .. }),
-            } if document.layer_uses_audio_gates(target) => Some(LiveEdit::Gates),
+            } => Some(if document.layer_uses_audio_gates(target) {
+                LiveEdit::Gates
+            } else {
+                LiveEdit::Compiled
+            }),
+            Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::SetEnabled { .. })) => {
+                Some(LiveEdit::Compiled)
+            }
             Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::Bsb { target, edit })) => {
                 let Ok(interface) = document.bsb_interface(target) else {
                     return Candidate::Incompatible;
@@ -121,19 +159,37 @@ impl UndoOperation {
                 if matches!(edit, BsbEdit::Recall { .. }) {
                     return Candidate::Preset(target.clone(), Box::new(interface));
                 }
-                interface
-                    .numeric_parameter_ids(edit)
-                    .map(|_| LiveEdit::Manual)
+                widget_edit(Some(&interface), edit)
             }
             // A whole voice also restores the default post code, which is compiled.
             Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::BlueX7 {
                 target,
                 edit,
-            })) => (!matches!(
-                edit,
-                BlueX7Edit::ResetVoice {} | BlueX7Edit::ImportSysex { .. }
-            ) || document.blue_x7_has_default_post(target))
-            .then_some(LiveEdit::Manual),
+            })) => Some(
+                if matches!(
+                    edit,
+                    BlueX7Edit::ResetVoice {} | BlueX7Edit::ImportSysex { .. }
+                ) && !document.blue_x7_has_default_post(target)
+                {
+                    LiveEdit::Compiled
+                } else {
+                    LiveEdit::Manual
+                },
+            ),
+            // Machine controls belong to private copies that no pass can write.
+            Self::SoundObject {
+                action: SoundObjectAction::Edit(SoundObjectEdit::Machine { edit }),
+                ..
+            } => match edit {
+                MachineEdit::Bsb { edit, .. } => match &**edit {
+                    BsbEdit::Recall { .. } => Some(LiveEdit::Compiled),
+                    edit => widget_edit(None, edit),
+                },
+                MachineEdit::SetParameterValue { .. } | MachineEdit::SetAutomation { .. } => {
+                    Some(LiveEdit::Compiled)
+                }
+                _ => None,
+            },
             Self::Text { edit, .. } => edit.instrument.as_ref().and_then(|edit| {
                 let key = target_key(&document.document, edit.target.strip_prefix("instrument:")?)?;
                 let slot = document.identities.assignment_slot(key)?;
@@ -169,6 +225,45 @@ impl UndoOperation {
             _ => None,
         };
         kind.map_or(Candidate::Incompatible, Candidate::Classified)
+    }
+}
+
+/// A value edit of one widget, or `None` for a design change. Recall is
+/// classified by comparing the interface before and after.
+fn widget_edit(interface: Option<&BsbInterface>, edit: &BsbEdit) -> Option<LiveEdit> {
+    match edit {
+        BsbEdit::SetValue { .. }
+        | BsbEdit::SetChecked { .. }
+        | BsbEdit::SelectItem { .. }
+        | BsbEdit::SetSlider { .. }
+        | BsbEdit::SetX { .. }
+        | BsbEdit::SetY { .. }
+        | BsbEdit::SetXy { .. } => Some(
+            if interface.is_some_and(|i| i.numeric_parameter_ids(edit).is_some()) {
+                LiveEdit::Manual
+            } else {
+                LiveEdit::Compiled
+            },
+        ),
+        BsbEdit::SetText { .. } | BsbEdit::SetChannel { .. } | BsbEdit::SetLine { .. } => {
+            Some(LiveEdit::Compiled)
+        }
+        // Preset storage has no sound of its own.
+        BsbEdit::Presets { .. } => Some(LiveEdit::Stored),
+        BsbEdit::Recall { .. }
+        | BsbEdit::MakeGroup { .. }
+        | BsbEdit::BreakGroup { .. }
+        | BsbEdit::PasteWidgets { .. }
+        | BsbEdit::AddWidget { .. }
+        | BsbEdit::RemoveWidgets { .. }
+        | BsbEdit::RenameWidget { .. }
+        | BsbEdit::MoveWidgets { .. }
+        | BsbEdit::ResizeFrom { .. }
+        | BsbEdit::Resize { .. }
+        | BsbEdit::SetGrid { .. }
+        | BsbEdit::SetProperty { .. }
+        | BsbEdit::DropdownItem { .. }
+        | BsbEdit::LineDefinition { .. } => None,
     }
 }
 

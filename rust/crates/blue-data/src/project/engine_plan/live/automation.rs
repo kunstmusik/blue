@@ -1,46 +1,67 @@
 //! Project an authored automation edit on the original pass clock. The host
-//! compares proposals with its last confirmed definitions and owns adoption.
+//! compares proposals with its last confirmed owners and owns adoption.
 use super::super::{
     EngineAutomation, EngineControl, EngineCurve, EnginePlan, PassClock, project_automation,
 };
-use super::{EngineLiveState, LiveControlError, add_initializer};
-use crate::project::AutomationParameter;
+use super::{EngineLiveState, EngineManualValue, LiveControlError};
+use crate::project::{AutomationParameter, PlaybackParameter};
 use std::{collections::HashMap, sync::Arc};
 
+/// The wanted owner of one channel.
 #[derive(Clone, Debug)]
 pub struct EngineAutomationValue {
     pub owner: String,
     pub parameter_id: String,
     pub channel: String,
     pub resolution: String,
-    pub automation: EngineAutomation,
-    /// Value at the prepared pass origin, used to seed a confirmed repeat.
+    /// Automation holds the channel, with or without a definition.
+    pub owned: bool,
+    pub automation: Option<EngineAutomation>,
+    /// The value at the pass origin, or the control's own value when released.
     pub value: f64,
     authored_points: Vec<(f64, f64)>,
+    curve: EngineCurve,
+    level: bool,
     generation: Arc<()>,
 }
 
-#[derive(Debug)]
+impl EngineAutomationValue {
+    /// The write that hands a released channel its control's value.
+    pub fn manual_value(&self) -> EngineManualValue {
+        EngineManualValue {
+            owner: self.owner.clone(),
+            parameter_id: self.parameter_id.clone(),
+            channel: self.channel.clone(),
+            value: self.value,
+            level: self.level,
+            generation: self.generation.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct AutomationProjection {
     clock: Arc<PassClock>,
     range: (f64, f64),
+    /// A live input pass has no transport to drive a definition.
+    live_only: bool,
     bindings: HashMap<String, Binding>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Binding {
     channel: String,
     resolution: String,
-    installed: bool,
-    locked: bool,
-    seed: f64,
-    qualified: bool,
+    compiled: Option<EngineAutomation>,
+    /// Its owner is enabled, so the pass reads the channel.
+    live: bool,
 }
 
 #[derive(Debug, PartialEq)]
 struct Projected {
     value: f64,
     definition: Option<EngineAutomation>,
+    curve: EngineCurve,
 }
 
 impl AutomationProjection {
@@ -48,26 +69,21 @@ impl AutomationProjection {
         Self {
             clock: plan.clock.clone(),
             range: (plan.render_start, plan.render_end),
+            live_only: plan.live_only,
             bindings: HashMap::new(),
         }
     }
 
-    pub(super) fn bind(&mut self, binding: &EngineControl, qualified: bool) {
+    pub(super) fn bind(&mut self, binding: &EngineControl, live: bool) {
         self.bindings.insert(
             binding.parameter_id.clone(),
             Binding {
                 channel: binding.channel.clone(),
                 resolution: binding.resolution.clone(),
-                installed: binding.automation.is_some(),
-                locked: binding.manual_locked,
-                seed: binding.value,
-                qualified,
+                compiled: binding.automation.clone(),
+                live,
             },
         );
-    }
-
-    pub(super) fn installed_lock(&self, id: &str) -> bool {
-        self.bindings.get(id).is_some_and(|binding| binding.locked)
     }
 
     fn project(&self, parameter: &AutomationParameter) -> Result<Projected, LiveControlError> {
@@ -79,7 +95,7 @@ impl AutomationProjection {
         } else {
             parameter.manual.unwrap_or(parameter.fixed)
         };
-        let definition = project_automation(
+        let mut definition = project_automation(
             parameter.into(),
             value,
             curve,
@@ -88,8 +104,31 @@ impl AutomationProjection {
             self.range,
         )
         .map_err(LiveControlError::AutomationProjection)?;
-        Ok(Projected { value, definition })
+        if self.live_only {
+            definition = None;
+        }
+        Ok(Projected {
+            value,
+            definition,
+            curve,
+        })
     }
+}
+
+/// The parameters both projections hold, by identity.
+fn matched<'a>(
+    before: &'a EngineLiveState,
+    after: &'a EngineLiveState,
+) -> impl Iterator<Item = (&'a AutomationParameter, &'a AutomationParameter)> {
+    let old: HashMap<_, _> = before
+        .parameters
+        .iter()
+        .map(|p| ((p.owner.as_str(), p.id.as_str()), p))
+        .collect();
+    after.parameters.iter().filter_map(move |current| {
+        let key = (current.owner.as_str(), current.id.as_str());
+        Some((*old.get(&key)?, current))
+    })
 }
 
 impl EngineLiveState {
@@ -99,39 +138,29 @@ impl EngineLiveState {
         &self,
         after: &Self,
     ) -> Result<std::collections::BTreeSet<String>, LiveControlError> {
-        self.check_adjacent(after)?;
-        Ok(self
-            .parameters
-            .iter()
-            .zip(&after.parameters)
+        self.check_successor(after)?;
+        Ok(matched(self, after)
             .filter(|(a, b)| a.enabled != b.enabled || (b.enabled && a.points != b.points))
             .map(|(_, b)| b.id.clone())
             .collect())
     }
 
-    /// Produce one atomic same-installed-definition proposal from a committed
-    /// automation-only edit. A retained performance can defer one change and
-    /// independently reconcile another. The host must compare delivered values
-    /// to its confirmed state and pass all updates in a single request.
+    /// Produce the wanted owners after a committed automation-only edit. The
+    /// host compares them with its confirmed owners and orders the changes.
     pub fn automation_updates_to(
         &self,
         after: &Self,
     ) -> Result<Vec<EngineAutomationValue>, LiveControlError> {
-        self.check_adjacent(after)?;
-        if self.gates != after.gates {
-            return Err(LiveControlError::BindingChanged);
-        }
+        self.check_successor(after)?;
         let mut proposals = Vec::new();
-        for (before, current) in self.parameters.iter().zip(&after.parameters) {
+        for (before, current) in matched(self, after) {
             if before == current {
                 continue;
             }
             // Selection and assignment order have no compiled representation.
             // Color and dormant points don't change an engine definition.
             let mut expected = before.clone();
-            expected.color = current.color;
-            expected.enabled = current.enabled;
-            expected.points.clone_from(&current.points);
+            super::ignore_live_fields(&mut expected, current);
             if expected != *current {
                 return Err(LiveControlError::BindingChanged);
             }
@@ -140,32 +169,30 @@ impl EngineLiveState {
             {
                 continue;
             }
-            let binding = after
-                .automation
-                .bindings
-                .get(&current.id)
-                .ok_or(LiveControlError::BindingChanged)?;
-            if current.enabled != binding.locked {
-                return Err(LiveControlError::AutomationDefinitionChanged);
-            }
-            let next = after.automation.project(current)?;
-            if next.definition.is_some() != binding.installed {
-                return Err(LiveControlError::AutomationDefinitionChanged);
-            }
-            let Some(definition) = next.definition else {
-                // A deferred enable can be undone after a live fader edit.
-                // Only a fixed automation seed is frozen at startup.
-                if binding.locked && next.value != binding.seed {
-                    return Err(LiveControlError::AutomationSeedChanged);
+            let Some(binding) = after.automation.bindings.get(&current.id) else {
+                // A disabled or blocked owner has no channel to hand over.
+                if !current.eligible {
+                    continue;
                 }
-                continue;
+                return Err(LiveControlError::BindingChanged);
             };
-            if self.automation.project(before).is_ok_and(|previous| {
-                previous.value == next.value && previous.definition.as_ref() == Some(&definition)
-            }) {
+            let next = after.automation.project(current)?;
+            if before.enabled
+                && current.enabled
+                && self.automation.project(before).is_ok_and(|p| p == next)
+            {
                 continue;
             }
-            if !binding.qualified {
+            // The compiled definition can always return. A disabled owner and a
+            // routed Send take no other.
+            if next.definition.is_some()
+                && next.definition != binding.compiled
+                && (!binding.live
+                    || after
+                        .routed_sends
+                        .as_ref()
+                        .is_some_and(|sends| sends.contains(&current.owner)))
+            {
                 return Err(LiveControlError::UnqualifiedAutomation);
             }
             proposals.push(EngineAutomationValue {
@@ -173,9 +200,12 @@ impl EngineLiveState {
                 parameter_id: current.id.clone(),
                 channel: binding.channel.clone(),
                 resolution: binding.resolution.clone(),
-                automation: definition,
+                owned: current.enabled,
+                automation: next.definition,
                 value: next.value,
                 authored_points: current.points.clone(),
+                curve: next.curve,
+                level: current.kind == "mixer",
                 generation: self.generation.clone(),
             });
         }
@@ -184,38 +214,26 @@ impl EngineLiveState {
 }
 
 impl EnginePlan {
-    pub(super) fn restage_automation(
-        &mut self,
-        proposals: &[EngineAutomationValue],
-        replacements: &mut HashMap<String, String>,
-    ) -> Result<(), LiveControlError> {
-        if proposals.is_empty() {
-            return Ok(());
-        }
-        let mut by_channel: HashMap<_, _> = proposals
-            .iter()
-            .map(|value| (value.channel.as_str(), value))
-            .collect();
-        if by_channel.len() != proposals.len() {
+    /// Give a repeat the confirmed owner and seed of one channel.
+    pub(super) fn restage_lane(
+        &self,
+        binding: &mut EngineControl,
+        compiled: &mut PlaybackParameter,
+        lane: &EngineAutomationValue,
+    ) -> Result<f64, LiveControlError> {
+        if !Arc::ptr_eq(&self.binding_generation, &lane.generation)
+            || binding.owner != lane.owner
+            || binding.parameter_id != lane.parameter_id
+            || binding.resolution != lane.resolution
+            || compiled.private.is_some()
+        {
             return Err(LiveControlError::BindingChanged);
         }
-        for (binding, compiled) in self.controls.iter_mut().zip(&mut self.playback.parameters) {
-            let Some(value) = by_channel.remove(binding.channel.as_str()) else {
-                continue;
-            };
-            if !Arc::ptr_eq(&self.binding_generation, &value.generation)
-                || binding.owner != value.owner
-                || binding.parameter_id != value.parameter_id
-                || binding.resolution != value.resolution
-                || !binding.manual_locked
-                || binding.automation.is_none()
-                || !self.live_channels.contains(&binding.channel)
-            {
-                return Err(LiveControlError::BindingChanged);
-            }
-            let points = &value.automation.points;
-            if points.len() < 2
-                || points.first() != Some(&(0.0, value.value))
+        if let Some(automation) = &lane.automation {
+            let points = &automation.points;
+            if !lane.owned
+                || points.len() < 2
+                || points.first() != Some(&(0.0, lane.value))
                 || points
                     .iter()
                     .any(|&(x, y)| !x.is_finite() || !(binding.min..=binding.max).contains(&y))
@@ -223,16 +241,14 @@ impl EnginePlan {
             {
                 return Err(LiveControlError::InvalidValue);
             }
-            add_initializer(replacements, &binding.channel, binding.value, value.value);
-            binding.value = value.value;
-            binding.automation = Some(value.automation.clone());
-            compiled.value = value.value;
-            compiled.curve = value.automation.curve.name();
-            compiled.points.clone_from(&value.authored_points);
         }
-        if !by_channel.is_empty() {
-            return Err(LiveControlError::BindingChanged);
+        binding.manual_locked = lane.owned;
+        binding.automation.clone_from(&lane.automation);
+        compiled.automation_enabled = lane.owned;
+        if lane.owned {
+            compiled.curve = lane.curve.name();
+            compiled.points.clone_from(&lane.authored_points);
         }
-        Ok(())
+        Ok(lane.value)
     }
 }

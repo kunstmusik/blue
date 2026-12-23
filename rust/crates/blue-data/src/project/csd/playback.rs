@@ -7,24 +7,35 @@ use super::{
 };
 use serde::Serialize;
 use std::fmt::Write;
-mod gates;
+pub(super) mod gates;
 mod runtime;
-pub(in crate::project) use gates::authored as authored_gates;
 pub use gates::{GateLocator, MixerGate, MixerGateBindings};
+pub(in crate::project) use gates::{running as running_gates, uncompiled as uncompiled_switches};
 pub use runtime::{
     LiveOrchestraPlan, PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedTrackEvent,
     PreparedTrackScore, PreparedTrackStretch, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
     ScheduledScoreEvent, ScheduledTempoPoint,
 };
 
+/// How to take the code of effects that are off out of a pass that would
+/// not start with it. Gates, bindings and the graph stay as they are.
+#[derive(Clone, Debug)]
+pub(in crate::project) struct Stubbed {
+    /// The opcode section as compiled, and with passthroughs.
+    pub from: String,
+    pub to: String,
+    pub effects: Vec<String>,
+    /// This pass runs the passthroughs.
+    pub applied: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderCsdResult {
     pub csd_text: String,
-    /// EnginePlan consumes render-local qualification. The playback wire contract
-    /// stays independent of manual reconciliation support.
+    /// Present when effects that are off were compiled.
     #[serde(skip)]
-    pub(in crate::project) manual_channels: std::collections::HashSet<String>,
+    pub(in crate::project) stubbed: Option<Stubbed>,
     #[serde(skip)]
     pub(super) live_mixer: Option<super::live_mixer::Layout>,
     pub parameters: Vec<PlaybackParameter>,
@@ -47,7 +58,7 @@ impl RenderCsdResult {
     pub(super) fn new(csd_text: String) -> Self {
         Self {
             csd_text,
-            manual_channels: Default::default(),
+            stubbed: None,
             live_mixer: None,
             parameters: vec![],
             live_only_always_on_notes: vec![],
@@ -299,7 +310,7 @@ impl BlueData {
         &self,
         result: &mut RenderCsdResult,
         arrangement: &crate::project::instrument::Arrangement,
-        gates: &[u8],
+        instruments: &Orchestra,
         profile: Profile,
     ) -> Result<(), CompileError> {
         if profile == Profile::Live {
@@ -397,7 +408,9 @@ impl BlueData {
         if self.mixer.enabled {
             result.mixer_gate_bindings = Some(gates::build(
                 &self.mixer,
-                gates,
+                &instruments.gates,
+                &|identity, enabled| instruments.compiled(identity, enabled),
+                instruments.switches.is_some(),
                 self.render_start,
                 &mut result.parameters,
             )?);

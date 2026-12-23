@@ -162,12 +162,13 @@ impl Curve {
     }
 }
 
-impl From<&blue_data::project::EngineAutomationValue> for AutomationUpdate {
-    fn from(value: &blue_data::project::EngineAutomationValue) -> Self {
-        Self {
+impl AutomationUpdate {
+    /// The definition to install, or none for a released or held channel.
+    pub fn defined(value: &blue_data::project::EngineAutomationValue) -> Option<Self> {
+        value.automation.as_ref().map(|automation| Self {
             channel: value.channel.clone(),
-            curve: Curve::projected(&value.automation, &value.resolution),
-        }
+            curve: Curve::projected(automation, &value.resolution),
+        })
     }
 }
 
@@ -427,6 +428,8 @@ enum Delivery {
     Controls(Vec<(String, f64)>),
     Gates(String, Vec<u8>),
     Automations(Vec<AutomationUpdate>),
+    Install(Vec<AutomationUpdate>),
+    Remove(String),
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -568,6 +571,8 @@ pub struct EngineSession {
     automation_channels: HashSet<String>,
     writable_controls: HashSet<String>,
     routing_binding: Option<blue_data::project::LiveMixerRoutingBinding>,
+    /// Routed Sends take graph snapshots and never a channel write.
+    routed_channels: HashSet<String>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
     dropped: Arc<AtomicBool>,
 }
@@ -703,6 +708,7 @@ impl EngineSession {
             for control in &plan.controls {
                 if startup.owns_send(&control.owner) {
                     session.writable_controls.remove(&control.channel);
+                    session.routed_channels.insert(control.channel.clone());
                 }
             }
             session.routing_binding = Some(binding);
@@ -1057,6 +1063,7 @@ impl EngineSession {
             automation_channels,
             writable_controls,
             routing_binding: None,
+            routed_channels: HashSet::new(),
             dropped,
         };
         session.launch = session.receive(started)?;
@@ -1135,6 +1142,49 @@ impl EngineSession {
         entries: Vec<AutomationUpdate>,
     ) -> Result<(), DeliveryError> {
         self.deliver(Delivery::Automations(entries))
+    }
+
+    /// Install definitions for compiled channels of this pass and lock them
+    /// against manual writes. Shared sessions have no installable definition.
+    pub fn create_automations(
+        &mut self,
+        entries: Vec<AutomationUpdate>,
+    ) -> Result<(), DeliveryError> {
+        let channels: Vec<_> = entries.iter().map(|entry| entry.channel.clone()).collect();
+        for channel in &channels {
+            if !self.writable_controls.contains(channel) && !self.fixed_locks.contains(channel) {
+                return Err(DeliveryError::InvalidInput(format!(
+                    "Channel {channel} cannot take a new automation on this pass"
+                )));
+            }
+        }
+        self.deliver(Delivery::Install(entries))?;
+        for channel in channels {
+            self.writable_controls.remove(&channel);
+            self.fixed_locks.remove(&channel);
+            self.automation_channels.insert(channel);
+        }
+        Ok(())
+    }
+
+    /// Hand one compiled channel back to manual writes, deleting its
+    /// definition first when one is installed.
+    pub fn delete_automation(&mut self, channel: String) -> Result<(), DeliveryError> {
+        if !self.writable_controls.contains(&channel)
+            && !self.fixed_locks.contains(&channel)
+            && !self.automation_channels.contains(&channel)
+        {
+            return Err(DeliveryError::InvalidInput(format!(
+                "Channel {channel} is not a binding of this pass"
+            )));
+        }
+        self.deliver(Delivery::Remove(channel.clone()))?;
+        self.automation_channels.remove(&channel);
+        self.fixed_locks.remove(&channel);
+        if !self.routed_channels.contains(&channel) {
+            self.writable_controls.insert(channel);
+        }
+        Ok(())
     }
 
     fn deliver(&mut self, action: Delivery) -> DeliveryResult {

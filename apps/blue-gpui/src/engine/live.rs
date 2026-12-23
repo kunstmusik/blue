@@ -23,7 +23,7 @@ enum Pending {
 }
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering},
 };
 
 type Target = (String, String, f64);
@@ -32,6 +32,39 @@ type RoutedValues = BTreeMap<u16, f64>;
 
 /// Drains without a successful restore before a refused one is abandoned.
 const RESTORE_LIMIT: u8 = 8;
+
+const DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play.";
+
+/// Edits that set an existing value or switch. They never stop playback.
+pub(super) fn is_control(kind: LiveEdit) -> bool {
+    matches!(
+        kind,
+        LiveEdit::Manual
+            | LiveEdit::Compiled
+            | LiveEdit::Gates
+            | LiveEdit::Bypass
+            | LiveEdit::Stored
+            | LiveEdit::MixerSendAmount
+            | LiveEdit::MixerSendEnabled
+            | LiveEdit::Automation
+    )
+}
+
+/// Engine-sized write batches. One owner's values share a batch when they
+/// fit, so a BlueX7 voice is never half written.
+fn batches(mut changed: Vec<(String, f64)>, values: &Values) -> Vec<Vec<(String, f64)>> {
+    changed.sort_by(|a, b| values[&a.0].owner.cmp(&values[&b.0].owner));
+    let mut batches: Vec<Vec<(String, f64)>> = Vec::new();
+    for owned in changed.chunk_by(|a, b| values[&a.0].owner == values[&b.0].owner) {
+        for part in owned.chunks(256) {
+            match batches.last_mut() {
+                Some(batch) if batch.len() + part.len() <= 256 => batch.extend_from_slice(part),
+                _ => batches.push(part.to_vec()),
+            }
+        }
+    }
+    batches
+}
 
 struct Overlay {
     identity: Arc<()>,
@@ -46,6 +79,14 @@ struct Desired {
     applied_routed: Option<RoutedValues>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
     routing_fence: Option<Arc<std::sync::atomic::AtomicU32>>,
+    /// The project as edited while a live mixer was not yet admitted.
+    unadmitted: Option<Box<ProjectDocument>>,
+    /// A live mixer is being prepared for this pass and not yet admitted.
+    awaiting_mixer: bool,
+    #[cfg(test)]
+    snapshots: usize,
+    /// The sounding plan when it left out the code of effects that are off.
+    left_out: Option<Arc<EnginePlan>>,
     epoch: u64,
     pending: std::collections::VecDeque<Pending>,
     notice: Option<String>,
@@ -62,17 +103,25 @@ impl Queue {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    // Revoke this pass before teardown can block. An edit that never
-    // reached the performer cannot be silently carried across a loop.
+    // Revoke this pass before teardown can block. Edits still queued are
+    // committed project values, which the next pass starts from.
     pub(super) fn finish_pass(&self) -> Result<(), String> {
         let mut desired = self.lock();
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
         desired.preview = None;
         desired.changed = true;
-        if desired.mixer.retire() || !desired.pending.is_empty() {
-            return Err("Playback ended before the live edit was applied. Play again to hear committed values.".into());
+        if desired.mixer.retire() {
+            desired.notice = Some(DEFERRED.into());
         }
         Ok(())
+    }
+
+    pub(super) fn left_out(&self, plan: Arc<EnginePlan>) {
+        self.lock().left_out = Some(plan);
+    }
+
+    pub(super) fn notify(&self, notice: &str) {
+        self.lock().notice = Some(notice.into());
     }
 
     pub(super) fn take_notice(&self) -> Option<String> {
@@ -107,7 +156,11 @@ pub(super) struct Live {
     pub(super) epoch: u64,
     pub(super) live_input: bool,
     plan: Arc<EnginePlan>,
+    /// The projection of the last committed revision.
     state: Arc<EngineLiveState>,
+    /// What the worker has been handed. A value the pass can't take yet
+    /// stays behind here, so every later commit offers it again.
+    conveyed: Arc<EngineLiveState>,
     /// The state with routed Sends for the current revision. It replaces
     /// `state` once the worker reports admitted routing, until a commit there.
     pub(super) routed: Option<mixer::RoutedState>,
@@ -124,6 +177,7 @@ impl Live {
             revision: plan.revision,
             bindings_current: true,
             plan,
+            conveyed: Arc::new(state.clone()),
             state: Arc::new(state),
             routed: None,
             queue: Queue::default(),
@@ -141,26 +195,22 @@ impl Live {
             revision: plan.revision,
             bindings_current: true,
             plan,
+            conveyed: Arc::new(state.clone()),
             state: Arc::new(state),
             routed: None,
             queue,
         }
     }
 
-    pub(super) fn advance_unchanged(&mut self, doc: &ProjectDocument) -> bool {
-        let Ok(next) = self.plan.live_state(doc) else {
-            return false;
-        };
-        let Ok(delta) = self.state.update_to(&next) else {
-            return false;
-        };
-        if !delta.values.is_empty() || delta.gates.is_some() {
-            return false;
-        }
-        self.state = Arc::new(next);
-        self.refresh_routed(doc, self.queue.routing().is_none());
-        self.revision = doc.revision();
-        true
+    #[cfg(test)]
+    pub(super) fn follows(&self, doc: &ProjectDocument) -> bool {
+        self.revision == doc.revision()
+    }
+
+    /// Follow a revision that changes no control of this pass, sending
+    /// whatever an earlier one could not.
+    pub(super) fn advance(&mut self, doc: &ProjectDocument) {
+        let _ = self.commit(doc, LiveEdit::ManagedInput);
     }
 
     /// Routing can be admitted after an edit. Until then its state follows
@@ -181,14 +231,57 @@ impl Live {
         self.queue.clone()
     }
 
+    /// A control edit that the pass cannot take stays in the project with a
+    /// notice. Only other edits report an error, which ends the pass.
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
+        match self.try_commit(doc, kind) {
+            Err(reason) if is_control(kind) || kind == LiveEdit::ManagedInput => {
+                self.defer(doc, &reason);
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn project(
+        &self,
+        doc: &ProjectDocument,
+        routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
+    ) -> Result<EngineLiveState, blue_data::project::LiveControlError> {
+        match routing {
+            Some(layout) => layout.installed_controls(&self.plan, doc),
+            None => self.plan.running_state(doc),
+        }
+    }
+
+    /// Advance the document fence past an edit that has no write. Nothing is
+    /// marked as handed over, so the next commit offers it again.
+    fn defer(&mut self, doc: &ProjectDocument, reason: &str) {
+        if doc.document_id() != self.plan.document {
+            return;
+        }
         let routing = self.queue.routing();
+        self.bindings_current = self.project(doc, routing.as_deref()).is_ok();
+        self.refresh_routed(doc, routing.is_none());
+        self.state = Arc::new(self.state.at_revision(doc.revision()));
+        self.revision = doc.revision();
+        let mut desired = self.queue.lock();
+        desired.changed |= desired.preview.take().is_some();
+        desired.notice = Some(format!("{DEFERRED} {reason}"));
+    }
+
+    fn try_commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
+        let routing = self.queue.routing_or_remember(doc, kind);
         let waiting = routing.is_none();
-        if matches!(
-            kind,
-            LiveEdit::MixerEffects | LiveEdit::MixerRouting | LiveEdit::MixerSendEnabled
-        ) || matches!(kind, LiveEdit::Gates | LiveEdit::MixerSendAmount) && routing.is_some()
-        {
+        let mixer_only = match kind {
+            LiveEdit::MixerEffects | LiveEdit::MixerRouting => true,
+            LiveEdit::Gates | LiveEdit::MixerSendAmount | LiveEdit::MixerSendEnabled => {
+                routing.is_some()
+            }
+            LiveEdit::Bypass => routing.is_some(),
+            _ => false,
+        };
+        if mixer_only {
             return self.commit_mixer(doc, kind);
         }
         // Unsupported routing engines use the ordinary compiled amount channel.
@@ -197,65 +290,101 @@ impl Live {
         } else {
             kind
         };
-        let next = if let Some(layout) = routing {
-            layout.installed_controls(&self.plan, doc)
-        } else {
-            self.plan.live_state(doc).or_else(|error| {
-                if matches!(kind, LiveEdit::Manual | LiveEdit::Gates)
-                    && self.queue.fixed_mixer_active()
-                {
-                    return self.plan.live_master_controls(doc);
-                }
-                Err(error)
-            })
+        let next = self
+            .project(doc, routing.as_deref())
+            .map_err(|e| e.to_string())?;
+        // What this edit changed decides the notice and the automation group.
+        // What is written follows from all that the pass still lacks.
+        let change = self.state.update_to(&next).map_err(|e| e.to_string())?;
+        if kind == LiveEdit::Clips && (!change.values.is_empty() || change.gates.is_some()) {
+            return Err("The edit exceeds the live control scope.".into());
         }
-        .map_err(|e| e.to_string())?;
-        let edit = if kind == LiveEdit::Automation {
-            Pending::Automation(
-                doc.revision(),
-                self.state
-                    .changed_automation_ids(&next)
-                    .map_err(|e| e.to_string())?,
-                self.state
-                    .automation_updates_to(&next)
-                    .map_err(|e| e.to_string()),
-            )
-        } else {
-            let edit = self.state.update_to(&next).map_err(|e| e.to_string())?;
-            if matches!(kind, LiveEdit::Manual) && edit.gates.is_some()
-                || matches!(kind, LiveEdit::Gates) && !edit.values.is_empty()
-                || kind == LiveEdit::Clips && (!edit.values.is_empty() || edit.gates.is_some())
-                || edit.values.len() > 256
-            {
-                return Err("The edit exceeds the live control scope.".into());
-            }
-            Pending::Controls(edit)
-        };
+        let owners = self
+            .state
+            .changed_automation_ids(&next)
+            .map_err(|e| e.to_string())?;
+        let automation = (!owners.is_empty()).then(|| {
+            let proposal = self
+                .state
+                .automation_updates_to(&next)
+                .map_err(|e| e.to_string());
+            (owners, proposal)
+        });
+        let sounding = self.queue.lock().left_out.clone();
+        let left_out = sounding
+            .as_deref()
+            .unwrap_or(&self.plan)
+            .switches_on_left_out(&self.state, &next);
+        let (delta, conveyed) = self.conveyed.advance_to(&next).map_err(|e| e.to_string())?;
         self.refresh_routed(doc, waiting);
         let mut desired = self.queue.lock();
         if desired.epoch != self.epoch && kind != LiveEdit::Clips {
-            return Err("The previous loop pass ended.".into());
+            if !is_control(kind) && kind != LiveEdit::ManagedInput {
+                return Err("The previous loop pass ended.".into());
+            }
+            // The next pass takes the same queue.
+            self.epoch = desired.epoch;
         }
-        self.revision = doc.revision();
-        self.state = Arc::new(next);
-        desired.changed |= desired.preview.take().is_some();
+        let mut edits = Vec::new();
         // Presentation-only edits advance the document fence, but can
         // never leave a pass waiting for an audio receipt.
-        if matches!(&edit, Pending::Automation(_,_,Ok(values)) if values.is_empty())
-            || matches!(&edit, Pending::Controls(delta) if delta.values.is_empty() && delta.gates.is_none())
+        if let Some((owners, proposal)) = automation
+            && !matches!(&proposal, Ok(values) if values.is_empty())
         {
-            return Ok(());
+            edits.push(Pending::Automation(doc.revision(), owners, proposal));
         }
-        if desired.pending.len() >= 128 {
+        if !delta.values.is_empty() || delta.gates.is_some() {
+            edits.push(Pending::Controls(delta));
+        }
+        if desired.pending.len() + edits.len() > 128 && !merge_values(&mut desired, &mut edits) {
             return Err("Too many pending live controls.".into());
+        }
+        self.revision = doc.revision();
+        self.bindings_current = true;
+        self.state = Arc::new(next);
+        self.conveyed = Arc::new(conveyed);
+        desired.changed |= desired.preview.take().is_some();
+        if kind == LiveEdit::Compiled || change.deferred.is_some() || left_out {
+            desired.notice = Some(DEFERRED.into());
+        }
+        // A Master Post bypass also belongs to the fixed mixer's effects.
+        if kind == LiveEdit::Bypass && matches!(desired.mixer, mixer::Mailbox::Active(_)) {
+            desired
+                .mixer_revision
+                .store(doc.revision(), Ordering::Release);
+            desired.mixer = mixer::Mailbox::Active(Some(Box::new(doc.clone())));
+            desired.changed = true;
+        }
+        if edits.is_empty() {
+            return Ok(());
         }
         // Controls and route/gate changes share their audible order. Future
         // route edits must not supersede a route on the other side of this write.
         desired.routing_fence = None;
-        desired.pending.push_back(edit);
+        desired.pending.extend(edits);
         desired.changed = true;
         Ok(())
     }
+}
+
+/// A full queue folds a lone value batch into the one before it. Adjacent
+/// batches without gates keep their order.
+fn merge_values(desired: &mut Desired, edits: &mut Vec<Pending>) -> bool {
+    let [Pending::Controls(next)] = edits.as_mut_slice() else {
+        return false;
+    };
+    let Some(Pending::Controls(last)) = desired.pending.back_mut() else {
+        return false;
+    };
+    if last.gates.is_some() {
+        return false;
+    }
+    last.values
+        .retain(|old| !next.values.iter().any(|new| new.channel == old.channel));
+    last.values.append(&mut next.values);
+    last.gates = next.gates.take();
+    edits.clear();
+    true
 }
 
 /// A gesture can never follow a control into a new project, revision or run.
@@ -381,50 +510,28 @@ impl Player {
     }
 
     pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {
-        if self.live.is_none()
-            && let Some((plan, state, queue)) = self.take_live_input_ready()
-        {
-            self.live = Some(Live::new_live_input(plan, state, queue));
+        if self.live.is_none() {
+            self.adopt_live_input();
         }
         if let Some((doc, LiveEdit::ManagedInput)) = edit
             && self.accept_input_revision(doc)
         {
             if let Some(live) = self.live.as_mut()
                 && live.live_input
-                && !live.advance_unchanged(doc)
             {
-                self.stop();
+                live.advance(doc);
             }
             return;
         }
+        if let Some((document, kind)) = edit
+            && is_control(kind)
+        {
+            self.apply_control_edit(document, kind);
+            return;
+        }
         if self.clips_active() {
-            if let Some((
-                document,
-                kind @ (LiveEdit::Manual | LiveEdit::Gates | LiveEdit::MixerSendAmount),
-            )) = edit
-                && self.live.as_ref().is_some_and(|live| live.live_input)
-                && self.clips_status().is_some_and(|s| {
-                    s.input.ready()
-                        && s.document == document.document_id()
-                        && s.revision.checked_add(1) == Some(document.revision())
-                })
-            {
-                match self.live.as_mut().unwrap().commit(document, kind) {
-                    Ok(()) => {
-                        self.advance_live_input_revision(document);
-                        return;
-                    }
-                    Err(reason) => {
-                        self.stop();
-                        self.fail(format!(
-                            "{reason} Turn on Project Audio again to hear the committed project."
-                        ));
-                        return;
-                    }
-                }
-            }
             // The launcher owns one compiled graph at the captured revision.
-            // A project edit invalidates queued commands and native replies.
+            // A structural edit invalidates queued commands and native replies.
             self.stop();
             return;
         }
@@ -463,6 +570,78 @@ impl Player {
             }
         }
         self.stop();
+    }
+
+    /// Project Audio compiles while edits continue. Its pass starts behind
+    /// them, so hand it the newest revision as it arrives.
+    pub(super) fn adopt_live_input(&mut self) {
+        let Some(((plan, state, queue), unheard)) = self.take_live_input_ready() else {
+            if self.drop_held_live_edits() {
+                self.note_deferred();
+            }
+            return;
+        };
+        let mut live = Live::new_live_input(plan, state, queue);
+        if let Some((document, deferred)) = unheard {
+            live.advance(&document);
+            if deferred {
+                live.queue().notify(DEFERRED);
+            }
+        }
+        self.live = Some(live);
+    }
+
+    /// Controls never stop a performance. What the pass cannot take is
+    /// reported and heard on the next Play.
+    fn apply_control_edit(&mut self, document: &ProjectDocument, kind: LiveEdit) {
+        // A compile still being prepared for an older revision is cancelled.
+        if self.pending.is_some()
+            || (self.live.is_none() && self.server.is_none() && self.run.is_none())
+        {
+            self.stop();
+            return;
+        }
+        let clips = self.clips_status().map(|status| {
+            (
+                status.document == document.document_id(),
+                status.input.ready() && status.revision.checked_add(1) == Some(document.revision()),
+            )
+        });
+        // A pass still compiling takes the edit when it is ready.
+        let held = self.live.is_none() && self.holds_live_edits();
+        let written = match self.live.as_mut() {
+            Some(live) => {
+                if live.plan.document != document.document_id() {
+                    return;
+                }
+                // Never an error for a control edit.
+                let _ = live.commit(document, kind);
+                clips.is_none_or(|(_, ready)| live.live_input && ready)
+            }
+            None => false,
+        };
+        match clips {
+            Some((true, _)) => {
+                self.advance_live_input_revision(document, kind == LiveEdit::Compiled)
+            }
+            Some((false, _)) => return,
+            None => {}
+        }
+        if let Some(run) = &self.server {
+            run.observe_grid(document);
+        }
+        if !written && !held && kind != LiveEdit::Stored {
+            self.note_deferred();
+        }
+    }
+
+    fn note_deferred(&mut self) {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .notice(DEFERRED.into());
+        self.new_notice = true;
+        self.refresh_messages();
     }
 
     pub(crate) fn meter_matches(
@@ -539,13 +718,27 @@ pub(super) struct Delivery {
     committed_routed: RoutedValues,
     /// Drains since a refusal in which no Send could be restored.
     refused: Option<u8>,
+    /// Consecutive declined value restores.
+    stalled: u8,
     gates: Option<Vec<u8>>,
+    /// The confirmed owner of each lane the pass has taken over or released.
     confirmed: BTreeMap<String, EngineAutomationValue>,
     deferred: Vec<automation::Group>,
+    /// Released channels, whose sounding value is wherever the curve left it.
+    unknown: std::collections::BTreeSet<String>,
+    /// A committed level was declined, so no gate may open.
+    held_back: bool,
+    /// The newest gate vector not yet sounding: declined, or waiting behind
+    /// that level.
+    wanted_gates: Option<Vec<u8>>,
+    /// Declined values, offered again with the next batch of any control.
+    declined: Values,
 }
 
 enum Write {
+    Delete(String),
     Automation(Vec<AutomationUpdate>),
+    Create(Vec<AutomationUpdate>),
     Controls(Vec<(String, f64)>),
     Gates(Vec<u8>),
     Routing(mixer::RoutingUpdate),
@@ -561,7 +754,9 @@ impl Delivery {
         log: &super::Log,
     ) -> Result<(), String> {
         self.drain(plan, queue, |request| match request {
+            Write::Delete(channel) => session.delete_automation(channel),
             Write::Automation(entries) => session.update_automations(entries),
+            Write::Create(entries) => session.create_automations(entries),
             Write::Controls(values) => session.write_controls(values),
             Write::Routing(update) => queue.deliver_routing(update, session, log),
             Write::RoutingControl(token, value) => session.write_mixer_routing_control(
@@ -610,8 +805,13 @@ impl Delivery {
         mut write: impl FnMut(Vec<(String, f64)>) -> Result<(), String>,
     ) -> Result<(), String> {
         self.drain(plan, queue, |request| match request {
-            Write::Controls(values) => write(values).map_err(DeliveryError::Rejected),
-            Write::Automation(_) => panic!("unexpected automation"),
+            // An error from this helper is an unconfirmed write.
+            Write::Controls(values) => write(values).map_err(|_| {
+                DeliveryError::Unresolved(blue_host::engine::EngineError::Timeout("test"))
+            }),
+            Write::Delete(_) | Write::Automation(_) | Write::Create(_) => {
+                panic!("unexpected automation")
+            }
             Write::Gates(_) | Write::Routing(_) | Write::RoutingControl(..) => {
                 panic!("unexpected gate change")
             }
@@ -632,14 +832,12 @@ impl Delivery {
             let Some(edit) = queue.lock().pending.pop_front() else {
                 break;
             };
-            let edit = match edit {
+            let mut edit = match edit {
                 Pending::Controls(edit) => edit,
                 Pending::Routing(update) => {
                     // Restore cancelled fader previews before the new graph
                     // makes any of their strips audible.
-                    self.apply(plan, self.committed.clone(), |v| {
-                        send(Write::Controls(v)).map_err(|e| e.to_string())
-                    })?;
+                    self.apply(plan, queue, self.committed.clone(), &mut send)?;
                     send(Write::Routing(update)).map_err(|e| e.to_string())?;
                     if let Some(sends) = queue.take_applied_routed() {
                         self.committed_routed = sends.clone();
@@ -650,24 +848,46 @@ impl Delivery {
                 }
                 Pending::Automation(revision, owners, proposal) => {
                     // A preview from the preceding revision no longer has an owner.
-                    self.apply(plan, self.committed.clone(), |v| {
-                        send(Write::Controls(v)).map_err(|e| e.to_string())
-                    })?;
+                    self.apply(plan, queue, self.committed.clone(), &mut send)?;
                     self.automation(plan, queue, revision, owners, proposal, &mut send)?;
                     continue;
                 }
             };
+            let count = edit.values.len();
+            edit.values
+                .retain(|value| !self.lane(plan, &value.channel).0);
+            if edit.values.len() != count {
+                queue.lock().notice = Some(DEFERRED.into());
+            }
+            let mut again = std::mem::take(&mut self.declined);
+            again.retain(|channel, _| !self.lane(plan, channel).0);
+            let mut levels: Vec<_> = again
+                .values()
+                .chain(&edit.values)
+                .filter(|value| value.level)
+                .map(|value| value.channel.clone())
+                .collect();
+            levels.dedup();
             let mut committed = self.committed.clone();
+            committed.extend(again);
             for value in edit.values {
                 committed.insert(value.channel.clone(), value);
             }
-            self.apply(plan, committed.clone(), |v| {
-                send(Write::Controls(v)).map_err(|e| e.to_string())
-            })?;
+            let declined = self.apply(plan, queue, committed.clone(), &mut send)?;
+            for channel in &declined {
+                self.declined
+                    .insert(channel.clone(), committed[channel].clone());
+                match self.committed.get(channel) {
+                    Some(old) => committed.insert(channel.clone(), old.clone()),
+                    None => committed.remove(channel),
+                };
+            }
             self.committed = committed;
-            if let Some(vector) = edit.gates {
-                send(Write::Gates(vector.clone())).map_err(|e| e.to_string())?;
-                self.gates = Some(vector);
+            if !levels.is_empty() {
+                self.held_back = levels.iter().any(|level| declined.contains(level));
+            }
+            if let Some(vector) = edit.gates.or_else(|| self.wanted_gates.take()) {
+                self.publish(plan, queue, vector, &mut send)?;
             }
         }
         let preview = {
@@ -685,16 +905,63 @@ impl Delivery {
                 .map(|p| (p.identity.clone(), p.values.clone(), p.routed.clone()))
         };
         let mut sounding = self.committed.clone();
-        let (identity, routed) = if let Some((identity, values, routed)) = preview {
+        let (identity, routed) = if let Some((identity, mut values, routed)) = preview {
+            values.retain(|channel, _| !self.lane(plan, channel).0);
             sounding.extend(values);
             (Some(identity), routed)
         } else {
             (None, RoutedValues::new())
         };
-        self.apply(plan, sounding, |v| {
-            send(Write::Controls(v)).map_err(|e| e.to_string())
-        })?;
+        if self.apply(plan, queue, sounding, &mut send)?.is_empty() {
+            self.stalled = 0;
+        } else {
+            let mut desired = queue.lock();
+            let current = desired.preview.as_ref().map(|p| p.identity.clone());
+            match (identity.as_ref(), current) {
+                // Drop the refused gesture and restore on the next drain.
+                (Some(refused), Some(current)) if Arc::ptr_eq(refused, &current) => {
+                    desired.preview = None;
+                    desired.changed = true;
+                }
+                (Some(_), _) => desired.changed = true,
+                (None, _) => {
+                    self.stalled = self.stalled.saturating_add(1);
+                    desired.changed |= self.stalled < RESTORE_LIMIT;
+                }
+            }
+        }
         self.apply_routed(queue, identity, &routed, &mut send)
+    }
+
+    fn publish(
+        &mut self,
+        plan: &EnginePlan,
+        queue: &Queue,
+        vector: Vec<u8>,
+        send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
+    ) -> Result<(), String> {
+        let current = self.gates.clone().or_else(|| {
+            let bindings = plan.playback.mixer_gate_bindings.as_ref()?;
+            Some(bindings.gates.iter().map(|gate| gate.initial).collect())
+        });
+        let opens = current.is_none_or(|old| vector.iter().zip(old).any(|(new, old)| *new > old));
+        self.wanted_gates = None;
+        if self.held_back && opens {
+            queue.lock().notice = Some(
+                "A mute or solo waits for a level that the engine declined. It applies once a level lands.".into(),
+            );
+            self.wanted_gates = Some(vector);
+            return Ok(());
+        }
+        match send(Write::Gates(vector.clone())) {
+            Ok(()) => self.gates = Some(vector),
+            Err(error @ DeliveryError::Unresolved(_)) => return Err(error.to_string()),
+            Err(error) => {
+                queue.lock().notice = Some(declined_notice(&error));
+                self.wanted_gates = Some(vector);
+            }
+        }
+        Ok(())
     }
 
     fn ensure_routed(&mut self, queue: &Queue) {
@@ -782,12 +1049,15 @@ impl Delivery {
         Ok(())
     }
 
+    /// Write what differs from the sounding values, in engine-sized batches.
+    /// Returns the channels the engine declined, which keep their old value.
     fn apply(
         &mut self,
         plan: &EnginePlan,
+        queue: &Queue,
         mut sounding: Values,
-        write: impl FnOnce(Vec<(String, f64)>) -> Result<(), String>,
-    ) -> Result<(), String> {
+        send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
+    ) -> Result<Vec<String>, String> {
         // A canceled preview may be the only write ever made to a channel.
         // Restore its exact compiled seed in that case.
         for (key, old) in &self.sounding {
@@ -800,32 +1070,78 @@ impl Delivery {
         let mut changed = Vec::new();
         for (channel, value) in &sounding {
             let previous = match self.sounding.get(channel) {
-                Some(old) => old.value,
-                None => seed(plan, channel)?,
+                _ if self.unknown.contains(channel) => None,
+                Some(old) => Some(old.value),
+                None => Some(seed(plan, channel)?),
             };
-            if previous != value.value {
+            if previous != Some(value.value) {
                 changed.push((channel.clone(), value.value));
             }
         }
-        if !changed.is_empty() {
-            write(changed)?;
+        let mut declined = Vec::new();
+        for batch in &batches(changed, &sounding) {
+            if declined.is_empty() {
+                match send(Write::Controls(batch.clone())) {
+                    Ok(()) => {
+                        for (channel, _) in batch {
+                            self.sounding
+                                .insert(channel.clone(), sounding[channel].clone());
+                            self.unknown.remove(channel);
+                        }
+                        continue;
+                    }
+                    Err(error @ DeliveryError::Unresolved(_)) => return Err(error.to_string()),
+                    Err(error) => queue.lock().notice = Some(declined_notice(&error)),
+                }
+            }
+            declined.extend(batch.iter().map(|(channel, _)| channel.clone()));
         }
-        self.sounding = sounding;
-        Ok(())
+        if declined.is_empty() {
+            self.sounding = sounding;
+        }
+        Ok(declined)
+    }
+
+    /// Adopt edits still queued at the end of a pass without writing them.
+    pub(super) fn settle(&mut self, plan: &EnginePlan, queue: &Queue) -> Result<(), String> {
+        self.drain(plan, queue, |write| {
+            // A route revision cannot be seeded into the next pass.
+            if matches!(write, Write::Routing(_)) {
+                queue.lock().notice = Some(DEFERRED.into());
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn repeat(&mut self, plan: &EnginePlan) -> Result<EnginePlan, String> {
-        let values: Vec<_> = self.committed.values().cloned().collect();
+        let mut lanes = self.confirmed.clone();
+        let mut values = Vec::new();
+        for (channel, value) in &self.committed {
+            match lanes.get_mut(channel) {
+                Some(lane) if !lane.owned => lane.value = value.value,
+                Some(_) => {}
+                None => values.push(value.clone()),
+            }
+        }
         let result = plan
             .restage_with_automation(
                 &values,
                 self.gates.as_deref(),
-                &self.confirmed.values().cloned().collect::<Vec<_>>(),
+                &lanes.into_values().collect::<Vec<_>>(),
             )
             .map_err(|e| e.to_string())?;
         self.sounding = self.committed.clone();
+        self.unknown.clear();
+        // Gates still waiting for a level keep waiting in the next pass.
+        (self.held_back, self.stalled) = (self.wanted_gates.is_some(), 0);
         Ok(result)
     }
+}
+
+fn declined_notice(error: &DeliveryError) -> String {
+    format!(
+        "The engine declined a live change. The previous value keeps sounding and the change stays in the project. {error}"
+    )
 }
 
 fn seed(plan: &EnginePlan, key: &str) -> Result<f64, String> {
@@ -940,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_blue_x7_write_ends_delivery_without_adopting_the_value() {
+    fn a_declined_blue_x7_write_keeps_the_pass_and_the_sounding_value() {
         use blue_data::project::{ArrangementEdit, BlueX7Edit};
 
         let mut doc = ProjectDocument::default();
@@ -965,16 +1281,17 @@ mod tests {
         live.commit(&doc, change.inverse.live_edit().unwrap())
             .unwrap();
 
-        // The worker turns this error into the same stop notice as for any
-        // other manual control.
         let mut delivery = Delivery::default();
-        let error = delivery
-            .deliver(&plan, &live.queue(), |values| {
+        delivery
+            .drain(&plan, &live.queue(), |write| {
+                let Write::Controls(values) = write else {
+                    panic!("unexpected write");
+                };
                 assert_eq!(values.len(), 1);
-                Err("refused".into())
+                Err(DeliveryError::Rejected("refused".into()))
             })
-            .unwrap_err();
-        assert!(error.contains("refused"), "{error}");
+            .unwrap();
+        assert!(live.queue().take_notice().unwrap().contains("refused"));
         assert!(delivery.committed.is_empty() && delivery.sounding.is_empty());
         assert_eq!(delivery.repeat(&plan).unwrap().controls, plan.controls);
     }
@@ -1224,9 +1541,11 @@ mod tests {
         delivery
             .drain(&plan, &queue, |request| {
                 match request {
-                    Write::Automation(_) | Write::Routing(_) | Write::RoutingControl(..) => {
-                        panic!("unexpected write")
-                    }
+                    Write::Delete(_)
+                    | Write::Automation(_)
+                    | Write::Create(_)
+                    | Write::Routing(_)
+                    | Write::RoutingControl(..) => panic!("unexpected write"),
                     Write::Gates(_) => order.push("mute"),
                     Write::Controls(values) => {
                         assert_eq!(values[0].1, -40.);
@@ -1247,6 +1566,254 @@ mod tests {
             .unwrap();
         assert_eq!(order, ["mute", "level", "open"]);
         commit(gate(true));
-        assert!(queue.finish_pass().unwrap_err().contains("Play again"));
+        // A mute still queued at the end of a pass seeds the next one.
+        queue.finish_pass().unwrap();
+        delivery.settle(&plan, &queue).unwrap();
+        assert!(delivery.gates.as_ref().unwrap().contains(&0));
+        delivery.repeat(&plan).unwrap();
+    }
+
+    /// Drain once, declining the `decline`th write, and name what was sent.
+    fn declining(
+        delivery: &mut Delivery,
+        plan: &EnginePlan,
+        queue: &Queue,
+        decline: Option<usize>,
+    ) -> Vec<String> {
+        let mut writes = Vec::new();
+        delivery
+            .drain(plan, queue, |write| {
+                writes.push(match write {
+                    Write::Controls(values) => format!("write {}", values[0].1),
+                    Write::Gates(vector) => format!("gates {vector:?}"),
+                    _ => panic!("unexpected write"),
+                });
+                if decline == Some(writes.len()) {
+                    Err(DeliveryError::Rejected("refused".into()))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        writes
+    }
+
+    fn commit_mixer_edit(doc: &mut ProjectDocument, player: &mut Player, edit: MixerEdit) {
+        let patch = doc.mixer_patch(edit);
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        player.reconcile(Some((doc, change.inverse.live_edit().unwrap())));
+        assert!(player.live.is_some());
+    }
+
+    #[test]
+    fn a_declined_level_holds_back_a_gate_opening_until_a_level_lands() {
+        let (mut doc, mut player) = project();
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let target = targets(&plan, 0.).remove(0).0;
+        let level = |level| MixerEdit::SetChannelLevel {
+            target: target.clone(),
+            level,
+        };
+        let gate = |muted| MixerEdit::SetChannelGates {
+            target: target.clone(),
+            muted: Some(muted),
+            solo: None,
+        };
+        let mut delivery = Delivery::default();
+        commit_mixer_edit(&mut doc, &mut player, gate(true));
+        // The level is declined, and again when the unmute offers it again.
+        commit_mixer_edit(&mut doc, &mut player, level(-40.));
+        let writes = declining(&mut delivery, &plan, &queue, Some(2));
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        commit_mixer_edit(&mut doc, &mut player, gate(false));
+        let writes = declining(&mut delivery, &plan, &queue, Some(1));
+        assert_eq!(writes, ["write -40"], "no opening");
+        assert!(queue.take_notice().unwrap().contains("mute or solo"));
+        assert!(delivery.committed.is_empty());
+
+        // The waiting unmute follows the next level without another press.
+        commit_mixer_edit(&mut doc, &mut player, level(-30.));
+        let writes = declining(&mut delivery, &plan, &queue, None);
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert_eq!(writes[0], "write -30");
+        assert!(writes[1].starts_with("gates"), "{writes:?}");
+    }
+
+    #[test]
+    fn a_declined_knob_does_not_hold_back_an_unmute() {
+        use blue_data::project::{ArrangementEdit, BsbEdit};
+
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../rust/fixtures/bsb-controls.blue").replacen(
+            "<score",
+            "<mixer><enabled>true</enabled><channel><name>Master</name>\
+             <outChannel>Master</outChannel><level>-6</level>\
+             <effectsChain bin=\"pre\"/><effectsChain bin=\"post\"/></channel></mixer><score",
+            1,
+        );
+        assert!(doc.load_xml(&xml, "controls.blue", "declined-knob").ok);
+        let mut player = Player::default();
+        player.enable_preview_test(&doc);
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let master = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+        let gate = |muted| MixerEdit::SetChannelGates {
+            target: master.clone(),
+            muted: Some(muted),
+            solo: None,
+        };
+        commit_mixer_edit(&mut doc, &mut player, gate(true));
+        let patch = doc.arrangement_patch(ArrangementEdit::Bsb {
+            target: doc.instrument_targets()[0].id.clone(),
+            edit: BsbEdit::SetValue {
+                widget: "gain-control".into(),
+                value: 0.5,
+            },
+        });
+        let change = doc
+            .submit(ProjectOperation::Arrangement(patch))
+            .unwrap()
+            .unwrap();
+        player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        commit_mixer_edit(&mut doc, &mut player, gate(false));
+        // The knob is offered again with the next batch of any control.
+        let writes = declining(&mut Delivery::default(), &plan, &queue, Some(2));
+        assert_eq!(writes.len(), 4, "{writes:?}");
+        assert_eq!(writes[1], writes[2], "{writes:?}");
+        assert!(writes[3].starts_with("gates"), "{writes:?}");
+    }
+
+    #[test]
+    fn a_declined_preview_is_dropped_and_the_pass_continues() {
+        let (doc, player) = project();
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let mut delivery = Delivery::default();
+        let drag = player
+            .preview(&plan.document, doc.revision(), targets(&plan, -22.))
+            .unwrap();
+        assert_eq!(
+            declining(&mut delivery, &plan, &queue, Some(1)),
+            ["write -22"]
+        );
+        assert!(player.preview_values().is_empty());
+        assert!(!drag.update(targets(&plan, -23.)));
+        assert!(queue.take_notice().unwrap().contains("refused"));
+        assert!(declining(&mut delivery, &plan, &queue, None).is_empty());
+    }
+
+    #[test]
+    fn a_large_edit_is_written_in_batches_and_a_declined_batch_is_retried() {
+        let (doc, player) = project();
+        let plan = player.live.as_ref().unwrap().plan.clone();
+        let (owner, id, value) = targets(&plan, -12.).remove(0);
+        let sample = plan.manual_preview(&doc, &owner, &id, value).unwrap();
+        let queue = Queue::default();
+        let mut delivery = Delivery::default();
+        let mut values = Values::new();
+        for index in 0..300 {
+            let mut value = sample.clone();
+            value.channel = format!("c{index:03}");
+            delivery.unknown.insert(value.channel.clone());
+            values.insert(value.channel.clone(), value);
+        }
+        let mut sizes = Vec::new();
+        let mut apply = |delivery: &mut Delivery, decline: usize| {
+            delivery
+                .apply(&plan, &queue, values.clone(), &mut |write| {
+                    let Write::Controls(batch) = write else {
+                        panic!("unexpected write");
+                    };
+                    sizes.push(batch.len());
+                    if sizes.len() == decline {
+                        Err(DeliveryError::Rejected("refused".into()))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap()
+                .len()
+        };
+        assert_eq!(apply(&mut delivery, 2), 44);
+        assert_eq!(delivery.sounding.len(), 256);
+        assert_eq!(apply(&mut delivery, 0), 0);
+        assert_eq!(sizes, [256, 44, 44]);
+    }
+
+    /// Note moves and input settings require that nothing else changed since
+    /// the pass state, so a deferred edit must leave that state current.
+    #[test]
+    fn a_deferred_edit_leaves_the_pass_state_able_to_advance() {
+        let (mut doc, mut player) = project();
+        let live = player.live.as_mut().unwrap();
+        let target = targets(&live.plan, 0.).remove(0).0;
+        let level = MixerEdit::SetChannelLevel {
+            target,
+            level: -30.,
+        };
+        let patch = doc.mixer_patch(level);
+        doc.submit(ProjectOperation::Mixer(patch)).unwrap();
+        live.defer(&doc, "No write.");
+        let patch = doc.clips_patch(blue_data::project::ClipsEdit::CreateScene {});
+        doc.submit(ProjectOperation::Clips(patch)).unwrap();
+        live.advance(&doc);
+        assert!(live.follows(&doc));
+    }
+
+    #[test]
+    fn one_owner_is_never_split_across_batches() {
+        let (doc, player) = project();
+        let plan = player.live.as_ref().unwrap().plan.clone();
+        let (owner, id, value) = targets(&plan, -12.).remove(0);
+        let sample = plan.manual_preview(&doc, &owner, &id, value).unwrap();
+        let mut delivery = Delivery::default();
+        let mut values = Values::new();
+        // Two voices whose channel names interleave.
+        for index in 0..310 {
+            let mut value = sample.clone();
+            value.owner = format!("voice{}", index % 2);
+            value.channel = format!("c{index:03}");
+            delivery.unknown.insert(value.channel.clone());
+            values.insert(value.channel.clone(), value);
+        }
+        let mut batches = Vec::new();
+        delivery
+            .apply(&plan, &Queue::default(), values.clone(), &mut |write| {
+                let Write::Controls(batch) = write else {
+                    panic!("unexpected write");
+                };
+                let mut owners: Vec<_> = batch
+                    .iter()
+                    .map(|(channel, _)| values[channel].owner.clone())
+                    .collect();
+                owners.dedup();
+                batches.push((batch.len(), owners));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            batches,
+            [(155, vec!["voice0".into()]), (155, vec!["voice1".into()])]
+        );
+    }
+
+    #[test]
+    fn a_full_queue_merges_adjacent_values_instead_of_failing() {
+        let (mut doc, mut player) = project();
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let target = targets(&plan, 0.).remove(0).0;
+        for step in 0..140 {
+            let edit = MixerEdit::SetChannelLevel {
+                target: target.clone(),
+                level: -20. - f64::from(step % 2),
+            };
+            commit_mixer_edit(&mut doc, &mut player, edit);
+        }
+        assert_eq!(queue.lock().pending.len(), 128);
+        let writes = declining(&mut Delivery::default(), &plan, &queue, None);
+        assert_eq!(writes.last().unwrap(), "write -21");
+        assert!(queue.take_notice().is_none());
     }
 }

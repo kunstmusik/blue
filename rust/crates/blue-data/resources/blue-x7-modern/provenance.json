@@ -24,11 +24,11 @@
   "current": {
     "orchestra": {
       "file": "packages/blue-data/resources/blue-x7-modern/bluex7.orc",
-      "sha256": "60cc627b304ef28f4de86d6cd751c77a6559ffca22a7934b759ddcb1da52a92b"
+      "sha256": "5a338be2832101c6f984c0577da9d15ccfebee19e61e9b4a118d392d2da3f7c1"
     },
     "generatedModule": {
       "file": "packages/blue-data/src/instruments/blue-x7/modern-orchestra.generated.ts",
-      "sha256": "02e4e42cabde837a617b46281e33f51a02d763e30311f77912c19bb23722bdc8"
+      "sha256": "3f61741c93e07cea5633d6e75cb97a39bf10bf65c2bb396e8e7ad5b98a24e2d6"
     }
   },
   "blueModifications": [
@@ -79,6 +79,13 @@
     },
     {
       "summary": "Host-ksmps-independent amplitude timing: scale each operator EG advance from its 64-sample reference increment by the actual control-block size, and calculate the release-tail bound from the same fixed reference interval.",
+      "files": [
+        "packages/blue-data/resources/blue-x7-modern/bluex7.orc",
+        "packages/blue-data/src/instruments/blue-x7/modern-render.integration.test.ts"
+      ]
+    },
+    {
+      "summary": "Lasting active-note edits: copy the note's initial operator, feedback, LFO and envelope values into k-rate state once per note instead of every control block. The repeated copies restored operator enables, feedback and LFO depths one block after an edit, and made each output-level edit measure its change from the note's original level. Notes without edits are unchanged and still match the accepted reference waveform.",
       "files": [
         "packages/blue-data/resources/blue-x7-modern/bluex7.orc",
         "packages/blue-data/src/instruments/blue-x7/modern-render.integration.test.ts"

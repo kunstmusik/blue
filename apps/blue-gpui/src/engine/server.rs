@@ -320,6 +320,71 @@ fn spawn_worker(
     })
 }
 
+/// Only the compiler refusing the orchestra can be the code's fault.
+fn compile_rejected(error: &EngineError) -> bool {
+    matches!(
+        error,
+        EngineError::Rejected {
+            command: "COMPILE_ORC",
+            ..
+        }
+    )
+}
+
+/// Effects that were off and failed to start in this pass. The pass goes on
+/// without them, and each leaves one Csound error behind.
+#[derive(Default)]
+pub(super) struct FailedEffects {
+    count: usize,
+    /// The end of the last output, where a report may be split.
+    tail: Vec<u8>,
+}
+
+impl FailedEffects {
+    pub(super) fn observe(&mut self, output: &[u8]) -> bool {
+        if output.is_empty() {
+            return false;
+        }
+        let marker = blue_data::project::EFFECT_FAILED.as_bytes();
+        self.tail.extend_from_slice(output);
+        let found = self
+            .tail
+            .windows(marker.len())
+            .filter(|window| *window == marker)
+            .count();
+        self.count += found;
+        // Too short to hold the whole report, so none is counted twice.
+        let keep = self.tail.len().min(marker.len() - 1);
+        self.tail.drain(..self.tail.len() - keep);
+        found > 0
+    }
+
+    /// Whether these failures are all that Csound holds against the pass.
+    fn account_for(&self, error: &EngineError) -> bool {
+        let expected = format!("Csound reported {} performance error(s)", self.count);
+        // The engine's recent output follows the reason.
+        self.count > 0
+            && matches!(error, EngineError::Performance(message)
+                if message.lines().next() == Some(expected.as_str()))
+    }
+}
+
+/// Continue with a plan that dropped the code of effects that are off.
+fn report_left_out(
+    plan: EnginePlan,
+    sounding: &mut Arc<EnginePlan>,
+    queue: &live::Queue,
+    log: &Log,
+) {
+    capture(
+        "Playing without the code of effects that are off. Turning one on is heard on the next Play.\n"
+            .as_bytes(),
+        log.clone(),
+    );
+    *sounding = Arc::new(plan);
+    queue.left_out(sounding.clone());
+}
+
 impl Request {
     fn perform(
         mut self,
@@ -333,7 +398,8 @@ impl Request {
         let null_capture = false;
         let mut pass = 1u64;
         let mut delivery = live::Delivery::default();
-        let base = self.plan.clone();
+        // The plan the passes are built and repeated from.
+        let mut base = self.plan.clone();
         while !cancelled.load(Ordering::Acquire) {
             let endpoint = Endpoint::open(&self.runtime, &cancelled, null_capture)?;
             let configure = || {
@@ -369,15 +435,15 @@ impl Request {
             };
             let config = configure();
             let mut verified_media = None;
-            let reporting = Reporting {
-                pause: pause.as_ref(),
-                current: &current,
-                meters: self.meters.as_ref(),
-                log: &self.log,
-                plan: &self.plan,
-                queue: &self.queue,
-            };
             if let Some(mut shared) = self.shared.take() {
+                let reporting = Reporting {
+                    pause: pause.as_ref(),
+                    current: &current,
+                    meters: self.meters.as_ref(),
+                    log: &self.log,
+                    plan: &self.plan,
+                    queue: &self.queue,
+                };
                 // Only a shared session reads the advisory topic. The
                 // ordinary fallback below keeps its own meter request.
                 let config = configure_shared();
@@ -482,14 +548,32 @@ impl Request {
             }
             let mut mixer = self.mixer.take();
             let qualified = if let Some(startup) = &mut mixer {
-                let admission = startup.admit(|layout| match layout {
-                    MixerStartup::Effects(layout) => {
-                        EngineSession::start_live_mixer(configure(), &base, layout, pass)
+                let admit = |startup: &mut MixerStartup| {
+                    startup.admit(|layout| match layout {
+                        MixerStartup::Effects(layout) => {
+                            EngineSession::start_live_mixer(configure(), &base, layout, pass)
+                        }
+                        MixerStartup::Routing(layout, ..) => {
+                            EngineSession::start_live_routing(configure(), &base, layout, pass)
+                        }
+                    })
+                };
+                let mut admission = admit(startup);
+                if pass == 1
+                    && !cancelled.load(Ordering::Acquire)
+                    && matches!(&admission, Err(e) if compile_rejected(e))
+                    && let Some(plan) = self.plan.without_closed_effects()
+                {
+                    let mut retry = startup.clone();
+                    retry.leave_out(&plan);
+                    // The first diagnostic may name an effect that is off.
+                    admission = admit(&mut retry);
+                    if admission.is_ok() {
+                        *startup = retry;
+                        report_left_out(plan, &mut self.plan, &self.queue, &self.log);
+                        base = self.plan.clone();
                     }
-                    MixerStartup::Routing(layout, ..) => {
-                        EngineSession::start_live_routing(configure(), &base, layout, pass)
-                    }
-                });
+                }
                 match admission {
                     Ok(session) => {
                         self.queue.activate_mixer(startup);
@@ -502,6 +586,7 @@ impl Request {
                             self.log.clone(),
                         );
                         mixer = None;
+                        self.queue.abandon_mixer();
                         None
                     }
                     Err(e) => {
@@ -513,9 +598,29 @@ impl Request {
             } else {
                 None
             };
-            let mut session = match qualified
-                .map_or_else(|| EngineSession::start_plan(config, &self.plan, pass), Ok)
-            {
+            let started = qualified.map_or_else(
+                || {
+                    let error = match EngineSession::start_plan(config, &self.plan, pass) {
+                        Ok(session) => return Ok(session),
+                        Err(error) => error,
+                    };
+                    // Code of an effect that is off must not keep Play from
+                    // starting. Nothing has sounded yet.
+                    if pass == 1
+                        && !cancelled.load(Ordering::Acquire)
+                        && compile_rejected(&error)
+                        && let Some(plan) = self.plan.without_closed_effects()
+                    {
+                        let session = EngineSession::start_plan(configure(), &plan, pass)?;
+                        report_left_out(plan, &mut self.plan, &self.queue, &self.log);
+                        base = self.plan.clone();
+                        return Ok(session);
+                    }
+                    Err(error)
+                },
+                Ok,
+            );
+            let mut session = match started {
                 Ok(session) => session,
                 Err(EngineError::UnsupportedCapability(capability))
                     if pass == 1 && self.compatible() =>
@@ -534,8 +639,22 @@ impl Request {
                     ));
                 }
             };
+            let mut failed = FailedEffects::default();
+            // The pass ran to its end, but Csound counted the failed starts.
+            let mut ended_with_failed_effects = false;
             while !cancelled.load(Ordering::Acquire) {
-                let state = session.state().map_err(|e| e.to_string())?;
+                let state = match session.state() {
+                    Ok(state) => state,
+                    Err(error) if failed.account_for(&error) => {
+                        self.queue.finish_pass()?;
+                        ended_with_failed_effects = true;
+                        break;
+                    }
+                    Err(error) => return Err(error.to_string()),
+                };
+                if failed.observe(&state.output) {
+                    self.queue.notify(blue_data::project::EFFECT_FAILED);
+                }
                 if state.lifecycle == Lifecycle::Stopped {
                     self.queue.finish_pass()?;
                 }
@@ -590,10 +709,13 @@ impl Request {
             if cancelled.load(Ordering::Acquire) {
                 return Ok(());
             }
-            session.stop().map_err(|e| e.to_string())?;
+            if !ended_with_failed_effects {
+                session.stop().map_err(|e| e.to_string())?;
+            }
             if !self.looping {
                 return Ok(());
             }
+            delivery.settle(&base, &self.queue)?;
             self.plan = Arc::new(delivery.repeat(&base)?);
             pass = pass.checked_add(1).ok_or("Playback pass limit reached")?;
             if let Some(meters) = &self.meters {
@@ -899,6 +1021,9 @@ impl Player {
             .filter(|state| shared.is_none() || state.requires_ordinary_writer())
             .map(|state| live::Live::new(plan.clone(), state));
         let mixer = mixer.filter(|_| live.is_some() && !looping);
+        if let (Some(live), Some(_)) = (&live, &mixer) {
+            live.queue().await_mixer();
+        }
         if let (Some(live), Some(MixerStartup::Routing(layout, _, state))) = (&mut live, &mixer) {
             live.routed = Some((layout.clone(), state.clone()));
         }
@@ -931,12 +1056,8 @@ impl Player {
             match schedule.submit(doc, kind, &self.log) {
                 Ok(()) => {
                     // Control edits continue from the revision of the move.
-                    if let Some(live) = &mut self.live
-                        && !live.advance_unchanged(doc)
-                    {
-                        self.stop();
-                        self.fail("The note move changed live controls. Play again.".into());
-                        return;
+                    if let Some(live) = &mut self.live {
+                        live.advance(doc);
                     }
                     self.refresh_messages()
                 }
@@ -1027,10 +1148,11 @@ impl Player {
         }
         if let Some(launcher) = &mut run.launcher {
             launcher.refresh();
-            if let Some((plan, state, queue)) = launcher.take_live_ready() {
-                self.live = Some(live::Live::new_live_input(plan, state, queue));
-            }
         }
+        self.adopt_live_input();
+        let Some(run) = self.server.as_mut() else {
+            return;
+        };
         self.position = run
             .launcher
             .as_ref()

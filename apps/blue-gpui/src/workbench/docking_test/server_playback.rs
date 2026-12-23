@@ -2,6 +2,7 @@
 //! Each Player gets a disposable capture, which selects the paced null backend.
 mod audition;
 mod blue_x7;
+mod control_edits;
 mod scheduled;
 use super::{click_transport, open_input};
 use crate::{
@@ -657,9 +658,7 @@ fn meter_reader(
 
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7, paced null audio only"]
-fn live_curve_history_repeat_and_deferred_edit_keep_the_last_confirmed_sound(
-    cx: &mut TestAppContext,
-) {
+fn live_curve_history_and_removal_reach_the_pass_and_its_repeat(cx: &mut TestAppContext) {
     use blue_data::project::{AutomationEdit, ProjectOperation};
     let xml = study(0., 4., true, true)
         .replace(r#"<soundLayer name="Layer 1">"#,r#"<soundLayer name="Layer 1" automationSelectedIndex="0"><parameterId>study-gain</parameterId>"#);
@@ -714,7 +713,9 @@ fn live_curve_history_repeat_and_deferred_edit_keep_the_last_confirmed_sound(
         (None, 1., -7.5),
         (Some(Command::Undo), 1.65, -6.),
         (Some(Command::Redo), 2.3, -10.1),
-        (None, 3.1, -11.7),
+        // Below two points the definition is deleted and the fader value
+        // is written.
+        (None, 3.1, -6.),
     ] {
         edit(cx, command);
         assert_eq!(read(cx, 1, at).pass, first.pass);
@@ -722,7 +723,7 @@ fn live_curve_history_repeat_and_deferred_edit_keep_the_last_confirmed_sound(
     }
     cx.update(|_, cx| {
         assert!(
-            player.read(cx).messages().contains("was deferred"),
+            !player.read(cx).messages().contains("was deferred"),
             "{}",
             player.read(cx).messages()
         )
@@ -741,7 +742,7 @@ fn live_curve_history_repeat_and_deferred_edit_keep_the_last_confirmed_sound(
     assert_eq!(reloaded.value, -6.);
     assert_eq!(saved.matches("<linePoint").count(), 1);
     assert_eq!(read(cx, 2, 0.6).pass.run, first.pass.run);
-    gain(&pcm, 0.25, -6.5);
+    gain(&pcm, 0.25, -6.);
     click_transport(cx, "blue-stop");
     click_transport(cx, "blue-play");
     assert_ne!(read(cx, 1, 0.6).pass.run, first.pass.run);

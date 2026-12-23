@@ -59,6 +59,8 @@ impl<'a> Peer<'a> {
             Delivery::Controls(_) => Err(DeliveryError::Unsupported),
             Delivery::Gates(signature, vector) => self.gates(&signature, &vector, deadline),
             Delivery::Automations(entries) => self.update_automations(&entries, deadline),
+            Delivery::Install(entries) => self.create_automations(&entries, deadline),
+            Delivery::Remove(channel) => self.delete_automation(&channel, deadline),
         }
     }
 

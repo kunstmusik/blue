@@ -181,6 +181,9 @@ pub(super) fn generate(
         count,
         mono_tracks,
         emit_metering,
+        switches: _,
+        stub: _,
+        definitions,
     }: OutputLayout<'_>,
     disk: bool,
 ) -> Result<(), CompileError> {
@@ -230,7 +233,15 @@ pub(super) fn generate(
     // Gate selection and reachability follow the authored names even when
     // the Csound bus writer resolves an alias-only output destination.
     let logical_routes = resolve_routes(&channels);
-    let mut processing = Processing::plan(&channels, &logical_routes, m.sources.len(), o, disk)?;
+    let mut processing = Processing::plan(
+        &logical_routes,
+        m,
+        m.sources.len(),
+        count as usize,
+        definitions,
+        o,
+        disk,
+    )?;
     o.extra = m.extra;
     let all = buses.iter().flatten().cloned().collect::<Vec<_>>();
     let mut init = String::new();
@@ -295,22 +306,21 @@ pub(super) fn generate(
         } else {
             m.sources.len() + sub_slots[i - m.sources.len()]
         };
-        let post_start = processing.apply_channel(o, c, &buses[i], &mut body)?;
+        let kind = if i < m.sources.len() {
+            "source"
+        } else if i == last {
+            "master"
+        } else {
+            "sub"
+        };
+        let owner = crate::project::csd::playback::gates::channel_identity(kind, c);
+        let post_start = processing.apply_channel(o, c, &owner, &buses[i], &mut body)?;
         let post_end = body.len();
         if i == last {
             master_post = [post_start, post_end];
         }
         if m.panning && count == 2 {
             let mono = i < m.sources.len() && mono_tracks.contains(&c.association);
-            if !disk {
-                let active = match (mono, c.mode.as_str()) {
-                    (false, "stereoPan") => 1..3,
-                    (false, "dualPan") => 3..5,
-                    _ => 1..2,
-                };
-                o.manual_channels
-                    .extend(active.map(|slot| processing.names[&c.ids[slot]].clone()));
-            }
             if mono {
                 pan::mono(&mut body, m, &buses[i], &processing.names[&c.ids[1]], disk);
             } else {
@@ -367,6 +377,7 @@ pub(super) fn generate(
         }
     }
     let params = format!("{}{}", o.parameter_init, processing.params);
+    init.push_str(&processing.flags);
     o.prelude = format!("{init}{gates}{panner}{params}");
     let params = format!("{}{}", o.live_parameter_init, processing.live_params);
     if !panner.is_empty() {
@@ -390,5 +401,6 @@ pub(super) fn generate(
     }
     o.meter_binding_map = meters;
     o.mixer_body.pop(); // Final generated mixer section has a single trailing newline.
+    o.mixer_body.push_str(&processing.probes);
     Ok(())
 }

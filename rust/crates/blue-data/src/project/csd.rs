@@ -19,7 +19,11 @@ pub use playback::{
     PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
     ScheduledScoreEvent, ScheduledTempoPoint,
 };
-pub(super) use playback::{authored_gates, authored_tempo};
+pub(super) use playback::{authored_tempo, running_gates, uncompiled_switches};
+
+/// What the pass prints when an effect that was off fails to start.
+pub const EFFECT_FAILED: &str =
+    "Blue: an effect could not start. It stays bypassed until the next Play.";
 
 use super::{
     BlueData, ProjectDocument, VERSION, java_double,
@@ -165,7 +169,9 @@ impl ProjectDocument {
             resolved_audio: HashMap::new(),
         };
         project.score.on_load(project.live.sounds(), &mut session)?;
-        let render = project.compile_session(profile, options, &mut session, channels)?;
+        // Only an engine pass compiles this way.
+        let switches = profile == Profile::Playback;
+        let render = project.compile_session(profile, options, &mut session, channels, switches)?;
         // Keep the actual playback resolution, never a layout hint. A
         // symlink may be retargeted between compilation and preparation.
         let recordings = session
@@ -264,14 +270,27 @@ impl BlueData {
             options,
             &mut super::host::Session::default(),
             &HashMap::new(),
+            false,
         )
     }
+    /// The ordinary playback CSD with the closed gates an engine pass needs.
+    pub(super) fn engine_playback_csd(&self) -> Result<RenderCsdResult, CompileError> {
+        self.compile_session(
+            Profile::Playback,
+            CsdOptions::default(),
+            &mut super::host::Session::default(),
+            &HashMap::new(),
+            true,
+        )
+    }
+
     fn compile_session(
         &self,
         profile: Profile,
         options: CsdOptions,
         session: &mut super::host::Session<'_>,
         layout: &HashMap<String, u32>,
+        switches: bool,
     ) -> Result<RenderCsdResult, CompileError> {
         let props = &self.properties;
         let (start, end) = if profile == Profile::Disk && props.disk_entire {
@@ -336,19 +355,26 @@ impl BlueData {
             Default::default()
         };
         self.validate_automation_bindings(&arrangement)?;
-        let mut instruments = orchestra::render(
-            &arrangement,
-            &self.mixer,
-            opcodes,
-            orchestra::OutputLayout {
-                count,
-                mono_tracks: &mono_tracks,
-                emit_metering: profile != Profile::Disk && options.emit_metering,
-            },
-            profile == Profile::Disk,
-            start,
-            false,
-        )?;
+        let render = |opcodes, stub| {
+            orchestra::render(
+                &arrangement,
+                &self.mixer,
+                opcodes,
+                orchestra::OutputLayout {
+                    count,
+                    mono_tracks: &mono_tracks,
+                    emit_metering: profile != Profile::Disk && options.emit_metering,
+                    switches,
+                    stub,
+                    definitions: &self.global_orc,
+                },
+                profile == Profile::Disk,
+                start,
+                false,
+            )
+        };
+        let original = opcodes.clone();
+        let mut instruments = render(opcodes, false)?;
         let opcodes = opcode_section(&instruments.opcodes.render(), &instruments.effect_opcodes);
         let mut generated_tables = String::new();
         let (score, prelude) = if let Some(mut notes) = timeline {
@@ -418,7 +444,7 @@ impl BlueData {
             output.push_str("\n\n");
         }
         let live_mixer = (profile == Profile::Playback)
-            .then_some(instruments.live_mixer)
+            .then_some(instruments.live_mixer.take())
             .flatten()
             .map(|layout| layout.offset(output.len()));
         output.push_str(&instruments.body);
@@ -434,11 +460,17 @@ impl BlueData {
         output.push_str(&score);
         output.push_str("\n\n</CsScore>\n\n</CsoundSynthesizer>");
         let mut result = RenderCsdResult::new(output);
-        if matches!(profile, Profile::Playback | Profile::Live) {
-            self.bind_playback(&mut result, &arrangement, &instruments.gates, profile)?;
+        if !instruments.closed_effects.is_empty() {
+            let stubbed = render(original, true)?;
+            result.stubbed = Some(playback::Stubbed {
+                from: opcodes,
+                to: opcode_section(&stubbed.opcodes.render(), &stubbed.effect_opcodes),
+                effects: std::mem::take(&mut instruments.closed_effects),
+                applied: false,
+            });
         }
-        if profile == Profile::Playback {
-            result.manual_channels = instruments.manual_channels;
+        if matches!(profile, Profile::Playback | Profile::Live) {
+            self.bind_playback(&mut result, &arrangement, &instruments, profile)?;
         }
         result.live_mixer = live_mixer;
         result.meter_binding_map = instruments.meter_binding_map;

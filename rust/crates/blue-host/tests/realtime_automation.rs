@@ -450,6 +450,7 @@ impl<'a> LivePcm<'a> {
         let authored = self.plan.live_state(doc).unwrap();
         let update = self.authored.update_to(&authored).unwrap();
         match kind {
+            LiveEdit::Compiled | LiveEdit::Stored => panic!("No write to reconcile"),
             LiveEdit::Manual | LiveEdit::MixerSendAmount => {
                 assert!(update.gates.is_none());
                 assert!(!update.values.is_empty());
@@ -470,7 +471,7 @@ impl<'a> LivePcm<'a> {
                     )
                     .unwrap();
             }
-            LiveEdit::Gates => {
+            LiveEdit::Gates | LiveEdit::Bypass => {
                 assert!(update.values.is_empty());
                 let signature = &self
                     .plan
@@ -520,15 +521,16 @@ impl<'a> LivePcm<'a> {
             .into_iter()
             .map(|entry| {
                 assert_eq!(entry.resolution, "0.250");
-                assert_eq!(entry.automation.curve, EngineCurve::Step);
-                assert_eq!(entry.automation.points[1].0, first_transition);
+                let automation = entry.automation.expect("an installed definition");
+                assert_eq!(automation.curve, EngineCurve::Step);
+                assert_eq!(automation.points[1].0, first_transition);
 
                 AutomationUpdate {
                     channel: entry.channel,
                     curve: Curve {
                         kind: CurveKind::Step,
                         resolution: entry.resolution,
-                        points: entry.automation.points,
+                        points: automation.points,
                     },
                 }
             })
@@ -1226,11 +1228,11 @@ fn ordered_bsb_i_rate_consumption_preserves_old_voice_and_changes_next_voice() {
         .iter()
         .find(|control| control.parameter_id == "gain-id")
         .unwrap();
-    assert!(matches!(
+    assert!(
         live.authored
-            .manual_preview(&gain.owner, &gain.parameter_id, 0.75),
-        Err(blue_data::project::LiveControlError::Unsupported)
-    ));
+            .manual_preview(&gain.owner, &gain.parameter_id, 0.75)
+            .is_ok()
+    );
     let edit = doc.arrangement_patch(ArrangementEdit::Bsb {
         target: gain.owner.clone(),
         edit: BsbEdit::SetValue {
@@ -1243,15 +1245,19 @@ fn ordered_bsb_i_rate_consumption_preserves_old_voice_and_changes_next_voice() {
         .unwrap()
         .unwrap();
     assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Manual));
-    assert!(matches!(
-        live.authored.update_to(&plan.live_state(&doc).unwrap()),
-        Err(blue_data::project::LiveControlError::Unsupported)
-    ));
-    live.observe([0.04, 0.]);
-    // Exercise low-level delivery separately to measure this explicit i-rate fixture.
-    live.pass
-        .write_controls(vec![(gain.channel.clone(), 0.75)])
+    let update = live
+        .authored
+        .update_to(&plan.live_state(&doc).unwrap())
         .unwrap();
+    assert_eq!(update.deferred, None);
+    let writes: Vec<_> = update
+        .values
+        .iter()
+        .map(|value| (value.channel.clone(), value.value))
+        .collect();
+    assert_eq!(writes, [(gain.channel.clone(), 0.75)]);
+    live.observe([0.04, 0.]);
+    live.pass.write_controls(writes).unwrap();
     live.observe([0.04, 0.]);
     live.observe_after(RATE as u64, [0.04, 0.12]);
     live.check();

@@ -22,7 +22,7 @@ The document SHALL expose detached data and validated, reversible patches for th
 
 ### Requirement: Playback derives from committed state
 
-The editing session MUST invalidate generated CSD on commit, undo or redo. It MUST stop playback except for changes admitted by a verified live reconciliation contract. Compatible bound manual values, Mixer gate vectors and automation updates qualify under their respective contracts. Failed regeneration MUST disable fresh playback until recovery.
+The editing session MUST invalidate generated CSD on commit, undo or redo. A control edit MUST NOT stop playback. Any other edit MUST stop playback unless a verified live reconciliation contract admits it. Failed regeneration MUST disable fresh playback until recovery.
 
 #### Scenario: Edit produces an invalid score
 
@@ -38,6 +38,11 @@ The editing session MUST invalidate generated CSD on commit, undo or redo. It MU
 
 - **WHEN** an automation-only edit, undo or redo commits while a compatible compiled Score is sounding
 - **THEN** an eligible definition update reconciles the current run. If live update is unsafe and the retained run remains valid, it keeps its established authority with a replay-required diagnostic. The committed edit and its exact inverse remain independently saveable
+
+#### Scenario: Commit a control value the pass cannot take
+
+- **WHEN** a control edit, undo or redo changes a value that is compiled into the running pass
+- **THEN** playback continues unchanged, the edit is saved in history and a notice says that it is heard on the next Play
 
 ### Requirement: Explicit safe saving
 

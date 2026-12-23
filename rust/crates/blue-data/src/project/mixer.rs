@@ -144,10 +144,6 @@ impl Channel {
         }
     }
 
-    pub(in crate::project) fn clear_live_level(&mut self) {
-        self.replace_manual(editing::LEVEL_INDEX, 0., 0.);
-    }
-
     fn replace_manual(&mut self, slot: usize, value: f64, fixed: f64) -> (f64, f64) {
         (
             std::mem::replace(&mut self.values[slot], value),

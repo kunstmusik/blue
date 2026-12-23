@@ -1,7 +1,7 @@
 //! Deliver an authored transaction whole. The inbox holds adjacent project
 //! edits, while this worker alone knows which definitions actually sound.
 use super::{Delivery, Queue, Write};
-use blue_data::project::{EngineAutomationValue, EnginePlan};
+use blue_data::project::{EngineAutomation, EngineAutomationValue, EnginePlan};
 use blue_host::engine::{AutomationUpdate, DeliveryError};
 
 pub(super) type Group = std::collections::BTreeSet<String>;
@@ -45,55 +45,118 @@ impl Delivery {
             .map(|p| p.parameter_id.clone())
             .collect();
         let overlaps = incomplete(&self.deferred, &owners, &projected);
-        let mut defer = |reason: String| {
-            fence(&mut self.deferred, owners.clone());
-            queue.lock().notice = Some(format!(
-                "Automation edit at revision {revision} was deferred. Stop and Play again to hear the edited project. {reason}"
-            ));
-        };
-        if overlaps {
-            defer("A previous multi-line change must be applied together.".into());
-            return Ok(());
-        }
-        let mut changes = match proposal {
-            Ok(values) => values,
-            Err(reason) => {
-                defer(reason);
-                return Ok(());
+        let releases = proposal
+            .as_ref()
+            .is_ok_and(|lanes| !lanes.is_empty() && lanes.iter().all(|lane| !lane.owned));
+        // Handing controls back never waits for a replacement group.
+        let outcome = match proposal {
+            _ if overlaps && !releases => {
+                Err("A previous multi-line change must be applied together.".into())
             }
-        };
-        // Undo of a rejected change can already be audible. Comparing against
-        // the preceding authored state here would issue a redundant command.
-        changes.retain(|next| {
-            let previous = self
-                .confirmed
-                .get(&next.channel)
-                .map(|v| (&v.automation, v.value))
-                .or_else(|| {
-                    plan.controls
-                        .iter()
-                        .find(|p| p.channel == next.channel)
-                        .and_then(|p| p.automation.as_ref().map(|a| (a, p.value)))
+            Err(reason) => Err(reason),
+            Ok(mut changes) => {
+                // Undo of a rejected change can already be audible. Comparing
+                // against the preceding authored state would issue a redundant
+                // command.
+                changes.retain(|next| {
+                    let (owned, automation, value) = self.lane(plan, &next.channel);
+                    owned != next.owned
+                        || automation != next.automation.as_ref()
+                        || owned && value != next.value
                 });
-            previous != Some((&next.automation, next.value))
-        });
-        let result = if changes.is_empty() {
-            Ok(())
-        } else {
-            let entries = changes.iter().map(AutomationUpdate::from).collect();
-            send(Write::Automation(entries))
-        };
-        match result {
-            Ok(()) => {
-                self.deferred.retain(|g| !g.is_subset(&owners));
-                for value in changes {
-                    self.confirmed.insert(value.channel.clone(), value);
+                match self.hand_over(plan, changes, send) {
+                    Ok(()) => Ok(()),
+                    Err(error @ DeliveryError::Unresolved(_)) => return Err(error.to_string()),
+                    Err(error) => Err(error.to_string()),
                 }
             }
-            Err(error @ DeliveryError::Unresolved(_)) => return Err(error.to_string()),
-            Err(error) => defer(error.to_string()),
+        };
+        match outcome {
+            Ok(()) => self.deferred.retain(|g| !g.is_subset(&owners)),
+            Err(reason) => {
+                fence(&mut self.deferred, owners);
+                queue.lock().notice = Some(format!(
+                    "Automation edit at revision {revision} was deferred. It is saved and is heard on the next Play. {reason}"
+                ));
+            }
+        }
+        // Released channels take their values only after the deletions.
+        self.apply(plan, queue, self.committed.clone(), send)?;
+        Ok(())
+    }
+
+    /// Whether automation owns a channel, its installed curve and its value,
+    /// as last confirmed by the engine.
+    pub(super) fn lane<'a>(
+        &'a self,
+        plan: &'a EnginePlan,
+        channel: &str,
+    ) -> (bool, Option<&'a EngineAutomation>, f64) {
+        if let Some(lane) = self.confirmed.get(channel) {
+            return (lane.owned, lane.automation.as_ref(), lane.value);
+        }
+        plan.controls
+            .iter()
+            .find(|control| control.channel == channel)
+            .map_or((false, None, 0.), |control| {
+                (
+                    control.manual_locked,
+                    control.automation.as_ref(),
+                    control.value,
+                )
+            })
+    }
+
+    /// Deletions, then updates, then creations. A declined step leaves the
+    /// remaining lanes with their current owners.
+    fn hand_over(
+        &mut self,
+        plan: &EnginePlan,
+        changes: Vec<EngineAutomationValue>,
+        send: &mut impl FnMut(Write) -> Result<(), DeliveryError>,
+    ) -> Result<(), DeliveryError> {
+        let (defined, removed): (Vec<_>, Vec<_>) = changes
+            .into_iter()
+            .partition(|lane| lane.automation.is_some());
+        let (updated, created): (Vec<_>, Vec<_>) = defined
+            .into_iter()
+            .partition(|lane| self.lane(plan, &lane.channel).1.is_some());
+        for lane in removed {
+            send(Write::Delete(lane.channel.clone()))?;
+            // A held lane has no definition and no manual owner.
+            let held = lane.owned.then(|| vec![(lane.channel.clone(), lane.value)]);
+            self.adopt(lane);
+            if let Some(value) = held {
+                send(Write::Controls(value))?;
+            }
+        }
+        for (lanes, write) in [
+            (updated, Write::Automation as fn(_) -> _),
+            (created, Write::Create as fn(_) -> _),
+        ] {
+            if lanes.is_empty() {
+                continue;
+            }
+            send(write(
+                lanes.iter().filter_map(AutomationUpdate::defined).collect(),
+            ))?;
+            for lane in lanes {
+                self.adopt(lane);
+            }
         }
         Ok(())
+    }
+
+    fn adopt(&mut self, lane: EngineAutomationValue) {
+        let channel = lane.channel.clone();
+        self.sounding.remove(&channel);
+        self.committed.remove(&channel);
+        self.unknown.remove(&channel);
+        if !lane.owned {
+            self.committed.insert(channel.clone(), lane.manual_value());
+            self.unknown.insert(channel.clone());
+        }
+        self.confirmed.insert(channel, lane);
     }
 }
 
@@ -101,7 +164,10 @@ impl Delivery {
 mod tests {
     use super::super::Live;
     use super::*;
-    use blue_data::project::{AutomationEdit, LiveEdit, ProjectDocument, ProjectOperation};
+    use blue_data::project::{
+        AutomationEdit, EngineControl, LiveEdit, MixerEdit, MixerTap, ProjectDocument,
+        ProjectOperation,
+    };
     use blue_host::engine::EngineError;
     use std::sync::Arc;
 
@@ -227,5 +293,427 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("Replay required"));
         assert_eq!(worker.repeat(&plan).unwrap().controls, confirmed.controls);
+    }
+
+    /// One project edit, committed as the workbench reconciles it.
+    fn apply_edit(doc: &mut ProjectDocument, live: &mut Live, edit: Edit) {
+        let operation = match edit {
+            Edit::Lane(edit) => ProjectOperation::Automation(
+                doc.automation_patch(doc.automation_snapshot().layers[0].id.clone(), edit),
+            ),
+            Edit::Level(level) => {
+                let target = gain(&live.plan).owner.clone();
+                ProjectOperation::Mixer(
+                    doc.mixer_patch(MixerEdit::SetChannelLevel { target, level }),
+                )
+            }
+        };
+        let change = doc.submit(operation).unwrap().unwrap();
+        live.commit(doc, change.inverse.live_edit().unwrap())
+            .unwrap();
+    }
+
+    enum Edit {
+        Lane(AutomationEdit),
+        Level(f64),
+    }
+
+    fn name(write: &Write) -> String {
+        match write {
+            Write::Delete(_) => "delete".into(),
+            Write::Create(entries) => format!("create {}", entries.len()),
+            Write::Automation(entries) => format!("update {}", entries.len()),
+            Write::Controls(values) => {
+                let values: Vec<_> = values.iter().map(|(_, value)| value.to_string()).collect();
+                format!("write {}", values.join(","))
+            }
+            _ => "other".into(),
+        }
+    }
+
+    /// Drain once against an engine that fails the write named by `fail`.
+    fn drain(
+        worker: &mut Delivery,
+        live: &Live,
+        fail: Option<(&str, bool)>,
+    ) -> (Vec<String>, Result<(), String>) {
+        let mut writes = Vec::new();
+        let plan = live.plan.clone();
+        let result = worker.drain(&plan, &live.queue(), |write| {
+            let write = name(&write);
+            let outcome = match fail {
+                Some((prefix, lost)) if write.starts_with(prefix) => Err(if lost {
+                    DeliveryError::Unresolved(EngineError::Timeout("test"))
+                } else {
+                    DeliveryError::Rejected("refused".into())
+                }),
+                _ => Ok(()),
+            };
+            writes.push(write);
+            outcome
+        });
+        (writes, result)
+    }
+
+    /// The next loop pass owns and seeds the lane as the project now says.
+    fn assert_repeat(worker: &mut Delivery, doc: &ProjectDocument, live: &Live) {
+        let lane = |plan: &EnginePlan| {
+            let control = gain(plan);
+            (
+                control.manual_locked,
+                control.automation.clone(),
+                control.value,
+            )
+        };
+        let next = worker.repeat(&live.plan).unwrap();
+        let project = doc.to_realtime_engine_plan().unwrap();
+        assert_eq!(lane(&next), lane(&project));
+    }
+
+    fn gain(plan: &EnginePlan) -> &EngineControl {
+        let mut controls = plan.controls.iter();
+        controls.find(|c| c.parameter_id == "study-gain").unwrap()
+    }
+
+    #[test]
+    fn a_curve_can_be_removed_after_a_parameterized_master_effect_was_added() {
+        use crate::engine::live::mixer::Mailbox;
+        use blue_data::project::{BsbEdit, BsbWidgetType, EffectEdit};
+
+        let (mut doc, mut live) = project();
+        live.queue().lock().mixer = Mailbox::Active(None);
+        let master = gain(&live.plan).owner.clone();
+        let patch = doc.mixer_patch(MixerEdit::AddEffect {
+            channel: master,
+            tap: MixerTap::Post,
+            edits: vec![
+                EffectEdit::Widget {
+                    edit: BsbEdit::AddWidget {
+                        parent: None,
+                        widget: "control".into(),
+                        kind: BsbWidgetType::Knob,
+                        x: 0,
+                        y: 0,
+                    },
+                },
+                EffectEdit::Definition {
+                    name: "Added".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: true,
+                    code: "aout1 = ain1\naout2 = ain2".into(),
+                    comments: String::new(),
+                },
+            ],
+        });
+        doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        live.commit(&doc, LiveEdit::MixerEffects).unwrap();
+        let (owner, id) = lane_ids(&live);
+        apply_edit(
+            &mut doc,
+            &mut live,
+            Edit::Lane(AutomationEdit::Remove { owner, id }),
+        );
+        apply_edit(&mut doc, &mut live, Edit::Level(-9.));
+        let (writes, result) = drain(&mut Delivery::default(), &live, None);
+        result.unwrap();
+        assert_eq!(writes, ["delete", "write -6", "write -9"]);
+    }
+
+    #[test]
+    fn fader_automation_on_a_routed_pass_keeps_other_controls_writable() {
+        use crate::engine::live::mixer::MixerStartup;
+
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../rust/fixtures/live-send-study.blue");
+        assert!(doc.load_xml(xml, "sends.blue", "routed").ok);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(.., state) = &startup else {
+            panic!("the Send study uses routed playback");
+        };
+        let mut live = Live::new(plan.clone(), state.as_ref().clone());
+        live.routed = Some((
+            match &startup {
+                MixerStartup::Routing(layout, ..) => layout.clone(),
+                MixerStartup::Effects(_) => unreachable!(),
+            },
+            state.clone(),
+        ));
+        live.queue().activate_mixer(&startup);
+        let (owner, id) = lane_ids(&live);
+        let patch = doc.automation_patch(
+            doc.automation_snapshot().layers[0].id.clone(),
+            AutomationEdit::Assign {
+                owner,
+                id,
+                enable: true,
+            },
+        );
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+        live.commit(&doc, LiveEdit::Automation).unwrap();
+        let source = doc.mixer_snapshot().channels[0].id.clone();
+        let patch = doc.mixer_patch(MixerEdit::SetChannelLevel {
+            target: source,
+            level: -3.,
+        });
+        doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        live.commit(&doc, LiveEdit::Manual).unwrap();
+        assert!(live.bindings_current);
+        let (writes, result) = drain(&mut Delivery::default(), &live, None);
+        result.unwrap();
+        assert_eq!(
+            writes.last().map(String::as_str),
+            Some("write -3"),
+            "{writes:?}"
+        );
+    }
+
+    #[test]
+    fn undoing_routed_automation_brings_back_values_and_previews() {
+        use crate::engine::live::mixer::MixerStartup;
+
+        for lane in ["fader", "send"] {
+            let mut doc = ProjectDocument::default();
+            let xml = include_str!("../../../../../rust/fixtures/live-send-study.blue");
+            assert!(doc.load_xml(xml, "sends.blue", "routed").ok);
+            let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+            let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+            let MixerStartup::Routing(layout, _, state) = &startup else {
+                panic!("the Send study uses routed playback");
+            };
+            let mut live = Live::new(plan.clone(), state.as_ref().clone());
+            live.queue().activate_mixer(&startup);
+            let source = doc.mixer_snapshot().channels[0].clone();
+            let send = &source.post[0];
+            let parameter = send.send.as_ref().unwrap().parameter_id.clone();
+            let snapshot = doc.automation_snapshot();
+            let (owner, id) = match lane {
+                "fader" => lane_ids(&live),
+                _ => (send.id.clone(), parameter.clone()),
+            };
+            let assign = doc.automation_patch(
+                snapshot.layers[0].id.clone(),
+                AutomationEdit::Assign {
+                    owner,
+                    id,
+                    enable: true,
+                },
+            );
+            let mut undo = Vec::new();
+            let mut operation = ProjectOperation::Automation(assign);
+            for step in 0..2 {
+                if step == 1 {
+                    let target = source.id.clone();
+                    let edit = MixerEdit::SetChannelGates {
+                        target,
+                        muted: Some(true),
+                        solo: None,
+                    };
+                    operation = ProjectOperation::Mixer(doc.mixer_patch(edit));
+                }
+                let change = doc.submit(operation.clone()).unwrap().unwrap();
+                live.commit(&doc, change.inverse.live_edit().unwrap())
+                    .unwrap();
+                undo.push(change.inverse);
+            }
+            doc.live_mixer_routing_update(layout).unwrap();
+            for inverse in undo.iter().rev() {
+                let change = doc.replay(inverse).unwrap();
+                live.commit(&doc, change.inverse.live_edit().unwrap())
+                    .unwrap();
+            }
+            assert!(live.bindings_current, "{lane}");
+
+            let mut player = crate::engine::Player::default();
+            player.position = Some(0.5);
+            let revision = doc.revision();
+            player.live = Some(live);
+            for target in [
+                (gain(&plan).owner.clone(), "study-gain".to_owned(), -20.),
+                (send.id.clone(), parameter.clone(), 0.75),
+            ] {
+                assert!(
+                    player
+                        .preview(&plan.document, revision, vec![target.clone()])
+                        .is_some(),
+                    "{lane} {target:?}"
+                );
+            }
+        }
+    }
+
+    fn lane_ids(live: &Live) -> (String, String) {
+        let control = gain(&live.plan);
+        (control.owner.clone(), control.parameter_id.clone())
+    }
+
+    #[test]
+    fn a_lane_changes_owner_on_the_running_pass_and_the_loop_repeat() {
+        let (mut doc, mut live) = project();
+        let (owner, id) = lane_ids(&live);
+        let mut worker = Delivery::default();
+        let mut step = |edit: Edit, expected: &[&str]| {
+            apply_edit(&mut doc, &mut live, edit);
+            let (writes, result) = drain(&mut worker, &live, None);
+            result.unwrap();
+            assert_eq!(writes, expected);
+            assert_repeat(&mut worker, &doc, &live);
+        };
+        let remove = || {
+            Edit::Lane(AutomationEdit::Remove {
+                owner: owner.clone(),
+                id: id.clone(),
+            })
+        };
+        let assign = || {
+            Edit::Lane(AutomationEdit::Assign {
+                owner: owner.clone(),
+                id: id.clone(),
+                enable: true,
+            })
+        };
+        let delete_point = |index| {
+            Edit::Lane(AutomationEdit::DeletePoint {
+                owner: owner.clone(),
+                id: id.clone(),
+                index,
+            })
+        };
+        step(remove(), &["delete", "write -6"]);
+        // The released knob is writable from the next edit.
+        step(Edit::Level(-9.), &["write -9"]);
+        step(Edit::Level(-7.), &["write -7"]);
+        step(assign(), &["create 1"]);
+        step(remove(), &["delete", "write -7"]);
+        step(assign(), &["create 1"]);
+        // Crossing the definition threshold in both directions.
+        step(delete_point(3), &["update 1"]);
+        step(delete_point(2), &["update 1"]);
+        step(delete_point(1), &["delete", "write -6"]);
+        step(
+            Edit::Lane(AutomationEdit::InsertPoint {
+                owner: owner.clone(),
+                id: id.clone(),
+                index: 1,
+                time: 2.,
+                value: -12.,
+            }),
+            &["create 1"],
+        );
+    }
+
+    #[test]
+    fn undo_and_redo_of_a_removal_move_the_owner_back_and_forth() {
+        let (mut doc, mut live) = project();
+        let (owner, id) = lane_ids(&live);
+        let mut worker = Delivery::default();
+        let patch = doc.automation_patch(
+            doc.automation_snapshot().layers[0].id.clone(),
+            AutomationEdit::Remove { owner, id },
+        );
+        let mut change = doc
+            .submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+        for expected in [
+            &["delete", "write -6"][..],
+            &["create 1"],
+            &["delete", "write -6"],
+            &["create 1"],
+        ] {
+            live.commit(&doc, change.inverse.live_edit().unwrap())
+                .unwrap();
+            let (writes, result) = drain(&mut worker, &live, None);
+            result.unwrap();
+            assert_eq!(writes, expected);
+            assert_repeat(&mut worker, &doc, &live);
+            change = doc.replay(&change.inverse).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_refused_step_keeps_the_owner_and_a_lost_reply_ends_delivery() {
+        let removal = |live: &Live| {
+            let (owner, id) = lane_ids(live);
+            Edit::Lane(AutomationEdit::Remove { owner, id })
+        };
+        let assignment = |live: &Live| {
+            let (owner, id) = lane_ids(live);
+            Edit::Lane(AutomationEdit::Assign {
+                owner,
+                id,
+                enable: true,
+            })
+        };
+
+        // A refused deletion keeps the curve. The channel takes no knob write.
+        let (mut doc, mut live) = project();
+        let mut worker = Delivery::default();
+        let edit = removal(&live);
+        apply_edit(&mut doc, &mut live, edit);
+        let (writes, result) = drain(&mut worker, &live, Some(("delete", false)));
+        result.unwrap();
+        assert_eq!(writes, ["delete"]);
+        assert!(live.queue().take_notice().unwrap().contains("refused"));
+        assert_eq!(
+            worker.repeat(&live.plan).unwrap().controls,
+            live.plan.controls
+        );
+        apply_edit(&mut doc, &mut live, Edit::Level(-9.));
+        let (writes, result) = drain(&mut worker, &live, None);
+        result.unwrap();
+        assert!(writes.is_empty(), "{writes:?}");
+        assert!(live.queue().take_notice().is_some());
+
+        // A refused value keeps the channel released and is tried again.
+        let (mut doc, mut live) = project();
+        let mut worker = Delivery::default();
+        let edit = removal(&live);
+        apply_edit(&mut doc, &mut live, edit);
+        let (writes, result) = drain(&mut worker, &live, Some(("write", false)));
+        result.unwrap();
+        assert_eq!(writes[..2], ["delete", "write -6"]);
+        assert!(live.queue().take_notice().unwrap().contains("refused"));
+        apply_edit(&mut doc, &mut live, Edit::Level(-9.));
+        let (writes, result) = drain(&mut worker, &live, None);
+        result.unwrap();
+        assert_eq!(writes, ["write -9"]);
+
+        // A refused creation leaves the knob in charge.
+        let edit = assignment(&live);
+        apply_edit(&mut doc, &mut live, edit);
+        let (writes, result) = drain(&mut worker, &live, Some(("create", false)));
+        result.unwrap();
+        assert_eq!(writes, ["create 1"]);
+        assert!(live.queue().take_notice().unwrap().contains("refused"));
+        let next = worker.repeat(&live.plan).unwrap();
+        let control = gain(&next);
+        assert!(!control.manual_locked && control.automation.is_none());
+
+        for (lost, expected) in [
+            ("delete", &["delete"][..]),
+            ("write", &["delete", "write -6"]),
+        ] {
+            let (mut doc, mut live) = project();
+            let edit = removal(&live);
+            apply_edit(&mut doc, &mut live, edit);
+            apply_edit(&mut doc, &mut live, Edit::Level(-9.));
+            let (writes, result) = drain(&mut Delivery::default(), &live, Some((lost, true)));
+            assert!(result.unwrap_err().contains("Replay required"));
+            assert_eq!(writes, expected, "nothing follows a lost {lost}");
+        }
+        let (mut doc, mut live) = project();
+        let mut worker = Delivery::default();
+        let edit = removal(&live);
+        apply_edit(&mut doc, &mut live, edit);
+        drain(&mut worker, &live, None).1.unwrap();
+        let edit = assignment(&live);
+        apply_edit(&mut doc, &mut live, edit);
+        let (writes, result) = drain(&mut worker, &live, Some(("create", true)));
+        assert!(result.is_err());
+        assert_eq!(writes, ["create 1"]);
     }
 }

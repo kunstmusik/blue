@@ -6,7 +6,7 @@ use super::{
     validate_send_profile,
 };
 use crate::project::{
-    BlueData, EngineLiveState, EnginePlan, LiveControlError, MixerTap,
+    EngineLiveState, EnginePlan, LiveControlError, MixerTap,
     editing::identity::NodeId,
     mixer::{
         Entry, LEVEL_INDEX, Mixer, MixerChannelSlot, bus_alias,
@@ -40,7 +40,6 @@ pub struct LiveMixerRoutingStartup {
     send_tokens: Arc<HashMap<String, u16>>,
     startup_sends: Vec<(String, bool)>,
     initial: LiveMixerCandidate,
-    dependency: Arc<str>,
     binding_generation: Arc<()>,
     binding: LiveMixerRoutingBinding,
 }
@@ -69,6 +68,7 @@ impl LiveMixerRoutingStartup {
         let project = doc
             .compilable()
             .map_err(|_| LiveControlError::StaleDocument)?;
+        authored_graph(&project.mixer, true).map_err(|_| LiveControlError::BindingChanged)?;
         doc.master_post_chain(&project.mixer)
             .map_err(|_| LiveControlError::BindingChanged)?;
         Ok(state)
@@ -94,7 +94,6 @@ impl LiveMixerRoutingStartup {
         if !self.same_layout(doc, &project.mixer) {
             return Err(LiveControlError::BindingChanged);
         }
-        authored_graph(&project.mixer).map_err(|_| LiveControlError::BindingChanged)?;
         let mut startup_mixer = project.mixer.clone();
         let mut original_sends = self.startup_sends.iter();
         for (channel, output) in startup_mixer
@@ -141,14 +140,13 @@ impl LiveMixerRoutingStartup {
         doc: &ProjectDocument,
     ) -> Result<(LiveMixerRoutingGraph, LiveMixerCandidate), CompileError> {
         let project = doc.compilable()?;
-        let graph = authored_graph(&project.mixer)?;
+        // Only the graph's own inputs matter. Values and code edited since
+        // the start don't change it.
+        let graph = authored_graph(&project.mixer, false)?;
         let effect = doc.master_post_chain(&project.mixer)?;
-        if doc.document != self.document
-            || !self.same_layout(doc, &project.mixer)
-            || routing_dependency(project) != self.dependency.as_ref()
-        {
+        if doc.document != self.document || !self.same_layout(doc, &project.mixer) {
             return Err(error(
-                "Project dependencies changed since live Mixer startup. Replay to apply this route.",
+                "The Mixer layout changed since live startup. Replay to apply this route.",
             ));
         }
         Ok((graph, effect))
@@ -328,7 +326,7 @@ impl ProjectDocument {
         validate_sample_rate(project)?;
         let mixer = &project.mixer;
         validate_send_profile(self, mixer)?;
-        let graph = authored_graph(mixer)?;
+        let graph = authored_graph(mixer, true)?;
         let initial = self.master_post_chain(mixer)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
@@ -398,7 +396,6 @@ impl ProjectDocument {
             send_tokens: Arc::new(send_tokens),
             startup_sends,
             initial,
-            dependency: routing_dependency(project).into(),
             binding_generation: plan.binding_generation.clone(),
             binding: LiveMixerRoutingBinding(Arc::new(())),
         })
@@ -453,7 +450,10 @@ fn post_send_keys<'a>(
         })
 }
 
-fn authored_graph(mixer: &Mixer) -> Result<LiveMixerRoutingGraph, CompileError> {
+/// Startup admits only what the engine graph can express in full. A later
+/// revision may hold automation, panning or Mixer switches that wait for the
+/// next Play, so it only has to keep the graph's structure.
+fn authored_graph(mixer: &Mixer, startup: bool) -> Result<LiveMixerRoutingGraph, CompileError> {
     let channels: Vec<_> = mixer.channels().collect();
     if mixer.subs.is_empty() || channels.len() > MAX_SITES / 2 {
         return Err(error(
@@ -471,15 +471,14 @@ fn authored_graph(mixer: &Mixer) -> Result<LiveMixerRoutingGraph, CompileError> 
             return Err(error("Live routing has ambiguous Mixer destination names."));
         }
     }
-    if !mixer.enabled
-        || mixer.panning
+    if (startup && (!mixer.enabled || mixer.panning))
         || channels.iter().any(|(slot, channel)| {
-            channel.automation[LEVEL_INDEX].enabled
+            (startup && channel.automation[LEVEL_INDEX].enabled)
                 || !channel.chains[MixerTap::Pre.slot()].is_empty()
                 || (*slot != MixerChannelSlot::Master
-                    && channel.chains[MixerTap::Post.slot()].iter().any(
-                        |entry| !matches!(entry, Entry::Send(send) if !send.automation.enabled),
-                    ))
+                    && channel.chains[MixerTap::Post.slot()].iter().any(|entry| {
+                        !matches!(entry, Entry::Send(send) if !startup || !send.automation.enabled)
+                    }))
         })
     {
         return Err(error(
@@ -560,41 +559,6 @@ fn authored_graph(mixer: &Mixer) -> Result<LiveMixerRoutingGraph, CompileError> 
         ));
     }
     Ok(graph)
-}
-
-fn routing_dependency(project: &BlueData) -> String {
-    // The caller qualifies the detached chain before masking this one site.
-    // Graph validation owns exact destinations and effective gate states.
-    let mut mixer = project.mixer.clone();
-    mixer.master.chains[MixerTap::Post.slot()].clear();
-    for channel in mixer.sources.iter_mut().chain(&mut mixer.subs) {
-        channel.output.clone_from(&mixer.master.name);
-        for entry in &mut channel.chains[MixerTap::Post.slot()] {
-            if let Entry::Send(send) = entry {
-                send.target.clone_from(&mixer.master.name);
-                send.enabled = true;
-                send.level = 1.0;
-                send.automation.fixed = 1.0;
-                send.automation.set_color(None);
-            }
-        }
-    }
-    for channel in mixer
-        .sources
-        .iter_mut()
-        .chain(&mut mixer.subs)
-        .chain([&mut mixer.master])
-    {
-        // Line colors are presentation only. Keep every automation
-        // point, domain and binding in the startup comparison.
-        for control in &mut channel.automation {
-            control.set_color(None);
-        }
-        channel.clear_live_level();
-        channel.muted = false;
-        channel.solo = false;
-    }
-    project.save_xml_with_mixer(&mixer)
 }
 
 fn startup_csd(

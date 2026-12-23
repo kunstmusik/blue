@@ -54,6 +54,7 @@ pub(super) enum Request {
     OrderedWrite,
     LaunchName,
     Automations,
+    DeleteAutomation,
     UpdateAutomation,
     UpdateAutomations,
     PrepareMeters,
@@ -119,6 +120,7 @@ impl Request {
             Self::OrderedWrite => 0x16,
             Self::LaunchName => 0x13,
             Self::UpdateAutomation => 0x21,
+            Self::DeleteAutomation => 0x22,
             Self::Automations => 0x27,
             Self::UpdateAutomations => 0x28,
         }
@@ -171,6 +173,7 @@ impl Request {
             Self::OrderedWrite => "ORDERED_GATE_WRITE",
             Self::LaunchName => "GET_SHM_NAME",
             Self::UpdateAutomation => "UPDATE_AUTOMATION",
+            Self::DeleteAutomation => "DELETE_AUTOMATION",
             Self::Automations => "BATCH_CREATE_AUTOMATIONS",
             Self::UpdateAutomations => "BATCH_UPDATE_AUTOMATIONS",
         }

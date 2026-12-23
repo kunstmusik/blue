@@ -343,7 +343,10 @@ describe.skipIf(!hasCsound)('modern BlueX7 Csound renders', () => {
     const voice = createDefaultBlueX7Voice();
     const { text, mask, voice: transportVoice } = buildTransportText(voice);
     const dir = scratch();
-    const target = generateBlueX7Target({ voice: transportVoice, operatorMask: mask });
+    const target = generateBlueX7Target({
+      voice: transportVoice,
+      operatorMask: mask,
+    });
     const call =
       'aout = bluex7_voice(iBlueX7MidiNote, i(p5), iBlueX7Voice, iBlueX7OperatorMask, iBlueX7GateSeconds, kBlueX7LiveVoice, kBlueX7LiveMask, kBlueX7Dirty)';
     const targetWithoutCall = target.replace(`${call}\n`, '');
@@ -374,8 +377,8 @@ endin`;
     expect(afterPeak).toBeLessThan(0.001);
   }, 60_000);
 
-  it('adapts the generated scalar live target without a packed operator array', () => {
-    const voice = createDefaultBlueX7Voice();
+  /** Render one held note of the live target, running `edits` every control block. */
+  function renderLive(edits: string, voice = createDefaultBlueX7Voice()): Float64Array {
     const { voice: transportVoice, mask } = buildTransportText(voice);
     const parameters = BLUE_X7_PARAMETER_DESCRIPTORS.map((descriptor, index) => ({
       key: descriptor.key,
@@ -404,23 +407,77 @@ gk_blue_x7_epoch init 0
 ${BLUE_X7_MODERN_ORCHESTRA}
 instr 1
 ${target}
-  if timeinsts() > 0.5 then
-    gk_blue_auto35 = 0
-    gk_blue_auto57 = 0
-    gk_blue_auto79 = 0
-    gk_blue_auto101 = 0
-    gk_blue_auto123 = 0
-    gk_blue_auto145 = 0
-    gk_blue_x7_epoch = 1
-  endif
+${edits}
   outc aout
 endin`;
-    const dir = scratch();
-    const { samples } = renderCsound(orc, 'i1 0 2 8.09 127', dir, 2.5);
+    return renderCsound(orc, 'i1 0 2 8.09 127', scratch(), 2.5).samples;
+  }
+
+  /** Set the same field of all six operators, then publish one edit. */
+  const setOperators = (after: number, first: number, value: number, epoch: number) => `
+  if timeinsts() > ${after} then
+${[0, 1, 2, 3, 4, 5].map((op) => `    gk_blue_auto${first + 22 * op} = ${value}`).join('\n')}
+    gk_blue_x7_epoch = ${epoch}
+  endif`;
+
+  it('adapts the generated scalar live target without a packed operator array', () => {
+    const samples = renderLive(setOperators(0.5, 35, 0, 1));
     const beforePeak = peakOf(samples.subarray(Math.floor(0.3 * SR), Math.floor(0.4 * SR)));
     const afterPeak = peakOf(samples.subarray(Math.floor(1.2 * SR), Math.floor(1.3 * SR)));
     expect(beforePeak).toBeGreaterThan(0.001);
     expect(afterPeak).toBeLessThan(0.001);
+  }, 60_000);
+
+  /** A sustained voice that responds to both LFO depths. */
+  function sustainedVoice() {
+    const voice = createDefaultBlueX7Voice();
+    for (const operator of voice.operators) {
+      operator.modulationAmplitude = 3;
+      operator.modulationPitch = 7;
+      operator.envelope.forEach((point, stage) => {
+        point.rate = 99;
+        point.level = stage === 3 ? 0 : 99;
+      });
+    }
+    return voice;
+  }
+
+  it('measures every later output-level edit from the level before it', () => {
+    const voice = sustainedVoice();
+    const all = (after: number, value: number, epoch: number) =>
+      setOperators(after, 35, value, epoch);
+    const twice = renderLive(all(0.5, 80, 1) + all(1, 60, 2), voice);
+    const once = renderLive(all(0.5, 60, 1), voice);
+    const expected = rmsOf(once, 1.5, 1.9);
+    expect(expected).toBeGreaterThan(0.0001);
+    expect(rmsOf(twice, 1.5, 1.9) / expected).toBeCloseTo(1, 1);
+    expect(rmsOf(twice, 0.7, 0.9) / expected).toBeGreaterThan(2);
+  }, 60_000);
+
+  it('keeps operator, feedback and LFO edits after the block that applied them', () => {
+    const disabled = renderLive(setOperators(0.5, 40, 0, 1));
+    expect(rmsOf(disabled, 0.3, 0.4)).toBeGreaterThan(0.001);
+    expect(rmsOf(disabled, 1.2, 1.3)).toBeLessThan(0.0001);
+
+    const voice = sustainedVoice();
+    const plain = renderLive('', voice);
+    // Feedback, pitch modulation depth and amplitude modulation depth.
+    for (const [index, value] of [
+      [1, 0],
+      [6, 99],
+      [7, 99],
+    ]) {
+      const edited = renderLive(
+        `  if timeinsts() > 0.5 then
+    gk_blue_auto${index} = ${value}
+    gk_blue_x7_epoch = 1
+  endif`,
+        voice,
+      );
+      const difference = edited.map((sample, at) => sample - (plain[at] ?? 0));
+      expect(rmsOf(difference, 0.2, 0.4)).toBe(0);
+      expect(rmsOf(difference, 1.2, 1.9)).toBeGreaterThan(0.001);
+    }
   }, 60_000);
 
   it('keeps the corrected 3-carrier routing metadata for algorithms 6 and 20', () => {

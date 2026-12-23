@@ -1482,3 +1482,30 @@ An independent Opus 5.6 review found that a new line could adopt a stale preset 
 A BlueX7 project without a render end finishes up to 15 s late, because `bluex7.orc` reserves its release tail with `xtratim`. This predates the change. Engine readback of automated values in the open BlueX7 editor, inserting a library instrument into a Track, physical output, Linux and Windows remain open.
 
 `pnpm rust:ui:verify` passed 1,357 tests with 67 ignored and both opt-in BlueX7 engine tests passed. Every stage of `pnpm rust:verify` passed, including 38 host CSD comparisons on native, Node WASM and Chromium WASM. One run stalled in the corpus stage, where Node and the native reader waited on each other's pipe. That stage and those after it passed when run separately. `pnpm test:governance` passed 25 tests. `pnpm test` and `pnpm lint` were not run because no TypeScript package changed.
+
+## Controls that never stop playback
+
+`keep-playback-during-control-edits` lets every control edit continue the performance. Any control with its own channel is heard live, whatever Csound reads it. Removing automation deletes the curve and hands the control back at once. Effect bypass and Send on or off are live in both directions, including owners that were off at Play. Values without a live path (text, file and line fields, mixer enable, panning options, instrument enable, mute and solo of non-audio layers, private Machine controls) are saved with a notice and heard on the next Play. Stock and Clips playback has no control writer, so every control edit waits there.
+
+Opt-in tests on Blue Engine and Csound 7.1.0 with paced null audio measured one held note:
+
+| Edit                                                  | RMS before, during and after        |
+| ----------------------------------------------------- | ----------------------------------- |
+| Master gain curve, removed, turned, undone            | 0.0142, 0.0567, 0.0284, 0.0567      |
+| BSB knob curve, removed, turned, undone               | 0.0849, 0.0283, 0.0566, 0.0283      |
+| Filter cutoff read through k variables                | 0.0528, 0.0003, 0.0528              |
+| Effect knob in arbitrary code                         | 0.0424, 0.1273, 0.0424              |
+| Knob read at init, held note then next note           | 0.0283, 0.0283, 0.0566              |
+| BlueX7 output level 90, 78, 84, then operator off     | 0.0405, 0.0143, 0.0241, 0           |
+
+Other captures cover effects and Sends switched both ways with undo, startup with a broken effect that is off, a knob followed by mute and unmute on a routed pass, and a deferred edit followed by a note move.
+
+BlueX7 previously heard only the first level change of a held note, and feedback, modulation depth and operator enables reverted after one control block. The shared orchestra copied the note's initial values on every block. The correction is in `packages/blue-data` and applies to Electron. Two new Electron render tests fail with the previous module, and the accepted reference waveform is unchanged. Undoing only this edit in the output of the bundled TimewaveCanon example reproduces its previous recorded digests, and the new output matches TypeScript.
+
+An effect that is off at Play does not initialize. When it is switched on, a one-shot probe instrument tries its init on silence. If that fails, the dry signal continues and a message says so. Effects with opcodes that must not run twice, such as external commands, wait for the next Play.
+
+Three rounds of independent Opus 5.6 review found seven, seven and one defects. The first round found a knob turn that blocked later mutes on a routed pass, automation that could not be released after an effect was added, and a note move that still stopped playback. The second found that initializing effects that were off could overwrite a recording or silence a project, and that loops and Project Audio startup could reuse rejected code. All were fixed. The last round had one low finding, a gap in the list of opcodes that must not run twice. It was corrected with tests without a further round.
+
+Remaining limits: on a routed pass an unmute does not wait behind a level that the engine declined. An effect that fails while performing, after its init passed, can still end the sound. The scan for opcodes that must not run twice does not follow `#include` or global macros. `parked_project_audio_yields_and_rearms_only_for_a_current_audition` fails in some runs because the test requests an audition before or after the first published state. No control changed appearance, so no screenshots were taken. Physical output, Linux and Windows remain open.
+
+`pnpm rust:ui:verify` passed 1,378 tests with 87 ignored. `pnpm rust:verify` passed its 1,149 tests and stopped at the generation manifest until the TimewaveCanon digests were updated; that stage and all later ones then passed separately. After the last correction the `blue-data` suite passed 988 tests, clippy was clean and 58 opt-in engine tests passed. Two opt-in tests failed for lack of an older engine and a Blue Java JAR. `pnpm test:governance` passed 25 tests. `pnpm test` passed, including 7,894 `blue-app` and 4,029 `blue-data` tests. `pnpm lint` fails on formatting of files that this change did not touch, and its other stages passed separately.

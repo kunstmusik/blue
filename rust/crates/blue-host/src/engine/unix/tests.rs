@@ -85,6 +85,9 @@ fn scripted_peer() {
     let mut queries = 0;
     let mut batch_writes = 0;
     let mut automation_writes = 0;
+    let mut automation_id = 0;
+    let mut batch_creates = 0;
+    let mut deletions = 0;
     let mut evaluations = 0;
     let mut scheduled = SharedScript::default();
     let mut pause_audition = pause_audition::Script::default();
@@ -259,10 +262,39 @@ fn scripted_peer() {
                 (0, Vec::new())
             }
             0x27 if mode.starts_with("automation-") => {
-                let mut ids = vec![2, 0];
-                ids.extend_from_slice(&1_u32.to_le_bytes());
-                ids.extend_from_slice(&2_u32.to_le_bytes());
-                (0, ids)
+                batch_creates += 1;
+                let count = u16::from_le_bytes([bytes[5], bytes[6]]);
+                let mut ids = count.to_le_bytes().to_vec();
+                for _ in 0..count {
+                    automation_id += 1;
+                    ids.extend_from_slice(&u32::to_le_bytes(automation_id));
+                }
+                match mode.as_str() {
+                    "automation-owner-reject" if batch_creates == 2 => {
+                        (1, b"[AUTOMATION_PREPARE_REJECTED] injected".to_vec())
+                    }
+                    "automation-create-lost" if batch_creates == 2 => {
+                        thread::sleep(Duration::from_secs(2));
+                        (0, ids)
+                    }
+                    _ => (0, ids),
+                }
+            }
+            0x22 if mode.starts_with("automation-") => {
+                deletions += 1;
+                match mode.as_str() {
+                    "automation-owner-reject" if deletions == 1 => {
+                        (1, b"[AUTOMATION_BUSY] injected".to_vec())
+                    }
+                    "automation-delete-lost" => {
+                        thread::sleep(Duration::from_secs(2));
+                        (0, Vec::new())
+                    }
+                    "automation-delete-missing" => {
+                        (1, b"[AUTOMATION_NOT_FOUND] no automation for channel".to_vec())
+                    }
+                    _ => (0, Vec::new()),
+                }
             }
             0x21 | 0x28 if mode.starts_with("automation-") => {
                 automation_writes += 1;
@@ -945,6 +977,85 @@ fn uncertain_equal_count_automation_retires_before_any_conflicting_write() {
         let restored = EngineSession::start(config, pass(2), automation_program()).unwrap();
         assert_ne!(restored.launch_name(), original);
         restored.stop().unwrap();
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn automation_definitions_move_the_owner_of_a_running_channel() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "automation-owner-reject");
+    let mut engine = EngineSession::start(config, pass(1), automation_program()).unwrap();
+    let create = |name: &str| vec![test_automation(name, 0.5)];
+
+    // A refused deletion keeps the owner and the pass.
+    assert!(matches!(
+        engine.delete_automation("one".into()),
+        Err(DeliveryError::Rejected(_))
+    ));
+    assert!(matches!(
+        engine.write_controls(vec![("one".into(), 0.)]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    engine.delete_automation("one".into()).unwrap();
+    // A channel that never had a definition needs no request.
+    engine.delete_automation("fixed".into()).unwrap();
+    for request in [create("two"), create("missing")] {
+        assert!(matches!(
+            engine.create_automations(request),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+    }
+    assert!(matches!(
+        engine.create_automations(create("manual")),
+        Err(DeliveryError::Rejected(_))
+    ));
+    assert!(matches!(
+        engine.update_automations(create("manual")),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    engine.create_automations(create("manual")).unwrap();
+    assert!(matches!(
+        engine.write_controls(vec![("manual".into(), 0.)]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert!(engine.state().unwrap().running);
+    engine.delete_automation("manual".into()).unwrap();
+    engine.stop().unwrap();
+    let sent: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .filter(|operation| (0x20..=0x28).contains(operation))
+        .collect();
+    assert_eq!(sent, [0x27, 0x22, 0x22, 0x27, 0x27, 0x22]);
+
+    for mode in [
+        "automation-delete-lost",
+        "automation-delete-missing",
+        "automation-create-lost",
+    ] {
+        let (config, trace) = scripted(&private, mode);
+        let mut engine = EngineSession::start(config, pass(2), automation_program()).unwrap();
+        let result = if mode == "automation-create-lost" {
+            engine.create_automations(create("manual"))
+        } else {
+            engine.delete_automation("one".into())
+        };
+        assert!(
+            matches!(result, Err(DeliveryError::Unresolved(_))),
+            "{mode}: {result:?}"
+        );
+        assert!(matches!(
+            engine.delete_automation("two".into()),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        let sent = fs::read(trace)
+            .unwrap()
+            .into_iter()
+            .filter(|operation| (0x20..=0x28).contains(operation))
+            .count();
+        assert_eq!(sent, 2, "{mode} must not retry or send another change");
     }
     fs::remove_dir_all(&private.dir).unwrap();
 }

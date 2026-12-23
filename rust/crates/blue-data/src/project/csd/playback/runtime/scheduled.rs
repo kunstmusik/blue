@@ -7,8 +7,8 @@ pub(super) mod orchestra;
 use super::RuntimeScoreProfile;
 
 use crate::project::{
-    AssignmentKey, CompileError, MAX_SCHEDULED_PFIELDS, PianoNoteKey, PlacementKey,
-    ProjectDocument, RenderCsdResult,
+    AssignmentKey, CompileError, MAX_SCHEDULED_PFIELDS, PianoNoteKey, PianoNoteMove, PianoRollEdit,
+    PlacementKey, ProjectDocument, ProjectOperation, RenderCsdResult,
     engine_plan::{EnginePlan, add_initializer, replace_initializers},
     instrument::{BSB, GENERIC},
 };
@@ -40,6 +40,9 @@ pub struct ScheduledScore {
     pub tail_seconds: f64,
     pub tempo: Vec<ScheduledTempoPoint>,
     pub events: Vec<ScheduledScoreEvent>,
+    /// The project this was prepared from.
+    #[serde(skip)]
+    pub(super) source: Arc<ProjectDocument>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -353,6 +356,7 @@ impl ProjectDocument {
             tail_seconds: 0.,
             tempo,
             events,
+            source: Arc::new(self.clone()),
         })
     }
 }
@@ -417,6 +421,40 @@ impl ScheduledScore {
         self.startup = sounding.clone();
         self.startup_dependency_signature = applied.startup_dependency_signature.clone();
         Ok(self)
+    }
+
+    /// The sounding project with `newer`'s note positions. Other edits that
+    /// wait for the next Play are left out, so a note move made after them
+    /// can still be prepared against this performance.
+    pub fn with_note_moves(&self, newer: &ProjectDocument) -> Option<ProjectDocument> {
+        let mut document = (*self.source).clone();
+        for roll in newer.piano_roll_targets() {
+            let notes = newer.piano_roll(&roll.id).ok()?.notes;
+            let sounding = document.piano_roll(&roll.id).ok()?.notes;
+            if notes.len() != sounding.len() {
+                return None;
+            }
+            let moved: Vec<_> = notes
+                .iter()
+                .zip(&sounding)
+                .enumerate()
+                .filter(|(_, (new, old))| new != old)
+                .map(|(index, (new, _))| PianoNoteMove {
+                    index,
+                    start: new.start,
+                    octave: new.octave,
+                    scale_degree: new.scale_degree,
+                })
+                .collect();
+            if moved.is_empty() {
+                continue;
+            }
+            let patch =
+                document.piano_roll_patch(roll.id, PianoRollEdit::MoveNotes { notes: moved });
+            document.submit(ProjectOperation::PianoRoll(patch)).ok()??;
+        }
+        document.revision = newer.revision;
+        Some(document)
     }
 
     /// Check structural compatibility against the last applied schedule.

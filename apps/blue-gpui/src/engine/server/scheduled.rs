@@ -3,7 +3,9 @@
 use super::{
     Log, OrdinaryPauseCommand, Reporting, capture, finish_pause_state, set_pause_available,
 };
-use blue_data::project::{LiveEdit, LiveOrchestraPlan, ProjectDocument, ScheduledScore};
+use blue_data::project::{
+    CompileError, LiveEdit, LiveOrchestraPlan, ProjectDocument, ScheduledScore,
+};
 use blue_host::engine::{
     DeliveryError, EngineError, EngineSession, OrchestraApplied, ScheduledTransport,
 };
@@ -303,21 +305,34 @@ impl Schedule {
                     }
                     continue;
                 }
-                let score = match orchestra {
-                    Some(plan) => plan.note_move_score(&document),
-                    // Levels and gates written since the start are not structure.
-                    None => document.prepare_scheduled_note_move(&last, self.lock().metering),
-                }
-                .map_err(|e| {
-                    format!("Scheduled Score is incompatible with this edit. {e} Play again.")
-                })?;
-                let revision = score.revision;
-                if score.document != last.document || last.revision >= revision {
+                let metering = self.lock().metering;
+                let prepare = |document: &ProjectDocument| {
+                    let score = match orchestra {
+                        Some(plan) => plan.note_move_score(document),
+                        // Levels and gates written since the start are not structure.
+                        None => document.prepare_scheduled_note_move(&last, metering),
+                    }?;
+                    score.note_move_from(&last)?;
+                    Ok::<_, CompileError>(score)
+                };
+                let revision = document.revision();
+                if document.document_id() != last.document || last.revision >= revision {
                     return Err("Scheduled Score received a stale revision. Play again.".into());
                 }
-                score
-                    .note_move_from(&last)
-                    .map_err(|e| format!("Incompatible scheduled edit. {e} Play again."))?;
+                // An earlier edit may be waiting for the next Play. Hear the
+                // move against what is sounding.
+                let score = prepare(&document).or_else(|error| {
+                    last.with_note_moves(&document)
+                        .map_or(Err(error), |sounding| prepare(&sounding))
+                });
+                let score = match score {
+                    Ok(score) => score,
+                    Err(error) => {
+                        let reason = DeliveryError::InvalidInput(error.to_string());
+                        self.lock().complete(log, revision, Err(reason))?;
+                        continue;
+                    }
+                };
                 last = score;
                 if cancelled.load(Ordering::Acquire) {
                     break;

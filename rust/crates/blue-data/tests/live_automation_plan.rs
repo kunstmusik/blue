@@ -78,8 +78,9 @@ fn frozen_cut_projects_exact_automation_and_restage_uses_only_confirmed_history(
     assert_eq!(value.channel, control(&plan, ID).channel);
     assert_eq!(value.resolution, "0.2500");
     assert_eq!(value.value, -9.0);
+    assert!(value.owned);
     assert_eq!(
-        value.automation.points,
+        value.automation.as_ref().unwrap().points,
         [(0.0, -9.0), (0.5, -6.0), (1.5, -18.0)]
     );
     let fresh = document.to_realtime_engine_plan().unwrap();
@@ -114,10 +115,7 @@ fn frozen_cut_projects_exact_automation_and_restage_uses_only_confirmed_history(
     assert_eq!(undo.inverse.live_edit(), Some(LiveEdit::Automation));
     let undone = plan.live_state(&document).unwrap();
     let proposal = after.automation_updates_to(&undone).unwrap();
-    assert_eq!(
-        proposal[0].automation,
-        control(&plan, ID).automation.clone().unwrap()
-    );
+    assert_eq!(proposal[0].automation, control(&plan, ID).automation);
     assert_eq!(
         plan.restage_with_automation(&[], None, &accepted)
             .unwrap()
@@ -216,22 +214,22 @@ fn dormant_color_move_and_out_of_pass_points_do_not_publish() {
         },
     );
     let enabled = plan.live_state(&dormant).unwrap();
-    assert_eq!(
-        assigned.automation_updates_to(&enabled).unwrap_err(),
-        LiveControlError::AutomationDefinitionChanged
-    );
+    let taken = assigned.automation_updates_to(&enabled).unwrap();
+    assert!(taken[0].owned && taken[0].automation.is_some());
     assert_eq!(
         enabled.manual_preview(&owner, ID, -21.0).unwrap_err(),
         LiveControlError::Automated
     );
     dormant.replay(&change.inverse).unwrap();
     let reverted = plan.live_state(&dormant).unwrap();
-    assert!(enabled.automation_updates_to(&reverted).unwrap().is_empty());
+    let released = enabled.automation_updates_to(&reverted).unwrap();
+    assert!(!released[0].owned && released[0].automation.is_none());
+    assert_eq!(released[0].manual_value().value, -14.);
     assert!(reverted.manual_preview(&owner, ID, -21.).is_ok());
 }
 
 #[test]
-fn threshold_and_fixed_seed_changes_defer_while_preserving_both_manual_locks() {
+fn threshold_and_fixed_seed_changes_are_applied_while_both_manual_locks_stay() {
     let xml = fixture(
         r#"<linePoint x="0" y="-6"/><linePoint x="2" y="-18"/>"#,
         "<renderStartTime>3</renderStartTime>",
@@ -266,10 +264,9 @@ fn threshold_and_fixed_seed_changes_defer_while_preserving_both_manual_locks() {
         },
     );
     let changed_seed = plan.live_state(&document).unwrap();
-    assert_eq!(
-        same_seed.automation_updates_to(&changed_seed).unwrap_err(),
-        LiveControlError::AutomationSeedChanged
-    );
+    let reseeded = same_seed.automation_updates_to(&changed_seed).unwrap();
+    assert!(reseeded[0].owned && reseeded[0].automation.is_none());
+    assert_ne!(reseeded[0].value, gain.value);
     assert_eq!(
         changed_seed
             .manual_preview(&gain.owner, ID, -22.0)
@@ -288,10 +285,8 @@ fn threshold_and_fixed_seed_changes_defer_while_preserving_both_manual_locks() {
         },
     );
     let installed = plan.live_state(&document).unwrap();
-    assert_eq!(
-        changed_seed.automation_updates_to(&installed).unwrap_err(),
-        LiveControlError::AutomationDefinitionChanged
-    );
+    let created = changed_seed.automation_updates_to(&installed).unwrap();
+    assert!(created[0].owned && created[0].automation.is_some());
     let plan = document.to_realtime_engine_plan().unwrap();
     let installed = plan.live_state(&document).unwrap();
     let removed = edit(
@@ -303,15 +298,25 @@ fn threshold_and_fixed_seed_changes_defer_while_preserving_both_manual_locks() {
         },
     );
     let authored_manual = plan.live_state(&document).unwrap();
-    assert_eq!(
-        installed
-            .automation_updates_to(&authored_manual)
-            .unwrap_err(),
-        LiveControlError::AutomationDefinitionChanged
-    );
-    assert_eq!(
+    let released = installed.automation_updates_to(&authored_manual).unwrap();
+    assert!(!released[0].owned && released[0].automation.is_none());
+    assert!(
         authored_manual
             .manual_preview(&gain.owner, ID, -22.0)
+            .is_ok()
+    );
+    // A repeat starts with the released control and takes its later value.
+    let turned = authored_manual
+        .manual_preview(&gain.owner, ID, -22.0)
+        .unwrap();
+    let next = plan
+        .restage_with_automation(std::slice::from_ref(&turned), None, &released)
+        .unwrap();
+    let freed = control(&next, ID);
+    assert!(!freed.manual_locked && freed.automation.is_none());
+    assert_eq!(freed.value, -22.0);
+    assert_eq!(
+        plan.restage_with_automation(std::slice::from_ref(&turned), None, &[])
             .unwrap_err(),
         LiveControlError::Automated
     );
@@ -351,7 +356,7 @@ fn threshold_and_fixed_seed_changes_defer_while_preserving_both_manual_locks() {
 }
 
 #[test]
-fn multi_line_projects_one_group_and_rejects_a_mixed_definition_change() {
+fn multi_line_projects_one_group_including_a_mixed_definition_change() {
     let xml = fixture(
         r#"<linePoint x="0" y="-6"/><linePoint x="3" y="-18"/>"#,
         "<renderStartTime>2</renderStartTime>",
@@ -419,21 +424,22 @@ fn multi_line_projects_one_group_and_rejects_a_mixed_definition_change() {
         before.changed_automation_ids(&after).unwrap(),
         [ID.to_string(), "source-gain".to_string()].into()
     );
-    assert_eq!(
-        before.automation_updates_to(&after).unwrap_err(),
-        LiveControlError::AutomationDefinitionChanged
-    );
+    let mixed = before.automation_updates_to(&after).unwrap();
+    assert_eq!(mixed.len(), 2);
+    assert!(mixed.iter().any(|value| value.automation.is_none()));
     assert!(
         plan.restage_with_automation(&[], None, &updates)
             .unwrap()
             .controls
             .iter()
-            .any(|p| p.parameter_id == ID && p.automation.as_ref() == Some(&updates[1].automation))
+            .any(
+                |p| p.parameter_id == ID && p.automation.as_ref() == updates[1].automation.as_ref()
+            )
     );
 }
 
 #[test]
-fn installed_gain_automation_defers_for_bypassed_and_init_rate_effects() {
+fn installed_gain_automation_defers_for_bypassed_effects_and_follows_init_rate_ones() {
     const STUDY: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
     const EFFECT_GAIN: &str = "master-pre-gain";
     let automated = STUDY
@@ -483,11 +489,15 @@ fn installed_gain_automation_defers_for_bypassed_and_init_rate_effects() {
             },
         );
         let after = plan.live_state(&document).unwrap();
-        assert_eq!(
-            before.automation_updates_to(&after).unwrap_err(),
-            LiveControlError::UnqualifiedAutomation,
-            "{name}"
-        );
+        let updates = before.automation_updates_to(&after);
+        if name == "bypassed" {
+            assert_eq!(
+                updates.unwrap_err(),
+                LiveControlError::UnqualifiedAutomation
+            );
+        } else {
+            assert_eq!(updates.unwrap().len(), 1, "{name}");
+        }
         let fresh = document.to_realtime_engine_plan().unwrap();
         assert_eq!(
             control(&fresh, EFFECT_GAIN)

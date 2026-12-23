@@ -459,7 +459,7 @@ In Tracker, right-click a track header and choose **Edit Track Properties** to a
 
 Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the visible tabs. Changing output retains inactive code. **Interface** uses the same designer and presets as a BSB instrument. **Edit Mode** changes the layout. Turn it off to perform. **Edit Code** separately unlocks source and private UDO editing.
 
-On **Automation**, choose the parameter and enable it. Click to add a point or Alt-click to insert on the curve. Drag points to move them. Escape cancels a drag. For precise entry use one normalized position and value per line, separated by a comma, then **Apply**. In performance mode a gesture writes at the playhead or render start. Play again to hear the committed automation. **Test** previews score text without starting playback. Scripted scores require the corresponding trusted runtime. Escape during Test preserves the text draft.
+On **Automation**, choose the parameter and enable it. Click to add a point or Alt-click to insert on the curve. Drag points to move them. Escape cancels a drag. For precise entry use one normalized position and value per line, separated by a comma, then **Apply**. In performance mode a gesture writes at the playhead or render start. Automation changes never stop playback. If the running pass cannot take one, a notice says that it is heard on the next Play. **Test** previews score text without starting playback. Scripted scores require the corresponding trusted runtime. Escape during Test preserves the text draft.
 
 ### Scripted SoundObjects
 
@@ -861,14 +861,25 @@ and **Csound** for post-processing. Apply pending text before importing a voice.
 the single voice or select a bank slot to replace the voice and its post code.
 Bank selection keeps the current output switches. A single dump enables all six.
 The assignment, instrument name, comment and parameter bindings stay in place.
-Undo restores the prior voice. Restart playback to hear edits.
+Undo restores the prior voice. An import during playback does not stop it.
 
 For an existing BlueSynthBuilder, **Interface** opens in performance mode.
 Try the [control study](../../rust/fixtures/bsb-controls.blue)
 on a copy. Drag Gain around the dial or use Tab and the arrow keys. Escape
 cancels an active drag. Choose **Presets → Dynamics → Loud** to change several
-values at once. One Undo restores the previous settings. Press Play again
-to hear committed changes. Automated controls keep their automation.
+values at once. One Undo restores the previous settings. Automated controls
+keep their automation.
+
+Changing a control never stops playback. A number is heard at once, or on the
+next note if the instrument reads it only when a note starts. Text, file and
+drawn line values are saved and heard on the next Play, and a notice says so.
+Mixer faders, mute, solo, effect bypass and Send on/off are heard at once.
+Turning the mixer on or off, panning settings, instrument enable and mute or
+solo of layers that are not audio tracks are heard on the next Play. An effect
+that is off at Play does nothing until you turn it on. If it cannot start then,
+it stays bypassed and playback continues. If its code cannot compile, or it
+uses a command, event or device opcode that must not run twice, it is heard on
+the next Play.
 
 Drag sliders, individual bank members or the XY pad. Tab through the pad’s
 available axes. The highlighted guide shows which axis has focus. Horizontal
@@ -901,8 +912,8 @@ as a `.preset` file. Import it on a folder to create an independent copy.
 
 Under **Code**, choose **Instrument**, **Always On**, **Global Orc** or
 **Global Sco**. Apply or discard pending changes before adjusting controls.
-**Comments** shares the same draft. **UDO** edits local definitions. The property sheet also edits bank counts, dropdown items and line definitions. Restart playback
-to hear changes.
+**Comments** shares the same draft. **UDO** edits local definitions. The property sheet also edits bank counts, dropdown items and line definitions. These change the code or the design, so restart playback
+to hear them.
 Other instrument classes keep their data.
 
 ### Manage the arrangement
@@ -974,8 +985,9 @@ empty effect chains, manual levels, looping and panning off, and no mutes
 or solos. Start Play,
 then change the source output to the return. The tone should drop by 12 dB.
 Undo and Redo switch it back and forth. Output reports the applied frame.
-This needs a Blue Engine with live mixer routing support. Restart playback
-for send edits, changes to the set of channels or other mixer layouts.
+This needs a Blue Engine with live mixer routing support. Changing a send
+level never stops playback. Restart playback after changes to the set of
+channels or other mixer layouts.
 
 Choose **Add Subchannel** to add a return routed to Master. Double-click
 its name or press F2 to rename it. Enter or blur commits and Escape cancels.
@@ -990,7 +1002,7 @@ for 0.1 dB steps. Shift+Arrow and Page Up or Page Down move 1 dB. Home sets
 −96 dB and End sets +12 dB. Double-click the rail to reset to unity or the
 number to enter a precise value. Enter or blur commits and Escape cancels.
 Manual levels remain editable under bypass. Automation owns its assigned
-faders. Use **M** for silence. Changes take effect on the next playback.
+faders. Use **M** for silence. These changes never stop playback.
 
 Open the Mixer gear and select **Enable Panning**. Choose 0, −3, −4.5 or
 −6 dB and optionally boost off-center signals. Watch for clipping with boost.

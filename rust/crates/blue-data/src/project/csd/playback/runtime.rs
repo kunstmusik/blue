@@ -115,19 +115,26 @@ impl BlueData {
         }
         let (arrangement, opcodes) = self.compile_opcodes(arrangement, None)?;
         self.validate_automation_bindings(&arrangement)?;
-        let mut instruments = orchestra::render(
-            &arrangement,
-            &self.mixer,
-            opcodes,
-            orchestra::OutputLayout {
-                count,
-                mono_tracks: &Default::default(),
-                emit_metering: metering,
-            },
-            false,
-            0.,
-            shared,
-        )?;
+        let render = |opcodes, stub| {
+            orchestra::render(
+                &arrangement,
+                &self.mixer,
+                opcodes,
+                orchestra::OutputLayout {
+                    count,
+                    mono_tracks: &Default::default(),
+                    emit_metering: metering,
+                    switches: live_only,
+                    stub,
+                    definitions: &self.global_orc,
+                },
+                false,
+                0.,
+                shared,
+            )
+        };
+        let original = opcodes.clone();
+        let mut instruments = render(opcodes, false)?;
         let effect_opcodes = if live_only {
             &instruments.effect_opcodes
         } else {
@@ -222,10 +229,22 @@ impl BlueData {
             }
         }
         let mut startup = RenderCsdResult::new(String::new());
+        if !instruments.closed_effects.is_empty() {
+            let stubbed = render(original, true)?;
+            startup.stubbed = Some(super::Stubbed {
+                from: opcodes.clone(),
+                to: super::super::opcode_section(
+                    &stubbed.opcodes.render(),
+                    &stubbed.effect_opcodes,
+                ),
+                effects: std::mem::take(&mut instruments.closed_effects),
+                applied: false,
+            });
+        }
         self.bind_playback(
             &mut startup,
             &arrangement,
-            &instruments.gates,
+            &instruments,
             if shared {
                 Profile::Live
             } else {
@@ -240,12 +259,6 @@ impl BlueData {
                 emitted_numbers.contains(&target.runtime_instrument_id)
                     || emitted_names.contains(target.runtime_instrument_id.as_str())
             });
-            startup.manual_channels = startup
-                .parameters
-                .iter()
-                .filter(|p| p.private.is_none() && !p.automation_enabled)
-                .map(|p| p.compilation_var_name.clone())
-                .collect();
         }
         let reserved = (!live_only
             && !named.is_empty()
@@ -339,6 +352,7 @@ impl ProjectDocument {
             .compilable()?
             .runtime_score_csd(RuntimeScoreProfile::LiveOnly, metering)?;
         Ok(ScheduledScore {
+            source: std::sync::Arc::new(self.clone()),
             document: self.document_id().into(),
             revision: self.revision(),
             startup: prepared.startup,

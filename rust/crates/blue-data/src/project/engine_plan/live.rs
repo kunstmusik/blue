@@ -3,7 +3,10 @@
 //! and the distinction between confirmed values and transient previews.
 use super::{EngineControl, EngineControlPolicy, EnginePlan};
 use crate::project::{
-    AutomationParameter, ProjectDocument, csd::authored_gates, format::blue_number, mixer::Mixer,
+    AutomationParameter, ProjectDocument,
+    csd::{running_gates, uncompiled_switches},
+    format::blue_number,
+    mixer::Mixer,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -21,6 +24,8 @@ pub struct EngineManualValue {
     pub parameter_id: String,
     pub channel: String,
     pub value: f64,
+    /// A Mixer level. A declined one holds back gate openings.
+    pub level: bool,
     generation: Arc<()>,
 }
 
@@ -29,11 +34,13 @@ pub struct EngineLiveUpdate {
     pub values: Vec<EngineManualValue>,
     /// The entire effective vector in the original compile's gate order.
     pub gates: Option<Vec<u8>>,
+    /// Why a changed value has no write on this pass, if any has none.
+    pub deferred: Option<LiveControlError>,
 }
 
 /// Small authored projection for a live candidate revision. No document,
 /// score, host request or script is retained or evaluated.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EngineLiveState {
     generation: Arc<()>,
     revision: u32,
@@ -42,6 +49,8 @@ pub struct EngineLiveState {
     has_private_controls: bool,
     automation: AutomationProjection,
     gates: Option<Vec<u8>>,
+    /// Effects and Sends that are on and have no code in the pass.
+    uncompiled: Vec<String>,
     routed_sends: Option<Arc<HashSet<String>>>,
 }
 
@@ -50,8 +59,6 @@ pub enum LiveControlError {
     StaleDocument,
     ClockChanged,
     BindingChanged,
-    AutomationDefinitionChanged,
-    AutomationSeedChanged,
     UnqualifiedAutomation,
     AutomationProjection(&'static str),
     Unsupported,
@@ -66,12 +73,6 @@ impl fmt::Display for LiveControlError {
             Self::StaleDocument => "The project revision is outside the active performance.",
             Self::ClockChanged => "The project playback clock or render range has changed.",
             Self::BindingChanged => "The active engine binding has changed.",
-            Self::AutomationDefinitionChanged => {
-                "Changing installed automation ownership requires replay."
-            }
-            Self::AutomationSeedChanged => {
-                "Changing an automation-owned fixed value requires replay."
-            }
             Self::UnqualifiedAutomation => "This parameter's update policy requires replay.",
             Self::AutomationProjection(reason) => reason,
             Self::Unsupported => "This control requires replay.",
@@ -104,10 +105,10 @@ impl EnginePlan {
         self.project_controls(document, gate_mixer, false)
     }
 
-    /// A qualified fixed Master Post chain has no parameter bindings. An
-    /// incompatible paste may add new ones that cannot sound on this pass.
-    /// Never expose those to the writer, or relax any existing binding.
-    pub fn live_master_controls(
+    /// Project a later revision onto a running pass. Owners and gate layouts
+    /// the pass never compiled are left out instead of refusing the rest, so
+    /// an edit that waits for the next Play can't block the ones after it.
+    pub fn running_state(
         &self,
         document: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
@@ -118,7 +119,7 @@ impl EnginePlan {
         &self,
         document: &ProjectDocument,
         gate_mixer: Option<&Mixer>,
-        defer_post: bool,
+        running: bool,
     ) -> Result<EngineLiveState, LiveControlError> {
         let project = document
             .project()
@@ -134,30 +135,27 @@ impl EnginePlan {
             return Err(LiveControlError::ClockChanged);
         }
         let mixer = gate_mixer.unwrap_or(&project.mixer);
-        let gates = match (
-            self.playback.mixer_gate_bindings.as_ref(),
-            authored_gates(mixer).map_err(|_| LiveControlError::BindingChanged)?,
-        ) {
-            (None, None) => None,
-            (Some(expected), Some(current)) if expected.signature == current.signature => {
-                Some(current.gates.iter().map(|gate| gate.initial).collect())
+        // A running pass keeps the Mixer switch it started with, so mutes
+        // and solos still apply after the Mixer is turned off.
+        let gates = match self.playback.mixer_gate_bindings.as_ref() {
+            Some(sounding) if running || mixer.enabled => {
+                running_gates(mixer, sounding).map_err(|_| LiveControlError::BindingChanged)?
             }
-            _ => return Err(LiveControlError::BindingChanged),
+            _ => None,
         };
-        let mut parameters = document.automation_parameters();
-        if defer_post {
-            use crate::project::{MixerTap, mixer::MixerChannelSlot};
-            let post: HashSet<_> = document
-                .identities
-                .mixer_entry_keys(MixerChannelSlot::Master, MixerTap::Post)
-                .iter()
-                .map(|key| document.mixer_entry_id(*key))
-                .collect();
-            parameters.retain(|p| !post.contains(&p.owner));
+        let expected = self.playback.mixer_gate_bindings.is_some() || mixer.enabled;
+        if !running && expected && gates.is_none() {
+            return Err(LiveControlError::BindingChanged);
         }
+        let uncompiled = self
+            .playback
+            .mixer_gate_bindings
+            .as_ref()
+            .map_or_else(Vec::new, |sounding| uncompiled_switches(mixer, sounding));
+        let parameters = document.automation_parameters();
         let mut by_id: HashMap<_, _> = parameters
             .iter()
-            .filter(|p| p.eligible)
+            .filter(|p| running || p.eligible)
             .map(|p| (p.id.as_str(), p))
             .collect();
         let mut writable = HashMap::new();
@@ -170,9 +168,12 @@ impl EnginePlan {
                 has_private_controls = true;
                 continue;
             }
-            let p = by_id
-                .remove(binding.parameter_id.as_str())
-                .ok_or(LiveControlError::BindingChanged)?;
+            let Some(p) = by_id.remove(binding.parameter_id.as_str()) else {
+                if running {
+                    continue;
+                }
+                return Err(LiveControlError::BindingChanged);
+            };
             if p.owner != binding.owner
                 || p.name != compiled.name
                 || p.min != binding.min
@@ -182,14 +183,17 @@ impl EnginePlan {
             {
                 return Err(LiveControlError::BindingChanged);
             }
-            let qualified = p.live && self.live_channels.contains(&binding.channel);
-            automation.bind(binding, qualified);
-            if qualified && !binding.manual_locked {
-                // Writable targets have no automation definitions to clone.
+            // A running pass keeps reading what it compiled, whatever has
+            // been switched off since.
+            let live = running || p.live;
+            automation.bind(binding, live);
+            // Every channel in the pass takes writes, however the Csound reads
+            // it. The host tracks which channels a definition still holds.
+            if live {
                 writable.insert((p.owner.clone(), p.id.clone()), binding.clone());
             }
         }
-        if !by_id.is_empty() {
+        if !running && !by_id.is_empty() {
             return Err(LiveControlError::BindingChanged);
         }
         Ok(EngineLiveState {
@@ -200,6 +204,7 @@ impl EnginePlan {
             has_private_controls,
             automation,
             gates,
+            uncompiled,
             routed_sends: None,
         })
     }
@@ -238,34 +243,38 @@ impl EnginePlan {
     ) -> Result<Self, LiveControlError> {
         let mut next = self.clone();
         let by_channel: HashMap<_, _> = confirmed.iter().map(|p| (p.channel.as_str(), p)).collect();
-        if by_channel.len() != confirmed.len() {
+        let mut lanes: HashMap<_, _> = automation.iter().map(|p| (p.channel.as_str(), p)).collect();
+        if by_channel.len() != confirmed.len() || lanes.len() != automation.len() {
             return Err(LiveControlError::BindingChanged);
         }
         let mut replacements = HashMap::new();
         let mut used = 0;
         for (binding, compiled) in next.controls.iter_mut().zip(&mut next.playback.parameters) {
-            let Some(value) = by_channel.get(binding.channel.as_str()) else {
-                continue;
-            };
-            used += 1;
-            if !Arc::ptr_eq(&self.binding_generation, &value.generation)
-                || binding.owner != value.owner
-                || binding.parameter_id != value.parameter_id
-                || !self.live_channels.contains(&binding.channel)
-            {
-                return Err(LiveControlError::BindingChanged);
+            let seed = binding.value;
+            let mut target = seed;
+            if let Some(lane) = lanes.remove(binding.channel.as_str()) {
+                target = self.restage_lane(binding, compiled, lane)?;
             }
-            check_manual_value(binding, value.value)?;
-            add_initializer(
-                &mut replacements,
-                &binding.channel,
-                binding.value,
-                value.value,
-            );
-            binding.value = value.value;
-            compiled.value = value.value;
+            if let Some(value) = by_channel.get(binding.channel.as_str()) {
+                used += 1;
+                if !Arc::ptr_eq(&self.binding_generation, &value.generation)
+                    || binding.owner != value.owner
+                    || binding.parameter_id != value.parameter_id
+                    || compiled.private.is_some()
+                {
+                    return Err(LiveControlError::BindingChanged);
+                }
+                if binding.manual_locked {
+                    return Err(LiveControlError::Automated);
+                }
+                check_manual_value(binding, value.value)?;
+                target = value.value;
+            }
+            add_initializer(&mut replacements, &binding.channel, seed, target);
+            binding.value = target;
+            compiled.value = target;
         }
-        if used != confirmed.len() {
+        if used != confirmed.len() || !lanes.is_empty() {
             return Err(LiveControlError::BindingChanged);
         }
         if let Some(values) = gates {
@@ -298,7 +307,6 @@ impl EnginePlan {
                 binding.initial = value;
             }
         }
-        next.restage_automation(automation, &mut replacements)?;
         if !replacements.is_empty() {
             next.playback.csd_text = replace_initializers(&self.playback.csd_text, replacements)?;
         }
@@ -307,8 +315,21 @@ impl EnginePlan {
 }
 
 impl EngineLiveState {
+    pub(super) fn gate_open(&self, ordinal: usize) -> bool {
+        self.gates
+            .as_ref()
+            .is_some_and(|gates| gates.get(ordinal) == Some(&1))
+    }
+
     /// Whether the editable project has controls, gates or automation that
     /// need the ordinary engine's live writer for this playback pass.
+    pub fn at_revision(&self, revision: u32) -> Self {
+        Self {
+            revision,
+            ..self.clone()
+        }
+    }
+
     pub fn requires_ordinary_writer(&self) -> bool {
         self.has_private_controls
             || !self.writable.is_empty()
@@ -349,7 +370,7 @@ impl EngineLiveState {
             .iter()
             .find(|p| p.owner == owner && p.id == parameter_id)
             .ok_or(LiveControlError::Unsupported)?;
-        if parameter.enabled || self.automation.installed_lock(&parameter.id) {
+        if parameter.enabled {
             return Err(LiveControlError::Automated);
         }
         if !value.is_finite()
@@ -366,7 +387,7 @@ impl EngineLiveState {
         parameter: &AutomationParameter,
         value: f64,
     ) -> Result<EngineManualValue, LiveControlError> {
-        if parameter.enabled || self.automation.installed_lock(&parameter.id) {
+        if parameter.enabled {
             return Err(LiveControlError::Automated);
         }
         self.bound_value(parameter, value)
@@ -388,55 +409,88 @@ impl EngineLiveState {
             parameter_id: binding.parameter_id.clone(),
             channel: binding.channel.clone(),
             value,
+            level: parameter.kind == "mixer",
             generation: self.generation.clone(),
         })
     }
 
-    /// Compare adjacent committed revisions, keeping no traffic for a return
-    /// to the same effective gate vector. Read values only from the later state.
+    /// Compare a later projection of this pass, keeping no traffic for a
+    /// return to the same effective gate vector. Read values only from the
+    /// later state. A value without a write is reported, never a reason to
+    /// drop the others.
     pub fn update_to(&self, after: &Self) -> Result<EngineLiveUpdate, LiveControlError> {
-        self.check_adjacent(after)?;
+        Ok(self.advance_to(after)?.0)
+    }
+
+    /// The writes that bring a pass holding `self` to `after`, and what it
+    /// holds once they land. A value it can't take keeps its old fields, so a
+    /// later projection asks for it again.
+    pub fn advance_to(&self, after: &Self) -> Result<(EngineLiveUpdate, Self), LiveControlError> {
+        self.check_successor(after)?;
+        let before: HashMap<_, _> = self
+            .parameters
+            .iter()
+            .map(|p| ((p.owner.as_str(), p.id.as_str()), p))
+            .collect();
+        let mut held = after.clone();
         let mut values = vec![];
-        for (before, current) in self.parameters.iter().zip(&after.parameters) {
-            if before == current
-                || (before.owner == current.owner
-                    && before.id == current.id
-                    && after
-                        .routed_sends
-                        .as_ref()
-                        .is_some_and(|sends| sends.contains(&current.owner)))
+        let mut deferred = None;
+        for current in &mut held.parameters {
+            let Some(&old) = before.get(&(current.owner.as_str(), current.id.as_str())) else {
+                continue;
+            };
+            let value = current.manual.unwrap_or(current.fixed);
+            if old.manual.unwrap_or(old.fixed) == value
+                || after
+                    .routed_sends
+                    .as_ref()
+                    .is_some_and(|sends| sends.contains(&current.owner))
             {
                 continue;
             }
-            let mut expected = before.clone();
-            expected.fixed = current.fixed;
-            expected.manual = current.manual;
-            if expected != *current {
-                return Err(LiveControlError::BindingChanged);
-            }
-            let value = current.manual.unwrap_or(current.fixed);
-            // A whole BlueX7 voice also moves automated fallbacks. The running
-            // pass decides which channels its automation holds, because a
-            // deferred change can leave the document disagreeing with it.
-            if current.semantic_group.is_some() {
-                if !after.automation.installed_lock(&current.id) {
-                    values.push(after.bound_value(current, value)?);
-                }
-                continue;
-            }
-            // Both authorities must permit the write, including restoration
-            // via undo when the destination happens to equal the compile seed.
-            self.value(before, value)?;
-            values.push(after.value(current, value)?);
-        }
-        Ok(EngineLiveUpdate {
-            values,
-            gates: if after.routed_sends.is_none() && self.gates != after.gates {
-                after.gates.clone()
+            let mut expected = old.clone();
+            ignore_live_fields(&mut expected, current);
+            let next = if expected != *current {
+                Err(LiveControlError::BindingChanged)
+            } else if current.enabled && current.semantic_group.is_some() {
+                // A whole BlueX7 voice also moves automated fallbacks.
+                Err(LiveControlError::Automated)
             } else {
-                None
+                after.value(current, value)
+            };
+            match next {
+                Ok(next) => values.push(next),
+                Err(error) => {
+                    if !(current.enabled && current.semantic_group.is_some()) {
+                        deferred = Some(error);
+                    }
+                    (current.fixed, current.manual) = (old.fixed, old.manual);
+                }
+            }
+        }
+        if after
+            .uncompiled
+            .iter()
+            .any(|switch| !self.uncompiled.contains(switch))
+        {
+            deferred = Some(LiveControlError::Unsupported);
+        }
+        let gates = if after.routed_sends.is_none() && self.gates != after.gates {
+            after.gates.clone()
+        } else {
+            None
+        };
+        if after.gates.is_none() {
+            held.gates.clone_from(&self.gates);
+        }
+        Ok((
+            EngineLiveUpdate {
+                values,
+                gates,
+                deferred,
             },
-        })
+            held,
+        ))
     }
 
     pub(in crate::project) fn with_native_routes(mut self, sends: Arc<HashSet<String>>) -> Self {
@@ -447,23 +501,27 @@ impl EngineLiveState {
         self
     }
 
-    fn check_adjacent(&self, after: &Self) -> Result<(), LiveControlError> {
-        if !Arc::ptr_eq(&self.generation, &after.generation)
-            || self.revision.checked_add(1) != Some(after.revision)
-        {
+    fn check_successor(&self, after: &Self) -> Result<(), LiveControlError> {
+        if !Arc::ptr_eq(&self.generation, &after.generation) || self.revision > after.revision {
             return Err(LiveControlError::StaleDocument);
-        }
-        if self.parameters.len() != after.parameters.len() {
-            return Err(LiveControlError::BindingChanged);
         }
         Ok(())
     }
 }
 
+/// Take over what a live pass may change, leaving the compiled identity and
+/// domain to compare.
+fn ignore_live_fields(expected: &mut AutomationParameter, current: &AutomationParameter) {
+    expected.fixed = current.fixed;
+    expected.manual = current.manual;
+    expected.enabled = current.enabled;
+    expected.points.clone_from(&current.points);
+    expected.color = current.color;
+    expected.live = current.live;
+    expected.eligible = current.eligible;
+}
+
 fn check_manual_value(binding: &EngineControl, value: f64) -> Result<(), LiveControlError> {
-    if binding.manual_locked {
-        return Err(LiveControlError::Automated);
-    }
     if !value.is_finite() || !(binding.min..=binding.max).contains(&value) {
         return Err(LiveControlError::InvalidValue);
     }

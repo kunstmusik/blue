@@ -1,6 +1,9 @@
 //! The launcher uses the same Player run and exclusive project-engine lock
 //! as Score playback. GPUI submits intents; this worker owns all engine I/O.
-use super::{Endpoint, Metering, Observation, Request, Run, SharedRequest, spawn_worker};
+use super::{
+    Endpoint, FailedEffects, Metering, Observation, Request, Run, SharedRequest, compile_rejected,
+    spawn_worker,
+};
 use crate::{
     engine::{
         Log, MeterLayout, MeterPass, Player, capture,
@@ -12,6 +15,7 @@ use crate::{
 };
 use blue_data::project::{
     EngineLiveState, EnginePlan, MeterBindingMap, PreparedClipScore, ProjectDocument,
+    ScheduledScore,
 };
 use blue_host::engine::{
     ClipChange, ClipEntry, ClipGrid, ClipResultCode, ClipSessionState, ClipSource, ClipTicket,
@@ -128,10 +132,17 @@ struct Job {
 
 pub(super) type LiveReady = (Arc<EnginePlan>, EngineLiveState, crate::engine::live::Queue);
 
+pub(super) type Unheard = (Box<ProjectDocument>, bool);
+
 pub(super) struct Handle {
     requests: SyncSender<Job>,
     published: Arc<Mutex<LauncherStatus>>,
     live_ready: Arc<Mutex<Option<LiveReady>>>,
+    /// The newest edit of a project whose Project Audio is still compiling,
+    /// and whether any such edit has to wait for the next Play.
+    unheard: Option<Unheard>,
+    /// Cleared once the worker knows whether a live pass is coming.
+    compiling: Arc<AtomicBool>,
     latest: LauncherStatus,
     /// The document revision the session's startup, and so its meter layout, came from.
     started: u32,
@@ -344,8 +355,19 @@ impl Handle {
             .then_some((state.beat - start).max(0.) * seconds_per_beat)
     }
 
-    pub(super) fn take_live_ready(&mut self) -> Option<LiveReady> {
-        self.live_ready.lock().ok()?.take()
+    /// Whether edits are being held for a live pass that is still coming.
+    pub(super) fn holds_edits(&self) -> bool {
+        self.latest.powered && self.compiling.load(Ordering::Acquire)
+    }
+
+    /// Edits that were held for a live pass which is not coming.
+    pub(super) fn drop_held_edits(&mut self) -> bool {
+        !self.compiling.load(Ordering::Acquire) && self.unheard.take().is_some()
+    }
+
+    pub(super) fn take_live_ready(&mut self) -> Option<(LiveReady, Option<Unheard>)> {
+        let ready = self.live_ready.lock().ok()?.take()?;
+        Some((ready, self.unheard.take()))
     }
 
     pub(super) fn refresh(&mut self) {
@@ -493,12 +515,37 @@ impl Player {
             })
     }
 
-    pub(in crate::engine) fn take_live_input_ready(&mut self) -> Option<LiveReady> {
+    pub(in crate::engine) fn take_live_input_ready(
+        &mut self,
+    ) -> Option<(LiveReady, Option<Unheard>)> {
         self.server.as_mut()?.launcher.as_mut()?.take_live_ready()
     }
 
-    pub(in crate::engine) fn advance_live_input_revision(&mut self, document: &ProjectDocument) {
+    pub(in crate::engine) fn holds_live_edits(&self) -> bool {
+        self.server
+            .as_ref()
+            .and_then(|run| run.launcher.as_ref())
+            .is_some_and(Handle::holds_edits)
+    }
+
+    pub(in crate::engine) fn drop_held_live_edits(&mut self) -> bool {
+        self.server
+            .as_mut()
+            .and_then(|run| run.launcher.as_mut())
+            .is_some_and(Handle::drop_held_edits)
+    }
+
+    pub(in crate::engine) fn advance_live_input_revision(
+        &mut self,
+        document: &ProjectDocument,
+        deferred: bool,
+    ) {
+        let waiting = self.live.is_none();
         if let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) {
+            if waiting && handle.latest.powered {
+                let earlier = handle.unheard.take().is_some_and(|(_, deferred)| deferred);
+                handle.unheard = Some((Box::new(document.clone()), earlier || deferred));
+            }
             handle.latest.input.advance_revision(document);
             handle.latest.revision = document.revision();
         }
@@ -654,6 +701,7 @@ impl Startup {
         let run = handle.latest.run;
         let published = handle.published.clone();
         let live_ready = handle.live_ready.clone();
+        let compiling = handle.compiling.clone();
         let cancelled = Arc::<AtomicBool>::default();
         let token = cancelled.clone();
         let current = Arc::<Mutex<Observation>>::default();
@@ -677,7 +725,7 @@ impl Startup {
         };
         let worker = spawn_worker("blue-clip-launcher", generation, move || {
             self.perform(
-                run, pending, published, live_ready, token, pause_rx, monitor,
+                run, pending, published, live_ready, compiling, token, pause_rx, monitor,
             )
         })?;
         Ok((
@@ -702,6 +750,7 @@ impl Startup {
         pending: Receiver<Job>,
         published: Arc<Mutex<LauncherStatus>>,
         live_ready: Arc<Mutex<Option<LiveReady>>>,
+        compiling: Arc<AtomicBool>,
         token: Arc<AtomicBool>,
         pause: Option<super::PauseEndpoint>,
         observation: Arc<Mutex<Observation>>,
@@ -715,6 +764,9 @@ impl Startup {
         let null_capture = false;
         let attempt = (|| {
             let clips = self.document.prepare_clip_score_with(self.metering);
+            if clips.is_ok() {
+                compiling.store(false, Ordering::Release);
+            }
             if clips.is_err()
                 && published
                     .lock()
@@ -740,6 +792,7 @@ impl Startup {
                     }
                 };
                 let live_only = live_plan.is_some();
+                compiling.store(live_only, Ordering::Release);
                 // A Score-only project can use the same participant queue as
                 // a launcher. Publish its qualified events without inventing a
                 // Track or Clip. A backend without Clip feedback can still
@@ -788,19 +841,42 @@ impl Startup {
                         ),
                     }
                 }
-                let live_bundle = if let Some(plan) = live_plan {
+                let mut live_bundle = if let Some(plan) = live_plan {
                     let state = plan.live_state(&self.document).map_err(|e| e.to_string())?;
                     Some((Arc::new(plan), state, crate::engine::live::Queue::default()))
                 } else {
                     None
                 };
-                let mut session = EngineSession::prepare_input_with_plan(
-                    configure(),
-                    &score,
-                    live_bundle.as_ref().map(|(plan, ..)| plan.as_ref()),
-                    run,
-                )
-                .map_err(|e| e.to_string())?;
+                let prepare = |score: &ScheduledScore, plan: Option<&EnginePlan>| {
+                    EngineSession::prepare_input_with_plan(configure(), score, plan, run)
+                };
+                let mut session =
+                    match prepare(&score, live_bundle.as_ref().map(|(plan, ..)| plan.as_ref())) {
+                        Ok(session) => session,
+                        Err(error) => {
+                            // Code of an effect that is off must not keep
+                            // Project Audio from starting. The Score's own
+                            // startup holds that code too.
+                            let stubbed = live_bundle
+                                .as_ref()
+                                .filter(|_| {
+                                    compile_rejected(&error) && !token.load(Ordering::Acquire)
+                                })
+                                .and_then(|(plan, ..)| plan.without_closed_effects());
+                            let (Some(plan), Some((sounding, _, queue))) =
+                                (stubbed, &mut live_bundle)
+                            else {
+                                return Err(error.to_string().into());
+                            };
+                            let mut without = score.clone();
+                            sounding.stub_closed_effects(&mut without.startup.csd_text);
+                            let session =
+                                prepare(&without, Some(&plan)).map_err(|e| e.to_string())?;
+                            *sounding = Arc::new(plan);
+                            queue.left_out(sounding.clone());
+                            session
+                        }
+                    };
                 let mut meters = meters.map(|pass| Pass::new(pass, observation.clone()));
                 let mut live_delivery = live_bundle.map(|(plan, state, queue)| {
                     if let Ok(mut slot) = live_ready.lock() {
@@ -821,8 +897,14 @@ impl Startup {
                 } else {
                     Performer::new(port)
                 };
+                let mut failed = FailedEffects::default();
                 while !token.load(Ordering::Acquire) {
                     let mut state = session.state().map_err(|e| e.to_string())?;
+                    if failed.observe(&state.output)
+                        && let Some((_, queue, _)) = &live_delivery
+                    {
+                        queue.notify(blue_data::project::EFFECT_FAILED);
+                    }
                     if !state.output.is_empty() {
                         capture(state.output.as_slice(), self.log.clone());
                     }
@@ -1070,6 +1152,8 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             requests,
             published: Arc::new(Mutex::new(latest.clone())),
             live_ready: Arc::default(),
+            unheard: None,
+            compiling: Arc::new(AtomicBool::new(true)),
             latest,
             started: document.revision(),
             transport_request: None,
@@ -1801,6 +1885,342 @@ mod tests {
     }
 
     #[test]
+    fn control_edits_keep_every_kind_of_playback_running() {
+        use blue_data::project::{
+            ArrangementEdit, BsbEdit, BsbPresetEdit, EffectEdit, LayerEdit, LiveEdit, MixerEdit,
+            MixerTap, ProjectOperation,
+        };
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Kind {
+            Ordinary,
+            WithoutWriter,
+            Clips,
+            ProjectAudio,
+        }
+        fn submit(
+            doc: &mut ProjectDocument,
+            operation: ProjectOperation,
+        ) -> blue_data::project::ProjectChange {
+            doc.submit(operation).unwrap().unwrap()
+        }
+
+        for kind in [
+            Kind::Ordinary,
+            Kind::WithoutWriter,
+            Kind::Clips,
+            Kind::ProjectAudio,
+        ] {
+            let mut doc = ProjectDocument::default();
+            let fixture = include_str!("../../../../../rust/fixtures/bsb-controls.blue");
+            let fixture = fixture.replacen(
+                "<score",
+                "<mixer><enabled>true</enabled><channel><name>Master</name>\
+                 <outChannel>Master</outChannel><level>-6</level>\
+                 <effectsChain bin=\"pre\"/><effectsChain bin=\"post\"/></channel>\
+                 <channelList list=\"subChannels\"><channel><name>Return</name>\
+                 <outChannel>Master</outChannel><level>0</level><effectsChain bin=\"pre\"/>\
+                 <effectsChain bin=\"post\"><send><sendChannel>Master</sendChannel>\
+                 <level>0.5</level><enabled>true</enabled></send></effectsChain>\
+                 </channel></channelList></mixer><score",
+                1,
+            );
+            assert!(doc.load_xml(&fixture, "controls.blue", "playback-kinds").ok);
+            let bus = doc.mixer_snapshot().channels[0].id.clone();
+            let patch = doc.mixer_patch(MixerEdit::AddEffect {
+                channel: bus,
+                tap: MixerTap::Pre,
+                edits: vec![EffectEdit::Definition {
+                    name: "Half".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: true,
+                    code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.5".into(),
+                    comments: String::new(),
+                }],
+            });
+            submit(&mut doc, ProjectOperation::Mixer(patch));
+            let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+            let state = plan.live_state(&doc).unwrap();
+            let mut player = Player::default();
+            let mut run = Run {
+                schedule: None,
+                audition: None,
+                launcher: None,
+                pause: None,
+                cancelled: Arc::default(),
+                current: Arc::default(),
+                worker: None,
+                latest: Observation::default(),
+            };
+            let mut performer = None;
+            match kind {
+                Kind::Ordinary => {
+                    player.live = Some(crate::engine::live::Live::new(plan.clone(), state));
+                    player.position = Some(0.5);
+                }
+                Kind::WithoutWriter => player.position = Some(0.5),
+                Kind::Clips | Kind::ProjectAudio => {
+                    let (mut handle, _, _) = channel(&doc, LauncherCommand::Power);
+                    observe_run(&mut handle, 0);
+                    // As the worker reports once it has looked at the project.
+                    handle.compiling.store(false, Ordering::Release);
+                    if kind == Kind::ProjectAudio {
+                        performer = Some(Performer::new(handle.latest.input.clone()));
+                        player.live = Some(crate::engine::live::Live::new_live_input(
+                            plan.clone(),
+                            state,
+                            crate::engine::live::Queue::default(),
+                        ));
+                    }
+                    run.launcher = Some(handle);
+                }
+            }
+            player.server = Some(run);
+
+            let check = |player: &mut Player,
+                         doc: &ProjectDocument,
+                         change: &blue_data::project::ProjectChange| {
+                let edit = change.inverse.live_edit().expect("a control edit");
+                assert_ne!(edit, LiveEdit::Clips);
+                player.reconcile(Some((doc, edit)));
+                assert!(
+                    player.server.is_some() && !player.failed,
+                    "{kind:?} {edit:?}"
+                );
+                if let Some(handle) = player.server.as_mut().unwrap().launcher.as_mut() {
+                    assert_eq!(handle.latest.revision, doc.revision(), "{kind:?}");
+                }
+            };
+            let target = doc.instrument_targets()[0].id.clone();
+            let master = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+            for index in 0..5 {
+                let operation = match index {
+                    0 | 1 => {
+                        let edit = if index == 0 {
+                            BsbEdit::SetValue {
+                                widget: "gain-control".into(),
+                                value: 0.5,
+                            }
+                        } else {
+                            BsbEdit::SetText {
+                                widget: "note".into(),
+                                value: "changed".into(),
+                            }
+                        };
+                        let target = target.clone();
+                        ProjectOperation::Arrangement(
+                            doc.arrangement_patch(ArrangementEdit::Bsb { target, edit }),
+                        )
+                    }
+                    2 => ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelLevel {
+                        target: master.clone(),
+                        level: -9.,
+                    })),
+                    _ => ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelGates {
+                        target: master.clone(),
+                        muted: Some(index == 3),
+                        solo: None,
+                    })),
+                };
+                let change = submit(&mut doc, operation);
+                check(&mut player, &doc, &change);
+                let undo = doc.replay(&change.inverse).unwrap();
+                check(&mut player, &doc, &undo);
+                let redo = doc.replay(&undo.inverse).unwrap();
+                check(&mut player, &doc, &redo);
+            }
+            if let Some(live) = &player.live {
+                assert!(live.follows(&doc), "{kind:?}");
+            }
+            // A stored preset has nothing to hear, so it adds no notice.
+            let before = player.messages().to_string();
+            if let Some(live) = &player.live {
+                live.queue().take_notice();
+            }
+            let patch = doc.arrangement_patch(ArrangementEdit::Bsb {
+                target: target.clone(),
+                edit: BsbEdit::Presets {
+                    edit: BsbPresetEdit::AddFolder {
+                        parent: vec![],
+                        name: "Stored".into(),
+                    },
+                },
+            });
+            let change = submit(&mut doc, ProjectOperation::Arrangement(patch));
+            check(&mut player, &doc, &change);
+            match &player.live {
+                Some(live) => assert_eq!(live.queue().take_notice(), None, "{kind:?}"),
+                None => assert_eq!(player.messages(), before, "{kind:?}"),
+            }
+
+            // Switches follow, each on its own with its undo and redo.
+            let channels = doc.mixer_snapshot().channels;
+            let bus = channels.iter().find(|c| c.name == "Return").unwrap();
+            let (effect, send) = (bus.pre[0].id.clone(), bus.post[0].id.clone());
+            let layer = doc.automation_snapshot().layers[0].id.clone();
+            let entry = |target| MixerEdit::SetEntryEnabled {
+                target,
+                enabled: false,
+            };
+            let mixer = [
+                entry(effect),
+                entry(send),
+                MixerEdit::SetPanningEnabled { enabled: true },
+                MixerEdit::SetEnabled { enabled: false },
+            ];
+            for index in 0..mixer.len() + 2 {
+                let operation = match index.checked_sub(mixer.len()) {
+                    None => ProjectOperation::Mixer(doc.mixer_patch(mixer[index].clone())),
+                    Some(0) => ProjectOperation::Arrangement(doc.arrangement_patch(
+                        ArrangementEdit::SetEnabled {
+                            target: target.clone(),
+                            enabled: false,
+                        },
+                    )),
+                    Some(_) => ProjectOperation::Layer(
+                        doc.layer_patch(layer.clone(), LayerEdit::SetMuted { muted: true }),
+                    ),
+                };
+                let change = submit(&mut doc, operation);
+                check(&mut player, &doc, &change);
+                let undo = doc.replay(&change.inverse).unwrap();
+                check(&mut player, &doc, &undo);
+                let redo = doc.replay(&undo.inverse).unwrap();
+                check(&mut player, &doc, &redo);
+            }
+            if let Some(live) = &player.live {
+                assert!(live.follows(&doc), "{kind:?}");
+            }
+            // The text field is compiled, so every kind reports a notice.
+            let notice = match &player.live {
+                Some(live) => live.queue().take_notice().unwrap_or_default(),
+                None => player.messages().to_string(),
+            };
+            assert!(notice.contains("next Play"), "{kind:?} {notice}");
+            drop(performer);
+        }
+    }
+
+    #[test]
+    fn edits_made_while_project_audio_compiled_are_heard_when_it_is_ready() {
+        use blue_data::project::{MixerEdit, ProjectOperation};
+
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../rust/fixtures/automation-gain.blue");
+        assert!(doc.load_xml(xml, "gain.blue", "compiling").ok);
+        let (handle, _, _) = channel(&doc, LauncherCommand::Power);
+        let ready = handle.live_ready.clone();
+        let mut player = Player::default();
+        player.server = Some(Run {
+            schedule: None,
+            audition: None,
+            launcher: Some(handle),
+            pause: None,
+            cancelled: Arc::default(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let state = plan.live_state(&doc).unwrap();
+        let channels = doc.mixer_snapshot().channels;
+        let mut level = |player: &mut Player, index: usize, level| {
+            let target = channels[index].id.clone();
+            let patch = doc.mixer_patch(MixerEdit::SetChannelLevel { target, level });
+            let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        };
+        level(&mut player, 0, -3.);
+        // Nothing was deferred, so nothing says so while it compiles.
+        assert!(
+            !player.messages().contains("next Play"),
+            "{}",
+            player.messages()
+        );
+        *ready.lock().unwrap() = Some((plan, state, crate::engine::live::Queue::default()));
+        // The next poll adopts the pass; no further edit is needed.
+        player.adopt_live_input();
+        let notice = player.live.as_ref().unwrap().queue().take_notice();
+        assert_eq!(notice, None);
+        let written: Vec<_> = player
+            .take_committed_values()
+            .unwrap()
+            .concat()
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(written, [-3.]);
+    }
+
+    #[test]
+    fn what_project_audio_cannot_take_is_reported_once_it_is_known() {
+        use blue_data::project::{MixerEdit, ProjectOperation};
+
+        // Whether the compile ends in a live pass, or finds none to make.
+        for live_pass in [true, false] {
+            let mut doc = ProjectDocument::default();
+            let xml = include_str!("../../../../../rust/fixtures/automation-gain.blue");
+            assert!(doc.load_xml(xml, "gain.blue", "compiling").ok);
+            let (handle, _, _) = channel(&doc, LauncherCommand::Power);
+            let ready = handle.live_ready.clone();
+            let compiling = handle.compiling.clone();
+            let mut player = Player::default();
+            player.server = Some(Run {
+                schedule: None,
+                audition: None,
+                launcher: Some(handle),
+                pause: None,
+                cancelled: Arc::default(),
+                current: Arc::default(),
+                worker: None,
+                latest: Observation::default(),
+            });
+            let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+            let state = plan.live_state(&doc).unwrap();
+            // Compiled into the running code, so it cannot be written.
+            let patch = doc.mixer_patch(MixerEdit::SetExtraRenderTime { beats: 2. });
+            let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+            assert!(
+                !player.messages().contains("next Play"),
+                "{}",
+                player.messages()
+            );
+            if live_pass {
+                *ready.lock().unwrap() = Some((plan, state, crate::engine::live::Queue::default()));
+                player.adopt_live_input();
+                let notice = player.live.as_ref().unwrap().queue().take_notice();
+                assert!(notice.is_some_and(|notice| notice.contains("next Play")));
+            } else {
+                compiling.store(false, Ordering::Release);
+                player.adopt_live_input();
+                assert!(
+                    player.messages().contains("next Play"),
+                    "{}",
+                    player.messages()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_edit_still_cancels_a_preparation_for_an_older_revision() {
+        let mut doc = document();
+        let mut player = Player::default();
+        let token = player.prepare();
+        let target = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+        let patch =
+            doc.mixer_patch(blue_data::project::MixerEdit::SetChannelLevel { target, level: -9. });
+        let change = doc
+            .submit(blue_data::project::ProjectOperation::Mixer(patch))
+            .unwrap()
+            .unwrap();
+        player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        assert!(token.load(Ordering::Acquire) && !player.active());
+    }
+
+    #[test]
     fn meters_stay_matched_to_a_powered_session_across_input_edits_only() {
         use blue_data::project::{MidiInputEdit, MidiKeyMapping, MixerEdit, ProjectOperation};
 
@@ -1873,8 +2293,7 @@ mod tests {
 
         // A layout edit is not a live edit, so it never reaches the status
         // revision and retires the session.
-        let enabled = !doc.mixer_snapshot().meters_enabled;
-        let patch = doc.mixer_patch(MixerEdit::SetMetersEnabled { enabled });
+        let patch = doc.mixer_patch(MixerEdit::AddSubchannel {});
         let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
         assert_eq!(change.inverse.live_edit(), None);
         assert!(!player.meter_matches(&layout(&id, started), &id, doc.revision()));
@@ -2096,6 +2515,76 @@ mod tests {
                 .iter()
                 .any(|sample| f64::from_le_bytes(*sample).abs() > 0.1)
         );
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound; paced null backend"]
+    fn project_audio_starts_without_the_broken_code_of_an_effect_that_is_off() {
+        // A global statement refuses the Score join, so Power compiles the
+        // input orchestra, whose Score startup holds the effect's code too.
+        let effect = |name: &str, code: &str, on: bool| {
+            format!(
+                "<effectsChain bin=\"post\"><effect><name>{name}</name><enabled>{on}</enabled>\
+                 <numIns>2</numIns><numOuts>2</numOuts><code>{code}</code></effect></effectsChain>"
+            )
+        };
+        let off = effect("Off", "aout1 = nosuchopcode(ain1)\naout2 = ain2", false);
+        let on = effect("On", "aout1 = otherbroken(ain1)\naout2 = ain2", true);
+        for (effects, starts) in [(off.clone(), true), (off + &on, false)] {
+            let chain = effects.replace("</effectsChain><effectsChain bin=\"post\">", "");
+            let xml = include_str!("../../../../../rust/fixtures/sine.blue").replace(
+                "<arrangement>",
+                "<globalOrcSco><globalOrc>gkHeld init 1</globalOrc></globalOrcSco><arrangement>",
+            );
+            let xml = xml.replace(
+                "</blueData>",
+                &format!(
+                    "<mixer><enabled>true</enabled><channel><name>Master</name>\
+                     <outChannel>Master</outChannel>{chain}</channel></mixer></blueData>"
+                ),
+            );
+            let mut doc = ProjectDocument::default();
+            let loaded = doc.load_xml(&xml, "off.blue", "project-audio-retry");
+            assert!(loaded.ok, "{loaded:?}");
+            let directory = tempfile::tempdir().unwrap();
+            let log = Log::default();
+            let startup = Startup {
+                runtime: Runtime::default(),
+                document: doc,
+                directory: Some(directory.path().into()),
+                ordinary: None,
+                metering: false,
+                log: log.clone(),
+                capture_path: Some(directory.path().join("audio.pcm")),
+            };
+            let (mut run, _) = startup
+                .start(LauncherCommand::Power, Arc::default())
+                .unwrap();
+            let worker = run.worker.take().unwrap();
+            let handle = run.launcher.take().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let mut ready = None;
+            while ready.is_none() && !worker.is_finished() {
+                assert!(std::time::Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(10));
+                ready = handle.live_ready.lock().unwrap().take();
+            }
+            let messages = log.lock().unwrap().snapshot().unwrap_or_default();
+            assert!(messages.contains("Powering input only"), "{messages}");
+            run.cancelled.store(true, Ordering::Release);
+            worker.thread().unpark();
+            let result = worker.join().unwrap();
+            if starts {
+                let (plan, ..) = ready.expect("a live pass");
+                assert!(!plan.playback.csd_text.contains("nosuchopcode"));
+                result.unwrap();
+            } else {
+                // The report names what is wrong, not the effect that is off.
+                let error = result.unwrap_err();
+                assert!(error.contains("otherbroken"), "{error}");
+                assert!(!error.contains("nosuchopcode"), "{error}");
+            }
+        }
     }
 
     #[test]

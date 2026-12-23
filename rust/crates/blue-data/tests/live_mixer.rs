@@ -130,7 +130,7 @@ fn insert_bypass_remove_and_history_preserve_the_gain_owner() {
             enabled: false,
         },
     );
-    assert_eq!(bypassed.inverse.live_edit(), Some(LiveEdit::MixerEffects));
+    assert_eq!(bypassed.inverse.live_edit(), Some(LiveEdit::Bypass));
     let bypass = gain(document.live_mixer_candidate(&startup).unwrap());
     assert!(!bypass.enabled);
     assert_eq!((&bypass.key, bypass.lanes), (&original.key, original.lanes));
@@ -365,6 +365,8 @@ fn qualified_initial_chain_is_emitted_in_authored_order_with_only_enabled_owners
         .unwrap()
         .1;
     let live = startup.csd_text.split_once("instr BlueMixer").unwrap().1;
+    // The mixer block only: the unused probe of the stock text stays behind.
+    let live = live.split_once("endin").unwrap().0;
     assert!(stock.contains("blueEffect0("));
     assert!(!live.contains("blueEffect0("));
     assert!(live.contains("aMixWet1 = ga_bluesub_Master_1 * 1"));

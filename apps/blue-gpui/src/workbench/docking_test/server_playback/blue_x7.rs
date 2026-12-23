@@ -32,7 +32,7 @@ fn set(key: &str, value: i64) -> BlueX7Edit {
 
 /// One unmodulated operator, so the capture is a sine whose level follows
 /// `outputLevel` and whose pitch follows `frequencyCoarse`.
-fn project() -> String {
+pub(super) fn project() -> String {
     let mut doc = ProjectDocument::default();
     let score = SINE
         .replace(
@@ -123,7 +123,7 @@ fn edit(shell: &Entity<Workbench>, cx: &mut VisualTestContext, edit: BlueX7Edit)
 }
 
 /// Left channel level and pitch over `seconds` of the capture.
-fn tone(path: &Path, seconds: std::ops::Range<f64>) -> (f64, f64) {
+pub(super) fn tone(path: &Path, seconds: std::ops::Range<f64>) -> (f64, f64) {
     let bytes = fs::read(path).unwrap();
     assert_eq!(&bytes[..8], b"BLUEMAST");
     let rate = f64::from(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));

@@ -486,18 +486,16 @@ fn startup(
             count: outputs,
             mono_tracks,
             emit_metering: metering,
+            switches: false,
+            stub: false,
+            definitions: "",
         },
         false,
         0.,
         true,
     )?;
     let mut result = RenderCsdResult::new(String::new());
-    data.bind_playback(
-        &mut result,
-        &arrangement,
-        &instruments.gates,
-        Profile::Playback,
-    )?;
+    data.bind_playback(&mut result, &arrangement, &instruments, Profile::Playback)?;
     let mut helpers = vec![];
     let mut duration = -1.;
     instruments.finish_mixer(&mut helpers, &mut duration)?;

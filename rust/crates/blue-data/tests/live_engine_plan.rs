@@ -233,7 +233,7 @@ fn same_name_effects_resolve_independent_owner_and_parameter_ids() {
 }
 
 #[test]
-fn refuses_bypassed_init_only_automated_and_retired_bindings() {
+fn refuses_bypassed_automated_and_retired_bindings() {
     let locked = GAIN
         .replace("automationEnabled=\"false\"", "automationEnabled=\"true\"")
         .replace(
@@ -264,31 +264,23 @@ fn refuses_bypassed_init_only_automated_and_retired_bindings() {
         LiveControlError::StaleDocument
     );
 
-    for xml in [
-        STUDY.replacen(
-            "<enabled>true</enabled>\n          <numIns>",
-            "<enabled>false</enabled>\n          <numIns>",
-            1,
-        ),
-        STUDY.replacen(
-            "aout1 = ain1 * &lt;gain&gt;\naout2 = ain2 * &lt;gain&gt;",
-            "iGain = i(&lt;gain&gt;)\naout1 = ain1 * iGain\naout2 = ain2 * iGain",
-            1,
-        ),
-    ] {
-        let doc = load(&xml, "effects");
-        let plan = doc.to_realtime_engine_plan().unwrap();
-        let binding = plan
-            .controls
-            .iter()
-            .find(|p| p.parameter_id == "master-pre-gain")
-            .unwrap();
-        assert_eq!(
-            plan.manual_preview(&doc, &binding.owner, &binding.parameter_id, 0.5)
-                .unwrap_err(),
-            LiveControlError::Unsupported
-        );
-    }
+    let bypassed = STUDY.replacen(
+        "<enabled>true</enabled>\n          <numIns>",
+        "<enabled>false</enabled>\n          <numIns>",
+        1,
+    );
+    let doc = load(&bypassed, "effects");
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let binding = plan
+        .controls
+        .iter()
+        .find(|p| p.parameter_id == "master-pre-gain")
+        .unwrap();
+    assert_eq!(
+        plan.manual_preview(&doc, &binding.owner, &binding.parameter_id, 0.5)
+            .unwrap_err(),
+        LiveControlError::Unsupported
+    );
 }
 
 #[test]
@@ -427,7 +419,7 @@ fn distinguishes_linked_audio_gate_changes_from_event_and_routing_changes() {
         .submit(ProjectOperation::Layer(patch))
         .unwrap()
         .unwrap();
-    assert_eq!(change.inverse.live_edit(), None);
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
     let change = mixer(&mut document, MixerEdit::AddSubchannel {});
     assert_eq!(change.inverse.live_edit(), None);
     assert_eq!(
@@ -473,7 +465,11 @@ fn instrument_binding_and_preset_recall_require_every_changed_value_to_be_bound(
             .submit(ProjectOperation::Arrangement(patch))
             .unwrap()
             .unwrap();
-        let classification = compatible.then_some(LiveEdit::Manual);
+        let classification = Some(if compatible {
+            LiveEdit::Manual
+        } else {
+            LiveEdit::Compiled
+        });
         assert_eq!(change.inverse.live_edit(), classification);
         if compatible {
             let after = plan.live_state(&document).unwrap();
@@ -517,7 +513,7 @@ fn disabling_an_instrument_retires_its_bindings() {
         .submit(ProjectOperation::Arrangement(patch))
         .unwrap()
         .unwrap();
-    assert_eq!(result.inverse.live_edit(), None);
+    assert_eq!(result.inverse.live_edit(), Some(LiveEdit::Compiled));
     assert_eq!(
         plan.live_state(&changed).unwrap_err(),
         LiveControlError::BindingChanged
@@ -525,7 +521,7 @@ fn disabling_an_instrument_retires_its_bindings() {
 }
 
 #[test]
-fn authored_manual_controls_require_a_complete_live_audio_path() {
+fn every_compiled_channel_takes_writes_whatever_reads_it() {
     let original = "aout1 = ain1 * &lt;gain&gt;
 aout2 = ain2 * &lt;gain&gt;";
     for code in [
@@ -572,11 +568,10 @@ aout2 = ain2",
             .iter()
             .find(|control| control.parameter_id == "master-post-gain")
             .unwrap();
-        assert_eq!(
+        assert!(
             before
                 .manual_preview(&pre.owner, &pre.parameter_id, 0.5)
-                .unwrap_err(),
-            LiveControlError::Unsupported,
+                .is_ok(),
             "{code}"
         );
         assert!(
@@ -596,13 +591,12 @@ aout2 = ain2",
                 }],
             },
         );
-        assert_eq!(
-            before
-                .update_to(&plan.live_state(&document).unwrap())
-                .unwrap_err(),
-            LiveControlError::Unsupported,
-            "{code}"
-        );
+        let update = before
+            .update_to(&plan.live_state(&document).unwrap())
+            .unwrap();
+        assert_eq!(update.values.len(), 1, "{code}");
+        assert_eq!(update.values[0].channel, pre.channel, "{code}");
+        assert_eq!(update.deferred, None, "{code}");
     }
 
     let instrument = include_str!("../../../fixtures/bsb-controls.blue");
@@ -622,6 +616,13 @@ outs aTone, aTone",
 aTone poscil 0.16 * &lt;gain&gt;, 440
 outs aTone, aTone
 #end",
+        "kCut = 200 + 4000 * &lt;gain&gt;
+kSmooth port kCut, 0.01
+aSaw vco2 0.2, 220
+aTone moogladder aSaw, kSmooth, 0.2
+outs aTone, aTone",
+        "aTone poscil 0.16, 440
+outs aTone, aTone",
     ] {
         let xml = instrument.replacen(original, code, 1);
         assert_ne!(xml, instrument);
@@ -632,30 +633,32 @@ outs aTone, aTone
             .iter()
             .find(|control| control.parameter_id == "gain-id")
             .unwrap();
-        assert_eq!(
+        assert!(
             plan.manual_preview(&document, &gain.owner, &gain.parameter_id, 0.5)
-                .unwrap_err(),
-            LiveControlError::Unsupported,
+                .is_ok(),
             "{code}"
         );
     }
-}
 
-#[test]
-fn direct_instrument_gain_with_an_independent_reference_lane_qualifies() {
-    let xml = include_str!("../../../fixtures/bsb-controls.blue").replace(
-        "outs aTone, aTone",
-        "aReference poscil 0.16, 440\nouts aTone, aReference",
-    );
-    let document = load(&xml, "instrument-lanes");
-    let plan = document.to_realtime_engine_plan().unwrap();
-    let gain = plan
-        .controls
-        .iter()
-        .find(|control| control.parameter_id == "gain-id")
-        .unwrap();
-    let write = plan
-        .manual_preview(&document, &gain.owner, &gain.parameter_id, 0.5)
-        .unwrap();
-    assert_eq!(write.channel, gain.channel);
+    // Project-wide code and always-on code do not narrow the rule either.
+    for added in [
+        "<globalOrc>giShared init 1</globalOrc>",
+        "<globalSco>f 99 0 16 10 1</globalSco>",
+        "<alwaysOnInstrumentText>kSeen = 1</alwaysOnInstrumentText>",
+    ] {
+        let xml = instrument.replacen("</instrumentText>", &format!("</instrumentText>{added}"), 1);
+        assert_ne!(xml, instrument);
+        let document = load(&xml, "instrument-globals");
+        let plan = document.to_realtime_engine_plan().unwrap();
+        let gain = plan
+            .controls
+            .iter()
+            .find(|control| control.parameter_id == "gain-id")
+            .unwrap();
+        assert!(
+            plan.manual_preview(&document, &gain.owner, &gain.parameter_id, 0.5)
+                .is_ok(),
+            "{added}"
+        );
+    }
 }

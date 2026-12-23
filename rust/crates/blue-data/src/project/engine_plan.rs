@@ -46,12 +46,53 @@ pub struct EnginePlan {
     #[serde(skip)]
     pub(super) track_recordings: std::collections::HashMap<String, super::HostReply>,
     #[serde(skip)]
-    live_channels: Arc<HashSet<String>>,
-    #[serde(skip)]
     live_only: bool,
 }
 
 impl EnginePlan {
+    /// The same pass with the code of effects that are off replaced by
+    /// passthroughs, to start again when their code is what failed.
+    pub fn without_closed_effects(&self) -> Option<Self> {
+        let stubbed = self.playback.stubbed.as_ref()?;
+        if stubbed.applied {
+            return None;
+        }
+        let mut plan = self.clone();
+        plan.playback.csd_text = plan
+            .playback
+            .csd_text
+            .replacen(&stubbed.from, &stubbed.to, 1);
+        if plan.playback.csd_text == self.playback.csd_text {
+            return None;
+        }
+        plan.playback.stubbed.as_mut()?.applied = true;
+        Some(plan)
+    }
+
+    /// Apply the same replacement to a startup derived from this pass.
+    pub fn stub_closed_effects(&self, csd_text: &mut String) {
+        if let Some(stubbed) = &self.playback.stubbed {
+            *csd_text = csd_text.replacen(&stubbed.from, &stubbed.to, 1);
+        }
+    }
+
+    /// Whether `after` switches on an effect whose code this pass had to
+    /// leave out, which only the next Play can sound.
+    pub fn switches_on_left_out(&self, before: &EngineLiveState, after: &EngineLiveState) -> bool {
+        let Some(stubbed) = self.playback.stubbed.as_ref().filter(|s| s.applied) else {
+            return false;
+        };
+        self.playback
+            .mixer_gate_bindings
+            .iter()
+            .flat_map(|bindings| bindings.gates.iter().enumerate())
+            .any(|(ordinal, gate)| {
+                stubbed.effects.contains(&gate.locator.entry_identity)
+                    && !before.gate_open(ordinal)
+                    && after.gate_open(ordinal)
+            })
+    }
+
     pub(super) fn matches_document(&self, document: &ProjectDocument) -> bool {
         self.document == document.document
             && self.revision == document.revision
@@ -226,13 +267,13 @@ impl ProjectDocument {
     /// Compile one ordinary, host-free playback pass. Reject bindings or
     /// clock/curve combinations the elapsed-time engine cannot reproduce.
     pub fn to_realtime_engine_plan(&self) -> Result<EnginePlan, CompileError> {
-        let playback = self.to_realtime_playback_csd()?;
+        let playback = self.compilable()?.engine_playback_csd()?;
         self.bind_engine_plan(playback)
     }
 
     pub(super) fn bind_engine_plan(
         &self,
-        mut playback: RenderCsdResult,
+        playback: RenderCsdResult,
     ) -> Result<EnginePlan, CompileError> {
         let data = self
             .project()
@@ -296,17 +337,6 @@ impl ProjectDocument {
         if let Some(id) = owners.keys().min() {
             return Err(binding_error(id, "eligible owner has no compiled binding"));
         }
-        let mut live_channels = std::mem::take(&mut playback.manual_channels);
-        let eligible: HashSet<_> = controls
-            .iter()
-            // Unlocked note-rate controls are BlueX7 values, read when a note
-            // starts. Private copies stay locked.
-            .filter(|control| {
-                control.policy == EngineControlPolicy::Continuous || !control.manual_locked
-            })
-            .map(|control| control.channel.as_str())
-            .collect();
-        live_channels.retain(|channel| eligible.contains(channel.as_str()));
         Ok(EnginePlan {
             playback,
             document: self.document.clone(),
@@ -322,14 +352,13 @@ impl ProjectDocument {
             binding_generation: Arc::new(()),
             source_state: self.history_state.clone(),
             track_recordings: Default::default(),
-            live_channels: Arc::new(live_channels),
             live_only: false,
         })
     }
 
     pub(super) fn bind_live_input_plan(
         &self,
-        mut playback: RenderCsdResult,
+        playback: RenderCsdResult,
     ) -> Result<EnginePlan, CompileError> {
         let data = self
             .project()
@@ -426,13 +455,6 @@ impl ProjectDocument {
         if let Some(id) = owners.keys().min() {
             return Err(binding_error(id, "eligible owner has no compiled binding"));
         }
-        let mut live_channels = std::mem::take(&mut playback.manual_channels);
-        let writable: HashSet<_> = controls
-            .iter()
-            .filter(|control| !control.manual_locked)
-            .map(|control| control.channel.as_str())
-            .collect();
-        live_channels.retain(|channel| writable.contains(channel.as_str()));
         Ok(EnginePlan {
             playback,
             document: self.document.clone(),
@@ -448,7 +470,6 @@ impl ProjectDocument {
             binding_generation: Arc::new(()),
             source_state: self.history_state.clone(),
             track_recordings: Default::default(),
-            live_channels: Arc::new(live_channels),
             live_only: true,
         })
     }

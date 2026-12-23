@@ -1,8 +1,8 @@
 //! BlueX7 voice edits against a running performance.
 use blue_data::project::{
-    ArrangementEdit, AutomationEdit, BlueX7Edit, ChangeKind, EditError, EngineControlPolicy,
-    EngineLiveState, EnginePlan, InstrumentEdit, LiveControlError, LiveEdit, ProjectChange,
-    ProjectDocument, ProjectEdit, ProjectOperation,
+    ArrangementEdit, AutomationEdit, BlueX7Edit, ChangeKind, EditError, EngineAutomationValue,
+    EngineControlPolicy, EngineLiveState, EnginePlan, InstrumentEdit, LiveControlError, LiveEdit,
+    ProjectChange, ProjectDocument, ProjectEdit, ProjectOperation,
 };
 
 const XML: &str = include_str!("../../../fixtures/targets.blue");
@@ -125,7 +125,7 @@ fn value_only_edits_are_live_through_undo_and_redo() {
 }
 
 #[test]
-fn text_enablement_and_post_code_replacement_require_replay() {
+fn text_and_enablement_require_replay_and_post_code_is_deferred() {
     let (mut doc, target) = added();
     let text = ProjectEdit {
         instrument: Some(InstrumentEdit {
@@ -144,9 +144,9 @@ fn text_enablement_and_post_code_replacement_require_replay() {
     // Both whole-voice edits restore the default post code.
     for edit in [BlueX7Edit::ResetVoice {}, import()] {
         let change = voice(&mut doc, &target, edit);
-        assert_eq!(change.inverse.live_edit(), None);
+        assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
         let undo = doc.replay(&change.inverse).unwrap();
-        assert_eq!(undo.inverse.live_edit(), None);
+        assert_eq!(undo.inverse.live_edit(), Some(LiveEdit::Compiled));
     }
     let change = voice(&mut doc, &target, set("common.feedback", 2));
     assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Manual));
@@ -158,7 +158,7 @@ fn text_enablement_and_post_code_replacement_require_replay() {
             enabled: false,
         },
     );
-    assert_eq!(change.inverse.live_edit(), None);
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
 }
 
 #[test]
@@ -330,39 +330,67 @@ fn automate(doc: &mut ProjectDocument, target: &str, enable: bool) {
         .unwrap();
 }
 
-/// The automation change stays in the document only. The pass defers it.
-fn defer(plan: &EnginePlan, state: &mut EngineLiveState, doc: &ProjectDocument) {
+/// The running pass takes over or releases the channel.
+fn hand_over(
+    state: &mut EngineLiveState,
+    plan: &EnginePlan,
+    doc: &ProjectDocument,
+) -> Vec<EngineAutomationValue> {
     let next = plan.live_state(doc).unwrap();
-    assert_eq!(
-        state.automation_updates_to(&next).unwrap_err(),
-        LiveControlError::AutomationDefinitionChanged
-    );
+    let owners = state.automation_updates_to(&next).unwrap();
     *state = next;
+    owners
 }
 
 #[test]
-fn a_voice_writes_a_channel_the_running_pass_has_not_locked() {
+fn a_voice_leaves_a_channel_automation_took_over() {
     let (mut doc, target) = added();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut state = plan.live_state(&doc).unwrap();
+    let name = channel(&doc, &plan, &target, "common.feedback");
+    automate(&mut doc, &target, true);
+    let owners = hand_over(&mut state, &plan, &doc);
+    assert!(owners.iter().any(|v| v.channel == name && v.owned));
+
+    let change = voice(&mut doc, &target, import());
+    let batch = delivered(&plan, &mut state, &doc);
+    assert!(batch.len() > 100 && batch.iter().all(|(channel, _)| channel != &name));
+    doc.replay(&change.inverse).unwrap();
+    assert!(
+        delivered(&plan, &mut state, &doc)
+            .iter()
+            .all(|(channel, _)| channel != &name)
+    );
+}
+
+#[test]
+fn a_voice_writes_a_channel_automation_released() {
+    let (mut doc, target) = added();
+    automate(&mut doc, &target, true);
     let plan = doc.to_realtime_engine_plan().unwrap();
     let mut state = plan.live_state(&doc).unwrap();
     let name = channel(&doc, &plan, &target, "common.feedback");
     let seeded = |batch: &[(String, f64)], value: f64| {
         assert!(batch.contains(&(name.clone(), value)), "{batch:?}");
     };
-    automate(&mut doc, &target, true);
-    defer(&plan, &mut state, &doc);
+    automate(&mut doc, &target, false);
+    let owners = hand_over(&mut state, &plan, &doc);
+    assert!(owners.iter().any(|v| v.channel == name && !v.owned));
 
     // The dump holds feedback 1; the default voice holds 6.
     let change = voice(&mut doc, &target, import());
     let next = plan.live_state(&doc).unwrap();
     let update = state.update_to(&next).unwrap();
     state = next;
-    let csd = plan
-        .restage(&update.values, None)
-        .unwrap()
-        .playback
-        .csd_text;
-    assert!(csd.contains(&format!("{name} init 1\n")));
+    let repeated = plan
+        .restage_with_automation(&update.values, None, &owners)
+        .unwrap();
+    assert!(
+        repeated
+            .playback
+            .csd_text
+            .contains(&format!("{name} init 1\n"))
+    );
     let batch: Vec<_> = update
         .values
         .iter()
@@ -376,38 +404,7 @@ fn a_voice_writes_a_channel_the_running_pass_has_not_locked() {
 }
 
 #[test]
-fn a_voice_skips_a_channel_the_running_pass_has_locked() {
-    let (mut doc, target) = added();
-    automate(&mut doc, &target, true);
-    let plan = doc.to_realtime_engine_plan().unwrap();
-    let mut state = plan.live_state(&doc).unwrap();
-    let name = channel(&doc, &plan, &target, "common.feedback");
-    automate(&mut doc, &target, false);
-    defer(&plan, &mut state, &doc);
-
-    let change = voice(&mut doc, &target, import());
-    let next = plan.live_state(&doc).unwrap();
-    let update = state.update_to(&next).unwrap();
-    state = next;
-    assert!(update.values.len() > 100);
-    assert!(update.values.iter().all(|v| v.channel != name));
-    let repeated = plan.restage(&update.values, None).unwrap();
-    let seed = |plan: &EnginePlan| plan.controls.iter().find(|c| c.channel == name).cloned();
-    assert_eq!(seed(&repeated), seed(&plan));
-    let untouched = |batch: Vec<(String, f64)>| {
-        assert!(batch.iter().all(|(channel, _)| channel != &name));
-    };
-    let undo = doc.replay(&change.inverse).unwrap();
-    untouched(delivered(&plan, &mut state, &doc));
-    doc.replay(&undo.inverse).unwrap();
-    untouched(delivered(&plan, &mut state, &doc));
-    // The removed automation still sounds, so it also outlasts a single edit.
-    voice(&mut doc, &target, set("common.feedback", 4));
-    assert!(delivered(&plan, &mut state, &doc).is_empty());
-}
-
-#[test]
-fn editing_a_disabled_blue_x7_instrument_requires_replay() {
+fn editing_a_disabled_blue_x7_instrument_is_deferred() {
     let (mut doc, target) = added();
     apply(
         &mut doc,
@@ -419,12 +416,9 @@ fn editing_a_disabled_blue_x7_instrument_requires_replay() {
     let plan = doc.to_realtime_engine_plan().unwrap();
     let state = plan.live_state(&doc).unwrap();
     voice(&mut doc, &target, set("common.feedback", 2));
-    assert_eq!(
-        state
-            .update_to(&plan.live_state(&doc).unwrap())
-            .unwrap_err(),
-        LiveControlError::Unsupported
-    );
+    let update = state.update_to(&plan.live_state(&doc).unwrap()).unwrap();
+    assert!(update.values.is_empty());
+    assert_eq!(update.deferred, Some(LiveControlError::Unsupported));
 }
 
 #[test]

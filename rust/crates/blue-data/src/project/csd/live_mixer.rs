@@ -5,6 +5,7 @@ mod routing;
 use super::{BlueData, CompileError, ProjectDocument};
 use crate::project::{
     EnginePlan, MixerTap,
+    editing::identity::NodeId,
     mixer::{Effect, Entry, Mixer, MixerChannelSlot},
     xml::number,
 };
@@ -102,7 +103,7 @@ pub struct LiveMixerStartup {
     pub post_site: usize,
     initial: LiveMixerCandidate,
     document: String,
-    dependency: Arc<str>,
+    outside: Vec<NodeId>,
     binding_generation: Arc<()>,
 }
 
@@ -173,24 +174,6 @@ impl LiveMixerProcessor {
     }
 }
 
-// Only strip controls that the ordinary writer already reconciles on
-// this pass. Keep identities, curves, routing and every other effect.
-fn dependencies(project: &crate::project::BlueData) -> String {
-    let mut mixer = project.mixer.clone();
-    mixer.master.chains[MixerTap::Post.slot()].clear();
-    for channel in mixer
-        .sources
-        .iter_mut()
-        .chain(&mut mixer.subs)
-        .chain(std::iter::once(&mut mixer.master))
-    {
-        channel.clear_live_level();
-        channel.muted = false;
-        channel.solo = false;
-    }
-    project.save_xml_with_mixer(&mixer)
-}
-
 impl ProjectDocument {
     /// Derive an alternate CSD from this exact ordinary Playback compile pass.
     /// No score hosts are called again and the stock plan stays available.
@@ -220,25 +203,41 @@ impl ProjectDocument {
             post_site,
             initial,
             document: self.document.clone(),
-            dependency: dependencies(project).into(),
+            outside: self.outside_insert_site(&project.mixer),
             binding_generation: plan.binding_generation.clone(),
         })
     }
 
-    /// Qualify the complete ordered Master Post chain. Independently
-    /// reconciled levels and gates do not change the insert site.
+    /// Qualify the complete ordered Master Post chain. It alone occupies the
+    /// insert site; control, code and level edits elsewhere don't change it.
     pub fn live_mixer_candidate(
         &self,
         startup: &LiveMixerStartup,
     ) -> Result<LiveMixerCandidate, CompileError> {
         let project = self.compilable()?;
-        if self.document != startup.document || dependencies(project) != startup.dependency.as_ref()
+        if self.document != startup.document
+            || self.outside_insert_site(&project.mixer) != startup.outside
         {
             return Err(error(
                 "Project dependencies changed since live Mixer startup. Replay to apply this edit.",
             ));
         }
         self.master_post_chain(&project.mixer)
+    }
+
+    /// The strips and effects the startup text holds. Their values, code and
+    /// automation can change while it runs.
+    fn outside_insert_site(&self, mixer: &Mixer) -> Vec<NodeId> {
+        let mut keys = Vec::new();
+        for (slot, _) in mixer.channels() {
+            keys.push(self.identities.mixer_channel_key(slot));
+            for tap in [MixerTap::Pre, MixerTap::Post] {
+                if (slot, tap) != (MixerChannelSlot::Master, MixerTap::Post) {
+                    keys.extend(self.identities.mixer_entry_keys(slot, tap));
+                }
+            }
+        }
+        keys
     }
 
     fn master_post_chain(&self, mixer: &Mixer) -> Result<LiveMixerCandidate, CompileError> {

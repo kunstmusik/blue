@@ -77,11 +77,114 @@ impl InstalledAutomations {
     }
 }
 
+impl InstalledAutomations {
+    fn validate_new(&self, entries: &[AutomationUpdate]) -> Result<usize, DeliveryError> {
+        let invalid = DeliveryError::InvalidInput;
+        if entries.is_empty() || entries.len() + self.definitions.len() > protocol::MAX_AUTOMATIONS
+        {
+            return Err(invalid(
+                "Expected 1–256 installed automation definitions".into(),
+            ));
+        }
+        let mut channels = HashSet::new();
+        let mut points = self.points;
+        for entry in entries {
+            if self.definitions.contains_key(&entry.channel) || !channels.insert(&entry.channel) {
+                return Err(invalid(format!(
+                    "Duplicate automation for {}",
+                    entry.channel
+                )));
+            }
+            if entry.curve.points.len() > protocol::MAX_POINTS - points {
+                return Err(point_budget());
+            }
+            protocol::validate_curve(&entry.channel, &entry.curve).map_err(invalid)?;
+            points += entry.curve.points.len();
+        }
+        Ok(points)
+    }
+}
+
 fn point_budget() -> DeliveryError {
     DeliveryError::InvalidInput("More than 65536 installed automation points".into())
 }
 
 impl Peer<'_> {
+    /// Stop the engine driving one channel. A channel without a definition
+    /// needs no request.
+    pub(super) fn delete_automation(&mut self, channel: &str, deadline: Instant) -> DeliveryResult {
+        if !self.automations.definitions.contains_key(channel) {
+            return Ok(());
+        }
+        self.automation_running(deadline)?;
+        let payload = [channel.as_bytes(), &[0]].concat();
+        match self
+            .send(Request::DeleteAutomation, &payload, deadline)
+            .and_then(protocol::ack)
+        {
+            Ok(()) => {
+                if let Some(definition) = self.automations.definitions.remove(channel) {
+                    self.automations.points -= definition.points;
+                }
+                Ok(())
+            }
+            Err(error) => Err(automation_failure(error)),
+        }
+    }
+
+    pub(super) fn create_automations(
+        &mut self,
+        entries: &[AutomationUpdate],
+        deadline: Instant,
+    ) -> DeliveryResult {
+        // A shared schedule installs its definitions with its Score.
+        if self.scheduled.is_some()
+            || self.stock.is_some()
+            || self.clips.is_some()
+            || self.track_media.is_some()
+        {
+            return Err(DeliveryError::Unsupported);
+        }
+        self.automations.validate_new(entries)?;
+        let batch: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.channel.as_str(), &entry.curve))
+            .collect();
+        let payload = protocol::automations(&batch);
+        if payload.len() > protocol::MAX_REQUEST {
+            return Err(DeliveryError::InvalidInput(
+                "Automation definitions exceed 4 MiB".into(),
+            ));
+        }
+        self.automation_running(deadline)?;
+        let mut installed = self
+            .automations
+            .definitions
+            .values()
+            .map(|definition| definition.id)
+            .collect();
+        let ids = match self.send(Request::Automations, &payload, deadline) {
+            Ok(reply) => protocol::automation_reply(reply, entries.len(), &mut installed)
+                .map_err(DeliveryError::Unresolved)?,
+            Err(error) => return Err(automation_failure(error)),
+        };
+        self.automations.register(&batch, ids);
+        Ok(())
+    }
+
+    fn automation_running(&mut self, deadline: Instant) -> DeliveryResult {
+        if !self
+            .state(deadline)
+            .map_err(DeliveryError::Unresolved)?
+            .running
+        {
+            return Err(DeliveryError::Rejected(
+                "The automation performance has ended".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn update_automations(
         &mut self,
         entries: &[AutomationUpdate],
@@ -107,15 +210,7 @@ impl Peer<'_> {
                 "Automation update exceeds 4 MiB".into(),
             ));
         }
-        if !self
-            .state(deadline)
-            .map_err(DeliveryError::Unresolved)?
-            .running
-        {
-            return Err(DeliveryError::Rejected(
-                "The automation performance has ended".into(),
-            ));
-        }
+        self.automation_running(deadline)?;
         // This protocol has no exact receipt query. A lost reply must retire
         // the pass even if a list lookup could return matching metadata.
         match self
@@ -126,15 +221,19 @@ impl Peer<'_> {
                 self.automations.confirm(entries, points);
                 Ok(())
             }
-            // A missing definition contradicts the last confirmed catalog.
-            // No safe seed exists for another pass on this owner.
-            Err(EngineError::Rejected { message, .. })
-                if !message.starts_with("[AUTOMATION_NOT_FOUND]") =>
-            {
-                Err(DeliveryError::Rejected(message))
-            }
-            Err(error) => Err(DeliveryError::Unresolved(error)),
+            Err(error) => Err(automation_failure(error)),
         }
+    }
+}
+
+/// A missing definition contradicts the last confirmed catalog. No safe seed
+/// exists for another pass on this owner.
+fn automation_failure(error: EngineError) -> DeliveryError {
+    match error {
+        EngineError::Rejected { message, .. } if !message.starts_with("[AUTOMATION_NOT_FOUND]") => {
+            DeliveryError::Rejected(message)
+        }
+        error => DeliveryError::Unresolved(error),
     }
 }
 

@@ -1,7 +1,6 @@
 //! Ordered assignments and render-local temporary instruments.
 mod always;
 mod automation;
-mod manual;
 mod processing;
 mod routing;
 use super::{CompileError, MeterBindingMap};
@@ -18,7 +17,6 @@ pub(super) struct Orchestra {
     pub prelude: String,
     pub parameter_base: usize,
     pub parameter_init: String,
-    pub manual_channels: std::collections::HashSet<String>,
     pub live_parameter_init: String,
     pub live_global_orc: String,
 
@@ -26,6 +24,14 @@ pub(super) struct Orchestra {
     pub effect_opcodes: String,
     pub live_prelude: String,
     pub gates: Vec<u8>,
+    /// Engine passes compile what is switched off behind a closed gate.
+    /// Holds what had to be left out all the same.
+    pub switches: Option<std::collections::BTreeSet<String>>,
+    /// Effects that are off become passthroughs, for a pass whose start
+    /// failed with their own code in it.
+    stub: bool,
+    /// The effects that are off and have code in this pass.
+    pub closed_effects: Vec<String>,
     pub meter_binding_map: Option<MeterBindingMap>,
     mixer_body: String,
     pub(super) live_mixer: Option<super::live_mixer::Layout>,
@@ -45,6 +51,15 @@ impl Orchestra {
         self.next_id += 1;
         id
     }
+    /// Whether the pass has code for an effect or Send.
+    pub fn compiled(&self, identity: &str, enabled: bool) -> bool {
+        enabled
+            || self
+                .switches
+                .as_ref()
+                .is_some_and(|excluded| !excluded.contains(identity))
+    }
+
     pub fn append_end_marker(&mut self) -> u64 {
         let id = self.reserve_id();
         self.body.push_str(&instrument(
@@ -132,6 +147,12 @@ pub(super) struct OutputLayout<'a> {
     pub count: u32,
     pub mono_tracks: &'a std::collections::HashSet<String>,
     pub emit_metering: bool,
+    /// Compile switched-off effects and Sends for an engine pass.
+    pub switches: bool,
+    /// Replace the code of effects that are off with passthroughs.
+    pub stub: bool,
+    /// The project's global orchestra, for the opcodes it defines.
+    pub definitions: &'a str,
 }
 
 pub(super) fn render(
@@ -148,6 +169,8 @@ pub(super) fn render(
         next_id: 1,
         shared,
         start,
+        switches: layout.switches.then(Default::default),
+        stub: layout.stub,
         opcodes,
         ..Default::default()
     };
@@ -186,7 +209,6 @@ pub(super) fn render(
         if mixer.enabled && id == "BlueMixer" {
             return Err(CompileError::new(PATH, "Reserved mixer instrument name."));
         }
-        let parameter_base = orc.parameter_base;
         if !assignment.private {
             orc.register_parameters(source.parameters(), disk, false);
         }
@@ -210,14 +232,6 @@ pub(super) fn render(
             globals.push(BlueX7::global(base, first_blue_x7));
             first_blue_x7 = false;
             orc.register_parameters(voice.parameters(), disk, false);
-            if !disk && !assignment.private {
-                orc.manual_channels.extend(
-                    (base..)
-                        .zip(voice.parameters())
-                        .filter(|(_, parameter)| !parameter.automation.enabled)
-                        .map(|(index, _)| format!("gk_blue_auto{index}")),
-                );
-            }
             orc.add_always(
                 id,
                 &BlueX7::coordinator(base),
@@ -230,27 +244,6 @@ pub(super) fn render(
         } else {
             &source.text
         };
-        if !disk
-            && !assignment.private
-            && source.has_widgets()
-            && source.always_on.is_empty()
-            && source.global_orc.is_empty()
-            && source.global_sco.is_empty()
-            && let Some(gains) = manual::oscillator_gains(body)
-        {
-            let owner_channels = parameter_base..parameter_base + source.parameters().len();
-            orc.manual_channels.extend(
-                gains
-                    .into_iter()
-                    .filter(|channel| {
-                        channel
-                            .strip_prefix("gk_blue_auto")
-                            .and_then(|index| index.parse::<usize>().ok())
-                            .is_some_and(|index| owner_channels.contains(&index))
-                    })
-                    .map(str::to_owned),
-            );
-        }
         if !body.is_empty() {
             let text = routing::rewrite(
                 &assignment.expand_target(body),

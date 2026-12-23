@@ -12,6 +12,7 @@ use std::sync::{
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 
+#[derive(Clone)]
 pub(crate) enum MixerStartup {
     Effects(LiveMixerStartup),
     /// The routed startup, its fixed-effects fallback and the pass state
@@ -36,6 +37,17 @@ impl MixerStartup {
                 None => Self::Effects(fixed),
             },
         )
+    }
+
+    /// Take out the code `plan` left out of its own orchestra.
+    pub(in crate::engine) fn leave_out(&mut self, plan: &blue_data::project::EnginePlan) {
+        match self {
+            Self::Effects(fixed) => plan.stub_closed_effects(&mut fixed.csd_text),
+            Self::Routing(routing, fixed, _) => {
+                plan.stub_closed_effects(&mut Arc::make_mut(routing).csd_text);
+                plan.stub_closed_effects(&mut fixed.csd_text);
+            }
+        }
     }
 
     // UnsupportedCapability is conclusive before Play. Never retry a
@@ -82,9 +94,7 @@ impl Live {
         doc: &ProjectDocument,
         kind: LiveEdit,
     ) -> Result<(), String> {
-        if doc.document_id() != self.plan.document
-            || self.revision.checked_add(1) != Some(doc.revision())
-        {
+        if doc.document_id() != self.plan.document || self.revision >= doc.revision() {
             return Err("Stale live mixer edit.".into());
         }
         let routing = self.queue.routing();
@@ -94,10 +104,11 @@ impl Live {
                 | LiveEdit::MixerEffects
                 | LiveEdit::MixerSendAmount
                 | LiveEdit::MixerSendEnabled
+                | LiveEdit::Bypass
                 | LiveEdit::Gates,
                 Some(startup),
             ) => startup.installed_controls(&self.plan, doc),
-            (LiveEdit::MixerEffects, None) => self.plan.live_master_controls(doc),
+            (LiveEdit::MixerEffects, None) => self.plan.running_state(doc),
             _ => return Err("This change requires a different mixer layout.".into()),
         };
         let snapshot = Box::new(doc.clone());
@@ -108,19 +119,32 @@ impl Live {
         if let Some(layout) = routing {
             // An unconfirmed mute must never be superseded by a later insert
             // or overtaken by a gain increase. Bound the retained snapshots.
-            let gate = kind == LiveEdit::Gates;
+            let mut gate = kind == LiveEdit::Gates;
             let barrier = gate || kind == LiveEdit::MixerSendEnabled;
-            let replace = !barrier
+            let mut replace = !barrier
                 && matches!(desired.pending.back(), Some(Pending::Routing(previous)) if !previous.barrier);
-            if !replace
-                && (desired.pending.len() >= 128
-                    || desired
-                        .pending
-                        .iter()
-                        .filter(|p| matches!(p, Pending::Routing(_)))
-                        .count()
-                        >= 4)
-            {
+            let routes = |desired: &super::Desired| {
+                desired
+                    .pending
+                    .iter()
+                    .filter(|p| matches!(p, Pending::Routing(_)))
+                    .count()
+            };
+            // Each update holds the whole desired route, so a slow engine
+            // only needs the newest. Drop one that the next update follows
+            // directly, so no write moves across a route change.
+            if !replace && routes(&desired) >= 4 {
+                let count = desired.pending.len();
+                let routing = |i| matches!(desired.pending.get(i), Some(Pending::Routing(_)));
+                let superseded =
+                    (0..count).find(|&i| routing(i) && (i + 1 == count || routing(i + 1)));
+                if let Some(index) = superseded
+                    && let Some(Pending::Routing(dropped)) = desired.pending.remove(index)
+                {
+                    gate |= dropped.gate;
+                }
+            }
+            if !replace && desired.pending.len() >= 128 {
                 return Err("Too many pending live controls.".into());
             }
             if barrier {
@@ -131,11 +155,12 @@ impl Live {
                 .get_or_insert_with(Default::default)
                 .clone();
             fence.store(doc.revision(), Ordering::Release);
+            replace &= matches!(desired.pending.back(), Some(Pending::Routing(_)));
             let update = Pending::Routing(RoutingUpdate {
                 layout,
                 document: snapshot,
                 gate,
-                barrier,
+                barrier: barrier || gate,
                 desired: fence,
             });
             if barrier {
@@ -158,17 +183,53 @@ impl Live {
         // Unsupported inserts can introduce new bindings. Undo may return
         // to the startup set. Keep controls fenced until that happens.
         self.bindings_current = next.is_ok();
-        if let Ok(next) = next {
-            self.state = Arc::new(next);
-        }
+        // The route owner publishes gates and Sends from the document. Values
+        // the writer owns stay to be handed over by the next control commit.
+        self.state = Arc::new(match next {
+            Ok(next) => next,
+            Err(_) => self.state.at_revision(doc.revision()),
+        });
         Ok(())
     }
 }
 
 impl Queue {
-    pub(super) fn fixed_mixer_active(&self) -> bool {
-        let state = self.lock();
-        state.routing.is_none() && matches!(state.mixer, Mailbox::Active(_))
+    /// This pass will try to admit a live mixer.
+    pub(in crate::engine) fn await_mixer(&self) {
+        self.lock().awaiting_mixer = true;
+    }
+
+    /// It plays with the ordinary writer after all.
+    pub(in crate::engine) fn abandon_mixer(&self) {
+        let mut state = self.lock();
+        state.awaiting_mixer = false;
+        state.unadmitted = None;
+    }
+
+    /// The admitted routing. Switches made before admission can't reach it as
+    /// ordinary writes, so meanwhile keep the newest project for it to
+    /// publish. One lock, so admission can't fall between the two.
+    pub(super) fn routing_or_remember(
+        &self,
+        doc: &ProjectDocument,
+        kind: LiveEdit,
+    ) -> Option<Arc<LiveMixerRoutingStartup>> {
+        let mut state = self.lock();
+        let switch = matches!(
+            kind,
+            LiveEdit::Gates
+                | LiveEdit::Bypass
+                | LiveEdit::MixerSendEnabled
+                | LiveEdit::MixerSendAmount
+        );
+        if state.awaiting_mixer && (switch || state.unadmitted.is_some()) {
+            state.unadmitted = Some(Box::new(doc.clone()));
+            #[cfg(test)]
+            {
+                state.snapshots += 1;
+            }
+        }
+        state.routing.clone()
     }
 
     pub(super) fn routing(&self) -> Option<Arc<LiveMixerRoutingStartup>> {
@@ -177,10 +238,40 @@ impl Queue {
 
     pub(in crate::engine) fn activate_mixer(&self, startup: &MixerStartup) {
         let mut state = self.lock();
-        if let MixerStartup::Routing(route, ..) = startup {
-            state.routing = Some(route.clone());
-        }
+        state.awaiting_mixer = false;
+        let unadmitted = state.unadmitted.take();
+        let MixerStartup::Routing(route, ..) = startup else {
+            if let Some(document) = &unadmitted {
+                state
+                    .mixer_revision
+                    .store(document.revision(), Ordering::Release);
+            }
+            state.mixer = Mailbox::Active(unadmitted);
+            return;
+        };
+        state.routing = Some(route.clone());
         state.mixer = Mailbox::Active(None);
+        // The route owner publishes gates and Sends, not the ordinary writer.
+        for edit in &mut state.pending {
+            if let Pending::Controls(update) = edit {
+                update.gates = None;
+                update.values.retain(|value| !route.owns_send(&value.owner));
+            }
+        }
+        if let Some(document) = unadmitted {
+            let desired = state.routing_fence.get_or_insert_with(Default::default);
+            let desired = desired.clone();
+            desired.store(document.revision(), Ordering::Release);
+            state.routing_fence = None;
+            state.pending.push_back(Pending::Routing(RoutingUpdate {
+                layout: route.clone(),
+                document,
+                desired,
+                gate: true,
+                barrier: true,
+            }));
+            state.changed = true;
+        }
     }
 
     pub(in crate::engine) fn flush_mixer(
@@ -255,7 +346,8 @@ impl Queue {
         {
             return Ok(());
         }
-        if gate && let Err(error) = outcome {
+        // A refused gate change keeps the previous mix and is reported below.
+        if gate && let Err(error @ DeliveryError::Unresolved(_)) = outcome {
             return Err(DeliveryError::Unresolved(EngineError::Performance(
                 format!(
                     "Could not confirm the mixer gates at revision {revision}. Playback stopped. {error}"
@@ -736,7 +828,8 @@ mod tests {
         let undo = doc.replay(&movement.inverse).unwrap();
         live.commit(&doc, undo.inverse.live_edit().unwrap())
             .unwrap();
-        assert!(queue.finish_pass().is_err());
+        queue.finish_pass().unwrap();
+        // An insert order change is structural: the retired pass refuses it.
         let redo = doc.replay(&undo.inverse).unwrap();
         assert!(
             live.commit(&doc, redo.inverse.live_edit().unwrap())
@@ -1317,5 +1410,107 @@ mod tests {
         drop(drag);
         record(&mut delivery);
         assert_eq!(writes, [0.6, 0.85]);
+    }
+
+    fn routed() -> (ProjectDocument, Live, MixerStartup, String) {
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../rust/fixtures/live-send-study.blue");
+        assert!(doc.load_xml(xml, "sends.blue", "routed").ok);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(.., state) = &startup else {
+            panic!("the Send study uses routed playback");
+        };
+        let live = Live::new(plan.clone(), state.as_ref().clone());
+        live.queue().await_mixer();
+        let source = doc.mixer_snapshot().channels[0].id.clone();
+        (doc, live, startup, source)
+    }
+
+    fn mute(doc: &mut ProjectDocument, live: &mut Live, target: &str, muted: bool) {
+        let patch = doc.mixer_patch(MixerEdit::SetChannelGates {
+            target: target.into(),
+            muted: Some(muted),
+            solo: None,
+        });
+        doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        live.commit(doc, LiveEdit::Gates).unwrap();
+    }
+
+    fn queued_routes(live: &Live) -> Vec<(u32, bool)> {
+        live.queue()
+            .lock()
+            .pending
+            .iter()
+            .filter_map(|edit| match edit {
+                Pending::Routing(update) => Some((update.document.revision(), update.gate)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_gain_write_never_passes_an_earlier_route_change() {
+        let (mut doc, mut live, startup, source) = routed();
+        live.queue().activate_mixer(&startup);
+        for press in 0..4 {
+            mute(&mut doc, &mut live, &source, press % 2 == 0);
+        }
+        let patch = doc.mixer_patch(MixerEdit::SetChannelLevel {
+            target: source.clone(),
+            level: 3.,
+        });
+        doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        live.commit(&doc, LiveEdit::Manual).unwrap();
+        let held = queued_routes(&live).last().unwrap().0;
+        mute(&mut doc, &mut live, &source, true);
+        let order: Vec<_> = live
+            .queue()
+            .lock()
+            .pending
+            .iter()
+            .filter_map(|edit| match edit {
+                Pending::Routing(update) => Some(update.document.revision()),
+                Pending::Controls(_) => Some(0),
+                Pending::Automation(..) => None,
+            })
+            .collect();
+        let write = order.iter().position(|&step| step == 0).unwrap();
+        assert_eq!(order[write - 1], held, "{order:?}");
+    }
+
+    #[test]
+    fn the_project_is_copied_only_while_a_mixer_admission_is_pending() {
+        let (mut doc, mut live, _, source) = routed();
+        live.queue().abandon_mixer();
+        mute(&mut doc, &mut live, &source, true);
+        assert_eq!(live.queue().lock().snapshots, 0);
+        live.queue().await_mixer();
+        mute(&mut doc, &mut live, &source, false);
+        assert_eq!(live.queue().lock().snapshots, 1);
+        live.queue().abandon_mixer();
+        mute(&mut doc, &mut live, &source, true);
+        assert_eq!(live.queue().lock().snapshots, 1);
+        assert!(live.queue().lock().unadmitted.is_none());
+    }
+
+    #[test]
+    fn a_mute_made_before_routing_is_admitted_is_published_on_admission() {
+        let (mut doc, mut live, startup, source) = routed();
+        mute(&mut doc, &mut live, &source, true);
+        live.queue().activate_mixer(&startup);
+        assert_eq!(queued_routes(&live), [(doc.revision(), true)]);
+    }
+
+    #[test]
+    fn a_slow_engine_never_loses_the_last_mute() {
+        let (mut doc, mut live, startup, source) = routed();
+        live.queue().activate_mixer(&startup);
+        for press in 0..9 {
+            mute(&mut doc, &mut live, &source, press % 2 == 0);
+        }
+        let routes = queued_routes(&live);
+        assert!(routes.len() <= 4, "{routes:?}");
+        assert_eq!(routes.last(), Some(&(doc.revision(), true)));
     }
 }
