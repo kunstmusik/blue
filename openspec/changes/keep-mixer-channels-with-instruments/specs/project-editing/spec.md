@@ -69,12 +69,8 @@ When a project uses Audio track mute/solo mode, adding a Track group or Track la
 - **WHEN** an Audio-mode Track layer addition targets a group whose association matches multiple mixer channel lists or conflicts with an existing mixer association
 - **THEN** the operation fails with `EditError::InvalidMixerGroupAssociation` without altering project XML, revision, identities, or history
 
-#### Scenario: Event mode
+#### Scenario: Event mode and linked deletion rules remain unchanged
 
-- **WHEN** a composer creates a Track group or layer in Event mode
-- **THEN** the mixer and CSD output do not change
-
-#### Scenario: Remove a linked Track
-
-- **WHEN** a composer removes a linked Track group or layer
-- **THEN** its channel list or channel is removed in the same history step, and undo restores both with their identities, effects, Sends and automation
+- **WHEN** a composer creates a Track group or layer in Event mode, or removes a linked Track group or layer
+- **THEN** creation in Event mode does not modify the mixer or CSD output
+- **AND** removal also removes the linked channel list or channel in the same history step, and undo restores both with their identities, effects, Sends and automation
