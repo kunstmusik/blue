@@ -32,7 +32,7 @@ jobs:
           run_install: false
       - name: Install test dependencies
         run: |
-          pnpm --filter blue-workspace --filter @blue/data --filter @blue/app --filter blue-cli install --frozen-lockfile --ignore-scripts
+          pnpm --filter blue-workspace --filter @blue/data --filter @blue/engine-client --filter @blue/app --filter blue-cli install --frozen-lockfile --ignore-scripts
           pnpm exec playwright install --with-deps chromium --only-shell
       - name: Validate current, proposed and archived specifications
         run: pnpm spec:check
