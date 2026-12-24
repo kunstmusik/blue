@@ -1678,7 +1678,7 @@ Limits: the native context menu was not compared in matched screenshots, because
 
 The Mixer of a new project with one added instrument was compared with Electron at `fff17d9bf` in the dark theme at 100% zoom (Electron component in Chromium, GPUI in a 1300 by 920 window at double resolution). The Orchestra group, strip name, buttons, pan controls, level, output and Master strip match. GPUI also shows the strip of the first Track, which was not in the Electron capture. An effect without controls opens at 320 by 200, at the project owner's request, where Electron opens 460 by 560.
 
-Limits: output and Send destination changes are live only in passes with live routing, which needs panning off, a submix and no effects outside Master Post. In other passes, and so in a new project, they wait for the next Play. Choosing Master for a channel whose submix was removed during the pass has no effect until the next Play, because the project already shows Master. A loop repeats the compiled pass. An edit still cancels a Play that has not started to sound. Nothing ran on Linux or Windows.
+Limits: output and Send destination changes are live only in passes with live routing, which needs panning off, a submix and no effects outside Master Post. In other passes, and so in a new project, they wait for the next Play. Choosing Master for a channel whose submix was removed during the pass has no effect until the next Play, because the project already shows Master. A loop repeats the compiled pass. Nothing ran on Linux or Windows.
 
 Six rounds of independent Opus 5.6 review found renames that blocked routing or sent audio to the wrong bus, a removed submix that stayed closed after a Solo, merged routes that refused an unrelated Mute, a source that jumped to Master and notices that were missing, false or hidden. All were fixed, and the last round had no actionable findings. The reviewer's own random walks covered about 15,800 edits with full undo and 3,639 comparisons with a fresh compile.
 
@@ -1697,3 +1697,19 @@ Three rounds of independent Opus 5.6 review found a Python Test and a SysEx impo
 `pnpm rust:ui:verify` passed 1,609 tests with 108 ignored. `pnpm rust:verify` passed 1,292 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed for this work.
 
 Limits: a running pass cannot take new code of a Track instrument, which Electron offers through Apply to Audio. Native alerts were not checked for the window they appear in. Nothing ran on Linux or Windows.
+
+## Playback continues through every edit
+
+`keep-playing-through-every-edit` removes the last edits that stopped a pass. One path, `Player::reconcile`, serves edits, undo, redo, Save and MCP tools. What the pass cannot take is saved, with one notice that it is heard on the next Play. Stop, a new Play, replacing or closing the project, loss of the engine, a permission that the user withdraws and an unconfirmed mute still stop a pass. A [table test](../../../apps/blue-gpui/src/project/keeps_playing_tests.rs) covers every operation family with commit, undo and redo in ordinary, routed, scheduled and Clips performances.
+
+An edit no longer cancels a Play or audition in preparation. A changed script does not either: the approved version runs, and the new version needs its own approval. Save and Save As keep the pass and the folder that it was compiled for. The playhead, clip drops and recorded Machine automation use the [compiled range and tempo](../../../apps/blue-gpui/src/engine/compiled.rs).
+
+With Project Audio on, Play, a clip launch and an audition from a stopped session compile the project again if an edit waits. If the edited Score cannot share the session, Play turns Project Audio off, plays the Score in the ordinary way and says so. A clip launch is refused with the reason. Beside sounding clips nothing is compiled again.
+
+The transport during playback, before and after an edit, was compared with Electron at `fff17d9bf` in the dark theme at 100% zoom (Electron component in Chromium at 520 by 90, GPUI in a 1300 by 920 window at double resolution, with a stand-in pass). Play stays disabled and Stop enabled in both. The captured GPUI Output has no notice, because a stand-in pass has no engine to poll. Real-engine tests check the notice in the log. Electron shows no such notice in Output, which is an intended difference.
+
+Four rounds of independent Opus 5.6 review found a stopped Project Audio session that replayed the old project, auditions with an old instrument, a playhead and automation that followed a changed start or tempo, a Save As that stopped playback, permissions that could be withdrawn without effect, requests that were dropped without an answer, and false or missing notices. All were fixed, and the last round had no actionable findings.
+
+`pnpm rust:ui:verify` passed 1,651 tests with 109 ignored. `pnpm rust:verify` passed 1,292 tests and every later stage. 77 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed for this work.
+
+Limits: a Score object Test is still discarded if an edit lands while it compiles. A control value changed in the moment when a compiling pass takes over the controls can wait until the next edit. A clip that loops from a removed scene plays until it is stopped. If clip scripts are not allowed, Play after an edit can turn Project Audio off, with the notice. Nothing ran on Linux or Windows.

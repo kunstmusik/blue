@@ -221,7 +221,32 @@ impl Routing {
         if !(1..=16).contains(&channel) {
             return Err("Choose a MIDI channel from 1 to 16.".into());
         }
-        let Some(targets) = port.live_only_targets() else {
+        // The engine keeps the numbers it loaded. A focused instrument is
+        // found by identity, and no number that changed hands is played.
+        let (direct, focused) = {
+            let state = self.0.lock().map_err(|_| "MIDI routing is unavailable.")?;
+            let focused = match (state.mode, &state.target) {
+                (Mode::Focused, Some(FocusedTarget::Orchestra(key))) => Some(key.clone()),
+                _ => None,
+            };
+            (state.mode == Mode::Direct, focused)
+        };
+        let targets = port.live_only_targets();
+        if let Some(installed) = focused.as_ref().and_then(|key| port.installed(key)) {
+            let available = |target: &MidiTarget| {
+                targets.as_ref().is_none_or(|targets| match target {
+                    MidiTarget::Number(number) => targets.orchestra_numeric.contains(number),
+                    MidiTarget::Named(name) => targets.orchestra_named.contains(name),
+                })
+            };
+            return installed
+                .filter(available)
+                .ok_or_else(|| super::MOVED.into());
+        }
+        if direct && port.moved(&MidiTarget::Number(channel.into())) {
+            return Err(super::MOVED.into());
+        }
+        let Some(targets) = targets else {
             return self
                 .resolve(&self.qualified_voice(document)?, channel)
                 .map(MidiTarget::Number);

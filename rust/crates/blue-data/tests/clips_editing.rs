@@ -21,13 +21,27 @@ fn xml(document: &ProjectDocument) -> String {
 }
 
 fn apply(document: &mut ProjectDocument, op: ClipsEdit) -> ProjectChange {
+    // Scene names, colours and order, clip names, and what a later launch
+    // does, make no sound.
+    let expected = match op {
+        ClipsEdit::CreateScene {}
+        | ClipsEdit::UpdateScene { .. }
+        | ClipsEdit::MoveScene { .. }
+        | ClipsEdit::RemoveScene { .. }
+        | ClipsEdit::SetLaunchMode { .. }
+        | ClipsEdit::SetLaunchQuantization { .. }
+        | ClipsEdit::SetStop { .. }
+        | ClipsEdit::ClearCell { .. }
+        | ClipsEdit::UpdateClip { mode: None, .. } => LiveEdit::Stored,
+        _ => LiveEdit::Clips,
+    };
     let patch = document.clips_patch(op);
     let result = document
         .submit(ProjectOperation::Clips(patch))
         .unwrap()
         .unwrap();
     assert_eq!(result.kind, ChangeKind::Clips);
-    assert_eq!(result.inverse.live_edit(), Some(LiveEdit::Clips));
+    assert_eq!(result.inverse.live_edit(), Some(expected));
     result
 }
 
@@ -130,7 +144,8 @@ fn dormant_scenes_follow_track_addresses_and_restore_order_and_markers() {
     assert_eq!(reopened.launch_mode, ClipLaunchMode::LegatoFromClip);
     assert_eq!(document.to_csd().unwrap(), initial_csd);
     let redo = document.replay(&moved.inverse).unwrap();
-    assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::Clips));
+    // Only the scene order moved.
+    assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::Stored));
     assert_eq!(document.clips_snapshot().unwrap().scenes[0].id, scene_a);
     document.replay(&redo.inverse).unwrap();
     assert_eq!(xml(&document), after);
@@ -251,10 +266,19 @@ fn author_copy_move_and_replay_clip_content_and_occupants() {
         },
     );
     assert_eq!(document.clips_snapshot().unwrap().scenes[1].cells.len(), 0);
-    document.replay(&cleared.inverse).unwrap();
+    // Clearing is silent, but the undo brings a clip back.
+    let redo_clear = document.replay(&cleared.inverse).unwrap();
+    assert_eq!(redo_clear.inverse.live_edit(), Some(LiveEdit::Clips));
+    let undo_clear = document.replay(&redo_clear.inverse).unwrap();
+    assert_eq!(undo_clear.inverse.live_edit(), Some(LiveEdit::Stored));
+    document.replay(&undo_clear.inverse).unwrap();
     let removed = apply(&mut document, ClipsEdit::RemoveScene { scene_id: scene_b });
     assert_eq!(document.clips_snapshot().unwrap().scenes.len(), 1);
-    document.replay(&removed.inverse).unwrap();
+    let redo_remove = document.replay(&removed.inverse).unwrap();
+    assert_eq!(redo_remove.inverse.live_edit(), Some(LiveEdit::Clips));
+    let undo_remove = document.replay(&redo_remove.inverse).unwrap();
+    assert_eq!(undo_remove.inverse.live_edit(), Some(LiveEdit::Stored));
+    document.replay(&undo_remove.inverse).unwrap();
     assert_eq!(xml(&document), after);
 }
 
@@ -325,6 +349,7 @@ fn stale_and_invalid_clips_commands_preserve_redo_and_dormant_state() {
     assert_eq!(document.revision(), revision);
     assert_eq!(document.history_state(), state);
     assert_eq!(xml(&document), xml_before);
+    // The redo puts the stop back.
     assert_eq!(
         document.replay(&redo.inverse).unwrap().inverse.live_edit(),
         Some(LiveEdit::Clips)

@@ -714,14 +714,20 @@ impl Workbench {
 
     pub(super) fn playhead_clock(&self, cx: &App) -> PlayheadClock {
         let player = self.player.read(cx);
-        player.shared_score_beat().map_or_else(
-            || {
-                player
-                    .elapsed()
-                    .map_or(PlayheadClock::Idle, PlayheadClock::Elapsed)
-            },
-            PlayheadClock::SharedBeat,
-        )
+        let pass = player.pass_transport();
+        if let Some(beat) = player.shared_score_beat() {
+            return pass.map_or(PlayheadClock::SharedBeat(beat), |pass| {
+                PlayheadClock::Sounding(beat, pass.project_seconds_at(beat))
+            });
+        }
+        let Some(elapsed) = player.elapsed() else {
+            return PlayheadClock::Idle;
+        };
+        pass.map_or(PlayheadClock::Elapsed(elapsed), |pass| {
+            let (beat, seconds) = pass.bounded_playhead(elapsed);
+            let start = pass.project_seconds_at(pass.patch.range.start);
+            PlayheadClock::Sounding(beat, start + seconds)
+        })
     }
 
     pub(super) fn all_notes_off(&self, port: &crate::engine::input::Port, cx: &mut App) {

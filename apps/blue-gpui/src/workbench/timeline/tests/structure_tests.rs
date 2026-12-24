@@ -437,9 +437,7 @@ fn freeze_from_project_window_requires_an_explicit_audio_root(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn clicking_duplicate_in_the_popup_updates_preview_and_invalidates_playback(
-    cx: &mut TestAppContext,
-) {
+fn clicking_duplicate_in_the_popup_updates_preview_and_leaves_playback(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS);
     let player = cx.read(|cx| shell.read(cx).player.clone());
     let source = cx.read(|cx| p.read(cx).csd().unwrap().to_owned());
@@ -463,7 +461,7 @@ fn clicking_duplicate_in_the_popup_updates_preview_and_invalidates_playback(
             Some("Duplicate GenericScore")
         );
         assert_ne!(project.csd().unwrap(), source);
-        assert_eq!(player.read(cx).elapsed(), None);
+        assert_eq!(player.read(cx).elapsed(), Some(1.));
     });
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();

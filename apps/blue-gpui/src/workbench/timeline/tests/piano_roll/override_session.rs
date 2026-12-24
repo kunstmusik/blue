@@ -50,7 +50,7 @@ fn save_pending_note_template_reopens_with_the_same_score_and_undo_clears_just_t
     let initial_disk = cx.read(generated_disk);
     let dirty = |cx: &App| project.read(cx).history().unwrap().dirty();
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     select(&mut view, &roll, 0, false);
     toggle(&mut view);
     assert_eq!(cx.read(bound), original);

@@ -115,7 +115,13 @@ fn removing_a_return_retires_its_frame_only_on_publication_and_undo_keeps_the_sa
     windows::double_click(&mut view, BUS_GAIN);
     let frame = cx.read(|cx| shell.read(cx).effect_handle(target)).unwrap();
     view.update(|window, _| window.activate_window());
-    let player = cx.update(|cx| shell.read(cx).player.clone().update(cx, |p, _| p.prepare()));
+    let player = cx.update(|cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |p, _| p.watch_edits())
+    });
     request_remove(cx, &mut view);
     cx.simulate_prompt_answer("Cancel");
     view.run_until_parked();

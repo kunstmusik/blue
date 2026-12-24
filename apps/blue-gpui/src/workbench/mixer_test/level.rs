@@ -77,7 +77,7 @@ fn relative_level_preview_keeps_original_precision_and_release_outside_commits_o
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     view.simulate_accessibility_activation();
 
@@ -142,7 +142,7 @@ fn level_drag_cancellation_never_publishes_or_overwrites_a_competing_edit(cx: &m
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     let begin = |view: &mut VisualTestContext| {
         let start = press(view, BUS);

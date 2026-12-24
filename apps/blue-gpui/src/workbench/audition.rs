@@ -31,7 +31,8 @@ impl Audition {
     fn project_current(&self, shell: &Workbench, window: &Window, cx: &Context<Workbench>) -> bool {
         Workbench::owns_window(window, cx)
             && matches!(&shell.playback, Playback::Project(current) if current == &self.project)
-            && self.project.read(cx).playback_scope().as_ref() == Some(&self.scope)
+            && (self.project.read(cx).playback_scope())
+                .is_some_and(|scope| scope.same_project(&self.scope))
     }
 
     fn current(&self, shell: &Workbench, window: &mut Window, cx: &mut Context<Workbench>) -> bool {
@@ -45,6 +46,20 @@ impl Audition {
                 .is_none_or(|p| shell.clip_preview_current(p, window, cx))
             && (!self.requires_clean_drafts
                 || (!shell.competing_project_draft(cx) && !shell.timeline_renaming(cx)))
+            && !self.project.read(cx).pending(cx)
+            && !self.project.read(cx).prompt_active()
+            && targets_for(self.project.read(cx)) == self.targets
+    }
+
+    /// Whether an accepted request still stands. An edit made while it is
+    /// prepared does not end it.
+    fn wanted(&self, shell: &Workbench, window: &mut Window, cx: &mut Context<Workbench>) -> bool {
+        if self.project.read(cx).editor_revision() == self.epoch {
+            return self.current(shell, window, cx);
+        }
+        self.project_current(shell, window, cx)
+            && shell.offline.is_none()
+            && !window.has_active_dialog(cx)
             && !self.project.read(cx).pending(cx)
             && !self.project.read(cx).prompt_active()
             && targets_for(self.project.read(cx)) == self.targets
@@ -255,7 +270,8 @@ impl Workbench {
         }
         // Check eligibility using already-read document and LauncherStatus
         // before mutating entities to avoid re-entrant GPUI borrows.
-        let eligible = shared_status.as_ref();
+        // Project Audio still has the instruments of an older project.
+        let eligible = shared_status.as_ref().filter(|_| !self.out_of_date(cx));
         #[cfg(test)]
         let eligible = eligible.filter(|_| !self.player.read(cx).test_without_shared_audition);
         if let Some(status) = eligible {
@@ -363,7 +379,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !request.current(self, window, cx) || self.audition_yield_fence(cx) != Some(fence) {
+        if !request.wanted(self, window, cx) || self.audition_yield_fence(cx) != Some(fence) {
             return;
         }
         let (token, reply) = match self.player.update(cx, |player, cx| {
@@ -406,7 +422,7 @@ impl Workbench {
                     }
                     if accepted {
                         shell.start_audition(request, Some(token), window, cx);
-                    } else if request.current(shell, window, cx) {
+                    } else if request.wanted(shell, window, cx) {
                         super::files::alert(AUDIO_BUSY, window, cx);
                     }
                 });
@@ -423,7 +439,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let snapshot = request
-            .current(self, window, cx)
+            .wanted(self, window, cx)
             .then(|| request.project.read(cx).disk_snapshot())
             .flatten();
         let Some((mut host, document)) = snapshot else {
@@ -444,6 +460,8 @@ impl Workbench {
             })
         });
         let jobs = self.player.read(cx).generation.clone();
+        let needs = crate::script_permission::play_needs(&document);
+        let revocations = request.project.read(cx).revocations();
         let selection = request.targets.clone();
         host.cancelled = token.clone();
         let worker = cx.background_executor().spawn(async move {
@@ -467,9 +485,17 @@ impl Workbench {
             let result = worker.await;
             let _ = cx.update(|window, cx| {
                 let _ = shell.update(cx, |shell, cx| {
-                    let valid =
-                        !token.load(Ordering::Acquire) && request.current(shell, window, cx);
+                    let now = request.project.read(cx).revocations();
+                    let revoked = crate::script_permission::revoked(&needs, revocations, now);
+                    let valid = !token.load(Ordering::Acquire) && request.wanted(shell, window, cx);
                     shell.player.update(cx, |player, cx| {
+                        if revoked {
+                            let reason = crate::script_permission::REVOKED;
+                            if player.refuse_preparation(&token, reason) {
+                                cx.notify();
+                            }
+                            return;
+                        }
                         if !valid {
                             let current = if restore {
                                 player.finish_preparation(&token, &Ok(()))
@@ -547,11 +573,13 @@ impl Workbench {
         let project = request.project.read(cx);
         let host = project.host_options().unwrap_or_default();
         let jar = project.launch_jar().map(std::path::Path::to_owned);
+        let directory = project.directory().map(std::path::Path::to_owned);
         let outcome = self.player.update(cx, |player, cx| {
             let diagnostic = player.failed.then(|| player.messages().to_string());
             player.start_clips(
                 document,
-                request.scope.directory(),
+                // Where the project is now, which Save As may have changed.
+                directory.as_deref(),
                 host,
                 jar.as_deref(),
                 LauncherCommand::Power,

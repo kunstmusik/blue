@@ -614,16 +614,12 @@ impl ProjectSession {
         }
         let committed = change.is_some();
         if committed {
-            // A tool never stops playback. One that changed what no live rule
-            // covers is marked with a kind that a pass cannot take.
-            let live = history
-                .live_change_over(undo, steps.max(1))
-                .or(tool.map(|silent| match silent {
-                    true => blue_data::project::LiveEdit::Stored,
-                    false => blue_data::project::LiveEdit::Clips,
-                }))
-                // The pass does not follow a project into another file.
-                .filter(|_| !matches!(save, Some(Save::New(_))));
+            // No edit stops playback. What no live rule covers waits for
+            // the next Play.
+            let live = history.live_change_over(undo, steps.max(1)).or(match tool {
+                Some(true) => Some(blue_data::project::LiveEdit::Stored),
+                _ => Some(blue_data::project::LiveEdit::Compiled),
+            });
             self.replace_generation(None);
             reconcile(self.document().zip(live));
         }
@@ -650,7 +646,11 @@ impl ProjectSession {
             self.audio_root = None;
             if !committed {
                 self.replace_generation(None);
-                reconcile(None);
+                // Saving never stops playback.
+                reconcile(
+                    self.document()
+                        .map(|document| (document, blue_data::project::LiveEdit::Stored)),
+                );
             }
         }
         if committed || retargeted {
@@ -850,7 +850,11 @@ mod tests {
         };
         let stops = std::cell::Cell::new(0);
         let stop = |live: Option<(&ProjectDocument, blue_data::project::LiveEdit)>| {
-            assert!(live.is_none(), "definition edits require explicit replay");
+            // Never stops a pass: the definition waits for the next Play.
+            assert!(matches!(
+                live,
+                Some((_, blue_data::project::LiveEdit::Compiled))
+            ));
             stops.set(stops.get() + 1);
         };
         let original = xml(&session);

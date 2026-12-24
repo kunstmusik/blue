@@ -68,7 +68,7 @@ fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
         v.update(|_, cx| {
             player.update(cx, |p, cx| {
                 cx.notify();
-                p.prepare()
+                p.watch_edits()
             })
         })
     };
@@ -187,7 +187,7 @@ fn f9_keeps_pending_preparation_and_shift_f9_distinct(cx: &mut TestAppContext) {
         }
         player.update(cx, |p, cx| {
             cx.notify();
-            p.prepare()
+            p.watch_edits()
         })
     });
     view.run_until_parked();
@@ -553,7 +553,7 @@ fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
     let token = view.update(|_, cx| {
         shell.read(cx).player.clone().update(cx, |p, cx| {
             cx.notify();
-            p.prepare()
+            p.watch_edits()
         })
     });
     for label in ["Navigate to Previous Marker", "Rewind to Start"] {

@@ -1,5 +1,6 @@
 //! A project run owns one cancellation token, one committed plan and one
 //! worker. A loop opens a new private engine pass from that same plan.
+use super::compiled::Compiled;
 use super::runtime::Runtime;
 use super::*;
 use crate::project::SharedScore;
@@ -185,12 +186,6 @@ impl Run {
         if let Some(schedule) = &self.schedule {
             schedule.catch_up(doc);
         }
-    }
-
-    pub(super) fn observe_grid(&self, doc: &blue_data::project::ProjectDocument) -> bool {
-        self.schedule
-            .as_ref()
-            .is_none_or(|queue| queue.observe_grid(doc))
     }
 }
 
@@ -1076,9 +1071,11 @@ impl Player {
         self.failed = false;
         self.reset_messages();
         let bindings = (bindings.0, bindings.1, mixer);
+        let compiled = Compiled::new(&plan.document, plan.source_state(), cwd);
         let (request, live) = self.plan_request(plan, bindings, cwd, looping, meters, runtime);
         match Run::start(request, self.generation.clone()) {
             Ok(run) => {
+                self.compiled = Some(compiled);
                 self.live = live;
                 self.server = Some(run);
                 self.monitor_run(cx);
@@ -1156,21 +1153,6 @@ impl Player {
             self.refresh_messages();
         }
         Some(result)
-    }
-
-    pub(super) fn request_scheduled_edit(
-        &mut self,
-        doc: &blue_data::project::ProjectDocument,
-        kind: blue_data::project::LiveEdit,
-    ) {
-        match self.submit_scheduled_edit(doc, kind) {
-            Some(Ok(())) => {}
-            Some(Err(e)) => {
-                self.stop();
-                self.fail(format!("{e} Play again."));
-            }
-            None => self.stop(),
-        }
     }
 
     pub(crate) fn ordinary_pause_status(&self) -> Option<OrdinaryPauseState> {
@@ -1332,7 +1314,17 @@ impl Player {
         orchestra: bool,
     ) {
         let plan = Arc::new(document.to_realtime_engine_plan().unwrap());
+        self.install_test_schedule_of(plan, document, orchestra);
+    }
+
+    pub(crate) fn install_test_schedule_of(
+        &mut self,
+        plan: Arc<EnginePlan>,
+        document: &blue_data::project::ProjectDocument,
+        orchestra: bool,
+    ) {
         let state = plan.live_state(document).unwrap();
+        let compiled = Compiled::stand_in(&plan.document, plan.source_state());
         self.live = state
             .requires_ordinary_writer()
             .then(|| live::Live::new(plan, state));
@@ -1342,6 +1334,7 @@ impl Player {
             schedule.set_plan(document.prepare_live_orchestra().ok());
         }
         self.set_test_pass(0.5);
+        self.compiled = Some(compiled);
         self.position = Some(0.5);
         self.server.as_mut().expect("installed").schedule = Some(schedule);
     }
@@ -1379,6 +1372,8 @@ impl Player {
             ksmps,
             startup_instruments,
         );
+        let state = document.history_state();
+        self.compiled = Some(Compiled::stand_in(document.document_id(), &state));
         self.server = Some(Run {
             audition: None,
             schedule: None,

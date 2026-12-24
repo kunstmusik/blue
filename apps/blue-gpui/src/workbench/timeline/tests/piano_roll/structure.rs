@@ -23,7 +23,7 @@ fn drawing_a_note_appends_once_and_branching_never_reuses_its_key(cx: &mut TestA
     let original = cx.read(bound);
     let original_csd = cx.read(csd);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
 
     // A one-beat drag from inside local beat five on 8.00.
     let first = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap());
@@ -116,7 +116,7 @@ fn removing_a_sibling_keeps_the_right_duplicate_selected_through_replay(cx: &mut
     assert_ne!(before.keys[2], before.keys[3]);
     select_note(&mut view, &roll, 0);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     view.simulate_keystrokes("backspace");
     view.run_until_parked();
     assert!(token.load(Ordering::Acquire));

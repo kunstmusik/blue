@@ -82,6 +82,9 @@ impl Candidate {
 
 impl UndoOperation {
     pub(super) fn live_edit_candidate(&self, document: &ProjectDocument) -> Candidate {
+        if self.is_silent() {
+            return Candidate::Classified(LiveEdit::Stored);
+        }
         let kind = match self {
             Self::BlueLive(action) if action.is_preference() => Some(LiveEdit::Preference),
             Self::MidiInput(_) | Self::BlueLive(_) => Some(LiveEdit::ManagedInput),

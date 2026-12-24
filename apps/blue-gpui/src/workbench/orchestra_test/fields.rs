@@ -133,7 +133,13 @@ fn a_duplicate_id_preserves_the_project_and_prepared_playback(cx: &mut TestAppCo
             p.csd(),
         )
     });
-    let token = view.update(|_, cx| shell.read(cx).player.clone().update(cx, |s, _| s.prepare()));
+    let token = view.update(|_, cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |s, _| s.watch_edits())
+    });
     click(&mut view, "instrument-id-1");
     view.simulate_input("1");
     view.simulate_keystrokes("enter");

@@ -29,7 +29,7 @@ fn add_rename_save_remove_and_restore_the_exact_column(cx: &mut TestAppContext) 
     let dirty = |cx: &App| project.read(cx).history().unwrap().dirty();
     let initial = cx.read(bound);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     click(&mut view, ADD);
     let added = cx.read(bound);
     assert_eq!(added.revision, initial.revision + 1);
@@ -86,7 +86,7 @@ fn adding_after_a_pending_name_settles_first_and_invalid_bounds_block_save_and_r
     assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
     bottom(&mut view);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     replace_field(&mut view, "piano-roll-field-max-0", "0.5");
     click(&mut view, REMOVE);
     view.dispatch_action(crate::SaveProject);
@@ -124,7 +124,7 @@ fn referenced_field_cannot_be_renamed_or_removed_even_after_changing_selection(
     let initial = cx.read(bound);
     let original = cx.read(|cx| project.read(cx).csd().unwrap());
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     replace_field(&mut view, NAME, "volume");
     click(&mut view, SECOND);
     assert!(cx.read(|cx| shell.read(cx).score_editor_draft(cx)));

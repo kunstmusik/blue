@@ -2,7 +2,7 @@
 //! Player owner. Only native snapshots show a Clip as queued or sounding.
 use super::*;
 use crate::engine::{LauncherChange, LauncherCommand, LauncherStatus};
-use blue_data::project::{ClipLaunchMode, ClipLaunchQuantization, ClipsScene};
+use blue_data::project::{ClipLaunchMode, ClipLaunchQuantization, ClipsScene, ClipsTrack};
 use blue_host::engine::{
     ClipEntry, ClipGrid, ClipPending, ClipResultCode, ClipSource, ClipTrackState,
     ScheduledTransport,
@@ -324,10 +324,24 @@ fn entry(value: ClipLaunchMode) -> ClipEntry {
     }
 }
 
-pub(super) fn track_key(column: usize) -> u32 {
-    // The portable launcher uses the committed Clips projection's Track
-    // order. A captured project revision fences this ordinal against moves.
-    column as u32 + 1
+/// The performance's key for the Track in `column`. A performance numbers the
+/// Tracks it compiled, which edits may since have moved. 0 is no Track of it.
+pub(super) fn track_key(
+    status: Option<&LauncherStatus>,
+    tracks: &[ClipsTrack],
+    column: usize,
+) -> u32 {
+    let Some(compiled) = status.and_then(|status| status.tracks.as_deref()) else {
+        return column as u32 + 1;
+    };
+    tracks
+        .get(column)
+        .and_then(|track| {
+            compiled
+                .iter()
+                .position(|(group, id)| *group == track.group_id && *id == track.track_id)
+        })
+        .map_or(0, |index| index as u32 + 1)
 }
 
 fn project_bin(track: &ClipTrackState, instance: u64) -> BinState {
@@ -347,7 +361,11 @@ fn project_bin(track: &ClipTrackState, instance: u64) -> BinState {
     }
 }
 
-fn scene_changes(view: &ClipsSnapshot, scene: &ClipsScene) -> Vec<LauncherChange> {
+fn scene_changes(
+    status: Option<&LauncherStatus>,
+    view: &ClipsSnapshot,
+    scene: &ClipsScene,
+) -> Vec<LauncherChange> {
     let entry = entry(view.launch_mode);
     scene
         .cells
@@ -363,7 +381,9 @@ fn scene_changes(view: &ClipsSnapshot, scene: &ClipsScene) -> Vec<LauncherChange
                 .position(|track| {
                     track.group_id == cell.group_id && track.track_id == cell.track_id
                 })
-                .map(|column| LauncherChange::Stop(track_key(column))),
+                .map(|column| track_key(status, &view.tracks, column))
+                .filter(|&key| key > 0)
+                .map(LauncherChange::Stop),
         })
         .collect()
 }
@@ -624,7 +644,7 @@ impl Clips {
                 if !self.scene_available(scene) {
                     return None;
                 }
-                let changes = scene_changes(view, scene);
+                let changes = scene_changes(self.playback.status.as_deref(), view, scene);
                 LauncherCommand::Scene { changes, grid }
             }
             TransportAction::TrackStop(track) => {
@@ -767,9 +787,38 @@ impl Clips {
             self.refresh_playback(cx);
             return true;
         }
-        let Some(command) = self.playback_command(&action) else {
+        let Some(mut command) = self.playback_command(&action) else {
             return false;
         };
+        // A session that the project has moved on from is compiled again for
+        // Play, and for a launch once it is silent.
+        let directory = self.project.read(cx).directory();
+        let player = self.player.read(cx);
+        let parked = (player.clips_status())
+            .and_then(|status| status.state.as_ref())
+            .is_some_and(|state| state.transport == ScheduledTransport::Parked);
+        let stale = actual.is_some() && player.out_of_date(directory);
+        let restart = stale
+            && parked
+            && match &command {
+                LauncherCommand::PlayScore => true,
+                LauncherCommand::Scene { changes, .. } => changes
+                    .iter()
+                    .any(|change| matches!(change, LauncherChange::Play { .. })),
+                _ => false,
+            };
+        // Sounding clips keep what they compiled, so the Score joins that.
+        let joins_stale = stale && !restart && matches!(command, LauncherCommand::PlayScore);
+        if restart {
+            // The new session numbers the Tracks as the project has them now.
+            let status = self.playback.status.take();
+            let rebuilt = self.playback_command(&action);
+            self.playback.status = status;
+            let Some(rebuilt) = rebuilt else {
+                return false;
+            };
+            command = rebuilt;
+        }
         let origin_scene = match (&action, &command) {
             (TransportAction::Scene(scene), LauncherCommand::Scene { .. }) => Some(scene.clone()),
             _ => None,
@@ -837,19 +886,27 @@ impl Clips {
             };
         }
 
-        // Only a cold start prepares scripts. A running pass already has, and
+        // Only a compile prepares scripts. A running pass already has, and
         // one that is not the launcher's refuses the launch below.
-        if actual.is_none() && !self.player.read(cx).active() {
+        if restart || actual.is_none() && !self.player.read(cx).active() {
             let view = cx.weak_entity();
             let retry = (fence.clone(), action.clone());
             if !crate::script_permission::permit(
                 &self.project,
-                |document| document.clip_script_needs(),
+                if restart && matches!(command, LauncherCommand::PlayScore) {
+                    crate::script_permission::play_needs
+                } else if restart {
+                    crate::script_permission::restart_needs
+                } else {
+                    blue_data::project::ProjectDocument::clip_script_needs
+                },
                 window,
                 cx,
                 move |window, cx| {
                     let _ = view.update(cx, |view, cx| {
-                        if !view.player.read(cx).active() {
+                        let directory = view.project.read(cx).directory();
+                        let player = view.player.read(cx);
+                        if !player.active() || player.out_of_date(directory) {
                             view.transport_action(&retry.0, retry.1, window, cx);
                         }
                     });
@@ -865,8 +922,25 @@ impl Clips {
                 .history()
                 .ok_or("The Clip project is unavailable.")?;
             let document = history.document();
-            let request = if let Some(run) = actual {
-                player.command_clips_for(document, run, command)?
+            let request = if let Some(run) = actual.filter(|_| !restart) {
+                let request = player.command_clips_for(document, run, command)?;
+                if joins_stale {
+                    player.note_deferred();
+                }
+                request
+            } else if restart {
+                let directory = project.directory().map(std::path::Path::to_path_buf);
+                let host = project.host_options().unwrap_or_default();
+                let jar = project.launch_jar().map(std::path::Path::to_path_buf);
+                let (_, request) = player.restart_clips(
+                    document.clone(),
+                    directory.as_deref(),
+                    host,
+                    jar.as_deref(),
+                    (command, None),
+                    cx,
+                )?;
+                request
             } else {
                 let directory = project.directory().map(std::path::Path::to_path_buf);
                 let host = project.host_options().unwrap_or_default();
@@ -889,7 +963,7 @@ impl Clips {
         });
         match result {
             Ok((run, request)) => {
-                if actual.is_none() {
+                if actual != Some(run) {
                     self.playback.started_run = Some(run);
                 }
                 if let Some(scene) = origin_scene {
@@ -1012,6 +1086,7 @@ mod tests {
             startup_instruments: Arc::from([]),
             score_clock: None,
             score_end: Some(16.),
+            score_refused: None,
             state: Some(Arc::new(ClipSessionState {
                 frame: 0,
                 run_token: 1,
@@ -1031,6 +1106,7 @@ mod tests {
                 meters: None,
                 meters_unavailable: false,
             })),
+            tracks: None,
             bindings: [
                 LauncherBinding {
                     clip_id: "low".into(),
@@ -1078,7 +1154,7 @@ mod tests {
         assert!(loaded.ok, "{loaded:?}");
         let view = document.clips_snapshot().unwrap();
         let scene = view.scenes.iter().find(|scene| scene.id == "hit").unwrap();
-        let changes = scene_changes(&view, scene);
+        let changes = scene_changes(None, &view, scene);
         assert!(matches!(changes.as_slice(), [
             LauncherChange::Stop(1),
             LauncherChange::Play { clip_id, entry: ClipEntry::FromStart }
@@ -1093,9 +1169,29 @@ mod tests {
         );
         let view = document.clips_snapshot().unwrap();
         let scene = view.scenes.iter().find(|scene| scene.id == "hit").unwrap();
-        assert!(matches!(scene_changes(&view, scene).as_slice(), [
+        assert!(matches!(scene_changes(None, &view, scene).as_slice(), [
             LauncherChange::Play { clip_id, .. }
         ] if clip_id == "short"));
+    }
+
+    #[test]
+    fn a_track_keeps_the_performance_key_it_was_compiled_with() {
+        let track = |id: &str| super::ClipsTrack {
+            group_id: "group".into(),
+            track_id: id.into(),
+            group_name: "Group".into(),
+            track_name: id.into(),
+        };
+        let mut status = status(vec![]);
+        status.tracks = Some(
+            [("group", "a"), ("group", "b")]
+                .map(|(group, id)| (group.to_owned(), id.to_owned()))
+                .into(),
+        );
+        // Reordered and added to since the performance compiled.
+        let tracks = [track("new"), track("b"), track("a")];
+        let keys = [0, 1, 2].map(|column| super::track_key(Some(&status), &tracks, column));
+        assert_eq!(keys, [0, 2, 1]);
     }
 
     #[test]

@@ -65,7 +65,7 @@ fn tempo_map_validates_then_publishes_one_reversible_edit(cx: &mut TestAppContex
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     view.dispatch_action(crate::EditTempoMap);
     view.run_until_parked();

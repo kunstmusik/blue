@@ -616,6 +616,26 @@ impl Restore {
         }
     }
 
+    /// Whether this puts back a clip or a stop that a session may not have.
+    pub(in crate::project) fn restores_launch(&self) -> bool {
+        match self {
+            Self::Scene {
+                value: Some(scene), ..
+            } => !scene.cells.is_empty(),
+            Self::Cells(entries) => entries.iter().any(|(_, cell)| cell.is_some()),
+            _ => false,
+        }
+    }
+
+    /// Whether this only takes clips or stops away, which is silent.
+    pub(in crate::project) fn only_removes(&self) -> bool {
+        match self {
+            Self::Scene { value: None, .. } => true,
+            Self::Cells(entries) => entries.iter().all(|(_, cell)| cell.is_none()),
+            _ => false,
+        }
+    }
+
     fn apply(self, clips: &mut Clips) -> Self {
         use std::mem::replace;
         match self {

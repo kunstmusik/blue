@@ -249,6 +249,12 @@ enum Action {
 }
 
 impl PianoRollAction {
+    pub(in crate::project) fn edit(&self) -> Option<&PianoRollEdit> {
+        match &self.0 {
+            Action::Edit(edit) => Some(edit),
+            _ => None,
+        }
+    }
     pub(in crate::project) fn is_single_note_move(&self) -> bool {
         matches!(&self.0, Action::Edit(PianoRollEdit::MoveNote { .. }))
             || matches!(&self.0, Action::Edit(PianoRollEdit::MoveNotes { notes }) if notes.len() == 1)

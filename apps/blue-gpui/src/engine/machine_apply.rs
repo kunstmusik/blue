@@ -850,6 +850,11 @@ mod tests {
     #[test]
     fn the_same_live_edit_without_a_machine_change_keeps_the_usual_notice() {
         let mut pass = Pass::new();
+        let patch = pass
+            .document
+            .arrangement_patch(blue_data::project::ArrangementEdit::Add {});
+        let change = pass.document.submit(ProjectOperation::Arrangement(patch));
+        assert!(change.unwrap().is_some());
         pass.player
             .reconcile(Some((&pass.document, LiveEdit::Compiled)));
         let notice = pass.notices().unwrap();

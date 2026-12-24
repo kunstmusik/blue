@@ -233,7 +233,7 @@ fn mixer_activation_and_bypass_replay_and_save(cx: &mut TestAppContext) {
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     assert!(!run.load(Ordering::Acquire));
     click(&mut view, "mixer-enabled");
@@ -473,7 +473,7 @@ fn gate_buttons_master_solo_absence_bypass_and_audio_header_sync(cx: &mut TestAp
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     click(&mut view, "mixer-mute-0");
     assert!(run.load(Ordering::Acquire));
@@ -536,7 +536,7 @@ fn gate_buttons_master_solo_absence_bypass_and_audio_header_sync(cx: &mut TestAp
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     click(&mut view, "mixer-mute-0");
     click(&mut view, "mixer-solo-0");
@@ -567,7 +567,7 @@ fn group_rename_extra_render_time_composition_cancel_and_stale_float(cx: &mut Te
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     click(&mut view, "mixer-extra-render-time");
     view.simulate_input("9.5");

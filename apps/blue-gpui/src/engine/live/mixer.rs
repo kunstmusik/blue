@@ -757,8 +757,7 @@ mod tests {
         queue.activate_mixer(&startup);
         let mut play = |doc: &mut ProjectDocument, op| {
             let change = doc.submit(op).unwrap().unwrap();
-            live.commit(doc, change.inverse.live_edit().unwrap())
-                .unwrap();
+            live.commit(doc, change.inverse.live_edit().unwrap());
             queue.take_notice()
         };
         let add = ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Add {}));
@@ -808,8 +807,7 @@ mod tests {
         for edit in [level(-12.0), gate(true), level(-3.0), gate(false)] {
             let patch = doc.mixer_patch(edit);
             let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-            live.commit(&doc, change.inverse.live_edit().unwrap())
-                .unwrap();
+            assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
         }
         let mut writes = Vec::new();
         Delivery::default()
@@ -849,8 +847,7 @@ mod tests {
         for edit in [gate(true), unsupported, gate(false), level(0.0)] {
             let patch = doc.mixer_patch(edit);
             let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-            live.commit(&doc, change.inverse.live_edit().unwrap())
-                .unwrap();
+            live.commit(&doc, change.inverse.live_edit().unwrap());
         }
         let mut gates = Vec::new();
         let result = Delivery::default().drain(&plan, &queue, |write| {
@@ -919,7 +916,7 @@ mod tests {
         assert_eq!(kind, LiveEdit::MixerEffects);
         assert!(live.try_commit(&doc, kind).is_err());
         queue.activate_mixer(&admitted);
-        live.commit(&doc, kind).unwrap();
+        assert!(!live.commit(&doc, kind));
         assert!(live.try_commit(&doc, kind).is_err());
         queue
             .deliver_mixer(
@@ -935,8 +932,7 @@ mod tests {
             .unwrap();
         assert!(queue.take_notice().unwrap().contains("test refusal"));
         let redo = doc.replay(&change.inverse).unwrap();
-        live.commit(&doc, redo.inverse.live_edit().unwrap())
-            .unwrap();
+        assert!(!live.commit(&doc, redo.inverse.live_edit().unwrap()));
         queue
             .deliver_mixer(
                 |doc| doc.live_mixer_candidate(startup),
@@ -948,8 +944,7 @@ mod tests {
             )
             .unwrap();
         let undo = doc.replay(&redo.inverse).unwrap();
-        live.commit(&doc, undo.inverse.live_edit().unwrap())
-            .unwrap();
+        assert!(!live.commit(&doc, undo.inverse.live_edit().unwrap()));
         let target = doc.mixer_snapshot().channels.last().unwrap().post[1]
             .id
             .clone();
@@ -968,7 +963,7 @@ mod tests {
             }
             let kind = movement.inverse.live_edit().unwrap();
             assert_eq!(kind, LiveEdit::MixerEffects);
-            live.commit(&doc, kind).unwrap();
+            assert!(!live.commit(&doc, kind));
             queue
                 .deliver_mixer(
                     |doc| doc.live_mixer_candidate(startup),
@@ -981,14 +976,13 @@ mod tests {
                 .unwrap();
         }
         let undo = doc.replay(&movement.inverse).unwrap();
-        live.commit(&doc, undo.inverse.live_edit().unwrap())
-            .unwrap();
+        assert!(!live.commit(&doc, undo.inverse.live_edit().unwrap()));
         queue.finish_pass().unwrap();
         // The retired pass refuses a later order change, which only waits.
         let redo = doc.replay(&undo.inverse).unwrap();
         let kind = redo.inverse.live_edit().unwrap();
         assert!(live.try_commit(&doc, kind).is_err());
-        live.commit(&doc, kind).unwrap();
+        assert!(live.commit(&doc, kind));
         assert!(queue.take_notice().unwrap().contains("next Play"));
     }
 
@@ -1038,8 +1032,7 @@ mod tests {
             .unwrap();
         assert!(plan.live_state(&doc).is_err());
         assert!(doc.live_mixer_candidate(startup).is_err());
-        live.commit(&doc, change.inverse.live_edit().unwrap())
-            .unwrap();
+        assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
         assert!(live.bindings_current);
         let level = MixerEdit::SetChannelLevel {
             target: channel,
@@ -1049,8 +1042,7 @@ mod tests {
             .submit(ProjectOperation::Mixer(doc.mixer_patch(level)))
             .unwrap()
             .unwrap();
-        live.commit(&doc, change.inverse.live_edit().unwrap())
-            .unwrap();
+        assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
         assert!(live.bindings_current);
     }
     #[test]
@@ -1101,8 +1093,7 @@ mod tests {
                 .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
                 .unwrap()
                 .unwrap();
-            live.commit(&doc, change.inverse.live_edit().unwrap())
-                .unwrap();
+            assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
         }
         assert!(
             live.state
@@ -1171,8 +1162,9 @@ mod tests {
             .submit(ProjectOperation::Automation(patch))
             .unwrap()
             .unwrap();
-        assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Automation));
-        live.commit(&doc, LiveEdit::Automation).unwrap();
+        // A colour makes no sound.
+        assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Stored));
+        assert!(!live.commit(&doc, LiveEdit::Stored));
         assert_eq!(live.revision, doc.revision());
         Delivery::default()
             .drain(&plan, &queue, |_| panic!("color sends no engine write"))
@@ -1183,8 +1175,7 @@ mod tests {
             amount: 0.5,
         });
         let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-        live.commit(&doc, change.inverse.live_edit().unwrap())
-            .unwrap();
+        assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
         let mut sent = false;
         Delivery::default()
             .drain(&plan, &queue, |write| {
@@ -1502,8 +1493,7 @@ mod tests {
                 amount,
             });
             let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-            live.commit(doc, change.inverse.live_edit().unwrap())
-                .unwrap();
+            assert!(!live.commit(doc, change.inverse.live_edit().unwrap()));
         };
         amount(&mut doc, &mut live, 0.85);
 
@@ -1589,7 +1579,7 @@ mod tests {
             solo: None,
         });
         doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-        live.commit(doc, LiveEdit::Gates).unwrap();
+        assert!(!live.commit(doc, LiveEdit::Gates));
     }
 
     fn queued_routes(live: &Live) -> Vec<(u32, bool)> {
@@ -1616,7 +1606,7 @@ mod tests {
             level: 3.,
         });
         doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-        live.commit(&doc, LiveEdit::Manual).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::Manual));
         let held = queued_routes(&live).last().unwrap().0;
         mute(&mut doc, &mut live, &source, true);
         let order: Vec<_> = live
@@ -2885,7 +2875,8 @@ aout2 = ain2 * &lt;gain&gt;</code>
                 // changes something that the pass can't sound.
                 let waits = waiting(&model, &pass.doc, routed);
                 let expected = match kind {
-                    LiveEdit::Compiled => true,
+                    // Undone back to what was compiled, nothing waits.
+                    LiveEdit::Compiled => !pass.plan.compiled_from(&pass.doc),
                     // The ordinary pass here takes no route or effect edit,
                     // and says so for its undo too.
                     LiveEdit::MixerRouting | LiveEdit::MixerEffects if !routed => true,

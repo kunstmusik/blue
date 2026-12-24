@@ -613,7 +613,11 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
         assert_eq!(recents::paths(cx), [newer.clone(), file.clone()]);
         assert!(p.read(cx).java_enabled());
         assert!(p.read(cx).history().unwrap().dirty());
-        shell.read(cx).player.clone().update(cx, |s, _| s.prepare())
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |s, _| s.watch_edits())
     });
     key(&mut view, "shift-s");
     let copy = dest.path().join("copy.BLUE");

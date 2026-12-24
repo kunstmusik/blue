@@ -64,6 +64,38 @@ pub(crate) fn play_needs(document: &ProjectDocument) -> ScriptNeeds {
     document.render_script_needs(false)
 }
 
+/// What compiling Project Audio again would run.
+pub(crate) fn restart_needs(document: &ProjectDocument) -> ScriptNeeds {
+    let mut needs = play_needs(document);
+    let clips = document.clip_script_needs();
+    needs.javascript = needs.javascript.or(clips.javascript);
+    needs.java = needs.java.or(clips.java);
+    needs
+}
+
+/// Said when a preparation ends because a permission was taken back.
+pub(crate) const REVOKED: &str =
+    "Playback did not start because the permission to run scripts was withdrawn.";
+
+/// Whether the user has since taken back a permission that `needs` uses.
+pub(crate) fn revoked(needs: &ScriptNeeds, before: [u32; 2], now: [u32; 2]) -> bool {
+    (ScriptKind::ALL.into_iter())
+        .any(|kind| needs.get(kind).is_some() && before[kind as usize] != now[kind as usize])
+}
+
+/// Take from a captured host each permission that was taken back since, so
+/// that nothing left to compile, such as a clip, runs with it.
+pub(crate) fn clear_revoked(host: &mut blue_host::Options, before: [u32; 2], now: [u32; 2]) {
+    for kind in ScriptKind::ALL {
+        if before[kind as usize] != now[kind as usize] {
+            match kind {
+                ScriptKind::Java => host.java = None,
+                ScriptKind::JavaScript => host.javascript = false,
+            }
+        }
+    }
+}
+
 /// Text from a project, unable to start a line or to reorder the words around it.
 pub(crate) fn visible(text: &str) -> String {
     let mut shown = String::new();
@@ -671,9 +703,23 @@ pub(crate) fn saved(editor: &mut ProjectEditor, cx: &mut App) {
 
 /// End one permission of an open project, and forget it for the file.
 pub(crate) fn withdraw(project: &Entity<ProjectEditor>, kind: ScriptKind, cx: &mut App) {
+    end_grant(project, kind, ProjectEditor::withdraw, cx);
+}
+
+/// The user takes a permission back, which also ends what is being prepared.
+pub(crate) fn revoke(project: &Entity<ProjectEditor>, kind: ScriptKind, cx: &mut App) {
+    end_grant(project, kind, ProjectEditor::revoke, cx);
+}
+
+fn end_grant(
+    project: &Entity<ProjectEditor>,
+    kind: ScriptKind,
+    end: fn(&mut ProjectEditor, ScriptKind),
+    cx: &mut App,
+) {
     let path = project.read(cx).canonical_path().map(Path::to_owned);
     project.update(cx, |editor, cx| {
-        editor.withdraw(kind);
+        end(editor, kind);
         cx.notify();
     });
     if let Some(path) = path
@@ -704,7 +750,7 @@ pub(crate) fn revoke_removed(project: &Entity<ProjectEditor>, cx: &mut App) {
         project.update(cx, |editor, cx| {
             for kind in ScriptKind::ALL {
                 if removed[kind as usize] {
-                    editor.withdraw(kind);
+                    editor.revoke(kind);
                 }
             }
             cx.notify();

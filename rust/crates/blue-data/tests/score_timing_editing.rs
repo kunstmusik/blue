@@ -49,6 +49,14 @@ fn tempo(beat: f64, bpm: f64, curve: Curve) -> TempoPoint {
 }
 
 fn apply(doc: &mut ProjectDocument, edit: ScoreTimingEdit) -> blue_data::project::ProjectChange {
+    // Showing or hiding a row makes no sound. The rest is unclassified.
+    let expected = matches!(
+        edit,
+        ScoreTimingEdit::SetTempoVisible { .. }
+            | ScoreTimingEdit::SetTempoRowVisible { .. }
+            | ScoreTimingEdit::SetMeterVisible { .. }
+    )
+    .then_some(blue_data::project::LiveEdit::Stored);
     let patch = doc.score_timing_patch(edit);
     doc.validate_score_timing(&patch).unwrap();
     let change = doc
@@ -56,7 +64,7 @@ fn apply(doc: &mut ProjectDocument, edit: ScoreTimingEdit) -> blue_data::project
         .unwrap()
         .unwrap();
     assert_eq!(change.kind, ChangeKind::ScoreTiming);
-    assert_eq!(change.inverse.live_edit(), None);
+    assert_eq!(change.inverse.live_edit(), expected);
     change
 }
 

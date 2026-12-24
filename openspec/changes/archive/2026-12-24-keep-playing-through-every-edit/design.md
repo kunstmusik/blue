@@ -14,6 +14,20 @@ After any edit the controls that the pass compiled stay live, matched by identit
 
 Undo back to the playing state shows no new notice if nothing waits any more.
 
+### Position
+
+A pass keeps the transport and tempo that it was compiled with. The playhead and recorded automation use those, so a change of the render start or tempo moves neither.
+
+### Next Play with Project Audio
+
+A powered session remembers whether an edit waits. Play, a clip launch and an audition from such a session compile the current project instead of using the older one. This holds for the desktop, MCP and OSC. While clips sound, nothing is compiled again, because that would stop them.
+
+If the edited Score cannot share the session, Play ends the session and plays the Score in the ordinary way, with a notice. A clip launch is refused with the reason instead.
+
+### Saving
+
+Saving never stops playback, also under a new name. The pass keeps the folder that it was compiled for.
+
 ### What still stops a pass
 
 Stop, a new Play, replacing or closing the project, loss of the engine and withdrawal of a permission that the pass uses. An uncertain reply from the engine about a mute still stops it, as now.
@@ -25,6 +39,8 @@ A Clips performance keeps its compiled clips. A launch after an edit uses the co
 ### Play in preparation
 
 An edit during preparation does not cancel it. The pass starts with the revision that was compiled, and then follows the newest one under the same rules. A second Play or Stop cancels it as now.
+
+A changed script asks for permission at the next Play. The preparation runs only the version that was approved. A permission that the user withdraws cancels it with a message.
 
 ## Electron UI reference
 

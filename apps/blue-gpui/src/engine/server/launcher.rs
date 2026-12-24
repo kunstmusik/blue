@@ -1,5 +1,6 @@
 //! The launcher uses the same Player run and exclusive project-engine lock
 //! as Score playback. GPUI submits intents; this worker owns all engine I/O.
+use super::compiled::Compiled;
 use super::{
     Endpoint, FailedEffects, Metering, Observation, Request, Run, SharedRequest, compile_rejected,
     spawn_worker,
@@ -15,7 +16,7 @@ use crate::{
 };
 use blue_data::project::{
     EngineLiveState, EnginePlan, MeterBindingMap, PreparedClipScore, ProjectDocument,
-    ScheduledScore,
+    ScheduledScore, ScriptKind,
 };
 use blue_host::engine::{
     ClipChange, ClipEntry, ClipGrid, ClipResultCode, ClipSessionState, ClipSource, ClipTicket,
@@ -94,6 +95,9 @@ pub(crate) struct LauncherStatus {
     pub(crate) run: u64,
     pub(crate) state: Option<Arc<ClipSessionState>>,
     pub(crate) bindings: Arc<[LauncherBinding]>,
+    /// The Tracks this performance compiled, in the order of its track keys,
+    /// by group and Track id.
+    pub(crate) tracks: Option<Arc<[(String, String)]>>,
     pub(crate) results: Vec<LauncherResult>,
     pub(crate) ordinary: bool,
     pub(crate) supports_shared_audition: bool,
@@ -101,6 +105,8 @@ pub(crate) struct LauncherStatus {
     pub(crate) startup_instruments: Arc<[u32]>,
     pub(crate) score_clock: Option<(f64, f64)>,
     pub(crate) score_end: Option<f64>,
+    /// Why the Score of a session compiled again for Play cannot share it.
+    pub(crate) score_refused: Option<String>,
 }
 
 impl LauncherStatus {
@@ -184,8 +190,14 @@ pub(super) struct Handle {
     started: u32,
     transport_request: Option<u64>,
     park_after_request: bool,
+    /// Set while this session was compiled again in order to play the Score.
+    for_play: Option<Option<Arc<Recall>>>,
     /// Why this session started without its clips, when scripts are why.
     left_out: Option<String>,
+    /// The kinds of script, by `ScriptKind`, that starting this session runs.
+    runs: [bool; 2],
+    /// Set once they have run.
+    ran: Arc<AtomicBool>,
 }
 
 struct Startup {
@@ -194,6 +206,8 @@ struct Startup {
     directory: Option<PathBuf>,
     /// The runtimes granted at launch.
     host: blue_host::Options,
+    /// Compiled again for Play: say so if the Score cannot share.
+    for_play: bool,
     ordinary: Option<Request>,
     /// The metering decision of the ordinary plan, kept by every shared
     /// startup of this run.
@@ -303,6 +317,8 @@ impl Handle {
             && matches!(command, LauncherCommand::Park)
         {
             self.park_after_request = true;
+            // Stop also gives up the Play that this session was compiled for.
+            self.for_play = None;
             return Ok(request);
         }
         let Some(observed_run) = self
@@ -591,10 +607,19 @@ impl Player {
             .is_some_and(Handle::drop_held_edits)
     }
 
+    /// Stand for a session that is still compiling.
+    #[cfg(test)]
+    pub(crate) fn set_test_compiling(&mut self) {
+        if let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) {
+            handle.compiling.store(true, Ordering::Release);
+        }
+    }
+
     pub(in crate::engine) fn advance_live_input_revision(
         &mut self,
         document: &ProjectDocument,
-        deferred: bool,
+        // `None` once the project is back to what was compiled.
+        deferred: Option<bool>,
     ) {
         // A Score pass keeps its own controls until the launcher publishes
         // the graph that replaces them.
@@ -605,7 +630,8 @@ impl Player {
                 && let Ok(mut unheard) = handle.unheard.lock()
             {
                 let earlier = unheard.take().is_some_and(|(_, deferred)| deferred);
-                *unheard = Some((Box::new(document.clone()), earlier || deferred));
+                let deferred = deferred.is_some_and(|new| earlier || new);
+                *unheard = Some((Box::new(document.clone()), deferred));
             }
             handle.latest.input.advance_revision(document);
             handle.latest.revision = document.revision();
@@ -621,6 +647,18 @@ impl Player {
         first: LauncherCommand,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
+        let owner = (cwd, host, launch_jar);
+        self.start_session(document, owner, first, false, cx)
+    }
+
+    fn start_session(
+        &mut self,
+        document: ProjectDocument,
+        (cwd, host, launch_jar): (Option<&Path>, blue_host::Options, Option<&Path>),
+        first: LauncherCommand,
+        for_play: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, String> {
         if self.active() {
             return Err("Stop the current performance before starting a new Clip owner.".into());
         }
@@ -634,21 +672,130 @@ impl Player {
             document,
             directory: cwd.map(Path::to_owned),
             host,
+            for_play,
             ordinary: None,
             log: self.log.clone(),
             #[cfg(test)]
             capture_path: self.test_capture_path.clone(),
         };
+        let compiled = Compiled::new(
+            startup.document.document_id(),
+            &startup.document.history_state(),
+            startup.directory.as_deref(),
+        );
+        let document = startup.document.clone();
         let (mut run, first_id) = startup
             .start(first, self.generation.clone())
             .map_err(|error| error.to_string())?;
         if let Some(handle) = &mut run.launcher {
             handle.left_out = left_out;
         }
+        self.compiled = Some(compiled);
+        self.keep_transport(&document);
         self.server = Some(run);
         self.monitor_run(cx);
         cx.notify();
         Ok(first_id)
+    }
+
+    /// Replace a session that the project has moved on from with one of the
+    /// current project, then give it `command`. Project Audio stays on.
+    /// Returns the new run and the command's request.
+    pub(crate) fn restart_clips(
+        &mut self,
+        document: ProjectDocument,
+        cwd: Option<&Path>,
+        host: blue_host::Options,
+        launch_jar: Option<&Path>,
+        (command, recall): (LauncherCommand, Option<Arc<Recall>>),
+        cx: &mut Context<Self>,
+    ) -> Result<(u64, u64), String> {
+        let powered = self.clips_status().is_some_and(|status| status.powered);
+        self.stop();
+        // Only a joining Score can be unpowered here, and Power would power it.
+        let first = if powered {
+            LauncherCommand::Power
+        } else {
+            command.clone()
+        };
+        let for_play = matches!(command, LauncherCommand::PlayScore);
+        let owner = (cwd, host, launch_jar);
+        let mut request = self.start_session(document, owner, first, for_play, cx)?;
+        let handle = (self.server.as_mut())
+            .and_then(|run| run.launcher.as_mut())
+            .ok_or("There is no Clip performance.")?;
+        handle.for_play = for_play.then(|| recall.clone());
+        if powered {
+            // The worker takes it as soon as the new session is up.
+            request = next_run();
+            let job = Job {
+                recall,
+                id: request,
+                command,
+                observed_run: 0,
+            };
+            (handle.requests.try_send(job))
+                .map_err(|_| "The Clip performance could not be restarted.")?;
+            handle.transport_request = Some(request);
+        }
+        Ok((handle.latest.run, request))
+    }
+
+    /// The run whose Score turned out unable to share it, once, unless Stop
+    /// or the client has given the Play up.
+    pub(crate) fn take_refused_score(&mut self) -> Option<u64> {
+        let handle = self.server.as_mut()?.launcher.as_mut()?;
+        handle.latest.score_refused.as_ref()?;
+        let recall = handle.for_play.take()?;
+        (recall.is_none_or(|recall| recall.send())).then_some(handle.latest.run)
+    }
+
+    /// Whether that refusal still waits to be acted on.
+    pub(crate) fn score_refusal_pending(&self) -> bool {
+        (self.server.as_ref())
+            .and_then(|run| run.launcher.as_ref())
+            .is_some_and(|h| h.for_play.is_some() && h.latest.score_refused.is_some())
+    }
+
+    /// What the worker publishes, all at once, when the Score cannot share.
+    #[cfg(test)]
+    pub(crate) fn publish_test_refusal(&mut self, reason: &str, document: &ProjectDocument) {
+        let handle = self.server.as_mut().and_then(|s| s.launcher.as_mut());
+        let Some(handle) = handle else { return };
+        let request = handle.transport_request.expect("a Play on its way");
+        let (parked, _, published) = test_handle(document, false, false, 48_000., 64, vec![]);
+        let mut status = handle.latest.clone();
+        status.state = parked.latest.state.clone();
+        status.input = published.lock().unwrap().input.clone();
+        status.score_refused = Some(reason.into());
+        status.results = vec![Report::failed(request, reason.into()).result];
+        *handle.published.lock().unwrap() = status;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_test_score(&mut self, reason: &str) {
+        if let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) {
+            handle.latest.score_refused = Some(reason.into());
+            if let Ok(mut published) = handle.published.lock() {
+                published.score_refused = Some(reason.into());
+            }
+        }
+    }
+
+    /// End a session that is still running scripts of a kind that has just
+    /// been taken back.
+    pub(crate) fn end_revoked(&mut self, revoked: [bool; 2]) -> bool {
+        let uses = (self.server.as_ref())
+            .and_then(|run| run.launcher.as_ref())
+            .is_some_and(|handle| {
+                !handle.ran.load(Ordering::Acquire)
+                    && (revoked.iter().zip(handle.runs)).any(|(&gone, runs)| gone && runs)
+            });
+        if uses {
+            self.stop();
+            self.fail(crate::script_permission::REVOKED.into());
+        }
+        uses
     }
 
     pub(crate) fn clips_active(&self) -> bool {
@@ -658,6 +805,10 @@ impl Player {
     pub(crate) fn clips_status(&self) -> Option<&LauncherStatus> {
         let status = &self.server.as_ref()?.launcher.as_ref()?.latest;
         (!status.ordinary).then_some(status)
+    }
+
+    pub(in crate::engine) fn audition_transport(&self) -> Option<&blue_data::project::Transport> {
+        Some(&self.server.as_ref()?.audition.as_ref()?.transport)
     }
 
     pub(crate) fn shared_score_beat(&self) -> Option<f64> {
@@ -715,13 +866,22 @@ impl Player {
             document,
             directory: cwd.map(Path::to_owned),
             host,
+            for_play: false,
             ordinary: Some(ordinary),
             log: self.log.clone(),
             #[cfg(test)]
             capture_path: self.test_capture_path.clone(),
         };
+        let compiled = Compiled::new(
+            startup.document.document_id(),
+            &startup.document.history_state(),
+            cwd,
+        );
+        let transport = startup.document.clone();
         match startup.start(LauncherCommand::PlayScore, self.generation.clone()) {
             Ok((run, _)) => {
+                self.compiled = Some(compiled);
+                self.keep_transport(&transport);
                 self.server = Some(run);
                 self.live = live;
                 self.monitor_run(cx);
@@ -784,7 +944,16 @@ impl Startup {
         first: LauncherCommand,
         generation: Arc<Mutex<()>>,
     ) -> std::io::Result<(Run, u64)> {
-        let (handle, pending, first_id) = channel(&self.document, first);
+        let (mut handle, pending, first_id) = channel(&self.document, first);
+        let needs = crate::script_permission::restart_needs(&self.document);
+        handle.runs = ScriptKind::ALL.map(|kind| {
+            needs.get(kind).is_some()
+                && match kind {
+                    ScriptKind::Java => self.host.java.is_some(),
+                    ScriptKind::JavaScript => self.host.javascript,
+                }
+        });
+        let ran = handle.ran.clone();
         let run = handle.latest.run;
         let published = handle.published.clone();
         let hand_over = HandOver {
@@ -815,7 +984,14 @@ impl Startup {
         };
         let worker = spawn_worker("blue-clip-launcher", generation, move || {
             self.perform(
-                run, pending, published, hand_over, compiling, token, pause_rx, monitor,
+                run,
+                pending,
+                published,
+                hand_over,
+                (compiling, ran),
+                token,
+                pause_rx,
+                monitor,
             )
         })?;
         Ok((
@@ -840,7 +1016,7 @@ impl Startup {
         pending: Receiver<Job>,
         published: Arc<Mutex<LauncherStatus>>,
         hand_over: HandOver,
-        compiling: Arc<AtomicBool>,
+        (compiling, ran): (Arc<AtomicBool>, Arc<AtomicBool>),
         token: Arc<AtomicBool>,
         pause: Option<super::PauseEndpoint>,
         observation: Arc<Mutex<Observation>>,
@@ -858,6 +1034,7 @@ impl Startup {
             let mut options = self.host.clone();
             options.cancelled = token.clone();
             let clips = blue_host::prepare_clips(&self.document, self.metering, &options);
+            ran.store(true, Ordering::Release);
             if clips.is_err()
                 && published
                     .lock()
@@ -940,7 +1117,7 @@ impl Startup {
                             }),
                         ),
                         configure(),
-                        run,
+                        (run, self.for_play),
                         &pending,
                         &published,
                         &token,
@@ -1006,6 +1183,16 @@ impl Startup {
                     Performer::new(port)
                 };
                 let mut failed = FailedEffects::default();
+                let mut reports = VecDeque::new();
+                let unshared = match &clips {
+                    Err(reason) if self.document.has_launch_items() => {
+                        format!("Clips are unavailable. {reason}")
+                    }
+                    _ => "The Score cannot share Project Audio.".into(),
+                };
+                if self.for_play {
+                    refuse_score(&published, &unshared)?;
+                }
                 while !token.load(Ordering::Acquire) {
                     let mut state = session.state().map_err(|e| e.to_string())?;
                     if failed.observe(&state.output)
@@ -1028,23 +1215,26 @@ impl Startup {
                         delivery.flush(plan, queue, &mut session, &self.log)?;
                     }
                     input.pump(&mut session, &self.log)?;
-                    if let Ok(Job {
-                        observed_run: 0,
-                        command: LauncherCommand::YieldAudition { token, reply },
-                        ..
-                    }) = pending.try_recv()
-                    {
-                        if !token.load(Ordering::Acquire)
-                            && live_delivery
-                                .as_ref()
-                                .is_none_or(|(_, queue, _)| !queue.has_pending())
-                            && input.suspend_if_idle()
-                        {
-                            drop(session);
-                            let _ = reply.try_send(true);
-                            return Ok(());
+                    match pending.try_recv() {
+                        Ok(Job {
+                            command: LauncherCommand::YieldAudition { token, reply },
+                            ..
+                        }) => {
+                            if !token.load(Ordering::Acquire)
+                                && live_delivery
+                                    .as_ref()
+                                    .is_none_or(|(_, queue, _)| !queue.has_pending())
+                                && input.suspend_if_idle()
+                            {
+                                drop(session);
+                                let _ = reply.try_send(true);
+                                return Ok(());
+                            }
+                            let _ = reply.try_send(false);
                         }
-                        let _ = reply.try_send(false);
+                        // There is no Clip transport to take anything else.
+                        Ok(job) => refuse_job(&published, &mut reports, job, &unshared)?,
+                        Err(_) => {}
                     }
                     thread::park_timeout(Duration::from_millis(8));
                 }
@@ -1089,7 +1279,7 @@ impl Startup {
                     }),
                 ),
                 config,
-                run,
+                (run, self.for_play),
                 &pending,
                 &published,
                 &token,
@@ -1116,6 +1306,21 @@ impl Startup {
                     .map_err(|_| "Playback observation failed")?
                     .meters = Metering::active(ordinary.meters.clone());
                 ordinary.perform(token, pause, observation)
+            }
+            // Stay until Play has been moved elsewhere, answering meanwhile.
+            (Err(LauncherError::Unavailable(reason)), None) if self.for_play => {
+                refuse_score(&published, &reason).map_err(LauncherError::message)?;
+                compiling.store(false, Ordering::Release);
+                let mut reports = VecDeque::new();
+                while !token.load(Ordering::Acquire) {
+                    match pending.try_recv() {
+                        Ok(job) => refuse_job(&published, &mut reports, job, &reason)
+                            .map_err(LauncherError::message)?,
+                        Err(TryRecvError::Disconnected) => break,
+                        Err(TryRecvError::Empty) => thread::park_timeout(Duration::from_millis(16)),
+                    }
+                }
+                Ok(())
             }
             (Err(error), _) => Err(error.message()),
         }
@@ -1246,6 +1451,11 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
         run: next_run(),
         state: None,
         bindings: Arc::from([]),
+        tracks: document.clips_snapshot().ok().map(|snapshot| {
+            (snapshot.tracks.into_iter())
+                .map(|track| (track.group_id, track.track_id))
+                .collect()
+        }),
         results: vec![],
         ordinary: false,
         supports_shared_audition: false,
@@ -1253,6 +1463,7 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
         startup_instruments: Arc::from([]),
         score_clock: None,
         score_end: None,
+        score_refused: None,
     };
     let (requests, worker) = sync_channel(REQUESTS);
     // A fresh queue always accepts its first command.
@@ -1275,7 +1486,10 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             started: document.revision(),
             transport_request: None,
             park_after_request: false,
+            for_play: None,
             left_out: None,
+            runs: [false; 2],
+            ran: Arc::default(),
         },
         worker,
         first_id,
@@ -1363,7 +1577,7 @@ type Performance = (
 fn perform(
     (score, saved_loop, mut meters, controls): Performance,
     config: EngineConfig,
-    run: u64,
+    (run, for_play): (u64, bool),
     pending: &Receiver<Job>,
     published: &Mutex<LauncherStatus>,
     cancelled: &AtomicBool,
@@ -1387,6 +1601,9 @@ fn perform(
         .collect();
     status.startup_instruments = startup_instruments(&score.startup.csd_text).into();
     status.score_end = (!score.events.is_empty()).then_some(score.end_beat);
+    let no_score = (for_play && score.events.is_empty())
+        .then_some("There are no eligible Score events for shared playback.");
+    status.score_refused = no_score.map(str::to_owned);
     status.score_clock = score
         .tempo
         .first()
@@ -1560,6 +1777,12 @@ fn perform(
                 if initial && matches!(job.command, LauncherCommand::Power) {
                     continue;
                 }
+                if matches!(job.command, LauncherCommand::PlayScore)
+                    && let Some(reason) = no_score
+                {
+                    push_report(&mut reports, Report::failed(job.id, reason.into()))?;
+                    continue;
+                }
                 if initial {
                     score_first = matches!(job.command, LauncherCommand::PlayScore);
                 }
@@ -1603,6 +1826,35 @@ fn perform(
         }
     }
     // Session drop joins and reaps the performer before releasing generation.
+    Ok(())
+}
+
+fn refuse_score(published: &Mutex<LauncherStatus>, reason: &str) -> Result<(), LauncherError> {
+    let mut status = published.lock().map_err(|_| "Clip observation failed")?;
+    status.score_refused = Some(reason.to_owned());
+    Ok(())
+}
+
+/// Answer a job that this session cannot carry out.
+fn refuse_job(
+    published: &Mutex<LauncherStatus>,
+    reports: &mut VecDeque<Report>,
+    job: Job,
+    reason: &str,
+) -> Result<(), LauncherError> {
+    let report = match job.command {
+        // Input is already powered.
+        LauncherCommand::Power => Report::applied(job.id),
+        _ if job.recall.as_ref().is_some_and(|recall| !recall.send()) => {
+            let mut report = Report::applied(job.id);
+            report.result.code = ClipResultCode::Cancelled;
+            report
+        }
+        _ => Report::failed(job.id, reason.to_owned()),
+    };
+    push_report(reports, report)?;
+    let mut status = published.lock().map_err(|_| "Clip observation failed")?;
+    status.results = reports.iter().map(|entry| entry.result.clone()).collect();
     Ok(())
 }
 
@@ -1790,7 +2042,9 @@ fn submit(
             .iter()
             .find(|binding| binding.clip_id == id)
             .ok_or_else(|| {
-                DeliveryError::InvalidInput(format!("Clip {id} is unavailable in this graph."))
+                DeliveryError::InvalidInput(format!(
+                    "Clip {id} is unavailable in this performance. Play again to hear it."
+                ))
             })
     };
     match command {
@@ -1879,6 +2133,8 @@ pub(super) fn test_handle(
     let _ = rx.try_recv();
     let guard = Performer::new(handle.latest.input.clone());
     handle.latest.powered = true;
+    // It has compiled its session.
+    handle.compiling.store(false, Ordering::Release);
     handle.latest.supports_shared_audition = supports_shared_audition;
     handle.latest.audition_active = audition_active;
     handle.latest.startup_instruments = startup_instruments.into();
@@ -1934,6 +2190,33 @@ mod tests {
         let loaded = doc.load_xml(FIXTURE, "launcher.blue", "launcher-worker");
         assert!(loaded.ok, "{loaded:?}");
         doc
+    }
+
+    #[test]
+    fn a_session_without_a_clip_transport_answers_every_job() {
+        let published = Mutex::new(channel(&document(), LauncherCommand::Power).0.latest);
+        let mut reports = VecDeque::new();
+        let jobs = [launch(), LauncherCommand::PlayScore, LauncherCommand::Power];
+        for (id, command) in (1..).zip(jobs) {
+            let job = Job {
+                recall: None,
+                id,
+                observed_run: 0,
+                command,
+            };
+            refuse_job(&published, &mut reports, job, "No Clips.").unwrap();
+        }
+        let results = published.lock().unwrap().results.clone();
+        let codes: Vec<_> = results.iter().map(|r| (r.request, r.code)).collect();
+        assert_eq!(
+            codes,
+            [
+                (1, ClipResultCode::Rejected),
+                (2, ClipResultCode::Rejected),
+                (3, ClipResultCode::Applied),
+            ]
+        );
+        assert_eq!(results[0].message.as_deref(), Some("No Clips."));
     }
 
     fn launch() -> LauncherCommand {
@@ -2537,6 +2820,7 @@ mod tests {
         };
         let start = |doc: ProjectDocument, javascript| {
             let startup = Startup {
+                for_play: false,
                 runtime: Runtime::default(),
                 document: doc,
                 directory: None,
@@ -2627,7 +2911,7 @@ mod tests {
     }
 
     #[test]
-    fn a_control_edit_still_cancels_a_preparation_for_an_older_revision() {
+    fn an_edit_leaves_a_preparation_to_finish() {
         let mut doc = document();
         let mut player = Player::default();
         let token = player.prepare();
@@ -2639,7 +2923,7 @@ mod tests {
             .unwrap()
             .unwrap();
         player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
-        assert!(token.load(Ordering::Acquire) && !player.active());
+        assert!(!token.load(Ordering::Acquire) && player.preparing());
     }
 
     #[test]
@@ -2750,6 +3034,7 @@ mod tests {
         let mut doc = ProjectDocument::default();
         assert!(doc.load_xml(&xml, "mix.blue", "powered-meters").ok);
         let startup = Startup {
+            for_play: false,
             host: Default::default(),
             runtime: Runtime::default(),
             metering: crate::project::metering_requested(&doc),
@@ -2870,8 +3155,10 @@ mod tests {
         player.score = Some(crate::engine::ScorePass {
             token: Arc::default(),
             gate: None,
-            edited: None,
-            audible: false,
+            edited: false,
+            heard: None,
+            repaired: false,
+            notice: None,
         });
         player.server = Some(Run {
             schedule: None,
@@ -2921,7 +3208,7 @@ mod tests {
             perform(
                 (score, None, None, None),
                 config,
-                run,
+                (run, false),
                 &pending,
                 &published,
                 &cancelled,
@@ -3004,6 +3291,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let log = Log::default();
             let startup = Startup {
+                for_play: false,
                 host: Default::default(),
                 runtime: Runtime::default(),
                 document: doc,
@@ -3071,6 +3359,7 @@ mod tests {
             capture_path: Some(path.clone()),
         };
         let startup = Startup {
+            for_play: false,
             host: Default::default(),
             runtime: Runtime::default(),
             document: doc,

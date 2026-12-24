@@ -31,6 +31,16 @@ impl LogTail {
         self.changed = true;
     }
 
+    /// Withdraw the notice in view if it begins with `notice`.
+    pub(super) fn retract(&mut self, notice: &str) -> bool {
+        let shown = (self.notice.as_deref()).is_some_and(|shown| shown.starts_with(notice));
+        if shown {
+            self.notice = None;
+            self.changed = true;
+        }
+        shown
+    }
+
     pub(super) fn shown(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -182,4 +192,17 @@ pub(super) fn meter_pipe() -> io::Result<(Stream, Stdio)> {
 pub(super) fn meter_pipe() -> io::Result<(io::PipeReader, Stdio)> {
     let (reader, writer) = io::pipe()?;
     Ok((reader, writer.into()))
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::LogTail;
+
+    #[test]
+    fn a_notice_that_goes_on_to_give_its_reason_is_withdrawn() {
+        let mut log = LogTail::default();
+        log.notice("Heard on the next Play. A send was added.".into());
+        assert!(!log.retract("Something else."));
+        assert!(log.retract("Heard on the next Play."));
+    }
 }

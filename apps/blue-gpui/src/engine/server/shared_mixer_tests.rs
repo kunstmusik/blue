@@ -328,10 +328,11 @@ fn control_edits_and_note_moves_keep_one_revision_and_one_order() {
     );
 
     // A dormant grid edit writes nothing and keeps both revisions current.
+    // An empty scene makes no sound.
     let patch = run.doc.clips_patch(ClipsEdit::CreateScene {});
     let change = run.doc.submit(ProjectOperation::Clips(patch));
     let change = change.unwrap().unwrap();
-    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Clips));
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Stored));
     run.reconcile(&change);
     assert!(run.drain(&mut delivery).is_empty());
     let after = move_note(&mut run.doc, 13.);

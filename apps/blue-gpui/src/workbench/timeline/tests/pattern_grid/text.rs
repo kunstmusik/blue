@@ -21,7 +21,7 @@ fn row_name_and_multiline_score_save_once_and_preserve_history(cx: &mut TestAppC
     assert_eq!(named.revision, original.revision + 1);
     assert_eq!(cx.read(csd), initial);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     replace_field(&mut view, SCORE, "i1 0 0.25 247 0.1");
     view.simulate_keystrokes("enter");
     view.simulate_input("i1 0.125 0.125 440 0.1");

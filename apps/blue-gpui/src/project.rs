@@ -6,6 +6,8 @@ pub(crate) use inspection::{
 };
 mod media;
 pub(crate) use media::WaveformPreview;
+#[cfg(test)]
+mod keeps_playing_tests;
 mod playback;
 mod session;
 pub(crate) use playback::{
@@ -130,6 +132,10 @@ pub struct ProjectEditor {
     revision: u64,
     // Last document revision that changed the project UDO list, including replay.
     pub(crate) opcode_revision: u32,
+    /// The last command repaired media in place.
+    media_repaired: bool,
+    /// How often the user has taken each script permission back.
+    revocations: [u32; 2],
 }
 
 impl ProjectEditor {
@@ -155,6 +161,8 @@ impl ProjectEditor {
             prompt_epoch: None,
             revision: 0,
             opcode_revision: 0,
+            media_repaired: false,
+            revocations: [0; 2],
         }
     }
 
@@ -323,6 +331,22 @@ impl ProjectEditor {
 
     pub(crate) fn withdraw(&mut self, kind: ScriptKind) {
         self.session.withdraw(kind);
+    }
+
+    /// The user takes a permission back. Unlike a changed script, which only
+    /// ends the grant, this also ends what is being prepared with it.
+    pub(crate) fn revoke(&mut self, kind: ScriptKind) {
+        self.withdraw(kind);
+        self.revocations[kind as usize] += 1;
+    }
+
+    /// Whether the last command repaired media under an unchanged revision.
+    pub(crate) fn take_media_repaired(&mut self) -> bool {
+        std::mem::take(&mut self.media_repaired)
+    }
+
+    pub(crate) fn revocations(&self) -> [u32; 2] {
+        self.revocations
     }
 
     pub(crate) fn launch_jar(&self) -> Option<&Path> {
@@ -521,6 +545,7 @@ impl ProjectEditor {
             return false;
         }
         self.revision += 1;
+        self.media_repaired = false;
         if matches!(cmd, Command::Discard) {
             self.reset_draft(window, cx);
             return false;
@@ -725,7 +750,14 @@ impl ProjectEditor {
         // An explicit same-path repair may replace bytes outside the document.
         // Revoke any pending render even though the XML revision did not move.
         if !changed && media_paths.is_some() {
-            reconcile(cx, None);
+            // A running pass keeps the media it opened. History sees no
+            // change, so say that the next one will differ.
+            self.media_repaired = true;
+            let document = self.history().map(|history| history.document());
+            reconcile(
+                cx,
+                document.map(|d| (d, blue_data::project::LiveEdit::Compiled)),
+            );
             self.generated(None);
             cx.notify();
         }

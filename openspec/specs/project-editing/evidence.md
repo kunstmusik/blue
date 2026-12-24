@@ -708,3 +708,7 @@ A new project has Electron's fixed Mixer defaults: panning on, a pan law of -3 d
 `add-track-instrument-menu` adds `NewInstrument` and `ClearInstrument` to the layer edits and lets every instrument edit address an Orchestra assignment or a Track. [Site resolution](../../../rust/crates/blue-data/src/project/instrument/editing/site.rs) is shared by the text, UDO, BlueSynthBuilder and BlueX7 edits. [Track tests](../../../rust/crates/blue-data/tests/track_instrument_editing.rs) cover exact undo and redo, identities, save and reload, and a Layers parity case compares create, clear and edit with live Electron.
 
 Setting, clearing or removing an instrument is refused only if known code would call a UDO that no longer exists or whose remaining definition has other argument types. The message names the UDO and the caller. Script instruments no longer block an unrelated edit. Electron makes the edit without a check.
+
+## Edits that make no sound
+
+`keep-playing-through-every-edit` classifies every operation for a running pass. [silent.rs](../../../rust/crates/blue-data/src/project/operation/silent.rs) lists the edits that change no sound, such as names, colors, heights, markers and comments, with no wildcard, so a new edit has to be placed. Undo and redo use the class of the command, except where they bring back a clip or stop. All other edits are taken live or wait for the next Play. The desktop behavior is in the [workbench evidence](../desktop-workbench/evidence.md#playback-continues-through-every-edit).

@@ -34,7 +34,7 @@ fn testing_pending_generic_score_leaves_history_and_player_alone(cx: &mut TestAp
             shell
                 .player
                 .clone()
-                .update(cx, |player, _| player.prepare()),
+                .update(cx, |player, _| player.watch_edits()),
         )
     });
     let before = cx.read(|cx| {
@@ -298,7 +298,7 @@ fn script_test_retires_previous_draft_and_does_not_commit_current_draft(cx: &mut
     let (old_job, old) = begin_script_test(&mut view, &shell);
     assert!(old_job.draft.is_none());
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let run = view.update(|_, cx| player.update(cx, |player, _| player.prepare()));
+    let run = view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()));
 
     click(&mut view, "sound-object-script");
     view.simulate_keystrokes(if cfg!(target_os = "macos") {

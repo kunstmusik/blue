@@ -369,7 +369,7 @@ fn a_note_move_uses_the_roll_scale_and_publishes_once(cx: &mut TestAppContext) {
         px(72.)
     );
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     let to = drag(&mut view, &roll);
     assert!(!token.load(Ordering::Acquire));
     assert_eq!(cx.read(bound), original);
@@ -683,7 +683,7 @@ fn resizing_both_edges_tracks_cursor_preview_save_history_branching_and_failed_p
 
     // First trim: preview at -128px (duration 2), release at -64px (duration 3).
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     let preview_at = edge_drag(&mut view, &roll, 0, false, -128.);
     assert_eq!(
         cx.read(|cx| roll.read(cx).cursor_style()),
@@ -736,7 +736,7 @@ fn resizing_both_edges_tracks_cursor_preview_save_history_branching_and_failed_p
     assert_eq!(reopened_first.csd(), Some(first_csd.clone()));
 
     // Second trim: left edge dragged +64px from (0, 3) to (1, 2).
-    let token2 = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token2 = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     let left_to = edge_drag(&mut view, &roll, 0, true, 64.);
     assert_eq!(cx.read(|cx| roll.read(cx).preview_note(0)), Some((1., 2.)));
     assert!(!token2.load(Ordering::Acquire));

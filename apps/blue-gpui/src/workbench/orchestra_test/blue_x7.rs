@@ -232,7 +232,7 @@ fn blue_x7_voice_edits_reach_the_playing_performance_as_single_batches(cx: &mut 
     let reset = sent(&mut view).unwrap();
     assert_eq!((reset.len(), reset[0].len()), (1, 2), "{reset:?}");
 
-    // Compiled text cannot change under a performance.
+    // Compiled text waits for the next Play, and the pass plays on.
     click(&mut view, "tab-csound");
     view.update(|window, cx| {
         let input = project
@@ -245,5 +245,5 @@ fn blue_x7_voice_edits_reach_the_playing_performance_as_single_batches(cx: &mut 
         });
     });
     view.dispatch_action(crate::SaveProject);
-    assert_eq!(sent(&mut view), None);
+    assert_eq!(sent(&mut view), Some(vec![]));
 }

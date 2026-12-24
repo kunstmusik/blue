@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
 
 mod live;
+mod silent;
 pub use live::LiveEdit;
 
 // Reject positional arrays even for fields that Serde would normally
@@ -543,6 +544,13 @@ impl ProjectDocument {
         let candidate = travel
             .is_none()
             .then(|| operation.live_edit_candidate(self));
+        // Clearing is silent, but undoing it is not: the clip comes back.
+        let (restores_launch, only_removes) = match &operation {
+            UndoOperation::Clips(ClipsAction::Restore(restore)) => {
+                (restore.restores_launch(), restore.only_removes())
+            }
+            _ => (false, false),
+        };
         let kind = match &mut operation {
             UndoOperation::Text { target, edit } => self.swap_text(
                 target.as_deref(),
@@ -620,7 +628,23 @@ impl ProjectDocument {
             }
         }
 
+        let stored = match travel {
+            Some(record) => {
+                only_removes || record.live_edit == Some(LiveEdit::Stored) && !restores_launch
+            }
+            None => matches!(
+                candidate,
+                Some(live::Candidate::Classified(LiveEdit::Stored))
+            ),
+        };
         let live_edit = match &kind {
+            // Nothing to hear, whatever the operation changed.
+            _ if stored => Some(LiveEdit::Stored),
+            ChangeKind::Text {
+                title: true,
+                score: false,
+                instrument: false,
+            } => Some(LiveEdit::Stored),
             // The editor captures all text fields, even when unchanged.
             // Only the validated difference may classify a body-only edit.
             ChangeKind::Text { title: true, .. } | ChangeKind::Text { score: true, .. } => None,

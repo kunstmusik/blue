@@ -53,7 +53,7 @@ fn numeric_field_arrows_settle_a_pending_name_before_stepping(cx: &mut TestAppCo
     open_fields(&mut view);
     let original = view.read(|cx| binding(&project, cx));
     let player = view.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     replace_field(&mut view, NAME, "volume");
     increase(&mut view);
 

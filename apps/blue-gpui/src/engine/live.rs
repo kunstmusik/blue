@@ -39,23 +39,25 @@ const UNCONFIRMED: &str = "The change was sent to the running pass. If the engin
 const MACHINE_DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play. Apply to Audio in the Machine editor sends instrument changes now.";
 const SILENT_CURVE: &str = "The curve isn't playing, so this knob change isn't heard.";
 
-/// Edits that set an existing value or switch. They never stop playback.
-pub(super) fn is_control(kind: LiveEdit) -> bool {
+/// Whether part of an edit can only be heard on the next Play.
+/// Whether controls that start behind an edit of this kind still deliver it.
+fn handed_over(kind: LiveEdit) -> bool {
     matches!(
         kind,
-        LiveEdit::Manual
-            | LiveEdit::Compiled
+        LiveEdit::Preference
+            | LiveEdit::Manual
             | LiveEdit::Gates
-            | LiveEdit::Bypass
-            | LiveEdit::Stored
             | LiveEdit::MixerSendAmount
             | LiveEdit::MixerSendEnabled
             | LiveEdit::Automation
-            | LiveEdit::Mixed { .. }
+            | LiveEdit::Mixed {
+                structural: false,
+                routes: false,
+                effects: false,
+            }
     )
 }
 
-/// Whether part of an edit can only be heard on the next Play.
 fn needs_replay(kind: LiveEdit) -> bool {
     matches!(
         kind,
@@ -65,11 +67,6 @@ fn needs_replay(kind: LiveEdit) -> bool {
                 ..
             }
     )
-}
-
-/// Edits that no pass may end over.
-fn keeps_playing(kind: LiveEdit) -> bool {
-    is_control(kind) || matches!(kind, LiveEdit::MixerEffects | LiveEdit::MixerRouting)
 }
 
 /// Engine-sized write batches. One owner's values share a batch when they
@@ -287,21 +284,31 @@ impl Live {
         self.queue.clone()
     }
 
-    /// A control or Mixer edit that the pass cannot take stays in the project
-    /// with a notice. Only other edits report an error, which ends the pass.
-    fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
-        let result = match self.try_commit(doc, kind) {
-            Err(reason) if keeps_playing(kind) || kind == LiveEdit::ManagedInput => {
-                self.defer(doc, &reason);
-                Ok(())
-            }
-            result => result,
-        };
+    /// Whatever the pass cannot take stays in the project with a notice.
+    /// Returns whether this edit raised one.
+    fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> bool {
+        let mut earlier = self.queue.lock().notice.take();
+        if let Err(reason) = self.try_commit(doc, kind) {
+            self.defer(doc, &reason);
+        }
         let mut desired = self.queue.lock();
+        // Undone back to what was compiled, nothing waits any more.
+        // Some deferred notices go on to give their reason.
+        let deferred = |notice: &str| notice.starts_with(DEFERRED);
+        if desired.notice.as_deref().is_some_and(deferred) && self.plan.compiled_from(doc) {
+            desired.notice = None;
+        }
+        if earlier.as_deref().is_some_and(deferred) && self.plan.compiled_from(doc) {
+            earlier = None;
+        }
+        let waits = desired.notice.is_some();
+        if !waits {
+            desired.notice = earlier;
+        }
         if desired.notice.is_some() {
             desired.waits = doc.revision();
         }
-        result
+        waits
     }
 
     fn project(
@@ -363,9 +370,6 @@ impl Live {
         // What this edit changed decides the notice and the automation group.
         // What is written follows from all that the pass still lacks.
         let change = self.state.update_to(&next).map_err(|e| e.to_string())?;
-        if kind == LiveEdit::Clips && (!change.values.is_empty() || change.gates.is_some()) {
-            return Err("The edit exceeds the live control scope.".into());
-        }
         let owners = self
             .state
             .changed_automation_ids(&next)
@@ -406,13 +410,8 @@ impl Live {
             .and_then(|layout| mixer::routes(layout, doc));
         let rack = mixer::rack(doc);
         let mut desired = self.queue.lock();
-        if desired.epoch != self.epoch && kind != LiveEdit::Clips {
-            if !is_control(kind) && kind != LiveEdit::ManagedInput {
-                return Err("The previous loop pass ended.".into());
-            }
-            // The next pass takes the same queue.
-            self.epoch = desired.epoch;
-        }
+        // The next loop pass takes the same queue.
+        self.epoch = desired.epoch;
         let mut edits = Vec::new();
         // Presentation-only edits advance the document fence, but can
         // never leave a pass waiting for an audio receipt.
@@ -435,7 +434,11 @@ impl Live {
         desired.changed |= desired.preview.take().is_some();
         if kind == LiveEdit::Compiled && offers {
             desired.notice = Some(MACHINE_DEFERRED.into());
-        } else if needs_replay(kind) || change.deferred.is_some() || left_out {
+        } else if needs_replay(kind)
+            || kind == LiveEdit::Clips && self.live_input
+            || change.deferred.is_some()
+            || left_out
+        {
             desired.notice = Some(DEFERRED.into());
         }
         // Without an admitted route owner its parts wait.
@@ -622,127 +625,56 @@ impl Player {
         })
     }
 
-    /// A tool's edit. It is heard where the pass can take it. Otherwise the
-    /// pass plays on, the change waits for the next Play and this returns the
-    /// notice saying so. It never stops playback.
-    pub(crate) fn reconcile_keeping(
+    /// Bring a pass in step with an edit, undo or redo. No edit stops one:
+    /// what it cannot take is saved, heard at the next Play and told once,
+    /// and this returns that notice. Only `None` stops playback.
+    pub(crate) fn reconcile(
         &mut self,
         edit: Option<(&ProjectDocument, LiveEdit)>,
     ) -> Option<&'static str> {
-        // A Score being prepared is told when it has started.
-        if self.keeps_tool_edits() {
-            let audible = edit.is_some_and(|(_, kind)| kind != LiveEdit::Stored);
-            if audible {
-                self.defer_audible_edit();
-            }
+        let Some((document, kind)) = edit else {
+            self.stop();
+            return None;
+        };
+        // A Score being prepared takes it once it has started.
+        if self.keeps_edits() {
+            self.keep_edit(kind);
+            let audible = !matches!(
+                kind,
+                LiveEdit::Stored | LiveEdit::Preference | LiveEdit::ManagedInput | LiveEdit::Clips
+            );
             return audible.then_some(DEFERRED);
         }
-        // A schedule can refuse a new body: without a live Orchestra, or with
-        // too many edits waiting.
-        if let Some((document, LiveEdit::Orchestra)) = edit
-            && !self.clips_active()
-            && self.schedule_accepts(document)
-            && matches!(
-                self.submit_scheduled_edit(document, LiveEdit::Orchestra),
-                Some(Ok(()))
-            )
-        {
-            return Some(UNCONFIRMED);
-        }
-        let (document, kind) = edit?;
-        if is_control(kind) {
-            self.reconcile(edit);
-            // A compiled edit waits, so the tool's answer says so too.
-            return (needs_replay(kind) && (self.active() || self.live.is_some()))
-                .then_some(DEFERRED);
-        }
-        self.follow_deferred(document);
-        (self.active() || self.live.is_some()).then_some(DEFERRED)
-    }
-
-    /// Keep the pass in step with names and notes, which make no sound.
-    pub(super) fn follow_silent(&mut self, document: &ProjectDocument) {
-        if let Some(run) = &self.server {
-            run.catch_up(document);
-        }
-        self.reconcile(Some((document, LiveEdit::Stored)));
-    }
-
-    /// Keep the pass in step with a project that it cannot take in full.
-    pub(super) fn follow_deferred(&mut self, document: &ProjectDocument) {
-        if let Some(run) = &self.server {
-            run.catch_up(document);
-        }
-        self.reconcile(Some((document, LiveEdit::Compiled)));
-        self.note_deferred();
-    }
-
-    pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {
         if self.live.is_none() {
             self.adopt_live_input();
         }
-        if let Some((doc, kind @ (LiveEdit::ManagedInput | LiveEdit::Preference))) = edit
-            && self.accept_input_revision(doc, kind)
+        if matches!(kind, LiveEdit::ManagedInput | LiveEdit::Preference)
+            && self.accept_input_revision(document, kind)
         {
             if let Some(live) = self.live.as_mut()
                 && live.live_input
             {
-                live.advance(doc);
+                live.advance(document);
             }
-            return;
+            return None;
         }
         // Without a powered input a saved preference is an edit no pass hears.
-        let edit = edit.map(|(document, kind)| match kind {
-            LiveEdit::Preference => (document, LiveEdit::Stored),
-            kind => (document, kind),
-        });
-        if let Some((document, kind)) = edit
-            && keeps_playing(kind)
-        {
-            self.apply_control_edit(document, kind);
-            return;
-        }
-        if self.clips_active() {
-            // The launcher owns one compiled graph at the captured revision.
-            // A structural edit invalidates queued commands and native replies.
-            self.stop();
-            return;
-        }
-        if let Some((document, LiveEdit::Clips)) = edit
-            && self.live.is_none()
-            && self
-                .server
-                .as_ref()
-                .is_some_and(|run| run.observe_grid(document))
-        {
-            return;
-        }
-        if let Some((document, kind @ (LiveEdit::ScheduledNoteMove | LiveEdit::Orchestra))) = edit {
-            self.request_scheduled_edit(document, kind);
-            return;
-        }
-        if let Some((document, kind)) = edit
-            && let Some(live) = self.live.as_mut()
-            && (self.position.is_some() || kind == LiveEdit::Clips)
-        {
-            match live.commit(document, kind) {
-                Ok(()) => {
-                    // A shared schedule shares this history's revisions.
-                    if let Some(run) = &self.server {
-                        run.observe_grid(document);
-                    }
-                    return;
-                }
-                Err(reason) => {
-                    self.stop();
-                    self.fail(format!(
-                        "{reason} Play again to hear the committed project."
-                    ));
-                    return;
-                }
+        let mut kind = match kind {
+            LiveEdit::Preference => LiveEdit::Stored,
+            kind => kind,
+        };
+        // A sounding schedule takes a moved note or a new body itself. It can
+        // refuse: without a live Orchestra, or with too many edits waiting.
+        if matches!(kind, LiveEdit::ScheduledNoteMove | LiveEdit::Orchestra) {
+            if !self.clips_active()
+                && (kind != LiveEdit::Orchestra || self.schedule_accepts(document))
+                && matches!(self.submit_scheduled_edit(document, kind), Some(Ok(())))
+            {
+                return Some(UNCONFIRMED);
             }
+            kind = LiveEdit::Compiled;
         }
-        self.stop();
+        self.apply_edit(document, kind)
     }
 
     /// Project Audio compiles while edits continue. Its pass starts behind
@@ -760,49 +692,81 @@ impl Player {
         self.live = Some(live);
     }
 
-    /// Controls never stop a performance. What the pass cannot take is
-    /// reported and heard on the next Play.
-    fn apply_control_edit(&mut self, document: &ProjectDocument, kind: LiveEdit) {
-        // A compile still being prepared for an older revision is cancelled.
-        if self.pending.is_some()
-            || (self.live.is_none() && self.server.is_none() && self.run.is_none())
-        {
-            self.stop();
-            return;
+    fn apply_edit(&mut self, document: &ProjectDocument, kind: LiveEdit) -> Option<&'static str> {
+        #[cfg(test)]
+        if let Some(watch) = &self.test_watch {
+            watch.store(true, Ordering::Release);
+        }
+        if self.live.is_none() && self.server.is_none() && self.run.is_none() {
+            return None;
         }
         let clips = self.clips_status().map(|status| {
             (
                 status.document == document.document_id(),
-                status.input.ready() && status.revision.checked_add(1) == Some(document.revision()),
+                status.input.ready() && status.revision < document.revision(),
             )
         });
+        // Dormant clips are no part of a Score pass.
+        let kind = match kind {
+            LiveEdit::Clips if clips.is_none() => LiveEdit::Stored,
+            kind => kind,
+        };
         // A pass still compiling takes the edit when it is ready.
         let held = self.live.is_none() && self.holds_live_edits();
+        let current = self.settle_compiled(document);
+        if current {
+            self.retract_deferred();
+        }
+        let inaudible = matches!(kind, LiveEdit::Stored | LiveEdit::ManagedInput);
+        // The session compiling now may already be past what it can't be told.
+        let missed = held && !current && !inaudible && !handed_over(kind);
+        let mut waits = (needs_replay(kind) || missed) && !current;
         let written = match self.live.as_mut() {
             Some(live) => {
                 if live.plan.document != document.document_id() {
-                    return;
+                    return None;
                 }
-                // Never an error for a control edit.
-                let _ = live.commit(document, kind);
+                waits = live.commit(document, kind);
                 clips.is_none_or(|(_, ready)| live.live_input && ready)
             }
             None => false,
         };
         match clips {
-            Some((true, _)) => self.advance_live_input_revision(document, needs_replay(kind)),
-            Some((false, _)) => return,
+            Some((true, _)) => {
+                let deferred = needs_replay(kind) || missed;
+                self.advance_live_input_revision(document, (!current).then_some(deferred));
+            }
+            Some((false, _)) => return None,
             None => {}
         }
+        // A shared schedule shares this history's revisions.
         if let Some(run) = &self.server {
-            run.observe_grid(document);
+            run.catch_up(document);
         }
-        if !written && !held && kind != LiveEdit::Stored {
+        let unheard = !written && !held && !inaudible && !current;
+        if unheard {
             self.note_deferred();
+        } else if waits && !current {
+            self.mark_waiting();
+        }
+        (waits || unheard).then_some(DEFERRED)
+    }
+
+    /// Nothing waits any more, so a notice that still says so goes.
+    fn retract_deferred(&mut self) {
+        let retracted = self
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retract(DEFERRED);
+        if retracted {
+            self.new_notice = false;
+            self.refresh_messages();
         }
     }
 
-    fn note_deferred(&mut self) {
+    pub(crate) fn note_deferred(&mut self) {
+        self.mark_waiting();
         self.log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -833,6 +797,26 @@ impl Player {
         let state = plan.live_state(doc).unwrap();
         self.live = Some(Live::new(plan, state));
         self.position = Some(0.5);
+    }
+
+    /// Drain what waits for the worker: the channels and values written, and
+    /// how many gate or route changes and curve changes.
+    #[cfg(test)]
+    pub(crate) fn take_written(&self) -> (Vec<(String, f64)>, usize, usize) {
+        let live = self.live.as_ref().expect("a writer");
+        let pending = std::mem::take(&mut live.queue.lock().pending);
+        let (mut values, mut gates, mut curves) = (Vec::new(), 0, 0);
+        for edit in pending {
+            match edit {
+                Pending::Controls(update) => {
+                    gates += usize::from(update.gates.is_some());
+                    values.extend(update.values.into_iter().map(|v| (v.channel, v.value)));
+                }
+                Pending::Routing(_) => gates += 1,
+                Pending::Automation(..) => curves += 1,
+            }
+        }
+        (values, gates, curves)
     }
 
     /// Drain the gate vectors waiting for the worker.
@@ -1467,8 +1451,7 @@ mod tests {
             .submit(ProjectOperation::Arrangement(patch))
             .unwrap()
             .unwrap();
-        live.commit(&doc, change.inverse.live_edit().unwrap())
-            .unwrap();
+        assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
 
         let mut delivery = Delivery::default();
         delivery

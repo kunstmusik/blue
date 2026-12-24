@@ -3,6 +3,7 @@ use super::{
     transport::{RuntimePauseAction, RuntimePauseOwner},
 };
 use crate::{engine::LauncherCommand, engine::OrdinaryPauseCommand, project::ProjectEditor};
+use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectOperation};
 use gpui_kit::{
     self as gpui, AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext,
     component::Root,
@@ -245,4 +246,46 @@ fn shared_audition_dispatches_in_engine_and_falls_back_when_ineligible(cx: &mut 
     );
     view.simulate_prompt_answer("Cancel");
     view.run_until_parked();
+}
+
+#[gpui::test]
+fn an_edited_project_is_not_auditioned_in_the_older_session(cx: &mut TestAppContext) {
+    let (_dir, shell, view) = open_project(cx, SCHEDULED);
+    let block = view.debug_bounds("timeline-block-0-0-0").unwrap();
+    view.simulate_click(block.center(), Modifiers::default());
+    view.run_until_parked();
+    let (player, doc) = view.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected project");
+        };
+        let doc = project.read(cx).history().unwrap().document().clone();
+        (shell.read(cx).player.clone(), doc)
+    });
+    let score = doc.prepare_scheduled_score().unwrap();
+    let (rate, ksmps) = crate::engine::parse_csd_layout(&score.startup.csd_text).unwrap();
+    let (rx, _published) = view.update(|_, cx| {
+        player.update(cx, |p, _| {
+            p.install_test_clips_launcher(&doc, true, false, rate, ksmps, score.instrument_numbers)
+        })
+    });
+    // The instrument keeps its number, so only the edit tells the two apart.
+    let voice = doc.instrument_targets().remove(0);
+    let edit = ProjectEdit {
+        instrument: Some(InstrumentEdit {
+            target: voice.id,
+            text: voice.text.unwrap().replace("p4\n", "p4 + 12\n"),
+            global_orc: voice.global_orc,
+            global_sco: voice.global_sco,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let operation = ProjectOperation::Text(doc.patch(None, edit));
+    view.update(|window, cx| {
+        assert!(shell.update(cx, |shell, cx| shell.script_edit(operation, window, cx)));
+    });
+    view.dispatch_action(crate::AuditionScoreObjects);
+    view.run_until_parked();
+    let job = rx.recv_timeout(std::time::Duration::from_secs(2));
+    assert!(!matches!(job, Ok(job) if matches!(job.0, LauncherCommand::Audition(_))));
 }

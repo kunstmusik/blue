@@ -33,7 +33,7 @@ fn moves_follow_the_same_row_through_history_and_save(cx: &mut TestAppContext) {
     let binding = |cx: &App| pattern(&project, cx);
     let initial = cx.read(binding);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     assert_eq!(cx.read(selected), Some(0));
     click(&mut view, DOWN);
     assert!(token.load(Ordering::Acquire));

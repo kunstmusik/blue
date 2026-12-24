@@ -550,6 +550,8 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
             assert!(!preview.read(cx).history().unwrap().dirty());
             shell.project_command(Command::Redo, window, cx);
             assert!(preview.read(cx).csd().is_none());
+            assert_eq!(shell.player.read(cx).status(), "Generating CSD…");
+            shell.toggle_csd(window, cx);
             assert_eq!(shell.player.read(cx).status(), "Stopped");
         });
     });
@@ -1041,10 +1043,13 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
             assert!(s.player.read(cx).active());
             s.toggle_csd(window, cx);
             assert!(!s.player.read(cx).active());
+            // An edit keeps the preparation. Only Stop ends it.
             for cmd in [Command::Apply, Command::Undo, Command::Redo] {
                 s.toggle_csd(window, cx);
                 assert!(s.player.read(cx).active());
                 s.project_command(cmd, window, cx);
+                assert!(s.player.read(cx).active());
+                s.toggle_csd(window, cx);
                 assert!(!s.player.read(cx).active());
             }
         });
@@ -1314,7 +1319,7 @@ fn revised_project_rejects_even_the_current_playback_token(cx: &mut TestAppConte
             patch.range.looping = !patch.range.looping;
             project.update(cx, |p, cx| {
                 // Leave the token current to exercise the completion's separate
-                // scope guard. Normal Workbench edits also stop the Player.
+                // scope guard.
                 assert!(p.command(
                     Command::from(blue_data::project::ProjectOperation::Transport(patch)),
                     |_| {},

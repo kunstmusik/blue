@@ -31,7 +31,7 @@ fn marquee_and_select_all_are_local_and_preserve_the_document(cx: &mut TestAppCo
     let roll = cx.read(|cx| editor(&shell, cx));
     let original = cx.read(|cx| binding(&project, cx));
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |player, _| player.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()));
     let selected = |cx: &App| roll.read(cx).selected_notes().to_vec();
     let mods = Modifiers::default();
     let from = marquee_start(&mut view, &roll);
@@ -133,7 +133,7 @@ fn moving_trimming_and_removing_selected_notes_each_publish_once(cx: &mut TestAp
     let original = cx.read(|cx| binding(&project, cx));
     let player = cx.read(|cx| shell.read(cx).player.clone());
     let prepare = |view: &mut VisualTestContext| {
-        view.update(|_, cx| player.update(cx, |player, _| player.prepare()))
+        view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()))
     };
     let selected = |cx: &App| roll.read(cx).selected_notes().to_vec();
     let bound = |cx: &App| binding(&project, cx);
@@ -238,7 +238,7 @@ fn changed_selection_cancels_a_queued_group_and_escape_cancels_marquee(cx: &mut 
         [0, 2]
     );
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |player, _| player.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()));
 
     let end = edge_drag(&mut view, &roll, 0, false, 64.);
     for index in [0, 2] {

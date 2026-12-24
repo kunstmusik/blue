@@ -141,7 +141,7 @@ fn opcodes_switch_commits_both_buffers_once_and_history_follows_the_overload(
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     workspace.edit(&mut view, BODY);
     click(&mut view, "opcode-comments-tab");

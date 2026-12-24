@@ -75,6 +75,15 @@ pub(in crate::project) struct ProjectPropertiesChange {
 }
 
 impl ProjectPropertiesChange {
+    /// Only the title, author and notes, none of which is compiled.
+    pub(in crate::project) fn is_silent(&self) -> bool {
+        let mut rest = (*self.fields).clone();
+        (rest.title, rest.author, rest.notes) = (None, None, None);
+        self.dependencies.is_none()
+            && self.geometry.is_none()
+            && rest == ProjectPropertiesEdit::default()
+    }
+
     pub(in crate::project) fn new(mut fields: Box<ProjectPropertiesEdit>) -> Self {
         let dependencies = fields.clojure_dependencies.take().map(Some);
         Self {

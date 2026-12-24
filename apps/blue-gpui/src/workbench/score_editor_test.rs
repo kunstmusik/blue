@@ -217,7 +217,7 @@ fn layer_buttons_reconcile_generation_history_and_the_saved_file(cx: &mut TestAp
     let (dir, shell, project, mut view) = setup(cx, &score, true);
     let player = cx.read(|cx| shell.read(cx).player.clone());
     let prepare = |view: &mut VisualTestContext| {
-        view.update(|_, cx| player.update(cx, |player, _| player.prepare()))
+        view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()))
     };
     let current = |cx: &gpui::App| project.read(cx).csd().unwrap();
     let dirty = |cx: &gpui::App| project.read(cx).history().unwrap().dirty();

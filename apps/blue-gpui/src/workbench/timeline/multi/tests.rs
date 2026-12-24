@@ -205,7 +205,7 @@ fn multi_line_moves_a_curve_and_shift_selected_mixed_placements_in_one_history_s
     let committed = cx.read(|cx| score(&project, cx));
     let new_points = cx.read(points);
     assert_ne!(new_points, old_points);
-    assert!(cx.read(|cx| player.read(cx).elapsed().is_none()));
+    assert_eq!(cx.read(|cx| player.read(cx).elapsed()), Some(0.5));
     assert_eq!(bounds(&mut view, CLIP).left(), mono.left() + px(100.));
     assert_eq!(bounds(&mut view, STEREO).left(), stereo.left() + px(100.));
     assert_eq!(bounds(&mut view, FIRST).left(), first.left() + px(100.));

@@ -37,7 +37,7 @@ fn scale_import_saves_and_reloads_then_reset_restores_the_canonical_default(
     let initial = cx.read(bound);
     let initial_csd = cx.read(|cx| project.read(cx).csd().unwrap());
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     click(&mut view, CHOOSE);
     assert!(!token.load(Ordering::Acquire));
     select_file(cx, &mut view, &scale);
@@ -88,7 +88,7 @@ fn cancelled_bad_or_obsolete_scale_file_preserves_playback_and_project(cx: &mut 
     let bound = |cx: &App| binding(&project, cx);
     let initial = cx.read(bound);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     click(&mut view, CHOOSE);
     cx.simulate_path_prompt_response(|_| None);
     view.run_until_parked();

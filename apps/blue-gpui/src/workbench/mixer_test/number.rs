@@ -26,7 +26,7 @@ fn precise_level_commit_cancel_invalid_and_undo_keep_the_correct_owner(cx: &mut 
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     enter_text(&mut view, "4");
     key(&mut view, "escape");

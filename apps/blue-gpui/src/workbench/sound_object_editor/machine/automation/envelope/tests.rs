@@ -6,7 +6,10 @@ use crate::{
     test_support::{SINE, open_score},
     workbench::Playback,
 };
-use blue_data::project::AutomationCurve;
+use blue_data::{
+    project::{AutomationCurve, ProjectDocument, ProjectOperation, ScoreTimingEdit},
+    time::{Curve, TempoPoint},
+};
 use gpui_kit::{
     self as gpui, App, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
     component::dock::DockPlacement, px,
@@ -42,6 +45,18 @@ outs aTone, aTone</instrumentText>
     let end = start + xml[start..].find("</soundObject>").unwrap() + "</soundObject>".len();
     xml.replace_range(start..end, &format!("{}{}", voice(0), voice(4)));
     xml
+}
+
+fn cx_project(
+    shell: &gpui::Entity<crate::workbench::Workbench>,
+    view: &mut VisualTestContext,
+) -> gpui::Entity<crate::project::ProjectEditor> {
+    view.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("Machine project");
+        };
+        project.clone()
+    })
 }
 
 fn click(view: &mut VisualTestContext, selector: &'static str) {
@@ -271,6 +286,83 @@ fn machine_cursor_follows_only_the_placement_playback_is_inside(cx: &mut TestApp
     });
     view.run_until_parked();
     assert_eq!(view.debug_bounds("machine-automation-cursor"), None);
+}
+
+#[gpui::test]
+fn a_pass_keeps_the_start_and_tempo_that_it_was_compiled_with(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = open_score(cx, &fixture(), true);
+    view.update(|window, cx| {
+        window.activate_window();
+        let area = shell.read(cx).area.clone();
+        area.update(cx, |area, cx| {
+            area.set_dock_size(DockPlacement::Bottom, px(480.), window, cx)
+        });
+    });
+    view.run_until_parked();
+    let player = view.update(|_, cx| shell.read(cx).player.clone());
+    let project = cx_project(&shell, &mut view);
+    let document = |view: &mut VisualTestContext| {
+        view.update(|_, cx| project.read(cx).history().unwrap().document().clone())
+    };
+    // The pass runs from beat 0 at 60 and has sounded half a second.
+    let compiled = document(&mut view);
+    let _performance = view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            let kind = crate::engine::TestPerformance::Ordinary;
+            let performance = player.install_test_performance(kind, &compiled, dir.path());
+            player.set_test_elapsed(Some(0.5));
+            cx.notify();
+            performance
+        })
+    });
+    click(&mut view, "timeline-block-0-0-0");
+    click(&mut view, "machine-tab-automation");
+    let cursor = |view: &mut VisualTestContext| {
+        view.run_until_parked();
+        view.debug_bounds("machine-automation-cursor")
+            .expect("cursor")
+    };
+    let before = cursor(&mut view);
+
+    for tempo in [false, true] {
+        let now = document(&mut view);
+        let operation = if tempo {
+            let points = vec![TempoPoint {
+                beat: 0.,
+                bpm: 240.,
+                curve: Curve::Constant,
+            }];
+            let edit = ScoreTimingEdit::ReplaceTempo { points };
+            ProjectOperation::ScoreTiming(now.score_timing_patch(edit))
+        } else {
+            let mut patch = now.transport().unwrap().patch;
+            patch.range.start = 1.;
+            ProjectOperation::Transport(patch)
+        };
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(shell.script_edit(operation, window, cx));
+            });
+        });
+        assert_eq!(cursor(&mut view), before, "tempo {tempo}");
+    }
+
+    // A value set now is recorded where the pass is, a quarter of the way in.
+    let points = |document: ProjectDocument| {
+        let groups = document.keyed_score_timeline();
+        let key = groups[0].layers[0].objects[0].key.to_opaque_id();
+        document.machine_sound(&key).unwrap().parameters[0]
+            .points
+            .clone()
+    };
+    click(&mut view, "machine-tab-interface");
+    click(&mut view, "bsb-edit-mode");
+    click(&mut view, "bsb-stop-0");
+    let recorded = points(document(&mut view));
+    assert!(
+        recorded.iter().any(|p| (p.x - 0.25).abs() < 1e-6),
+        "{recorded:?}"
+    );
 }
 
 #[gpui::test]

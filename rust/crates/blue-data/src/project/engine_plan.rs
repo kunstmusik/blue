@@ -130,6 +130,16 @@ impl EnginePlan {
             })
     }
 
+    pub fn source_state(&self) -> &super::HistoryState {
+        &self.source_state
+    }
+
+    /// Whether the project is again the one this pass was compiled from, as
+    /// after undoing every later edit.
+    pub fn compiled_from(&self, document: &ProjectDocument) -> bool {
+        self.document == document.document && self.source_state == document.history_state
+    }
+
     pub(super) fn matches_document(&self, document: &ProjectDocument) -> bool {
         self.document == document.document
             && self.revision == document.revision

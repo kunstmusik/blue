@@ -214,7 +214,10 @@ impl EnginePlan {
         if let Some(strips) = &*self.routed.lock().unwrap_or_else(PoisonError::into_inner) {
             strips.remember(document);
         }
-        if !self.live_only
+        // A running pass keeps its own clock, so a changed range or tempo is
+        // only heard at the next Play and never takes its controls away.
+        if !running
+            && !self.live_only
             && (project.render_start != self.render_start
                 || project.render_end != self.render_end
                 || project.global_sco != self.clock_source.global_score

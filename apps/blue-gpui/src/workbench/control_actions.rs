@@ -160,10 +160,7 @@ impl Workbench {
             ));
         }
         let player = self.player.read(cx);
-        if matches!(change.action, Action::Edit(_))
-            && player.preparing()
-            && !player.keeps_tool_edits()
-        {
+        if matches!(change.action, Action::Edit(_)) && player.preparing() && !player.keeps_edits() {
             return Err(busy("Blue is preparing audio. Try again."));
         }
         // An edit must not overwrite what the user has not applied yet.
@@ -238,10 +235,6 @@ impl Workbench {
         };
         let before = sources(project.read(cx));
         self.tool_notice = None;
-        // A Score being prepared follows from the project as it was.
-        let compiling = (self.player.read(cx).keeps_tool_edits())
-            .then(|| project.read(cx).history().map(|h| h.document().clone()))
-            .flatten();
         if !self.run_prepared_project_command(
             Command::Tool(Box::new(applied)),
             EditOwner::Project,
@@ -249,13 +242,6 @@ impl Workbench {
             cx,
         ) {
             return Err(busy("Blue could not apply the edit. Try again."));
-        }
-        if let Some(before) = compiling
-            && let Some(history) = project.read(cx).history()
-        {
-            let after = history.document().clone();
-            self.player
-                .update(cx, |player, _| player.keep_tool_edit(before, after));
         }
         let keys = self.control_project_keys(cx);
         permission::note_edit(keys, cx);
@@ -327,11 +313,22 @@ impl Workbench {
                     "An editor in Blue has changes that are not applied. Apply or discard them and try again.",
                 )));
             }
+            if self.restarts_audio(cx) {
+                if !self.settle_timeline_edits(window, cx) {
+                    return request.respond(Err(busy(
+                        "An editor in Blue has changes that cannot be applied.",
+                    )));
+                }
+                if !permitted_unattended(&project, play_needs, cx) {
+                    return request.respond(Err(scripts_not_allowed()));
+                }
+            }
+            let receipt = self.control_receipt(cx).unwrap_or(receipt);
             let revoked = permission::revoked(Permission::Playback, cx);
             let reply: Reply = Arc::new(Mutex::new(Some(request)));
             let recall = Recall::new(gate(&reply, &revoked));
             match self.join_score(run, Some(recall.clone()), cx) {
-                Ok(join) => {
+                Ok((run, join)) => {
                     let join = Join {
                         run,
                         request: join,
@@ -377,6 +374,18 @@ impl Workbench {
             return request.respond(Err(engine_unavailable()));
         };
         let reply: Reply = Arc::new(Mutex::new(Some(request)));
+        self.control_await_score(reply, receipt, token, revoked, cx);
+    }
+
+    /// Answer a Play once the Score preparation of `token` sounds or fails.
+    fn control_await_score(
+        &mut self,
+        reply: Reply,
+        receipt: Value,
+        token: Arc<AtomicBool>,
+        revoked: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
+    ) {
         let gate = gate(&reply, &revoked);
         self.player
             .update(cx, |player, _| player.gate_score(gate.clone()));
@@ -432,7 +441,7 @@ impl Workbench {
     ) {
         let player = self.player.clone();
         let gate = gate(&reply, &join.revoked);
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |shell, cx| {
             loop {
                 let refused = |reason: Option<String>| {
                     Err(reason.map_or_else(engine_unavailable, |reason| {
@@ -443,20 +452,37 @@ impl Workbench {
                     if !gate() && join.recall.recall() {
                         return Some(Err(gave_up(&join.revoked)));
                     }
-                    let Some(status) =
-                        (player.read(cx).clips_status()).filter(|s| s.run == join.run)
-                    else {
-                        return Some(refused(None));
+                    let state = player.read(cx);
+                    // The Score could not share, so an ordinary pass plays it.
+                    if let Some(token) = state.replaced_by(join.run) {
+                        return Some(Ok(Some(token)));
+                    }
+                    if state.score_refusal_pending() {
+                        return None;
+                    }
+                    let Some(status) = state.clips_status().filter(|s| s.run == join.run) else {
+                        // A session that failed, as a recompile can, says why.
+                        let why = state.failure().filter(|_| state.failed);
+                        return Some(refused(why.map(str::to_owned)));
                     };
                     let result = status.results.iter().find(|r| r.request == join.request)?;
                     match result.code {
                         ClipResultCode::Reserved | ClipResultCode::Ready => None,
-                        ClipResultCode::Applied => Some(Ok(())),
+                        ClipResultCode::Applied => Some(Ok(None)),
                         _ => Some(refused(result.message.clone())),
                     }
                 });
-                if let Some(outcome) = outcome {
-                    return answer(&reply, outcome.map(|()| started(receipt, "started")));
+                match outcome {
+                    Some(Ok(Some(token))) => {
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.control_await_score(reply, receipt, token, join.revoked, cx);
+                        });
+                        return;
+                    }
+                    Some(outcome) => {
+                        return answer(&reply, outcome.map(|_| started(receipt, "started")));
+                    }
+                    None => {}
                 }
                 cx.background_executor().timer(PLAYBACK_POLL).await;
             }

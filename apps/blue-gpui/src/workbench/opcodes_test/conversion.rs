@@ -47,7 +47,7 @@ fn opcode_preview_formats_a_pending_body_and_never_starts_or_cancels_playback(
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     w.edit(&mut v, BODY);
     click(&mut v, "opcode-test");

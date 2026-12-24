@@ -382,13 +382,11 @@ pub(in crate::workbench) fn place(
     }
     let project = origin.project.read(cx);
     let Some(t) = project.transport() else { return };
-    let elapsed = origin
+    let sounding = origin
         .owner
         .upgrade()
-        .and_then(|owner| owner.read(cx).player.read(cx).elapsed());
-    let start = pointer
-        .or_else(|| elapsed.map(|seconds| t.bounded_playhead(seconds).0))
-        .unwrap_or(t.patch.range.start);
+        .and_then(|owner| owner.read(cx).player.read(cx).score_beat(t));
+    let start = pointer.or(sounding).unwrap_or(t.patch.range.start);
     let tracks = project
         .history()
         .and_then(|h| h.document().clips_snapshot().ok())

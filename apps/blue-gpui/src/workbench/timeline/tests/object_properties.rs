@@ -127,7 +127,7 @@ fn inspect_group_then_edit_children_and_restore_keys(cx: &mut TestAppContext) {
     };
     let initial = cx.read(objects);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     click(&mut view, SECOND);
     assert!(view.debug_bounds("timeline-back").is_none());
     assert!(view.debug_bounds(NAME).is_some());

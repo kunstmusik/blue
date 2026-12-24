@@ -46,7 +46,7 @@ fn group_returns_one_at_a_time_without_restarting_the_player(cx: &mut TestAppCon
             shell.read(cx).player.clone(),
         )
     });
-    let token = main.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = main.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     float(&shell, &mut main, editor, true);
     let mut child = detached(&shell, editor, cx);
     child.simulate_keystrokes(PanelKey::Output.shortcut().unwrap());
@@ -410,7 +410,7 @@ fn queued_f9_from_floating_code_cannot_replace_a_new_transport(cx: &mut TestAppC
         let player = shell.read(cx).player.clone();
         let pending = player.update(cx, |player, cx| {
             cx.notify();
-            player.prepare()
+            player.watch_edits()
         });
         (player, pending)
     });

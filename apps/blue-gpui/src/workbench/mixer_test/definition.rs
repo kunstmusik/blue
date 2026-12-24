@@ -70,7 +70,7 @@ fn definition_ok_commits_text_and_gain_together_and_saves_only_the_target(cx: &m
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
 
     open_definition(&mut view, PRE_GAIN);
@@ -492,7 +492,7 @@ fn new_effect_is_detached_until_valid_ok_and_replays_at_the_same_entry(cx: &mut 
     assert!(before.channels[1].pre.is_empty());
     let run = cx.update(|cx| {
         let player = shell.read(cx).player.clone();
-        player.update(cx, |player, _| player.prepare())
+        player.update(cx, |player, _| player.watch_edits())
     });
 
     open_new_effect(&mut view, BUS_PRE);

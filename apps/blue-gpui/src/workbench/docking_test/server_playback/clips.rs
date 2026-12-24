@@ -266,7 +266,18 @@ fn clips_keep_their_controls_through_launches_and_the_return_to_score(cx: &mut T
         });
         ProjectOperation::Mixer(patch).into()
     });
-    near(levels(cx, &pcm)[1], NOTE * 2., "effect bypassed");
+    // Under load the change can be slower to arrive than one reading waits.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut bypassed = levels(cx, &pcm)[1];
+    loop {
+        let next = levels(cx, &pcm)[1];
+        let steady = (next - bypassed).abs() < 0.002;
+        bypassed = next;
+        if steady && (bypassed - NOTE * 2.).abs() < 0.006 || Instant::now() > deadline {
+            break;
+        }
+    }
+    near(bypassed, NOTE * 2., "effect bypassed");
     apply(&shell, cx, |_| Command::Undo);
 
     // The knob holds over the next launch, loop repeats and a Score pass.

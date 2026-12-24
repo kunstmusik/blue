@@ -97,7 +97,7 @@ fn settings_and_context_menu_replay_and_publish_without_touching_strip_identity(
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     click(&mut view, METER);
     key(&mut view, "shift-f10");

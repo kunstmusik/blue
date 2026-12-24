@@ -4,6 +4,7 @@ use crate::{
     test_support::{SINE, open_score},
     workbench::Playback,
 };
+use blue_data::project::{ClipSoundType, ClipsEdit, ClipsExpected, ProjectOperation};
 use gpui_kit::{self as gpui, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 fn click(view: &mut VisualTestContext, id: &'static str) {
@@ -965,4 +966,91 @@ fn an_external_tuning_stays_usable_between_the_score_and_clips(cx: &mut TestAppC
         let saved = document.project().unwrap().save_xml();
         assert_eq!(saved.matches("unavailable.scl").count(), 3);
     });
+}
+
+#[gpui::test]
+fn a_launch_from_waiting_audio_compiles_an_edited_clip(cx: &mut TestAppContext) {
+    assert!(launch_from_waiting_audio(cx, true));
+}
+
+#[gpui::test]
+fn a_launch_from_current_audio_keeps_the_session(cx: &mut TestAppContext) {
+    assert!(!launch_from_waiting_audio(cx, false));
+}
+
+/// Whether launching a scene compiled the project again, after the clip's
+/// text was edited or not.
+fn launch_from_waiting_audio(cx: &mut TestAppContext, edited: bool) -> bool {
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    let project = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            let project = project.clone();
+            shell.activate_panel(PanelKey::Clips, window, cx);
+            project
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "clips-add-track");
+    click(&mut view, "clips-create-scene");
+    let document = |view: &mut VisualTestContext| {
+        view.update(|_, cx| project.read(cx).history().unwrap().document().clone())
+    };
+    let edit = |view: &mut VisualTestContext, make: &dyn Fn(ClipsSlot) -> ClipsEdit| {
+        let now = document(view);
+        let clips = now.clips_snapshot().unwrap();
+        let slot = ClipsSlot {
+            scene_id: clips.scenes[0].id.clone(),
+            group_id: clips.tracks[0].group_id.clone(),
+            track_id: clips.tracks[0].track_id.clone(),
+        };
+        let operation = ProjectOperation::Clips(now.clips_patch(make(slot)));
+        view.update(|window, cx| {
+            assert!(shell.update(cx, |shell, cx| shell.script_edit(operation, window, cx)));
+        });
+        view.run_until_parked();
+    };
+    edit(&mut view, &|slot| ClipsEdit::CreateClip {
+        slot,
+        expected: ClipsExpected::Keep,
+        object_type: ClipSoundType::GenericScore,
+    });
+    let player = view.update(|_, cx| shell.read(cx).player.clone());
+    let install = |view: &mut VisualTestContext| {
+        let now = document(view);
+        let jobs = view.update(|_, cx| {
+            player.update(cx, |player, cx| {
+                let (jobs, _) =
+                    player.install_test_clips_launcher(&now, true, false, 48_000., 64, vec![]);
+                cx.notify();
+                jobs
+            })
+        });
+        view.run_until_parked();
+        jobs
+    };
+    let wait = std::time::Duration::from_secs(5);
+
+    let jobs = install(&mut view);
+    let cells = document(&mut view).clips_snapshot().unwrap().scenes[0]
+        .cells
+        .clone();
+    let ClipsCellContent::Clip { id, .. } = cells[0].content.clone() else {
+        panic!("a clip");
+    };
+    if edited {
+        edit(&mut view, &|slot| ClipsEdit::SetClipText {
+            slot,
+            clip_id: id.clone(),
+            text: "i1 0 1 330".into(),
+        });
+    }
+    click(&mut view, "clips-launch-scene-0");
+    match jobs.recv_timeout(wait) {
+        Ok(_) => false,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("nothing was launched"),
+    }
 }

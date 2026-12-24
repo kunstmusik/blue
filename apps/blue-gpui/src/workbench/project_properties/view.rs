@@ -335,7 +335,7 @@ impl ProjectProperties {
                                 .label("Withdraw")
                                 .accessibility_label(format!("Withdraw {name} permission"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    script_permission::withdraw(&this.project, kind, cx);
+                                    script_permission::revoke(&this.project, kind, cx);
                                 })),
                         ),
                 )

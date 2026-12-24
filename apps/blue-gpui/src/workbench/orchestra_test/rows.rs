@@ -270,7 +270,7 @@ pub(super) fn tone_peak(csd: &str) -> u16 {
 }
 
 #[gpui::test]
-fn sorting_and_enable_follow_the_same_assignment_and_stop_the_old_render(cx: &mut TestAppContext) {
+fn sorting_and_enable_follow_the_same_assignment_and_reach_the_render(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx);
     let before = cx.read(|cx| p.read(cx).instruments().to_vec());
     let token = cx.update(|cx| {
@@ -278,7 +278,7 @@ fn sorting_and_enable_follow_the_same_assignment_and_stop_the_old_render(cx: &mu
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     input(&mut view, "instrument-id-0", "5");
     assert!(token.load(Ordering::Acquire));

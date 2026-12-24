@@ -90,7 +90,7 @@ fn output_menu_repairs_a_missing_destination_and_leaves_playback_on_no_op(cx: &m
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     assert_eq!(original.channels[0].output, "MissingBus");
     assert!(view.debug_bounds("mixer-output-warning-0").is_some());
@@ -121,7 +121,7 @@ fn output_menu_repairs_a_missing_destination_and_leaves_playback_on_no_op(cx: &m
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     key(&mut view, "enter");
     key(&mut view, "enter");

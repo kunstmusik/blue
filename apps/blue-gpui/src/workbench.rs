@@ -264,6 +264,8 @@ enum EditOwner<'a> {
     Effect(&'a str),
 }
 
+const UNSHARED: &str = "Project Audio was turned off because this Score cannot share it.";
+
 pub struct Workbench {
     main_window: AnyWindowHandle,
     media_tools: Option<media_tools::MediaTools>,
@@ -294,6 +296,8 @@ pub struct Workbench {
     converter_draft: Option<csound_tools::ConverterDraft>,
     playback: Playback,
     player: Entity<Player>,
+    /// The script permissions taken back from the project so far.
+    revocations: [u32; 2],
     output: PanelId,
     pub(crate) picking: bool,
     audio_browse: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -351,6 +355,7 @@ impl Workbench {
             window,
             |this, player, window, cx| {
                 if Self::owns_window(window, cx) {
+                    this.play_refused_score(window, cx);
                     if this.observe_score_follow(cx) {
                         this.sync_native_menu(window, cx);
                     }
@@ -688,6 +693,16 @@ impl Workbench {
         };
         if let Playback::Project(project) = &playback {
             subscriptions.push(cx.observe(project, |this, project, cx| {
+                let now = project.read(cx).revocations();
+                let before = std::mem::replace(&mut this.revocations, now);
+                if now != before {
+                    let revoked = [now[0] != before[0], now[1] != before[1]];
+                    this.player.update(cx, |player, cx| {
+                        if player.end_revoked(revoked) {
+                            cx.notify();
+                        }
+                    });
+                }
                 if let Some(message) = project.update(cx, |p, _| p.script_notice.take()) {
                     this.player
                         .update(cx, |player, cx| player.report_input(message, cx));
@@ -829,6 +844,7 @@ impl Workbench {
             converter_draft: None,
             playback,
             player,
+            revocations: [0; 2],
             output,
             picking: false,
             audio_browse: None,
@@ -1182,10 +1198,9 @@ impl Workbench {
                             cx.notify();
                         }
                         if player.active() || player.elapsed().is_some() {
+                            let notice = player.reconcile(edit);
                             if tool {
-                                deferred = player.reconcile_keeping(edit);
-                            } else {
-                                player.reconcile(edit);
+                                deferred = notice;
                             }
                             cx.notify();
                         }
@@ -1197,6 +1212,13 @@ impl Workbench {
         });
         if deferred.is_some() {
             self.tool_notice = deferred;
+        }
+        // Repaired bytes don't move the revision that the pass compiled.
+        if preview.update(cx, |p, _| p.take_media_repaired()) {
+            self.player.update(cx, |player, cx| {
+                player.media_repaired();
+                cx.notify();
+            });
         }
         if changed {
             self.sync_opcodes(window, cx);
@@ -1271,22 +1293,22 @@ impl Workbench {
             &mut Context<Player>,
         ),
     ) {
-        // Tool edits made while preparing do not make the result stale.
+        // Edits made while preparing do not make the result stale.
         let player = self.player.read(cx);
-        let edited = (player.tool_edits())
-            .filter(|(compiled, _)| compiled.revision() == completion.scope.revision())
-            .map(|(_, latest)| latest.revision());
+        let edited = player.edited_while_preparing();
         let allowed = player.score_allowed();
-        let expected = match edited {
-            Some(revision) => completion.scope.clone().at_revision(revision),
-            None => completion.scope.clone(),
-        };
         let preview = match &self.playback {
             Playback::Project(preview)
                 if Self::owns_window(window, cx)
                     && allowed
                     && !token.load(Ordering::Acquire)
-                    && preview.read(cx).playback_scope().as_ref() == Some(&expected)
+                    && preview
+                        .read(cx)
+                        .playback_scope()
+                        .is_some_and(|scope| match edited {
+                            true => scope.same_project(&completion.scope),
+                            false => scope == completion.scope,
+                        })
                     && completion
                         .result
                         .as_ref()
@@ -1316,7 +1338,9 @@ impl Workbench {
             }
             if let Ok(plan) = &result {
                 start(player, Arc::clone(plan), &scope, meter_layout, cx);
-                player.catch_up_tool_edits();
+                if let Some(latest) = preview.read(cx).history().map(|h| h.document()) {
+                    player.catch_up_edits(latest);
+                }
             }
             cx.notify();
             true
@@ -1325,7 +1349,7 @@ impl Workbench {
             preview.update(cx, |p, cx| {
                 p.accept_render_media(channels, cx);
                 // An edit since then has made this CSD stale.
-                if edited.is_none() {
+                if !edited {
                     p.generated(Some(
                         result
                             .as_ref()
@@ -1356,7 +1380,8 @@ impl Workbench {
         let state = status.state.as_ref()?;
         (!status.audition_active
             && !state.audition_active
-            && status.score_end.is_some()
+            // A session compiled again may gain a Score.
+            && (status.score_end.is_some() || self.recompiles(cx))
             && !state.score_participating
             && (state.transport == blue_host::engine::ScheduledTransport::Playing
                 || (status.powered
@@ -1489,16 +1514,20 @@ impl Workbench {
                         return;
                     }
                 }
-                if let Some(transport) = transport {
-                    if !pending && transport == ScheduledTransport::Parked {
+                // A session just compiled again has a Play on its way
+                // before it has said anything.
+                if transport.is_some() || pending {
+                    if !pending && transport == Some(ScheduledTransport::Parked) {
                         return;
                     }
                     if pending
                         || matches!(
                             transport,
-                            ScheduledTransport::Playing
-                                | ScheduledTransport::Paused
-                                | ScheduledTransport::Draining
+                            Some(
+                                ScheduledTransport::Playing
+                                    | ScheduledTransport::Paused
+                                    | ScheduledTransport::Draining
+                            )
                         )
                     {
                         let project = project.clone();
@@ -1555,13 +1584,67 @@ impl Workbench {
             || self.timeline_renaming(cx)
     }
 
-    /// Ask a Clips run to play the Score too. Returns the request.
+    /// The project has moved on from what the running pass was compiled from.
+    fn out_of_date(&self, cx: &App) -> bool {
+        let Playback::Project(project) = &self.playback else {
+            return false;
+        };
+        (self.player.read(cx)).out_of_date(project.read(cx).directory())
+    }
+
+    /// Whether joining would compile the session again. Sounding clips are
+    /// never stopped for that.
+    fn recompiles(&self, cx: &App) -> bool {
+        self.out_of_date(cx)
+            && (self.player.read(cx).clips_status())
+                .and_then(|status| status.state.as_ref())
+                .is_some_and(|state| {
+                    state.transport == blue_host::engine::ScheduledTransport::Parked
+                })
+    }
+
+    /// Whether Play would compile a Project Audio session again.
+    fn restarts_audio(&self, cx: &App) -> bool {
+        self.joinable_run(cx).is_some() && self.recompiles(cx)
+    }
+
+    /// A session compiled again for Play found that the Score cannot share it.
+    /// End it, and play the project as Play does.
+    fn play_refused_score(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.player.read(cx).score_refusal_pending() {
+            return;
+        }
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let project = project.clone();
+        // Stop, or a client giving up, leaves Project Audio on.
+        let Some(run) = (self.player).update(cx, |player, _| player.take_refused_score()) else {
+            return;
+        };
+        // This comes by itself, so it asks nothing.
+        let needs = crate::script_permission::play_needs;
+        if self.offline.is_some()
+            || !crate::script_permission::permitted_unattended(&project, needs, cx)
+        {
+            return;
+        }
+        self.stop_playback(cx);
+        self.play_or_join(window, cx);
+        self.player.update(cx, |player, cx| {
+            player.note_replaced(run, UNSHARED);
+            cx.notify();
+        });
+    }
+
+    /// Ask a Clips run to play the Score too, compiling the project again
+    /// first if the run no longer has it. Returns the run and the request.
     fn join_score(
         &mut self,
         run: u64,
         recall: Option<Arc<crate::engine::Recall>>,
         cx: &mut Context<Self>,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, u64), String> {
         if self.join_blocked(cx) {
             return Err("Apply or discard pending project edits before joining the Score.".into());
         }
@@ -1569,21 +1652,58 @@ impl Workbench {
             return Err("No project is open.".into());
         };
         let project = project.clone();
+        let restart = self.recompiles(cx);
+        // Sounding clips keep what they compiled, so the Score joins that.
+        let stale = !restart && self.out_of_date(cx);
         self.player.update(cx, |player, cx| {
             let editor = project.read(cx);
             let history = editor.history().ok_or("The project closed.")?;
             let command = crate::engine::LauncherCommand::PlayScore;
-            match recall {
+            if restart {
+                let document = history.document().clone();
+                let directory = editor.directory().map(std::path::Path::to_owned);
+                let host = editor.host_options().unwrap_or_default();
+                let jar = editor.launch_jar().map(std::path::Path::to_owned);
+                cx.notify();
+                return player.restart_clips(
+                    document,
+                    directory.as_deref(),
+                    host,
+                    jar.as_deref(),
+                    (command, recall),
+                    cx,
+                );
+            }
+            let request = match recall {
                 Some(recall) => {
                     player.command_clips_recallable(history.document(), run, command, recall)
                 }
                 None => player.command_clips_for(history.document(), run, command),
+            }?;
+            if stale {
+                player.note_deferred();
             }
+            Ok((run, request))
         })
     }
 
     fn play_or_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((run, _)) = self.joinable_run(cx) {
+            // A compile runs the project's scripts, which may have changed.
+            if self.restarts_audio(cx)
+                && !self.permit_scripts(
+                    crate::script_permission::play_needs,
+                    window,
+                    cx,
+                    |shell, window, cx| {
+                        if shell.restarts_audio(cx) {
+                            shell.play_or_join(window, cx);
+                        }
+                    },
+                )
+            {
+                return;
+            }
             if let Playback::Project(_) = &self.playback
                 && let Err(reason) = self.join_score(run, None, cx)
             {
@@ -1642,6 +1762,12 @@ impl Workbench {
             let runtime =
                 crate::engine::runtime::Runtime::capture(crate::settings::runtime_preferences(cx));
             let preparation = runtime.clone();
+            // The plan belongs to this, whatever is edited meanwhile.
+            let compiled = snapshot.document().clone();
+            // Scripts run only as approved now, whatever is edited meanwhile.
+            let needs = crate::script_permission::play_needs(&compiled);
+            let host = snapshot.host().cloned().unwrap_or_default();
+            let revocations = preview.read(cx).revocations();
             let worker = cx
                 .background_executor()
                 .spawn(async move { snapshot.compile_with_runtime(cancelled, jobs, &preparation) });
@@ -1654,24 +1780,30 @@ impl Workbench {
                 // Complete in the project window captured by spawn_in.
                 _ = cx.update(|window, cx| {
                     _ = shell.update(cx, |shell, cx| {
+                        let now = project.read(cx).revocations();
+                        if crate::script_permission::revoked(&needs, revocations, now) {
+                            shell.player.update(cx, |player, cx| {
+                                let reason = crate::script_permission::REVOKED;
+                                if player.refuse_preparation(&token, reason) {
+                                    cx.notify();
+                                }
+                            });
+                            return;
+                        }
+                        // Clips are compiled after this, by the session.
+                        let mut host = host;
+                        crate::script_permission::clear_revoked(&mut host, revocations, now);
                         shell.finish_project_playback(
                             &token,
                             completion,
                             window,
                             cx,
                             |player, plan, scope, meters, cx| {
-                                // The plan belongs to the project that was
-                                // compiled, which tools may have edited since.
-                                let compiled =
-                                    player.tool_edits().map(|(compiled, _)| compiled.clone());
-                                let doc = compiled.as_ref().or_else(|| {
-                                    project.read(cx).history().map(|history| history.document())
-                                });
-                                let live = doc.and_then(|doc| plan.live_state(doc).ok());
-                                if let Some(document) = doc.filter(|doc| doc.has_launch_items()) {
-                                    let host = project.read(cx).host_options().unwrap_or_default();
+                                let live = plan.live_state(&compiled).ok();
+                                let launches = compiled.has_launch_items();
+                                if launches {
                                     player.start_score_with_clips(
-                                        (document.clone(), plan, runtime),
+                                        (compiled.clone(), plan, runtime),
                                         (live, candidate),
                                         (scope.directory(), host),
                                         scope.looping(),
@@ -1688,6 +1820,7 @@ impl Workbench {
                                         cx,
                                     );
                                 }
+                                player.keep_transport(&compiled);
                             },
                         );
                     });
@@ -2153,6 +2286,8 @@ mod floating_test;
 
 #[cfg(test)]
 mod files_test;
+#[cfg(test)]
+mod keeps_playing_test;
 
 #[cfg(test)]
 mod mixer_test;

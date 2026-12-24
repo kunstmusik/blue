@@ -102,7 +102,8 @@ fn automation_curve_insert_uses_release_snap_once_and_replays_exactly(cx: &mut T
     assert_eq!(committed[1], (2., 0.75));
     assert_eq!(&committed[2..], &original[1..]);
     assert_eq!(cx.read(|cx| revision(&project, cx)), before + 1);
-    assert!(cx.read(|cx| player.read(cx).elapsed().is_none()));
+    // The pass plays on.
+    assert_eq!(cx.read(|cx| player.read(cx).elapsed()), Some(0.5));
     assert_eq!(
         cx.read(|cx| project.read(cx).history().unwrap().undo_label()),
         Some("Add Automation Point")

@@ -132,8 +132,9 @@ Opening a positional `.blue` path from the command line remains read-only unless
 
 The first Save and **Save As** require an unused filename. Blue adds `.blue` if
 you omit the extension. After success, ordinary **Save** updates that file.
-Save As keeps undo history, stops playback and turns off any Java opt-in.
-It leaves external resources in place. Check relative paths when changing directories.
+Save As keeps undo history, leaves playback running and turns off any Java
+opt-in. A running pass keeps the folder it was compiled in, and the next Play
+uses the new one. Save As leaves external resources in place. Check relative paths when changing directories.
 If a saved file has changed outside Blue, use Save As to keep a separate copy.
 
 ## Edit Csound text
@@ -474,7 +475,7 @@ Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the v
 
 On **Automation**, choose the parameter and enable it. Click to add a point or Alt-click to insert on the curve. Drag points to move them. Escape cancels a drag. For precise entry use one normalized position and value per line, separated by a comma, then **Apply**. The other enabled lines show behind the selected line. During playback a cursor shows the position within a top-level placement. In performance mode a gesture writes at the playhead or render start.
 
-Machine knobs, presets, undo, redo and automation curves are heard while Play runs, including on a held note. Removing or disabling a curve hands the sound back to the knob at once. Each placement keeps its own controls, so editing a copy leaves the original unchanged. Only adding, moving or deleting objects stops playback. Changes to Machine code or UDOs, the widget layout, output mode or language, Score text that uses a control, or a Machine that was not part of the pass when Play started are saved, and a notice says that they are heard on the next Play. A loop keeps the code it started with, unless it was applied. If a repeat cannot start with applied code, it repeats the previous instrument and the editor shows why. Edit Mode, the code lock, comments and stored presets are only saved.
+Machine knobs, presets, undo, redo and automation curves are heard while Play runs, including on a held note. Removing or disabling a curve hands the sound back to the knob at once. Each placement keeps its own controls, so editing a copy leaves the original unchanged. Adding, moving or deleting objects is heard on the next Play. Changes to Machine code or UDOs, the widget layout, output mode or language, Score text that uses a control, or a Machine that was not part of the pass when Play started are saved, and a notice says that they are heard on the next Play. A loop keeps the code it started with, unless it was applied. If a repeat cannot start with applied code, it repeats the previous instrument and the editor shows why. Edit Mode, the code lock, comments and stored presets are only saved.
 
 **Apply to Audio** in the Machine header sends changed instrument code and private UDOs to the running pass without stopping it. It first commits an open code draft. Sounding notes finish with the old code and the next note uses the new code. It is enabled for Audio and Both Machines that sound in a running ordinary pass. A dot marks pending changes, a spinner the work, and a check an applied instrument. Undo makes the Machine pending again. Code that the engine rejects, or that fails to start in a trial, leaves the old instrument sounding and shows the reason. Added or removed controls, project or global code, tables, project UDOs, audio settings, mixer channels, renumbered instruments, held or turned-off Score notes, `ihold`, macros other than Csound’s own constants, preprocessor directives, other global variables, and code that defines instruments or opcodes, starts other instruments at initialization, runs external commands or writes files need Stop and Play, and the message says so. The trial start runs other initialization once more, including writes to global variables, channels and tables. After an instrument has been applied, Csound errors, also from other instruments, no longer end that run and remain in the console. If the engine does not answer in ten seconds, the instrument is shown as unconfirmed until it answers or the pass ends. The message can be dismissed and shown again. Shared-clock, launcher and Project Audio passes do not take replacements.
 
@@ -1006,8 +1007,8 @@ as a `.preset` file. Import it on a folder to create an independent copy.
 
 Under **Code**, choose **Instrument**, **Always On**, **Global Orc** or
 **Global Sco**. Apply or discard pending changes before adjusting controls.
-**Comments** shares the same draft. **UDO** edits local definitions. The property sheet also edits bank counts, dropdown items and line definitions. These change the code or the design, so restart playback
-to hear them.
+**Comments** shares the same draft. **UDO** edits local definitions. The property sheet also edits bank counts, dropdown items and line definitions. These change the code or the design and
+are heard on the next Play.
 Other instrument classes keep their data.
 
 ### Manage the arrangement
@@ -1080,16 +1081,16 @@ or solos. Start Play,
 then change the source output to the return. The tone should drop by 12 dB.
 Undo and Redo switch it back and forth. Output reports the applied frame.
 This needs a Blue Engine with live mixer routing support. Changing a send
-level never stops playback. Restart playback after changes to the set of
-channels or other mixer layouts.
+level never stops playback. Changes to the set of channels or other mixer
+layouts are heard on the next Play.
 
 Choose **Add Subchannel** to add a return routed to Master. Double-click
 its name or press F2 to rename it. Enter or blur commits and Escape cancels.
 Right-click the name or press Delete to remove the return. Confirming redirects
 each incoming output and send to Master. Undo restores the return and its inserts.
 Blue may refuse a change that would break a linked track, writer, channel
-choice or automation curve. Finish pending edits first. Changes take effect
-when you restart playback.
+choice or automation curve. Finish pending edits first. Changes are heard on
+the next Play.
 
 Drag a fader relative to its current level or focus it and use the arrow keys
 for 0.1 dB steps. Shift+Arrow and Page Up or Page Down move 1 dB. Home sets
@@ -1178,8 +1179,8 @@ stay unchanged. Right-click or press **Shift+F10** for **Clear Meter**,
   Monitor calibration is separate.
 
 Profile and enablement changes are undoable and saved in the project.
-They stop playback. Press **Play** again to hear the project with the new
-settings. See the [engine requirements](#play-audio) if readings are unavailable.
+A running pass goes on with the old settings and says so. The next **Play**
+has the new ones. See the [engine requirements](#play-audio) if readings are unavailable.
 
 ### Apply and save
 
@@ -1187,7 +1188,8 @@ Switching tabs keeps your edits. Choosing a different score or instrument
 with pending work offers **Apply**, **Discard** and **Cancel**. The choice
 covers the title, score and instrument together. Cancel keeps the current draft.
 **Edit → Apply Project Edits** commits the changes in one history entry and refreshes the preview.
-Most changes stop playback. For live instrument replacement, open the
+A change that a running pass cannot take is heard on the next Play. For live
+instrument replacement, open the
 [scheduled Piano Roll study](../../rust/fixtures/scheduled-piano-roll.blue)
 and start Play. In Orchestra, change the oscillator frequency from `p4`
 to `p4 + 550` and apply the body edit. Held notes keep their sound. Listen
@@ -1206,7 +1208,7 @@ Click the first row, cancel and check that the second editor still has 660.
 Switch again and apply. Verify the first row still has 440. Undo and redo
 should restore 550 and 660 in the generated CSD. Save and reopen the copy
 to verify both rows. With audio available, play the project and check the
-second tone changes after replay. Editing this score text stops playback.
+second tone changes after replay. A running pass keeps the old score text.
 
 The project panel uses rem units. Each score row resolves its two-rem
 height once for the GPUI element that both paints and handles clicks.
@@ -1233,7 +1235,7 @@ Drag a clip onto its Score Track, or choose **Place in Score** on a scene, to pr
 
 Choose the triangle on a bin or scene, or select it and press Space. Escape cancels preparation or the selected pending launch. The Track stop and **Stop All Clips** follow Launch Quantization. An empty cell keeps playing, while a Stop marker releases that Track. The panel distinguishes queued requests from confirmed engine changes.
 
-Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared Blue Engine. Clips play the project's instruments (including BlueX7 and Track instruments), UDOs, function tables and mixer with its effects, Sends and buses, at one constant tempo. A bin can hold any sound object that produces numbered notes (a fraction such as `i1.5` names one instance), with note processors. Script bins, instruments and processors run only after you [allow scripts](#allow-project-scripts); starting clips asks, unless Project Audio is already running without them. Instrument knobs and mixer controls stay live while clips play, after later launches and after Return to Score. Other edits retire the performance.
+Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared Blue Engine. Clips play the project's instruments (including BlueX7 and Track instruments), UDOs, function tables and mixer with its effects, Sends and buses, at one constant tempo. A bin can hold any sound object that produces numbered notes (a fraction such as `i1.5` names one instance), with note processors. Script bins, instruments and processors run only after you [allow scripts](#allow-project-scripts); starting clips asks, unless Project Audio is already running without them. Instrument knobs and mixer controls stay live while clips play, after later launches and after Return to Score. Other edits leave it sounding: it keeps the clips it compiled, and Play or a launch once it is silent compiles the project again. Play (Join Score) beside sounding clips joins what they compiled. If the Score can no longer share the recompiled Project Audio, Blue turns Project Audio off, says so and plays the project as usual; a clip launch is rejected with the reason and Project Audio stays on for input.
 
 Every occupied bin must qualify, or nothing starts and the message names the part. Outside this launcher are audio and Machine material, external commands, line objects, instrument-making sound objects, tied or text note fields, Score statements in Global Score or Tables, and Score automation or Score note processors when the Score has notes. In a project without Score notes, an automated control holds its value at beat zero until the automation is removed. Start Play (not a clip) on a project with instrument or mixer controls to hear the arrangement alone with its automation.
 

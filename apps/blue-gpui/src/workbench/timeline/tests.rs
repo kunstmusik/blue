@@ -1326,7 +1326,7 @@ fn save_and_save_as_publish_the_active_marker_name(cx: &mut TestAppContext) {
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     type_marker_name(&mut view, "Saved on shortcut");
     assert_eq!(disk_name(&original), "Opening");

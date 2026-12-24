@@ -440,7 +440,7 @@ fn failed_draft_settlement_preserves_the_automation_redo_and_allows_explicit_can
     assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
     let accepted = cx.read(|cx| snapshot(&project, cx));
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |player, _| player.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()));
 
     open_master(&mut view, ROW_ONE);
     click(&mut view, MASTER_GAIN);

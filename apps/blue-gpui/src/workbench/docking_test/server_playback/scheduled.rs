@@ -1,7 +1,9 @@
 //! Opt-in integration of Workbench history and the paced shared Score engine.
 use super::{capture, click_transport, drive, editable, open_input};
 use crate::{engine::Player, project::Command, workbench::Playback};
-use blue_data::project::{PianoRollEdit, ProjectDocument, ProjectOperation};
+use blue_data::project::{
+    ArrangementEdit, PianoRollEdit, ProjectDocument, ProjectOperation, StructureEdit,
+};
 use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
 use std::{
     fs,
@@ -185,28 +187,56 @@ fn scheduled_note_move_undo_and_redo_keep_playing_then_replay_the_saved_revision
     wait_for_revision(&player, cx, saved_revision, &mut replay_elapsed, 0.25);
     assert_eq!(authored(cx), (saved_revision, NEW_ONSET, false));
 
-    // A resize remains a valid editing command and must invalidate a run.
-    let resize = cx.update(|_, cx| {
-        let doc = project.read(cx).history().unwrap().document();
-        ProjectOperation::PianoRoll(doc.piano_roll_patch(
-            target.clone(),
-            PianoRollEdit::ResizeNote {
+    // Edits the pass cannot take are saved, and it plays on: a resized note,
+    // an edited object and an edited instrument.
+    let edits: [fn(&ProjectDocument) -> ProjectOperation; 3] = [
+        |doc| {
+            let target = doc.piano_roll_targets()[0].id.clone();
+            let edit = PianoRollEdit::ResizeNote {
                 index: 1,
                 start: NEW_ONSET,
                 duration: 0.75,
-            },
-        ))
-    });
-    assert!(command(cx, resize.into()));
-    assert_eq!(authored(cx), (saved_revision + 1, NEW_ONSET, true));
-    cx.update(|_, cx| {
-        let player = player.read(cx);
-        assert!(!player.active());
-        assert_eq!(player.elapsed(), None);
-        assert_eq!(applied_revisions(&player.messages()), [saved_revision]);
-    });
+            };
+            ProjectOperation::PianoRoll(doc.piano_roll_patch(target, edit))
+        },
+        |doc| {
+            let mut groups = doc.keyed_score_timeline().into_iter();
+            let group = groups.find(|g| !g.layers.is_empty()).unwrap();
+            let layer = group.layers[0].key.to_opaque_id();
+            let edit = StructureEdit::Create { layer, start: 20. };
+            ProjectOperation::Structure(doc.structure_patch(edit))
+        },
+        |doc| {
+            let edit = ArrangementEdit::SetEnabled {
+                target: doc.instrument_targets()[0].id.clone(),
+                enabled: false,
+            };
+            ProjectOperation::Arrangement(doc.arrangement_patch(edit))
+        },
+    ];
+    for make in edits {
+        let minimum = replay_elapsed.unwrap() + 0.1;
+        let operation = cx.update(|_, cx| make(project.read(cx).history().unwrap().document()));
+        assert!(command(cx, operation.into()));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let (elapsed, log) = cx.update(|_, cx| {
+                let player = player.read(cx);
+                assert!(player.active(), "{} {}", player.status(), player.messages());
+                (player.elapsed().unwrap(), player.messages())
+            });
+            if elapsed >= minimum && log.contains("heard on the next Play") {
+                replay_elapsed = Some(elapsed);
+                break;
+            }
+            assert!(Instant::now() < deadline, "after an edit: {log}");
+            drive(cx);
+        }
+    }
+    click_transport(cx, "blue-stop");
     drop(teardown.lock().unwrap());
 }
+
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
 fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) {
@@ -292,6 +322,57 @@ fn audition_pitch_header_sounds_and_releases_over_parked_score(cx: &mut TestAppC
 }
 
 #[gpui::test]
+#[ignore = "requires Blue Engine shared Score and paced null PCM"]
+fn play_after_an_edit_that_ends_sharing_turns_project_audio_off(cx: &mut TestAppContext) {
+    use blue_host::engine::ScheduledTransport::Parked;
+    let (dir, _, input) = editable(FIXTURE);
+    let (shell, cx) = open_input(cx, input);
+    let player = capture(&shell, cx, &dir.path().join("shared.pcm"));
+    cx.run_until_parked();
+    click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cx.update(|_, cx| {
+        let status = player.read(cx).clips_status();
+        status.is_some_and(|s| {
+            s.input.ready() && s.state.as_ref().is_some_and(|t| t.transport == Parked)
+        })
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "Project Audio did not become ready"
+        );
+        drive(cx);
+    }
+    // A second instrument on the same number is one a shared Score can't take.
+    cx.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let document = project.read(cx).history().unwrap().document();
+        let patch = document.arrangement_patch(blue_data::project::ArrangementEdit::Add {});
+        let operation = blue_data::project::ProjectOperation::Arrangement(patch);
+        shell.update(cx, |shell, cx| {
+            assert!(shell.script_edit(operation, window, cx));
+        });
+    });
+    click_transport(cx, "blue-play");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !cx.update(|_, cx| {
+        let player = player.read(cx);
+        assert!(!player.failed, "{}", player.messages());
+        player.clips_status().is_none() && player.elapsed().is_some()
+    }) {
+        let log = cx.update(|_, cx| player.read(cx).messages().to_string());
+        assert!(Instant::now() < deadline, "no ordinary pass: {log}");
+        drive(cx);
+    }
+    cx.update(|_, cx| {
+        let log = player.read(cx).messages().to_string();
+        assert!(log.contains("Project Audio was turned off"), "{log}");
+    });
+}
+
+#[gpui::test]
 #[ignore = "requires Blue Engine shared transport and paced null PCM"]
 fn toolbar_pauses_parks_and_replays_the_same_powered_owner(cx: &mut TestAppContext) {
     use blue_host::engine::ScheduledTransport::{Parked, Paused, Playing};
@@ -353,6 +434,33 @@ fn toolbar_pauses_parks_and_replays_the_same_powered_owner(cx: &mut TestAppConte
     let via_f9 = wait(cx, Playing);
     assert_eq!(via_f9.0, owner);
     assert_ne!(via_f9.1, replay.1);
+    click_transport(cx, "blue-stop");
+    assert_eq!(wait(cx, Parked).0, owner);
+    // Play after an edit compiles the project again and leaves Project Audio on.
+    cx.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected editable project");
+        };
+        let document = project.read(cx).history().unwrap().document();
+        let points = vec![blue_data::time::TempoPoint {
+            beat: 0.,
+            bpm: 90.,
+            curve: blue_data::time::Curve::Constant,
+        }];
+        let edit = blue_data::project::ScoreTimingEdit::ReplaceTempo { points };
+        let patch = document.score_timing_patch(edit);
+        let operation = blue_data::project::ProjectOperation::ScoreTiming(patch);
+        shell.update(cx, |shell, cx| {
+            assert!(shell.script_edit(operation, window, cx));
+        });
+    });
+    click_transport(cx, "blue-play");
+    let (again, _, _) = wait(cx, Playing);
+    assert_ne!(again, owner);
+    cx.update(|_, cx| {
+        let status = player.read(cx).clips_status().unwrap();
+        assert!(status.powered && status.state.as_ref().unwrap().score_participating);
+    });
     click_transport(cx, "blue-audio");
     assert_eq!(&fs::read(pcm).unwrap()[..8], b"BLUEMAST");
 }

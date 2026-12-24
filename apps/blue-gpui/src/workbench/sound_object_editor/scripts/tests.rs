@@ -206,7 +206,7 @@ fn script_test_keeps_authored_and_pending_content_and_never_starts_playback(
             shell
                 .player
                 .clone()
-                .update(cx, |player, _| player.prepare()),
+                .update(cx, |player, _| player.watch_edits()),
         )
     });
     let before = cx.read(|cx| selected(&project, cx));

@@ -29,14 +29,10 @@ impl PlaybackScope {
         self.transport.range.looping
     }
 
-    /// The same pass of a project that has since moved to `revision`.
-    pub(crate) fn at_revision(mut self, revision: u32) -> Self {
-        self.transport.revision = revision;
-        self
-    }
-
-    pub(crate) fn revision(&self) -> u32 {
-        self.transport.revision
+    /// Whether both are of one project, at any revision and wherever it has
+    /// since been saved.
+    pub(crate) fn same_project(&self, other: &Self) -> bool {
+        self.transport.document == other.transport.document
     }
 
     pub(crate) fn matches_plan(&self, plan: &EnginePlan) -> bool {
@@ -74,6 +70,16 @@ pub(crate) enum SharedScore {
 impl PlaybackSnapshot {
     pub(super) fn metering_requested(document: &ProjectDocument) -> bool {
         metering_requested(document)
+    }
+
+    /// The project as Play was asked for it.
+    /// The launch options and permissions that this was taken with.
+    pub(crate) fn host(&self) -> Option<&blue_host::Options> {
+        self.host.as_ref()
+    }
+
+    pub(crate) fn document(&self) -> &ProjectDocument {
+        &self.document
     }
 
     pub(crate) fn has_host(&self) -> bool {

@@ -147,7 +147,13 @@ fn pan_drag_previews_once_and_cancels_on_escape_resize_revision_and_reparent(
     let (_dir, shell, project, mut main) = setup(cx);
     enable(&mut main);
     let original = mixer(cx, &project);
-    let running = cx.update(|cx| shell.read(cx).player.clone().update(cx, |p, _| p.prepare()));
+    let running = cx.update(|cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |p, _| p.watch_edits())
+    });
 
     let end = drag(&mut main);
     assert_eq!(mixer(cx, &project), original);

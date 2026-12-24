@@ -87,7 +87,7 @@ fn rehosting_cancels_picker_without_disturbing_transport(cx: &mut TestAppContext
     panel.update(cx, |panel, cx| {
         let old_picker = Arc::new(());
         panel.picker = Some(old_picker.clone());
-        let request = panel.player.update(cx, |player, _| player.prepare());
+        let request = panel.player.update(cx, |player, _| player.watch_edits());
         panel.playing = true;
         panel.position = 0.5;
         panel.cancel_picker();

@@ -575,6 +575,20 @@ fn live_orchestra_layout_is_detached_and_dependency_checked() {
     let proposed = document.prepare_live_orchestra().unwrap();
     plan.check_replacement(&proposed, plan.score()).unwrap();
     assert_ne!(proposed.source(), plan.source());
+    // The title is written ahead of the program, which the engine skips.
+    let renamed = document
+        .submit(ProjectOperation::Text(document.patch(
+            None,
+            ProjectEdit {
+                title: Some("Renamed".into()),
+                ..Default::default()
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let retitled = document.prepare_live_orchestra().unwrap();
+    plan.check_replacement(&retitled, plan.score()).unwrap();
+    document.replay(&renamed.inverse).unwrap();
     assert_eq!(
         plan.note_move_score(&document).unwrap().startup.csd_text,
         plan.score().startup.csd_text,

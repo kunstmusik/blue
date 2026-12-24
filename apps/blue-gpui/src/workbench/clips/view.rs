@@ -273,7 +273,12 @@ impl Clips {
         scope: &Scope,
         cx: &mut Context<Self>,
     ) -> Div {
-        let track = track_key(column);
+        let tracks = self.snapshot.as_deref().map(|view| &view.tracks[..]);
+        let track = track_key(
+            self.playback.status.as_deref(),
+            tracks.unwrap_or_default(),
+            column,
+        );
         let feedback = self.track_feedback(track);
         let pending = feedback.and_then(|track| track.pending);
         let state = feedback.map(|track| {

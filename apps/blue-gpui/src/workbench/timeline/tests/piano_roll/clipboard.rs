@@ -45,7 +45,7 @@ fn copying_across_placements_uses_default_and_recorded_targets(cx: &mut TestAppC
     click(&mut view, FIRST);
     let roll = cx.read(|cx| editor(&shell, cx));
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |player, _| player.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()));
     let bound = |cx: &App| binding(&project, cx);
     let source = cx.read(bound);
     press_note(&mut view, &roll, 2, Modifiers::default());
@@ -161,7 +161,7 @@ fn cut_publishes_only_after_removal_and_keeps_the_clipboard_across_history(
     let previous = cx.read(|cx| clipboard_edit(&project, &original, cx));
 
     press_note(&mut view, &roll, 2, shift_only());
-    let token = view.update(|_, cx| player.update(cx, |player, _| player.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()));
     view.update(|window, cx| {
         let queued = roll.update(cx, |roll, cx| roll.cut_request(window, cx).unwrap());
         roll.update(cx, |roll, cx| {
@@ -282,7 +282,7 @@ fn incompatible_target_fields_reject_paste_without_dropping_redo(cx: &mut TestAp
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     let before = cx.read(|cx| binding(&project, cx));
-    let token = view.update(|_, cx| player.update(cx, |player, _| player.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |player, _| player.watch_edits()));
     focus_roll(&mut view, &roll);
     view.dispatch_action(input::Paste);
     view.run_until_parked();

@@ -134,7 +134,11 @@ fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppCont
             .score
             .clone()
             .update(cx, |s, cx| s.set_value("i2 0 2 330", window, cx));
-        shell.read(cx).player.clone().update(cx, |s, _| s.prepare())
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |s, _| s.watch_edits())
     });
     edit(&mut view, &project, BODY);
     assert!(!token.load(Ordering::Acquire));
@@ -266,7 +270,13 @@ fn invalid_body_blocks_switch_without_touching_the_run_or_file(cx: &mut TestAppC
     let (dir, shell, p, mut view) = setup(cx);
     let file = dir.path().join("voices.blue");
     let original = fs::read_to_string(&file).unwrap();
-    let token = view.update(|_, cx| shell.read(cx).player.clone().update(cx, |s, _| s.prepare()));
+    let token = view.update(|_, cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |s, _| s.watch_edits())
+    });
     let area = cx.read(|cx| shell.read(cx).area.clone());
     view.update(|window, cx| {
         area.update(cx, |area, cx| {

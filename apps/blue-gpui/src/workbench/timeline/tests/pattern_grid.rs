@@ -49,7 +49,7 @@ fn pattern_paint_and_mute_reach_history_playback_and_saved_xml(cx: &mut TestAppC
     let original = cx.read(binding);
     let initial = cx.read(csd);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     let to = stroke(&mut view);
     assert!(!token.load(Ordering::Acquire));
     assert_eq!(cx.read(binding), original);

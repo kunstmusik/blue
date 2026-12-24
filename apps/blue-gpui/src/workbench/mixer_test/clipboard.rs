@@ -15,7 +15,13 @@ fn clipboard(cx: &TestAppContext, project: &Entity<ProjectEditor>) -> serde_json
 fn chain_transfer_moves_across_frames_and_keeps_a_detached_snapshot(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut main) = setup(cx);
     let before = mixer(cx, &project);
-    let run = cx.update(|cx| shell.read(cx).player.clone().update(cx, |p, _| p.prepare()));
+    let run = cx.update(|cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |p, _| p.watch_edits())
+    });
     menu(&mut main, PRE_GAIN);
     click(&mut main, "mixer-copy");
     let copied = clipboard(cx, &project);
@@ -150,7 +156,13 @@ fn referenced_cut_preserves_previous_buffer_playback_and_redo(cx: &mut TestAppCo
     project_key(&mut view, "c");
     let saved = clipboard(cx, &project);
     assert!(saved["effectXml"].as_str().unwrap().contains("Master Post"));
-    let run = cx.update(|cx| shell.read(cx).player.clone().update(cx, |p, _| p.prepare()));
+    let run = cx.update(|cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |p, _| p.watch_edits())
+    });
     menu(&mut view, PRE_GAIN);
     click(&mut view, "mixer-cut");
     assert!(cx.has_pending_prompt());

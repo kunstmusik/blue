@@ -6,6 +6,9 @@ pub(in crate::workbench) enum PlayheadClock {
     Idle,
     Elapsed(f64),
     SharedBeat(f64),
+    /// A beat and project seconds read on the range and tempo that the pass
+    /// was compiled with.
+    Sounding(f64, f64),
 }
 
 pub(in crate::workbench) fn display_position(
@@ -23,6 +26,7 @@ pub(in crate::workbench) fn display_position(
         // Shared playback can seek below the authored start and join at a
         // launcher beat. Read its position on the project ruler clock.
         PlayheadClock::SharedBeat(beat) => (beat, t.project_seconds_at(beat)),
+        PlayheadClock::Sounding(beat, seconds) => (beat, seconds),
         PlayheadClock::Idle => (start, t.project_seconds_at(start)),
     }
 }

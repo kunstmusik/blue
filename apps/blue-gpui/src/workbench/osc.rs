@@ -39,7 +39,7 @@ impl Workbench {
                     return;
                 }
                 // Nobody is here to answer, so refuse before anything stops.
-                if !joinable
+                if (!joinable || self.restarts_audio(cx))
                     && (!self.settle_timeline_edits(window, cx)
                         || !permitted_unattended(&project, play_needs, cx))
                 {

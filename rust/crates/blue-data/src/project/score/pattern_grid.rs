@@ -137,6 +137,15 @@ pub enum PatternRowChange {
 #[derive(Clone, Debug)]
 pub(in crate::project) struct PatternGridAction(Action);
 
+impl PatternGridAction {
+    pub(in crate::project) fn edit(&self) -> Option<&PatternGridEdit> {
+        match &self.0 {
+            Action::Edit(edit) => Some(edit),
+            _ => None,
+        }
+    }
+}
+
 impl From<PatternGridEdit> for PatternGridAction {
     fn from(edit: PatternGridEdit) -> Self {
         Self(Action::Edit(edit))

@@ -259,7 +259,13 @@ fn equal_outside(
     right: &str,
     right_block: &Range<usize>,
 ) -> bool {
-    left[..left_block.start] == right[..right_block.start]
+    // Text ahead of the program holds the project's title, author and notes,
+    // which the engine skips.
+    let program = |text: &str| text.find("<CsoundSynthesizer>").unwrap_or(0);
+    let (from_left, from_right) = (program(left), program(right));
+    from_left <= left_block.start
+        && from_right <= right_block.start
+        && left[from_left..left_block.start] == right[from_right..right_block.start]
         && left[left_block.end..] == right[right_block.end..]
 }
 

@@ -237,7 +237,7 @@ mod tests {
         doc.submit(ProjectOperation::Automation(edit))
             .unwrap()
             .unwrap();
-        live.commit(&doc, LiveEdit::Automation).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::Automation));
         assert_eq!(live.revision, doc.revision());
         live.queue().finish_pass().unwrap();
     }
@@ -278,9 +278,9 @@ mod tests {
             .submit(ProjectOperation::Automation(patch))
             .unwrap()
             .unwrap();
-        live.commit(&doc, LiveEdit::Automation).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::Automation));
         let undone = doc.replay(&change.inverse).unwrap();
-        live.commit(&doc, LiveEdit::Automation).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::Automation));
         let mut count = 0;
         worker
             .drain(&plan, &queue, |write| {
@@ -297,7 +297,7 @@ mod tests {
         assert!(queue.take_notice().unwrap().contains("refused"));
         assert_eq!(worker.repeat(&plan).unwrap().controls, plan.controls);
         let redone = doc.replay(&undone.inverse).unwrap();
-        live.commit(&doc, LiveEdit::Automation).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::Automation));
         worker.drain(&plan, &queue, |_| Ok(())).unwrap();
         let confirmed = worker.repeat(&plan).unwrap();
         assert_eq!(
@@ -305,7 +305,7 @@ mod tests {
             doc.to_realtime_engine_plan().unwrap().controls
         );
         doc.replay(&redone.inverse).unwrap();
-        live.commit(&doc, LiveEdit::Automation).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::Automation));
         let error = worker
             .drain(&plan, &queue, |_| {
                 Err(DeliveryError::Unresolved(EngineError::Timeout("test")))
@@ -329,8 +329,7 @@ mod tests {
             }
         };
         let change = doc.submit(operation).unwrap().unwrap();
-        live.commit(doc, change.inverse.live_edit().unwrap())
-            .unwrap();
+        assert!(!live.commit(doc, change.inverse.live_edit().unwrap()));
     }
 
     enum Edit {
@@ -427,7 +426,7 @@ mod tests {
             ],
         });
         doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-        live.commit(&doc, LiveEdit::MixerEffects).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::MixerEffects));
         let (owner, id) = lane_ids(&live);
         apply_edit(
             &mut doc,
@@ -473,14 +472,14 @@ mod tests {
         doc.submit(ProjectOperation::Automation(patch))
             .unwrap()
             .unwrap();
-        live.commit(&doc, LiveEdit::Automation).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::Automation));
         let source = doc.mixer_snapshot().channels[0].id.clone();
         let patch = doc.mixer_patch(MixerEdit::SetChannelLevel {
             target: source,
             level: -3.,
         });
         doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-        live.commit(&doc, LiveEdit::Manual).unwrap();
+        assert!(!live.commit(&doc, LiveEdit::Manual));
         assert!(live.bindings_current);
         let (writes, result) = drain(&mut Delivery::default(), &live, None);
         result.unwrap();
@@ -535,15 +534,13 @@ mod tests {
                     operation = ProjectOperation::Mixer(doc.mixer_patch(edit));
                 }
                 let change = doc.submit(operation.clone()).unwrap().unwrap();
-                live.commit(&doc, change.inverse.live_edit().unwrap())
-                    .unwrap();
+                assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
                 undo.push(change.inverse);
             }
             doc.live_mixer_routing_update(layout).unwrap();
             for inverse in undo.iter().rev() {
                 let change = doc.replay(inverse).unwrap();
-                live.commit(&doc, change.inverse.live_edit().unwrap())
-                    .unwrap();
+                assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
             }
             assert!(live.bindings_current, "{lane}");
 
@@ -644,8 +641,7 @@ mod tests {
             &["delete", "write -6"],
             &["create 1"],
         ] {
-            live.commit(&doc, change.inverse.live_edit().unwrap())
-                .unwrap();
+            assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
             let (writes, result) = drain(&mut worker, &live, None);
             result.unwrap();
             assert_eq!(writes, expected);

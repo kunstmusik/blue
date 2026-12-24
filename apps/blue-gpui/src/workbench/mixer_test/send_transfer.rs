@@ -75,7 +75,7 @@ fn a_send_copy_replaces_an_effect_only_after_success_and_cut_is_unavailable(
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     click(&mut view, PRE_GAIN);
     project_key(&mut view, "c");

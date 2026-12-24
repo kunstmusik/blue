@@ -53,6 +53,7 @@ impl Schedule {
         })))
     }
 
+    #[cfg(test)]
     pub(super) fn observe_grid(&self, doc: &ProjectDocument) -> bool {
         self.lock().observe(doc)
     }

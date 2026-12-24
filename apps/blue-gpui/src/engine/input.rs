@@ -8,7 +8,7 @@ use blue_host::engine::{
     ManagedInputDisposition, ManagedInputField as Field, ManagedInputNote,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -16,6 +16,8 @@ use std::{
 };
 
 const PENDING: usize = 64;
+pub(crate) const MOVED: &str =
+    "The instrument for these notes changed. It is heard on the next Play.";
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Port(Arc<Mutex<Queue>>, Option<u64>);
@@ -70,8 +72,43 @@ impl LiveTargets {
     }
 }
 
+type Instruments = HashMap<blue_data::project::AssignmentKey, MidiTarget>;
+
+/// Where each playable instrument of the Orchestra takes its notes.
+fn instruments(document: &blue_data::project::ProjectDocument) -> Instruments {
+    use blue_data::project::OrchestraInputTarget;
+    (document.instrument_targets().iter())
+        .filter_map(|row| {
+            let key = document.assignment_key(&row.id)?;
+            let target = match document.orchestra_input_target(&key)? {
+                OrchestraInputTarget::Number(number) => MidiTarget::Number(number),
+                OrchestraInputTarget::Named(name) => MidiTarget::Named(name),
+            };
+            Some((key, target))
+        })
+        .collect()
+}
+
+/// The instrument that a note's first field names.
+fn named(field: &Field) -> MidiTarget {
+    match field {
+        Field::Number(number) => MidiTarget::Number(number.abs() as u32),
+        Field::Text(text) => {
+            let name = text.trim_matches('"');
+            name.parse::<f64>().map_or_else(
+                |_| MidiTarget::Named(name.to_owned()),
+                |number| MidiTarget::Number(number.abs() as u32),
+            )
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Queue {
+    /// The instruments as the engine loaded them.
+    compiled: Option<Arc<Instruments>>,
+    /// Targets that edits have since given to another instrument.
+    moved: BTreeSet<MidiTarget>,
     document: Option<(String, u32)>,
     epoch: u64,
     accepting: bool,
@@ -99,6 +136,17 @@ struct Job {
 }
 
 impl Queue {
+    fn follow(&mut self, document: &blue_data::project::ProjectDocument) {
+        self.document = Some((document.document_id().to_owned(), document.revision()));
+        if let Some(compiled) = &self.compiled {
+            self.moved = instruments(document)
+                .into_iter()
+                .filter(|(key, target)| compiled.get(key) != Some(target))
+                .map(|(_, target)| target)
+                .collect();
+        }
+    }
+
     fn revoke_midi_presses(&mut self) {
         for press in self.midi_presses.values().filter_map(Weak::upgrade) {
             press.0.store(false, Ordering::Release);
@@ -141,13 +189,33 @@ impl Drop for Press {
 impl Port {
     pub(crate) fn for_document(document: &blue_data::project::ProjectDocument) -> Self {
         let port = Self::default();
+        if let Ok(mut q) = port.0.lock() {
+            q.compiled = Some(Arc::new(instruments(document)));
+        }
         port.bind(document);
         port
     }
 
+    /// Where the engine takes notes for `key`, which edits may since have
+    /// renumbered. `None` if this port doesn't know what was loaded.
+    pub(crate) fn installed(
+        &self,
+        key: &blue_data::project::AssignmentKey,
+    ) -> Option<Option<MidiTarget>> {
+        let queue = self.0.lock().ok()?;
+        Some(queue.compiled.as_ref()?.get(key).cloned())
+    }
+
+    /// Whether the engine's instrument at `target` is no longer the project's.
+    pub(crate) fn moved(&self, target: &MidiTarget) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|queue| queue.moved.contains(target))
+    }
+
     pub(crate) fn bind(&self, document: &blue_data::project::ProjectDocument) {
         if let Ok(mut q) = self.0.lock() {
-            q.document = Some((document.document_id().to_owned(), document.revision()));
+            q.follow(document);
             q.epoch = q.epoch.wrapping_add(1);
             q.jobs.clear();
             q.revoke_midi_presses();
@@ -159,7 +227,7 @@ impl Port {
     /// or revoking held MIDI presses (used for live control/gate edits).
     pub(crate) fn advance_revision(&self, document: &blue_data::project::ProjectDocument) {
         if let Ok(mut q) = self.0.lock() {
-            q.document = Some((document.document_id().to_owned(), document.revision()));
+            q.follow(document);
         }
     }
 
@@ -293,6 +361,9 @@ impl Port {
         }
         if notes.is_empty() {
             return Ok(());
+        }
+        if (notes.iter()).any(|note| queue.moved.contains(&named(&note.instrument))) {
+            return Err(MOVED.into());
         }
         queue.push(notes, held)
     }
@@ -835,5 +906,28 @@ mod tests {
                 .load(Ordering::Acquire)
         );
         assert!(!port.ready());
+    }
+
+    #[test]
+    fn a_note_never_reaches_an_instrument_that_took_another_number() {
+        use blue_data::project::{ArrangementEdit, ProjectDocument, ProjectOperation};
+        let xml = include_str!("../../../../rust/fixtures/scheduled-parameter-mixer.blue");
+        let mut document = ProjectDocument::default();
+        let loaded = document.load_xml(xml, "moved.blue", "moved");
+        assert!(loaded.ok, "{loaded:?}");
+        let port = Port::for_document(&document);
+        let _worker = Performer::new(port.clone());
+        assert!(port.press(1, 440., 0.1).is_ok());
+        // The engine's instrument 1 is no longer at 1 in the project.
+        let target = document.instrument_targets()[0].id.clone();
+        let edit = ArrangementEdit::Renumber {
+            target,
+            id: "7".into(),
+        };
+        let operation = ProjectOperation::Arrangement(document.arrangement_patch(edit));
+        document.submit(operation).unwrap();
+        port.advance_revision(&document);
+        assert_eq!(port.press(7, 440., 0.1).err().as_deref(), Some(MOVED));
+        assert!(port.press(1, 440., 0.1).is_ok());
     }
 }

@@ -490,7 +490,7 @@ fn a_late_layout_reply_cannot_update_a_retired_workbench(cx: &mut TestAppContext
                 .read(cx)
                 .player
                 .clone()
-                .update(cx, |player, _| player.prepare());
+                .update(cx, |player, _| player.watch_edits());
             if replace {
                 window.replace_root(cx, |window, cx| {
                     let welcome = cx.new(|cx| crate::welcome::Welcome::new(window, cx));

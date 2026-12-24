@@ -36,12 +36,17 @@ fn control<'a>(plan: &'a EnginePlan, id: &str) -> &'a EngineControl {
 
 fn edit(document: &mut ProjectDocument, row: usize, edit: Edit) -> ProjectChange {
     let layer = document.automation_snapshot().layers[row].id.clone();
+    // A curve's colour and the selected curve make no sound.
+    let expected = match edit {
+        Edit::Color { .. } | Edit::Select { .. } => LiveEdit::Stored,
+        _ => LiveEdit::Automation,
+    };
     let patch = document.automation_patch(layer, edit);
     let change = document
         .submit(ProjectOperation::Automation(patch))
         .unwrap()
         .unwrap();
-    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Automation));
+    assert_eq!(change.inverse.live_edit(), Some(expected));
     change
 }
 

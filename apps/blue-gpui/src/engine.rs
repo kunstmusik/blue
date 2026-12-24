@@ -276,11 +276,33 @@ struct ScorePass {
     token: Arc<AtomicBool>,
     /// Set for a tool's Play, which needs its permission until the start.
     gate: Option<Gate>,
-    /// Tool edits made while preparing: the project that is being compiled,
-    /// and the latest one.
-    edited: Option<Box<(ProjectDocument, ProjectDocument)>>,
-    /// Whether one of them will only be heard on the next Play.
-    audible: bool,
+    /// The project was edited while it was being prepared.
+    edited: bool,
+    /// The strongest kind of them that a pass may hear.
+    heard: Option<blue_data::project::LiveEdit>,
+    /// Media was repaired while preparing.
+    repaired: bool,
+    /// Said for as long as this pass runs.
+    notice: Option<&'static str>,
+}
+
+#[cfg(test)]
+pub(crate) struct EditWatch {
+    edited: Arc<AtomicBool>,
+    pub(crate) preparation: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+impl EditWatch {
+    /// Whether an edit reached the player, which must not have cost it the
+    /// preparation. `stop` sets no edit, so it can't pass for one.
+    pub(crate) fn load(&self, order: Ordering) -> bool {
+        assert!(
+            !self.preparation.load(order),
+            "the preparation was cancelled"
+        );
+        self.edited.load(order)
+    }
 }
 
 #[derive(Default)]
@@ -296,8 +318,14 @@ pub struct Player {
     transport_epoch: u64,
     server: Option<server::Run>,
     live: Option<live::Live>,
+    compiled: Option<compiled::Compiled>,
+    /// A run that was ended so that the Score could play without it, and the
+    /// preparation that replaced it.
+    replaced: Option<(u64, Arc<AtomicBool>)>,
     #[cfg(test)]
     pub(crate) test_capture_path: Option<PathBuf>,
+    #[cfg(test)]
+    test_watch: Option<Arc<AtomicBool>>,
     /// Auditions as with an engine that can't render inside Project Audio.
     #[cfg(test)]
     pub(crate) test_without_shared_audition: bool,
@@ -384,14 +412,29 @@ impl Player {
         self.pending.insert(Arc::default()).clone()
     }
 
-    /// `prepare` for the Score, which tool edits do not cancel.
+    /// A preparation, and a flag for the published edits that reach the
+    /// player while it waits.
+    #[cfg(test)]
+    pub(crate) fn watch_edits(&mut self) -> EditWatch {
+        let preparation = self.prepare();
+        let edited = Arc::<AtomicBool>::default();
+        self.test_watch = Some(edited.clone());
+        EditWatch {
+            edited,
+            preparation,
+        }
+    }
+
+    /// `prepare` for the Score, which edits do not cancel.
     pub(crate) fn prepare_score(&mut self) -> Arc<AtomicBool> {
         let token = self.prepare();
         self.score = Some(ScorePass {
             token: token.clone(),
             gate: None,
-            edited: None,
-            audible: false,
+            edited: false,
+            heard: None,
+            repaired: false,
+            notice: None,
         });
         token
     }
@@ -420,49 +463,49 @@ impl Player {
             .is_none_or(|gate| gate())
     }
 
-    /// Whether the Score is being prepared and takes tool edits afterwards.
-    pub(crate) fn keeps_tool_edits(&self) -> bool {
+    /// Whether the Score is being prepared and takes edits afterwards.
+    pub(crate) fn keeps_edits(&self) -> bool {
         (self.score.as_ref().zip(self.pending.as_ref()))
             .is_some_and(|(pass, pending)| Arc::ptr_eq(&pass.token, pending))
     }
 
-    pub(crate) fn defer_audible_edit(&mut self) {
-        if let Some(pass) = &mut self.score {
-            pass.audible = true;
-        }
-    }
-
-    pub(crate) fn keep_tool_edit(&mut self, before: ProjectDocument, after: ProjectDocument) {
-        if let Some(pass) = &mut self.score {
-            match &mut pass.edited {
-                Some(edited) => edited.1 = after,
-                None => pass.edited = Some(Box::new((before, after))),
+    /// An edit made while preparing.
+    fn keep_edit(&mut self, kind: blue_data::project::LiveEdit) {
+        use blue_data::project::LiveEdit;
+        let Some(pass) = &mut self.score else {
+            return;
+        };
+        pass.edited = true;
+        match kind {
+            LiveEdit::Stored | LiveEdit::Preference | LiveEdit::ManagedInput => {}
+            // Only a performance of Clips hears these.
+            LiveEdit::Clips => {
+                pass.heard.get_or_insert(kind);
             }
+            _ => pass.heard = Some(LiveEdit::Compiled),
         }
     }
 
-    /// The project being compiled and the latest, if tools edited it since.
-    pub(crate) fn tool_edits(&self) -> Option<(&ProjectDocument, &ProjectDocument)> {
-        let edited = self.score.as_ref()?.edited.as_deref()?;
-        Some((&edited.0, &edited.1))
+    /// Whether the project was edited after the Score began to compile.
+    pub(crate) fn edited_while_preparing(&self) -> bool {
+        self.score.as_ref().is_some_and(|pass| pass.edited)
     }
 
     /// The pass has started from the older project. Bring it up to date.
-    pub(crate) fn catch_up_tool_edits(&mut self) {
+    pub(crate) fn catch_up_edits(&mut self, latest: &ProjectDocument) {
         let Some(pass) = self.score.as_mut() else {
             return;
         };
-        let audible = std::mem::take(&mut pass.audible);
-        let Some(edited) = pass.edited.take() else {
-            return;
-        };
-        if self.server.is_none() && self.run.is_none() {
+        if !std::mem::take(&mut pass.edited) {
             return;
         }
-        if audible {
-            self.follow_deferred(&edited.1);
-        } else {
-            self.follow_silent(&edited.1);
+        let kind = (pass.heard.take()).unwrap_or(blue_data::project::LiveEdit::Stored);
+        let repaired = std::mem::take(&mut pass.repaired);
+        if self.reconcile(Some((latest, kind))).is_some() {
+            self.note_deferred();
+        }
+        if repaired {
+            self.media_repaired();
         }
     }
 
@@ -502,6 +545,15 @@ impl Player {
             return false;
         }
         self.stop();
+        true
+    }
+
+    /// End the preparation of `token` and say why.
+    pub(crate) fn refuse_preparation(&mut self, token: &Arc<AtomicBool>, reason: &str) -> bool {
+        if !self.cancel_preparation(token) {
+            return false;
+        }
+        self.fail(reason.into());
         true
     }
 
@@ -609,6 +661,33 @@ impl Player {
         self.new_notice = false;
         self.log = Log::default();
         self.messages = SharedString::default();
+        self.repeat_pass_notice();
+    }
+
+    fn repeat_pass_notice(&mut self) {
+        if let Some(notice) = self.score.as_ref().and_then(|pass| pass.notice) {
+            self.log
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .notice(notice.into());
+            self.new_notice = true;
+            self.refresh_messages();
+        }
+    }
+
+    /// The pass now preparing took the place of `run`, and says `notice`.
+    pub(crate) fn note_replaced(&mut self, run: u64, notice: &'static str) {
+        if let Some(pass) = &mut self.score {
+            pass.notice = Some(notice);
+            self.replaced = Some((run, pass.token.clone()));
+            self.repeat_pass_notice();
+        }
+    }
+
+    pub(crate) fn replaced_by(&self, run: u64) -> Option<Arc<AtomicBool>> {
+        (self.replaced.as_ref())
+            .filter(|(old, _)| *old == run)
+            .map(|(_, token)| token.clone())
     }
 
     fn refresh_messages(&mut self) {
@@ -634,6 +713,7 @@ impl Player {
         }
         self.monitor = None;
         self.live = None;
+        self.compiled = None;
         let had_process = self.run.take().is_some();
         let had_server = self.server.take().is_some();
         if had_process || had_server {
@@ -749,7 +829,7 @@ impl Player {
         }));
     }
 
-    fn fail(&mut self, error: String) {
+    pub(super) fn fail(&mut self, error: String) {
         self.position = None;
         self.failed = true;
         self.outcome = Some("Failed".into());
@@ -814,6 +894,11 @@ impl Player {
     }
 }
 
+mod compiled;
+#[cfg(test)]
+mod performances;
+#[cfg(test)]
+pub(crate) use performances::Performance as TestPerformance;
 #[cfg(test)]
 mod tests {
     use super::*;

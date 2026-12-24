@@ -185,9 +185,9 @@ impl BsbSurface {
             return None;
         }
         let (beat, _) = display_position(transport, transport.patch.range.start, clock);
-        let start = transport.project_seconds_at(start);
-        let phase = (transport.project_seconds_at(beat) - start)
-            / (transport.project_seconds_at(end) - start);
+        let map = owner.player.read(cx).pass_transport().unwrap_or(transport);
+        let start = map.project_seconds_at(start);
+        let phase = (map.project_seconds_at(beat) - start) / (map.project_seconds_at(end) - start);
         (0. ..=1.).contains(&phase).then_some(phase)
     }
 
@@ -209,16 +209,21 @@ impl BsbSurface {
         if !matches!(&owner.playback, Playback::Project(project) if project == &self.project) {
             return None;
         }
-        let clock = if owner.player.read(cx).active() {
+        let player = owner.player.read(cx);
+        let clock = if player.active() {
             owner.machine_playhead_clock(&binding.target, cx)
         } else {
             PlayheadClock::Idle
         };
         let (beat, _) = display_position(transport, transport.patch.range.start, clock);
+        // A sounding placement is read on the tempo that it sounds with.
+        let map = (player.pass_transport())
+            .filter(|_| !matches!(clock, PlayheadClock::Idle))
+            .unwrap_or(transport);
         Some(bounded_phase(
-            transport.project_seconds_at(start),
-            transport.project_seconds_at(end),
-            transport.project_seconds_at(beat),
+            map.project_seconds_at(start),
+            map.project_seconds_at(end),
+            map.project_seconds_at(beat),
         ))
     }
 }

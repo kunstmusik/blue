@@ -22,7 +22,7 @@ The document SHALL expose detached data and validated, reversible patches for th
 
 ### Requirement: Playback derives from committed state
 
-The editing session MUST invalidate generated CSD on commit, undo or redo. A control edit MUST NOT stop playback. An edit made by an MCP client MUST NOT stop playback. Any other edit MUST stop playback unless a verified live reconciliation contract admits it. Failed regeneration MUST disable fresh playback until recovery.
+The editing session MUST invalidate generated CSD on commit, undo or redo. An edit MUST NOT stop playback, whether the user or an MCP client makes it. The running pass takes what a verified live reconciliation contract admits. Everything else waits for the next Play. Failed regeneration MUST disable fresh playback until recovery.
 
 #### Scenario: Edit produces an invalid score
 
@@ -32,7 +32,7 @@ The editing session MUST invalidate generated CSD on commit, undo or redo. A con
 #### Scenario: Commit, undo or redo a compatible live control
 
 - **WHEN** a changed manual value or gate vector is compatible with the current performance
-- **THEN** history advances as usual and the active run reconciles the new committed state. Pending startup for an obsolete revision is still cancelled
+- **THEN** history advances as usual and the active run reconciles the new committed state. A pass that is still starting follows the new revision once it sounds
 
 #### Scenario: Update or defer a committed automation edit
 
@@ -48,6 +48,11 @@ The editing session MUST invalidate generated CSD on commit, undo or redo. A con
 
 - **WHEN** an MCP client commits an edit that the running pass cannot take
 - **THEN** playback continues unchanged, the edit is saved in history and the result says that it is heard on the next Play
+
+#### Scenario: Edit the score or an instrument during playback
+
+- **WHEN** any other edit, undo or redo commits while a pass plays
+- **THEN** playback continues, the edit is saved in history, a notice says that it is heard on the next Play if it changes the sound, and the controls of the pass stay live
 
 ### Requirement: Explicit safe saving
 
@@ -151,7 +156,7 @@ Native Rust and WASM MUST provide document-local arrangement targets and reversi
 #### Scenario: Changed playback source
 
 - **WHEN** the instrument body is applied during playback or generation
-- **THEN** the old run is invalidated and only the committed document may supply the next CSD
+- **THEN** the running pass continues, takes the body where the live contract admits it, and only the committed document may supply the next CSD
 
 ### Requirement: Docked GenericScore editing
 
@@ -191,7 +196,7 @@ Native Rust and WebAssembly SHALL expose revision-bound render range and loop ed
 
 - **WHEN** a user changes the range or loop, saves, undoes and redoes
 - **THEN** the saved XML restores the selected values and history restores identity, dirty state and the corresponding generated result
-- **AND** each committed change or history traversal cancels any active playback or generation
+- **AND** an active pass keeps playing the range it was compiled with, its playhead stays with what sounds, and the next Play uses the new range
 
 ### Requirement: Stable project target identity
 
@@ -310,7 +315,7 @@ Native document editing MUST expose distinguishable error cases for invalid inpu
 
 ### Requirement: Reversible score layer properties
 
-Native and WASM documents SHALL accept named, revision-bound edits to layer name, color, mute, solo and supported height without changing unrelated content, order or identities. The desktop SHALL publish a changed edit through one history entry and invalidate stale playback. A linked Audio gate eligible for live reconciliation follows the Mixer gate contract.
+Native and WASM documents SHALL accept named, revision-bound edits to layer name, color, mute, solo and supported height without changing unrelated content, order or identities. The desktop SHALL publish a changed edit through one history entry and keep a running pass playing. A linked Audio gate eligible for live reconciliation follows the Mixer gate contract.
 
 #### Scenario: Mute and restore a mixed layer
 
@@ -1004,7 +1009,7 @@ A future note move and its undo or redo SHALL qualify for live reconciliation on
 
 - **WHEN** preparation misses the safe window before submission or the engine definitively rejects an active candidate
 - **THEN** the previous accepted performance remains identified and audible, the requested edit remains saveable, and the desktop distinguishes requested and applied versions with a recovery action
-- **AND** an incompatible edit outside the live contract retains ordinary playback invalidation
+- **AND** an incompatible edit outside the live contract is saved, playback continues and a notice says that it is heard on the next Play
 
 #### Scenario: An onset passes in transit
 

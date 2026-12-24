@@ -57,7 +57,7 @@ fn cut_and_paste_keep_selection_on_their_history_steps(cx: &mut TestAppContext) 
         )
     });
     assert_eq!(ids.len(), 2);
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     posting(&shell, &mut view, |cx| cx.emit(SelectScores(ids.clone())));
     let active = |cx: &gpui::App| project.read(cx).score_selection().to_vec();
     assert_eq!(cx.read(active), ids);

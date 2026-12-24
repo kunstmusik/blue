@@ -224,7 +224,7 @@ fn send_pointer_preview_survives_no_durable_change_until_one_release(cx: &mut Te
             .read(cx)
             .player
             .clone()
-            .update(cx, |player, _| player.prepare())
+            .update(cx, |player, _| player.watch_edits())
     });
     open(&mut view);
     let moved = drag(&mut view);

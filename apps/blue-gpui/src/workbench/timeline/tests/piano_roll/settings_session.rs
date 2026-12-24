@@ -29,7 +29,7 @@ fn saving_a_focused_setting_publishes_once_and_reopens_the_new_score(cx: &mut Te
     let original = cx.read(bound);
     let original_csd = cx.read(csd);
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     replace_field(&mut view, INSTRUMENT, "2");
     assert!(cx.read(drafted));
     assert!(!cx.read(dirty));
@@ -88,7 +88,7 @@ fn invalid_frequency_blocks_save_close_and_selection_without_stopping_playback(
     let path = dir.path().join("score.blue");
     let disk = std::fs::read(&path).unwrap();
     let player = cx.read(|cx| shell.read(cx).player.clone());
-    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.watch_edits()));
     replace_field(&mut view, FREQUENCY, "0");
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();

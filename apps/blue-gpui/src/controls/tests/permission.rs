@@ -1574,3 +1574,105 @@ fn saving_under_a_new_name_keeps_the_warning(cx: &mut TestAppContext) {
     });
     assert!(kept, "{key}");
 }
+
+#[gpui::test]
+fn play_compiles_waiting_audio_again_after_an_edit(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, SINE);
+    f.no_engine();
+    f.allow(Permission::Playback);
+    let document = f.document();
+    let player = f.player();
+    let jobs = f.view.update(|_, cx| {
+        player.update(cx, |player, _| {
+            let (jobs, status) =
+                player.install_test_clips_launcher(&document, true, false, 44100., 64, vec![1]);
+            status.lock().unwrap().score_end = Some(16.);
+            player.poll_test_server();
+            jobs
+        })
+    });
+    let edit = ArrangementEdit::Add {};
+    let operation = ProjectOperation::Arrangement(document.arrangement_patch(edit));
+    let shell = f.shell.clone();
+    f.view.update(|window, cx| {
+        assert!(shell.update(cx, |shell, cx| shell.script_edit(operation, window, cx)));
+    });
+    let _call = f.send("transport_play", json!({}));
+    // The waiting session is replaced rather than joined.
+    f.spin("joined the old session", |_| {
+        matches!(
+            jobs.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        )
+    });
+}
+
+/// Ask for Play on waiting Project Audio that must be compiled again, have
+/// the new session refuse the Score, and run `then` before the Score starts.
+/// Returns the one answer.
+fn play_of_a_refused_score(cx: &mut TestAppContext, then: fn(&mut Fixture)) -> String {
+    let mut f = fixture(cx, SINE);
+    let missing = f.dir.path().join("no-engine").display().to_string();
+    f.view.update(|_, cx| {
+        crate::settings::save_control(|all| all.runtime.engine = missing, cx).unwrap();
+    });
+    f.allow(Permission::Playback);
+    let (document, player, shell) = (f.document(), f.player(), f.shell.clone());
+    f.view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            let (_, status) =
+                player.install_test_clips_launcher(&document, true, false, 48_000., 64, vec![]);
+            status.lock().unwrap().score_end = Some(16.);
+            player.poll_test_server();
+            cx.notify();
+        })
+    });
+    let patch = document.arrangement_patch(ArrangementEdit::Add {});
+    f.view.update(|window, cx| {
+        let operation = ProjectOperation::Arrangement(patch);
+        assert!(shell.update(cx, |shell, cx| shell.script_edit(operation, window, cx)));
+    });
+    let old = f
+        .view
+        .cx
+        .read(|cx| player.read(cx).clips_status().unwrap().run);
+    let mut call = f.send("transport_play", json!({}));
+    let mut run = old;
+    f.spin("not compiled again", |cx| {
+        run = player.read(cx).clips_status().unwrap().run;
+        run != old
+    });
+    f.view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.refuse_test_score("No events.");
+            cx.notify();
+        })
+    });
+    f.view
+        .cx
+        .read(|cx| assert!(player.read(cx).replaced_by(run).is_some()));
+    then(&mut f);
+    let mut answer = String::new();
+    f.pump("no answer", |view| {
+        view.executor().advance_clock(Duration::from_millis(25));
+        call.read_to_string(&mut answer).is_ok()
+    });
+    assert_eq!(answer.matches("HTTP/1.1").count(), 1, "{answer}");
+    f.view.run_until_parked();
+    answer
+}
+
+#[gpui::test]
+fn play_answers_from_the_ordinary_pass_when_the_score_is_refused(cx: &mut TestAppContext) {
+    let answer = play_of_a_refused_score(cx, |_| {});
+    // What the pass that replaced the join says, not the refusal.
+    assert!(answer.contains("no-engine"), "{answer}");
+}
+
+#[gpui::test]
+fn play_is_answered_when_permission_ends_before_the_ordinary_pass(cx: &mut TestAppContext) {
+    let answer = play_of_a_refused_score(cx, |f| {
+        f.view.cx.update(|cx| set(Permission::Playback, false, cx));
+    });
+    assert!(answer.contains("ACCESS_DENIED"), "{answer}");
+}

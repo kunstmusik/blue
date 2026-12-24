@@ -1284,12 +1284,8 @@ impl Timeline {
                                 .read(cx)
                                 .transport()
                                 .filter(|_| this.path.is_empty());
-                            let pointer = transport.and_then(|t| {
-                                let player = this.player.read(cx);
-                                player
-                                    .shared_score_beat()
-                                    .or_else(|| player.elapsed().map(|e| t.bounded_playhead(e).0))
-                            });
+                            let pointer =
+                                transport.and_then(|t| this.player.read(cx).score_beat(t));
                             let next = this.axis(
                                 sections.iter().flat_map(|s| s.layers),
                                 transport,
@@ -1364,12 +1360,7 @@ impl Render for Timeline {
             self.last_start = start;
         }
         let sections = self.sections();
-        let pointer = transport.and_then(|t| {
-            let player = self.player.read(cx);
-            player
-                .shared_score_beat()
-                .or_else(|| player.elapsed().map(|e| t.bounded_playhead(e).0))
-        });
+        let pointer = transport.and_then(|t| self.player.read(cx).score_beat(t));
         let axis = self
             .gesture
             .as_ref()
