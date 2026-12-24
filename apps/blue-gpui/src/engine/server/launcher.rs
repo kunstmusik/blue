@@ -1086,7 +1086,13 @@ impl Startup {
                 // The session's startup declares the meter channels, so its
                 // binding map is the layout the shared pass reads.
                 let meters = self.shared_pass(score.startup.meter_binding_map.as_ref(), run);
+                if token.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 let endpoint = Endpoint::open(&self.runtime, &token, null_capture)?;
+                if token.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 let configure = || {
                     let config = self.session_config(&endpoint, token.clone(), meters.as_ref());
                     #[cfg(test)]
@@ -1260,7 +1266,13 @@ impl Startup {
             // The session's startup declares the meter channels, so its
             // binding map is the layout the shared pass reads.
             let meters = self.shared_pass(score.startup.meter_binding_map.as_ref(), run);
+            if token.load(Ordering::Acquire) {
+                return Ok(());
+            }
             let endpoint = Endpoint::open(&self.runtime, &token, null_capture)?;
+            if token.load(Ordering::Acquire) {
+                return Ok(());
+            }
             let config = self.session_config(&endpoint, token.clone(), meters.as_ref());
             #[cfg(test)]
             let config = capture_config(config, self.capture_path.clone());

@@ -273,6 +273,12 @@ struct Endpoint {
 
 impl Endpoint {
     fn open(runtime: &Runtime, cancelled: &Arc<AtomicBool>, capture: bool) -> Result<Self, String> {
+        #[cfg(test)]
+        if !capture {
+            return Err(
+                "Refusing to open a real audio device in a test without capture_path.".into(),
+            );
+        }
         Self::discover(cfg!(any(target_os = "macos", target_os = "linux")), || {
             let (engine, csound_library) = runtime.resolve()?;
             let zmq = library()?;

@@ -524,6 +524,10 @@ fn play_of_waiting_audio(
             (jobs, status)
         })
     });
+    // Keep a restarted session from launching the engine; these tests only check
+    // whether Play replaced the waiting launcher.
+    let generation = opened.cx.update(|_, cx| player.read(cx).generation.clone());
+    let held = generation.lock().unwrap();
     before(&mut opened);
     opened.cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
@@ -541,7 +545,13 @@ fn play_of_waiting_audio(
         Err(RecvTimeoutError::Disconnected) => true,
         Err(RecvTimeoutError::Timeout) => panic!("Play did nothing"),
     };
-    (again, opened.log())
+    let log = opened.log();
+    // Cancel before releasing generation so the worker never opens audio.
+    opened
+        .cx
+        .update(|_, cx| player.update(cx, |player, _| player.stop()));
+    drop(held);
+    (again, log)
 }
 
 #[gpui::test]
@@ -600,7 +610,13 @@ fn refused_after_restart(
             .is_some_and(|status| status.run == run);
         (kept, player.replaced_by(run).is_some())
     });
-    (kept, replaced, opened.log())
+    let log = opened.log();
+    // Stop before returning so any fallback worker is cancelled cleanly; the
+    // Endpoint::open test guard prevents real audio even if it runs.
+    opened
+        .cx
+        .update(|_, cx| player.update(cx, |player, _| player.stop()));
+    (kept, replaced, log)
 }
 
 #[gpui::test]
@@ -649,6 +665,9 @@ fn stop_holds_when_the_refusal_and_its_results_arrive_together(cx: &mut TestAppC
         assert_eq!(player.clips_status().map(|status| status.run), Some(run));
         assert!(player.replaced_by(run).is_none());
     });
+    opened
+        .cx
+        .update(|_, cx| player.update(cx, |player, _| player.stop()));
 }
 
 /// Start a session that runs the clip's script, take the permission back
@@ -757,6 +776,9 @@ fn a_changed_script_leaves_a_session_that_is_compiling(cx: &mut TestAppContext) 
     opened
         .cx
         .update(|_, cx| assert!(player.read(cx).clips_active()));
+    opened
+        .cx
+        .update(|_, cx| player.update(cx, |player, _| player.stop()));
     drop(held);
 }
 
