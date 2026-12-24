@@ -28,10 +28,6 @@ tree-sitter-csound = { git = "https://github.com/PasqualeMainolfi/tree-sitter-cs
 
 [profile.dev]
 debug = 0
-incremental = false
-
-# Reuse the library across edits without growing a second GPUI dependency cache.
-[profile.dev.package.blue-data]
 incremental = true
 
 [dev-dependencies]

@@ -16,6 +16,10 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 opt-level = "s"
 lto = true
 
+# Keep line numbers in backtraces without the build time and disk space of full debug info.
+[profile.dev]
+debug = "line-tables-only"
+
 # Separate output directory so development checks cannot overwrite release artifacts.
 [profile.wasm-dev]
 inherits = "dev"
