@@ -353,7 +353,8 @@ fn default_instruments_add_and_import_with_stable_independent_assignments() {
         let before = save(&doc);
         let original_state = doc.history_state();
         let added = apply(&mut doc, edit);
-        let added_row = target(&doc, "4");
+        // The channel that already uses ID 3 goes to the new instrument.
+        let added_row = target(&doc, "3");
         assert_eq!((added_row.kind, added_row.name.as_str()), (kind, name));
         assert!(added_row.enabled);
         assert_eq!(added.kind, change(&added_row.id, Kind::Add));
@@ -362,7 +363,7 @@ fn default_instruments_add_and_import_with_stable_independent_assignments() {
         let after_add = save(&doc);
 
         let imported = apply(&mut doc, import(&original[0].id, exported.xml()));
-        let imported_row = target(&doc, "5");
+        let imported_row = target(&doc, "4");
         assert_eq!(imported.kind, change(&imported_row.id, Kind::Import));
         assert_eq!(
             (imported_row.kind, imported_row.name.as_str()),
@@ -390,9 +391,9 @@ fn default_instruments_add_and_import_with_stable_independent_assignments() {
                 .iter()
                 .map(|row| row.arrangement_id.as_str())
                 .collect::<Vec<_>>(),
-            ["1", "5", "2", "4"]
+            ["1", "4", "2", "3"]
         );
-        assert_eq!(target(&reopened, "5").kind, kind);
+        assert_eq!(target(&reopened, "4").kind, kind);
 
         let redo_import = doc.replay(&imported.inverse).unwrap();
         assert_eq!(redo_import.kind, change(&imported_row.id, Kind::Remove));
@@ -418,10 +419,9 @@ fn reserved_ids_block_clipboard_paste_at_the_anchor_but_allow_file_import() {
         .replace(r#"arrangementId="2""#, r#"arrangementId="3""#)
         .replace("i2 0.4 0.2", "i3 0.4 0.2")
         .replace(
-            "</arrangement>",
-            r#"</arrangement><mixer><channelList list="channels">
-            <channel association="2"><name>Reserved</name></channel>
-            </channelList></mixer>"#,
+            "  </score>",
+            r#"<trackLayerGroup uniqueId="g"><tracks>
+            <track name="2" uniqueId="t"/></tracks></trackLayerGroup></score>"#,
         );
     let mut doc = load(&xml);
     let anchor = target(&doc, "1").id;

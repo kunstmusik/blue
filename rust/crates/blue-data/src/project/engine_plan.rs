@@ -2,6 +2,7 @@
 //! The numeric projection remains the Electron-compatible result. For the
 //! elapsed-time protocol see native/blue-engine/README.md and the MIT
 //! @blue/data automation/parameter-runtime.ts reference.
+use super::csd::Strips;
 use super::{
     AutomationParameter, CompileError, PlaybackParameter, ProjectDocument, RenderCsdResult,
     csd::authored_tempo, editing::identity::NodeId, instrument::envelope::Envelope,
@@ -9,6 +10,7 @@ use super::{
 };
 use crate::time::{TempoMap, TempoPoint};
 use serde::Serialize;
+use std::sync::Mutex;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -45,6 +47,9 @@ pub struct EnginePlan {
     clock_source: Arc<ClockSource>,
     #[serde(skip)]
     pub(super) binding_generation: Arc<()>,
+    /// The live routing strips of this pass, once prepared.
+    #[serde(skip)]
+    pub(super) routed: Arc<Mutex<Option<Arc<Strips>>>>,
     #[serde(skip)]
     source_state: super::HistoryState,
     #[serde(skip)]
@@ -323,7 +328,7 @@ impl ProjectDocument {
 
     pub(super) fn bind_engine_plan(
         &self,
-        playback: RenderCsdResult,
+        mut playback: RenderCsdResult,
     ) -> Result<EnginePlan, CompileError> {
         let data = self
             .project()
@@ -431,6 +436,9 @@ impl ProjectDocument {
             &owned,
             &playback.udos,
         ));
+        if let Some(gates) = &mut playback.mixer_gate_bindings {
+            gates.bind_entries(&entry_keys(self));
+        }
         Ok(EnginePlan {
             machine_code,
             playback,
@@ -445,6 +453,7 @@ impl ProjectDocument {
                 project_tempos: data.score.timing.active_tempos().to_vec(),
             }),
             binding_generation: Arc::new(()),
+            routed: Default::default(),
             source_state: self.history_state.clone(),
             track_recordings: Default::default(),
             live_only: false,
@@ -454,7 +463,7 @@ impl ProjectDocument {
 
     pub(super) fn bind_live_input_plan(
         &self,
-        playback: RenderCsdResult,
+        mut playback: RenderCsdResult,
     ) -> Result<EnginePlan, CompileError> {
         let data = self
             .project()
@@ -551,6 +560,9 @@ impl ProjectDocument {
         if let Some(id) = owners.keys().min() {
             return Err(binding_error(id, "eligible owner has no compiled binding"));
         }
+        if let Some(gates) = &mut playback.mixer_gate_bindings {
+            gates.bind_entries(&entry_keys(self));
+        }
         Ok(EnginePlan {
             playback,
             document: self.document.clone(),
@@ -564,12 +576,30 @@ impl ProjectDocument {
                 project_tempos: data.score.timing.active_tempos().to_vec(),
             }),
             binding_generation: Arc::new(()),
+            routed: Default::default(),
             source_state: self.history_state.clone(),
             track_recordings: Default::default(),
             live_only: true,
             machines: Default::default(),
             machine_code: Default::default(),
         })
+    }
+}
+
+/// Each Mixer entry's identity by its channel's level, chain and position.
+pub(super) fn entry_keys(
+    document: &ProjectDocument,
+) -> impl Fn(&str, usize, usize) -> Option<NodeId> + '_ {
+    let slots: std::collections::HashMap<_, _> = (document.project().into_iter())
+        .flat_map(|project| project.mixer.channels())
+        .map(|(slot, channel)| (channel.ids[0].clone(), slot))
+        .collect();
+    move |level, tap, index| {
+        let tap = [super::MixerTap::Pre, super::MixerTap::Post][tap];
+        let keys = document
+            .identities
+            .mixer_entry_keys(*slots.get(level)?, tap);
+        keys.get(index).copied()
     }
 }
 

@@ -709,3 +709,44 @@ fn a_render_takes_only_a_plain_new_wav_name() {
         assert!(edit::wav_filename(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn a_created_instrument_takes_its_id_without_a_leftover_channels_settings() {
+    // Instrument 1 would be the temporary ID of the next instrument, and 9 is
+    // the requested one. A leftover channel links to each.
+    let leftover = |id: &str| {
+        format!(r#"<channel association="{id}"><name>Old {id}</name><level>-12</level></channel>"#)
+    };
+    let xml = format!(
+        r#"<blueData version="2.10.1"><arrangement/><mixer><enabled>true</enabled>
+        <channelList list="channels">{}{}</channelList></mixer><score/></blueData>"#,
+        leftover("1"),
+        leftover("9"),
+    );
+    let mut document = blue_data::project::ProjectDocument::default();
+    assert!(document.load_xml(&xml, "mcp.blue", "mcp").ok);
+    for id in ["9", "1"] {
+        let edit = edit::Edit::Instrument {
+            instrument_id: id.into(),
+            changes: serde_json::from_value(serde_json::json!({ "name": "New" })).unwrap(),
+        };
+        let applied =
+            edit::apply(&document, &edit).unwrap_or_else(|_| panic!("instrument {id} was refused"));
+        let mixer = applied.document.mixer_snapshot();
+        let created = mixer
+            .channels
+            .iter()
+            .find(|channel| channel.association == id)
+            .unwrap();
+        assert_eq!((created.name.as_str(), created.level), ("New", 0.));
+        for channel in &mixer.channels {
+            if channel.name.starts_with("Old") {
+                assert_eq!(channel.level, -12.);
+                assert_eq!(
+                    channel.association.is_empty(),
+                    channel.name == format!("Old {id}")
+                );
+            }
+        }
+    }
+}

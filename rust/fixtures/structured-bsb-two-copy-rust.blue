@@ -375,7 +375,7 @@ xout aSig</codeBody>
     <enableMeters>false</enableMeters>
     <meterProfile>peak-rms-linear-plus-6</meterProfile>
     <channelList listName="Orchestra" list="channels">
-      <channel>
+      <channel association="1">
         <name>1</name>
         <outChannel>Master</outChannel>
         <level>0.0</level>
@@ -401,6 +401,64 @@ xout aSig</codeBody>
           <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
         </parameter>
         <parameter uniqueId="library-transfer-11" name="Dual Right" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+      </channel>
+      <channel association="2">
+        <name>Nested Synth</name>
+        <outChannel>Master</outChannel>
+        <level>0.0</level>
+        <pan>0.5</pan>
+        <stereoPanMode>balance</stereoPanMode>
+        <panWidth>1.0</panWidth>
+        <dualPanLeft>0.0</dualPanLeft>
+        <dualPanRight>1.0</dualPanRight>
+        <muted>false</muted>
+        <solo>false</solo>
+        <effectsChain bin="pre"/>
+        <effectsChain bin="post"/>
+        <parameter uniqueId="mixer-instrument-2-parameter-0" name="Volume" label="dB" min="-96.0" max="12.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+          <line name="" version="2" max="12.0" min="-96.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="mixer-instrument-2-parameter-1" name="Pan" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.5">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="mixer-instrument-2-parameter-2" name="Width" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="mixer-instrument-2-parameter-3" name="Dual Left" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="mixer-instrument-2-parameter-4" name="Dual Right" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+      </channel>
+      <channel association="3">
+        <name>Nested Synth</name>
+        <outChannel>Master</outChannel>
+        <level>0.0</level>
+        <pan>0.5</pan>
+        <stereoPanMode>balance</stereoPanMode>
+        <panWidth>1.0</panWidth>
+        <dualPanLeft>0.0</dualPanLeft>
+        <dualPanRight>1.0</dualPanRight>
+        <muted>false</muted>
+        <solo>false</solo>
+        <effectsChain bin="pre"/>
+        <effectsChain bin="post"/>
+        <parameter uniqueId="mixer-instrument-3-parameter-0" name="Volume" label="dB" min="-96.0" max="12.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+          <line name="" version="2" max="12.0" min="-96.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="mixer-instrument-3-parameter-1" name="Pan" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.5">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="mixer-instrument-3-parameter-2" name="Width" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="mixer-instrument-3-parameter-3" name="Dual Left" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="0.0">
+          <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+        </parameter>
+        <parameter uniqueId="mixer-instrument-3-parameter-4" name="Dual Right" label="" min="0.0" max="1.0" bdresolution="-1" curve="LINEAR" automationEnabled="false" value="1.0">
           <line name="" version="2" max="1.0" min="0.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
         </parameter>
       </channel>

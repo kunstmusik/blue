@@ -6,6 +6,8 @@ The project owner added an instrument to a new project and got no mixer channel.
 
 - Give each Orchestra instrument its own mixer channel, and keep the two together when an instrument is added, pasted, imported, renumbered, renamed or removed.
 - Remove a linked Track with its channel in one step instead of refusing.
+- Keep playback running after every Mixer edit.
+- Start new projects with Electron's panning and Track Mute and Solo defaults.
 - Open an effect without controls in a smaller window.
 
 ## Capabilities

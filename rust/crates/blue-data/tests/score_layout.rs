@@ -244,7 +244,7 @@ fn track_creation_uses_fresh_persistent_ids_and_preserves_exact_redo() {
 }
 
 #[test]
-fn linked_mixer_tracks_move_with_clips_and_cannot_be_deleted() {
+fn linked_mixer_tracks_move_and_leave_with_their_clips_and_channels() {
     let source = TRACK_XML.replace(
         "</blueData>",
         r##"
@@ -258,23 +258,26 @@ fn linked_mixer_tracks_move_with_clips_and_cannot_be_deleted() {
     let original_xml = xml(&document);
     let track = original[0].layers[0].key.to_opaque_id();
     let group = original[0].key.to_opaque_id();
-    for (edit, expected) in [
-        (
-            StructureEdit::RemoveGroup { group },
-            EditError::LinkedScoreStructure,
-        ),
+    for (edit, remaining) in [
+        (StructureEdit::RemoveGroup { group }, 1),
         (
             StructureEdit::RemoveLayer {
                 layer: track.clone(),
             },
-            EditError::LinkedScoreStructure,
+            2,
         ),
     ] {
-        assert_eq!(
-            document.submit(operation(&document, edit)).unwrap_err(),
-            expected
-        );
+        let removed = submit(&mut document, edit);
+        assert_eq!(document.mixer_snapshot().channels.len(), remaining);
+        let saved = xml(&document);
+        assert!(!saved.contains(r#"trackId="mono-track""#));
+        assert_eq!(xml(&load(&saved)), saved);
+        let redo = document.replay(&removed.inverse).unwrap();
         assert_eq!(xml(&document), original_xml);
+        assert_eq!(document.keyed_score_timeline(), original);
+        let undo = document.replay(&redo.inverse).unwrap();
+        assert_eq!(xml(&document), saved);
+        document.replay(&undo.inverse).unwrap();
     }
     let moved = submit(
         &mut document,
@@ -383,7 +386,7 @@ fn audio_mode_track_creation_provisions_linked_mixer_entries_and_round_trips() {
             );
         }
         assert_eq!(param_ids.len(), 5);
-        // User-initiated removal of the newly provisioned linked Track group/layer is still rejected.
+        // Removing the new linked Track group or layer takes its channel.
         for edit in [
             StructureEdit::RemoveGroup {
                 group: new_group_id.clone(),
@@ -392,10 +395,13 @@ fn audio_mode_track_creation_provisions_linked_mixer_entries_and_round_trips() {
                 layer: new_track_key.clone(),
             },
         ] {
+            let removed = submit(&mut document, edit);
             assert_eq!(
-                document.submit(operation(&document, edit)).unwrap_err(),
-                EditError::LinkedScoreStructure
+                document.mixer_snapshot().channels.len(),
+                after_group_mixer.channels.len() - 1
             );
+            document.replay(&removed.inverse).unwrap();
+            assert_eq!(xml(&document), after_group_xml);
         }
         // Existing linked group and flat Orchestra channel preserve identities and ordering.
         assert_eq!(

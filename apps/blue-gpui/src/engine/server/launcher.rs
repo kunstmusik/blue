@@ -2713,14 +2713,15 @@ mod tests {
             .latest
             .ordinary = false;
 
-        // A layout edit is not a live edit, so it never reaches the status
-        // revision and retires the session.
+        // A layout edit waits for the next Play. The session stays powered and
+        // keeps the meters it started with.
         let patch = doc.mixer_patch(MixerEdit::AddSubchannel {});
         let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
-        assert_eq!(change.inverse.live_edit(), None);
-        assert!(!player.meter_matches(&layout(&id, started), &id, doc.revision()));
-        player.reconcile(None);
-        assert!(!player.meter_matches(&layout(&id, started), &id, doc.revision()));
+        let kind = change.inverse.live_edit().unwrap();
+        assert_eq!(kind, blue_data::project::LiveEdit::Compiled);
+        player.reconcile(Some((&doc, kind)));
+        assert!(player.server.as_ref().unwrap().launcher.is_some());
+        assert!(player.meter_matches(&layout(&id, started), &id, doc.revision()));
 
         let (mut player, _performer) = powered(&doc);
         let started = doc.revision();

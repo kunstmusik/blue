@@ -270,10 +270,88 @@ impl Fixture {
         });
     }
 
+    fn operate(
+        &mut self,
+        operation: impl FnOnce(&ProjectDocument) -> blue_data::project::ProjectOperation,
+    ) {
+        let operation = Box::new(operation(&self.document()));
+        let shell = self.shell.clone();
+        self.view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let command = crate::project::Command::Operation(operation, "Test Edit");
+                shell.project_command(command, window, cx);
+            })
+        });
+        self.view.run_until_parked();
+    }
+
     fn pending(&mut self) -> usize {
         let player = self.player();
         self.view
             .update(|_, cx| player.read(cx).test_pending_edits())
+    }
+}
+
+#[gpui::test]
+fn orchestra_edits_keep_mixer_gates_working_with_unlinked_channels(cx: &mut TestAppContext) {
+    use blue_data::project::{ArrangementEdit, MixerEdit, ProjectOperation};
+
+    // Its one instrument channel has no link, as older projects write it.
+    let study = include_str!("../../../../../rust/fixtures/mixer-insert-study.blue");
+    for case in ["rename", "add", "disable"] {
+        let mut f = fixture(cx, study);
+        f.allow(Permission::Edit);
+        let document = f.document();
+        let player = f.player();
+        f.view.update(|_, cx| {
+            player.update(cx, |player, _| player.enable_preview_test(&document));
+        });
+        // Where the pass has the gate of the Bus output.
+        let plan = document.to_realtime_engine_plan().unwrap();
+        let bindings = plan.playback.mixer_gate_bindings.unwrap();
+        let bus = bindings
+            .gates
+            .iter()
+            .find(|gate| gate.locator.route == "output" && gate.locator.channel_kind == "sub")
+            .unwrap()
+            .ordinal;
+        match case {
+            "disable" => {
+                let target = document.instrument_targets()[0].id.clone();
+                f.operate(|doc| {
+                    let edit = ArrangementEdit::SetEnabled {
+                        target,
+                        enabled: false,
+                    };
+                    ProjectOperation::Arrangement(doc.arrangement_patch(edit))
+                });
+            }
+            _ => {
+                let id = if case == "add" { "9" } else { "1" };
+                let arguments = json!({"instrumentId": id, "changes": {"name": "Agent"}});
+                let call = f.send("upsert_instrument", arguments);
+                assert_eq!(f.result(call)["changed"], true);
+            }
+        }
+        f.view.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(player.elapsed().is_some(), "{case} {}", player.messages());
+            player.take_gate_writes();
+        });
+        f.operate(|doc| {
+            let channels = doc.mixer_snapshot().channels;
+            let bus = channels.iter().find(|c| c.name == "Bus").unwrap();
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelGates {
+                target: bus.id.clone(),
+                muted: Some(true),
+                solo: None,
+            }))
+        });
+        let gates = f.view.update(|_, cx| player.read(cx).take_gate_writes());
+        assert!(
+            gates.iter().any(|vector| vector[bus] == 0),
+            "{case} {gates:?}"
+        );
     }
 }
 

@@ -1,5 +1,5 @@
 use blue_data::project::{
-    ArrangementEdit, BsbEdit, ChangeKind, EditError, EffectEdit, MixerEdit, MixerTap,
+    ArrangementEdit, BsbEdit, ChangeKind, EditError, EffectEdit, LiveEdit, MixerEdit, MixerTap,
     ProjectChange, ProjectDocument, ProjectOpcodeEdit, ProjectOpcodeSnapshot, ProjectOpcodeStyle,
     ProjectOperation,
 };
@@ -146,7 +146,7 @@ fn mixed_batch_uses_absolute_aliases_and_retains_both_effect_instances() {
     .unwrap();
     let edited = rows(&document, &target);
     assert_eq!(change.kind, ChangeKind::Mixer);
-    assert_eq!(change.inverse.live_edit(), None);
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
     assert_eq!(document.revision(), 1);
     assert_eq!(edited[0].name, "PreScaleCopy");
     assert_eq!(edited[1].id, original[0].id);

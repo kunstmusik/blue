@@ -2,6 +2,7 @@
 //! Follows @blue/data blue-data/csd-policy.ts and csd-parameter-score.ts (MIT).
 mod live_mixer;
 mod meters;
+pub(in crate::project) use live_mixer::Strips;
 pub use live_mixer::{
     LiveMixerCandidate, LiveMixerInput, LiveMixerLane, LiveMixerProcessor, LiveMixerRouteSend,
     LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
@@ -20,7 +21,7 @@ pub use playback::{
     PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
     ScheduledScoreEvent, ScheduledTempoPoint,
 };
-pub(super) use playback::{authored_tempo, running_gates, uncompiled_switches};
+pub(super) use playback::{authored_tempo, running_gates};
 
 /// What the pass prints when an effect that was off fails to start.
 pub const EFFECT_FAILED: &str =

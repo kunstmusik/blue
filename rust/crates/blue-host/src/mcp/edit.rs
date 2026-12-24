@@ -528,16 +528,12 @@ fn instrument(applied: &mut Applied, id: &str, changes: &InstrumentChanges) -> R
                 ));
             }
             applied.label = "MCP: Add Instrument";
-            let Some(ChangeKind::Arrangement(added)) = applied.arrange(ArrangementEdit::Add {})?
+            let Some(ChangeKind::Arrangement(added)) =
+                applied.arrange(ArrangementEdit::AddAt { id: id.into() })?
             else {
                 return Err(invalid("Could not add an instrument."));
             };
-            let target = added.target;
-            applied.arrange(ArrangementEdit::Renumber {
-                target: target.clone(),
-                id: id.into(),
-            })?;
-            (target, None, true)
+            (added.target, None, true)
         }
     };
     // A new name alone for an instrument makes no sound.

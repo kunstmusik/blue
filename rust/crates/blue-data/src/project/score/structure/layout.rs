@@ -2,13 +2,18 @@
 use super::{StructureAction, StructureChange, StructureEdit};
 use crate::project::{
     BlueData, ChangeKind, EditError, GroupKey, LayerKey, ProjectDocument,
+    bsb::editing::project_binding_ids,
     clips::DetachedCells,
     editing::{
         identity::{DetachedKeys, IdentityIndex, Kind, MixerChannelKeys, NodeId},
         target_key,
     },
     format::is_ecmascript_whitespace,
-    mixer::{Channel, Mixer, MixerChannelSlot, UNLINKED_ASSOCIATION},
+    mixer::{
+        Channel, Mixer, MixerChannelSlot, UNLINKED_ASSOCIATION,
+        linked::{self, ChannelChange},
+    },
+    opcode::guard_removed_track_opcodes,
     score::{
         Content, DEFAULT_GENERIC_SCORE, Group, MuteSoloMode, Object, PolyObject, Score, SoundLayer,
         nodes::{ScoreNode, ScoreNodeKind},
@@ -58,6 +63,8 @@ enum Detached {
         keys: DetachedKeys,
         cells: DetachedCells,
         mixer: Option<DetachedTrackMixer>,
+        /// Channels and lines that left with a removed group.
+        channels: Vec<ChannelChange>,
     },
     DetachGroup {
         key: NodeId,
@@ -75,6 +82,7 @@ enum Detached {
         keys: DetachedKeys,
         cells: DetachedCells,
         mixer: Option<DetachedTrackMixer>,
+        channels: Vec<ChannelChange>,
     },
     DetachLayer {
         key: NodeId,
@@ -165,7 +173,7 @@ impl Layout<'_> {
                             .project
                             .mixer
                             .plan_track_group_channel(following_groups, &id, &row)?;
-                        let channel = Mixer::authored_track_channel(self.project, &row);
+                        let channel = authored_track_channel(self.project, &row);
                         Some((
                             group_index,
                             source_index,
@@ -248,7 +256,7 @@ impl Layout<'_> {
                         if create_group && name == UNLINKED_ASSOCIATION {
                             return Err(EditError::InvalidScoreGroupName);
                         }
-                        let channel = Mixer::authored_track_channel(self.project, &row);
+                        let channel = authored_track_channel(self.project, &row);
                         Some((
                             group_index,
                             source_index,
@@ -283,25 +291,23 @@ impl Layout<'_> {
     fn remove_group(&mut self, target: &str) -> Result<Transition, EditError> {
         let (key, slot) = self.group(target)?;
         let group = &self.project.score.groups[slot];
-        check_removal(ScoreNode(ScoreNodeKind::Group(group)))?;
-        let cells = if let Group::Tracks { id, layers, .. } = group {
-            if self.project.mixer.references_score_association(id) {
-                return Err(EditError::LinkedScoreStructure);
-            }
-            for layer in layers {
-                self.check_track_removal(layer)?;
-            }
-            self.project
+        let (removal, cells) = if let Group::Tracks { id, layers, .. } = group {
+            let removal = self.plan_track_removal(Some(id), layers)?;
+            let cells = self
+                .project
                 .clips
                 .as_mut()
                 .map_or_else(DetachedCells::default, |clips| {
                     clips.detach_track_cells(id, None)
-                })
+                });
+            (removal, cells)
         } else {
-            DetachedCells::default()
+            check_removal(ScoreNode(ScoreNodeKind::Group(group)))?;
+            (vec![], DetachedCells::default())
         };
         let group = self.project.score.groups.remove(slot);
         let keys = self.index.remove(key).expect("resolved group");
+        let channels = linked::swap(removal, self.project, self.index)?;
         Ok((
             StructureAction::RestoreLayout(Arc::new(DetachedLayout(Detached::Group {
                 slot,
@@ -309,6 +315,7 @@ impl Layout<'_> {
                 keys,
                 cells,
                 mixer: None,
+                channels,
             }))),
             StructureChange::GroupRemoved {
                 target: target.into(),
@@ -324,27 +331,30 @@ impl Layout<'_> {
             .children()
             .nth(slot)
             .ok_or(EditError::MissingLayerTarget)?;
-        check_removal(layer)?;
-        let cells = if let Group::Tracks { id, layers, .. } = group {
-            self.check_track_removal(&layers[slot])?;
+        let (removal, cells) = if let Group::Tracks { id, layers, .. } = group {
+            let removal = self.plan_track_removal(None, &layers[slot..=slot])?;
             let track = layers[slot]
                 .id
                 .as_deref()
                 .expect("Track has an XML identity");
-            self.project
+            let cells = self
+                .project
                 .clips
                 .as_mut()
                 .map_or_else(DetachedCells::default, |clips| {
                     clips.detach_track_cells(id, Some(track))
-                })
+                });
+            (removal, cells)
         } else {
-            DetachedCells::default()
+            check_removal(layer)?;
+            (vec![], DetachedCells::default())
         };
         let layer = match Rows::of(&mut self.project.score.groups[group_slot]) {
             Rows::Sound(layers) => AuthoredLayer::Sound(layers.remove(slot)),
             Rows::Pattern(rows) => AuthoredLayer::Pattern(rows.remove(slot)),
         };
         let keys = self.index.remove(key).expect("resolved layer");
+        let channels = linked::swap(removal, self.project, self.index)?;
         Ok((
             StructureAction::RestoreLayout(Arc::new(DetachedLayout(Detached::Layer {
                 parent,
@@ -353,11 +363,89 @@ impl Layout<'_> {
                 keys,
                 cells,
                 mixer: None,
+                channels,
             }))),
             StructureChange::LayerRemoved {
                 target: target.into(),
             },
         ))
+    }
+
+    /// The channels and channel list that leave with these Tracks, or the
+    /// reason that something else still needs them.
+    fn plan_track_removal(
+        &self,
+        group: Option<&str>,
+        layers: &[SoundLayer],
+    ) -> Result<Vec<ChannelChange>, EditError> {
+        const NEEDED: EditError = EditError::LinkedScoreStructure;
+        let mixer = &self.project.mixer;
+        let mut tracks = HashSet::new();
+        for layer in layers {
+            self.check_track_removal(layer)?;
+            tracks.insert(layer.id.as_deref().expect("Track has an XML identity"));
+        }
+        let mut sources: HashSet<usize> = (0..mixer.sources.len())
+            .filter(|&slot| tracks.contains(mixer.sources[slot].association.as_str()))
+            .collect();
+        let mut list = None;
+        if let Some(group) = group {
+            if mixer.links_beyond_sources(group) {
+                return Err(NEEDED);
+            }
+            match mixer.channel_lists(group).as_slice() {
+                [] => {}
+                [(index, members)] => {
+                    list = Some(*index);
+                    let surviving: HashSet<_> = self
+                        .project
+                        .score
+                        .track_addresses()
+                        .map(|(_, track)| track)
+                        .filter(|track| !tracks.contains(track))
+                        .collect();
+                    for slot in members.clone() {
+                        if surviving.contains(mixer.sources[slot].association.as_str()) {
+                            return Err(NEEDED);
+                        }
+                        sources.insert(slot);
+                    }
+                }
+                _ => return Err(EditError::InvalidMixerGroupAssociation),
+            }
+        }
+        // Lines on the removed layers stay on them for Undo. Each of their
+        // parameters has to leave as well.
+        let mut ids = mixer.source_control_ids(sources.iter().copied());
+        // A Track's own instrument goes with it.
+        ids.extend(
+            layers
+                .iter()
+                .filter_map(|layer| layer.instrument.as_deref())
+                .flat_map(|instrument| instrument.automation_parameters())
+                .map(|parameter| parameter.id.clone()),
+        );
+        guard_removed_track_opcodes(self.project, &tracks)?;
+        let surviving = self.project.surviving_control_ids(None, &tracks, &sources);
+        if layers
+            .iter()
+            .flat_map(|layer| &layer.automation_ids)
+            .any(|id| surviving.contains(id))
+        {
+            return Err(NEEDED);
+        }
+        ids.retain(|id| !surviving.contains(id));
+        let mut sources: Vec<_> = sources.into_iter().collect();
+        sources.sort_unstable_by(|a, b| b.cmp(a));
+        let mut changes: Vec<_> = sources
+            .into_iter()
+            .map(|slot| ChannelChange::Remove { slot })
+            .collect();
+        changes.extend(list.map(|index| ChannelChange::RemoveGroup { index }));
+        if !ids.is_empty() {
+            changes.push(ChannelChange::StripLines(ids));
+        }
+        Ok(changes)
     }
 
     fn rename_group(&mut self, target: &str, name: &str) -> Result<Option<Transition>, EditError> {
@@ -461,9 +549,11 @@ impl Layout<'_> {
                 keys,
                 cells,
                 mixer,
+                channels,
             } => {
                 insertion_slot(*slot, self.project.score.groups.len())?;
                 self.check_detached(keys)?;
+                linked::swap(channels.clone(), self.project, self.index)?;
                 self.check_detached_mixer(mixer.as_ref())?;
                 let restored = self.attach_group(*slot, group.clone(), keys.clone(), mixer.clone());
                 self.restore_clip_cells(cells);
@@ -494,6 +584,7 @@ impl Layout<'_> {
                         keys,
                         cells,
                         mixer: detached_mixer,
+                        channels: vec![],
                     }))),
                     StructureChange::GroupRemoved { target },
                 )))
@@ -520,9 +611,11 @@ impl Layout<'_> {
                 keys,
                 cells,
                 mixer,
+                channels,
             } => {
                 let group_slot = self.group_slot(*parent)?;
                 self.check_detached(keys)?;
+                linked::swap(channels.clone(), self.project, self.index)?;
                 self.check_detached_mixer(mixer.as_ref())?;
                 let restored = self.attach_layer(
                     *parent,
@@ -572,6 +665,7 @@ impl Layout<'_> {
                         keys,
                         cells,
                         mixer: detached_mixer,
+                        channels: vec![],
                     }))),
                     StructureChange::LayerRemoved { target },
                 )))
@@ -742,9 +836,16 @@ impl Layout<'_> {
             self.project.assignment.iter().any(|assignment| {
                 assignment.id == track || assignment.track.as_deref() == Some(track)
             });
-        if layer.instrument.is_some()
-            || assignment_references
-            || self.project.mixer.references_score_association(track)
+        if assignment_references
+            || self.project.mixer.links_beyond_sources(track)
+            || !self.project.mixer.channel_lists(track).is_empty()
+        {
+            return Err(EditError::LinkedScoreStructure);
+        }
+        // Lines inside a phrase on the Track are not the Track's own.
+        if ScoreNode(ScoreNodeKind::Layer(layer))
+            .children()
+            .any(contains_automation)
         {
             return Err(EditError::LinkedScoreStructure);
         }
@@ -785,6 +886,36 @@ impl Layout<'_> {
             }
         }
         Err(EditError::NodeIdentityExhausted)
+    }
+}
+
+impl StructureAction {
+    /// Whether this edit adds or removes a Track or a Track group.
+    pub(in crate::project) fn changes_tracks(&self, document: &ProjectDocument) -> bool {
+        let Self::Edit(edit) = self else {
+            return false;
+        };
+        let (prefix, kind, target) = match edit {
+            StructureEdit::AddGroup { group_type, .. } => {
+                return matches!(group_type, ScoreGroupType::Track);
+            }
+            StructureEdit::AddLayer { group, .. } | StructureEdit::RemoveGroup { group } => {
+                ("group:", Kind::Group, group)
+            }
+            StructureEdit::RemoveLayer { layer } => ("layer:", Kind::Layer, layer),
+            _ => return false,
+        };
+        let path = target
+            .strip_prefix(prefix)
+            .and_then(|id| target_key(&document.document, id))
+            .and_then(|key| document.identities.score_path(key, kind));
+        let group = path.and_then(|path| path.first().copied());
+        document
+            .project()
+            .zip(group)
+            .is_some_and(|(project, group)| {
+                matches!(project.score.groups.get(group), Some(Group::Tracks { .. }))
+            })
     }
 }
 
@@ -912,4 +1043,13 @@ fn authored_fields(name: &str, color: i32) -> SoundObjectFields {
         repeat: None,
         chain: Default::default(),
     }
+}
+
+fn authored_track_channel(project: &BlueData, track_id: &str) -> Channel {
+    Mixer::authored_source_channel(
+        &mut project_binding_ids(project),
+        format!("mixer-track-{track_id}"),
+        "",
+        track_id,
+    )
 }

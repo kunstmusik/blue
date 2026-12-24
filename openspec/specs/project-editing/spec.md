@@ -1518,9 +1518,9 @@ When a project uses Audio track mute/solo mode, adding a Track group or Track la
 
 #### Scenario: Event mode and linked deletion rules remain unchanged
 
-- **WHEN** a composer creates a Track group or layer in Event mode or attempts user-initiated removal of a linked Track group or layer
-- **THEN** Event mode does not modify the mixer or CSD output
-- **AND** user-initiated removal of a linked Track group or layer continues to fail with `EditError::LinkedScoreStructure`
+- **WHEN** a composer creates a Track group or layer in Event mode, or removes a linked Track group or layer
+- **THEN** creation in Event mode does not modify the mixer or CSD output
+- **AND** removal also removes the linked channel list or channel in the same history step, and undo restores both with their identities, effects, Sends and automation
 
 ### Requirement: Dropdown item and line definition edits
 
@@ -1583,3 +1583,70 @@ The project SHALL set a detached copy of a library instrument on a Track as one 
 
 - **WHEN** the Track cannot represent the instrument
 - **THEN** the operation is refused before any change
+
+### Requirement: Mixer channel for each instrument
+
+An Orchestra edit MUST leave each instrument ID with exactly one linked source channel. The channel MUST change in the same history step as the instrument. Opening a project MUST NOT change its channels.
+
+#### Scenario: Add, paste or import
+
+- **WHEN** an instrument is added, pasted, duplicated or imported
+- **THEN** it has a new channel with default values that is routed to Master, and one undo removes both
+
+#### Scenario: Renumber
+
+- **WHEN** the ID of an instrument changes
+- **THEN** its channel follows with its level, effects, Sends and automation
+
+#### Scenario: Rename
+
+- **WHEN** an instrument is renamed
+- **THEN** its channel follows if it still has the old instrument name, and keeps a name that the user chose
+
+#### Scenario: Remove and undo
+
+- **WHEN** an instrument is removed and the removal is undone
+- **THEN** its channel is removed with it and returns with the same identity, effects, Sends and automation
+
+#### Scenario: Shared ID
+
+- **WHEN** one of two instruments with the same ID is removed
+- **THEN** their channel stays
+
+#### Scenario: Channel written by Blue 2
+
+- **WHEN** an existing channel has no association and its name is the ID of an instrument
+- **THEN** the next Orchestra edit links it and keeps its settings
+
+#### Scenario: Channel without an instrument
+
+- **WHEN** a file contains a channel that matches no instrument
+- **THEN** Orchestra edits keep it with its settings, and it never blocks an instrument ID
+
+#### Scenario: Edit while playing
+
+- **WHEN** an instrument or Track is added, renumbered, renamed or removed while the project plays
+- **THEN** playback continues, the Mixer controls of the channels in the pass keep working, and the edit is heard at the next Play
+
+### Requirement: Mixer edits during playback
+
+A Mixer edit MUST NOT stop playback. An edit that the running pass cannot take MUST be saved for the next Play with a notice, and the other controls MUST stay live.
+
+#### Scenario: Change that needs another Mixer layout
+
+- **WHEN** a composer adds, moves, duplicates, edits or removes an effect or Send, or changes an output or a Send destination that the pass cannot change live
+- **THEN** playback continues, a notice says that the change is heard at the next Play, and faders, Mute, Solo and the controls of the remaining effects still work
+
+#### Scenario: Undo during playback
+
+- **WHEN** such an edit is undone during the same pass
+- **THEN** the controls it affected are live again
+
+### Requirement: Mixer defaults of a new project
+
+A new project MUST start with panning on, a pan law of -3 dB, no off-center boost, Track Mute and Solo in `audio` mode and a linked channel for its first Track. Mixer Enabled MUST follow Program Settings.
+
+#### Scenario: New project with default settings
+
+- **WHEN** a composer creates a project and adds an instrument
+- **THEN** the Mixer is on with panning, and shows a strip for the Track and one for the instrument, both routed to Master

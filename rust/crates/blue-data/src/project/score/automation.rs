@@ -1,10 +1,10 @@
 //! Layer memberships and their order share the same traversal as the Score keys.
-use super::{Score, nodes::ScoreNodeKind};
+use super::{Content, Group, Object, Score, SoundLayer, nodes::ScoreNodeKind};
 use crate::project::{
     AutomationLayer, BlueData, EditError, LayerKey, ProjectDocument,
     editing::{identity::Kind, target_key},
 };
-use std::{ops::ControlFlow, sync::Arc};
+use std::{collections::HashSet, ops::ControlFlow, sync::Arc};
 
 // Match the base-sensitive English reference collation on printable ASCII IDs.
 // A legacy list with other characters stays in source order and is read-only.
@@ -82,5 +82,100 @@ impl BlueData {
             }
             contains(root,id)
         })
+    }
+}
+
+/// Line lists and selections of stored layers, addressed in traversal order.
+#[derive(Clone, Debug)]
+pub(in crate::project) struct LayerLines(Vec<(usize, Vec<String>, i64)>);
+
+impl BlueData {
+    /// Take the lines for these parameters off every stored layer.
+    pub(in crate::project) fn strip_automation_lines(
+        &mut self,
+        ids: &HashSet<String>,
+    ) -> LayerLines {
+        let mut saved = vec![];
+        let mut slot = 0;
+        self.visit_stored_layers_mut(&mut |layer| {
+            if layer.automation_ids.iter().any(|id| ids.contains(id)) {
+                saved.push((
+                    slot,
+                    layer.automation_ids.clone(),
+                    layer.automation_selection,
+                ));
+                // Keep the selection on its line, or move it to the one before.
+                let selected = layer.automation_selection;
+                let before = layer
+                    .automation_ids
+                    .iter()
+                    .take(usize::try_from(selected).map_or(0, |i| i + 1))
+                    .filter(|id| ids.contains(*id))
+                    .count();
+                layer.automation_ids.retain(|id| !ids.contains(id));
+                layer.automation_selection =
+                    (selected - before as i64).max(if layer.automation_ids.is_empty() {
+                        -1
+                    } else {
+                        0
+                    });
+            }
+            slot += 1;
+        });
+        LayerLines(saved)
+    }
+
+    /// Exchange saved line lists with the current ones.
+    pub(in crate::project) fn swap_automation_lines(&mut self, lines: &mut LayerLines) {
+        let mut rows = lines.0.iter_mut().peekable();
+        let mut slot = 0;
+        self.visit_stored_layers_mut(&mut |layer| {
+            if let Some((_, ids, selected)) = rows.next_if(|row| row.0 == slot) {
+                std::mem::swap(&mut layer.automation_ids, ids);
+                std::mem::swap(&mut layer.automation_selection, selected);
+            }
+            slot += 1;
+        });
+    }
+
+    fn visit_stored_layers_mut(&mut self, visit: &mut impl FnMut(&mut SoundLayer)) {
+        fn object(value: &mut Object, visit: &mut impl FnMut(&mut SoundLayer)) {
+            match &mut value.content {
+                Content::Poly(poly) => layers(&mut poly.layers, visit),
+                Content::Frozen {
+                    original: Some(original),
+                    ..
+                } => object(original, visit),
+                _ => {}
+            }
+        }
+        fn layers(rows: &mut [SoundLayer], visit: &mut impl FnMut(&mut SoundLayer)) {
+            for layer in rows {
+                visit(layer);
+                for value in &mut layer.objects {
+                    object(value, visit);
+                }
+            }
+        }
+        for group in &mut self.score.groups {
+            match group {
+                Group::Poly(root) => object(root, visit),
+                Group::Tracks { layers: rows, .. } => layers(rows, visit),
+                Group::Patterns(patterns) => {
+                    for row in &mut patterns.rows {
+                        object(&mut row.object, visit);
+                    }
+                }
+            }
+        }
+        for (_, value) in &mut self.score.library {
+            object(value, visit);
+        }
+        for value in self.live.sounds_mut() {
+            object(value, visit);
+        }
+        for value in self.clips.iter_mut().flat_map(|clips| clips.sounds_mut()) {
+            object(value, visit);
+        }
     }
 }

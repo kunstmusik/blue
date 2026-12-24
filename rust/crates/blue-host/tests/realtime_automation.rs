@@ -494,6 +494,7 @@ impl<'a> LivePcm<'a> {
                 panic!("Route edits require the live routing owner")
             }
             LiveEdit::MixerEffects => panic!("Effect edits require the live mixer owner"),
+            LiveEdit::Mixed { .. } => panic!("A step of several kinds needs each live owner"),
             LiveEdit::Clips => {
                 assert!(update.gates.is_none());
                 assert!(update.values.is_empty());

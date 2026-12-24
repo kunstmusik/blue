@@ -167,7 +167,7 @@ impl Workbench {
         (can_undo, can_redo)
     }
 
-    pub(super) fn project_command(
+    pub(crate) fn project_command(
         &mut self,
         cmd: Command<'_>,
         window: &mut Window,

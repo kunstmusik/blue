@@ -10,8 +10,8 @@ use serde::Serialize;
 use std::fmt::Write;
 pub(super) mod gates;
 mod runtime;
+pub(in crate::project) use gates::running as running_gates;
 pub use gates::{GateLocator, MixerGate, MixerGateBindings};
-pub(in crate::project) use gates::{running as running_gates, uncompiled as uncompiled_switches};
 pub(in crate::project) use runtime::clip_requirements;
 pub use runtime::{
     ClipHost, LiveOrchestraPlan, PreparedClip, PreparedClipEvent, PreparedClipScore,

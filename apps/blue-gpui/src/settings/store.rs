@@ -492,6 +492,64 @@ mod tests {
     }
 
     #[test]
+    fn a_new_project_mixes_like_electrons() {
+        use blue_data::project::{
+            ArrangementEdit, LayerEdit, ProjectOperation, ScoreGroupType, StructureEdit,
+        };
+
+        let xml = Defaults::default().project_xml().unwrap();
+        for part in [
+            r#"<mixer panningEnabled="true" panLawDb="-3" panOffCenterBoost="false">"#,
+            "<enabled>true</enabled>",
+            r#"<score trackLayerMuteSoloMode="audio">"#,
+        ] {
+            assert!(xml.contains(part), "{part}");
+        }
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "New Project", "new-project").ok);
+        let add = ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Add {}));
+        doc.submit(add).unwrap();
+        let group = StructureEdit::AddGroup {
+            index: 1,
+            group_type: ScoreGroupType::Track,
+        };
+        let group = ProjectOperation::Structure(doc.structure_patch(group));
+        doc.submit(group).unwrap();
+        let xml = doc.project().unwrap().save_xml();
+        // The first Track, the added one and the instrument each have a strip.
+        for channel in [
+            r#"<channel association="blue-track-0">"#,
+            r#"<channel association="blue-track-1">"#,
+            r#"<channel association="1">
+        <name>untitled</name>
+        <outChannel>Master</outChannel>"#,
+        ] {
+            assert!(xml.contains(channel), "{channel}");
+        }
+        // Track Mute and Solo work the strip.
+        for layer in doc.editable_score_layers() {
+            for edit in [
+                LayerEdit::SetMuted { muted: true },
+                LayerEdit::SetSolo { solo: true },
+            ] {
+                let patch = doc.layer_patch(layer.id.clone(), edit);
+                assert!(
+                    doc.submit(ProjectOperation::Layer(patch))
+                        .unwrap()
+                        .is_some()
+                );
+            }
+        }
+        let channels = doc.mixer_snapshot().channels;
+        let tracks: Vec<_> = channels
+            .iter()
+            .filter(|c| c.association.starts_with("blue-track"))
+            .collect();
+        assert!(tracks.len() == 2 && tracks.iter().all(|c| c.muted && c.solo));
+        assert!(doc.to_realtime_engine_plan().is_ok());
+    }
+
+    #[test]
     fn realtime_output_prefs_upgrade_old_profiles_and_leave_project_xml_unchanged() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("settings");

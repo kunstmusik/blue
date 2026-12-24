@@ -4,15 +4,15 @@
 use super::{EngineControl, EngineControlPolicy, EnginePlan};
 use crate::project::{
     AutomationParameter, ProjectDocument,
-    csd::{running_gates, uncompiled_switches},
+    csd::running_gates,
     format::blue_number,
-    mixer::Mixer,
+    mixer::{Channel, Entry, Mixer, gates::destination},
     score::machine::ownership::MachineSource,
 };
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    sync::Arc,
+    sync::{Arc, PoisonError},
 };
 
 /// The parameter kind that marks a private Machine channel.
@@ -47,6 +47,46 @@ pub struct EngineLiveUpdate {
     pub curved: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+struct Switch {
+    muted: bool,
+    solo: bool,
+    /// The pass has a gate that follows it.
+    heard: bool,
+    /// All that a channel the pass never compiled would sound like.
+    unheard_sound: Option<String>,
+}
+
+/// Routes by identity and no names, so that a rename says nothing.
+fn sound(mixer: &Mixer, channel: &Channel) -> String {
+    let entries: Vec<_> = (channel.chains.iter().flatten())
+        .map(|entry| match entry {
+            Entry::Send(send) => {
+                let target = destination(mixer, &send.target);
+                format!("{}:{target}:{}:{}", send.id, send.level, send.enabled)
+            }
+            Entry::Effect(fx) => format!("{}:{}", fx.enabled, fx.code),
+        })
+        .collect();
+    let output = destination(mixer, &channel.output);
+    format!("{output} {:?} {entries:?}", channel.values)
+}
+
+impl Switch {
+    fn new(mixer: &Mixer, channel: &Channel, heard: bool) -> Self {
+        Self {
+            muted: channel.muted,
+            solo: channel.solo,
+            heard,
+            unheard_sound: (!heard).then(|| sound(mixer, channel)),
+        }
+    }
+
+    fn value(&self) -> (bool, bool) {
+        (self.muted, self.solo)
+    }
+}
+
 /// Small authored projection for a live candidate revision. No document,
 /// score, host request or script is retained or evaluated.
 #[derive(Clone, Debug)]
@@ -58,6 +98,8 @@ pub struct EngineLiveState {
     has_private_controls: bool,
     automation: AutomationProjection,
     gates: Option<Vec<u8>>,
+    /// Each channel's Mute and Solo, by level identity.
+    switches: HashMap<String, Switch>,
     /// Effects and Sends that are on and have no code in the pass.
     uncompiled: Vec<String>,
     routed_sends: Option<Arc<HashSet<String>>>,
@@ -168,6 +210,10 @@ impl EnginePlan {
             .filter(|_| !document.load_failed)
             .filter(|_| document.document == self.document && document.revision >= self.revision)
             .ok_or(LiveControlError::StaleDocument)?;
+        // Before an edit can remove a strip that the pass still plays.
+        if let Some(strips) = &*self.routed.lock().unwrap_or_else(PoisonError::into_inner) {
+            strips.remember(document);
+        }
         if !self.live_only
             && (project.render_start != self.render_start
                 || project.render_end != self.render_end
@@ -177,24 +223,50 @@ impl EnginePlan {
             return Err(LiveControlError::ClockChanged);
         }
         let mixer = gate_mixer.unwrap_or(&project.mixer);
+        let parameters = document.automation_parameters();
+        // A control the pass compiled, still on the owner it compiled.
+        let compiled_controls: HashSet<_> = self
+            .controls
+            .iter()
+            .map(|c| (c.owner.as_str(), c.parameter_id.as_str()))
+            .collect();
+        let held: HashSet<_> = parameters
+            .iter()
+            .filter(|p| compiled_controls.contains(&(p.owner.as_str(), p.id.as_str())))
+            .map(|p| p.id.as_str())
+            .collect();
         // A running pass keeps the Mixer switch it started with, so mutes
         // and solos still apply after the Mixer is turned off.
-        let gates = match self.playback.mixer_gate_bindings.as_ref() {
-            Some(sounding) if running || mixer.enabled => {
-                running_gates(mixer, sounding).map_err(|_| LiveControlError::BindingChanged)?
-            }
-            _ => None,
-        };
-        let expected = self.playback.mixer_gate_bindings.is_some() || mixer.enabled;
+        let sounding = self.playback.mixer_gate_bindings.as_ref();
+        let heard = sounding
+            .map(|sounding| {
+                let keys = super::entry_keys(document);
+                running_gates(mixer, sounding, &|id| held.contains(id), &keys, running)
+            })
+            .transpose()
+            .map_err(|_| LiveControlError::BindingChanged)?;
+        let switches = heard.as_ref().map_or_else(HashMap::new, |heard| {
+            mixer
+                .channels()
+                .map(|(_, channel)| {
+                    let id = channel.ids[0].clone();
+                    // A channel of the pass is never one it lacks, even when
+                    // its routes no longer match.
+                    let mut switch = Switch::new(mixer, channel, heard.heard.contains(&id));
+                    switch.heard &= heard.values.is_some();
+                    (id, switch)
+                })
+                .collect()
+        });
+        let (mut gates, uncompiled) =
+            heard.map_or_else(Default::default, |heard| (heard.values, heard.uncompiled));
+        if !running && !mixer.enabled {
+            gates = None;
+        }
+        let expected = sounding.is_some() || mixer.enabled;
         if !running && expected && gates.is_none() {
             return Err(LiveControlError::BindingChanged);
         }
-        let uncompiled = self
-            .playback
-            .mixer_gate_bindings
-            .as_ref()
-            .map_or_else(Vec::new, |sounding| uncompiled_switches(mixer, sounding));
-        let parameters = document.automation_parameters();
         let mut by_id: HashMap<_, _> = parameters
             .iter()
             .filter(|p| running || p.eligible)
@@ -210,12 +282,19 @@ impl EnginePlan {
                 has_private_controls = true;
                 continue;
             }
-            let Some(p) = by_id.remove(binding.parameter_id.as_str()) else {
+            // A running pass leaves out what has left it, including a new
+            // owner that reuses the identity.
+            let Some(p) = by_id
+                .remove(binding.parameter_id.as_str())
+                .filter(|p| !running || p.owner == binding.owner)
+            else {
                 if running {
                     continue;
                 }
                 return Err(LiveControlError::BindingChanged);
             };
+            // A running pass leaves out a control that no longer fits what it
+            // compiled, and keeps the rest.
             if p.owner != binding.owner
                 || p.name != compiled.name
                 || p.min != binding.min
@@ -223,6 +302,9 @@ impl EnginePlan {
                 || p.resolution != binding.resolution
                 || EngineControlPolicy::from_name(&p.policy) != Some(binding.policy)
             {
+                if running {
+                    continue;
+                }
                 return Err(LiveControlError::BindingChanged);
             }
             // A running pass keeps reading what it compiled, whatever has
@@ -238,6 +320,7 @@ impl EnginePlan {
         if !running && !by_id.is_empty() {
             return Err(LiveControlError::BindingChanged);
         }
+        drop(by_id);
         let mut parameters = parameters;
         let machines =
             self.machine_state(document, &mut parameters, &mut writable, &mut automation);
@@ -250,6 +333,7 @@ impl EnginePlan {
             has_private_controls,
             automation,
             gates,
+            switches,
             uncompiled,
             routed_sends: None,
         })
@@ -675,8 +759,18 @@ impl EngineLiveState {
         {
             deferred = Some(LiveControlError::Unsupported);
         }
-        let gates = if after.routed_sends.is_none() && self.gates != after.gates {
-            after.gates.clone()
+        // A switch that the pass has no gate for waits, and says so.
+        if after.switches.iter().any(|(id, now)| {
+            let before = self.switches.get(id);
+            !now.heard
+                && (now.value() != before.map_or((false, false), Switch::value)
+                    // Its arrival is announced by the edit that added it.
+                    || before.is_some_and(|before| before.unheard_sound != now.unheard_sound))
+        }) {
+            deferred = Some(LiveControlError::Unsupported);
+        }
+        let gates = if after.routed_sends.is_none() && after.gates.is_some() {
+            held.gates.clone().filter(|_| self.gates != held.gates)
         } else {
             None
         };
@@ -692,6 +786,20 @@ impl EngineLiveState {
             },
             held,
         ))
+    }
+
+    /// Count what `after` leaves waiting as already said. Its writes stay to
+    /// be offered again.
+    pub fn told(mut self, after: &Self) -> Self {
+        self.uncompiled.clone_from(&after.uncompiled);
+        self.switches.clone_from(&after.switches);
+        self
+    }
+
+    /// Routes that the pass can't express. A new one says so.
+    pub(in crate::project) fn with_waiting(mut self, routes: Vec<String>) -> Self {
+        self.uncompiled.extend(routes);
+        self
     }
 
     pub(in crate::project) fn with_native_routes(mut self, sends: Arc<HashSet<String>>) -> Self {
@@ -713,6 +821,13 @@ impl EngineLiveState {
 /// Take over what a live pass may change, leaving the compiled identity and
 /// domain to compare.
 fn ignore_live_fields(expected: &mut AutomationParameter, current: &AutomationParameter) {
+    // Names, numbers and positions only describe the control.
+    expected.owner_label.clone_from(&current.owner_label);
+    expected.label.clone_from(&current.label);
+    expected.path.clone_from(&current.path);
+    expected.mixer_entry_index = current.mixer_entry_index;
+    expected.track.clone_from(&current.track);
+    expected.menu = current.menu;
     expected.fixed = current.fixed;
     expected.manual = current.manual;
     expected.enabled = current.enabled;

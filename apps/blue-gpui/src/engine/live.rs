@@ -51,7 +51,25 @@ pub(super) fn is_control(kind: LiveEdit) -> bool {
             | LiveEdit::MixerSendAmount
             | LiveEdit::MixerSendEnabled
             | LiveEdit::Automation
+            | LiveEdit::Mixed { .. }
     )
+}
+
+/// Whether part of an edit can only be heard on the next Play.
+fn needs_replay(kind: LiveEdit) -> bool {
+    matches!(
+        kind,
+        LiveEdit::Compiled
+            | LiveEdit::Mixed {
+                structural: true,
+                ..
+            }
+    )
+}
+
+/// Edits that no pass may end over.
+fn keeps_playing(kind: LiveEdit) -> bool {
+    is_control(kind) || matches!(kind, LiveEdit::MixerEffects | LiveEdit::MixerRouting)
 }
 
 /// Engine-sized write batches. One owner's values share a batch when they
@@ -85,6 +103,10 @@ struct Overlay {
 struct Desired {
     mixer: mixer::Mailbox,
     routing: Option<Arc<blue_data::project::LiveMixerRoutingStartup>>,
+    /// The graph and rack last queued for the route owner.
+    routed_queued: Option<mixer::Routes>,
+    /// The Master Post rack last queued for the fixed mixer.
+    rack_queued: Option<mixer::Rack>,
     applied_routed: Option<RoutedValues>,
     mixer_revision: Arc<std::sync::atomic::AtomicU32>,
     routing_fence: Option<Arc<std::sync::atomic::AtomicU32>>,
@@ -99,6 +121,8 @@ struct Desired {
     epoch: u64,
     pending: std::collections::VecDeque<Pending>,
     notice: Option<String>,
+    /// The newest revision that raised a notice.
+    waits: u32,
     preview: Option<Overlay>,
     changed: bool,
     machine: machine_apply::Mail,
@@ -263,16 +287,21 @@ impl Live {
         self.queue.clone()
     }
 
-    /// A control edit that the pass cannot take stays in the project with a
-    /// notice. Only other edits report an error, which ends the pass.
+    /// A control or Mixer edit that the pass cannot take stays in the project
+    /// with a notice. Only other edits report an error, which ends the pass.
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
-        match self.try_commit(doc, kind) {
-            Err(reason) if is_control(kind) || kind == LiveEdit::ManagedInput => {
+        let result = match self.try_commit(doc, kind) {
+            Err(reason) if keeps_playing(kind) || kind == LiveEdit::ManagedInput => {
                 self.defer(doc, &reason);
                 Ok(())
             }
             result => result,
+        };
+        let mut desired = self.queue.lock();
+        if desired.notice.is_some() {
+            desired.waits = doc.revision();
         }
+        result
     }
 
     fn project(
@@ -293,9 +322,15 @@ impl Live {
             return;
         }
         let routing = self.queue.routing();
-        self.bindings_current = self.project(doc, routing.as_deref()).is_ok();
+        let next = self.project(doc, routing.as_deref());
+        self.bindings_current = next.is_ok();
         self.refresh_routed(doc, routing.is_none());
-        self.state = Arc::new(self.state.at_revision(doc.revision()));
+        let state = self.state.at_revision(doc.revision());
+        // The notice below covers this edit, so a later one needn't repeat it.
+        self.state = Arc::new(match &next {
+            Ok(next) => state.told(next),
+            Err(_) => state,
+        });
         self.revision = doc.revision();
         let mut desired = self.queue.lock();
         desired.changed |= desired.preview.take().is_some();
@@ -364,6 +399,12 @@ impl Live {
         // Only this edit's knobs are worth a word, not all that stay unsaid.
         delta.curved = change.curved;
         self.refresh_routed(doc, waiting);
+        // A step that may also switch gates or Sends needs the route owner.
+        let republish = matches!(kind, LiveEdit::Compiled | LiveEdit::Mixed { .. });
+        let routes = (routing.as_deref())
+            .filter(|_| republish)
+            .and_then(|layout| mixer::routes(layout, doc));
+        let rack = mixer::rack(doc);
         let mut desired = self.queue.lock();
         if desired.epoch != self.epoch && kind != LiveEdit::Clips {
             if !is_control(kind) && kind != LiveEdit::ManagedInput {
@@ -394,11 +435,25 @@ impl Live {
         desired.changed |= desired.preview.take().is_some();
         if kind == LiveEdit::Compiled && offers {
             desired.notice = Some(MACHINE_DEFERRED.into());
-        } else if kind == LiveEdit::Compiled || change.deferred.is_some() || left_out {
+        } else if needs_replay(kind) || change.deferred.is_some() || left_out {
+            desired.notice = Some(DEFERRED.into());
+        }
+        // Without an admitted route owner its parts wait.
+        let inserts = matches!(desired.mixer, mixer::Mailbox::Active(_));
+        if routing.is_none()
+            && let LiveEdit::Mixed {
+                routes, effects, ..
+            } = kind
+            && (routes || effects && !inserts)
+        {
             desired.notice = Some(DEFERRED.into());
         }
         // A Master Post bypass also belongs to the fixed mixer's effects.
-        if kind == LiveEdit::Bypass && matches!(desired.mixer, mixer::Mailbox::Active(_)) {
+        if (kind == LiveEdit::Bypass || republish && routing.is_none())
+            && matches!(desired.mixer, mixer::Mailbox::Active(_))
+            && desired.rack_queued.as_ref() != Some(&rack)
+        {
+            desired.rack_queued = Some(rack);
             desired
                 .mixer_revision
                 .store(doc.revision(), Ordering::Release);
@@ -406,6 +461,9 @@ impl Live {
             desired.changed = true;
         }
         if edits.is_empty() {
+            if republish && let Some(layout) = routing {
+                desired.publish_routes(layout, doc, routes)?;
+            }
             return Ok(());
         }
         // Controls and route/gate changes share their audible order. Future
@@ -413,6 +471,9 @@ impl Live {
         desired.routing_fence = None;
         desired.pending.extend(edits);
         desired.changed = true;
+        if republish && let Some(layout) = routing {
+            desired.publish_routes(layout, doc, routes)?;
+        }
         Ok(())
     }
 }
@@ -591,7 +652,9 @@ impl Player {
         let (document, kind) = edit?;
         if is_control(kind) {
             self.reconcile(edit);
-            return None;
+            // A compiled edit waits, so the tool's answer says so too.
+            return (needs_replay(kind) && (self.active() || self.live.is_some()))
+                .then_some(DEFERRED);
         }
         self.follow_deferred(document);
         (self.active() || self.live.is_some()).then_some(DEFERRED)
@@ -634,7 +697,7 @@ impl Player {
             kind => (document, kind),
         });
         if let Some((document, kind)) = edit
-            && is_control(kind)
+            && keeps_playing(kind)
         {
             self.apply_control_edit(document, kind);
             return;
@@ -727,9 +790,7 @@ impl Player {
             None => false,
         };
         match clips {
-            Some((true, _)) => {
-                self.advance_live_input_revision(document, kind == LiveEdit::Compiled)
-            }
+            Some((true, _)) => self.advance_live_input_revision(document, needs_replay(kind)),
             Some((false, _)) => return,
             None => {}
         }
@@ -772,6 +833,22 @@ impl Player {
         let state = plan.live_state(doc).unwrap();
         self.live = Some(Live::new(plan, state));
         self.position = Some(0.5);
+    }
+
+    /// Drain the gate vectors waiting for the worker.
+    #[cfg(test)]
+    pub(crate) fn take_gate_writes(&self) -> Vec<Vec<u8>> {
+        let Some(live) = self.live.as_ref() else {
+            return vec![];
+        };
+        let pending = std::mem::take(&mut live.queue.lock().pending);
+        pending
+            .into_iter()
+            .filter_map(|edit| match edit {
+                Pending::Controls(update) => update.gates,
+                _ => None,
+            })
+            .collect()
     }
 
     /// Committed control batches waiting for the worker, by parameter.
@@ -1731,6 +1808,224 @@ mod tests {
         let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
         player.reconcile(Some((doc, change.inverse.live_edit().unwrap())));
         assert!(player.live.is_some());
+    }
+
+    /// A playing pass of three instruments, or of two Tracks, with the Mixer on.
+    fn mixing(tracks: bool) -> (ProjectDocument, Player) {
+        let channel = |link: &str| {
+            format!(
+                r#"<channel association="{link}"><name>{link}</name><outChannel>Master</outChannel></channel>"#
+            )
+        };
+        let (instruments, lists, score) = if tracks {
+            (
+                String::new(),
+                format!(
+                    r#"<channelListGroups><channelList listName="Tracks" association="group">{}{}</channelList></channelListGroups>"#,
+                    channel("one"),
+                    channel("two"),
+                ),
+                r#"<trackLayerGroup name="Tracks" uniqueId="group"><tracks>
+                <track name="one" uniqueId="one"/><track name="two" uniqueId="two"/>
+                </tracks></trackLayerGroup>"#,
+            )
+        } else {
+            (
+                (1..=3)
+                    .map(|id| {
+                        format!(
+                            r#"<instrumentAssignment arrangementId="{id}"><instrument type="blue.orchestra.GenericInstrument"><name>{id}</name><instrumentText>blueMixerOut a(0), a(0)</instrumentText></instrument></instrumentAssignment>"#
+                        )
+                    })
+                    .collect(),
+                format!(
+                    r#"<channelList list="channels">{}{}{}</channelList>"#,
+                    channel("1"),
+                    channel("2"),
+                    channel("3"),
+                ),
+                "",
+            )
+        };
+        let xml = format!(
+            r#"<blueData version="2.10.1"><projectProperties><sampleRate>44100</sampleRate><ksmps>64</ksmps><channels>2</channels></projectProperties>
+            <arrangement>{instruments}</arrangement><mixer><enabled>true</enabled>{lists}
+            <channel><name>Master</name><outChannel>Master</outChannel></channel></mixer>
+            <score trackLayerMuteSoloMode="audio">{score}</score></blueData>"#
+        );
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(&xml, "mixing.blue", "mixing");
+        assert!(report.ok, "{report:?}");
+        let mut player = Player::default();
+        player.enable_preview_test(&doc);
+        (doc, player)
+    }
+
+    fn play_through(doc: &mut ProjectDocument, player: &mut Player, op: ProjectOperation) {
+        let change = doc.submit(op).unwrap().unwrap();
+        player.reconcile(Some((doc, change.inverse.live_edit().unwrap())));
+        assert!(player.live.is_some() && player.position.is_some());
+    }
+
+    /// Level writes as (parameter, compiled channel), and gate vectors.
+    fn handed_over(player: &Player) -> (Vec<(String, String)>, Vec<Vec<u8>>) {
+        let queue = player.live.as_ref().unwrap().queue();
+        let pending = std::mem::take(&mut queue.lock().pending);
+        let mut levels = vec![];
+        let mut gates = vec![];
+        for edit in pending {
+            if let Pending::Controls(update) = edit {
+                levels.extend(
+                    update
+                        .values
+                        .into_iter()
+                        .map(|value| (value.parameter_id, value.channel)),
+                );
+                gates.extend(update.gates);
+            }
+        }
+        (levels, gates)
+    }
+
+    fn strip(doc: &ProjectDocument, link: &str) -> String {
+        let channels = doc.mixer_snapshot().channels;
+        let channel = channels.into_iter().find(|c| c.association == link);
+        channel.unwrap().id
+    }
+
+    fn mute(doc: &ProjectDocument, target: String) -> ProjectOperation {
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelGates {
+            target,
+            muted: Some(true),
+            solo: None,
+        }))
+    }
+
+    fn output_gate(plan: &EnginePlan, link: &str) -> usize {
+        let bindings = plan.playback.mixer_gate_bindings.as_ref().unwrap();
+        let identity = format!("association:{link}");
+        let gate = bindings.gates.iter().find(|gate| {
+            gate.locator.route == "output" && gate.locator.channel_identity == identity
+        });
+        gate.unwrap().ordinal
+    }
+
+    #[test]
+    fn a_removed_instrument_leaves_the_other_channels_under_control() {
+        use blue_data::project::ArrangementEdit;
+
+        let (mut doc, mut player) = mixing(false);
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let third = strip(&doc, "3");
+        let fader = doc
+            .mixer_control_parameter_id(&third, None)
+            .unwrap()
+            .to_owned();
+        let compiled = plan
+            .controls
+            .iter()
+            .find(|c| c.parameter_id == fader)
+            .unwrap()
+            .channel
+            .clone();
+        let second = strip(&doc, "2");
+        let op = mute(&doc, second);
+        play_through(&mut doc, &mut player, op);
+        assert_eq!(handed_over(&player).1.len(), 1);
+
+        for id in ["2", "1"] {
+            let target = doc
+                .instrument_targets()
+                .into_iter()
+                .find(|row| row.arrangement_id == id)
+                .unwrap()
+                .id;
+            let edit = ArrangementEdit::Remove { target };
+            let op = ProjectOperation::Arrangement(doc.arrangement_patch(edit));
+            play_through(&mut doc, &mut player, op);
+            assert!(queue.take_notice().unwrap().contains("next Play"));
+            assert_eq!(handed_over(&player), Default::default());
+        }
+        let level = MixerEdit::SetChannelLevel {
+            target: third.clone(),
+            level: -12.,
+        };
+        let op = ProjectOperation::Mixer(doc.mixer_patch(level));
+        play_through(&mut doc, &mut player, op);
+        assert_eq!(handed_over(&player).0, [(fader, compiled)]);
+        assert!(queue.take_notice().is_none());
+        let op = mute(&doc, third);
+        play_through(&mut doc, &mut player, op);
+        let gates = handed_over(&player).1;
+        // The muted channel that left stays muted.
+        assert_eq!(gates[0][output_gate(&plan, "2")], 0);
+        assert_eq!(gates[0][output_gate(&plan, "3")], 0);
+        assert_eq!(gates[0][output_gate(&plan, "1")], 1);
+
+        // A new instrument takes a freed ID, but none of the old writes.
+        let op = ProjectOperation::Arrangement(
+            doc.arrangement_patch(ArrangementEdit::AddAt { id: "1".into() }),
+        );
+        play_through(&mut doc, &mut player, op);
+        queue.take_notice();
+        assert_eq!(handed_over(&player), Default::default());
+        let added = strip(&doc, "1");
+        let level = MixerEdit::SetChannelLevel {
+            target: added.clone(),
+            level: -20.,
+        };
+        let op = ProjectOperation::Mixer(doc.mixer_patch(level));
+        play_through(&mut doc, &mut player, op);
+        assert_eq!(handed_over(&player), Default::default());
+        assert!(queue.take_notice().unwrap().contains("next Play"));
+        let op = mute(&doc, added);
+        play_through(&mut doc, &mut player, op);
+        assert_eq!(handed_over(&player), Default::default());
+        assert!(queue.take_notice().unwrap().contains("next Play"));
+    }
+
+    #[test]
+    fn renumber_rename_and_track_removal_keep_the_pass_and_its_mutes() {
+        use blue_data::project::{ArrangementEdit, StructureEdit};
+
+        let (mut doc, mut player) = mixing(false);
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let target = doc.instrument_targets()[0].id.clone();
+        let rename = ArrangementEdit::Rename {
+            target: target.clone(),
+            name: "Lead".into(),
+        };
+        let renumber = ArrangementEdit::Renumber {
+            target,
+            id: "7".into(),
+        };
+        for (edit, noticed) in [(rename, false), (renumber, true)] {
+            let op = ProjectOperation::Arrangement(doc.arrangement_patch(edit));
+            play_through(&mut doc, &mut player, op);
+            assert_eq!(queue.take_notice().is_some(), noticed);
+            assert_eq!(handed_over(&player), Default::default());
+        }
+        let moved = strip(&doc, "7");
+        let op = mute(&doc, moved);
+        play_through(&mut doc, &mut player, op);
+        assert_eq!(handed_over(&player).1[0][output_gate(&plan, "1")], 0);
+
+        let (mut doc, mut player) = mixing(true);
+        let live = player.live.as_ref().unwrap();
+        let (queue, plan) = (live.queue(), live.plan.clone());
+        let layer = doc.keyed_score_timeline()[0].layers[0].key.to_opaque_id();
+        let op =
+            ProjectOperation::Structure(doc.structure_patch(StructureEdit::RemoveLayer { layer }));
+        play_through(&mut doc, &mut player, op);
+        assert!(queue.take_notice().unwrap().contains("next Play"));
+        let other = strip(&doc, "two");
+        let op = mute(&doc, other);
+        play_through(&mut doc, &mut player, op);
+        let gates = handed_over(&player).1;
+        assert_eq!(gates[0][output_gate(&plan, "two")], 0);
+        assert_eq!(gates[0][output_gate(&plan, "one")], 1);
     }
 
     #[test]

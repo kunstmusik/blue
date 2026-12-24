@@ -1,11 +1,12 @@
 //! Authored arrangement changes and their private history inverses.
+mod channels;
 mod library;
 pub(in crate::project) use library::track_instrument_copy;
 mod references;
 
 pub(in crate::project) use references::check_always_on;
 
-use super::{Assignment, BSB, Builder, GENERIC, GenericInstrument};
+use super::{Assignment, BSB, Builder, GENERIC, GenericInstrument, arrangement_number};
 use crate::project::{
     AssignmentKey, BlueData, BlueX7Edit, BlueX7View, ChangeKind, EditError, ProjectDocument,
     blue_x7::{BLUE_X7, VoiceChange},
@@ -20,6 +21,7 @@ use crate::project::{
         identity::{DetachedKeys, IdentityIndex, NodeId, allocate_id},
         target_key,
     },
+    mixer::linked::{self, ChannelChange},
     opcode::{
         INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner, guard_inserted_instrument_opcodes,
     },
@@ -28,7 +30,7 @@ use crate::project::{
 };
 use crate::project::{BsbEdit, BsbInterface, ProjectOpcodeEdit, ProjectOpcodeState};
 use references::{
-    ChannelIdentity, next_assignment, prepare_discard_instrument, prepare_enable, prepare_removal,
+    next_assignment, prepare_discard_instrument, prepare_enable, prepare_new_id, prepare_removal,
     prepare_renumber,
 };
 use serde::{Deserialize, Serialize};
@@ -43,6 +45,10 @@ use std::{cmp::Ordering, mem, sync::Arc};
 )]
 pub enum ArrangementEdit {
     Add {},
+    /// Add a generic instrument under a chosen ID.
+    AddAt {
+        id: String,
+    },
     AddBsb {},
     AddPython {},
     AddJavaScript {},
@@ -101,7 +107,7 @@ impl ArrangementEdit {
             Self::Bsb { edit, .. } => edit.label(),
             Self::BlueX7 { edit, .. } => edit.label(),
             Self::Opcode { edit, .. } => edit.instrument_label(),
-            Self::Add {} => "Add Instrument",
+            Self::Add {} | Self::AddAt { .. } => "Add Instrument",
             Self::AddBsb {} => "Add BlueSynthBuilder Instrument",
             Self::AddPython {} => "Add Python Instrument",
             Self::AddJavaScript {} => "Add JavaScript Instrument",
@@ -186,6 +192,7 @@ pub(in crate::project) enum ArrangementAction {
 pub(in crate::project) struct ArrangementInverse {
     restore: Restore,
     order: Option<Arc<[NodeId]>>,
+    channels: Vec<ChannelChange>,
 }
 
 #[derive(Clone, Debug)]
@@ -222,7 +229,6 @@ enum Restore {
     Id {
         key: NodeId,
         id: String,
-        channel: Option<ChannelIdentity>,
     },
     Name {
         key: NodeId,
@@ -380,7 +386,7 @@ impl ProjectDocument {
     ) -> Result<Option<ChangeKind>, EditError> {
         let project = self.current.as_mut().ok_or(EditError::NoProject)?;
         let index = &mut self.identities;
-        let (restore, sort, order) = match action {
+        let (restore, sort, order, changes) = match action {
             ArrangementAction::Edit(edit) => {
                 let Some(restore) = prepare(project, index, &self.document, edit)? else {
                     return Ok(None);
@@ -388,20 +394,26 @@ impl ProjectDocument {
                 let sort = matches!(
                     edit,
                     ArrangementEdit::Add {}
+                        | ArrangementEdit::AddAt { .. }
                         | ArrangementEdit::AddBsb {}
                         | ArrangementEdit::AddPython {}
                         | ArrangementEdit::AddJavaScript {}
                         | ArrangementEdit::AddBlueX7 {}
                         | ArrangementEdit::Renumber { .. }
                 );
-                (restore, sort, None)
+                let changes = channels::follow(project, index, &restore, sort)?;
+                (restore, sort, None, changes)
             }
-            ArrangementAction::Restore(inverse) => {
-                (inverse.restore.clone(), false, inverse.order.clone())
-            }
+            ArrangementAction::Restore(inverse) => (
+                inverse.restore.clone(),
+                false,
+                inverse.order.clone(),
+                inverse.channels.clone(),
+            ),
         };
         let previous_order = (sort || order.is_some()).then(|| Arc::from(index.assignments()));
         let (restore, key, kind) = restore.swap(project, index)?;
+        let channels = linked::swap(changes, project, index)?;
         if sort {
             let mut slots: Vec<_> = (0..project.assignment.0.len()).collect();
             slots.sort_by(|&a, &b| compare(&project.assignment.0[a], &project.assignment.0[b]));
@@ -416,6 +428,7 @@ impl ProjectDocument {
         *action = ArrangementAction::Restore(ArrangementInverse {
             restore,
             order: previous_order,
+            channels,
         });
         index.debug_validate(project);
         let target = AssignmentKey::new(&Arc::from(self.document.as_str()), key).to_opaque_id();
@@ -427,16 +440,19 @@ impl ProjectDocument {
 }
 
 fn compare(a: &Assignment, b: &Assignment) -> Ordering {
-    match (a.number(), b.number()) {
+    compare_ids(&a.id, &b.id)
+}
+
+fn compare_ids(a: &str, b: &str) -> Ordering {
+    match (arrangement_number(a), arrangement_number(b)) {
         (Some(a), Some(b)) => a.cmp(&b),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
-        (None, None) => {
-            a.id.bytes()
-                .map(name_sort_weight)
-                .cmp(b.id.bytes().map(name_sort_weight))
-                .then_with(|| b.id.cmp(&a.id))
-        }
+        (None, None) => a
+            .bytes()
+            .map(name_sort_weight)
+            .cmp(b.bytes().map(name_sort_weight))
+            .then_with(|| b.cmp(a)),
     }
 }
 
@@ -600,6 +616,25 @@ fn prepare(
             GenericInstrument::blank_generic(),
             ArrangementActionKind::Add,
         )?,
+        ArrangementEdit::AddAt { id } => {
+            if !valid_text(id) {
+                return Err(EditError::InvalidArrangementId);
+            }
+            let mut restore = attach_new(
+                project,
+                index,
+                assignments.len(),
+                GenericInstrument::blank_generic(),
+                ArrangementActionKind::Add,
+            )?;
+            if let Restore::Attach(detached) = &mut restore
+                && let Some(detached) = Arc::get_mut(detached)
+            {
+                detached.assignment.id = id.trim().to_owned();
+                prepare_new_id(project, &detached.assignment)?;
+            }
+            restore
+        }
         ArrangementEdit::AddBsb {} => attach_new(
             project,
             index,
@@ -705,11 +740,10 @@ fn prepare(
             if old == id {
                 return Ok(None);
             }
-            let channel = prepare_renumber(project, slot, id)?;
+            prepare_renumber(project, slot, id)?;
             Restore::Id {
                 key,
                 id: id.to_owned(),
-                channel,
             }
         }
         ArrangementEdit::Rename { target, name } => {
@@ -874,14 +908,10 @@ impl Restore {
                     kind,
                 )
             }
-            Self::Id { key, id, channel } => {
+            Self::Id { key, id } => {
                 let slot = assignment_slot(index, key)?;
-                // The saved mixer position is trusted only at this history state.
-                let channel = channel
-                    .map(|channel| channel.swap(&mut project.mixer))
-                    .transpose()?;
                 let id = mem::replace(&mut assignments[slot].id, id);
-                (Self::Id { key, id, channel }, key, Kind::Renumber)
+                (Self::Id { key, id }, key, Kind::Renumber)
             }
             Self::Name { key, name } => {
                 let instrument = &mut assignments[assignment_slot(index, key)?].instrument;

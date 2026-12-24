@@ -137,8 +137,8 @@ impl Layout {
             })
             .fold(1., f32::max);
         if layout.items.is_empty() {
-            layout.width = 460.;
-            layout.height = 560.;
+            layout.width = 320.;
+            layout.height = 200.;
         }
         layout
     }

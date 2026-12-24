@@ -296,7 +296,7 @@ fn invalid_operations_keep_the_document_and_redo_unchanged() {
 }
 
 #[test]
-fn linked_mixer_renumber_preserves_the_exact_channel_and_rejects_collisions() {
+fn linked_mixer_renumber_preserves_the_exact_channel_and_unlinks_a_leftover() {
     let xml = XML.replace("</arrangement>", r#"</arrangement><mixer><enabled>true</enabled>
         <channelList list="channels"><channel association="1"><name>1</name><level>-9</level></channel>
         <channel association=" 7 "><name>Existing</name></channel></channelList></mixer>"#)
@@ -306,21 +306,22 @@ fn linked_mixer_renumber_preserves_the_exact_channel_and_rejects_collisions() {
     let original_csd = doc.to_csd().unwrap();
     assert!(original_csd.contains("ga_bluemix_0_0 +=  aout"));
     let target = doc.instrument_targets()[0].id.clone();
-    rejects(
+    // Taking the ID of a leftover channel unlinks it and keeps its settings.
+    let taken = submit(
         &mut doc,
         ArrangementEdit::Renumber {
             target: target.clone(),
             id: "7".into(),
         },
-        EditError::ArrangementMixerReference,
     );
-    rejects(
-        &mut doc,
-        ArrangementEdit::Remove {
-            target: target.clone(),
-        },
-        EditError::ArrangementMixerReference,
-    );
+    let channels = doc.mixer_snapshot().channels;
+    let links: Vec<_> = channels
+        .iter()
+        .map(|c| (c.name.as_str(), c.association.as_str()))
+        .collect();
+    assert_eq!(links[..2], [("7", "7"), ("Existing", "")]);
+    doc.replay(&taken.inverse).unwrap();
+    assert_eq!(save(&doc), original);
     let renumber = submit(
         &mut doc,
         ArrangementEdit::Renumber {
@@ -351,10 +352,16 @@ fn linked_mixer_renumber_preserves_the_exact_channel_and_rejects_collisions() {
     assert_eq!(save(&doc), original);
     doc.replay(&redo.inverse).unwrap();
     assert_eq!(save(&doc), edited);
+
+    // The channel without an instrument stays when the instrument leaves.
+    submit(&mut doc, ArrangementEdit::Remove { target });
+    let mixer = doc.mixer_snapshot();
+    assert_eq!(mixer.channels.len(), 2);
+    assert_eq!(mixer.channels[0].name, "Existing");
 }
 
 #[test]
-fn removing_an_automation_owner_or_retargeting_a_track_is_rejected() {
+fn removing_an_automation_owner_takes_its_lines_and_retargeting_a_track_is_rejected() {
     let bsb = assignment(
         "12",
         r#"<instrument type="blue.orchestra.BlueSynthBuilder">
@@ -373,13 +380,16 @@ fn removing_an_automation_owner_or_retargeting_a_track_is_rejected() {
         );
     let mut doc = load(&xml);
     let rows = doc.instrument_targets();
-    rejects(
+    let before = save(&doc);
+    let removed = submit(
         &mut doc,
         ArrangementEdit::Remove {
             target: rows[1].id.clone(),
         },
-        EditError::ArrangementAutomationReference,
     );
+    assert!(!save(&doc).contains("gain-id"));
+    doc.replay(&removed.inverse).unwrap();
+    assert_eq!(save(&doc), before);
     for id in ["7", "9"] {
         rejects(
             &mut doc,
@@ -527,7 +537,7 @@ fn mixer_relink_rejects_gate_identity_conflicts_with_submix_and_master() {
 }
 
 #[test]
-fn repairing_a_blank_legacy_id_preserves_unassociated_channels() {
+fn repairing_a_blank_legacy_id_keeps_unmatched_channels_and_adds_one() {
     let xml = XML
         .replacen(
             r#"arrangementId="1" isEnabled="true""#,
@@ -549,10 +559,10 @@ fn repairing_a_blank_legacy_id_preserves_unassociated_channels() {
             id: "8".into(),
         },
     );
-    assert_eq!(
-        save(&doc),
-        original.replace(r#"arrangementId="""#, r#"arrangementId="8""#)
-    );
+    let channels = doc.mixer_snapshot().channels;
+    assert_eq!(channels[0].name, "Lead");
+    assert_eq!(channels[0].association, "");
+    assert_eq!(channels[1].association, "8");
     doc.replay(&change.inverse).unwrap();
     assert_eq!(save(&doc), original);
 }
@@ -575,7 +585,16 @@ fn add_builder_uses_the_arrangement_allocator_and_round_trips_its_defaults() {
     let added = submit(&mut doc, edit);
     let rows = doc.instrument_targets();
     let row = &rows[1];
-    assert_eq!(row.arrangement_id, "3");
+    // A leftover channel does not block its ID and is not adopted.
+    assert_eq!(row.arrangement_id, "2");
+    let channels = doc.mixer_snapshot().channels;
+    assert_eq!(channels.len(), 4);
+    let links: Vec<_> = channels
+        .iter()
+        .map(|c| (c.name.as_str(), c.association.as_str()))
+        .collect();
+    assert!(links.contains(&("Reserved", "")));
+    assert!(links.contains(&("untitled", "2")));
     assert_eq!(row.kind, "blue.orchestra.BlueSynthBuilder");
     assert_eq!(row.name, "untitled");
     assert!(row.enabled);
@@ -627,6 +646,7 @@ fn conversion_preserves_routing_and_local_opcode_history() {
             "</arrangement>",
             r#"</arrangement><mixer><enabled>true</enabled><channelList list="channels">
             <channel association="1"><name>1</name><level>-9</level></channel>
+            <channel association="2"><name>BSB Tone</name></channel>
             </channelList></mixer>"#,
         );
     let mut doc = load(&xml);

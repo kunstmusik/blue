@@ -352,6 +352,14 @@ impl LiveData {
             )
     }
 
+    pub(super) fn sounds_mut(&mut self) -> impl Iterator<Item = &mut Object> {
+        self.bins
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .filter_map(|o| o.sound.as_deref_mut())
+    }
+
     pub(super) fn sounds(&self) -> impl Iterator<Item = &Object> {
         self.bins
             .iter()

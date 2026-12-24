@@ -260,21 +260,23 @@ fn unsupported_shapes_and_unrelated_dependencies_remain_deferred() {
         );
     }
 
+    // Effects added elsewhere wait for the next Play. Master Post stays live.
     let mut document = load(PROJECT, "mixer");
     let plan = document.to_realtime_engine_plan().unwrap();
     let startup = document.prepare_live_mixer_startup(&plan).unwrap();
     let unrelated = add(&mut document, MixerTap::Pre, GAIN);
     add(&mut document, MixerTap::Post, GAIN);
-    assert!(
+    assert_eq!(
         document
             .live_mixer_candidate(&startup)
-            .unwrap_err()
-            .message
-            .contains("dependencies")
+            .unwrap()
+            .processors
+            .len(),
+        1
     );
     let nonempty = document.to_realtime_engine_plan().unwrap();
     assert!(document.prepare_live_mixer_startup(&nonempty).is_err());
-    assert_eq!(unrelated.inverse.live_edit(), None);
+    assert_eq!(unrelated.inverse.live_edit(), Some(LiveEdit::Compiled));
 
     let panning = PROJECT.replace("<mixer>", "<mixer panningEnabled=\"true\">");
     let document = load(&panning, "mixer");

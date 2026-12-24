@@ -36,6 +36,15 @@ pub enum LiveEdit {
     ScheduledNoteMove,
     Orchestra,
     Clips,
+    /// One step holding several kinds of control or Mixer edit.
+    Mixed {
+        /// Part of it only the next Play takes.
+        structural: bool,
+        /// It changes routes.
+        routes: bool,
+        /// It changes the Master Post chain.
+        effects: bool,
+    },
 }
 
 impl UndoRecord {
@@ -128,24 +137,44 @@ impl UndoOperation {
                 {
                     Some(LiveEdit::MixerEffects)
                 }
-                MixerEdit::EditEffect { target, edits } => {
-                    document.effect_snapshot(target).ok().and_then(|effect| {
-                        edits.iter().try_fold(LiveEdit::Stored, |class, edit| {
-                            let EffectEdit::Widget { edit } = edit else {
-                                return None;
-                            };
-                            let next = widget_edit(Some(&effect.interface), edit)?;
-                            Some(match (class, next) {
-                                (LiveEdit::Compiled, _) | (_, LiveEdit::Compiled) => {
-                                    LiveEdit::Compiled
-                                }
-                                (LiveEdit::Stored, next) => next,
-                                (class, _) => class,
+                // Only widget changes of an effect can reach a running pass.
+                MixerEdit::EditEffect { target, edits } => Some(
+                    (document.effect_snapshot(target).ok())
+                        .and_then(|effect| {
+                            edits.iter().try_fold(LiveEdit::Stored, |class, edit| {
+                                let EffectEdit::Widget { edit } = edit else {
+                                    return None;
+                                };
+                                let next = widget_edit(Some(&effect.interface), edit)?;
+                                Some(match (class, next) {
+                                    (LiveEdit::Compiled, _) | (_, LiveEdit::Compiled) => {
+                                        LiveEdit::Compiled
+                                    }
+                                    (LiveEdit::Stored, next) => next,
+                                    (class, _) => class,
+                                })
                             })
                         })
-                    })
+                        .unwrap_or(LiveEdit::Compiled),
+                ),
+                // Names make no sound.
+                MixerEdit::RenameSubchannel { .. } | MixerEdit::RenameGroup { .. } => {
+                    Some(LiveEdit::Stored)
                 }
-                _ => None,
+                // The pass keeps the strips, effects and Sends it compiled.
+                // These are heard at the next Play. No arm may be a wildcard,
+                // so that no Mixer edit can end a pass.
+                MixerEdit::AddSubchannel {}
+                | MixerEdit::RemoveSubchannel { .. }
+                | MixerEdit::MoveEntry { .. }
+                | MixerEdit::RemoveEntry { .. }
+                | MixerEdit::AddEffect { .. }
+                | MixerEdit::DuplicateEffect { .. }
+                | MixerEdit::PasteEffect { .. }
+                | MixerEdit::AddSend { .. }
+                | MixerEdit::MoveSend { .. }
+                | MixerEdit::DuplicateSend { .. }
+                | MixerEdit::PasteSend { .. } => Some(LiveEdit::Compiled),
             },
             Self::Layer {
                 target,
@@ -155,9 +184,25 @@ impl UndoOperation {
             } else {
                 LiveEdit::Compiled
             }),
-            Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::SetEnabled { .. })) => {
-                Some(LiveEdit::Compiled)
+            // The pass keeps what it compiled. These are heard at the next Play.
+            Self::Arrangement(ArrangementAction::Edit(
+                ArrangementEdit::SetEnabled { .. }
+                | ArrangementEdit::Add {}
+                | ArrangementEdit::AddAt { .. }
+                | ArrangementEdit::AddBsb {}
+                | ArrangementEdit::AddPython {}
+                | ArrangementEdit::AddJavaScript {}
+                | ArrangementEdit::AddBlueX7 {}
+                | ArrangementEdit::Paste { .. }
+                | ArrangementEdit::ImportInstrument { .. }
+                | ArrangementEdit::Renumber { .. }
+                | ArrangementEdit::Remove { .. },
+            )) => Some(LiveEdit::Compiled),
+            // A name makes no sound.
+            Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::Rename { .. })) => {
+                Some(LiveEdit::Stored)
             }
+            Self::Structure(action) if action.changes_tracks(document) => Some(LiveEdit::Compiled),
             Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::Bsb { target, edit })) => {
                 let Ok(interface) = document.bsb_interface(target) else {
                     return Candidate::Incompatible;

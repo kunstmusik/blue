@@ -14,12 +14,20 @@
     <useAudioOut>true</useAudioOut>
   </projectProperties>
   <arrangement/>
-  <mixer>
+  <mixer panningEnabled="true" panLawDb="-3" panOffCenterBoost="false">
     <enabled>false</enabled>
     <enableMeters>true</enableMeters>
     <meterProfile>peak-rms-mixing-plus-6</meterProfile>
+    <channelListGroups>
+      <channelList association="blue-track-group-0" listName="Track Layer Group">
+        <channel association="blue-track-0">
+          <name></name>
+          <outChannel>Master</outChannel>
+        </channel>
+      </channelList>
+    </channelListGroups>
   </mixer>
-  <score trackLayerMuteSoloMode="event">
+  <score trackLayerMuteSoloMode="audio">
     <trackLayerGroup name="Track Layer Group" uniqueId="blue-track-group-0">
       <tracks>
         <track name="" uniqueId="blue-track-0"/>

@@ -1,32 +1,6 @@
 use super::super::{ALL_NOTES_OFF_ID, Assignment, arrangement_number, named_always_on_id};
-use crate::project::{
-    BlueData, EditError,
-    mixer::{Channel, Mixer, UNLINKED_ASSOCIATION},
-    opcode::guard_removed_instrument_opcodes,
-};
-use std::{collections::HashSet, mem};
-
-#[derive(Clone, Debug)]
-pub(super) struct ChannelIdentity {
-    slot: usize,
-    association: String,
-    // Keep custom names in place. Other assignments may route through them.
-    name: Option<String>,
-}
-
-impl ChannelIdentity {
-    pub(super) fn swap(self, mixer: &mut Mixer) -> Result<Self, EditError> {
-        let channel = mixer
-            .sources
-            .get_mut(self.slot)
-            .ok_or(EditError::HistoryStateMismatch)?;
-        Ok(Self {
-            slot: self.slot,
-            association: mem::replace(&mut channel.association, self.association),
-            name: self.name.map(|name| mem::replace(&mut channel.name, name)),
-        })
-    }
-}
+use crate::project::{BlueData, EditError, opcode::guard_removed_instrument_opcodes};
+use std::collections::HashSet;
 
 fn check_track(project: &BlueData, old: &str, next: Option<&str>) -> Result<(), EditError> {
     if project
@@ -114,9 +88,11 @@ pub(in crate::project) fn check_always_on(
     check_builder(project, slot, builder, next, wire)
 }
 
+/// Check an instrument against every other ID. A new one has no `slot` yet.
 fn validate_id(
     project: &BlueData,
-    slot: usize,
+    current: &Assignment,
+    slot: Option<usize>,
     next: &str,
     include_disabled: bool,
 ) -> Result<(), EditError> {
@@ -129,9 +105,9 @@ fn validate_id(
         return Err(EditError::InvalidArrangementId);
     }
     let assignments = &project.assignment.0;
-    let next_helper = emitted_helper(&assignments[slot], next);
+    let next_helper = emitted_helper(current, next);
     for (other_slot, other) in assignments.iter().enumerate() {
-        if other_slot == slot {
+        if Some(other_slot) == slot {
             continue;
         }
         if (include_disabled || other.enabled) && same_id(&other.id, next) {
@@ -151,71 +127,30 @@ fn validate_id(
 }
 
 pub(super) fn prepare_enable(project: &BlueData, slot: usize) -> Result<(), EditError> {
-    validate_id(project, slot, &project.assignment.0[slot].id, false)
+    let current = &project.assignment.0[slot];
+    validate_id(project, current, Some(slot), &current.id, false)
 }
 
 pub(super) fn prepare_renumber(
     project: &BlueData,
-    assignment_slot: usize,
+    slot: usize,
     next: &str,
-) -> Result<Option<ChannelIdentity>, EditError> {
-    validate_id(project, assignment_slot, next, true)?;
-    let assignments = &project.assignment.0;
-    let old = &assignments[assignment_slot].id;
-    check_track(project, old, Some(next))?;
-    let mut linked = None;
-    for (slot, source) in project.mixer.sources.iter().enumerate() {
-        if source.association.trim() == next || source.name.trim() == next {
-            return Err(EditError::ArrangementMixerReference);
-        }
-        let association = source.association.trim();
-        if (!association.is_empty() && association == old.trim())
-            || source.name.trim() == old.trim()
-        {
-            // A name-only match has no ownership link. Multiple matching
-            // channels or assignments already share the old route.
-            let rename_channel = source.name == *old;
-            // These historical mixer values normalize during reload.
-            if linked.is_some()
-                || next == UNLINKED_ASSOCIATION
-                || (rename_channel && Channel::canonical_name(next) != next)
-                || association.is_empty()
-                || source.association != *old
-                || project
-                    .mixer
-                    .subs
-                    .iter()
-                    .chain([&project.mixer.master])
-                    .any(|channel| {
-                        let association = channel.association.trim();
-                        association == old.trim() || association == next
-                    })
-                || assignments.iter().enumerate().any(|(slot, assignment)| {
-                    slot != assignment_slot && same_id(&assignment.id, old)
-                })
-            {
-                return Err(EditError::ArrangementMixerReference);
-            }
-            linked = Some(ChannelIdentity {
-                slot,
-                association: next.to_owned(),
-                name: rename_channel.then(|| next.to_owned()),
-            });
-        }
-    }
-    Ok(linked)
+) -> Result<(), EditError> {
+    let current = &project.assignment.0[slot];
+    validate_id(project, current, Some(slot), next, true)?;
+    check_track(project, &project.assignment.0[slot].id, Some(next))
 }
 
+pub(super) fn prepare_new_id(project: &BlueData, new: &Assignment) -> Result<(), EditError> {
+    validate_id(project, new, None, &new.id, true)?;
+    check_track(project, "", Some(&new.id))
+}
+
+/// The channel and automation lines leave with the instrument. Only a Track or
+/// a caller of its opcodes can still need it.
 pub(super) fn prepare_removal(project: &BlueData, slot: usize) -> Result<(), EditError> {
-    let id = &project.assignment.0[slot].id;
-    check_track(project, id, None)?;
-    if project.mixer.sources.iter().any(|source| {
-        let association = source.association.trim();
-        (!association.is_empty() && association == id.trim()) || source.name.trim() == id.trim()
-    }) {
-        return Err(EditError::ArrangementMixerReference);
-    }
-    prepare_discard_instrument(project, slot)
+    check_track(project, &project.assignment.0[slot].id, None)?;
+    guard_removed_instrument_opcodes(project, slot)
 }
 
 /// Check dependencies on the instrument contents. Replacement keeps the
@@ -252,11 +187,14 @@ pub(super) fn next_assignment(project: &BlueData, slot: usize) -> Result<String,
         };
         (previous, assignments[slot].number().ok_or(invalid)?)
     };
+    // A leftover flat channel gives up its link. Every other link keeps its
+    // number.
     let reserved: HashSet<_> = project
         .mixer
-        .sources
+        .grouped_sources()
         .iter()
-        .flat_map(|source| [source.association.as_str(), source.name.as_str()])
+        .map(|source| source.association.as_str())
+        .chain(project.mixer.links_without_instrument())
         .chain(project.score.track_routing_keys())
         .filter_map(|id| arrangement_number(id.trim()))
         .collect();

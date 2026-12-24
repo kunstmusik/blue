@@ -5,10 +5,10 @@ mod routing;
 use super::{BlueData, CompileError, ProjectDocument};
 use crate::project::{
     EnginePlan, MixerTap,
-    editing::identity::NodeId,
     mixer::{Effect, Entry, Mixer, MixerChannelSlot},
     xml::number,
 };
+pub(in crate::project) use routing::Strips;
 pub use routing::{
     LiveMixerRouteSend, LiveMixerRouteStrip, LiveMixerRoutingBinding, LiveMixerRoutingCandidate,
     LiveMixerRoutingGraph, LiveMixerRoutingStartup,
@@ -103,7 +103,6 @@ pub struct LiveMixerStartup {
     pub post_site: usize,
     initial: LiveMixerCandidate,
     document: String,
-    outside: Vec<NodeId>,
     binding_generation: Arc<()>,
 }
 
@@ -203,7 +202,6 @@ impl ProjectDocument {
             post_site,
             initial,
             document: self.document.clone(),
-            outside: self.outside_insert_site(&project.mixer),
             binding_generation: plan.binding_generation.clone(),
         })
     }
@@ -215,9 +213,7 @@ impl ProjectDocument {
         startup: &LiveMixerStartup,
     ) -> Result<LiveMixerCandidate, CompileError> {
         let project = self.compilable()?;
-        if self.document != startup.document
-            || self.outside_insert_site(&project.mixer) != startup.outside
-        {
+        if self.document != startup.document {
             return Err(error(
                 "Project dependencies changed since live Mixer startup. Replay to apply this edit.",
             ));
@@ -225,19 +221,9 @@ impl ProjectDocument {
         self.master_post_chain(&project.mixer)
     }
 
-    /// The strips and effects the startup text holds. Their values, code and
-    /// automation can change while it runs.
-    fn outside_insert_site(&self, mixer: &Mixer) -> Vec<NodeId> {
-        let mut keys = Vec::new();
-        for (slot, _) in mixer.channels() {
-            keys.push(self.identities.mixer_channel_key(slot));
-            for tap in [MixerTap::Pre, MixerTap::Post] {
-                if (slot, tap) != (MixerChannelSlot::Master, MixerTap::Post) {
-                    keys.extend(self.identities.mixer_entry_keys(slot, tap));
-                }
-            }
-        }
-        keys
+    /// The Master Post chain as the fixed Mixer's rack would take it now.
+    pub fn live_master_rack(&self) -> Result<LiveMixerCandidate, CompileError> {
+        self.master_post_chain(&self.compilable()?.mixer)
     }
 
     fn master_post_chain(&self, mixer: &Mixer) -> Result<LiveMixerCandidate, CompileError> {

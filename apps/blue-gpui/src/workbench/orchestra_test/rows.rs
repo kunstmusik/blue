@@ -405,26 +405,55 @@ fn a_table_paste_respects_id_gaps_and_leaves_focused_text_alone(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn removing_a_linked_instrument_cannot_orphan_a_mixer_channel(cx: &mut TestAppContext) {
-    let xml = XML
-        .replace("<enabled>false</enabled>", "<enabled>true</enabled>")
-        .replace("</mixer>", r#"<channelList list="channels"><channel association="1"><name>Sends</name></channel></channelList></mixer>"#);
-    let (_dir, shell, mut view) = open_score(cx, &xml, true);
-    show(&mut view, &shell);
-    menu(&mut view, "instrument-0");
-    click(&mut view, "orchestra-remove");
-    assert!(cx.pending_prompt().unwrap().1.contains("mixer"));
-    cx.simulate_prompt_answer("OK");
+fn an_added_instrument_gets_a_strip_routed_to_master(cx: &mut TestAppContext) {
+    let blank = include_str!("../../../samples/NewProject.blue");
+    let (_dir, shell, mut view) = open_score(cx, blank, true);
+    view.simulate_keystrokes("shift-f5");
     view.run_until_parked();
+    assert!(view.debug_bounds("mixer-master").is_some());
+    // A new project has the strips of its Track and of Master.
+    assert!(view.debug_bounds("mixer-strip-1").is_some());
+    assert!(view.debug_bounds("mixer-strip-2").is_none());
+    show(&mut view, &shell);
+    add(&mut view);
+    assert!(view.debug_bounds("mixer-strip-2").is_some());
     cx.read(|cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {
             panic!()
         };
         let p = p.read(cx);
-        assert_eq!(p.instruments().len(), 1);
-        assert!(!p.history().unwrap().dirty());
-        assert_eq!(p.history().unwrap().undo_label(), None);
+        let channels = p.history().unwrap().document().mixer_snapshot().channels;
+        assert_eq!(channels.len(), 3);
+        let id = &p.instruments()[0].arrangement_id;
+        let added = channels.iter().find(|c| &c.association == id).unwrap();
+        assert_eq!(added.output, "Master");
     });
+}
+
+#[gpui::test]
+fn removing_an_instrument_removes_its_strip_until_undone(cx: &mut TestAppContext) {
+    let xml = XML
+        .replace("<enabled>false</enabled>", "<enabled>true</enabled>")
+        .replace("</mixer>", r#"<channelList list="channels"><channel association="1"><name>Sends</name></channel></channelList></mixer>"#);
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    show(&mut view, &shell);
+    let names = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let Playback::Project(p) = &shell.read(cx).playback else {
+                panic!()
+            };
+            let document = p.read(cx).history().unwrap().document();
+            let channels = document.mixer_snapshot().channels;
+            channels.into_iter().map(|c| c.name).collect::<Vec<_>>()
+        })
+    };
+    menu(&mut view, "instrument-0");
+    click(&mut view, "orchestra-remove");
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(names(cx), ["Master"]);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(names(cx), ["Sends", "Master"]);
 }
 
 #[gpui::test]

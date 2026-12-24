@@ -9,15 +9,15 @@ use crate::project::{
     EngineLiveState, EnginePlan, LiveControlError, MixerTap,
     editing::identity::NodeId,
     mixer::{
-        Entry, LEVEL_INDEX, Mixer, MixerChannelSlot, bus_alias,
-        gates::{compute_for_channels, resolve_routes, target_name},
+        Channel, Entry, LEVEL_INDEX, Mixer, MixerChannelSlot, Send as MixerSend, bus_alias,
+        gates::{compute_for_channels, destination, resolve_routes, target_name},
     },
     xml::number,
 };
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 const STEREO: u16 = 2;
@@ -32,16 +32,205 @@ pub struct LiveMixerRoutingStartup {
     pub csd_text: String,
     pub graph: LiveMixerRoutingGraph,
     pub post_site: usize,
-    document: String,
-    startup_outputs: Vec<String>,
-    strip_keys: Vec<NodeId>,
-    send_keys: Vec<NodeId>,
+    strips: Arc<Strips>,
     send_owners: Arc<HashSet<String>>,
+    /// Whether each Send was on at startup, by its identity.
+    startup_sends: Arc<HashMap<String, bool>>,
     send_tokens: Arc<HashMap<String, u16>>,
-    startup_sends: Vec<(String, bool)>,
     initial: LiveMixerCandidate,
+    /// The last Master Post chain that the insert rack could take.
+    rack: Arc<Mutex<LiveMixerCandidate>>,
     binding_generation: Arc<()>,
     binding: LiveMixerRoutingBinding,
+}
+
+/// The graph's fixed strips.
+#[derive(Debug)]
+pub(in crate::project) struct Strips {
+    document: String,
+    /// The strips as last heard, and the revision they are from. Their names
+    /// stay as compiled, and every route names a compiled strip, so no rename
+    /// can leave a stale name behind.
+    shape: Mutex<(u32, Mixer)>,
+    strip_keys: Vec<NodeId>,
+    send_keys: Vec<NodeId>,
+}
+
+/// What a Send without a place in the graph says, by identity.
+fn waits(mixer: &Mixer, key: &NodeId, send: &MixerSend) -> String {
+    let target = destination(mixer, &send.target);
+    let (level, enabled) = (send.level, send.enabled);
+    format!("send:{key:?}:{target}:{level}:{enabled}")
+}
+
+/// Every strip's output and Send targets, in strip order.
+fn routes(mixer: &mut Mixer) -> impl Iterator<Item = &mut String> {
+    (mixer.sources.iter_mut())
+        .chain(&mut mixer.subs)
+        .chain([&mut mixer.master])
+        .flat_map(|channel| {
+            let sends = channel.chains.iter_mut().flatten();
+            let targets = sends.filter_map(|entry| match entry {
+                Entry::Send(send) => Some(&mut send.target),
+                Entry::Effect(_) => None,
+            });
+            std::iter::once(&mut channel.output).chain(targets)
+        })
+}
+
+impl Strips {
+    /// The authored Mixer in the graph's fixed strips, and what of it they
+    /// can't express.
+    ///
+    /// Channels, effects and Sends added since startup have no place and wait.
+    /// A removed channel, bus or Send stays as last heard, and so does a route
+    /// that leads to a new bus. Removing a bus sets the routes to it to
+    /// Master; they stay on its strip until a route is set elsewhere. Should the result still be no valid graph, the
+    /// last valid routes stay, so that Mute, Solo and amounts still apply.
+    fn mixer(&self, doc: &ProjectDocument, mixer: &Mixer) -> (Mixer, Vec<String>) {
+        let slot_of: HashMap<_, _> = mixer
+            .channels()
+            .map(|(slot, _)| (doc.identities.mixer_channel_key(slot), slot))
+            .collect();
+        let channels: HashMap<_, _> = mixer.channels().collect();
+        let mut shape = self.shape.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = shape.1.clone();
+        let sources = next.sources.len();
+        // Each present bus of the graph by its current name.
+        let compiled: HashMap<_, _> = (self.strip_keys[sources..].iter())
+            .zip(next.subs.iter().chain([&next.master]))
+            .filter_map(|(key, strip)| {
+                let current = channels.get(slot_of.get(key)?)?;
+                Some((current.name.clone(), strip.name.clone()))
+            })
+            .collect();
+        let gone: HashSet<_> = (self.strip_keys[sources..].iter())
+            .zip(&next.subs)
+            .filter(|(key, _)| !slot_of.contains_key(key))
+            .map(|(_, strip)| strip.name.clone())
+            .collect();
+        // The compiled bus for a route that was last heard on `last`.
+        let translate = |target: &str, last: &str| {
+            let removal = gone.contains(last) && destination(mixer, target) == mixer.master.ids[0];
+            compiled
+                .get(target_name(target))
+                .filter(|_| !removal)
+                .cloned()
+        };
+        let mut send_keys = self.send_keys.iter();
+        let mut waiting = vec![];
+        let strips = (next.sources.iter_mut())
+            .chain(&mut next.subs)
+            .chain([&mut next.master]);
+        for (key, strip) in self.strip_keys.iter().zip(strips) {
+            let sends: Vec<_> = send_keys.by_ref().take(post_sends(strip).count()).collect();
+            let Some(&slot) = slot_of.get(key) else {
+                // No button is left to release its Solo.
+                strip.solo = false;
+                continue;
+            };
+            // A Send that arrived on this channel, or left its Post chain, has
+            // no place in its strip.
+            for (tap, chain) in [MixerTap::Pre, MixerTap::Post]
+                .into_iter()
+                .zip(&channels[&slot].chains)
+            {
+                let keys = doc.identities.mixer_entry_keys(slot, tap);
+                for (key, entry) in keys.iter().zip(chain) {
+                    if let Entry::Send(send) = entry
+                        && !(tap == MixerTap::Post && sends.contains(&key))
+                    {
+                        waiting.push(waits(mixer, key, send));
+                    }
+                }
+            }
+            let mut channel = channels[&slot].clone();
+            let now = std::mem::replace(&mut channel.chains, std::mem::take(&mut strip.chains));
+            let keys = doc.identities.mixer_entry_keys(slot, MixerTap::Post);
+            let entries = channel.chains[MixerTap::Post.slot()].iter_mut();
+            let strip_sends = entries.filter_map(|entry| match entry {
+                Entry::Send(send) => Some(send),
+                _ => None,
+            });
+            for (send, sent) in strip_sends.zip(sends) {
+                let found = keys.iter().position(|key| key == sent);
+                if let Some(Entry::Send(now)) = found.map(|at| &now[MixerTap::Post.slot()][at]) {
+                    let kept = std::mem::replace(send, now.clone());
+                    send.target = translate(&now.target, &kept.target).unwrap_or_else(|| {
+                        let target = destination(mixer, &now.target);
+                        waiting.push(format!("route:{sent:?}:{target}"));
+                        kept.target
+                    });
+                }
+            }
+            if slot != MixerChannelSlot::Master {
+                channel.output = translate(&channel.output, &strip.output).unwrap_or_else(|| {
+                    let target = destination(mixer, &channel.output);
+                    waiting.push(format!("route:{key:?}:{target}"));
+                    strip.output.clone()
+                });
+            }
+            channel.name.clone_from(&strip.name);
+            channel.association.clone_from(&strip.association);
+            *strip = channel;
+        }
+        // A startup Send that moved to a channel without a strip sounds where
+        // it was.
+        for (slot, channel) in mixer.channels() {
+            if self
+                .strip_keys
+                .contains(&doc.identities.mixer_channel_key(slot))
+            {
+                continue;
+            }
+            for (tap, chain) in [MixerTap::Pre, MixerTap::Post]
+                .into_iter()
+                .zip(&channel.chains)
+            {
+                let keys = doc.identities.mixer_entry_keys(slot, tap);
+                for (key, entry) in keys.iter().zip(chain) {
+                    if let Entry::Send(send) = entry
+                        && self.send_keys.contains(key)
+                    {
+                        waiting.push(waits(mixer, key, send));
+                    }
+                }
+            }
+        }
+        if authored_graph(&next, false).is_err() {
+            let wanted: Vec<_> = routes(&mut next).map(|route| route.clone()).collect();
+            waiting.push(format!("routes:{wanted:?}"));
+            let mut last = shape.1.clone();
+            for (route, last) in routes(&mut next).zip(routes(&mut last)) {
+                route.clone_from(last);
+            }
+        }
+        if doc.revision >= shape.0 {
+            *shape = (doc.revision, next.clone());
+        }
+        (next, waiting)
+    }
+
+    /// The graph for a revision.
+    fn graph(
+        &self,
+        doc: &ProjectDocument,
+        mixer: &Mixer,
+    ) -> Result<LiveMixerRoutingGraph, CompileError> {
+        if doc.document != self.document {
+            return Err(error("The Mixer belongs to another project."));
+        }
+        // Only the graph's own inputs matter. Values and code edited since
+        // the start don't change it.
+        authored_graph(&self.mixer(doc, mixer).0, false)
+    }
+
+    /// Note what a committed revision says, before an edit can remove it.
+    pub(in crate::project) fn remember(&self, doc: &ProjectDocument) {
+        if let Ok(project) = doc.compilable() {
+            self.mixer(doc, &project.mixer);
+        }
+    }
 }
 
 impl LiveMixerRoutingStartup {
@@ -83,7 +272,7 @@ impl LiveMixerRoutingStartup {
     ) -> Result<EngineLiveState, LiveControlError> {
         if !self.matches_plan(plan)
             || doc.load_failed
-            || doc.document != self.document
+            || doc.document != self.strips.document
             || doc.revision < plan.revision
         {
             return Err(LiveControlError::StaleDocument);
@@ -91,30 +280,35 @@ impl LiveMixerRoutingStartup {
         let project = doc
             .compilable()
             .map_err(|_| LiveControlError::StaleDocument)?;
-        if !self.same_layout(doc, &project.mixer) {
-            return Err(LiveControlError::BindingChanged);
+        let (_, mut waiting) = self.strips.mixer(doc, &project.mixer);
+        if doc.master_post_chain(&project.mixer).is_err() {
+            // Without names, so that renaming an effect says nothing.
+            let chain: Vec<_> = (project.mixer.master.chains[MixerTap::Post.slot()].iter())
+                .filter_map(|entry| match entry {
+                    Entry::Effect(fx) => Some((fx.enabled, &fx.code)),
+                    Entry::Send(_) => None,
+                })
+                .collect();
+            waiting.push(format!("rack:{chain:?}"));
         }
-        let mut startup_mixer = project.mixer.clone();
-        let mut original_sends = self.startup_sends.iter();
-        for (channel, output) in startup_mixer
-            .sources
-            .iter_mut()
-            .chain(&mut startup_mixer.subs)
-            .zip(&self.startup_outputs)
-        {
-            channel.output.clone_from(output);
-            for entry in &mut channel.chains[MixerTap::Post.slot()] {
-                if let Entry::Send(send) = entry {
-                    let (target, enabled) = original_sends
-                        .next()
-                        .ok_or(LiveControlError::BindingChanged)?;
-                    send.target.clone_from(target);
-                    send.enabled = *enabled;
-                }
+        // The route owner switches Sends, so the pass's gate image keeps them
+        // as they started.
+        let mut mixer = project.mixer.clone();
+        let channels = (mixer.sources.iter_mut())
+            .chain(&mut mixer.subs)
+            .chain([&mut mixer.master]);
+        for entry in channels.flat_map(|channel| channel.chains.iter_mut().flatten()) {
+            if let Entry::Send(send) = entry
+                && let Some(&enabled) = self.startup_sends.get(&send.id)
+            {
+                send.enabled = enabled;
             }
         }
-        plan.project_controls(doc, Some(&startup_mixer), true)
-            .map(|state| state.with_native_routes(self.send_owners.clone()))
+        plan.project_controls(doc, Some(&mixer), true).map(|state| {
+            state
+                .with_waiting(waiting)
+                .with_native_routes(self.send_owners.clone())
+        })
     }
 
     pub fn owns_send(&self, owner: &str) -> bool {
@@ -127,29 +321,19 @@ impl LiveMixerRoutingStartup {
         self.send_tokens.get(owner).copied()
     }
 
-    fn same_layout(&self, doc: &ProjectDocument, mixer: &Mixer) -> bool {
-        mixer
-            .channels()
-            .map(|(slot, _)| doc.identities.mixer_channel_key(slot))
-            .eq(self.strip_keys.iter().copied())
-            && post_send_keys(doc, mixer).eq(self.send_keys.iter().copied())
-    }
-
     fn qualified(
         &self,
         doc: &ProjectDocument,
     ) -> Result<(LiveMixerRoutingGraph, LiveMixerCandidate), CompileError> {
         let project = doc.compilable()?;
-        // Only the graph's own inputs matter. Values and code edited since
-        // the start don't change it.
-        let graph = authored_graph(&project.mixer, false)?;
-        let effect = doc.master_post_chain(&project.mixer)?;
-        if doc.document != self.document || !self.same_layout(doc, &project.mixer) {
-            return Err(error(
-                "The Mixer layout changed since live startup. Replay to apply this route.",
-            ));
+        let graph = self.strips.graph(doc, &project.mixer)?;
+        // A chain that the rack can't take keeps the previous one sounding,
+        // so that routes and Mute still reach the engine.
+        let mut rack = self.rack.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(chain) = doc.master_post_chain(&project.mixer) {
+            *rack = chain;
         }
-        Ok((graph, effect))
+        Ok((graph, rack.clone()))
     }
 }
 
@@ -366,35 +550,31 @@ impl ProjectDocument {
             .zip(&graph.sends)
             .map(|(key, send)| (self.mixer_entry_id(*key), send.token))
             .collect();
-        let startup_sends = mixer
-            .sources
-            .iter()
-            .chain(&mixer.subs)
-            .flat_map(|channel| &channel.chains[MixerTap::Post.slot()])
-            .filter_map(|entry| match entry {
-                Entry::Send(send) => Some((send.target.clone(), send.enabled)),
-                Entry::Effect(_) => None,
-            })
-            .collect();
-        Ok(LiveMixerRoutingStartup {
-            csd_text,
-            graph,
-            post_site,
+        let strips = Arc::new(Strips {
             document: self.document.clone(),
-            startup_outputs: mixer
-                .sources
-                .iter()
-                .chain(&mixer.subs)
-                .map(|channel| channel.output.clone())
-                .collect(),
+            shape: Mutex::new((self.revision, mixer.clone())),
             strip_keys: mixer
                 .channels()
                 .map(|(slot, _)| self.identities.mixer_channel_key(slot))
                 .collect(),
             send_keys,
+        });
+        // The pass's other projections note each revision for these strips.
+        *plan.routed.lock().unwrap_or_else(PoisonError::into_inner) = Some(strips.clone());
+        Ok(LiveMixerRoutingStartup {
+            csd_text,
+            graph,
+            post_site,
+            strips,
             send_owners: Arc::new(send_owners),
+            startup_sends: Arc::new(
+                (mixer.channels())
+                    .flat_map(|(_, channel)| post_sends(channel))
+                    .map(|send| (send.id.clone(), send.enabled))
+                    .collect(),
+            ),
             send_tokens: Arc::new(send_tokens),
-            startup_sends,
+            rack: Arc::new(Mutex::new(initial.clone())),
             initial,
             binding_generation: plan.binding_generation.clone(),
             binding: LiveMixerRoutingBinding(Arc::new(())),
@@ -435,6 +615,15 @@ impl ProjectDocument {
     }
 }
 
+fn post_sends(channel: &Channel) -> impl Iterator<Item = &MixerSend> {
+    channel.chains[MixerTap::Post.slot()]
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Send(send) => Some(send),
+            Entry::Effect(_) => None,
+        })
+}
+
 fn post_send_keys<'a>(
     doc: &'a ProjectDocument,
     mixer: &'a Mixer,
@@ -460,13 +649,14 @@ fn authored_graph(mixer: &Mixer, startup: bool) -> Result<LiveMixerRoutingGraph,
             "Live routing needs existing returns within the engine strip capacity.",
         ));
     }
+    // Sources are never destinations, so their names may repeat.
     let mut names = HashSet::new();
     let mut aliases = HashSet::new();
     for (slot, channel) in &channels {
         if channel.name.trim().is_empty()
-            || !names.insert(channel.name.as_str())
             || (!matches!(slot, MixerChannelSlot::Source(_))
-                && !aliases.insert(bus_alias(&channel.name)))
+                && (!names.insert(channel.name.as_str())
+                    || !aliases.insert(bus_alias(&channel.name))))
         {
             return Err(error("Live routing has ambiguous Mixer destination names."));
         }
@@ -491,10 +681,11 @@ fn authored_graph(mixer: &Mixer, startup: bool) -> Result<LiveMixerRoutingGraph,
     let ordered: Vec<_> = channels.iter().map(|(_, channel)| *channel).collect();
     let routes = resolve_routes(&ordered);
     let mut gates = compute_for_channels(&ordered, &routes).gates.into_iter();
-    let names: HashMap<_, _> = ordered
+    let names: HashMap<_, _> = channels
         .iter()
         .enumerate()
-        .map(|(index, channel)| (channel.name.as_str(), index as u16))
+        .filter(|(_, (slot, _))| !matches!(slot, MixerChannelSlot::Source(_)))
+        .map(|(index, (_, channel))| (channel.name.as_str(), index as u16))
         .collect();
     let mut graph = LiveMixerRoutingGraph {
         ingress_epoch: SLOT_EPOCH,

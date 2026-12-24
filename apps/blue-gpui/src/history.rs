@@ -491,12 +491,42 @@ impl ProjectHistory {
         } else {
             self.undo.last()
         }?;
-        // Records of different kinds have no one live rule.
-        let first = step.inverse.first()?.live_edit()?;
+        // Records of different kinds have no one live rule, except that a
+        // stored setting adds nothing to hear, and control and Mixer edits
+        // can be taken together.
+        use blue_data::project::LiveEdit::{self, *};
+        let parts = |kind| match kind {
+            Compiled => Some((true, false, false)),
+            Manual | Gates | Bypass | Automation | MixerSendAmount | MixerSendEnabled => {
+                Some((false, false, false))
+            }
+            MixerRouting => Some((false, true, false)),
+            MixerEffects => Some((false, false, true)),
+            Mixed {
+                structural,
+                routes,
+                effects,
+            } => Some((structural, routes, effects)),
+            _ => None,
+        };
+        let together = |a, b| -> Option<LiveEdit> {
+            let (a, b) = (parts(a)?, parts(b)?);
+            Some(Mixed {
+                structural: a.0 || b.0,
+                routes: a.1 || b.1,
+                effects: a.2 || b.2,
+            })
+        };
         step.inverse
             .iter()
-            .all(|record| record.live_edit() == Some(first))
-            .then_some(first)
+            .map(|record| record.live_edit())
+            .try_fold(Stored, |whole, kind| match (whole, kind?) {
+                (whole, Stored) => Some(whole),
+                (Stored, kind) => Some(kind),
+                (Compiled, Orchestra) | (Orchestra, Compiled) => Some(Compiled),
+                (whole, kind) if whole == kind => Some(kind),
+                (whole, kind) => together(whole, kind),
+            })
     }
 
     pub(crate) fn selection_after(&self, undo: bool) -> Option<(&[String], Option<&str>)> {
@@ -756,5 +786,51 @@ mod tests {
         assert_eq!(h.undo_label(), Some("Rename project"));
         assert!(h.dirty());
         assert!(h.travel(true).unwrap().is_none());
+    }
+
+    /// A tool can change several things in one step. Its undo must still
+    /// have a rule that keeps the pass playing and takes every part.
+    #[test]
+    fn one_step_of_different_mixer_edits_takes_each_part() {
+        use blue_data::project::{LiveEdit, MixerEdit, ProjectOperation};
+
+        let xml = include_str!("../../../rust/fixtures/automation-gain.blue");
+        for structural in [true, false] {
+            let mut doc = ProjectDocument::default();
+            assert!(doc.load_xml(xml, "gain.blue", "history").ok);
+            let mut history = ProjectHistory::new(doc);
+            let mut copy = history.document().clone();
+            let target = copy.mixer_snapshot().channels[0].id.clone();
+            let (mut inverse, mut kinds) = (vec![], vec![]);
+            let first = if structural {
+                MixerEdit::AddSubchannel {}
+            } else {
+                MixerEdit::SetChannelGates {
+                    target: target.clone(),
+                    muted: Some(true),
+                    solo: None,
+                }
+            };
+            let level = MixerEdit::SetChannelLevel {
+                target,
+                level: -6.0,
+            };
+            for edit in [first, level] {
+                let patch = copy.mixer_patch(edit);
+                let change = copy.submit(ProjectOperation::Mixer(patch)).unwrap();
+                let change = change.unwrap();
+                inverse.push(change.inverse);
+                kinds.push(change.kind);
+            }
+            history.adopt(copy, inverse, kinds, "Tool edit");
+            let whole = Some(LiveEdit::Mixed {
+                structural,
+                routes: false,
+                effects: false,
+            });
+            assert_eq!(history.live_change(false), whole);
+            history.travel(false).unwrap();
+            assert_eq!(history.live_change(true), whole);
+        }
     }
 }

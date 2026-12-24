@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { applyReferenceDefinition, opcodeListReference } from './project-opcodes.mjs';
@@ -18,11 +19,186 @@ const {
   GenericInstrument,
   Preset,
   readProjectXml,
+  Channel,
+  Effect,
+  Send,
 } = reference;
+
+// Run Electron's Orchestra and Mixer reconciliation from its live sources. The
+// project editor is not part of a package build, so transpile it here.
+const typescript = createRequire(new URL('../../packages/blue-data/package.json', import.meta.url))(
+  'typescript',
+);
+const modules = new Map();
+function appModule(url) {
+  if (modules.has(url.href)) return modules.get(url.href).exports;
+  const module = { exports: {} };
+  modules.set(url.href, module);
+  const { outputText } = typescript.transpileModule(readFileSync(url, 'utf8'), {
+    compilerOptions: {
+      module: typescript.ModuleKind.CommonJS,
+      target: typescript.ScriptTarget.ES2022,
+    },
+  });
+  new Function('require', 'module', 'exports', outputText)(
+    (id) => (id === '@blue/data' ? reference : appModule(new URL(id + '.ts', url))),
+    module,
+    module.exports,
+  );
+  return module.exports;
+}
+const editor = new URL(
+  '../../packages/blue-app/src/shared/project-editor/patch-document.ts',
+  import.meta.url,
+);
+
+// GPUI keeps a channel without an instrument, which Electron drops. It also
+// gives a channel without a link to the instrument its name gives, where
+// Electron takes the one at its position. Set the former aside for an edit.
+function prepareMixer(project) {
+  const channels = project.getMixer().getChannels();
+  const ids = new Set(
+    project
+      .getArrangement()
+      .getArrangement()
+      .map((a) => a.arrangementId),
+  );
+  const order = [...channels];
+  for (const channel of order) {
+    const name = channel.getName();
+    if (channel.getAssociation() || !ids.has(name)) continue;
+    if (!order.some((other) => other.getAssociation() === name)) channel.setAssociation(name);
+  }
+  const leftovers = order.filter((c) => !ids.has(c.getAssociation()));
+  for (const channel of leftovers) channels.splice(channels.indexOf(channel), 1);
+  return { order, leftovers };
+}
+
+// Apply Electron's channel rules after an Orchestra edit, then the differences
+// that GPUI intends: a channel named after its instrument follows a rename, new
+// channels take GPUI's parameter identities, instruments that share an ID share
+// one channel, a removed channel takes its automation lines and a leftover
+// gives up an ID that an instrument takes.
+function followMixer(project, known, renamed, { order, leftovers, renumbers }) {
+  const mixer = project.getMixer();
+  if (renamed) {
+    const channel = [...known].find((c) => c.getAssociation() === renamed.id);
+    if (channel?.getName() === renamed.from) channel.setName(renamed.to);
+  }
+  appModule(new URL('snapshot-mixer-orchestra.ts', editor)).reconcileMixerWithArrangement(project);
+  const channels = mixer.getChannels();
+  const linked = new Set();
+  for (let index = 0; index < channels.length;) {
+    const id = channels[index].getAssociation();
+    if (linked.has(id)) channels.splice(index, 1);
+    else {
+      linked.add(id);
+      index += 1;
+    }
+  }
+  for (const channel of order) {
+    if (leftovers.includes(channel) || channels.includes(channel)) continue;
+    for (const { id } of parameterSlots(channel)) {
+      for (const group of project.getScore()) {
+        for (const layer of group) layer.getAutomationParameters().removeParameterId(id);
+      }
+    }
+  }
+  // Channels keep their places. A renumber moves one, which Electron does too.
+  if (renumbers) assert.equal(leftovers.length, 0);
+  else {
+    const kept = order.filter((c) => leftovers.includes(c) || channels.includes(c));
+    for (const [index, channel] of channels.entries()) {
+      if (order.includes(channel)) continue;
+      const later = channels.slice(index + 1).find((c) => kept.includes(c));
+      kept.splice(later ? kept.indexOf(later) : kept.length, 0, channel);
+    }
+    for (const channel of leftovers) {
+      if (linked.has(channel.getAssociation())) channel.setAssociation('');
+    }
+    channels.splice(0, channels.length, ...kept);
+  }
+  for (const channel of mixer.getAllSourceChannels()) {
+    if (known.has(channel)) continue;
+    parameterSlots(channel).forEach(({ parameter }, slot) =>
+      parameter.setUniqueId(`mixer-instrument-${channel.getAssociation()}-parameter-${slot}`),
+    );
+  }
+}
+
+function parameterSlots(channel) {
+  return [
+    channel.getLevelParameter(),
+    channel.getPanParameter(),
+    channel.getPanWidthParameter(),
+    channel.getDualPanLeftParameter(),
+    channel.getDualPanRightParameter(),
+  ].map((parameter) => ({ parameter, id: parameter.getUniqueId() }));
+}
+
+// Projects whose channels Electron and GPUI treat differently.
+function mixerChannelCases(add, canonical) {
+  const channel = (name, association, level) => {
+    const next = new Channel();
+    next.setName(name);
+    next.setAssociation(association);
+    next.setLevel(level);
+    return next;
+  };
+  const project = (ids, channels, prepare) => {
+    const input = readProjectXml(canonical, { kind: 'project', label: 'Mixer channels' });
+    assert.ok(input.ok, JSON.stringify(input.diagnostics));
+    const arrangement = input.value.getArrangement();
+    const list = input.value.getMixer().getChannels();
+    list.splice(0, list.length, ...channels);
+    for (const id of ids) arrangement.addInstrumentAtIndex(new GenericInstrument(), 9, id);
+    prepare?.(input.value);
+    return input.value.saveToString();
+  };
+  const step = (op, spec) => ({ op, outcome: op.type, ...spec });
+  const added = step({ type: 'add' }, { remember: 'new' });
+  // Difference: Electron gives the first instrument the channel named "2".
+  add(
+    'arrangement channels without links match by name, not position',
+    project(['2'], [channel('2', '', -6), channel('1', '', -3)]),
+    { arrangementSteps: [added] },
+  );
+  // Difference: Electron drops the leftover, or gives its settings to the new
+  // instrument that takes its ID.
+  add(
+    'arrangement a leftover channel gives up the ID a new instrument takes',
+    project([], [channel('1', '1', 0), channel('Old', '2', -9)]),
+    { arrangementSteps: [added] },
+  );
+  // Difference: Electron lists one channel twice for instruments that share an ID.
+  add(
+    'arrangement instruments that share an ID share one channel',
+    project(['1', '2'], [channel('1', '1', -3), channel('2', '2', 0)]),
+    { arrangementSteps: [added] },
+  );
+  // Difference: Electron leaves the lines of the removed channel on the layer.
+  add(
+    'arrangement removal takes the channel with its effects, Sends and lines',
+    project(['2'], [channel('1', '1', 0), channel('2', '2', -3)], (p) => {
+      const removed = p.getMixer().getChannels()[1];
+      const effect = new Effect();
+      effect.setName('Gain');
+      removed.getPreEffects().push(effect);
+      const send = new Send();
+      send.setSendChannel('Master');
+      removed.getPostEffects().push(send);
+      const level = removed.getLevelParameter();
+      level.setAutomationEnabled(true);
+      p.getScore()[0][0].getAutomationParameters().addParameterId(level.getUniqueId());
+    }),
+    { arrangementSteps: [step({ type: 'remove', target: '2' })] },
+  );
+}
 
 // Alias the original assignments by their authored IDs and bind new aliases at
 // creation. Renumbered targets are used through their original aliases.
 export function arrangementCases({ add, canonical }) {
+  mixerChannelCases(add, canonical);
   const study = readFileSync(new URL('../fixtures/bsb-controls.blue', import.meta.url), 'utf8');
   const move = {
     type: 'moveWidgets',
@@ -358,6 +534,13 @@ export function arrangementReference(name, xml, steps, inspect, load) {
   const snapshots = steps.map((step) => {
     const { op, edit, copy, pasteId, remember, outcome, reject, createdName } = step;
     const prior = project.saveToString();
+    let renamed;
+    const known = new Set(project.getMixer().getAllSourceChannels());
+    // Edits inside one instrument do not touch the Mixer in GPUI.
+    const followed =
+      outcome && !edit && !['bsb', 'blueX7', 'opcode'].includes(op.type)
+        ? { ...prepareMixer(project), renumbers: op.type === 'renumber' }
+        : undefined;
     if (edit && aliases.get(edit.target).instr instanceof BlueX7) {
       const instrument = aliases.get(edit.target).instr;
       instrument.setCsoundPostCode(edit.text);
@@ -554,13 +737,27 @@ export function arrangementReference(name, xml, steps, inspect, load) {
           break;
         }
         case 'rename':
+          renamed = { id: target.arrangementId, from: target.instr.getName(), to: op.name };
           target.instr.setName(op.name);
           break;
-        case 'renumber':
-          assert.ok(
-            arrangement.updateAssignment(target.arrangementId, { nextArrangementId: op.id }),
-          );
+        case 'renumber': {
+          // Electron moves the channel and names it after the new ID. GPUI keeps
+          // a name that differs from the old ID.
+          const channel = project
+            .getMixer()
+            .getAllSourceChannels()
+            .find((c) => c.getAssociation() === target.arrangementId);
+          const kept = channel?.getName() === target.arrangementId ? undefined : channel?.getName();
+          appModule(editor).applyProjectDocumentPatch(project, {
+            orchestra: {
+              type: 'updateAssignment',
+              assignmentId: target.arrangementId,
+              nextAssignmentId: op.id,
+            },
+          });
+          if (kept !== undefined) channel.setName(kept);
           break;
+        }
         case 'setEnabled':
           assert.equal(
             arrangement.updateAssignment(target.arrangementId, { enabled: op.enabled }),
@@ -588,6 +785,7 @@ export function arrangementReference(name, xml, steps, inspect, load) {
           assert.fail('Unknown arrangement fixture edit ' + op.type);
       }
     }
+    if (followed) followMixer(project, known, renamed, followed);
     const current = snapshot(project);
     assert.equal(current.xml !== prior, outcome !== null);
     return { ...current, outcome: edit ? 'text' : outcome };

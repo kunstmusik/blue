@@ -694,3 +694,11 @@ Limits: 64 notes for each batch, 64 p-fields after p3 and 1,024 bytes of quoted 
 ## Library instruments on a Track
 
 `LayerEdit::SetInstrument` puts a detached copy of a library instrument on a Track in one history step. New parameter identities are allocated, and undo restores the exact earlier XML. Replacing an instrument leaves the automation assignments of the layer as they are, as in Electron. Review assigned Generic, BSB, BlueX7 and Python instruments repeatedly to two Tracks. Parameter identities stayed unique and every save reloaded identically. An audio clip is written to a bin only while the bin still holds the content that the drop saw.
+
+## Mixer channels of instruments and Tracks
+
+`keep-mixer-channels-with-instruments` gives each Orchestra instrument ID one linked source channel, in the same history step as the instrument. Adding, pasting and importing create a channel, renumbering and renaming carry it, and removing the last instrument with an ID removes it. Removing a linked Track or Track group removes its channels and its own instruments, and is refused only when something outside calls an opcode of such an instrument. Undo restores identities, effects, Sends and automation. The owning code is [linked.rs](../../../rust/crates/blue-data/src/project/mixer/linked.rs) and [channels.rs](../../../rust/crates/blue-data/src/project/instrument/editing/channels.rs), with [channel tests](../../../rust/crates/blue-data/tests/instrument_channels.rs) and live Electron comparisons in `rust/parity/arrangement41.mjs`.
+
+Intended differences from Electron: a channel without an association is matched by its Java Blue name and not by position, and a channel that matches no instrument is kept and not dropped. Opening a project changes no channel.
+
+A new project has Electron's fixed Mixer defaults: panning on, a pan law of -3 dB, no off-center boost and Track Mute and Solo in `audio` mode. Mixer Enabled follows Program Settings. The template holds the linked channel of its first Track.

@@ -242,6 +242,14 @@ impl GenericInstrument {
         self.enabled
     }
 
+    /// Leave nothing that a compilation would read.
+    pub(super) fn clear(&mut self) {
+        *self = Self {
+            enabled: false,
+            ..Self::blank_generic()
+        };
+    }
+
     pub(super) fn requires_string_channels(&self) -> bool {
         self.builder
             .as_ref()

@@ -31,6 +31,10 @@ impl LogTail {
         self.changed = true;
     }
 
+    pub(super) fn shown(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     pub(super) fn evaluation(&mut self, notice: String, failed: bool) {
         self.notice(notice);
         self.reveal |= failed;

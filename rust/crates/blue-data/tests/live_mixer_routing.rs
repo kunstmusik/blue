@@ -1,6 +1,6 @@
 use blue_data::project::{
-    CsdOptions, EffectEdit, LiveEdit, LiveMixerCandidate, MixerChannelKind, MixerEdit, MixerTap,
-    ProjectDocument, ProjectOperation,
+    ArrangementEdit, CsdOptions, EffectEdit, LiveEdit, LiveMixerCandidate, LiveMixerRoutingGraph,
+    MixerChannelKind, MixerEdit, MixerTap, ProjectChange, ProjectDocument, ProjectOperation,
 };
 use std::collections::HashMap;
 
@@ -153,6 +153,294 @@ fn source_output_and_undo_preserve_the_slot_graph_and_allow_manual_levels() {
     assert!(reloaded.live_mixer_routing_candidate(&startup).is_err());
 }
 
+/// Strips 0 to 2 are instrument channels, then "Warm Return", "Bus" and Master.
+/// The two added instruments share a default name, and the first sends to Bus.
+fn three_voices() -> ProjectDocument {
+    let xml = fixture().replace(
+        "<outChannel>Master</outChannel><level>-12</level></channel></channelList>",
+        "<outChannel>Master</outChannel><level>-12</level></channel>\
+         <channel><name>Bus</name><outChannel>Master</outChannel></channel></channelList>",
+    );
+    let mut document = load(&xml, "routing");
+    arrange(&mut document, ArrangementEdit::Add {});
+    arrange(&mut document, ArrangementEdit::Add {});
+    let channel = source(&document, 0);
+    let destination = document
+        .mixer_channel_id_at(MixerChannelKind::Submix, Some(1))
+        .unwrap();
+    mix(
+        &mut document,
+        MixerEdit::AddSend {
+            channel,
+            tap: MixerTap::Post,
+            destination,
+        },
+    );
+    document
+}
+
+fn arrange(document: &mut ProjectDocument, edit: ArrangementEdit) -> ProjectChange {
+    let op = ProjectOperation::Arrangement(document.arrangement_patch(edit));
+    let change = document.submit(op).unwrap().unwrap();
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
+    change
+}
+
+fn mix(document: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
+    let op = ProjectOperation::Mixer(document.mixer_patch(edit));
+    document.submit(op).unwrap().unwrap()
+}
+
+fn source(document: &ProjectDocument, index: usize) -> String {
+    document
+        .mixer_channel_id_at(MixerChannelKind::Source, Some(index))
+        .unwrap()
+}
+
+fn gates(
+    document: &mut ProjectDocument,
+    target: String,
+    muted: Option<bool>,
+    solo: Option<bool>,
+) -> ProjectChange {
+    let edit = MixerEdit::SetChannelGates {
+        target,
+        muted,
+        solo,
+    };
+    mix(document, edit)
+}
+
+fn remove_first(document: &mut ProjectDocument) -> ProjectChange {
+    let target = document.instrument_targets()[0].id.clone();
+    arrange(document, ArrangementEdit::Remove { target })
+}
+
+fn open_gates(graph: &LiveMixerRoutingGraph) -> Vec<f64> {
+    let strips = graph.strips.iter().map(|strip| strip.gate);
+    strips
+        .chain(graph.sends.iter().map(|send| send.gate))
+        .collect()
+}
+
+#[test]
+fn instruments_with_one_default_name_keep_live_routing() {
+    let document = three_voices();
+    let plan = document.to_realtime_engine_plan().unwrap();
+    let startup = document.prepare_live_mixer_routing(&plan).unwrap();
+    assert_eq!(startup.graph.strips.len(), 6);
+    assert_eq!(startup.graph.sends[0].destination, 4);
+}
+
+#[test]
+fn a_departed_strip_keeps_its_last_gate_output_and_sends() {
+    // The host publishes a route, or has only committed the revision.
+    for publishes in [true, false] {
+        let mut document = three_voices();
+        let plan = document.to_realtime_engine_plan().unwrap();
+        let startup = document.prepare_live_mixer_routing(&plan).unwrap();
+        let heard = |document: &ProjectDocument| {
+            if publishes {
+                document.live_mixer_routing_candidate(&startup).unwrap();
+            } else {
+                plan.running_state(document).unwrap();
+            }
+        };
+        let first = source(&document, 0);
+        let destination = document
+            .mixer_channel_id_at(MixerChannelKind::Submix, Some(0))
+            .unwrap();
+        let send = document.mixer_snapshot().channels[0].post[0].id.clone();
+        gates(&mut document, first.clone(), Some(true), None);
+        heard(&document);
+        mix(
+            &mut document,
+            MixerEdit::SetOutput {
+                target: first,
+                destination,
+            },
+        );
+        heard(&document);
+        mix(
+            &mut document,
+            MixerEdit::SetSendAmount {
+                target: send.clone(),
+                amount: 0.5,
+            },
+        );
+        heard(&document);
+        mix(
+            &mut document,
+            MixerEdit::SetEntryEnabled {
+                target: send,
+                enabled: false,
+            },
+        );
+        heard(&document);
+        let mut expected = startup.graph.clone();
+        expected.strips[0].gate = 0.0;
+        expected.strips[0].output = 3;
+        expected.sends[0].amount = 0.5;
+        expected.sends[0].enabled = false;
+        expected.sends[0].gate = 0.0;
+
+        let removal = remove_first(&mut document);
+        assert_eq!(
+            document.live_mixer_routing_candidate(&startup).unwrap(),
+            expected,
+            "{publishes}"
+        );
+        // The second voice's channel is now the first one.
+        let second = source(&document, 0);
+        let muting = gates(&mut document, second, Some(true), None);
+        expected.strips[1].gate = 0.0;
+        assert_eq!(
+            document.live_mixer_routing_candidate(&startup).unwrap(),
+            expected,
+            "{publishes}"
+        );
+        startup.installed_controls(&plan, &document).unwrap();
+
+        // Undo gives the strip back to its channel.
+        document.replay(&muting.inverse).unwrap();
+        document.replay(&removal.inverse).unwrap();
+        let first = source(&document, 0);
+        gates(&mut document, first, Some(false), None);
+        expected.strips[0].gate = 1.0;
+        expected.strips[1].gate = 1.0;
+        assert_eq!(
+            document.live_mixer_routing_candidate(&startup).unwrap(),
+            expected,
+            "{publishes}"
+        );
+    }
+}
+
+#[test]
+fn a_departed_solo_stops_counting_in_a_routed_pass() {
+    for solo_at_play in [true, false] {
+        let mut document = three_voices();
+        let first = source(&document, 0);
+        if solo_at_play {
+            gates(&mut document, first.clone(), None, Some(true));
+        }
+        let plan = document.to_realtime_engine_plan().unwrap();
+        let startup = document.prepare_live_mixer_routing(&plan).unwrap();
+        gates(&mut document, first, None, Some(!solo_at_play));
+        document.live_mixer_routing_candidate(&startup).unwrap();
+        remove_first(&mut document);
+        let graph = document.live_mixer_routing_candidate(&startup).unwrap();
+        assert_eq!(open_gates(&graph), [1.0; 7], "{solo_at_play}");
+    }
+}
+
+#[test]
+fn a_departed_solo_stops_counting_in_a_fixed_pass() {
+    for solo_at_play in [true, false] {
+        let mut document = three_voices();
+        let first = source(&document, 0);
+        if solo_at_play {
+            gates(&mut document, first.clone(), None, Some(true));
+        }
+        let plan = document.to_realtime_engine_plan().unwrap();
+        let bindings = plan.playback.mixer_gate_bindings.as_ref().unwrap();
+        let outputs: Vec<_> = bindings
+            .gates
+            .iter()
+            .filter(|gate| gate.locator.route == "output" && gate.locator.channel_ordinal > 0)
+            .map(|gate| gate.ordinal)
+            .collect();
+        let mut sounding: Vec<_> = bindings.gates.iter().map(|gate| gate.initial).collect();
+        let mut state = plan.live_state(&document).unwrap();
+        let mut follow = |document: &ProjectDocument, sounding: &mut Vec<u8>| {
+            let next = plan.running_state(document).unwrap();
+            let (update, held) = state.advance_to(&next).unwrap();
+            state = held;
+            if let Some(gates) = update.gates {
+                *sounding = gates;
+            }
+        };
+        gates(&mut document, first, None, Some(!solo_at_play));
+        follow(&document, &mut sounding);
+        remove_first(&mut document);
+        follow(&document, &mut sounding);
+        // Both other voices, both returns and Master.
+        let open: Vec<_> = outputs.iter().map(|&ordinal| sounding[ordinal]).collect();
+        assert_eq!(open, [1; 5], "{solo_at_play}");
+    }
+}
+
+#[test]
+fn a_renamed_instrument_leaves_routing_to_the_compiled_names() {
+    let mut document = three_voices();
+    let plan = document.to_realtime_engine_plan().unwrap();
+    let startup = document.prepare_live_mixer_routing(&plan).unwrap();
+    let mut expected = startup.graph.clone();
+    let targets = document.instrument_targets();
+    // Onto a submix name, then onto another channel's name.
+    for (target, name, strip) in [(1, "Bus", 1), (2, "Bus", 2)] {
+        let rename = ArrangementEdit::Rename {
+            target: targets[target].id.clone(),
+            name: name.into(),
+        };
+        let op = ProjectOperation::Arrangement(document.arrangement_patch(rename));
+        document.submit(op).unwrap().unwrap();
+        let channel = source(&document, strip);
+        gates(&mut document, channel, Some(true), None);
+        expected.strips[strip].gate = 0.0;
+        assert_eq!(
+            document.live_mixer_routing_candidate(&startup).unwrap(),
+            expected
+        );
+        startup.live_state(&plan, &document).unwrap();
+    }
+}
+
+#[test]
+fn a_new_instrument_has_no_strip_and_a_change_to_it_waits() {
+    let mut document = three_voices();
+    let plan = document.to_realtime_engine_plan().unwrap();
+    let startup = document.prepare_live_mixer_routing(&plan).unwrap();
+    arrange(&mut document, ArrangementEdit::Add {});
+    assert_eq!(
+        document.live_mixer_routing_candidate(&startup).unwrap(),
+        startup.graph
+    );
+    let added = source(&document, 3);
+    let destination = document
+        .mixer_channel_id_at(MixerChannelKind::Submix, Some(0))
+        .unwrap();
+    for edit in [
+        MixerEdit::SetOutput {
+            target: added.clone(),
+            destination: destination.clone(),
+        },
+        MixerEdit::AddSend {
+            channel: added.clone(),
+            tap: MixerTap::Post,
+            destination,
+        },
+        MixerEdit::SetChannelLevel {
+            target: added.clone(),
+            level: -6.0,
+        },
+        MixerEdit::SetChannelGates {
+            target: added.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+    ] {
+        let before = startup.installed_controls(&plan, &document).unwrap();
+        mix(&mut document, edit);
+        let after = startup.installed_controls(&plan, &document).unwrap();
+        assert!(before.update_to(&after).unwrap().deferred.is_some());
+        assert_eq!(
+            document.live_mixer_routing_candidate(&startup).unwrap(),
+            startup.graph
+        );
+    }
+}
+
 #[test]
 fn unsupported_startup_uses_ordinary_playback() {
     let plain = load(PROJECT, "plain");
@@ -297,18 +585,23 @@ fn manual_fader_reconciliation_survives_route_and_undo() {
 }
 
 #[test]
-fn routing_refuses_ambiguous_saved_destination_names() {
+fn only_destination_names_must_be_unique() {
+    let twice = "</channel><channel><name>Warm Return</name>\
+                 <outChannel>Master</outChannel></channel></channelList>";
+    let doc = load(
+        &fixture().replace("</channel></channelList>", twice),
+        "routing",
+    );
+    let failure = doc.to_realtime_engine_plan().unwrap_err();
+    assert!(failure.message.contains("Ambiguous mixer bus name"));
+    // A source is never a destination, so it may share a submix's name.
     let doc = load(
         &fixture().replace("<name>1</name>", "<name>Warm Return</name>"),
         "routing",
     );
     let plan = doc.to_realtime_engine_plan().unwrap();
-    let failure = doc.prepare_live_mixer_routing(&plan).unwrap_err();
-    assert!(
-        failure
-            .message
-            .contains("ambiguous Mixer destination names")
-    );
+    let startup = doc.prepare_live_mixer_routing(&plan).unwrap();
+    assert_eq!(startup.graph.strips[0].output, 2);
 }
 
 #[test]
@@ -446,7 +739,12 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     );
 
     submit(&mut doc, gain("aout1 = ain1 * gkUnqualified\naout2 = ain2"));
-    assert!(doc.live_mixer_routing_update(&startup).is_err());
+    // The unqualified chain is never published. The last one that was stays,
+    // so that routes can still change.
+    assert_eq!(
+        doc.live_mixer_routing_update(&startup).unwrap().effect(),
+        &LiveMixerCandidate::default()
+    );
     assert!(startup.live_state(&plan, &doc).is_err());
     assert!(startup.installed_controls(&plan, &doc).is_ok());
     assert!(startup.installed_controls(&other_plan, &doc).is_err());
@@ -547,8 +845,11 @@ fn fixed_post_send_edits_keep_their_owner_chains_and_stock_fader_control() {
     let after = startup.live_state(&plan, &doc).unwrap();
     assert_eq!(state.update_to(&after).unwrap().values[0].value, -3.0);
 
+    // A removed Send stays as last heard until the next Play.
+    let heard = doc.live_mixer_routing_candidate(&startup).unwrap();
     submit(&mut doc, MixerEdit::RemoveEntry { target });
-    assert!(doc.live_mixer_routing_candidate(&startup).is_err());
+    let removed = doc.live_mixer_routing_candidate(&startup).unwrap();
+    assert_eq!(removed, heard);
 }
 
 #[test]

@@ -3,6 +3,7 @@ mod editing;
 mod effect_editing;
 mod effect_transfer;
 pub(super) mod gates;
+pub(super) mod linked;
 pub(super) use editing::{CHANNEL_PREFIX, ENTRY_PREFIX, LEVEL_INDEX, MixerAction};
 pub use editing::{
     MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPanControl,
@@ -293,14 +294,20 @@ impl Mixer {
         found
     }
 
-    pub(super) fn authored_track_channel(project: &super::BlueData, track_id: &str) -> Channel {
+    /// A new source channel with default values. `reserved` holds the control
+    /// identities in use and receives the new ones.
+    pub(super) fn authored_source_channel(
+        reserved: &mut std::collections::HashSet<String>,
+        prefix: String,
+        name: &str,
+        association: &str,
+    ) -> Channel {
         let mut channel = Channel {
-            name: String::new(),
-            association: track_id.to_owned(),
+            name: name.to_owned(),
+            association: association.to_owned(),
             ..Channel::default()
         };
-        let mut reserved = super::bsb::editing::project_binding_ids(project);
-        let mut fresh = (0..).map(|i| format!("mixer-track-{track_id}-parameter-{i}"));
+        let mut fresh = (0..).map(|i| format!("{prefix}-parameter-{i}"));
         channel.ids = std::array::from_fn(|_| {
             fresh
                 .find(|id| reserved.insert(id.clone()))

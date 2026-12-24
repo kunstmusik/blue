@@ -38,7 +38,7 @@ the copied instruments. The portable
 `library_instruments_effects` test asserts byte-for-byte equality with
 `blue-data`'s canonical serializer, and `rust/libraries/storage.test.mjs` loads
 and re-saves it through live Electron `@blue/data`. SHA-256
-`3fb3422669af2a467d9bfc9d2c241a4ec8f0f87e46f736118eed5e078b8d3d50`.
+`841c267a210ed67eb5b7c655ea9a4e9cd73ef5bb59fb47d57598403110ec0a7f`.
 
 The portable tests, desktop tests and live differential checks use these shared
 projects. They contain Blue-authored test data under

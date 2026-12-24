@@ -84,8 +84,10 @@ fn table_cut_publishes_detached_contents_and_leaves_focused_text_alone(cx: &mut 
 fn referenced_cut_preserves_previous_clipboard_and_redo(cx: &mut TestAppContext) {
     let xml = XML
         .replace("</arrangement>", VOICES)
-        .replace("<enabled>false</enabled>", "<enabled>true</enabled>")
-        .replace("</mixer>", r#"<channelList list="channels"><channel association="1"><name>Sends</name></channel></channelList></mixer>"#);
+        .replace(
+            "\n  </score>",
+            r#"<trackLayerGroup name="Tracks" uniqueId="group"><tracks><track uniqueId="t" name="1"/></tracks></trackLayerGroup></score>"#,
+        );
     let (_dir, shell, mut view) = open_score(cx, &xml, true);
     show(&mut view, &shell);
     let (project, original) = cx.read(|cx| {
@@ -105,7 +107,7 @@ fn referenced_cut_preserves_previous_clipboard_and_redo(cx: &mut TestAppContext)
 
     menu(&mut view, "instrument-0");
     click(&mut view, "orchestra-cut");
-    assert!(cx.pending_prompt().unwrap().1.contains("mixer"));
+    assert!(cx.pending_prompt().unwrap().1.contains("Track"));
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
     cx.read(|cx| {
@@ -220,7 +222,14 @@ fn arrangement_commands_preserve_a_floating_mixer_draft_and_redo(cx: &mut TestAp
         env!("CARGO_MANIFEST_DIR"),
         "/../../rust/fixtures/mixer-insert-study.blue"
     ));
-    let (dir, shell, mut main) = open_score(cx, xml, true);
+    // Linked already, so that the Orchestra edits below leave the Mixer alone.
+    let xml = xml.replacen(
+        "<channel><name>1</name>",
+        r#"<channel association="1"><name>1</name>"#,
+        1,
+    );
+    assert!(xml.contains("association=\"1\""));
+    let (dir, shell, mut main) = open_score(cx, &xml, true);
     main.dispatch_action(crate::ShowMixer);
     main.run_until_parked();
     let mixer = cx.read(|cx| {

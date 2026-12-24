@@ -3,7 +3,10 @@
 //! across compilation or native delivery.
 use super::{DeliveryError, EngineSession, Live, Pending, ProjectDocument, Queue};
 use crate::engine::Log;
-use blue_data::project::{EngineLiveState, LiveEdit, LiveMixerRoutingStartup, LiveMixerStartup};
+use blue_data::project::{
+    EngineLiveState, LiveEdit, LiveMixerCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup,
+    LiveMixerStartup, MixerChannelKind,
+};
 use blue_host::engine::EngineError;
 use std::sync::{
     Arc, PoisonError,
@@ -11,6 +14,50 @@ use std::sync::{
 };
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
+pub(super) type Routes = (LiveMixerRoutingGraph, LiveMixerCandidate);
+pub(super) type Rack = Result<LiveMixerCandidate, String>;
+
+/// The graph and rack that a publication of `doc` would send.
+pub(super) fn routes(layout: &LiveMixerRoutingStartup, doc: &ProjectDocument) -> Option<Routes> {
+    let candidate = doc.live_mixer_routing_update(layout).ok()?;
+    Some((candidate.graph().clone(), candidate.effect().clone()))
+}
+
+/// A chain that the rack refuses still changes with every effect switch, so
+/// that each switch is reported.
+pub(super) fn rack(doc: &ProjectDocument) -> Rack {
+    doc.live_master_rack().map_err(|error| {
+        let channels = doc.mixer_snapshot().channels;
+        let switches: Vec<_> = (channels
+            .iter()
+            .filter(|c| c.kind == MixerChannelKind::Master))
+        .flat_map(|master| &master.post)
+        .map(|entry| (&entry.id, entry.enabled))
+        .collect();
+        format!("{error} {switches:?}")
+    })
+}
+
+/// Whether the route owner has nothing new to hear. Strip levels are the
+/// ordinary writer's, so they don't count.
+fn same_routes(a: &Routes, b: &Routes) -> bool {
+    let unlevelled = |graph: &LiveMixerRoutingGraph| {
+        let mut graph = graph.clone();
+        graph.strips.iter_mut().for_each(|s| s.level_db = 0.0);
+        graph
+    };
+    unlevelled(&a.0) == unlevelled(&b.0) && a.1 == b.1
+}
+
+/// Whether the two graphs open and close the same routes.
+fn same_gates(a: &LiveMixerRoutingGraph, b: &LiveMixerRoutingGraph) -> bool {
+    let strips = |g: &LiveMixerRoutingGraph| g.strips.iter().map(|s| s.gate).collect::<Vec<_>>();
+    let sends = |g: &LiveMixerRoutingGraph| {
+        let sends = g.sends.iter().map(|s| (s.enabled, s.gate));
+        sends.collect::<Vec<_>>()
+    };
+    strips(a) == strips(b) && sends(a) == sends(b)
+}
 
 #[derive(Clone)]
 pub(crate) enum MixerStartup {
@@ -88,6 +135,90 @@ pub(super) struct RoutingUpdate {
     barrier: bool,
 }
 
+impl super::Desired {
+    /// Publish a whole step's routes, gates and Sends once the route owner is
+    /// admitted. A step that changes none of them publishes nothing, so that
+    /// it can neither be refused nor end the pass.
+    pub(super) fn publish_routes(
+        &mut self,
+        layout: Arc<LiveMixerRoutingStartup>,
+        doc: &ProjectDocument,
+        next: Option<Routes>,
+    ) -> Result<(), String> {
+        if !matches!(self.mixer, Mailbox::Active(_)) {
+            return Err("This pass cannot change the live mixer.".into());
+        }
+        if let (Some(last), Some(next)) = (&self.routed_queued, &next)
+            && same_routes(last, next)
+        {
+            return Ok(());
+        }
+        // Only a gate change may end the pass when the engine can't confirm it.
+        let gate =
+            !matches!((&self.routed_queued, &next), (Some(a), Some(b)) if same_gates(&a.0, &b.0));
+        self.queue_route(layout, Box::new(doc.clone()), gate, true)?;
+        self.routed_queued = next.or(self.routed_queued.take());
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Add a route update in its audible order.
+    fn queue_route(
+        &mut self,
+        layout: Arc<LiveMixerRoutingStartup>,
+        document: Box<ProjectDocument>,
+        mut gate: bool,
+        barrier: bool,
+    ) -> Result<(), String> {
+        // An unconfirmed mute must never be superseded by a later insert
+        // or overtaken by a gain increase. Bound the retained snapshots.
+        let mut replace = !barrier
+            && matches!(self.pending.back(), Some(Pending::Routing(previous)) if !previous.barrier);
+        let routes = (self.pending.iter())
+            .filter(|p| matches!(p, Pending::Routing(_)))
+            .count();
+        // Each update holds the whole desired route, so a slow engine
+        // only needs the newest. Drop one that the next update follows
+        // directly, so no write moves across a route change.
+        if !replace && routes >= 4 {
+            let count = self.pending.len();
+            let routing = |i| matches!(self.pending.get(i), Some(Pending::Routing(_)));
+            let superseded = (0..count).find(|&i| routing(i) && (i + 1 == count || routing(i + 1)));
+            if let Some(index) = superseded
+                && let Some(Pending::Routing(dropped)) = self.pending.remove(index)
+            {
+                gate |= dropped.gate;
+            }
+        }
+        if !replace && self.pending.len() >= 128 {
+            return Err("Too many pending live controls.".into());
+        }
+        if barrier {
+            self.routing_fence = None;
+        }
+        let fence = self.routing_fence.get_or_insert_with(Default::default);
+        let fence = fence.clone();
+        fence.store(document.revision(), Ordering::Release);
+        replace &= matches!(self.pending.back(), Some(Pending::Routing(_)));
+        let update = Pending::Routing(RoutingUpdate {
+            layout,
+            document,
+            gate,
+            barrier: barrier || gate,
+            desired: fence,
+        });
+        if barrier {
+            self.routing_fence = None;
+        }
+        if replace {
+            *self.pending.back_mut().unwrap() = update;
+        } else {
+            self.pending.push_back(update);
+        }
+        Ok(())
+    }
+}
+
 impl Live {
     pub(super) fn commit_mixer(
         &mut self,
@@ -111,73 +242,35 @@ impl Live {
             (LiveEdit::MixerEffects, None) => self.plan.running_state(doc),
             _ => return Err("This change requires a different mixer layout.".into()),
         };
+        // A switch of a channel the pass has no strip for only waits.
+        let waits = next
+            .as_ref()
+            .ok()
+            .and_then(|next| self.state.update_to(next).ok())
+            .is_some_and(|change| change.deferred.is_some());
         let snapshot = Box::new(doc.clone());
+        let routes = routing.as_deref().and_then(|layout| routes(layout, doc));
+        let rack = rack(doc);
         let mut desired = self.queue.lock();
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
         }
         if let Some(layout) = routing {
-            // An unconfirmed mute must never be superseded by a later insert
-            // or overtaken by a gain increase. Bound the retained snapshots.
-            let mut gate = kind == LiveEdit::Gates;
+            let gate = kind == LiveEdit::Gates;
             let barrier = gate || kind == LiveEdit::MixerSendEnabled;
-            let mut replace = !barrier
-                && matches!(desired.pending.back(), Some(Pending::Routing(previous)) if !previous.barrier);
-            let routes = |desired: &super::Desired| {
-                desired
-                    .pending
-                    .iter()
-                    .filter(|p| matches!(p, Pending::Routing(_)))
-                    .count()
-            };
-            // Each update holds the whole desired route, so a slow engine
-            // only needs the newest. Drop one that the next update follows
-            // directly, so no write moves across a route change.
-            if !replace && routes(&desired) >= 4 {
-                let count = desired.pending.len();
-                let routing = |i| matches!(desired.pending.get(i), Some(Pending::Routing(_)));
-                let superseded =
-                    (0..count).find(|&i| routing(i) && (i + 1 == count || routing(i + 1)));
-                if let Some(index) = superseded
-                    && let Some(Pending::Routing(dropped)) = desired.pending.remove(index)
-                {
-                    gate |= dropped.gate;
-                }
-            }
-            if !replace && desired.pending.len() >= 128 {
-                return Err("Too many pending live controls.".into());
-            }
-            if barrier {
-                desired.routing_fence = None;
-            }
-            let fence = desired
-                .routing_fence
-                .get_or_insert_with(Default::default)
-                .clone();
-            fence.store(doc.revision(), Ordering::Release);
-            replace &= matches!(desired.pending.back(), Some(Pending::Routing(_)));
-            let update = Pending::Routing(RoutingUpdate {
-                layout,
-                document: snapshot,
-                gate,
-                barrier: barrier || gate,
-                desired: fence,
-            });
-            if barrier {
-                desired.routing_fence = None;
-            }
-            if replace {
-                *desired.pending.back_mut().unwrap() = update;
-            } else {
-                desired.pending.push_back(update);
-            }
+            desired.queue_route(layout, snapshot, gate, barrier)?;
+            desired.routed_queued = routes.or(desired.routed_queued.take());
         } else {
+            desired.rack_queued = Some(rack);
             desired
                 .mixer_revision
                 .store(doc.revision(), Ordering::Release);
             desired.mixer = Mailbox::Active(Some(snapshot));
         }
         desired.changed |= desired.preview.take().is_some();
+        if waits {
+            desired.notice = Some(super::DEFERRED.into());
+        }
         self.revision = doc.revision();
         self.routed = None;
         // Unsupported inserts can introduce new bindings. Undo may return
@@ -221,6 +314,9 @@ impl Queue {
                 | LiveEdit::Bypass
                 | LiveEdit::MixerSendEnabled
                 | LiveEdit::MixerSendAmount
+                | LiveEdit::MixerEffects
+                | LiveEdit::MixerRouting
+                | LiveEdit::Mixed { .. }
         );
         if state.awaiting_mixer && (switch || state.unadmitted.is_some()) {
             state.unadmitted = Some(Box::new(doc.clone()));
@@ -241,6 +337,12 @@ impl Queue {
         state.awaiting_mixer = false;
         let unadmitted = state.unadmitted.take();
         let MixerStartup::Routing(route, ..) = startup else {
+            if let MixerStartup::Effects(fixed) = startup {
+                state.rack_queued = Some(match &unadmitted {
+                    Some(document) => rack(document),
+                    None => Ok(fixed.initial().clone()),
+                });
+            }
             if let Some(document) = &unadmitted {
                 state
                     .mixer_revision
@@ -250,6 +352,10 @@ impl Queue {
             return;
         };
         state.routing = Some(route.clone());
+        state.routed_queued = match &unadmitted {
+            Some(document) => routes(route, document),
+            None => Some((route.graph.clone(), route.initial().clone())),
+        };
         state.mixer = Mailbox::Active(None);
         // The route owner publishes gates and Sends, not the ordinary writer.
         for edit in &mut state.pending {
@@ -403,9 +509,13 @@ impl Queue {
                         )
                     },
                 );
-                log.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .notice(format!("Live mixer revision {revision} · {detail}"));
+                let waits = self.lock().waits;
+                let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+                // That part of this same edit waits for the next Play matters
+                // more. A later edit reports as usual.
+                if revision > waits || !log.shown().is_some_and(|text| text.contains("next Play")) {
+                    log.notice(format!("Live mixer revision {revision} · {detail}"));
+                }
             }
             Err(error @ DeliveryError::Unresolved(_)) => return Err(error),
             Err(error) => {
@@ -630,6 +740,48 @@ mod tests {
     }
 
     #[test]
+    fn a_route_change_on_a_channel_added_during_the_pass_says_it_waits() {
+        use blue_data::project::{ArrangementEdit, MixerChannelKind};
+
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../rust/fixtures/automation-gain.blue").replace(
+            "<channel>\n      <name>Master</name>",
+            r#"<channelList list="subChannels"><channel><name>Return</name><outChannel>Master</outChannel></channel></channelList><channel><name>Master</name>"#,
+        );
+        assert!(doc.load_xml(&xml, "mix.blue", "added-routing").ok);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
+        let queue = live.queue();
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        assert!(matches!(startup, MixerStartup::Routing(..)));
+        queue.activate_mixer(&startup);
+        let mut play = |doc: &mut ProjectDocument, op| {
+            let change = doc.submit(op).unwrap().unwrap();
+            live.commit(doc, change.inverse.live_edit().unwrap())
+                .unwrap();
+            queue.take_notice()
+        };
+        let add = ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Add {}));
+        play(&mut doc, add);
+        let id = |kind, index| doc.mixer_channel_id_at(kind, Some(index)).unwrap();
+        let added = id(MixerChannelKind::Source, 1);
+        let destination = id(MixerChannelKind::Submix, 0);
+        for edit in [
+            MixerEdit::SetOutput {
+                target: added.clone(),
+                destination,
+            },
+            MixerEdit::SetChannelLevel {
+                target: added,
+                level: -6.0,
+            },
+        ] {
+            let op = ProjectOperation::Mixer(doc.mixer_patch(edit));
+            assert!(play(&mut doc, op).is_some());
+        }
+    }
+
+    #[test]
     fn routed_gates_and_manual_levels_keep_edit_order() {
         use crate::engine::live::{Delivery, Write};
 
@@ -710,11 +862,14 @@ mod tests {
                 update.document.revision()
             );
             if update.gate {
+                // The unsupported chain stays out of the candidate, so the
+                // Mute before and after it still reaches the engine.
                 let candidate = update.document.live_mixer_routing_candidate(&update.layout);
-                if candidate.is_err() {
+                let gate = candidate.unwrap().strips[0].gate;
+                if gate == 1.0 {
                     return Err(DeliveryError::Rejected("gate refused".into()));
                 }
-                gates.push(candidate.unwrap().strips[0].gate);
+                gates.push(gate);
             }
             Ok(())
         });
@@ -762,10 +917,10 @@ mod tests {
         let change = insert(&mut doc, "aout1 = ain2\naout2 = ain1");
         let kind = change.inverse.live_edit().unwrap();
         assert_eq!(kind, LiveEdit::MixerEffects);
-        assert!(live.commit(&doc, kind).is_err());
+        assert!(live.try_commit(&doc, kind).is_err());
         queue.activate_mixer(&admitted);
         live.commit(&doc, kind).unwrap();
-        assert!(live.commit(&doc, kind).is_err());
+        assert!(live.try_commit(&doc, kind).is_err());
         queue
             .deliver_mixer(
                 |doc| doc.live_mixer_candidate(startup),
@@ -829,12 +984,12 @@ mod tests {
         live.commit(&doc, undo.inverse.live_edit().unwrap())
             .unwrap();
         queue.finish_pass().unwrap();
-        // An insert order change is structural: the retired pass refuses it.
+        // The retired pass refuses a later order change, which only waits.
         let redo = doc.replay(&undo.inverse).unwrap();
-        assert!(
-            live.commit(&doc, redo.inverse.live_edit().unwrap())
-                .is_err()
-        );
+        let kind = redo.inverse.live_edit().unwrap();
+        assert!(live.try_commit(&doc, kind).is_err());
+        live.commit(&doc, kind).unwrap();
+        assert!(queue.take_notice().unwrap().contains("next Play"));
     }
 
     #[test]
@@ -1512,5 +1667,1290 @@ mod tests {
         let routes = queued_routes(&live);
         assert!(routes.len() <= 4, "{routes:?}");
         assert_eq!(routes.last(), Some(&(doc.revision(), true)));
+    }
+
+    fn effect_xml(name: &str) -> String {
+        format!(
+            r#"<effect><name>{name}</name><enabled>true</enabled><numIns>2</numIns><numOuts>2</numOuts>
+            <code>aout1 = ain1 * &lt;gain&gt;
+aout2 = ain2 * &lt;gain&gt;</code>
+            <graphicInterface editEnabled="false"><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="{name}-knob" version="2">
+            <objectName>gain</objectName><x>1</x><y>1</y><minimum>0</minimum><maximum>1</maximum><value>0.5</value>
+            <automationAllowed>true</automationAllowed></bsbObject></bsbObject></graphicInterface>
+            <parameterList><parameter name="gain" uniqueId="{name}-gain" min="0" max="1" value="0.5" bdresolution="-1"/></parameterList></effect>"#
+        )
+    }
+
+    /// A playing pass of three instruments with two buses. A panned one, as
+    /// new projects are, has effects A and B and a Send on channel 1. A routed
+    /// one has two Sends there. Both have effect M on Master Post.
+    struct Pass {
+        doc: ProjectDocument,
+        player: crate::engine::Player,
+        plan: Arc<blue_data::project::EnginePlan>,
+        routed: bool,
+        applied: Vec<blue_data::project::ProjectChange>,
+    }
+
+    /// What reached the engine: level and knob writes, the gate vector and
+    /// the routed graph.
+    #[derive(Debug, Default)]
+    struct Sent {
+        /// Owner, parameter, compiled channel and value.
+        values: Vec<(String, String, String, f64)>,
+        gates: Option<Vec<u8>>,
+        graph: Option<blue_data::project::LiveMixerRoutingGraph>,
+        /// The Master Post rack published with the last graph.
+        rack: Option<LiveMixerCandidate>,
+        /// Whether the last graph may end the pass if it is unconfirmed.
+        gate: bool,
+    }
+
+    impl Pass {
+        fn new(routed: bool) -> Self {
+            let send = |to: &str| {
+                format!(
+                    "<send><sendChannel>{to}</sendChannel><level>0.5</level><enabled>true</enabled></send>"
+                )
+            };
+            let chain = |entries: String| {
+                format!(
+                    r#"<effectsChain bin="pre"/><effectsChain bin="post">{entries}</effectsChain>"#
+                )
+            };
+            let first = if routed {
+                chain(send("Room") + &send("Delay"))
+            } else {
+                chain(effect_xml("A") + &effect_xml("B") + &send("Room"))
+            };
+            let channel = |name: &str, entries: &str| {
+                format!(
+                    "<channel><name>{name}</name><outChannel>Master</outChannel>{entries}</channel>"
+                )
+            };
+            let instruments: String = (1..=3)
+                .map(|id| {
+                    format!(
+                        r#"<instrumentAssignment arrangementId="{id}"><instrument type="blue.orchestra.GenericInstrument"><name>{id}</name><instrumentText>blueMixerOut a(0), a(0)</instrumentText></instrument></instrumentAssignment>"#
+                    )
+                })
+                .collect();
+            let panned = !routed;
+            let xml = format!(
+                r#"<blueData version="2.10.1"><projectProperties><sampleRate>44100</sampleRate><ksmps>64</ksmps><channels>2</channels></projectProperties>
+                <arrangement>{instruments}</arrangement>
+                <mixer panningEnabled="{panned}" panLawDb="-3" panOffCenterBoost="false"><enabled>true</enabled>
+                <channelList list="channels">{}{}{}</channelList>
+                <channelList list="subChannels">{}{}</channelList>
+                <channel><name>Master</name><outChannel>Master</outChannel>{}</channel></mixer><score/></blueData>"#,
+                channel("1", &first),
+                channel("2", ""),
+                channel("3", ""),
+                channel("Room", ""),
+                channel("Delay", ""),
+                // The live Master Post rack takes only constant gains.
+                chain(if routed {
+                    "<effect><name>M</name><code>aout1 = ain1 * 0.5\naout2 = ain2 * 0.5</code></effect>".into()
+                } else {
+                    effect_xml("M")
+                }),
+            );
+            let mut doc = ProjectDocument::default();
+            let report = doc.load_xml(&xml, "edits.blue", "mixer-edits");
+            assert!(report.ok, "{report:?}");
+            let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+            let live = match MixerStartup::prepare(&doc, &plan) {
+                Some(startup @ MixerStartup::Routing(..)) if routed => {
+                    let MixerStartup::Routing(.., state) = &startup else {
+                        unreachable!()
+                    };
+                    let live = Live::new(plan.clone(), state.as_ref().clone());
+                    live.queue().activate_mixer(&startup);
+                    live
+                }
+                _ => {
+                    assert!(!routed);
+                    Live::new(plan.clone(), plan.live_state(&doc).unwrap())
+                }
+            };
+            let mut player = crate::engine::Player::default();
+            player.position = Some(0.5);
+            player.live = Some(live);
+            Self {
+                doc,
+                player,
+                plan,
+                routed,
+                applied: vec![],
+            }
+        }
+
+        fn channel(&self, name: &str) -> String {
+            let channels = self.doc.mixer_snapshot().channels;
+            channels.into_iter().find(|c| c.name == name).unwrap().id
+        }
+
+        /// An entry of channel 1's Post chain, or effect M.
+        fn entry(&self, channel: &str, index: usize) -> String {
+            let channels = self.doc.mixer_snapshot().channels;
+            let found = channels.iter().find(|c| c.name == channel).unwrap();
+            found.post[index].id.clone()
+        }
+
+        fn follow(&mut self, change: &blue_data::project::ProjectChange) {
+            let kind = change.inverse.live_edit().unwrap();
+            self.player.reconcile(Some((&self.doc, kind)));
+            assert!(self.player.live.is_some() && self.player.position.is_some());
+            assert!(!self.player.failed);
+        }
+
+        fn apply(&mut self, edit: MixerEdit) {
+            let patch = self.doc.mixer_patch(edit);
+            let change = self
+                .doc
+                .submit(ProjectOperation::Mixer(patch))
+                .unwrap()
+                .unwrap();
+            self.follow(&change);
+            self.applied.push(change);
+        }
+
+        /// Undo until only the first `count` edits are left.
+        fn undo_to(&mut self, count: usize) {
+            while self.applied.len() > count {
+                let change = self.applied.pop().unwrap();
+                let undone = self.doc.replay(&change.inverse).unwrap();
+                self.follow(&undone);
+            }
+        }
+
+        fn notice(&self) -> Option<String> {
+            self.player.live.as_ref().unwrap().queue().take_notice()
+        }
+
+        fn sent(&self) -> Sent {
+            let queue = self.player.live.as_ref().unwrap().queue();
+            let pending = std::mem::take(&mut queue.lock().pending);
+            let mut sent = Sent::default();
+            for edit in pending {
+                match edit {
+                    Pending::Controls(update) => {
+                        sent.values.extend(
+                            (update.values.into_iter())
+                                .map(|v| (v.owner, v.parameter_id, v.channel, v.value)),
+                        );
+                        sent.gates = update.gates.or(sent.gates);
+                    }
+                    Pending::Routing(update) => {
+                        let candidate = update.document.live_mixer_routing_update(&update.layout);
+                        let candidate = candidate.unwrap();
+                        sent.graph = Some(candidate.graph().clone());
+                        sent.rack = Some(candidate.effect().clone());
+                        sent.gate = update.gate;
+                    }
+                    Pending::Automation(..) => {}
+                }
+            }
+            sent
+        }
+
+        /// The compiled channel of a parameter.
+        fn compiled(&self, parameter: &str) -> String {
+            let mut controls = self.plan.controls.iter();
+            let control = controls.find(|c| c.parameter_id == parameter);
+            control.unwrap().channel.clone()
+        }
+
+        fn gate(&self, route: &str, channel: usize, index: Option<usize>) -> usize {
+            let bindings = self.plan.playback.mixer_gate_bindings.as_ref().unwrap();
+            let found = bindings.gates.iter().find(|gate| {
+                let at = &gate.locator;
+                at.route == route && at.channel_ordinal == channel && at.chain_index == index
+            });
+            found.unwrap().ordinal
+        }
+
+        fn knob(&mut self, channel: &str, index: usize, name: &str, value: f64) {
+            use blue_data::project::BsbEdit;
+            let target = self.entry(channel, index);
+            let edit = BsbEdit::SetValue {
+                widget: format!("{name}-knob"),
+                value,
+            };
+            self.apply(MixerEdit::EditEffect {
+                target,
+                edits: vec![EffectEdit::Widget { edit }],
+            });
+            let written = self.sent().values;
+            let compiled = self.compiled(&format!("{name}-gain"));
+            assert!(
+                written.iter().any(|w| w.2 == compiled && w.3 == value),
+                "{name}: {written:?}"
+            );
+        }
+
+        /// Channel 3's level and Mute and a remaining effect's knob still
+        /// reach the engine.
+        fn assert_still_live(&mut self, label: &str, level: f64) {
+            let target = self.channel("3");
+            let fader = self.doc.mixer_control_parameter_id(&target, None);
+            let compiled = self.compiled(fader.unwrap());
+            self.apply(MixerEdit::SetChannelLevel {
+                target: target.clone(),
+                level,
+            });
+            let written = self.sent().values;
+            assert!(
+                written.iter().any(|w| w.2 == compiled && w.3 == level),
+                "{label}: {written:?}"
+            );
+            for muted in [true, false] {
+                self.apply(MixerEdit::SetChannelGates {
+                    target: target.clone(),
+                    muted: Some(muted),
+                    solo: None,
+                });
+                let sent = self.sent();
+                let open = if self.routed {
+                    sent.graph.expect(label).strips[2].gate == 1.0
+                } else {
+                    sent.gates.expect(label)[self.gate("output", 2, None)] == 1
+                };
+                assert_eq!(open, !muted, "{label}");
+            }
+            let knob = level / -100.0;
+            let effects = self.doc.mixer_snapshot().channels;
+            let has = |channel: &str, name: &str| {
+                let found = effects.iter().find(|c| c.name == channel).unwrap();
+                found.post.iter().position(|entry| entry.name == name)
+            };
+            if let Some(index) = has("1", "B") {
+                self.knob("1", index, "B", knob);
+            } else if let (false, Some(index)) = (self.routed, has("Master", "M")) {
+                self.knob("Master", index, "M", knob);
+            }
+            self.notice();
+        }
+    }
+
+    /// Each edit with whether it waits for the next Play.
+    fn waiting_edits(pass: &Pass) -> Vec<(MixerEdit, bool)> {
+        use blue_data::project::{MixerPanMode, MixerTap::Post};
+        let [one, two, room, delay, master] =
+            ["1", "2", "Room", "Delay", "Master"].map(|name| pass.channel(name));
+        let add = |channel: &String| MixerEdit::AddEffect {
+            channel: channel.clone(),
+            tap: Post,
+            edits: vec![],
+        };
+        let send = pass.entry("1", if pass.routed { 0 } else { 2 });
+        // Master Post is live where its insert rack was admitted.
+        let rack = pass.routed;
+        let mut edits = vec![
+            (MixerEdit::AddSubchannel {}, true),
+            (
+                MixerEdit::RenameSubchannel {
+                    target: room.clone(),
+                    name: "Hall".into(),
+                },
+                false,
+            ),
+            (MixerEdit::RemoveSubchannel { target: room }, true),
+            (
+                MixerEdit::SetOutput {
+                    target: two.clone(),
+                    destination: delay.clone(),
+                },
+                !pass.routed,
+            ),
+            (
+                MixerEdit::SetSendDestination {
+                    target: send.clone(),
+                    destination: delay.clone(),
+                },
+                !pass.routed,
+            ),
+            (
+                MixerEdit::AddSend {
+                    channel: one.clone(),
+                    tap: Post,
+                    destination: delay,
+                },
+                true,
+            ),
+            (
+                MixerEdit::MoveSend {
+                    target: send.clone(),
+                    channel: two.clone(),
+                    tap: Post,
+                },
+                true,
+            ),
+            (
+                MixerEdit::DuplicateSend {
+                    target: send.clone(),
+                },
+                true,
+            ),
+            (MixerEdit::RemoveEntry { target: send }, true),
+            (add(&two), true),
+            // A new effect has no code yet, which the rack cannot take.
+            (add(&master), true),
+            (
+                MixerEdit::RemoveEntry {
+                    target: pass.entry("Master", 0),
+                },
+                !rack,
+            ),
+            (
+                MixerEdit::SetPanningEnabled {
+                    enabled: pass.routed,
+                },
+                true,
+            ),
+            (MixerEdit::SetEnabled { enabled: false }, true),
+        ];
+        if !pass.routed {
+            let effect = pass.entry("1", 0);
+            edits.extend([
+                (
+                    MixerEdit::SetPanMode {
+                        target: one.clone(),
+                        mode: MixerPanMode::DualPan,
+                    },
+                    true,
+                ),
+                (
+                    MixerEdit::DuplicateEffect {
+                        target: effect.clone(),
+                    },
+                    true,
+                ),
+                // A's new range no longer fits what the pass compiled.
+                (
+                    MixerEdit::EditEffect {
+                        target: effect.clone(),
+                        edits: vec![EffectEdit::Widget {
+                            edit: blue_data::project::BsbEdit::SetProperty {
+                                widget: "A-knob".into(),
+                                property: blue_data::project::BsbProperty::Range {
+                                    minimum: 0.0,
+                                    maximum: 2.0,
+                                },
+                            },
+                        }],
+                    },
+                    true,
+                ),
+                (
+                    MixerEdit::MoveEntry {
+                        target: effect.clone(),
+                        tap: Post,
+                        index: 2,
+                    },
+                    true,
+                ),
+                (MixerEdit::RemoveEntry { target: effect }, true),
+            ]);
+        }
+        edits
+    }
+
+    #[test]
+    fn a_mixer_edit_and_its_undo_leave_the_pass_under_control() {
+        for routed in [false, true] {
+            for case in 0..waiting_edits(&Pass::new(routed)).len() {
+                let mut pass = Pass::new(routed);
+                let (edit, waits) = waiting_edits(&pass).swap_remove(case);
+                let label = format!("routed {routed}: {edit:?}");
+                pass.apply(edit);
+                assert_eq!(pass.notice().is_some(), waits, "{label}");
+                pass.sent();
+                // A project with its Mixer off refuses further Mixer edits.
+                if pass.doc.mixer_snapshot().enabled {
+                    pass.assert_still_live(&label, -12.0);
+                }
+                pass.undo_to(0);
+                pass.notice();
+                pass.sent();
+                pass.assert_still_live(&format!("undo {label}"), -18.0);
+            }
+        }
+    }
+
+    #[test]
+    fn moved_and_removed_entries_never_take_another_entrys_values() {
+        use blue_data::project::MixerTap::Post;
+        for moved in [false, true] {
+            let mut pass = Pass::new(false);
+            let (a, b) = (pass.entry("1", 0), pass.entry("1", 1));
+            let send = pass.entry("1", 2);
+            let gate = |pass: &Pass, route: &str, index| pass.gate(route, 0, Some(index));
+            let (a_gate, b_gate) = (gate(&pass, "effect", 0), gate(&pass, "effect", 1));
+            let send_gate = gate(&pass, "send", 2);
+            pass.apply(if moved {
+                MixerEdit::MoveEntry {
+                    target: b.clone(),
+                    tap: Post,
+                    index: 0,
+                }
+            } else {
+                MixerEdit::RemoveEntry { target: a.clone() }
+            });
+            pass.sent();
+            pass.apply(MixerEdit::SetEntryEnabled {
+                target: b,
+                enabled: false,
+            });
+            let gates = pass.sent().gates.unwrap();
+            assert_eq!((gates[a_gate], gates[b_gate]), (1, 0), "moved {moved}");
+            // Undo returns live control of the entry that had gone.
+            pass.undo_to(0);
+            pass.sent();
+            pass.apply(MixerEdit::SetEntryEnabled {
+                target: a,
+                enabled: false,
+            });
+            assert_eq!(pass.sent().gates.unwrap()[a_gate], 0);
+
+            // A removed effect keeps the switch it was last heard with.
+            let b = pass.entry("1", 1);
+            pass.apply(MixerEdit::SetEntryEnabled {
+                target: b.clone(),
+                enabled: false,
+            });
+            pass.apply(MixerEdit::RemoveEntry { target: b });
+            pass.sent();
+            let one = pass.channel("1");
+            pass.apply(MixerEdit::SetChannelGates {
+                target: one,
+                muted: Some(false),
+                solo: Some(true),
+            });
+            assert_eq!(pass.sent().gates.unwrap()[b_gate], 0);
+            pass.undo_to(0);
+            pass.sent();
+
+            // A removed Send keeps sounding, and still follows its channel.
+            pass.apply(MixerEdit::RemoveEntry { target: send });
+            pass.sent();
+            let one = pass.channel("1");
+            for muted in [true, false] {
+                pass.apply(MixerEdit::SetChannelGates {
+                    target: one.clone(),
+                    muted: Some(muted),
+                    solo: None,
+                });
+                let gates = pass.sent().gates.unwrap();
+                assert_eq!(gates[send_gate], u8::from(!muted));
+            }
+        }
+    }
+
+    #[test]
+    fn routes_still_change_after_an_insert_that_the_graph_cannot_hold() {
+        use blue_data::project::MixerTap::Post;
+        let mut pass = Pass::new(true);
+        let [one, two, room, delay] = ["1", "2", "Room", "Delay"].map(|name| pass.channel(name));
+        pass.sent();
+        pass.apply(MixerEdit::AddSend {
+            channel: one.clone(),
+            tap: Post,
+            destination: room.clone(),
+        });
+        pass.apply(MixerEdit::AddSubchannel {});
+        let added = pass.entry("1", 2);
+        pass.notice();
+        pass.sent();
+
+        pass.apply(MixerEdit::SetOutput {
+            target: two.clone(),
+            destination: room,
+        });
+        assert_eq!(pass.sent().graph.unwrap().strips[1].output, 3);
+        assert!(pass.notice().is_none());
+        let kept = pass.entry("1", 0);
+        pass.apply(MixerEdit::SetSendDestination {
+            target: kept,
+            destination: delay.clone(),
+        });
+        assert_eq!(pass.sent().graph.unwrap().sends[0].destination, 4);
+
+        // The added Send has no live control, and says so.
+        for edit in [
+            MixerEdit::SetSendDestination {
+                target: added.clone(),
+                destination: delay,
+            },
+            MixerEdit::SetSendAmount {
+                target: added.clone(),
+                amount: 0.25,
+            },
+            MixerEdit::SetEntryEnabled {
+                target: added,
+                enabled: false,
+            },
+        ] {
+            let label = format!("{edit:?}");
+            pass.apply(edit);
+            assert!(pass.notice().is_some(), "{label}");
+        }
+        // A moved Send stays where it was, and its edits say that they wait.
+        let moved = pass.entry("1", 0);
+        pass.apply(MixerEdit::MoveSend {
+            target: moved.clone(),
+            channel: pass.channel("3"),
+            tap: Post,
+        });
+        pass.notice();
+        pass.apply(MixerEdit::SetSendAmount {
+            target: moved,
+            amount: 0.125,
+        });
+        assert!(pass.notice().is_some());
+        // Nor can a route lead to the added bus yet.
+        let new = pass.doc.mixer_snapshot().channels;
+        let known = ["1", "2", "3", "Room", "Delay", "Master"];
+        let new = new
+            .iter()
+            .find(|c| !known.contains(&c.name.as_str()))
+            .unwrap();
+        pass.sent();
+        pass.apply(MixerEdit::SetOutput {
+            target: two,
+            destination: new.id.clone(),
+        });
+        assert_eq!(pass.sent().graph.unwrap().strips[1].output, 3);
+        assert!(pass.notice().is_some());
+    }
+
+    #[test]
+    fn a_route_change_before_routing_is_admitted_or_refused_waits() {
+        for admitted in [true, false] {
+            let mut pass = Pass::new(true);
+            let queue = pass.player.live.as_ref().unwrap().queue();
+            let startup = MixerStartup::prepare(&pass.doc, &pass.plan).unwrap();
+            {
+                let mut state = queue.lock();
+                (state.routing, state.mixer) = (None, Mailbox::Closed);
+            }
+            queue.await_mixer();
+            let (target, destination) = (pass.channel("2"), pass.channel("Delay"));
+            pass.apply(MixerEdit::SetOutput {
+                target,
+                destination,
+            });
+            assert!(pass.notice().is_some());
+            if admitted {
+                queue.activate_mixer(&startup);
+                assert_eq!(pass.sent().graph.unwrap().strips[1].output, 4);
+            } else {
+                queue.abandon_mixer();
+                let target = pass.channel("2");
+                let destination = pass.channel("Room");
+                pass.apply(MixerEdit::SetOutput {
+                    target,
+                    destination,
+                });
+                assert!(pass.notice().is_some());
+            }
+        }
+    }
+
+    /// One step of several kinds, as the undo of a tool's edit is.
+    #[test]
+    fn a_step_of_several_kinds_publishes_its_gates_and_routes() {
+        for routed in [false, true] {
+            for routes in [false, true] {
+                let mut pass = Pass::new(routed);
+                let (one, two) = (pass.channel("1"), pass.channel("2"));
+                let level = MixerEdit::SetChannelLevel {
+                    target: two,
+                    level: -9.0,
+                };
+                let other = if routes {
+                    MixerEdit::SetOutput {
+                        target: one,
+                        destination: pass.channel("Room"),
+                    }
+                } else {
+                    MixerEdit::SetChannelGates {
+                        target: one,
+                        muted: Some(true),
+                        solo: None,
+                    }
+                };
+                for edit in [level, other] {
+                    let patch = pass.doc.mixer_patch(edit);
+                    let op = ProjectOperation::Mixer(patch);
+                    pass.doc.submit(op).unwrap().unwrap();
+                }
+                pass.player.reconcile(Some((
+                    &pass.doc,
+                    LiveEdit::Mixed {
+                        structural: false,
+                        routes,
+                        effects: false,
+                    },
+                )));
+                let label = format!("routed {routed}, routes {routes}");
+                // Only an unadmitted route has to wait.
+                assert_eq!(pass.notice().is_some(), routes && !routed, "{label}");
+                let sent = pass.sent();
+                assert!(sent.values.iter().any(|v| v.3 == -9.0), "{label}");
+                if routed {
+                    let strip = sent.graph.expect(&label).strips[0];
+                    let expected = if routes { (3, 1.0) } else { (5, 0.0) };
+                    assert_eq!((strip.output, strip.gate), expected, "{label}");
+                } else if !routes {
+                    let gates = sent.gates.expect(&label);
+                    assert_eq!(gates[pass.gate("output", 0, None)], 0, "{label}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_edit_that_changes_no_route_publishes_nothing() {
+        use blue_data::project::ArrangementEdit;
+        let add = |pass: &mut Pass| {
+            let patch = pass.doc.arrangement_patch(ArrangementEdit::Add {});
+            let change = pass.doc.submit(ProjectOperation::Arrangement(patch));
+            pass.follow(&change.unwrap().unwrap());
+        };
+        let routes = |pass: &Pass| {
+            let queue = pass.player.live.as_ref().unwrap().queue();
+            let pending = std::mem::take(&mut queue.lock().pending);
+            (pending.into_iter())
+                .filter(|p| matches!(p, Pending::Routing(_)))
+                .count()
+        };
+
+        // A fader move is the ordinary writer's, so it doesn't count either.
+        let mut pass = Pass::new(true);
+        let target = pass.channel("2");
+        let level = -6.0;
+        pass.apply(MixerEdit::SetChannelLevel { target, level });
+        pass.sent();
+        add(&mut pass);
+        assert_eq!(routes(&pass), 0);
+        // An effect without code is a chain that the rack can't take.
+        let channel = pass.channel("Master");
+        pass.apply(MixerEdit::AddEffect {
+            channel,
+            tap: MixerTap::Post,
+            edits: vec![],
+        });
+        assert!(pass.doc.live_master_rack().is_err());
+        pass.sent();
+        add(&mut pass);
+        assert_eq!(routes(&pass), 0);
+
+        // The fixed mixer, which only has the rack.
+        let mut pass = Pass::new(true);
+        let fixed = pass.doc.prepare_live_mixer_startup(&pass.plan).unwrap();
+        let state = pass.plan.live_state(&pass.doc).unwrap();
+        let live = Live::new(pass.plan.clone(), state);
+        let queue = live.queue();
+        queue.activate_mixer(&MixerStartup::Effects(fixed));
+        pass.player.live = Some(live);
+        add(&mut pass);
+        assert!(matches!(queue.lock().mixer, Mailbox::Active(None)));
+        let (target, tap) = (pass.entry("Master", 0), MixerTap::Pre);
+        pass.apply(MixerEdit::MoveEntry {
+            target,
+            tap,
+            index: 0,
+        });
+        assert!(matches!(queue.lock().mixer, Mailbox::Active(Some(_))));
+
+        // The rack can't take an effect without code. Switching another one
+        // of that chain isn't heard, and has to say so each time.
+        let mut pass = Pass::new(true);
+        let fixed = pass.doc.prepare_live_mixer_startup(&pass.plan).unwrap();
+        let state = pass.plan.live_state(&pass.doc).unwrap();
+        let live = Live::new(pass.plan.clone(), state);
+        let queue = live.queue();
+        queue.activate_mixer(&MixerStartup::Effects(fixed));
+        pass.player.live = Some(live);
+        let channel = pass.channel("Master");
+        pass.apply(MixerEdit::AddEffect {
+            channel,
+            tap: MixerTap::Post,
+            edits: vec![],
+        });
+        for enabled in [false, true] {
+            queue.lock().mixer = Mailbox::Active(None);
+            let target = pass.entry("Master", 0);
+            pass.apply(MixerEdit::SetEntryEnabled { target, enabled });
+            assert!(matches!(queue.lock().mixer, Mailbox::Active(Some(_))));
+        }
+    }
+
+    #[test]
+    fn a_published_step_keeps_the_next_play_notice() {
+        use blue_data::project::ArrangementEdit;
+        let mut pass = Pass::new(true);
+        let target = pass.channel("1");
+        pass.apply(MixerEdit::SetChannelGates {
+            target,
+            muted: None,
+            solo: Some(true),
+        });
+        pass.sent();
+        // Removing the soloed instrument opens the other strips.
+        let target = pass.doc.instrument_targets()[0].id.clone();
+        let edit = ArrangementEdit::Remove { target };
+        let patch = pass.doc.arrangement_patch(edit);
+        let change = pass.doc.submit(ProjectOperation::Arrangement(patch));
+        pass.follow(&change.unwrap().unwrap());
+
+        // As the player shows it, before the worker reports.
+        let queue = pass.player.live.as_ref().unwrap().queue();
+        let log = crate::engine::Log::default();
+        log.lock().unwrap().notice(queue.take_notice().unwrap());
+        let pending = std::mem::take(&mut queue.lock().pending);
+        let mut published = 0;
+        for edit in pending {
+            if let Pending::Routing(update) = edit {
+                queue
+                    .deliver_routing_with(update, &log, |_, _| Ok(None))
+                    .unwrap();
+                published += 1;
+            }
+        }
+        assert_eq!(published, 1);
+        let shown = log.lock().unwrap().snapshot().unwrap();
+        assert!(shown.contains("next Play"), "{shown}");
+
+        // A later mute is heard, so its report replaces the notice.
+        let target = pass.channel("2");
+        pass.apply(MixerEdit::SetChannelGates {
+            target,
+            muted: Some(true),
+            solo: None,
+        });
+        assert_eq!(queue.take_notice(), None);
+        let pending = std::mem::take(&mut queue.lock().pending);
+        for edit in pending {
+            if let Pending::Routing(update) = edit {
+                queue
+                    .deliver_routing_with(update, &log, |_, _| Ok(None))
+                    .unwrap();
+            }
+        }
+        let shown = log.lock().unwrap().snapshot().unwrap();
+        assert!(shown.contains("audio unchanged"), "{shown}");
+    }
+
+    /// What one compiled strip should sound like, worked out from the
+    /// document alone, by identity.
+    #[derive(Clone)]
+    struct Model {
+        id: String,
+        muted: bool,
+        solo: bool,
+        output: String,
+        /// Post entries: identity, whether it is a Send, on and destination.
+        entries: Vec<(String, bool, bool, String)>,
+    }
+
+    /// Which routes are open: explicit mutes, then the paths through solos.
+    fn open_routes(strips: &[Model], edges: &[(usize, usize, bool)]) -> Vec<bool> {
+        let usable = |e: &(usize, usize, bool)| e.2 && !strips[e.0].muted;
+        let soloed: Vec<_> = (0..strips.len() - 1).filter(|&i| strips[i].solo).collect();
+        if soloed.is_empty() {
+            return edges.iter().map(usable).collect();
+        }
+        let mut open = vec![false; edges.len()];
+        for start in soloed {
+            for forward in [true, false] {
+                let (mut seen, mut queue) = (vec![start], vec![start]);
+                while let Some(node) = queue.pop() {
+                    for (i, edge) in edges.iter().enumerate() {
+                        let (here, next) = if forward {
+                            (edge.0, edge.1)
+                        } else {
+                            (edge.1, edge.0)
+                        };
+                        if here != node || !usable(edge) {
+                            continue;
+                        }
+                        open[i] = true;
+                        if !seen.contains(&next) && !(forward && strips[next].muted) {
+                            seen.push(next);
+                            queue.push(next);
+                        }
+                    }
+                }
+            }
+        }
+        open
+    }
+
+    /// Outputs, then each strip's Sends, as (from, to, switched on).
+    fn edges(strips: &[Model]) -> (Vec<(usize, usize, bool)>, Vec<String>) {
+        let at = |id: &String| strips.iter().position(|s| s.id == *id).unwrap();
+        let mut edges: Vec<_> = (strips.iter().enumerate())
+            .map(|(from, s)| (from, at(&s.output), true))
+            .collect();
+        let mut sends = vec![];
+        for (from, strip) in strips.iter().enumerate() {
+            for entry in strip.entries.iter().filter(|e| e.1) {
+                edges.push((from, at(&entry.3), entry.2));
+                sends.push(entry.0.clone());
+            }
+        }
+        (edges, sends)
+    }
+
+    fn loops(strips: &[Model]) -> bool {
+        let (edges, _) = edges(strips);
+        let mut left: Vec<_> = edges.iter().filter(|e| e.0 != strips.len() - 1).collect();
+        loop {
+            let before = left.len();
+            let sources: Vec<_> = left.iter().map(|e| e.0).collect();
+            left.retain(|e| sources.contains(&e.1));
+            if left.len() == before {
+                return before != 0;
+            }
+        }
+    }
+
+    impl Model {
+        fn start(doc: &ProjectDocument) -> Vec<Self> {
+            let channels = doc.mixer_snapshot().channels;
+            // Master, last, is its own output.
+            let master = channels.last().unwrap().id.clone();
+            channels
+                .into_iter()
+                .map(|c| Model {
+                    id: c.id,
+                    muted: c.muted,
+                    solo: c.solo,
+                    output: c.output_target.unwrap_or_else(|| master.clone()),
+                    entries: (c.post.into_iter())
+                        .map(|e| {
+                            let target = e.send.as_ref().and_then(|s| s.destination.clone());
+                            let send = e.send.is_some();
+                            (e.id, send, e.enabled, target.unwrap_or_default())
+                        })
+                        .collect(),
+                })
+                .collect()
+        }
+
+        /// A routed pass changes routes; the ordinary one keeps its own.
+        fn follow(strips: &mut [Self], doc: &ProjectDocument, routed: bool) {
+            let now = doc.mixer_snapshot().channels;
+            let compiled: Vec<_> = strips.iter().map(|s| s.id.clone()).collect();
+            let before = strips.to_vec();
+            for strip in strips.iter_mut() {
+                let channel = now.iter().find(|c| c.id == strip.id);
+                match channel {
+                    Some(c) => (strip.muted, strip.solo) = (c.muted, c.solo),
+                    None => strip.solo = false,
+                }
+                // Removing a bus sets its routes to Master. They stay until
+                // one is set elsewhere.
+                let master = compiled.last().unwrap();
+                let removal = |last: &String, next: &String| {
+                    next == master && !now.iter().any(|c| c.id == *last)
+                };
+                if routed
+                    && let Some(output) = channel.and_then(|c| c.output_target.clone())
+                    && compiled.contains(&output)
+                    && !removal(&strip.output, &output)
+                    && strip.id != *master
+                {
+                    strip.output = output;
+                }
+                for entry in &mut strip.entries {
+                    // A routed Send stays on its strip; a switch of the
+                    // ordinary pass follows its entry anywhere.
+                    let found = (now.iter())
+                        .filter(|c| !routed || c.id == strip.id)
+                        .flat_map(|c| c.pre.iter().chain(&c.post))
+                        .find(|e| e.id == entry.0);
+                    let Some(found) = found else { continue };
+                    let in_post =
+                        !routed || channel.is_some_and(|c| c.post.iter().any(|e| e.id == entry.0));
+                    if !in_post {
+                        continue;
+                    }
+                    entry.2 = found.enabled;
+                    let target = found.send.as_ref().and_then(|s| s.destination.clone());
+                    if routed
+                        && let Some(target) = target
+                        && compiled.contains(&target)
+                        && !removal(&entry.3, &target)
+                    {
+                        entry.3 = target;
+                    }
+                }
+            }
+            if routed && loops(strips) {
+                for (strip, last) in strips.iter_mut().zip(before) {
+                    strip.output = last.output;
+                    for (entry, last) in strip.entries.iter_mut().zip(last.entries) {
+                        entry.3 = last.3;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A small fixed-seed generator.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as usize % sides.max(1)
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+            items.get(self.roll(items.len()))
+        }
+    }
+
+    fn random_edit(pass: &Pass, dice: &mut Dice) -> Option<ProjectOperation> {
+        use blue_data::project::{ArrangementEdit, BsbEdit, MixerTap};
+        let doc = &pass.doc;
+        let channels = doc.mixer_snapshot().channels;
+        let channel = dice.pick(&channels)?.id.clone();
+        let other = dice.pick(&channels)?.id.clone();
+        let buses: Vec<_> = (channels.iter())
+            .filter(|c| c.kind != channels[0].kind)
+            .collect();
+        let bus = dice.pick(&buses)?.id.clone();
+        let entries: Vec<_> = (channels.iter())
+            .flat_map(|c| c.pre.iter().chain(&c.post))
+            .collect();
+        let entry = dice.pick(&entries)?;
+        let target = entry.id.clone();
+        let sends: Vec<_> = entries.iter().filter(|e| e.send.is_some()).collect();
+        let send = dice.pick(&sends).map(|e| e.id.clone());
+        let flag = dice.roll(2) == 0;
+        // Mostly the Post chain, which the pass compiled.
+        let tap = if dice.roll(4) == 0 {
+            MixerTap::Pre
+        } else {
+            MixerTap::Post
+        };
+        let edit = match dice.roll(23) {
+            0 => MixerEdit::SetChannelLevel {
+                target: channel,
+                level: -(dice.roll(40) as f64),
+            },
+            1 | 2 => MixerEdit::SetChannelGates {
+                target: channel,
+                muted: Some(flag),
+                solo: None,
+            },
+            3 | 4 => MixerEdit::SetChannelGates {
+                target: channel,
+                muted: None,
+                solo: Some(flag),
+            },
+            5 => MixerEdit::SetEntryEnabled {
+                target,
+                enabled: flag,
+            },
+            6 => MixerEdit::SetSendAmount {
+                target: send?,
+                amount: dice.roll(8) as f64 / 8.0,
+            },
+            7 => MixerEdit::SetOutput {
+                target: channel,
+                destination: bus,
+            },
+            8 => MixerEdit::SetSendDestination {
+                target: send?,
+                destination: bus,
+            },
+            9 => MixerEdit::AddSend {
+                channel,
+                tap,
+                destination: bus,
+            },
+            10 => MixerEdit::RemoveEntry { target },
+            11 => MixerEdit::MoveEntry {
+                target,
+                tap,
+                index: dice.roll(3),
+            },
+            12 => MixerEdit::MoveSend {
+                target: send?,
+                channel: other,
+                tap,
+            },
+            13 => MixerEdit::DuplicateSend { target: send? },
+            14 => MixerEdit::DuplicateEffect { target },
+            15 => MixerEdit::AddSubchannel {},
+            16 => MixerEdit::RemoveSubchannel { target: bus },
+            17 => MixerEdit::RenameSubchannel {
+                target: bus,
+                name: (*dice.pick(&["Room", "Delay", "T", "Hall"])?).into(),
+            },
+            18 => {
+                let targets = doc.instrument_targets();
+                let target = dice.pick(&targets)?.id.clone();
+                let edit = ArrangementEdit::Remove { target };
+                return Some(ProjectOperation::Arrangement(doc.arrangement_patch(edit)));
+            }
+            19 => {
+                let edit = ArrangementEdit::Add {};
+                return Some(ProjectOperation::Arrangement(doc.arrangement_patch(edit)));
+            }
+            20 => {
+                let targets = doc.instrument_targets();
+                let target = dice.pick(&targets)?.id.clone();
+                let id = (7 + dice.roll(6)).to_string();
+                let edit = ArrangementEdit::Renumber { target, id };
+                return Some(ProjectOperation::Arrangement(doc.arrangement_patch(edit)));
+            }
+            _ => MixerEdit::EditEffect {
+                edits: vec![EffectEdit::Widget {
+                    edit: BsbEdit::SetValue {
+                        widget: format!("{}-knob", entry.name),
+                        value: dice.roll(9) as f64 / 8.0,
+                    },
+                }],
+                target,
+            },
+        };
+        Some(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+    }
+
+    /// All that the document says and the pass can't sound, by identity.
+    fn waiting(
+        strips: &[Model],
+        doc: &ProjectDocument,
+        routed: bool,
+    ) -> std::collections::BTreeSet<String> {
+        let snapshot = doc.mixer_snapshot();
+        let master = &strips.last().unwrap().id;
+        let mut waiting = std::collections::BTreeSet::new();
+        // A chain that the routed pass's rack can't take keeps the last one.
+        if routed && doc.live_master_rack().is_err() {
+            let post = &snapshot.channels.last().unwrap().post;
+            let effects = post.iter().filter(|e| e.send.is_none());
+            let on: Vec<_> = effects.map(|e| e.enabled).collect();
+            waiting.insert(format!("rack:{on:?}"));
+        }
+        for channel in &snapshot.channels {
+            let strip = strips.iter().find(|s| s.id == channel.id);
+            let output = channel.output_target.clone().unwrap_or_default();
+            match strip {
+                Some(strip) if channel.id != *master && output != strip.output => {
+                    waiting.insert(format!("output:{}:{output}", channel.id));
+                }
+                Some(_) => {}
+                None => {
+                    let (id, level) = (&channel.id, channel.level);
+                    let (muted, solo) = (channel.muted, channel.solo);
+                    waiting.insert(format!("new:{id}:{muted}:{solo}:{level}:{output}"));
+                }
+            }
+            for (tap, chain) in [&channel.pre, &channel.post].into_iter().enumerate() {
+                // The Master Post chain belongs to the live mixer's rack.
+                if channel.id == *master && tap == 1 {
+                    continue;
+                }
+                for entry in chain {
+                    let send = entry.send.as_ref();
+                    let target = send.and_then(|s| s.destination.clone());
+                    let target = target.unwrap_or_default();
+                    // A routed Send sounds only on its own strip's Post chain.
+                    // Other entries are followed wherever they are.
+                    let compiled = (strips.iter())
+                        .filter(|s| !routed || send.is_none() || s.id == channel.id && tap == 1)
+                        .flat_map(|s| &s.entries)
+                        .find(|e| e.0 == entry.id);
+                    match compiled {
+                        Some(compiled) if strip.is_some() => {
+                            if send.is_some() && target != compiled.3 {
+                                waiting.insert(format!("to:{}:{target}", entry.id));
+                            }
+                        }
+                        _ => {
+                            let amount = send.map(|s| s.amount);
+                            waiting.insert(format!(
+                                "extra:{}:{}:{target}:{}:{amount:?}",
+                                channel.id, entry.id, entry.enabled
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        waiting
+    }
+
+    #[test]
+    fn a_long_mix_of_edits_keeps_the_pass_true_to_the_document() {
+        // Many short passes: a long one soon has no instrument or Send left.
+        for (seed, routed) in (0..30).flat_map(|seed| [(seed, false), (seed, true)]) {
+            let mut pass = Pass::new(routed);
+            let mut dice = Dice(seed * 7919 + 1);
+            let mut model = Model::start(&pass.doc);
+            // Compiled gates order the buses by route and name.
+            let order = [0, 1, 2, 4, 3, 5];
+            let bindings = pass.plan.playback.mixer_gate_bindings.clone().unwrap();
+            let mut gates: Vec<_> = bindings.gates.iter().map(|g| g.initial).collect();
+            let compiled_entries: Vec<_> = bindings
+                .gates
+                .iter()
+                .map(|g| {
+                    let strip = &model[order[g.locator.channel_ordinal]];
+                    (g.locator.chain_index).map(|i| strip.entries[i].0.clone())
+                })
+                .collect();
+            let mut redo: Vec<blue_data::project::ProjectChange> = vec![];
+            let mut queued = (pass.player.live.as_ref().unwrap().queue().routing())
+                .map(|layout| (layout.graph.clone(), layout.initial().clone()));
+            let mut last_on = std::collections::HashMap::new();
+            let mut history = vec![];
+            let mut waited = waiting(&model, &pass.doc, routed);
+            for step in 0..60 {
+                let change = match dice.roll(8) {
+                    0 => match pass.applied.pop() {
+                        Some(change) => {
+                            history.push("undo".to_string());
+                            Some((pass.doc.replay(&change.inverse).unwrap(), false))
+                        }
+                        None => continue,
+                    },
+                    1 => match redo.pop() {
+                        Some(change) => {
+                            history.push("redo".to_string());
+                            Some((pass.doc.replay(&change.inverse).unwrap(), true))
+                        }
+                        None => continue,
+                    },
+                    _ => {
+                        let Some(op) = random_edit(&pass, &mut dice) else {
+                            continue;
+                        };
+                        let described = format!("{op:?}");
+                        let Ok(Some(change)) = pass.doc.submit(op) else {
+                            continue;
+                        };
+                        history.push(described);
+                        redo.clear();
+                        Some((change, true))
+                    }
+                };
+                // Keep the change, or what redoes it, once the pass has it.
+                let (change, forward) = change.unwrap();
+                let kind = change.inverse.live_edit().unwrap();
+                pass.follow(&change);
+                if forward {
+                    pass.applied.push(change);
+                } else {
+                    redo.push(change);
+                }
+                let text = pass.notice();
+                let noticed = text.is_some();
+                let label = format!(
+                    "seed {seed}, routed {routed}, step {step}, after {:#?}",
+                    &history[history.len().saturating_sub(4)..]
+                );
+
+                let sent = pass.sent();
+                let parameters = pass.doc.automation_snapshot().parameters;
+                for (owner, id, channel, value) in &sent.values {
+                    let mut controls = pass.plan.controls.iter();
+                    let control = controls.find(|c| c.channel == *channel).unwrap();
+                    assert_eq!((&control.owner, &control.parameter_id), (owner, id));
+                    let found = parameters.iter().find(|p| p.owner == *owner && p.id == *id);
+                    let found = found.unwrap_or_else(|| panic!("{label}"));
+                    assert_eq!(found.manual.unwrap_or(found.fixed), *value, "{label}");
+                }
+                if let Some(next) = sent.gates {
+                    gates = next;
+                }
+
+                Model::follow(&mut model, &pass.doc, routed);
+                // A structural edit always waits. Another one does when it
+                // changes something that the pass can't sound.
+                let waits = waiting(&model, &pass.doc, routed);
+                let expected = match kind {
+                    LiveEdit::Compiled => true,
+                    // The ordinary pass here takes no route or effect edit,
+                    // and says so for its undo too.
+                    LiveEdit::MixerRouting | LiveEdit::MixerEffects if !routed => true,
+                    _ => !waits.is_subset(&waited),
+                };
+                assert_eq!(
+                    noticed, expected,
+                    "{label}: {text:?} {kind:?} {waited:?} {waits:?}"
+                );
+                waited = waits;
+                let (edges, sends) = edges(&model);
+                let open = open_routes(&model, &edges);
+                let send_gate = |id: &String| {
+                    let at = sends.iter().position(|s| s == id).unwrap();
+                    u8::from(open[model.len() + at])
+                };
+                if routed {
+                    // What was last queued, which is what the engine plays.
+                    let (last, last_rack) = queued.take().unwrap();
+                    let (graph, rack) = match (sent.graph, sent.rack) {
+                        (Some(graph), Some(rack)) => {
+                            if kind == LiveEdit::Compiled {
+                                let before = (last.clone(), last_rack);
+                                let after = (graph.clone(), rack.clone());
+                                assert!(!same_routes(&before, &after), "{label}");
+                                // Only a gate change may end the pass.
+                                assert_eq!(sent.gate, !same_gates(&last, &graph), "{label}");
+                            }
+                            (graph, rack)
+                        }
+                        _ => (last, last_rack),
+                    };
+                    for (i, strip) in graph.strips.iter().enumerate() {
+                        assert_eq!(strip.gate, f64::from(u8::from(open[i])), "{label}: {i}");
+                        if i < 5 {
+                            let to = &model[usize::from(strip.output)].id;
+                            assert_eq!(*to, model[i].output, "{label}: {i}");
+                        }
+                    }
+                    for (send, id) in graph.sends.iter().zip(&sends) {
+                        assert_eq!(send.gate, f64::from(send_gate(id)), "{label}");
+                        let entry = model.iter().flat_map(|s| &s.entries);
+                        let entry = entry.into_iter().find(|e| e.0 == *id).unwrap();
+                        let to = &model[usize::from(send.destination)].id;
+                        assert_eq!(*to, entry.3, "{label}");
+                    }
+                    queued = Some((graph, rack));
+                } else {
+                    for (gate, entry) in bindings.gates.iter().zip(&compiled_entries) {
+                        let strip = order[gate.locator.channel_ordinal];
+                        let expected = match (gate.locator.route, entry) {
+                            ("output", _) => u8::from(open[strip]),
+                            ("send", Some(id)) => send_gate(id),
+                            (_, Some(id)) => {
+                                let channels = pass.doc.mixer_snapshot().channels;
+                                let mut all =
+                                    (channels.iter()).flat_map(|c| c.pre.iter().chain(&c.post));
+                                if let Some(entry) = all.find(|e| e.id == *id) {
+                                    last_on.insert(id.clone(), entry.enabled);
+                                }
+                                u8::from(*last_on.get(id).unwrap_or(&true))
+                            }
+                            _ => unreachable!(),
+                        };
+                        let actual = gates[gate.ordinal];
+                        assert_eq!(actual, expected, "{label}: {:?}", gate.locator);
+                    }
+                }
+            }
+        }
     }
 }

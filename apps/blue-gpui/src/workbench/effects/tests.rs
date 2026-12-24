@@ -2,10 +2,46 @@ use super::Playback;
 use crate::test_support::open_score;
 use blue_data::project::BsbKind;
 use gpui_kit::{
-    self as gpui, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+    self as gpui, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
 
 const STUDY: &str = include_str!("../../../../../rust/fixtures/mixer-insert-study.blue");
+
+#[gpui::test]
+fn an_effect_without_controls_opens_in_a_small_resizable_window(cx: &mut TestAppContext) {
+    let xml = STUDY.replacen(
+        r#"<effectsChain bin="pre"/>"#,
+        r#"<effectsChain bin="pre"><effect><name>Blank</name><enabled>true</enabled><numIns>2</numIns><numOuts>2</numOuts><code>aout1 = ain1</code></effect></effectsChain>"#,
+        1,
+    );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    let target = cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected project");
+        };
+        let document = project.read(cx).history().unwrap().document();
+        let channels = document.mixer_snapshot().channels;
+        let entry = channels
+            .iter()
+            .flat_map(|channel| &channel.pre)
+            .find(|entry| entry.name == "Blank");
+        entry.unwrap().id.clone()
+    });
+    view.update(|window, cx| shell.update(cx, |w, cx| w.open_effect(&target, window, cx)));
+    view.run_until_parked();
+    let handle = cx.read(|cx| shell.read(cx).effects.open[&target].handle);
+    let mut child = VisualTestContext::from_window(handle, cx);
+    child.run_until_parked();
+    assert_eq!(
+        child.update(|window, _| window.viewport_size()),
+        size(px(320.), px(200.))
+    );
+    child.simulate_resize(size(px(500.), px(400.)));
+    assert_eq!(
+        child.update(|window, _| window.viewport_size()),
+        size(px(500.), px(400.))
+    );
+}
 
 #[gpui::test]
 fn same_name_effect_previews_follow_their_owner_and_cancel_when_the_frame_closes(

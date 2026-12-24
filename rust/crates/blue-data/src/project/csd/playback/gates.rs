@@ -5,12 +5,17 @@
 use super::{CompileError, PlaybackParameter};
 use crate::project::{
     Mixer,
+    editing::identity::NodeId,
     mixer::{
         Automation, Channel, Entry,
-        gates::{compute_for_channels, resolve_routes},
+        gates::{compute_for_channels, destination, resolve_routes},
     },
 };
 use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +24,16 @@ pub struct MixerGateBindings {
     pub commit_channel: &'static str,
     pub applied_channel: &'static str,
     pub gates: Vec<MixerGate>,
+    /// The channels the pass compiled, in gate order, as they were then.
+    #[serde(skip)]
+    compiled: Arc<Vec<(&'static str, Channel)>>,
+    /// The document entry behind each effect identity, which is positional.
+    #[serde(skip)]
+    effects: Arc<HashMap<String, NodeId>>,
+    /// Whether each effect and Send was on, and each channel muted, when the
+    /// pass last had it.
+    #[serde(skip)]
+    last_on: Arc<Mutex<HashMap<String, bool>>>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,30 +104,174 @@ pub(in crate::project) fn send_identity(id: &str) -> String {
     format!("send:{id}")
 }
 
-/// The Mixer switches as a running pass hears them: one value per gate of
-/// `compiled`, in order. `None` once the routes no longer match it.
+/// The Mixer as a running pass hears it.
+pub(in crate::project) struct Running {
+    /// One value per gate of the pass. `None` once the routes no longer
+    /// match it.
+    pub values: Option<Vec<u8>>,
+    /// Effects and Sends without code in the pass, each with its settings, so
+    /// that any change to one shows. Master Post effects are left out, since
+    /// the Master chain changes through its own path.
+    pub uncompiled: Vec<String>,
+    /// Level identities of the channels that the pass has.
+    pub heard: HashSet<String>,
+}
+
+/// The entry identity of an effect by its channel's level identity, chain and
+/// position.
+pub(in crate::project) type EntryKeys<'a> = dyn Fn(&str, usize, usize) -> Option<NodeId> + 'a;
+
+impl MixerGateBindings {
+    /// Note which entry each compiled effect is, before any edit moves it.
+    pub(in crate::project) fn bind_entries(&mut self, keys: &EntryKeys<'_>) {
+        let effects = self
+            .gates
+            .iter()
+            .filter(|gate| gate.locator.route == "effect")
+            .filter_map(|gate| {
+                let level = &self.compiled[gate.locator.channel_ordinal].1.ids[0];
+                let tap = usize::from(gate.locator.chain_kind == Some("post"));
+                let key = keys(level, tap, gate.locator.chain_index?)?;
+                Some((gate.locator.entry_identity.clone(), key))
+            })
+            .collect();
+        self.effects = Arc::new(effects);
+    }
+}
+
+/// Find the channels of the pass by their level parameter, which no rename,
+/// renumber or move changes. `holds` rejects a new control that reuses the
+/// identity of one that left.
+///
+/// A `running` pass keeps the effects, Sends and routes it compiled. Each
+/// follows its own entry, or keeps what was last heard once that has gone.
 pub(in crate::project) fn running(
     mixer: &Mixer,
     sounding: &MixerGateBindings,
-) -> Result<Option<Vec<u8>>, CompileError> {
-    let has: std::collections::HashSet<_> = sounding
+    holds: &dyn Fn(&str) -> bool,
+    keys: &EntryKeys<'_>,
+    running: bool,
+) -> Result<Running, CompileError> {
+    let has: HashSet<_> = sounding
         .gates
         .iter()
         .map(|gate| gate.locator.entry_identity.as_str())
         .collect();
-    let channels = ordered_channels(mixer);
+    let current = ordered_channels(mixer);
+    let by_level: HashMap<_, _> = current
+        .iter()
+        .filter(|(_, channel)| holds(&channel.ids[0]))
+        .map(|&(kind, channel)| ((kind, channel.ids[0].as_str()), channel))
+        .collect();
+    let compiled_effects: HashMap<_, _> = (sounding.effects.iter())
+        .map(|(identity, key)| (*key, identity.as_str()))
+        .collect();
+    // What each compiled entry says now, and the entries without code.
+    let mut on = HashMap::new();
+    let mut uncompiled = vec![];
+    for &(kind, channel) in &current {
+        for (tap, chain) in channel.chains.iter().enumerate() {
+            for (index, entry) in chain.iter().enumerate() {
+                match entry {
+                    Entry::Send(send) => {
+                        let identity = send_identity(&send.id);
+                        if !has.contains(identity.as_str()) {
+                            let target = destination(mixer, &send.target);
+                            let level = send.level;
+                            uncompiled
+                                .push(format!("{identity}:{target}:{level}:{}", send.enabled));
+                        }
+                        on.insert(identity, send.enabled);
+                    }
+                    Entry::Effect(fx) => {
+                        let key = keys(&channel.ids[0], tap, index);
+                        match key.and_then(|key| compiled_effects.get(&key)) {
+                            Some(&identity) => {
+                                on.insert(identity.to_owned(), fx.enabled);
+                            }
+                            None if !(fx.code.is_empty() || kind == "master" && tap == 1) => {
+                                uncompiled.push(format!("effect:{key:?}:{}", fx.enabled));
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut last_on = sounding
+        .last_on
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut heard = HashSet::new();
+    // Names and links of instrument channels follow Orchestra edits. The
+    // pass knows them as it compiled them.
+    let restored: Vec<_> = sounding
+        .compiled
+        .iter()
+        .map(|(kind, old)| {
+            let id = old.ids[0].as_str();
+            let now = by_level.get(&(*kind, id)).copied();
+            if let Some(channel) = now {
+                heard.insert(id.to_owned());
+                if !running {
+                    let mut channel = channel.clone();
+                    if *kind == "source" {
+                        channel.name.clone_from(&old.name);
+                        channel.association.clone_from(&old.association);
+                    }
+                    return (*kind, channel);
+                }
+            }
+            let mut next = old.clone();
+            let muted = format!("mute:{id}");
+            match now {
+                Some(channel) => {
+                    last_on.insert(muted, channel.muted);
+                    (next.muted, next.solo) = (channel.muted, channel.solo);
+                }
+                // A channel that left stays as muted as it was. No button is
+                // left to release its Solo, so that no longer counts.
+                None => {
+                    next.muted = *last_on.get(&muted).unwrap_or(&next.muted);
+                    next.solo = false;
+                }
+            }
+            let owner = channel_identity(kind, old);
+            for (chain, tap) in next.chains.iter_mut().zip(["pre", "post"]) {
+                for (index, entry) in chain.iter_mut().enumerate() {
+                    let (identity, enabled) = match entry {
+                        Entry::Send(send) => (send_identity(&send.id), &mut send.enabled),
+                        Entry::Effect(fx) => {
+                            (format!("effect:{owner}:{tap}:{index}"), &mut fx.enabled)
+                        }
+                    };
+                    match on.get(&identity) {
+                        Some(&now) => {
+                            last_on.insert(identity, now);
+                            *enabled = now;
+                        }
+                        None => *enabled = *last_on.get(&identity).unwrap_or(enabled),
+                    }
+                }
+            }
+            (*kind, next)
+        })
+        .collect();
+    drop(last_on);
+    let channels: Vec<_> = restored
+        .iter()
+        .map(|(kind, channel)| (*kind, channel))
+        .collect();
     let compiled = |identity: &str, _| has.contains(identity);
     let next = bindings(&channels, &initial(&channels, &compiled).0, &compiled)?;
-    if next.signature != sounding.signature {
-        return Ok(None);
-    }
-    // Effect switches are no part of the signature, so match them by owner.
-    let next: std::collections::HashMap<_, _> = next
-        .gates
-        .iter()
-        .map(|gate| (gate.locator.entry_identity.as_str(), gate.initial))
-        .collect();
-    Ok(Some(
+    let values = (next.signature == sounding.signature).then(|| {
+        // Effect switches are no part of the signature, so match them by owner.
+        let next: HashMap<_, _> = next
+            .gates
+            .iter()
+            .map(|gate| (gate.locator.entry_identity.as_str(), gate.initial))
+            .collect();
         sounding
             .gates
             .iter()
@@ -121,41 +280,13 @@ pub(in crate::project) fn running(
                     .get(gate.locator.entry_identity.as_str())
                     .unwrap_or(&gate.initial)
             })
-            .collect(),
-    ))
-}
-
-/// Effects and Sends that are on but have no code in the pass. Master Post
-/// effects are left out, since the Master chain changes through its own path.
-pub(in crate::project) fn uncompiled(mixer: &Mixer, sounding: &MixerGateBindings) -> Vec<String> {
-    let has: std::collections::HashSet<_> = sounding
-        .gates
-        .iter()
-        .map(|gate| gate.locator.entry_identity.as_str())
-        .collect();
-    let mut missing = vec![];
-    for (kind, channel) in ordered_channels(mixer) {
-        let owner = channel_identity(kind, channel);
-        for (chain, tap) in channel.chains.iter().zip(["pre", "post"]) {
-            for (index, entry) in chain.iter().enumerate() {
-                let identity = match entry {
-                    Entry::Send(send) if send.enabled => send_identity(&send.id),
-                    Entry::Effect(fx)
-                        if fx.enabled
-                            && !fx.code.is_empty()
-                            && !(kind == "master" && tap == "post") =>
-                    {
-                        format!("effect:{owner}:{tap}:{index}")
-                    }
-                    _ => continue,
-                };
-                if !has.contains(identity.as_str()) {
-                    missing.push(identity);
-                }
-            }
-        }
-    }
-    missing
+            .collect()
+    });
+    Ok(Running {
+        values,
+        uncompiled,
+        heard,
+    })
 }
 
 /// Route gates first, then one gate for each compiled effect.
@@ -322,7 +453,7 @@ fn bindings(
     let ordinals = nodes
         .iter()
         .map(|n| (n.name, n.ordinal))
-        .collect::<std::collections::HashMap<_, _>>();
+        .collect::<HashMap<_, _>>();
     let edges = gates[..routes]
         .iter()
         .map(|gate| {
@@ -362,6 +493,14 @@ fn bindings(
         commit_channel: "gk_blue_mixgate_commit",
         applied_channel: "gk_blue_mixgate_applied",
         gates,
+        compiled: Arc::new(
+            channels
+                .iter()
+                .map(|&(kind, channel)| (kind, channel.clone()))
+                .collect(),
+        ),
+        effects: Default::default(),
+        last_on: Default::default(),
     })
 }
 

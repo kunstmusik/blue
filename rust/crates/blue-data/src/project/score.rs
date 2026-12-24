@@ -503,6 +503,21 @@ impl Score {
             .filter_map(|(_, _, _, id, layer)| Some((id, layer.instrument.as_deref()?)))
     }
 
+    /// Replace the instruments of these Tracks with empty, disabled ones.
+    pub(super) fn clear_track_instruments(&mut self, tracks: &std::collections::HashSet<&str>) {
+        for group in &mut self.groups {
+            if let Group::Tracks { layers, .. } = group {
+                for layer in layers {
+                    if let Some(instrument) = &mut layer.instrument
+                        && layer.id.as_deref().is_some_and(|id| tracks.contains(id))
+                    {
+                        instrument.clear();
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn track_instrument_mut(
         &mut self,
         group: usize,

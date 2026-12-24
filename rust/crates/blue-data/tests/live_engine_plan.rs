@@ -218,10 +218,10 @@ fn same_name_effects_resolve_independent_owner_and_parameter_ids() {
             ],
         },
     );
-    assert_eq!(mixed.inverse.live_edit(), None);
+    assert_eq!(mixed.inverse.live_edit(), Some(LiveEdit::Compiled));
     assert_eq!(
         document.replay(&mixed.inverse).unwrap().inverse.live_edit(),
-        None
+        Some(LiveEdit::Compiled)
     );
     assert_eq!(
         before
@@ -421,7 +421,7 @@ fn distinguishes_linked_audio_gate_changes_from_event_and_routing_changes() {
         .unwrap();
     assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
     let change = mixer(&mut document, MixerEdit::AddSubchannel {});
-    assert_eq!(change.inverse.live_edit(), None);
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
     assert_eq!(
         plan.live_state(&document).unwrap_err(),
         LiveControlError::BindingChanged

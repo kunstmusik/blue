@@ -49,6 +49,16 @@ pub(in crate::project) fn target_name(name: &str) -> &str {
     if name.is_empty() { MASTER } else { name }
 }
 
+/// The identity of the bus that a route names, which no rename changes. A
+/// name that matches no bus stands for itself.
+pub(in crate::project) fn destination<'a>(mixer: &'a Mixer, name: &'a str) -> &'a str {
+    let name = target_name(name);
+    let mut buses = mixer.subs.iter().chain([&mixer.master]);
+    buses
+        .find(|bus| bus.name == name)
+        .map_or(name, |bus| &bus.ids[0])
+}
+
 /// Resolve exact authored destinations in the same order as the playback signature.
 /// Sources and the Master's authored target participate in selection even when
 /// the Csound writer uses different buses or a terminal output.

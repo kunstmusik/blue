@@ -314,6 +314,34 @@ pub(super) fn guard_instrument_aliases(
     )
 }
 
+/// Tracks leave with their own instruments, whose definitions nothing outside
+/// them may still call.
+pub(in crate::project) fn guard_removed_track_opcodes(
+    project: &BlueData,
+    tracks: &HashSet<&str>,
+) -> Result<(), EditError> {
+    let defines = project
+        .score
+        .track_instruments()
+        .any(|(track, instrument)| {
+            tracks.contains(track) && instrument.enabled() && instrument.opcodes.len() != 0
+        });
+    if !defines {
+        return Ok(());
+    }
+    // Emptied instruments keep the positions of the other owners, and their
+    // bodies cannot depend on themselves.
+    let mut remaining = project.clone();
+    remaining.score.clear_track_instruments(tracks);
+    compare_bindings(
+        &remaining,
+        authored_bindings(project, &project.opcodes, None, None),
+        authored_bindings(&remaining, &remaining.opcodes, None, None),
+        None,
+        None,
+    )
+}
+
 pub(in crate::project) fn guard_inserted_instrument_opcodes(
     project: &BlueData,
     slot: usize,
