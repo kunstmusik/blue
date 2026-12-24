@@ -147,6 +147,9 @@ offline work. These modes do not start ZeroMQ and exit after one request:
 # Probe the selected Csound library and print one JSON document.
 ./blue-engine --probe-csound --json [--csound-library /absolute/path]
 
+# Add the opcodes of that library to the probe report.
+./blue-engine --probe-csound --json --opcodes [--csound-library /absolute/path]
+
 # Enumerate modules; add one selected module to query only that backend's devices.
 ./blue-engine --list-io --json [--audio-module pa_bl] [--midi-module portmidi]
 
@@ -156,6 +159,16 @@ offline work. These modes do not start ZeroMQ and exit after one request:
 # Compile and perform an argument-driven Csound workload without a shell.
 ./blue-engine --run-csound -- -n path/to/workload.csd
 ```
+
+`--opcodes` adds an `opcodes` array to the probe report. Each item has `name`,
+`outputs`, `inputs` (Csound type codes, empty when Csound gives none) and
+`deprecated`. There is one item per form, so a name can repeat. The list
+includes deprecated and internal entries, and the opcodes of installed plugins. No performance starts and no device
+opens. If Csound cannot list its opcodes, the report has `opcodesError` instead
+of `opcodes` and the exit code is 65, or 2 if the library did not load.
+`csound-opcodes-v1` is advertised when the loaded library can list opcodes.
+Check for it with the ordinary probe first, because an older engine rejects
+`--opcodes`.
 
 `csound-io-v1`, `csound-utility-v1`, and `csound-performance-v1` are advertised
 in the capabilities report. The application checks those feature names before

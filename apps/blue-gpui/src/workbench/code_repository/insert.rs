@@ -22,8 +22,11 @@ pub(in crate::workbench) struct InsertSnippet {
     selection: Range<usize>,
     text: Rope,
     pub(super) capture: bool,
-    /// Text of a Blue menu row. It replaces the selection without the chooser.
-    pub(super) blue: Option<&'static str>,
+    /// Text of an opcode or Blue row. It replaces the selection without the
+    /// chooser.
+    pub(super) insert: Option<SharedString>,
+    /// The manual page that Open Manual shows.
+    pub(super) manual: Option<SharedString>,
 }
 
 impl InsertSnippet {
@@ -34,7 +37,8 @@ impl InsertSnippet {
             selection: input.read(cx).selected_range(),
             text: input.read(cx).text().clone(),
             capture: false,
-            blue: None,
+            insert: None,
+            manual: None,
         }
     }
 
@@ -138,6 +142,17 @@ pub(super) fn repository_rows(
     ])
 }
 
+/// The insertion and manual rows for an editor's selection and caret.
+pub(super) fn insertion_rows(state: &EditorState, manual_root: &str) -> [blue_menu::Row; 4] {
+    let page = super::opcodes::menu::manual_url(
+        &state.value(),
+        state.selected_range(),
+        state.cursor(),
+        manual_root,
+    );
+    blue_menu::rows(editable(state), page)
+}
+
 /// The Csound code menu.
 pub(in crate::workbench) fn offer(code: CodeInput, input: &Entity<EditorState>) -> CodeInput {
     let input = input.downgrade();
@@ -158,7 +173,10 @@ pub(in crate::workbench) fn offer(code: CodeInput, input: &Entity<EditorState>) 
             let target = InsertSnippet::new(&input, window, cx);
             let editable = editable(state);
             let selected = !target.selection.is_empty();
-            let menu = blue_menu::offer(menu, target, editable).separator();
+            super::opcodes::scan::request(cx);
+            let rows = insertion_rows(input.read(cx), &crate::settings::manual_url(cx));
+            let opcodes = super::opcodes::scan::current(cx);
+            let menu = blue_menu::offer(menu, target, rows, &opcodes);
             let mut menu = default_context_menu(menu, capabilities);
             let in_dialog = window.has_active_dialog(cx);
             if let Some(rows) = repository_rows(editable, selected, in_dialog) {
@@ -184,7 +202,11 @@ pub(in crate::workbench) fn choose(
     if !action.matches(input, window, cx) {
         return;
     }
-    if let Some(text) = action.blue {
+    if let Some(url) = &action.manual {
+        cx.open_url(url);
+        return;
+    }
+    if let Some(text) = action.insert.clone() {
         if current(window, cx) && editable(input.read(cx)) {
             input.update(cx, |state, cx| state.replace(text, window, cx));
         }

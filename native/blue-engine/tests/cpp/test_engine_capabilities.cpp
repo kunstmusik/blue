@@ -83,6 +83,29 @@ int main() {
   loadReport.scoreHostStatus = blue::RuntimeScoreHostStatus::AVAILABLE;
   probeJson = blue::csoundProbeJson(loadReport);
   assert(probeJson.find("\"runtimeScoreHost\":\"available\"") != std::string::npos);
+  // Opcode listing: capability follows the loaded functions, and the ordinary
+  // report never carries a list.
+  assert(json.find("\"csound-opcodes-v1\"") == std::string::npos);
+  assert(probeJson.find("opcodes") == std::string::npos);
+  blue::CsoundLoader::csoundNewOpcodeList =
+      [](blue::csound::CSOUND *, blue::csound::OpcodeListEntry **) -> int32_t { return 0; };
+  assert(blue::engineCapabilitiesJson().find("csound-opcodes-v1") == std::string::npos);
+  blue::CsoundLoader::csoundDisposeOpcodeList =
+      [](blue::csound::CSOUND *, blue::csound::OpcodeListEntry *) {};
+  assert(blue::engineCapabilitiesJson().find("\"csound-opcodes-v1\"") != std::string::npos);
+  blue::CsoundLoader::csoundNewOpcodeList = nullptr;
+  blue::CsoundLoader::csoundDisposeOpcodeList = nullptr;
+  const std::vector<blue::CsoundOpcodeInfo> opcodes = {
+      {"a\"b", "\xc3\xa9\n", "\xff\xed\xa0\x80", true}};
+  const std::string opcodeJson = blue::csoundProbeJson(loadReport, &opcodes);
+  assert(opcodeJson.find(
+             "\"opcodes\":[{\"name\":\"a\\\"b\",\"outputs\":\"\xc3\xa9\\n\","
+             "\"inputs\":\"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\","
+             "\"deprecated\":true}]}") != std::string::npos);
+  const std::string failedJson = blue::csoundProbeJson(loadReport, &opcodes, "no list");
+  assert(failedJson.find("\"opcodesError\":\"no list\"}") != std::string::npos);
+  assert(failedJson.find("\"opcodes\":") == std::string::npos);
+
   blue::CsoundIoReport ioReport;
   ioReport.audioModules.push_back({"module\"name", "audio"});
   ioReport.audioOutputs.push_back({"audio", "output", "module\"name",

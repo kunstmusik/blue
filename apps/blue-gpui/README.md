@@ -145,6 +145,19 @@ folder until the first save. Copy linked assets if you save elsewhere.
 **Revert** discards changes to a saved project after confirmation and
 reloads its current disk contents.
 
+Right-click in a Csound editor and choose **Opcodes** to insert an opcode with
+its argument types, such as `a oscili k, k, j, o`. The letters are Csound's
+type codes, and `...` stands for a long run of one code. Blue asks the engine
+and Csound library in **Settings → Realtime Render** for the list when a Csound
+editor first receives focus. Until that succeeds the menu holds a bundled list
+and inserts the name alone. After a failure Blue asks again when you change one
+of those paths or restart it.
+
+**Open Manual** shows the manual page of the opcode at the caret in your
+browser. It is disabled when Blue knows no page for that word. Set the manual
+address under **Settings → General**. It accepts `https:` and `file:`
+addresses. The default is `https://csound.com/manual`.
+
 Use **Project → Generate CSD to Screen** (Cmd/Ctrl+Shift+G) for the disk profile or **Generate Realtime CSD to Screen** for playback settings. Both open a read-only result. Resolve pending editor drafts when prompted. **Render to Disk and Play** (Shift+F9) starts the Audio Player after a successful render. **Render to Disk and Open** runs the Render and Open Command from **Settings → Disk Render**, or reveals the completed file in the system file manager when none is set.
 
 Use **Project → Generate CSD to File** (Cmd/Ctrl+G) to save the disk CSD.
@@ -1498,6 +1511,16 @@ The app uses the following components.
   [MIT](assets/tree-sitter-csound-MIT.txt), copyright 2025 Pasquale Mainolfi. The editor registers the Rust
   binding's grammar and highlight query. It maps two capture names to Kit
   theme categories. Embedded language injections are disabled.
+
+The [opcode table](assets/csound-opcodes.tsv) holds opcode names, categories and
+page names from the [Csound manual](https://github.com/csound/manual/tree/6f17ce4f9255f0f574f27d5b0ac361d0e3875318)
+(GNU FDL), with its [notice](assets/csound-opcodes-NOTICE.txt). It includes no
+descriptions or syntax. To compare it with a checkout of that revision, run the
+following from the repository root. Add `BLUE_WRITE_OPCODE_TABLE=1` to rewrite it.
+
+```sh
+BLUE_CSOUND_MANUAL_DIR=/path/to/manual node rust/dev.mjs ui-test --bins -- --ignored manual_checkout
+```
 
 The [macOS icon](assets/blue.icns) is a byte-for-byte copy of [Blue’s GPL-3.0-or-later artwork at abe0168c7](https://github.com/kunstmusik/blue/blob/abe0168c7481789f66693c3ff37261da846299a0/packages/blue-app/assets/blue.icns).
 

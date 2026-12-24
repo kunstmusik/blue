@@ -4,6 +4,7 @@
 #include "../csound/CsoundRuntimeServices.h"
 
 #include <string>
+#include <vector>
 
 namespace blue {
 
@@ -46,7 +47,10 @@ constexpr const char* BLUE_ENGINE_LIVE_MIXER_FAILURE_FEATURE = "live-mixer-failu
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_CAPACITY_FEATURE = "live-mixer-capacity-v1";
 
 std::string engineCapabilitiesJson();
-std::string csoundProbeJson(const CsoundLoadReport &report);
+// A non-null opcodes adds the list; a non-empty error replaces it.
+std::string csoundProbeJson(const CsoundLoadReport &report,
+                            const std::vector<CsoundOpcodeInfo> *opcodes = nullptr,
+                            const std::string &opcodesError = "");
 std::string csoundIoJson(const CsoundLoadReport &loadReport,
                          const CsoundIoReport &ioReport,
                          bool ready,

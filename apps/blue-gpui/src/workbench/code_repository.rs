@@ -3,6 +3,7 @@ mod capture;
 mod exchange;
 mod files;
 mod insert;
+mod opcodes;
 mod tree;
 mod view;
 
@@ -27,6 +28,7 @@ use gpui_kit::{
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 
 pub(super) use insert::{InsertSnippet, choose, offer};
+pub(crate) use opcodes::scan::install as install_opcode_scan;
 
 struct Editor {
     insertion: Option<insert::Insertion>,

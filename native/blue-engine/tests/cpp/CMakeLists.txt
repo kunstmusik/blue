@@ -196,6 +196,16 @@ if(UNIX)
         LABELS "integration;requires-csound" SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 
+if(UNIX)
+    add_executable(test_opcode_probe_process test_opcode_probe_process.cpp)
+    set_target_properties(test_opcode_probe_process PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_dependencies(test_opcode_probe_process blue-engine)
+    add_test(NAME OpcodeProbeOptionTests COMMAND test_opcode_probe_process $<TARGET_FILE:blue-engine> options)
+    add_test(NAME OpcodeProbeListingTests COMMAND test_opcode_probe_process $<TARGET_FILE:blue-engine> listing)
+    set_tests_properties(OpcodeProbeListingTests PROPERTIES
+        LABELS "integration;requires-csound" SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()
+
 add_executable(test_engine_capabilities
     test_engine_capabilities.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/Capabilities.cpp

@@ -105,6 +105,7 @@ test(
       [blueX7 + '/LICENSES/MIT.txt', 'Blue-data-MIT.txt'],
       ['apps/blue-gpui/assets/tree-sitter-MIT.txt', 'tree-sitter-MIT.txt'],
       ['apps/blue-gpui/assets/tree-sitter-csound-MIT.txt', 'tree-sitter-csound-MIT.txt'],
+      ['apps/blue-gpui/assets/csound-opcodes-NOTICE.txt', 'Csound-opcodes-NOTICE.txt'],
     ]) {
       assert.deepEqual(
         readFileSync(join(folder, name)),

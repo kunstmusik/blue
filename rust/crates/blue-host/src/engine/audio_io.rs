@@ -1,4 +1,6 @@
 //! Typed Blue Engine startup options and the read-only Csound probe protocol.
+pub mod opcodes;
+
 use super::{EngineError, clear_engine_profiles};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -162,24 +164,12 @@ impl RuntimeQuery {
         }
         let report: RuntimeReport = serde_json::from_slice(bytes)
             .map_err(|_| EngineError::Protocol("invalid Csound report"))?;
-        if report.schema_version != 1 || report.engine.schema_version != 1 {
-            return Err(EngineError::Protocol("unsupported Csound report schema"));
-        }
-        if report.engine.protocol_version != CORE_PROTOCOL {
-            return Err(EngineError::Protocol("unsupported protocol version"));
-        }
+        report.check_versions()?;
         let capability = match self {
             Self::Check => "csound-probe-v1",
             Self::AudioDevices => "csound-io-v1",
         };
-        if !report
-            .engine
-            .features
-            .iter()
-            .any(|feature| feature == capability)
-        {
-            return Err(EngineError::UnsupportedCapability(capability));
-        }
+        report.require(capability)?;
         let mut module_ids = std::collections::HashSet::new();
         let mut device_ids = std::collections::HashSet::new();
         if report
@@ -217,6 +207,24 @@ pub struct RuntimeReport {
 }
 
 impl RuntimeReport {
+    fn check_versions(&self) -> Result<(), EngineError> {
+        if self.schema_version != 1 || self.engine.schema_version != 1 {
+            return Err(EngineError::Protocol("unsupported Csound report schema"));
+        }
+        if self.engine.protocol_version != CORE_PROTOCOL {
+            return Err(EngineError::Protocol("unsupported protocol version"));
+        }
+        Ok(())
+    }
+
+    fn require(&self, capability: &'static str) -> Result<(), EngineError> {
+        if self.engine.features.iter().any(|f| f == capability) {
+            Ok(())
+        } else {
+            Err(EngineError::UnsupportedCapability(capability))
+        }
+    }
+
     pub fn message(&self) -> String {
         let message = self
             .diagnostics

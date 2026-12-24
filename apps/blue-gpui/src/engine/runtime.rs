@@ -2,6 +2,7 @@
 use super::{bundled_executable, output};
 use blue_host::engine::audio_io::{
     MAX_REPORT_BYTES, RealtimeOutput, RuntimeQuery, RuntimeReport, diagnostic,
+    opcodes::{self, Opcode},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -148,6 +149,22 @@ pub(crate) fn inspect(
     })
 }
 
+/// The opcodes of the Csound that the saved engine and library paths select.
+pub(crate) fn list_opcodes(
+    preferences: RuntimePreferences,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<Vec<Opcode>, String> {
+    preferences.validate()?;
+    let (engine, library) = Runtime::capture(preferences).resolve()?;
+    opcodes::list(&engine, library.as_deref(), |mut command, limit| {
+        let (_, stdout, stderr) = collect(&mut command, cancelled, QUERY_TIMEOUT, limit)?;
+        if stdout.is_empty() && !stderr.is_empty() {
+            return Err(diagnostic(&String::from_utf8_lossy(&stderr)));
+        }
+        Ok(stdout)
+    })
+}
+
 fn query(
     kind: RuntimeQuery,
     engine: &Path,
@@ -158,7 +175,8 @@ fn query(
     let mut command = kind
         .command(engine, library, module)
         .map_err(|error| error.to_string())?;
-    let (status, stdout, stderr) = collect(&mut command, cancelled, QUERY_TIMEOUT)?;
+    let (status, stdout, stderr) =
+        collect(&mut command, cancelled, QUERY_TIMEOUT, MAX_REPORT_BYTES)?;
     if stdout.is_empty() && !stderr.is_empty() {
         return Err(diagnostic(&String::from_utf8_lossy(&stderr)));
     }
@@ -204,6 +222,7 @@ fn collect(
     command: &mut Command,
     cancelled: &Arc<AtomicBool>,
     timeout: Duration,
+    limit: usize,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     if cancelled.load(Ordering::Acquire) {
         return Err("Engine check cancelled.".into());
@@ -218,7 +237,7 @@ fn collect(
         let stderr = output::Output::new(stderr, &readers);
         let out_exceeded = exceeded.clone();
         let err_exceeded = exceeded.clone();
-        let stdout = scope.spawn(move || read_stream(stdout, MAX_REPORT_BYTES, &out_exceeded));
+        let stdout = scope.spawn(move || read_stream(stdout, limit, &out_exceeded));
         let stderr = scope.spawn(move || read_stream(stderr, output::LOG_LIMIT, &err_exceeded));
         let result = loop {
             if cancelled.load(Ordering::Acquire) {
@@ -288,6 +307,38 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_may_exceed_the_ordinary_report_limit() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let report = serde_json::json!({
+            "schemaVersion":1,"engine":{"schemaVersion":1,"engineVersion":"0.1.0","protocolVersion":2,
+            "features":["csound-probe-v1","csound-opcodes-v1"]},
+            "csound":{"major":7,"message":"Ready"},"ready":true
+        });
+        let mut listing = report.clone();
+        let opcode =
+            serde_json::json!({"name":"oscili","outputs":"a","inputs":"kk","deprecated":false});
+        listing["opcodes"] = vec![opcode; 5000].into();
+        let listing = listing.to_string();
+        assert!(listing.len() > MAX_REPORT_BYTES);
+        std::fs::write(directory.path().join("report"), report.to_string()).unwrap();
+        std::fs::write(directory.path().join("listing"), listing).unwrap();
+        let engine = directory.path().join("engine");
+        std::fs::write(
+            &engine,
+            "#!/bin/sh\ncd \"${0%/*}\"\ncase \"$*\" in *--opcodes*) exec /bin/cat listing;; esac\nexec /bin/cat report\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let preferences = RuntimePreferences {
+            engine: engine.display().to_string(),
+            ..Default::default()
+        };
+        let listed = list_opcodes(preferences, &Arc::default()).unwrap();
+        assert_eq!(listed.len(), 5000);
+    }
+
+    #[test]
     fn configured_paths_report_missing_engine_and_library_without_launching() {
         let directory = tempfile::tempdir().unwrap();
         let engine = directory.path().join("missing engine");
@@ -311,7 +362,7 @@ mod tests {
         let fake = |source, timeout| {
             let mut cmd = Command::new("/bin/sh");
             cmd.args(["-c", source]);
-            collect(&mut cmd, &token, timeout)
+            collect(&mut cmd, &token, timeout, MAX_REPORT_BYTES)
         };
         let (status, stdout, stderr) =
             fake("printf report; printf diagnostic >&2", QUERY_TIMEOUT).unwrap();

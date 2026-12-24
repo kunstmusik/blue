@@ -15,7 +15,8 @@ use gpui_kit::{
 };
 
 impl Section {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
+        Self::General,
         Self::Project,
         Self::Playback,
         Self::Realtime,
@@ -28,6 +29,7 @@ impl Section {
 
     fn label(self) -> &'static str {
         match self {
+            Self::General => "General",
             Self::Project => "Project Defaults",
             Self::Playback => "Playback",
             Self::Realtime => "Realtime Render",
@@ -41,6 +43,7 @@ impl Section {
 
     fn id(self) -> &'static str {
         match self {
+            Self::General => "settings-general",
             Self::Project => "settings-project",
             Self::Playback => "settings-playback",
             Self::Realtime => "settings-realtime",
@@ -177,6 +180,27 @@ impl Settings {
     fn panel(&self, width: Pixels, window: &Window, cx: &Context<Self>) -> Div {
         let panel = div().flex().flex_col().gap(unit(14.));
         match self.section {
+            Section::General => panel
+                .child(text_field(
+                    "settings-manual-url",
+                    "Csound Manual URL",
+                    &self.manual_url,
+                    400.,
+                ))
+                .child(div().text_color(rgb(palette::MUTED)).child(
+                    "Base URL for Csound 7 manual documentation (https: or local file: URL).",
+                ))
+                .when_some(
+                    super::manual::normalize(&self.saved.manual_url).err(),
+                    |panel, reason| {
+                        panel.child(
+                            div()
+                                .debug_selector(|| "settings-manual-invalid".into())
+                                .text_color(rgb(palette::WARNING))
+                                .child(format!("The saved address is not used. {reason}")),
+                        )
+                    },
+                ),
             Section::Project => panel
                 .child(text_field(
                     "settings-author",

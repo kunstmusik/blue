@@ -1,0 +1,13 @@
+csound-opcodes.tsv: opcode names, categories and manual page names
+
+Source: The Canonical Csound Manual, https://github.com/csound/manual
+Revision: 6f17ce4f9255f0f574f27d5b0ac361d0e3875318, docs/opcodes/*.md
+Terms: the manual is released under the GNU Free Documentation License,
+https://www.gnu.org/licenses/fdl-1.3.html. See docs/intro/copyright-notice.md
+in that repository.
+
+Taken from the manual: for each opcode, its name (from the page heading, the
+page metadata, the file name or the calls in the page's syntax section), the
+page's "category" metadata and the page's file name. These are factual
+identifiers. The table contains no descriptions, syntax lines, argument names
+or examples.

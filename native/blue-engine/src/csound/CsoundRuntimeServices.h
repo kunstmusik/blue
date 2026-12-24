@@ -35,6 +35,13 @@ struct CsoundIoReport {
   std::vector<std::string> diagnostics;
 };
 
+struct CsoundOpcodeInfo {
+  std::string name;
+  std::string outputs;
+  std::string inputs;
+  bool deprecated = false;
+};
+
 using CsoundMessageCallback = std::function<void(const std::string &)>;
 
 using CsoundProgressCallback = void (*)(uint64_t microseconds);
@@ -48,6 +55,11 @@ public:
                       const std::string &midiModule,
                       CsoundIoReport &report,
                       std::string &error);
+
+  // Copies the library's opcode list. Fails rather than returning an empty list.
+  static bool queryOpcodes(csound::CSOUND *csound,
+                           std::vector<CsoundOpcodeInfo> &opcodes,
+                           std::string &error);
 
   static int runUtility(csound::CSOUND *csound,
                         const std::string &utilityName,

@@ -495,7 +495,7 @@ fn choose_blue(
 ) {
     view.update(|window, cx| {
         let mut action = super::InsertSnippet::new(input, window, cx);
-        action.blue = Some(text);
+        action.insert = Some(text.into());
         window.dispatch_action(Box::new(action), cx);
     });
     view.run_until_parked();
@@ -558,7 +558,7 @@ fn a_blue_menu_row_reaches_the_global_score_editor(cx: &mut TestAppContext) {
     // A menu that stayed open while the text changed inserts nothing.
     view.update(|window, cx| {
         let mut action = super::InsertSnippet::new(&input, window, cx);
-        action.blue = Some("<INSTR_ID>");
+        action.insert = Some("<INSTR_ID>".into());
         input.update(cx, |input, cx| input.set_value("newer", window, cx));
         window.dispatch_action(Box::new(action), cx);
     });
@@ -576,7 +576,7 @@ fn a_blue_menu_row_cannot_change_a_read_only_editor(cx: &mut TestAppContext) {
     view.update(|window, cx| {
         input.update(cx, |input, cx| input.set_readonly(true, cx));
         let mut action = super::InsertSnippet::new(&input, window, cx);
-        action.blue = Some("<INSTR_ID>");
+        action.insert = Some("<INSTR_ID>".into());
         window.dispatch_action(Box::new(action), cx);
     });
     view.run_until_parked();
@@ -651,4 +651,109 @@ fn repository_rows_follow_the_editor_and_leave_dialogs_alone() {
     assert_eq!(rows(true, false), [(add, true), (insert, false)]);
     assert_eq!(rows(false, true), [(add, true), (insert, true)]);
     assert!(super::insert::repository_rows(true, true, true).is_none());
+}
+
+#[gpui::test]
+fn an_opcode_row_inserts_its_form_and_open_manual_shows_the_page(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let input = orchestra_source(&mut view, &shell);
+    let original = value(&mut view, &input);
+    choose_blue(&mut view, &input, "a oscili k, k, j, o");
+    assert_eq!(
+        value(&mut view, &input),
+        format!("{}a oscili k, k, j, o{}", &original[..8], &original[10..])
+    );
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(gpui::base::input::Undo), cx);
+    });
+    view.run_until_parked();
+    assert_eq!(value(&mut view, &input), original);
+
+    // The rows follow the caret and whether the editor accepts text.
+    let page = "https://csound.com/manual/opcodes/oscili/";
+    view.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.set_value("aout oscili p4, 440\n  ", window, cx);
+        });
+    });
+    let rows = |view: &mut VisualTestContext, caret: usize, readonly: bool| {
+        view.update(|_, cx| {
+            input.update(cx, |input, cx| {
+                input.set_readonly(readonly, cx);
+                input.set_selected_range(caret..caret, cx);
+                super::insert::insertion_rows(input, "https://csound.com/manual")
+            })
+        })
+    };
+    for (caret, readonly, expected) in [
+        (8, false, Some(page)),
+        (22, false, None),
+        (8, true, Some(page)),
+    ] {
+        assert_eq!(
+            rows(&mut view, caret, readonly),
+            [
+                ("Blue Variables", readonly, None),
+                ("Opcodes", readonly, None),
+                ("Blue Opcodes", readonly, None),
+                ("Open Manual", expected.is_none(), expected.map(Into::into)),
+            ]
+        );
+    }
+
+    // Building the native menu from them succeeds. The test window shows nothing.
+    view.update(|_, cx| input.update(cx, |input, cx| input.set_readonly(false, cx)));
+    let point = view.update(|_, cx| input.read(cx).range_to_bounds(&(0..1)).unwrap().center());
+    view.simulate_mouse_down(point, gpui::MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(point, gpui::MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+
+    // Open Manual works where insertion does not, in a read-only editor.
+    let before = value(&mut view, &input);
+    view.update(|window, cx| {
+        input.update(cx, |input, cx| input.set_readonly(true, cx));
+        let mut action = super::InsertSnippet::new(&input, window, cx);
+        action.manual = Some(page.into());
+        window.dispatch_action(Box::new(action), cx);
+    });
+    view.run_until_parked();
+    assert_eq!(view.opened_url().as_deref(), Some(page));
+    assert_eq!(value(&mut view, &input), before);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH and Csound 7, no audio stream"]
+fn installed_engine_opcodes_fill_the_menu(cx: &mut TestAppContext) {
+    use super::opcodes::menu;
+    use std::time::Instant;
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let input = orchestra_source(&mut view, &shell);
+    let start = Instant::now();
+    let listed =
+        crate::engine::runtime::list_opcodes(Default::default(), &Default::default()).unwrap();
+    println!("listing {} forms: {:?}", listed.len(), start.elapsed());
+    let start = Instant::now();
+    let nodes = menu::scanned(&listed);
+    println!("grouping: {:?}", start.elapsed());
+    view.update(|window, cx| {
+        let target = super::InsertSnippet::new(&input, window, cx);
+        for _ in 0..2 {
+            let start = Instant::now();
+            let native = menu::native(&nodes, &target);
+            println!("native menu rows: {:?}", start.elapsed());
+            assert!(!native.is_empty());
+        }
+    });
+    let text = format!("{nodes:?}");
+    assert!(text.contains("\"a oscili k, k, j, o\""));
+    let mut pending: Vec<_> = nodes.iter().collect();
+    let (mut items, mut longest) = (0, 0);
+    while let Some(node) = pending.pop() {
+        items += 1;
+        match node {
+            menu::Node::Group(_, nodes) => pending.extend(nodes),
+            menu::Node::Insert(label, _) => longest = longest.max(label.len()),
+        }
+    }
+    println!("{items} menu items, longest label {longest} bytes");
 }

@@ -312,3 +312,9 @@ Differences from Electron: a CSD that needs an audio file is refused, while Elec
 No tool gives a script, Java or external-command permission. When a client changes a script, the project's permission for that kind of script ends. No current tool can change one, so this is tested at the point where an edit is published.
 
 Differences from Electron: permission is asked in a prompt instead of stored as Read-write. Electron refuses to render Csound code outside its list of safe opcodes, while GPUI warns and renders what the user's own Render would. An edit during a render does not cancel it. The render publishes the project it started with. Renaming or resizing an Instance is refused. Undo names do not include the instrument. Validation errors leave out the schema reason. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#mcp-permission-prompt-and-settings).
+
+## Csound opcode listing
+
+`blue-engine --probe-csound --json --opcodes` lists the opcodes of the installed Csound with their output and input types and deprecated flag. The capability is `csound-opcodes-v1`, and the probe without `--opcodes` is unchanged. The engine starts no performance and opens no device. With Csound 7.1.0 the listing has 1,841 names, takes 0.04 s and is 207 KB. Its 1,633 names that are not deprecated are the same as those of `csound -z1`.
+
+Rust checks the capability first, so an older engine never receives the new option. A missing engine or Csound, a time-out, malformed output or a report over the size limit leaves the bundled table in use. Tests cover each case, including a listing larger than the ordinary probe limit. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#csound-opcode-menu-and-manual).

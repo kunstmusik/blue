@@ -124,6 +124,58 @@ std::string diagnosticsArray(const CsoundIoReport &report,
   return json + "]";
 }
 
+// Plugin opcodes supply their own bytes. Replace anything that is not UTF-8.
+std::string validUtf8(const std::string &value) {
+  std::string result;
+  result.reserve(value.size());
+  for (size_t index = 0; index < value.size();) {
+    const auto lead = static_cast<unsigned char>(value[index]);
+    const size_t length = lead < 0x80 ? 1
+                          : lead >= 0xc2 && lead <= 0xdf ? 2
+                          : lead >= 0xe0 && lead <= 0xef ? 3
+                          : lead >= 0xf0 && lead <= 0xf4 ? 4
+                                                         : 0;
+    bool valid = length != 0 && index + length <= value.size();
+    for (size_t offset = 1; valid && offset < length; ++offset) {
+      const auto byte = static_cast<unsigned char>(value[index + offset]);
+      // The first continuation byte excludes overlong forms and surrogates.
+      const unsigned char low = offset == 1 && lead == 0xe0   ? 0xa0
+                                : offset == 1 && lead == 0xf0 ? 0x90
+                                                              : 0x80;
+      const unsigned char high = offset == 1 && lead == 0xed   ? 0x9f
+                                 : offset == 1 && lead == 0xf4 ? 0x8f
+                                                               : 0xbf;
+      valid = byte >= low && byte <= high;
+    }
+    if (valid) {
+      result.append(value, index, length);
+      index += length;
+    } else {
+      result += "\xef\xbf\xbd";
+      ++index;
+    }
+  }
+  return result;
+}
+
+std::string opcodeArray(const std::vector<CsoundOpcodeInfo> &values) {
+  const auto quoted = [](const std::string &value) {
+    return "\"" + escapeJson(validUtf8(value)) + "\"";
+  };
+  std::string json = "[";
+  for (size_t index = 0; index < values.size(); ++index) {
+    if (index > 0) {
+      json += ",";
+    }
+    const auto &opcode = values[index];
+    json += "{\"name\":" + quoted(opcode.name) +
+            ",\"outputs\":" + quoted(opcode.outputs) +
+            ",\"inputs\":" + quoted(opcode.inputs) +
+            ",\"deprecated\":" + (opcode.deprecated ? "true" : "false") + "}";
+  }
+  return json + "]";
+}
+
 std::string versionNumberOrNull(int value, bool hasVersion) {
   return hasVersion ? std::to_string(value) : "null";
 }
@@ -139,6 +191,8 @@ std::string engineCapabilitiesJson() {
          "\"automation-v1\",\"automation-decimal-v1\",\"owner-liveness-v1\",\"csound-probe-v1\","
          "\"csound-io-v1\",\"csound-utility-v1\",\"csound-performance-v1\","
          "\"csound-confined-render-v5\",\"qualified-ordinary-start-v1\"," +
+         (CsoundLoader::csoundNewOpcodeList && CsoundLoader::csoundDisposeOpcodeList
+              ? std::string("\"csound-opcodes-v1\",") : "") +
          (CsoundLoader::csoundErrCnt && canObserveOrdinaryScoreSubmission()
               ? std::string("\"ordinary-terminal-v1\",") : "") +
          (CsoundLoader::csoundGet0dBFS && CsoundLoader::csoundGetChannels
@@ -177,7 +231,9 @@ std::string engineCapabilitiesJson() {
               ? ",\"" + std::string(BLUE_ENGINE_LIVE_MIXER_INSTR_FEATURE) + "\"" : "") + "]}";
 }
 
-std::string csoundProbeJson(const CsoundLoadReport &report) {
+std::string csoundProbeJson(const CsoundLoadReport &report,
+                            const std::vector<CsoundOpcodeInfo> *opcodes,
+                            const std::string &opcodesError) {
   const bool hasVersion = report.versionRaw != 0;
   std::string json =
       "{\"schemaVersion\":1,\"engine\":" + engineCapabilitiesJson() +
@@ -198,6 +254,11 @@ std::string csoundProbeJson(const CsoundLoadReport &report) {
   json += ",\"message\":\"" + escapeJson(report.message) + "\"}";
   json += ",\"ready\":";
   json += report.ready() ? "true" : "false";
+  if (!opcodesError.empty()) {
+    json += ",\"opcodesError\":\"" + escapeJson(validUtf8(opcodesError)) + "\"";
+  } else if (opcodes) {
+    json += ",\"opcodes\":" + opcodeArray(*opcodes);
+  }
   return json + "}";
 }
 

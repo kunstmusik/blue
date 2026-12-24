@@ -1,6 +1,6 @@
 //! Blue variable and Blue opcode insertion. Grouping, order and text follow
 //! Electron's csound-editor-menu.ts.
-use super::InsertSnippet;
+use super::{super::opcodes::menu::Node, InsertSnippet};
 use gpui_kit::component::native_menu::NativeMenu;
 
 /// Each row is its label and the inserted text.
@@ -38,21 +38,54 @@ pub(super) fn groups(editable: bool) -> [Group; 2] {
     })
 }
 
-pub(super) fn offer(mut menu: NativeMenu, target: InsertSnippet, editable: bool) -> NativeMenu {
-    for group in groups(editable) {
-        menu = if group.disabled {
-            menu.menu_with_disabled(group.label, true, Box::new(target.clone()))
-        } else {
-            let rows = group
+/// A row's label, whether it is disabled and the manual page it opens.
+pub(super) type Row = (&'static str, bool, Option<String>);
+
+const OPCODES_LABEL: &str = "Opcodes";
+const MANUAL_LABEL: &str = "Open Manual";
+
+/// The rows before Cut. The opcodes sit between the two Blue groups. Open
+/// Manual needs a page at the caret, also in a read-only editor.
+pub(super) fn rows(editable: bool, page: Option<String>) -> [Row; 4] {
+    let [variables, blue] = groups(editable).map(|group| (group.label, group.disabled, None));
+    [
+        variables,
+        (OPCODES_LABEL, !editable, None),
+        blue,
+        (MANUAL_LABEL, page.is_none(), page),
+    ]
+}
+
+/// Adds `rows` with their submenus to `menu`.
+pub(super) fn offer(
+    mut menu: NativeMenu,
+    target: InsertSnippet,
+    rows: [Row; 4],
+    opcodes: &[Node],
+) -> NativeMenu {
+    for (label, disabled, page) in rows {
+        if label == MANUAL_LABEL {
+            let mut manual = target.clone();
+            manual.manual = page.map(Into::into);
+            menu = menu
+                .separator()
+                .menu_with_disabled(label, disabled, Box::new(manual));
+        } else if disabled {
+            menu = menu.menu_with_disabled(label, true, Box::new(target.clone()));
+        } else if label == OPCODES_LABEL {
+            let submenu = super::super::opcodes::menu::native(opcodes, &target);
+            menu = menu.submenu(label, submenu);
+        } else if let Some(group) = groups(true).into_iter().find(|g| g.label == label) {
+            let submenu = group
                 .rows
                 .iter()
                 .fold(NativeMenu::new(), |menu, &(row, text)| {
                     let mut insert = target.clone();
-                    insert.blue = Some(text);
+                    insert.insert = Some(text.into());
                     menu.menu(row, Box::new(insert))
                 });
-            menu.submenu(group.label, rows)
-        };
+            menu = menu.submenu(label, submenu);
+        }
     }
     menu
 }
@@ -62,27 +95,30 @@ mod tests {
     use super::{OPCODES, VARIABLES, groups};
 
     #[test]
-    fn rows_match_the_live_electron_menu() {
-        let electron = include_str!(
-            "../../../../../../packages/blue-app/src/renderer/components/workbench/panels/editors/csound-editor-menu.ts"
-        );
-        let values = |field: &str| {
-            electron
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix(field)?.strip_suffix("',"))
-                .filter_map(|line| line.strip_prefix(": '"))
-                .collect::<Vec<_>>()
-        };
-        // The first eight definitions are the two Blue groups.
-        let rows: Vec<_> = VARIABLES.iter().chain(OPCODES).collect();
-        assert_eq!(
-            values("insertText"),
-            rows.iter().map(|row| row.1).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            values("label")[..rows.len()],
-            rows.iter().map(|row| row.0).collect::<Vec<_>>()
-        );
+    fn blue_groups_keep_their_labels_order_and_rows() {
+        let labels = [
+            "<TOTAL_DUR>",
+            "<RENDER_START>",
+            "<PROCESSING_START>",
+            "<INSTR_ID>",
+            "<INSTR_NAME>",
+            "blueMixerOut",
+            "blueMixerOut (subchannel)",
+            "blueMixerIn",
+        ];
+        let texts = [
+            "<TOTAL_DUR>",
+            "<RENDER_START>",
+            "<PROCESSING_START>",
+            "<INSTR_ID>",
+            "<INSTR_NAME>",
+            "blueMixerOut asig1 [, asig2...]",
+            "blueMixerOut \"subchannelName\", asig1 ,asig2 [, asig3...]",
+            "asig1 [, asig2...] blueMixerIn",
+        ];
+        let rows: Vec<_> = VARIABLES.iter().chain(OPCODES).copied().collect();
+        assert_eq!(rows.iter().map(|row| row.0).collect::<Vec<_>>(), labels);
+        assert_eq!(rows.iter().map(|row| row.1).collect::<Vec<_>>(), texts);
         for editable in [true, false] {
             let groups = groups(editable);
             assert_eq!(

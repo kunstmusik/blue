@@ -448,3 +448,77 @@ fn the_java_helper_is_explained_above_its_field_and_chosen_beside_it(cx: &mut Te
     assert!(choose.left() >= field.right());
     assert!(choose.top() < field.bottom() && choose.bottom() > field.top());
 }
+
+#[gpui::test]
+fn the_manual_address_is_saved_only_when_valid(cx: &mut TestAppContext) {
+    use super::{manual::DEFAULT_MANUAL_URL, manual_url};
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    click(&mut view, "settings-general");
+    assert!(view.debug_bounds("settings-manual-url").is_some());
+
+    let enter = |text: &str, view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            let field = settings.read(cx).manual_url.clone();
+            field.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
+            settings.update(cx, |_, cx| cx.notify());
+        });
+        view.run_until_parked();
+    };
+    enter("http://example.com/manual", &mut view);
+    click(&mut view, "settings-apply");
+    cx.read(|cx| {
+        let error = settings.read(cx).error.clone().unwrap();
+        assert!(error.contains("https: or file:"), "{error}");
+        assert_eq!(manual_url(cx), DEFAULT_MANUAL_URL);
+    });
+    assert!(!path.exists());
+
+    enter("file:///opt/manual/", &mut view);
+    click(&mut view, "settings-apply");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    cx.read(|cx| assert_eq!(manual_url(cx), "file:///opt/manual"));
+    view.update(|_, cx| {
+        assert_eq!(
+            settings.read(cx).manual_url.read(cx).value().as_ref(),
+            "file:///opt/manual"
+        );
+    });
+
+    click(&mut view, "settings-reset");
+    click(&mut view, "settings-apply");
+    cx.read(|cx| assert_eq!(manual_url(cx), DEFAULT_MANUAL_URL));
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("manual_url")
+    );
+}
+
+#[gpui::test]
+fn an_invalid_saved_manual_address_is_reported_on_the_general_page(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| {
+        super::store::install_at(path.clone(), cx);
+        super::store::save_control(|d| d.manual_url = "https://example.com/m".into(), cx).unwrap();
+    });
+    // Only an edit on disk can leave an invalid address.
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("https://example.com/m", "http://example.com/m"),
+    )
+    .unwrap();
+    cx.update(|cx| super::store::install_at(path, cx));
+    let (mut view, _) = open(cx);
+    click(&mut view, "settings-general");
+    assert!(view.debug_bounds("settings-manual-invalid").is_some());
+    click(&mut view, "settings-reset");
+    click(&mut view, "settings-apply");
+    assert!(view.debug_bounds("settings-manual-invalid").is_none());
+}

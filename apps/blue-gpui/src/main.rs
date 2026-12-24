@@ -618,6 +618,7 @@ fn main() -> std::io::Result<()> {
             zoom::install(cx, Some(zoom::preferences::Preferences::open()));
             recents::install(cx);
             settings::install(cx);
+            workbench::install_opcode_scan(cx);
             workbench::preferences::install(cx);
             controls::start_saved(cx);
             cx.on_window_closed(|cx, _| {

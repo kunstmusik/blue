@@ -1,6 +1,9 @@
 //! Preferences are published once per Apply. The clean seed is built independently
 //! of every open document and never contributes entries to project history.
-use super::MidiPreferences;
+use super::{
+    MidiPreferences,
+    manual::{self, DEFAULT_MANUAL_URL},
+};
 use crate::{
     atomic_file,
     engine::{offline::command::DiskOutput, runtime::RuntimePreferences},
@@ -93,6 +96,11 @@ pub(crate) struct Defaults {
     pub osc: Control,
     #[serde(default, skip_serializing_if = "is_default")]
     pub mcp: Control,
+    #[serde(
+        default = "default_manual_url",
+        skip_serializing_if = "is_default_manual_url"
+    )]
+    pub manual_url: String,
 }
 
 /// The saved state of a local control service. It never holds the access key.
@@ -128,6 +136,14 @@ fn is_default(control: &Control) -> bool {
     *control == Control::default()
 }
 
+fn default_manual_url() -> String {
+    DEFAULT_MANUAL_URL.into()
+}
+
+fn is_default_manual_url(url: &String) -> bool {
+    url == DEFAULT_MANUAL_URL
+}
+
 const fn follow_on_start_default() -> bool {
     true
 }
@@ -148,6 +164,7 @@ impl Default for Defaults {
             java_helper: String::new(),
             osc: Control::default(),
             mcp: Control::default(),
+            manual_url: default_manual_url(),
         }
     }
 }
@@ -266,6 +283,11 @@ impl Store {
         if !defaults.java_helper.is_empty() && !Path::new(&defaults.java_helper).is_absolute() {
             return Err("Choose the Java helper with its full path.".into());
         }
+        let mut defaults = defaults.clone();
+        // A value edited on disk must not block saving the other settings.
+        if defaults.manual_url != self.defaults.manual_url {
+            defaults.manual_url = manual::normalize(&defaults.manual_url)?;
+        }
         let bytes = serde_json::to_vec_pretty(&File {
             version: 1,
             defaults: defaults.clone(),
@@ -289,7 +311,7 @@ impl Store {
         }
         .map_err(|e| e.to_string())?;
         self.bytes = Some(bytes);
-        self.defaults = defaults.clone();
+        self.defaults = defaults;
         self.unpublished = false;
         Ok(())
     }
@@ -341,6 +363,11 @@ pub(crate) fn runtime_preferences(cx: &App) -> RuntimePreferences {
     cx.try_global::<Store>()
         .map(|s| s.defaults.runtime.clone())
         .unwrap_or_default()
+}
+
+pub(crate) fn manual_url(cx: &App) -> String {
+    cx.try_global::<Store>()
+        .map_or_else(default_manual_url, |s| s.defaults.manual_url.clone())
 }
 
 pub(crate) fn midi_preferences(cx: &App) -> MidiPreferences {

@@ -238,6 +238,46 @@ void CsoundRuntimeServices::drainMessages(csound::CSOUND *csound,
   }
 }
 
+bool CsoundRuntimeServices::queryOpcodes(
+    csound::CSOUND *csound, std::vector<CsoundOpcodeInfo> &opcodes,
+    std::string &error) {
+  opcodes.clear();
+  if (!csound || !CsoundLoader::csoundNewOpcodeList ||
+      !CsoundLoader::csoundDisposeOpcodeList) {
+    error = "Csound opcode listing symbols are unavailable";
+    return false;
+  }
+
+  // Csound loads plugin opcodes on first need, and listing alone is not one.
+  // Asking for a module loads them.
+  if (CsoundLoader::csoundGetModule) {
+    char *name = nullptr;
+    char *type = nullptr;
+    CsoundLoader::csoundGetModule(csound, 0, &name, &type);
+  }
+
+  csound::OpcodeListEntry *entries = nullptr;
+  const auto length = CsoundLoader::csoundNewOpcodeList(csound, &entries);
+  bool complete = length > 0 && entries;
+  for (int32_t index = 0; complete && index < length; ++index) {
+    const auto &entry = entries[index];
+    if (!entry.name) {
+      complete = false;
+      break;
+    }
+    opcodes.push_back({entry.name, entry.outputs ? entry.outputs : "",
+                       entry.inputs ? entry.inputs : "", entry.deprecated != 0});
+  }
+  if (entries) {
+    CsoundLoader::csoundDisposeOpcodeList(csound, entries);
+  }
+  if (!complete) {
+    opcodes.clear();
+    error = "Csound could not list its opcodes";
+  }
+  return complete;
+}
+
 int CsoundRuntimeServices::runUtility(
     csound::CSOUND *csound, const std::string &utilityName,
     const std::vector<std::string> &arguments,

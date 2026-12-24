@@ -1,6 +1,7 @@
 //! The application settings frame owns the defaults draft until Apply succeeds.
 mod controls;
 mod disk;
+mod manual;
 mod midi;
 mod realtime;
 mod scripts;
@@ -10,11 +11,12 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use manual::page_url as manual_page_url;
 pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
 pub(crate) use store::folder;
 pub(crate) use store::{
-    Control, Defaults, SavedKey, current, follow_preferences, install, midi_preferences,
-    observe_follow, observe_midi, runtime_preferences, save_control, save_follow,
+    Control, Defaults, SavedKey, current, follow_preferences, install, manual_url,
+    midi_preferences, observe_follow, observe_midi, runtime_preferences, save_control, save_follow,
 };
 #[cfg(test)]
 pub(crate) use store::{install_at, install_disk_output};
@@ -130,6 +132,7 @@ pub(crate) fn request_close(root: AnyView, window: &mut Window, cx: &mut App) {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Section {
+    General,
     #[default]
     Project,
     Playback,
@@ -206,6 +209,7 @@ struct Settings {
     section: Section,
     focus: FocusHandle,
     saved: Defaults,
+    manual_url: Entity<InputState>,
     author: Entity<InputState>,
     mixer: bool,
     follow: bool,
@@ -227,6 +231,11 @@ struct Settings {
 impl Settings {
     fn new(saved: Defaults, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let author = input(&saved.author, window, cx);
+        let manual_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(manual::DEFAULT_MANUAL_URL)
+                .default_value(saved.manual_url.clone())
+        });
         let realtime = AudioFields::new(&saved.realtime, window, cx);
         let disk = AudioFields::new(&saved.disk, window, cx);
         let output = DiskFields::new(&saved.disk_output, window, cx);
@@ -234,7 +243,7 @@ impl Settings {
         let runtime = RuntimeFields::new(&saved.runtime, window, cx);
         let midi = MidiFields::new(&saved.midi);
         let java_helper = input(&saved.java_helper, window, cx);
-        let mut inputs: Vec<_> = [&author, &java_helper]
+        let mut inputs: Vec<_> = [&author, &java_helper, &manual_url]
             .into_iter()
             .chain(realtime.inputs())
             .chain(disk.inputs())
@@ -300,6 +309,7 @@ impl Settings {
             runtime,
             midi,
             midi_import_sound_object: saved.midi_import_sound_object,
+            manual_url,
             controls,
             saved,
             error: None,
@@ -324,6 +334,7 @@ impl Settings {
             // Control services apply at once, outside this draft.
             osc: self.saved.osc,
             mcp: self.saved.mcp,
+            manual_url: self.manual_url.read(cx).value().to_string(),
         }
     }
 
@@ -351,7 +362,7 @@ impl Settings {
     }
 
     fn composing(&self, cx: &App) -> bool {
-        [&self.author, &self.java_helper]
+        [&self.author, &self.java_helper, &self.manual_url]
             .into_iter()
             .chain(self.realtime.inputs())
             .chain(self.disk.inputs())
@@ -368,6 +379,9 @@ impl Settings {
     fn reset_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let defaults = Defaults::default();
         match self.section {
+            Section::General => {
+                reset_input(&self.manual_url, &defaults.manual_url, window, cx);
+            }
             Section::Project => {
                 reset_input(&self.author, &defaults.author, window, cx);
                 self.mixer = defaults.mixer;
@@ -408,6 +422,7 @@ impl Settings {
         self.midi.reset(&self.saved.midi);
         self.midi_import_sound_object = self.saved.midi_import_sound_object;
         reset_input(&self.java_helper, &self.saved.java_helper, window, cx);
+        reset_input(&self.manual_url, &self.saved.manual_url, window, cx);
         self.changed(cx);
     }
 

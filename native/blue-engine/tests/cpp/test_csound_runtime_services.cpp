@@ -282,6 +282,61 @@ bool checkMeterRequests() {
   return requestFailures == 0;
 }
 
+char opcodeName[] = "oscili";
+char opcodeOutputs[] = "a";
+char opcodeInputs[] = "kkjo";
+int32_t opcodeCountOverride = 0;
+int opcodeDisposals = 0;
+blue::csound::OpcodeListEntry opcodeEntries[2];
+
+int opcodeModuleQueries = 0;
+
+int32_t queryOpcodeModule(blue::csound::CSOUND *, int32_t, char **, char **) {
+  ++opcodeModuleQueries;
+  return -1;
+}
+
+int32_t newOpcodeList(blue::csound::CSOUND *,
+                      blue::csound::OpcodeListEntry **list) {
+  assert(opcodeModuleQueries > 0); // Plugins load before the list is taken.
+  if (opcodeCountOverride < 0) return opcodeCountOverride;
+  opcodeEntries[0] = {opcodeName, opcodeOutputs, opcodeInputs, 0, 0};
+  opcodeEntries[1] = {opcodeName, nullptr, nullptr, 0, 1};
+  *list = opcodeEntries;
+  return 2;
+}
+
+void disposeOpcodeList(blue::csound::CSOUND *,
+                       blue::csound::OpcodeListEntry *) {
+  ++opcodeDisposals;
+}
+
+void testOpcodeListing(blue::csound::CSOUND *csound) {
+  std::vector<blue::CsoundOpcodeInfo> opcodes;
+  std::string error;
+  const auto previousGetModule = blue::CsoundLoader::csoundGetModule;
+  blue::CsoundLoader::csoundGetModule = queryOpcodeModule;
+  blue::CsoundLoader::csoundNewOpcodeList = newOpcodeList;
+  blue::CsoundLoader::csoundDisposeOpcodeList = nullptr;
+  assert(!blue::CsoundRuntimeServices::queryOpcodes(csound, opcodes, error));
+  assert(error == "Csound opcode listing symbols are unavailable");
+  blue::CsoundLoader::csoundDisposeOpcodeList = disposeOpcodeList;
+
+  assert(blue::CsoundRuntimeServices::queryOpcodes(csound, opcodes, error));
+  assert(opcodeDisposals == 1 && opcodes.size() == 2);
+  assert(opcodes[0].name == "oscili" && opcodes[0].outputs == "a" &&
+         opcodes[0].inputs == "kkjo" && !opcodes[0].deprecated);
+  assert(opcodes[1].outputs.empty() && opcodes[1].inputs.empty() &&
+         opcodes[1].deprecated);
+
+  opcodeCountOverride = -1;
+  assert(!blue::CsoundRuntimeServices::queryOpcodes(csound, opcodes, error));
+  assert(opcodes.empty() && error == "Csound could not list its opcodes");
+  blue::CsoundLoader::csoundNewOpcodeList = nullptr;
+  blue::CsoundLoader::csoundDisposeOpcodeList = nullptr;
+  blue::CsoundLoader::csoundGetModule = previousGetModule;
+}
+
 } // namespace
 
 int main() {
@@ -399,6 +454,8 @@ int main() {
   blue::CsoundRuntimeServices::drainMessages(
       csound, [&output](const std::string &value) { output += value; });
   assert(output == "line 1\nline 2\nline 3\n");
+
+  testOpcodeListing(csound);
 
   // A caller may intentionally suppress diagnostics, but the Csound queue
   // must still be consumed so message-heavy offline work cannot retain an

@@ -42,6 +42,7 @@ mod audio_player;
 mod blue_live;
 mod bsb;
 mod code_repository;
+pub(crate) use code_repository::install_opcode_scan;
 mod console;
 mod control_actions;
 mod control_summary;

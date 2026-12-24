@@ -8,7 +8,7 @@ Electron reads a fixed catalog from `@kunstmusik/codemirror-lang-csound` 1.0.4. 
 
 ### Ask the installed Csound
 
-`blue-engine --probe-csound --json --opcodes` adds an `opcodes` array to the probe report. Each item holds the name, output types, input types and deprecated flag. The engine creates one Csound instance, copies the list, disposes the list and destroys the instance. It starts no performance and opens no device. The capability `csound-opcodes-v1` is reported when both library functions are available. The existing probe output without `--opcodes` stays the same.
+`blue-engine --probe-csound --json --opcodes` adds an `opcodes` array to the probe report. Each item holds the name, output types, input types and deprecated flag. The engine creates one Csound instance, loads Csound's plugins, copies the list, disposes the list and destroys the instance. It starts no performance and opens no device. Csound loads plugins only when something needs them, so a list taken from a new instance misses plugin opcodes. The full list has 1,841 names, including deprecated ones that `csound -z1` hides. The capability `csound-opcodes-v1` is reported when both library functions are available. The existing probe output without `--opcodes` stays the same.
 
 Rust checks the capability first through the ordinary probe, because an older engine rejects the new option. The report has its own size limit. Blue uses the engine and library paths from Program Settings, the same as the runtime check.
 
@@ -31,13 +31,16 @@ The bundled table holds the opcode name, category and manual page name from the 
 - The scan decides which opcodes appear. The table decides the group. Names missing from the table appear under Other.
 - Until a scan succeeds, or when it fails, the menu shows the names in the table and inserts the name alone.
 - Groups follow the category path and sort alphabetically, as in Electron.
-- Deprecated opcodes and internal names that are not valid Csound identifiers are left out.
+- Deprecated opcodes stay when the manual documents them and the table therefore has them, such as `outs`. A deprecated name is left out when a current name differs from it only in case or `_`, such as `ATSadd` beside `atsadd`. Other deprecated names and names that are not valid Csound identifiers are left out.
 - An opcode with one form inserts it directly. An opcode with several forms opens a submenu of its forms.
-- A form is written as output types, name and input types, separated by commas, such as `a oscili k, k, j, o`. Csound's own type codes are kept. Electron inserts a syntax line with argument names, which is manual text.
+- A form is written as output types, name and input types, separated by commas, such as `a oscili k, k, j, o`. Csound's own type codes are kept. Electron inserts a syntax line with argument names, which is manual text. A run of more than eight identical codes is written as `i, i, ...`, because opcodes such as `slider64` otherwise give rows with hundreds of codes.
+- Other holds several hundred names, so more than 40 of them are split into submenus by first letter. Table groups stay flat, as in Electron.
+- The fallback leaves out table names that are syntax or page titles, such as `if`, `sr` and `chn`.
+- Opcodes appears in every editor that offers the Blue insertion menus. Electron omits it in the Global Score editor.
 
 ### Open Manual
 
-The caret lookup ignores case, as in Electron. The address is the manual root and a page name from the table. Editor text cannot form an address. The setting defaults to `https://csound.com/manual` and follows Electron's rules: an absolute `https:` or `file:` address without credentials, query or fragment. An invalid address is refused with a reason.
+The caret lookup ignores case, as in Electron. The address is the manual root and a page name from the table. Editor text cannot form an address. The setting defaults to `https://csound.com/manual` and follows Electron's rules: an absolute `https:` or `file:` address without credentials, query or fragment. An invalid address is refused with a reason. The setting is on a **General** page, as in Electron. Electron has no shortcut for Open Manual, so GPUI adds none. A `file:` address opens `opcodes/<page>/index.html`.
 
 Blue opens the page in the system browser. Electron first asks the server whether the page exists. GPUI leaves this out, because the browser already reports a missing page and Blue would otherwise make its own network request.
 

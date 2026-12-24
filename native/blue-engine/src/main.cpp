@@ -139,12 +139,40 @@ int runOneShot(OneShotMode mode, const std::string &csoundLibraryPath,
                const std::string &utilityName,
                const std::string &audioModule,
                const std::string &midiModule,
-               const std::vector<std::string> &arguments) {
+               const std::vector<std::string> &arguments,
+               bool listOpcodes = false) {
   auto meters = mode == OneShotMode::RUN_CSOUND
                     ? blue::OneShotMeters::prepare(std::getenv("BLUE_ENGINE_METER_REQUEST"))
                     : nullptr;
   blue::CsoundLoader::unload();
   const bool loaded = blue::CsoundLoader::load(csoundLibraryPath);
+
+  if (mode == OneShotMode::PROBE && listOpcodes) {
+    std::vector<blue::CsoundOpcodeInfo> opcodes;
+    std::string error;
+    std::string json;
+    bool queryOk = false;
+    {
+      StdoutSilencer silence;
+      if (!loaded || !blue::CsoundLoader::initialize()) {
+        error = blue::CsoundLoader::getReport().message;
+      } else if (auto *csound =
+                     blue::CsoundLoader::csoundCreate(nullptr, nullptr)) {
+        blue::CsoundLoader::csoundCreateMessageBuffer(csound, 0);
+        queryOk = blue::CsoundRuntimeServices::queryOpcodes(csound, opcodes, error);
+        blue::CsoundLoader::csoundReset(csound);
+        blue::CsoundLoader::csoundDestroyMessageBuffer(csound);
+        blue::CsoundLoader::csoundDestroy(csound);
+      } else {
+        error = "Failed to create Csound instance";
+      }
+      // Capabilities read the loaded functions, so build the report first.
+      json = blue::csoundProbeJson(blue::CsoundLoader::getReport(), &opcodes, error);
+      blue::CsoundLoader::unload();
+    }
+    std::printf("%s\n", json.c_str());
+    return queryOk ? 0 : (loaded ? 65 : 2);
+  }
 
   if (mode == OneShotMode::PROBE) {
     std::printf("%s\n",
@@ -242,6 +270,7 @@ void printUsage(const char *progname) {
   std::printf("  --disable-thread-priority-elevation  Disable perform-thread priority elevation\n");
   std::printf("  --owner-pid <pid>  Owner process PID to monitor for lifetime\n");
   std::printf("  --probe-csound --json  Print one compatibility report and exit\n");
+  std::printf("  --opcodes       Add the Csound opcode list to --probe-csound\n");
   std::printf("  --list-io --json  List Csound modules and selected devices\n");
   std::printf("  --run-utility <name> -- [args...]  Run a Csound utility\n");
   std::printf("  --run-csound -- [args...]  Run an offline Csound performance\n");
@@ -267,6 +296,7 @@ int main(int argc, char *argv[]) {
   bool threadPriorityElevationEnabled = !disablePriority || std::strcmp(disablePriority, "1") != 0;
   OneShotMode oneShotMode = OneShotMode::NONE;
   bool jsonOutput = false;
+  bool listOpcodes = false;
   std::string csoundLibraryPath;
   std::string utilityName;
   std::string audioModule;
@@ -326,6 +356,8 @@ int main(int argc, char *argv[]) {
       threadPriorityElevationEnabled = false;
     } else if (std::strcmp(argv[i], "--probe-csound") == 0) {
       oneShotMode = OneShotMode::PROBE;
+    } else if (std::strcmp(argv[i], "--opcodes") == 0) {
+      listOpcodes = true;
     } else if (std::strcmp(argv[i], "--list-io") == 0) {
       oneShotMode = OneShotMode::LIST_IO;
     } else if (std::strcmp(argv[i], "--run-utility") == 0 && i + 1 < argc) {
@@ -389,6 +421,11 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  if (listOpcodes && oneShotMode != OneShotMode::PROBE) {
+    std::fprintf(stderr, "--opcodes requires --probe-csound\n");
+    return 64;
+  }
+
   if (oneShotMode == OneShotMode::PROBE || oneShotMode == OneShotMode::LIST_IO) {
     if (!jsonOutput || (!csoundLibraryPath.empty() &&
                         !isAbsolutePath(csoundLibraryPath))) {
@@ -413,7 +450,7 @@ int main(int argc, char *argv[]) {
       return 64;
     }
     return runOneShot(oneShotMode, csoundLibraryPath, utilityName, audioModule,
-                      midiModule, oneShotArguments);
+                      midiModule, oneShotArguments, listOpcodes);
   }
 
   if (oneShotMode == OneShotMode::RUN_UTILITY ||

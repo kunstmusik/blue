@@ -1657,3 +1657,17 @@ Limits: an edit that the engine has accepted for the running pass can still be r
 Three rounds of independent Opus 5.6 security review found no permission bypass. They found edits that stopped playback, a missing warning after Allow Once, project command options that could overwrite a file, a render prompt without the file name, false success answers and a waiting join that ignored withdrawal. All were fixed. The primary agent fixed the one small finding of the last round, and that fix was not reviewed again.
 
 `pnpm rust:ui:verify` passed 1,555 tests with 107 ignored. After the last fix all 1,556 desktop tests passed. `pnpm rust:verify` passed 1,245 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed for this work.
+
+## Csound opcode menu and manual
+
+`add-csound-opcode-catalog` adds an Opcodes submenu and Open Manual to every Csound editor with the Blue insertion menus. Blue asks the installed Csound for its opcodes in the background when a Csound editor first receives focus. The menu shows the forms that this Csound accepts, grouped by the Csound manual's categories. Until a scan succeeds, a bundled table supplies names alone. Open Manual opens the page of the opcode at the caret in the system browser. Blue makes no network request of its own.
+
+The new General settings page holds the Csound Manual URL. An invalid address is refused with a reason, and an invalid saved address is reported. The page was compared with Electron's `GeneralSettings` at `fff17d9bf` (Electron component in Chromium at 900 by 1000, GPUI in an 800 by 600 window at double resolution, dark theme, 100% zoom). The label, help text, default and colors match. GPUI places the help below the field and uses Reset Panel in place of the field's Reset button. The other settings on Electron's page are absent.
+
+The bundled table has 1,437 names, categories and page names from the Csound manual at `6f17ce4f9255f0f574f27d5b0ac361d0e3875318`, under the GNU Free Documentation License. The packaged notice records the source and terms, and `scripts/rust-licenses.test.mjs` requires it.
+
+Two rounds of independent Opus 5.6 review found old spellings of current opcodes in the menu, untested menu wiring, a notice missing from the packaging check, a silent invalid address and an untested size limit. All were fixed, and the second round had no actionable findings. The project owner asked that Rust code include no file from the Electron packages, so the Blue menu test now holds its expected rows as literals.
+
+Limits: the native context menu was not compared in matched screenshots, because it cannot be captured off-screen. The bundled fallback lists some old aliases beside current names, and `k35_hpf` and `k35_lpf` in it do not exist in Csound 7.1.0. Nothing ran on Linux or Windows.
+
+`pnpm rust:ui:verify` passed 1,573 tests with 108 ignored. `pnpm rust:verify` passed 1,245 tests and every later stage. All 71 C++ engine tests passed. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed.
