@@ -438,3 +438,24 @@ Verification:
 - `node scripts/check-desktop-dependencies.mjs` and `node --test scripts/check-desktop-dependencies.test.mjs`: passed (7/7).
 - `pnpm rust:ui:verify`: passed (rustfmt, Clippy, default and `zoom-probe` builds, 1,275 passed, 0 failed, 61 ignored).
 - `pnpm rust:verify`: passed (92 `blue-data` unit tests, full workspace tests including `blue-host/unified-library`, 97/97 Node WASM adapter tests, and 38 host CSD comparisons across Native Rust, Node WASM, and Chromium WASM; the first run hung in `corpus.mjs --chromium` and was cancelled cleanly before the passing rerun).
+
+## Build and test speed improvements (2026-12-24)
+
+Measured on Apple M3 Pro (12 cores, 18 GiB RAM, macOS) using the pinned toolchains (`1.100.1` for `apps/blue-gpui`, `1.91.0` for `rust/`). These changes supersede the earlier GPUI note that kept `incremental = false` when the app was much smaller (532 `.rs` files in `apps/blue-gpui/src/` at `820628417`).
+
+1. **`f373c3f85` — GPUI incremental builds, `line-tables-only` debug info, CI `CARGO_INCREMENTAL=0` and concurrency:**
+   - Enabled `incremental = true` under `[profile.dev]` in `apps/blue-gpui/Cargo.toml` and removed the redundant `[profile.dev.package.blue-data]` override.
+   - Set `debug = "line-tables-only"` under `[profile.dev]` in `rust/Cargo.toml` (`wasm-dev` retains `debug = 0`).
+   - Added `concurrency` cancellation and `env: CARGO_INCREMENTAL: '0'` to `.github/workflows/rust.yml`.
+   - One-line edit timings in `apps/blue-gpui/src/main.rs` (`parse_input`): `check` 7.51s → 3.26s, `build` ~17.4s → 8.25s, `test --no-run` ~33.9s → 17.51s, `clippy --all-targets` ~19.3s → 11.82s (`target/debug/incremental` grew from 436M to 2.3G; first warmup rebuild was slower, confirming `CARGO_INCREMENTAL=0` in CI).
+   - Back-to-back A/B on `blue-data` (`project4` edit build): `line-tables-only` 4.89–5.07s vs `debug = 2` 5.15–5.46s; `libblue_data-*.rlib` shrank from 153 MiB to 90 MiB (−41%).
+2. **`96db26c03` — CI dependency caching and five-crate `opt-level = 2`:**
+   - Added `actions/cache@v5` across `.github/workflows/rust.yml` jobs (Cargo registry plus Cargo 1.100 third-party `build/<crate>/` outputs excluding `blue-data`, `blue-gpui`, and `blue-host` for `gpui` and `gpui-cross-platform`; registry plus `rust/target/tools` for `parity`; registry for `physical-midi`).
+   - Set `opt-level = 2` for `gpui`, `gpui-base`, `gpui-component`, `taffy`, and `tree-sitter` in `apps/blue-gpui/Cargo.toml`.
+   - Full `apps/blue-gpui` test run (`1,651 passed; 109 ignored`): **54.49s → 19.29s** (2.8× faster); one-time rebuild took 1m 52s (`test` features) and 87.17s (`build` features); warm edit `test --no-run` 15.81s, `build` 6.62s; `target/debug` grew from 18G to 20G. One transient failure in `controls::tests::permission::a_render_never_replaces_a_file_or_leaves_its_folder` occurred on the first run and passed standalone (0.18s) and in the full rerun.
+   - GitHub Actions cache restore/save behavior and runner timings remain to be verified after pushing.
+3. **`d5f138880` — Single `blue-data` integration test binary (`tests/all.rs`):**
+   - Set `autotests = false` in `rust/crates/blue-data/Cargo.toml`, added `tests/all.rs` covering all 125 suites (with `every_suite_is_listed` checking `.rs` files and module dirs containing `main.rs`/`mod.rs`), switched the lone `crate::xml` in `mixer_routing.rs` to `self::xml`, and updated `rust/README.md` and `rust/benchmark.mjs` to `--test all project4::` (so `rust/benchmark.mjs` `test` samples now compile the combined binary rather than standalone `project4`).
+   - After `cargo clean --profile dev` in `rust/`: `rust/target/debug` dropped from **19G → 1.2G** (4.8G after full `pnpm rust:verify`), clean `blue-data` build + run took 38.16s, warm full rebuild dropped from **30.93s → 8.74–9.90s**, and warm single-suite `project4::` edit build + run took 6.72s (vs ~5.7s before). Full `pnpm rust:verify` passed (93 unit + 1,010 integration + 190 `blue-host` tests, 29 parity JS tests, 97 `rust/js` + corpus/generation tests, and 38 host CSD comparisons per target).
+4. **Dropped redundant `zoom-probe` build in `ui-verify`:**
+   - Removed the duplicate `cargo build --locked --features zoom-probe` from `rust/dev.mjs` (`clippy --all-targets --features zoom-probe` already compiles and checks that configuration) and updated `apps/blue-gpui/README.md` and `rust/AGENTS.md`.

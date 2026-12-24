@@ -79,20 +79,20 @@ switch (task) {
     const manifest = ['--manifest-path', 'apps/blue-gpui/Cargo.toml'];
     run('cargo', 'fmt', ...manifest, '--all', '--check');
     run('cargo', 'test', ...manifest, '--locked');
-    for (const features of [[], ['--features', 'zoom-probe']]) {
-      run(
-        'cargo',
-        'clippy',
-        ...manifest,
-        '--locked',
-        '--all-targets',
-        ...features,
-        '--',
-        '-D',
-        'warnings',
-      );
-      run('cargo', 'build', ...manifest, '--locked', ...features);
-    }
+    run('cargo', 'clippy', ...manifest, '--locked', '--all-targets', '--', '-D', 'warnings');
+    run('cargo', 'build', ...manifest, '--locked');
+    run(
+      'cargo',
+      'clippy',
+      ...manifest,
+      '--locked',
+      '--all-targets',
+      '--features',
+      'zoom-probe',
+      '--',
+      '-D',
+      'warnings',
+    );
     break;
   }
   case 'host':
