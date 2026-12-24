@@ -30,6 +30,23 @@ tree-sitter-csound = { git = "https://github.com/PasqualeMainolfi/tree-sitter-cs
 debug = 0
 incremental = true
 
+# Unoptimized, these crates take most of the app test run. They compile once per
+# target directory and stay cached, so edits to Blue do not pay for this.
+[profile.dev.package.gpui]
+opt-level = 2
+
+[profile.dev.package.gpui-base]
+opt-level = 2
+
+[profile.dev.package.gpui-component]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.tree-sitter]
+opt-level = 2
+
 [dev-dependencies]
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }
 
