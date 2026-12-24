@@ -28,7 +28,7 @@
 - The page's article is reduced to headings, paragraphs, lists, tables and code as plain structured text. Scripts, styles, images, forms and embedded content are dropped. Links are shown as text, except one Open Manual link that uses the existing command.
 - Help waits up to one second for the page and then shows the generated information. A page that arrives later is kept for the next request. Changed text, focus or manual address discards the reply.
 - Pages are kept in memory for the session with a fixed total size. Nothing is written to disk. A failed page is tried again after a minute.
-- A Read Opcode Help from the Manual setting is on by default on the General page. While it is off, Blue sends no request.
+- A Read Opcode Help from the Manual setting is on by default on the General page. While it is off, Blue sends no request. The project owner approved the request and this default on 2026-12-23.
 
 ### Completion popup
 
