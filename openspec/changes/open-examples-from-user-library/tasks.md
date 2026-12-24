@@ -16,6 +16,6 @@
 
 - [ ] 4.1 Checks — Run `pnpm rust:ui:verify`, `pnpm rust:verify` and `pnpm test:governance`.
 - [ ] 4.2 Visual — Compare matched Electron and GPUI captures of the update question.
-- [ ] 4.3 Licensing — Review the `pieces` terms, the notices and any approved dependency, and update the inventories.
+- [ ] 4.3 Licensing — Review the `pieces` terms and the notices and update the inventories.
 - [ ] 4.4 Review — Obtain an independent adversarial review, resolve findings and rerun affected tests.
 - [ ] 4.5 Evidence — Update `openspec/specs/desktop-workbench/evidence.md` and the example row in `openspec/electron-parity.md`.

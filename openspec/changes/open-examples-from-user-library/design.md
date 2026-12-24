@@ -28,8 +28,7 @@ Each file is replaced atomically, and the record is written last. An interrupted
 ### File selector
 
 - The selector starts in the library and shows `.blue` files. Another folder is allowed, because the file then opens as any other project does. Electron refuses it.
-- GPUI's selector takes no starting folder or file filter. `rfd` 0.18.0 (MIT) offers both on macOS, Linux and Windows. It is used here alone. Platform code by hand is rejected under the cross-platform service rule. The change needs the owner's approval for this dependency, and its features must bring in no GTK package on Linux.
-- Until it is approved, only the library and the package contents can be built.
+- The selector uses the shared module of `use-native-file-dialogs`, which is built first and starts in a given folder.
 
 ### Opening
 

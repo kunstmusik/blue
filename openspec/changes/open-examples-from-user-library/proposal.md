@@ -23,5 +23,5 @@ The project owner opened an example project and got a list dialog instead of a f
 
 - `apps/blue-gpui/src/workbench/files*`, `apps/blue-gpui/src/project/session.rs`, `apps/blue-gpui/assets/examples.txt`, the bundling script, notices and packaging checks
 - A larger package, because `pieces` is added
-- A file selector that starts in a given folder. GPUI has none, so the design proposes the `rfd` package, which needs approval.
+- The file dialog module of `use-native-file-dialogs`
 - No XML or C++ change
