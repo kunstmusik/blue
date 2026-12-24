@@ -1594,11 +1594,11 @@ Three rounds of independent Opus 5.6 review found no path that ran a script with
 
 ## Window frames without desktop decorations
 
-`add-linux-window-frames` is implemented and stays open until the project owner has tried it on a Linux desktop. Where the desktop leaves the frame to the application, every window now has one title bar with its title and the toolkit's buttons, and its sides and corners request a resize. Floated panels no longer repeat the menu bar on Linux and Windows. With desktop frames nothing else changes.
+`add-linux-window-frames` is implemented and archived after the project owner confirmed on 2026-12-24 that resizing from sides and corners works on Linux. Where the desktop leaves the frame to the application, every window now has one title bar with its title and the toolkit's buttons, and its sides and corners request a resize. Floated panels no longer repeat the menu bar on Linux and Windows. With desktop frames nothing else changes.
 
 A probe on macOS with simulated client decorations found that panels took presses in the inner half of the resize band on parts of the left and right sides. Blue now covers the band. The outer half requested a resize before this change too, by reading the toolkit's Wayland code, so this may not be the whole cause of the owner's report. On Windows, every Blue window asks for the system frame, by reading the toolkit's source.
 
-The title bar was inspected on the project and Settings windows in a macOS capture that forced the bar on, without the Linux buttons, border and shadow. Nothing was compiled or run on Linux or Windows. Moving, minimizing, maximizing, closing with the bar's buttons and the actual resize are unverified.
+The title bar was inspected on the project and Settings windows in a macOS capture that forced the bar on, without the Linux buttons, border and shadow. On 2026-12-24 the project owner confirmed resizing from sides and corners works on Linux. Moving, minimizing, maximizing and closing with the bar's buttons, matched live Linux/Electron screenshots of a floated panel, and Windows runtime checks remain open.
 
 Three rounds of independent Opus 5.6 review found an effect window that shrank when maximized, a resize that snapped back at some zoom levels, menus that stayed open, and dialogs under the bar. All were fixed with tests. The primary agent fixed the last round's two findings, a script warning that could be hidden at 300% zoom and a notification offset, and those fixes were not reviewed again.
 
