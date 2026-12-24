@@ -14,6 +14,7 @@ import { toolchain } from '../toolchain.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const app = join(root, 'packages', 'blue-app');
 const data = join(root, 'packages', 'blue-data', 'src', 'index.ts');
+const engineClient = join(root, 'packages', 'blue-engine-client', 'src', 'index.ts');
 
 /** A project with every instrument form, nested and unsorted objects, and each group type. */
 function fixture(blue) {
@@ -206,7 +207,12 @@ test('MCP tools and resources match Electron', { timeout: 600_000 }, async (t) =
     appType: 'custom',
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
-    resolve: { alias: { '@blue/data': data } },
+    resolve: {
+      alias: [
+        { find: /^@blue\/data$/, replacement: data },
+        { find: /^@blue\/engine-client$/, replacement: engineClient },
+      ],
+    },
     // Native hosts that these tools never call.
     ssr: {
       external: [
