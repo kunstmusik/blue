@@ -232,19 +232,11 @@ impl ColumnConfiguration {
         let token = self.next_pick;
         self.scale_pick = Some(token);
         self.message = None;
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Load .scl scale file".into()),
-        });
+        let selection =
+            crate::file_dialog::open_paths(crate::file_dialog::specs::SCALE.request(), window, cx);
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |form, cx| {
-            let result = match selection
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
-            {
+            let result = match selection.await.map_err(|error| error.to_string()) {
                 Ok(Some(paths)) if paths.len() == 1 => {
                     executor
                         .spawn(async move {

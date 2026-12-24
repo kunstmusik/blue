@@ -38,6 +38,7 @@ const EXAMPLE_CATALOG: &str = include_str!("../../../assets/examples.txt");
 
 pub(crate) fn open_source(
     request: Request,
+    project_folder: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
     finished: impl FnOnce(Result<Option<Prepared>, String>, &mut Window, &mut App) + 'static,
@@ -64,7 +65,9 @@ pub(crate) fn open_source(
                     })
                     .await
                     .map(Some),
-                Request::Csd | Request::OrcSco => import(request, owner, &executor, cx).await,
+                Request::Csd | Request::OrcSco => {
+                    import(request, owner, project_folder, &executor, cx).await
+                }
             };
             _ = cx.update(|window, cx| {
                 if window_content_id(window, cx) == owner {
@@ -78,20 +81,29 @@ pub(crate) fn open_source(
 async fn import(
     request: Request,
     owner: Option<EntityId>,
+    project_folder: Option<PathBuf>,
     executor: &BackgroundExecutor,
     cx: &mut AsyncWindowContext,
 ) -> Result<Option<Prepared>, String> {
     let paired = matches!(request, Request::OrcSco);
-    let (prompt, extension) = if paired {
-        ("Select ORC File", "orc")
+    let (spec, extension) = if paired {
+        (crate::file_dialog::specs::IMPORT_ORC, "orc")
     } else {
-        ("Select CSD File", "csd")
+        (crate::file_dialog::specs::IMPORT_CSD, "csd")
     };
-    let Some(source) = choose(owner, prompt, extension, cx).await? else {
+    let Some(source) = choose(owner, spec, project_folder.clone(), extension, cx).await? else {
         return Ok(None);
     };
     let score = if paired {
-        let Some(score) = choose(owner, "Select SCO File", "sco", cx).await? else {
+        let Some(score) = choose(
+            owner,
+            crate::file_dialog::specs::IMPORT_SCO,
+            project_folder,
+            "sco",
+            cx,
+        )
+        .await?
+        else {
             return Ok(None);
         };
         Some(score)
@@ -154,29 +166,26 @@ async fn import(
 
 async fn choose(
     owner: Option<EntityId>,
-    prompt: &'static str,
+    spec: crate::file_dialog::Spec,
+    project_folder: Option<PathBuf>,
     extension: &'static str,
     cx: &mut AsyncWindowContext,
 ) -> Result<Option<PathBuf>, String> {
     let chosen = cx
         .update(|window, cx| {
             (window_content_id(window, cx) == owner).then(|| {
-                cx.prompt_for_paths(PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: Some(prompt.into()),
-                })
+                crate::file_dialog::open_paths(
+                    spec.request().project_folder(project_folder),
+                    window,
+                    cx,
+                )
             })
         })
         .map_err(|error| error.to_string())?;
     let Some(chosen) = chosen else {
         return Ok(None);
     };
-    let paths = chosen
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+    let paths = chosen.await.map_err(|error| error.to_string())?;
     let Some(path) = paths.and_then(|mut paths| paths.pop()) else {
         return Ok(None);
     };

@@ -1501,6 +1501,7 @@ The app uses the following components.
   Kit's bundled icons have a [local copy](assets/LICENSE-LUCIDE) of the [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/assets/LICENSE-LUCIDE).
 - [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for CSD snapshots, staged project saves, zoom and recent file preferences, and isolated probes.
 - [same-file 1.0.6](https://crates.io/crates/same-file/1.0.6), Copyright 2017 Andrew Gallant, under the [MIT option](../../rust/licenses/same-file-MIT.txt). The desktop uses this existing transitive dependency directly to verify file and directory identity during Track media import.
+- [rfd 0.18.0](https://crates.io/crates/rfd/0.18.0), Copyright (c) 2022 Bartłomiej Maryńczak, [MIT](../../rust/licenses/rfd-MIT.txt). The desktop uses `rfd` (`default-features = false`, `xdg-portal`, `wayland`; no GTK) through `src/file_dialog.rs` for native open/save dialogs with type filters and starting folders.
 - [Blue Engine](../../native/blue-engine/README.md), built separately from
   MIT source. The local Mac bundle stages the executable under Contents/MacOS.
   See its [third-party notices](../../native/blue-engine/THIRD_PARTY_NOTICES.md)

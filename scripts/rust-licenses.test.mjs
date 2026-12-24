@@ -94,6 +94,7 @@ test(
     for (const [source, name] of [
       ['rust/licenses/foldhash-Zlib.txt', 'foldhash-Zlib.txt'],
       ['rust/licenses/same-file-MIT.txt', 'same-file-MIT.txt'],
+      ['rust/licenses/rfd-MIT.txt', 'rfd-MIT.txt'],
       ['rust/licenses/rquickjs-MIT.txt', 'rquickjs-MIT.txt'],
       ['rust/licenses/quickjs-ng-MIT.txt', 'quickjs-ng-MIT.txt'],
       ['rust/licenses/code-repository.txt', 'code-repository.txt'],

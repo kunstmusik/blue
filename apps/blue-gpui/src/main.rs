@@ -6,6 +6,7 @@ mod controls;
 mod csound;
 mod editor;
 mod engine;
+mod file_dialog;
 mod fonts;
 mod history;
 #[cfg(target_os = "macos")]

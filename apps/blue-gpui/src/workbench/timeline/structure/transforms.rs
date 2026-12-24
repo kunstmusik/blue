@@ -192,14 +192,21 @@ impl Timeline {
                 &safe_name
             }
         );
-        let picker = cx.prompt_for_new_path(&directory, Some(&suggested));
+        let picker = crate::file_dialog::save_path(
+            crate::file_dialog::specs::SOUND_OBJECT_EXPORT
+                .request()
+                .starting_folder(Some(directory))
+                .suggested_name(Some(&suggested)),
+            window,
+            cx,
+        );
         let executor = cx.background_executor().clone();
         cx.spawn(async move |source, cx| {
             let choice = picker.await;
             // Hold the project prompt lease through staging, so a competing
             // prompt cannot start and finish before publication.
             let prepared = match choice {
-                Ok(Ok(Some(path))) => {
+                Ok(Some(path)) => {
                     executor
                         .spawn(async move {
                             use std::io::Write;
@@ -209,8 +216,7 @@ impl Timeline {
                         })
                         .await
                 }
-                Ok(Ok(None)) => Ok(None),
-                Ok(Err(error)) => Err(error.to_string()),
+                Ok(None) => Ok(None),
                 Err(error) => Err(error.to_string()),
             };
             let current = project

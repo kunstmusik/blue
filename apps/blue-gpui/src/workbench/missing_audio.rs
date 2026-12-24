@@ -351,7 +351,7 @@ impl Repair {
         true
     }
 
-    fn browse(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+    fn browse(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || index >= self.rows.len() {
             return;
         }
@@ -363,17 +363,29 @@ impl Repair {
         self.message = None;
         self.busy = true;
         cx.notify();
-        let pick = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose Replacement Audio (.wav)".into()),
-        });
+        let project_folder = self
+            .scope
+            .project_file
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        let starting_folder = self.rows[index]
+            .choice
+            .as_ref()
+            .map(|choice| choice.native.clone());
+        let pick = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::MISSING_AUDIO_REPLACE
+                .request()
+                .starting_folder(starting_folder)
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         let scope = self.scope.clone();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let result = match pick.await {
-                Ok(Ok(Some(mut paths)))
+                Ok(Some(mut paths))
                     if paths.len() == 1
                         && scope
                             .window
@@ -393,8 +405,7 @@ impl Repair {
                         })
                         .await
                 }
-                Ok(Ok(_)) => Ok(None),
-                Ok(Err(error)) => Err(error.to_string()),
+                Ok(_) => Ok(None),
                 Err(error) => Err(error.to_string()),
             };
             let _ = scope.window.update(cx, |_, window, cx| {

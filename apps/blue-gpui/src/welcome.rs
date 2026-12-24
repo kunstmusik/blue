@@ -73,7 +73,7 @@ impl Welcome {
         }
         self.picking = true;
         cx.notify();
-        let selection = files::pick_project(cx);
+        let selection = files::pick_project(None, window, cx);
         cx.spawn_in(window, async move |welcome, cx| {
             let result = selection.await;
             // Both the original window and its original welcome view must
@@ -108,7 +108,7 @@ impl Welcome {
         self.picking = true;
         cx.notify();
         let owner = cx.weak_entity();
-        files::open_source(request, window, cx, move |result, window, cx| {
+        files::open_source(request, None, window, cx, move |result, window, cx| {
             _ = owner.update(cx, |welcome, cx| {
                 welcome.picking = false;
                 cx.notify();

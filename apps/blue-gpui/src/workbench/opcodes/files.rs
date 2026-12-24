@@ -38,10 +38,12 @@ impl Format {
         }
     }
 
-    fn picker_title(self) -> &'static str {
-        match self {
-            Self::Blue => "Import Blue UDO (.blueUDO)",
-            Self::Csound => "Import Csound UDO (.udo, .inc, .orc, .csd)",
+    fn picker_spec(self, import: bool) -> crate::file_dialog::Spec {
+        match (self, import) {
+            (Self::Blue, true) => crate::file_dialog::specs::UDO_IMPORT_BLUE,
+            (Self::Csound, true) => crate::file_dialog::specs::UDO_IMPORT_CSOUND,
+            (Self::Blue, false) => crate::file_dialog::specs::UDO_EXPORT_BLUE,
+            (Self::Csound, false) => crate::file_dialog::specs::UDO_EXPORT_CSOUND,
         }
     }
 
@@ -212,21 +214,27 @@ impl OpcodePanel {
         cx: &mut Context<Self>,
     ) {
         let format = Format::from_csound(csound);
-        self.transfer_file(from, FileAction::Import(format), window, cx, |cx| {
-            let picker = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some(format.picker_title().into()),
-            });
-            async move {
-                let paths = picker
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .map_err(|error| error.to_string())?;
-                Ok(paths.and_then(|mut paths| (paths.len() == 1).then(|| paths.remove(0))))
-            }
-        });
+        let project_folder = self.project.read(cx).directory().map(Path::to_path_buf);
+        self.transfer_file(
+            from,
+            FileAction::Import(format),
+            window,
+            cx,
+            |window, cx| {
+                let picker = crate::file_dialog::open_paths(
+                    format
+                        .picker_spec(true)
+                        .request()
+                        .project_folder(project_folder),
+                    window,
+                    cx,
+                );
+                async move {
+                    let paths = picker.await.map_err(|error| error.to_string())?;
+                    Ok(paths.and_then(|mut paths| (paths.len() == 1).then(|| paths.remove(0))))
+                }
+            },
+        );
     }
 
     pub(super) fn export_file(
@@ -251,14 +259,17 @@ impl OpcodePanel {
             FileAction::Export(format, definition),
             window,
             cx,
-            |cx| {
-                let picker = cx.prompt_for_new_path(&directory, Some(&name));
-                async move {
-                    picker
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .map_err(|error| error.to_string())
-                }
+            |window, cx| {
+                let picker = crate::file_dialog::save_path(
+                    format
+                        .picker_spec(false)
+                        .request()
+                        .starting_folder(Some(directory))
+                        .suggested_name(Some(&name)),
+                    window,
+                    cx,
+                );
+                async move { picker.await.map_err(|error| error.to_string()) }
             },
         );
     }
@@ -269,7 +280,7 @@ impl OpcodePanel {
         action: FileAction,
         window: &mut Window,
         cx: &mut Context<Self>,
-        pick: impl FnOnce(&App) -> F,
+        pick: impl FnOnce(&mut Window, &mut App) -> F,
     ) where
         F: Future<Output = Result<Option<PathBuf>, String>> + 'static,
     {
@@ -282,7 +293,7 @@ impl OpcodePanel {
         else {
             return;
         };
-        let chooser = pick(cx);
+        let chooser = pick(window, cx);
         let project = self.project.downgrade();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |source, cx| {

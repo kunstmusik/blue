@@ -179,9 +179,9 @@ impl Orchestra {
                 Err(error) => return alert(&error.to_string(), window, cx),
             }
         };
-        let directory = project
-            .directory()
-            .map(Path::to_path_buf)
+        let project_folder = project.directory().map(Path::to_path_buf);
+        let directory = project_folder
+            .clone()
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let Some(prompt) = self
@@ -198,7 +198,7 @@ impl Orchestra {
             cx.notify();
         });
         let owner = owner.downgrade();
-        let picker = pick(import, directory, cx);
+        let picker = pick(import, directory, project_folder, window, cx);
         let worker = cx.background_executor().clone();
         cx.spawn(async move |source, cx| {
             let chosen = picker.await;
@@ -294,30 +294,38 @@ impl Orchestra {
 fn pick(
     import: bool,
     directory: PathBuf,
-    cx: &App,
+    project_folder: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl Future<Output = Result<Option<PathBuf>, String>> + use<> {
     let open = import.then(|| {
-        cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import Instrument (.binstr)".into()),
-        })
+        crate::file_dialog::open_paths(
+            crate::file_dialog::specs::INSTRUMENT_IMPORT
+                .request()
+                .project_folder(project_folder),
+            window,
+            cx,
+        )
     });
-    let save = (!import).then(|| cx.prompt_for_new_path(&directory, Some("default.binstr")));
+    let save = (!import).then(|| {
+        crate::file_dialog::save_path(
+            crate::file_dialog::specs::INSTRUMENT_EXPORT
+                .request()
+                .starting_folder(Some(directory))
+                .suggested_name(Some("default.binstr")),
+            window,
+            cx,
+        )
+    });
     async move {
         match (open, save) {
             (Some(picker), _) => picker
                 .await
-                .map_err(|e| e.to_string())?
                 .map(|paths| {
                     paths.and_then(|mut paths| (paths.len() == 1).then(|| paths.remove(0)))
                 })
                 .map_err(|e| e.to_string()),
-            (_, Some(picker)) => picker
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string()),
+            (_, Some(picker)) => picker.await.map_err(|e| e.to_string()),
             _ => Ok(None),
         }
     }

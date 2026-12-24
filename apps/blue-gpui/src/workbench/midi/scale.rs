@@ -26,19 +26,18 @@ impl Midi {
         let token = self.last_pick;
         self.pick = Some((token, scope.clone()));
         self.error = None;
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Load .scl scale file".into()),
-        });
+        let project_folder = self.project.read(cx).directory().map(Path::to_path_buf);
+        let selection = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::SCALE
+                .request()
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         let scope = scope.clone();
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |view, cx| {
-            let selection = selection
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()));
+            let selection = selection.await.map_err(|error| error.to_string());
             let result = match selection {
                 Ok(Some(paths)) if paths.len() == 1 => {
                     executor

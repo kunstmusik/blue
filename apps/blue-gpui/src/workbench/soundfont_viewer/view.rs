@@ -177,7 +177,7 @@ impl SoundFontViewer {
                             .child(Icon::new(IconName::FolderOpen).size(unit(13.)))
                             .child("Choose file"),
                     )
-                    .on_click(cx.listener(|viewer, _, _, cx| viewer.choose(cx))),
+                    .on_click(cx.listener(|viewer, _, window, cx| viewer.choose(window, cx))),
             )
     }
 

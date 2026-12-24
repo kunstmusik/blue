@@ -297,15 +297,15 @@ impl Editor {
         let Some(ticket) = self.begin(Work::Picker, window, cx) else {
             return;
         };
-        let chooser = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import Code Repository XML".into()),
-        });
+        let chooser = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::CODE_REPOSITORY_IMPORT.request(),
+            window,
+            cx,
+        );
         cx.spawn_in(window, async move |owner, cx| {
-            let selected = chooser.await.map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
+            let selected = chooser
+                .await
+                .map_err(|error| error.to_string())
                 .map(|paths| paths.and_then(|paths| paths.into_iter().next()));
             let selected = with_job(&owner, &ticket, cx, |editor, window, cx| {
                 let path = finish_pick(editor, selected, cx)?;
@@ -394,12 +394,16 @@ impl Editor {
             return;
         };
         let directory = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let picker = cx.prompt_for_new_path(&directory, Some("codeRepository.xml"));
+        let picker = crate::file_dialog::save_path(
+            crate::file_dialog::specs::CODE_REPOSITORY_EXPORT
+                .request()
+                .starting_folder(Some(directory))
+                .suggested_name(Some("codeRepository.xml")),
+            window,
+            cx,
+        );
         cx.spawn_in(window, async move |owner, cx| {
-            let selected = picker
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()));
+            let selected = picker.await.map_err(|error| error.to_string());
             let path = with_job(&owner, &ticket, cx, |editor, _, cx| {
                 let path = finish_pick(editor, selected, cx)?;
                 editor.set_work(Work::StageExport, cx);

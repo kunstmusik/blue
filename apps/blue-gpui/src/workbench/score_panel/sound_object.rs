@@ -398,12 +398,13 @@ impl Workbench {
             });
             return;
         }
-        if !matches!(scope.binding.content, SoundObjectContent::AudioFile { .. })
-            || self.competing_project_draft(cx)
-            || self.timeline_renaming(cx)
-        {
+        let SoundObjectContent::AudioFile { file_path, .. } = &scope.binding.content else {
+            return;
+        };
+        if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
             return;
         }
+        let current_audio_path = file_path.clone();
         let Playback::Project(project) = &self.playback else {
             return;
         };
@@ -443,12 +444,24 @@ impl Workbench {
         let view = view.downgrade();
         self.picking = true;
         let executor = cx.background_executor().clone();
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Browse Audio File".into()),
-        });
+        let project_folder = capture
+            .project_file
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| Some(capture.audio_root.clone()));
+        let starting_folder = crate::file_dialog::resolve_current_path(
+            &current_audio_path,
+            project_folder.as_deref(),
+        );
+        let picker = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::AUDIO_FILE_OBJECT
+                .request()
+                .starting_folder(starting_folder)
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         cx.spawn(async move |shell, cx| {
             let choice = picker.await;
             let _ = shell.update(cx, |shell, cx| {
@@ -477,7 +490,7 @@ impl Workbench {
                 return;
             }
             let result = match choice {
-                Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                Ok(Some(paths)) if paths.len() == 1 => {
                     let root = capture.audio_root.clone();
                     let project = capture.project_file.clone();
                     let copy_folder = capture.copy_folder.clone();
@@ -512,7 +525,7 @@ impl Workbench {
                         })
                         .await
                 }
-                Ok(Ok(_)) => {
+                Ok(_) => {
                     let _ = shell.update(cx, |shell, _| {
                         if shell
                             .audio_browse
@@ -524,7 +537,6 @@ impl Workbench {
                     });
                     return;
                 }
-                Ok(Err(error)) => Err(error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
             let _ = host.update(cx, |_, window, cx| {

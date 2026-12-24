@@ -78,18 +78,17 @@ impl Orchestra {
         });
         let owner = owner.downgrade();
         let host = window.window_handle();
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import Yamaha DX7 SysEx File".into()),
-        });
+        let project_folder = self.project.read(cx).directory().map(Path::to_path_buf);
+        let picker = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::SYSEX_IMPORT
+                .request()
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         let worker = cx.background_executor().clone();
         cx.spawn(async move |source, cx| {
-            let chosen = picker
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|paths| paths.map_err(|e| e.to_string()));
+            let chosen = picker.await.map_err(|e| e.to_string());
             let _ = owner.update(cx, |owner, cx| {
                 owner.picking = false;
                 cx.notify();

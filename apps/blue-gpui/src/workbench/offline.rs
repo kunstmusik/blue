@@ -579,9 +579,21 @@ impl Workbench {
         };
         self.picking = true;
         cx.notify();
-        let selection = cx.prompt_for_new_path(&directory, Some(&name));
+        let spec = match export {
+            Export::Wave => crate::file_dialog::specs::RENDER_TO_DISK,
+            Export::WaveAndPlay => crate::file_dialog::specs::RENDER_AND_PLAY,
+            Export::WaveAndOpen => crate::file_dialog::specs::RENDER_AND_OPEN,
+            Export::Csd => crate::file_dialog::specs::EXPORT_CSD,
+        };
+        let selection = crate::file_dialog::save_path(
+            spec.request()
+                .starting_folder(Some(directory))
+                .suggested_name(Some(&name)),
+            window,
+            cx,
+        );
         cx.spawn_in(window, async move |shell, cx| {
-            let result = selection.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let result = selection.await.map_err(|e| e.to_string());
             // Clear the originating project's prompt even if the window now
             // shows a different Kit root.
             let _ = cx.update(|window, cx| {

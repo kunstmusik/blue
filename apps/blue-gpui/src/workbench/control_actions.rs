@@ -517,17 +517,21 @@ impl Workbench {
         self.picking = true;
         cx.notify();
         let revoked = permission::revoked(Permission::Render, cx);
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Select Output Folder for MCP WAV Render".into()),
-        });
+        let project_folder = project
+            .read(cx)
+            .directory()
+            .map(std::path::Path::to_path_buf);
+        let selection = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::MCP_RENDER_FOLDER
+                .request()
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         cx.spawn_in(window, async move |shell, cx| {
             let folder = selection
                 .await
                 .ok()
-                .and_then(Result::ok)
                 .flatten()
                 .and_then(|paths| paths.into_iter().next());
             let _ = cx.update(|window, cx| {

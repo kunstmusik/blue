@@ -602,7 +602,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     edit(&mut view, &p, "i1 0 2 600");
     key(&mut view, "shift-s");
     cx.simulate_new_path_selection(|dir| {
-        assert_eq!(dir, file.parent().unwrap());
+        assert_eq!(dir, file.parent().unwrap().canonicalize().unwrap());
         Some(file.clone())
     });
     view.run_until_parked();

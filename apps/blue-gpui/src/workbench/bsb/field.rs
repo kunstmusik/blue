@@ -499,7 +499,13 @@ impl BsbSurface {
         };
         match hit {
             Hit::Entry(entry) => self.begin_field(scope, entry, window, cx),
-            Hit::Browse => self.browse(scope, item.widget.id.clone(), cx),
+            Hit::Browse => {
+                let current_path = match &item.widget.kind {
+                    BsbKind::FileSelector { path, .. } => path.clone(),
+                    _ => String::new(),
+                };
+                self.browse(scope, item.widget.id.clone(), current_path, window, cx);
+            }
         }
         true
     }
@@ -684,7 +690,14 @@ impl BsbSurface {
         cx.notify();
     }
 
-    fn browse(&mut self, scope: Scope, widget: String, cx: &mut Context<Self>) {
+    fn browse(
+        &mut self,
+        scope: Scope,
+        widget: String,
+        current_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
@@ -702,17 +715,19 @@ impl BsbSurface {
             project_path: self.project.read(cx).path().map(Path::to_path_buf),
         });
         self.file_pick = Some(token.clone());
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Select File".into()),
-        });
+        let project_folder = self.project.read(cx).directory().map(Path::to_path_buf);
+        let starting_folder =
+            crate::file_dialog::resolve_current_path(&current_path, project_folder.as_deref());
+        let picker = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::BSB_FILE
+                .request()
+                .starting_folder(starting_folder)
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         cx.spawn(async move |surface, cx| {
-            let result = picker
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|choice| choice.map_err(|error| error.to_string()));
+            let result = picker.await.map_err(|error| error.to_string());
             let _ = owner.update(cx, |owner, cx| {
                 owner.picking = false;
                 cx.notify();

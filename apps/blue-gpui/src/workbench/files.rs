@@ -93,18 +93,20 @@ pub(crate) fn project_path(mut path: PathBuf, save: bool) -> Result<PathBuf, Str
 }
 
 pub(crate) fn pick_project(
-    cx: &App,
+    project_folder: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl Future<Output = Result<Option<PathBuf>, String>> + 'static {
-    let selection = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some("Open for Editing".into()),
-    });
+    let selection = crate::file_dialog::open_paths(
+        crate::file_dialog::specs::PROJECT_OPEN
+            .request()
+            .project_folder(project_folder),
+        window,
+        cx,
+    );
     async move {
         selection
             .await
-            .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?
             .and_then(|mut paths| paths.pop())
             .map(|path| project_path(path, false))
@@ -281,7 +283,14 @@ impl Workbench {
             return;
         }
         self.picking = true;
-        let selection = pick_project(cx);
+        let project_folder = match &self.playback {
+            Playback::Project(project) => project
+                .read(cx)
+                .directory()
+                .map(std::path::Path::to_path_buf),
+            _ => None,
+        };
+        let selection = pick_project(project_folder, window, cx);
         cx.spawn_in(window, async move |shell, cx| {
             let result = selection.await;
             _ = shell.update_in(cx, |shell, window, cx| {
@@ -311,30 +320,43 @@ impl Workbench {
             return;
         }
         self.picking = true;
+        let project_folder = match &self.playback {
+            Playback::Project(project) => project
+                .read(cx)
+                .directory()
+                .map(std::path::Path::to_path_buf),
+            _ => None,
+        };
         let owner = cx.weak_entity();
-        open_source(request, window, cx, move |result, window, cx| {
-            _ = owner.update(cx, |shell, cx| {
-                shell.picking = false;
-                if !Self::owns_window(window, cx) {
-                    return;
-                }
-                match result {
-                    Ok(Some(Prepared::Project(session))) => {
-                        crate::open_workbench(Input::from(ProjectEditor::new(*session)), cx);
+        open_source(
+            request,
+            project_folder,
+            window,
+            cx,
+            move |result, window, cx| {
+                _ = owner.update(cx, |shell, cx| {
+                    shell.picking = false;
+                    if !Self::owns_window(window, cx) {
+                        return;
                     }
-                    Ok(Some(Prepared::Examples(examples))) => {
-                        let weak = cx.weak_entity();
-                        show_examples(examples, window, cx, move |path, window, cx| {
-                            _ = weak.update(cx, |shell, cx| {
-                                shell.open_source(Request::Example(path), window, cx);
+                    match result {
+                        Ok(Some(Prepared::Project(session))) => {
+                            crate::open_workbench(Input::from(ProjectEditor::new(*session)), cx);
+                        }
+                        Ok(Some(Prepared::Examples(examples))) => {
+                            let weak = cx.weak_entity();
+                            show_examples(examples, window, cx, move |path, window, cx| {
+                                _ = weak.update(cx, |shell, cx| {
+                                    shell.open_source(Request::Example(path), window, cx);
+                                });
                             });
-                        });
+                        }
+                        Ok(None) => {}
+                        Err(error) => alert(&error, window, cx),
                     }
-                    Ok(None) => {}
-                    Err(error) => alert(&error, window, cx),
-                }
-            });
-        });
+                });
+            },
+        );
     }
 
     pub(super) fn can_revert(editor: &ProjectEditor, cx: &App) -> bool {
@@ -448,13 +470,19 @@ impl Workbench {
             .unwrap_or_else(|| PathBuf::from("."));
         let source = project.read(cx).source_directory();
         let executor = cx.background_executor().clone();
-        let selection = cx.prompt_for_new_path(&directory, Some("Untitled.blue"));
+        let selection = crate::file_dialog::save_path(
+            crate::file_dialog::specs::PROJECT_SAVE
+                .request()
+                .starting_folder(Some(directory))
+                .suggested_name(Some("Untitled.blue")),
+            window,
+            cx,
+        );
         let owner = cx.entity_id();
         cx.spawn_in(window, async move |shell, cx| {
             let mut result = selection
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|result| result.map_err(|e| e.to_string()))
                 .and_then(|selection| selection.map(|path| project_path(path, true)).transpose());
             if let (Ok(Some(path)), Some(source)) = (&result, source) {
                 let path = path.clone();

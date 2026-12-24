@@ -154,7 +154,7 @@ impl SoundFontViewer {
         .detach();
     }
 
-    fn choose(&mut self, cx: &mut Context<Self>) {
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.choosing || self.reading {
             return;
         }
@@ -162,12 +162,13 @@ impl SoundFontViewer {
         self.error = None;
         self.generation += 1;
         let generation = self.generation;
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose SoundFont file".into()),
-        });
+        let picker = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::SOUNDFONT
+                .request()
+                .starting_folder(self.path.clone()),
+            window,
+            cx,
+        );
         cx.notify();
         cx.spawn(async move |viewer, cx| {
             let selection = picker.await;
@@ -177,13 +178,12 @@ impl SoundFontViewer {
                 }
                 viewer.choosing = false;
                 match selection {
-                    Ok(Ok(Some(paths))) => {
+                    Ok(Some(paths)) => {
                         if let Some(path) = paths.into_iter().next() {
                             viewer.open_file(path, cx);
                         }
                     }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(error)) => viewer.report(error.to_string(), cx),
+                    Ok(None) => {}
                     Err(error) => viewer.report(error.to_string(), cx),
                 }
                 cx.notify();

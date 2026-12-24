@@ -18,21 +18,28 @@ impl Workbench {
             return;
         }
         self.picking = true;
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import MIDI File".into()),
-        });
+        let project_folder = match &self.playback {
+            super::Playback::Project(project) => project
+                .read(cx)
+                .directory()
+                .map(std::path::Path::to_path_buf),
+            _ => None,
+        };
+        let selection = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::MIDI_IMPORT
+                .request()
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         let worker = cx.background_executor().clone();
         cx.spawn_in(window, async move |shell, cx| {
             let result = match selection.await {
-                Ok(Ok(Some(mut paths))) => match paths.pop() {
+                Ok(Some(mut paths)) => match paths.pop() {
                     Some(path) => worker.spawn(async move { prepare(path).map(Some) }).await,
                     None => Ok(None),
                 },
-                Ok(Ok(None)) => Ok(None),
-                Ok(Err(error)) => Err(error.to_string()),
+                Ok(None) => Ok(None),
                 Err(error) => Err(error.to_string()),
             };
             let opened = shell.update_in(cx, |shell, window, cx| {

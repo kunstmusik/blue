@@ -156,7 +156,7 @@ impl Libraries {
             }
             Action::Retry => self.run_exchange(serial, Job::Recover(Recovery::Retry), window, cx),
             _ => {
-                let selection = pick(action, cx);
+                let selection = pick(action, window, cx);
                 cx.spawn_in(window, async move |pane, cx| {
                     let selection = selection.await;
                     _ = pane.update_in(cx, |this, window, cx| {
@@ -376,52 +376,61 @@ impl Libraries {
 
 fn pick(
     action: Action,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl Future<Output = Result<Option<Picked>, String>> + 'static {
     let save = match action {
         Action::ExportCurrent(kind) => {
             let directory = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
-            let name = match kind {
-                LibraryType::Instrument => "userInstrumentLibrary.xml",
-                LibraryType::Udo => "udoLibrary.xml",
-                LibraryType::SoundObject => "soundObjectLibrary.xml",
-                LibraryType::Effect => "effectsLibrary.xml",
+            let (spec, name) = match kind {
+                LibraryType::Instrument => (
+                    crate::file_dialog::specs::LIBRARY_EXPORT_INSTRUMENT,
+                    "userInstrumentLibrary.xml",
+                ),
+                LibraryType::Udo => (
+                    crate::file_dialog::specs::LIBRARY_EXPORT_UDO,
+                    "udoLibrary.xml",
+                ),
+                LibraryType::SoundObject => (
+                    crate::file_dialog::specs::LIBRARY_EXPORT_SOUND_OBJECT,
+                    "soundObjectLibrary.xml",
+                ),
+                LibraryType::Effect => (
+                    crate::file_dialog::specs::LIBRARY_EXPORT_EFFECT,
+                    "effectsLibrary.xml",
+                ),
             };
-            Some((kind, cx.prompt_for_new_path(&directory, Some(name))))
+            Some((
+                kind,
+                crate::file_dialog::save_path(
+                    spec.request()
+                        .starting_folder(Some(directory))
+                        .suggested_name(Some(name)),
+                    window,
+                    cx,
+                ),
+            ))
         }
         _ => None,
     };
     let open = save.is_none().then(|| {
-        let directory = matches!(action, Action::ExportAll | Action::Directory);
-        cx.prompt_for_paths(PathPromptOptions {
-            files: !directory,
-            directories: directory,
-            multiple: matches!(action, Action::Import),
-            prompt: Some(
-                match action {
-                    Action::Import => "Choose Library XML Files",
-                    Action::Directory => "Choose Java Configuration Directory",
-                    Action::ExportAll => "Choose Export Folder",
-                    _ => "Choose Library Backup",
-                }
-                .into(),
-            ),
-        })
+        let spec = match action {
+            Action::Import => crate::file_dialog::specs::LIBRARY_IMPORT,
+            Action::Directory => crate::file_dialog::specs::LIBRARY_IMPORT_DIR,
+            Action::ExportAll => crate::file_dialog::specs::LIBRARY_EXPORT_ALL,
+            _ => crate::file_dialog::specs::LIBRARY_RESTORE,
+        };
+        crate::file_dialog::open_paths(spec.request(), window, cx)
     });
     async move {
         if let Some((kind, save)) = save {
             return save
                 .await
-                .map_err(|error| error.to_string())?
                 .map_err(|error| error.to_string())
                 .map(|path| path.map(|path| Picked::Export(ExportScope::Current(kind), path)));
         }
         let Some(open) = open else { return Ok(None) };
-        let Some(mut paths) = open
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
-        else {
+        let Some(mut paths) = open.await.map_err(|error| error.to_string())? else {
             return Ok(None);
         };
         Ok(match action {

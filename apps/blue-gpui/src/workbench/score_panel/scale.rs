@@ -58,19 +58,24 @@ impl Workbench {
             return;
         }
         self.picking = true;
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Load .scl scale file".into()),
-        });
+        let project_folder = match &self.playback {
+            super::super::Playback::Project(project) => project
+                .read(cx)
+                .directory()
+                .map(std::path::Path::to_path_buf),
+            _ => None,
+        };
+        let picker = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::SCALE
+                .request()
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         let executor = cx.background_executor().clone();
         let host = window.window_handle();
         cx.spawn(async move |shell, cx| {
-            let choice = picker
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|result| result.map_err(|e| e.to_string()));
+            let choice = picker.await.map_err(|e| e.to_string());
             // The native prompt is gone. A slow read must not block Save or a
             // newer chooser, and its eventual reply must never release their lock.
             let _ = shell.update(cx, |shell, cx| {

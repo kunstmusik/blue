@@ -11,15 +11,21 @@ use gpui_kit::{
 
 impl Settings {
     fn choose_java_helper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose Java Helper".into()),
-        });
+        let current = {
+            let value = self.java_helper.read(cx).value();
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| std::path::PathBuf::from(trimmed))
+        };
+        let paths = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::JAVA_HELPER
+                .request()
+                .starting_folder(current),
+            window,
+            cx,
+        );
         let field = self.java_helper.downgrade();
         cx.spawn_in(window, async move |settings, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let Ok(Some(paths)) = paths.await else {
                 return;
             };
             let Some(path) = paths.first().and_then(|path| path.to_str()) else {

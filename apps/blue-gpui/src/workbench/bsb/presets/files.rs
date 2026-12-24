@@ -120,19 +120,18 @@ impl BsbSurface {
         let Some(request) = Request::capture(self, window, cx) else {
             return;
         };
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import Presets (.preset)".into()),
-        });
+        let project_folder = self.project.read(cx).directory().map(Path::to_path_buf);
+        let picker = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::PRESET_IMPORT
+                .request()
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         self.run_preset_file(
             request,
             async move {
-                let paths = picker
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .map_err(|error| error.to_string())?;
+                let paths = picker.await.map_err(|error| error.to_string())?;
                 Ok(paths.and_then(|mut paths| (paths.len() == 1).then(|| paths.remove(0))))
             },
             FileAction::Import { parent },
@@ -171,15 +170,18 @@ impl BsbSurface {
             .map(Path::to_path_buf)
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        let picker = cx.prompt_for_new_path(&directory, Some(&suggested_name(name)));
+        let suggested = suggested_name(name);
+        let picker = crate::file_dialog::save_path(
+            crate::file_dialog::specs::PRESET_EXPORT
+                .request()
+                .starting_folder(Some(directory))
+                .suggested_name(Some(&suggested)),
+            window,
+            cx,
+        );
         self.run_preset_file(
             request,
-            async move {
-                picker
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .map_err(|error| error.to_string())
-            },
+            async move { picker.await.map_err(|error| error.to_string()) },
             FileAction::Export { xml },
             cx,
         );

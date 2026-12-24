@@ -172,12 +172,13 @@ impl AudioFilePlayer {
         let host = window.window_handle();
         let token = Arc::new(());
         self.picker = Some(token.clone());
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open Audio File".into()),
-        });
+        let picker = crate::file_dialog::open_paths(
+            crate::file_dialog::specs::AUDIO_PLAYER
+                .request()
+                .starting_folder(self.path.clone()),
+            window,
+            cx,
+        );
         cx.spawn(async move |panel, cx| {
             let result = picker.await;
             let current_frame = host
@@ -198,10 +199,10 @@ impl AudioFilePlayer {
                     return;
                 }
                 match result {
-                    Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
+                    Ok(Some(mut paths)) if paths.len() == 1 => {
                         panel.load(paths.remove(0), false, cx);
                     }
-                    Ok(Err(error)) => {
+                    Err(error) => {
                         panel.error = Some(format!("Could not open audio picker. {error}"));
                         cx.notify();
                     }

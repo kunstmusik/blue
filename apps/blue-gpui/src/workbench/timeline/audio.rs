@@ -183,18 +183,31 @@ impl Timeline {
         };
         owner.update(cx, |owner, _| owner.picking = true);
         let owner = owner.downgrade();
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(
-                match choice {
-                    MediaChoice::Create { .. } => "Add Audio Clip",
-                    MediaChoice::Relink => "Relink Audio File",
-                }
-                .into(),
-            ),
-        });
+        let project_folder = self
+            .project
+            .read(cx)
+            .directory()
+            .map(std::path::Path::to_path_buf);
+        let (spec, starting_folder) = match choice {
+            MediaChoice::Create { .. } => (crate::file_dialog::specs::TRACK_AUDIO_ADD, None),
+            MediaChoice::Relink => {
+                let current = self.track_clip(&request.target).and_then(|clip| {
+                    crate::file_dialog::resolve_current_path(
+                        &clip.media.path,
+                        project_folder.as_deref(),
+                    )
+                    .map(crate::file_dialog::existing_or_parent_dir)
+                });
+                (crate::file_dialog::specs::TRACK_AUDIO_RELINK, current)
+            }
+        };
+        let picker = crate::file_dialog::open_paths(
+            spec.request()
+                .starting_folder(starting_folder)
+                .project_folder(project_folder),
+            window,
+            cx,
+        );
         let host = window.window_handle();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |timeline, cx| {
@@ -212,15 +225,14 @@ impl Timeline {
                 return;
             }
             let result = match result {
-                Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                Ok(Some(paths)) if paths.len() == 1 => {
                     let grant = request.grant.clone();
                     let token = request.token.clone();
                     executor
                         .spawn(async move { grant.load(&paths[0], token) })
                         .await
                 }
-                Ok(Ok(_)) => return,
-                Ok(Err(error)) => Err(error.to_string()),
+                Ok(_) => return,
                 Err(error) => Err(error.to_string()),
             };
             let _ = host.update(cx, |_, window, cx| {
