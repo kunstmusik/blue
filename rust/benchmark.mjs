@@ -30,7 +30,7 @@ const { values } = parseArgs({
 });
 const flags = {
   check: ['check'],
-  test: ['test', '--test', 'project4'],
+  test: ['test', '--test', 'all', 'project4::'],
   parity: ['parity', '--category', 'midi'],
   wasm: ['wasm', '--category', 'midi'],
   native: ['parity'],

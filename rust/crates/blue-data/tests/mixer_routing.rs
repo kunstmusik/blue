@@ -435,7 +435,7 @@ fn track_stored_bsb_and_automation_protect_their_subchannel() {
         reject(&mut doc, remove_op, EditError::MixerAutomationReference);
         let rename_op = rename(&doc, "Bus", "A");
         apply(&mut doc, rename_op);
-        assert!(crate::xml(&doc).contains(r#"uniqueId="hidden""#));
+        assert!(self::xml(&doc).contains(r#"uniqueId="hidden""#));
     }
     let dormant_send = r#"<send><sendChannel>Master</sendChannel><enabled>false</enabled>
         <parameter name="Send Amount" uniqueId="owned-send" automationEnabled="false">

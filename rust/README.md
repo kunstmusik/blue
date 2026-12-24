@@ -21,7 +21,7 @@ Run `pnpm rust:verify` after setup. It checks formatting, native and WASM Clippy
 | Command from the repository root                          | Work performed                                                                                   |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `pnpm rust:check`                                         | Check the portable data crate                                                                    |
-| `pnpm rust:test --test project4`                          | Run one Rust integration suite. Omit the arguments for the data crate                            |
+| `pnpm rust:test --test all project4::`                    | Run one Rust integration suite. Omit the arguments for the data crate                            |
 | `pnpm rust:parity --category midi`                        | Compare the selected native cases with TypeScript                                                |
 | `pnpm rust:wasm --category midi`                          | Build development WASM and run Node for the same selection                                       |
 | `pnpm rust:parity --target all --fixture "routed source"` | Compare a name substring on native Rust, optimized Node and Chromium                             |
