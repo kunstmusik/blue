@@ -6,7 +6,7 @@ use super::{
         AssignmentCandidate, AuthoredBindings, BindingOwner, active_code, affected_machine_exports,
         authored_bindings,
     },
-    signatures::modern_inputs,
+    signatures::{modern_inputs, same_callable},
 };
 use crate::project::{
     BlueData, EditError,
@@ -83,6 +83,21 @@ pub(super) fn guard_group_removal(
                     )?;
                 }
             }
+            OpcodeOwner::Track {
+                project,
+                instrument,
+                ..
+            } => {
+                scan.instrument_code(instrument, None);
+                if instrument.enabled() && !has_name(&project.opcodes, name) {
+                    guard_projected_export(
+                        project,
+                        None,
+                        name,
+                        Some(Projection::List(&instrument.opcodes, candidate)),
+                    )?;
+                }
+            }
             OpcodeOwner::Effect { effect, .. } => visit_effect_code(effect, |code| scan.code(code)),
         }
         scan.check()?;
@@ -149,6 +164,25 @@ pub(super) fn guard_machine_aliases(
         )?;
     }
     Ok(())
+}
+
+pub(super) fn guard_track_aliases(
+    project: &BlueData,
+    instrument: &GenericInstrument,
+    slot: usize,
+    candidate: &OpcodeList,
+) -> Result<(), EditError> {
+    compare_bindings(
+        project,
+        authored_bindings(project, &project.opcodes, None, None),
+        authored_bindings(
+            project,
+            &project.opcodes,
+            Some(AssignmentCandidate::Track(slot, candidate)),
+            None,
+        ),
+        Some(Projection::List(&instrument.opcodes, candidate)),
+    )
 }
 
 pub(super) fn reserved_machine_names(
@@ -285,7 +319,6 @@ pub(super) fn guard_project_insert_aliases(
         project,
         authored_bindings(project, &project.opcodes, None, None),
         authored_bindings(project, candidate, None, None),
-        None,
         Some(Projection::List(&project.opcodes, candidate)),
     )
 }
@@ -304,7 +337,6 @@ pub(super) fn guard_instrument_aliases(
             Some(AssignmentCandidate::Replace(owner_slot, candidate)),
             None,
         ),
-        None,
         Some(Projection::List(
             &project.assignment.iter().as_slice()[owner_slot]
                 .instrument
@@ -314,32 +346,40 @@ pub(super) fn guard_instrument_aliases(
     )
 }
 
-/// Tracks leave with their own instruments, whose definitions nothing outside
-/// them may still call.
+/// Tracks leave with their own instruments. `incoming` holds the definitions
+/// of an instrument that takes the place of one of them.
 pub(in crate::project) fn guard_removed_track_opcodes(
     project: &BlueData,
     tracks: &HashSet<&str>,
+    incoming: &OpcodeList,
 ) -> Result<(), EditError> {
-    let defines = project
-        .score
-        .track_instruments()
-        .any(|(track, instrument)| {
-            tracks.contains(track) && instrument.enabled() && instrument.opcodes.len() != 0
-        });
-    if !defines {
+    let mut instruments = project.score.track_instruments();
+    let defines = instruments.any(|(track, instrument)| {
+        tracks.contains(track) && instrument.enabled() && instrument.opcodes.len() != 0
+    });
+    if !defines && incoming.len() == 0 {
         return Ok(());
     }
-    // Emptied instruments keep the positions of the other owners, and their
-    // bodies cannot depend on themselves.
-    let mut remaining = project.clone();
-    remaining.score.clear_track_instruments(tracks);
-    compare_bindings(
-        &remaining,
-        authored_bindings(project, &project.opcodes, None, None),
-        authored_bindings(&remaining, &remaining.opcodes, None, None),
-        None,
-        None,
-    )
+    // The compiler drops a definition that repeats an earlier one, so the
+    // replacement has to be merged in its place rather than listed by name.
+    let replaced = project
+        .score
+        .track_instruments()
+        .position(|(track, _)| tracks.contains(track));
+    let after = match replaced {
+        Some(slot) if incoming.len() != 0 => authored_bindings(
+            project,
+            &project.opcodes,
+            Some(AssignmentCandidate::Track(slot, incoming)),
+            None,
+        ),
+        _ => {
+            let mut remaining = project.clone();
+            remaining.score.clear_track_instruments(tracks);
+            authored_bindings(&remaining, &remaining.opcodes, None, None)
+        }
+    };
+    guard_missing_calls(project, &after, None, tracks)
 }
 
 pub(in crate::project) fn guard_inserted_instrument_opcodes(
@@ -368,7 +408,7 @@ pub(in crate::project) fn guard_inserted_instrument_opcodes(
             guard_project_insert(project, name)?;
         }
     }
-    compare_bindings(project, before, after, None, None)
+    compare_bindings(project, before, after, None)
 }
 
 pub(in crate::project) fn guard_removed_instrument_opcodes(
@@ -379,20 +419,124 @@ pub(in crate::project) fn guard_removed_instrument_opcodes(
     if !removed.enabled || removed.instrument.opcodes.len() == 0 {
         return Ok(());
     }
-    // Retain the slot during comparison to keep the surviving owner
-    // positions stable. The disappearing body cannot depend on itself.
-    compare_bindings(
+    let empty = OpcodeList::default();
+    let after = authored_bindings(
         project,
-        authored_bindings(project, &project.opcodes, None, None),
-        authored_bindings(
-            project,
-            &project.opcodes,
-            Some(AssignmentCandidate::Replace(slot, &OpcodeList::default())),
-            None,
-        ),
-        Some(slot),
+        &project.opcodes,
+        Some(AssignmentCandidate::Replace(slot, &empty)),
         None,
-    )
+    );
+    guard_missing_calls(project, &after, Some(slot), &HashSet::new())
+}
+
+/// An instrument leaves only if nothing else calls a UDO name that would be
+/// missing afterwards, or would then take other argument types. Code that
+/// cannot be read, such as a script, is no evidence of a call.
+fn guard_missing_calls(
+    project: &BlueData,
+    after: &AuthoredBindings,
+    leaving_slot: Option<usize>,
+    leaving_tracks: &HashSet<&str>,
+) -> Result<(), EditError> {
+    let before = authored_bindings(project, &project.opcodes, None, None);
+    for old in &before.definitions {
+        let name = old.name.trim();
+        // Overloads share a name, so any one of the same types will do.
+        let mut named = (after.definitions.iter())
+            .filter(|new| new.name.trim() == name)
+            .peekable();
+        let retyped = named.peek().is_some();
+        if name.is_empty() || named.any(|new| same_callable(old, new)) {
+            continue;
+        }
+        if let Some(caller) = caller_of(project, name, leaving_slot, leaving_tracks) {
+            return Err(EditError::RemovedOpcodeStillCalled {
+                opcode: name.into(),
+                caller: caller.as_str().into(),
+                retyped,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The first known code outside the leaving instruments that calls `name`.
+fn caller_of(
+    project: &BlueData,
+    name: &str,
+    leaving_slot: Option<usize>,
+    leaving_tracks: &HashSet<&str>,
+) -> Option<String> {
+    let calls = |visit: &dyn Fn(&mut References<'_>)| {
+        let mut scan = References::new(name, None);
+        visit(&mut scan);
+        scan.found
+    };
+    // An owner with its own definition calls that one.
+    let voice = |voice: &GenericInstrument, assignment: Option<&Assignment>| {
+        calls(&|scan| {
+            if has_name(&voice.opcodes, name) {
+                scan.list_defaults(&voice.opcodes);
+                return;
+            }
+            // A script body is not the orchestra code it generates.
+            if voice.scripted() {
+                scan.code(&voice.global_orc);
+                scan.code(&voice.always_on);
+            } else {
+                scan.instrument_code(voice, assignment);
+            }
+            scan.list(&voice.opcodes);
+        })
+    };
+    if calls(&|scan| scan.code(&project.global_orc)) {
+        return Some("the global orchestra".into());
+    }
+    for opcode in &project.opcodes.0 {
+        if calls(&|scan| scan.definition(opcode)) {
+            return Some(format!("project UDO {}", opcode.name));
+        }
+    }
+    for (slot, assignment) in project.assignment.iter().enumerate() {
+        if Some(slot) != leaving_slot && voice(&assignment.instrument, Some(assignment)) {
+            let instrument = &assignment.instrument.name;
+            return Some(format!("instrument {} ({instrument})", assignment.id));
+        }
+    }
+    for (_, _, _, track, layer) in project.score.instrument_track_layers() {
+        if !leaving_tracks.contains(track)
+            && let Some(instrument) = &layer.instrument
+            && voice(instrument, None)
+        {
+            return Some(format!("Track {}", layer.name));
+        }
+    }
+    for instrument in project.machine_instruments() {
+        if voice(instrument, None) {
+            return Some(format!("Machine instrument {}", instrument.name));
+        }
+    }
+    for code in project.audio_post_code() {
+        if calls(&|scan| scan.code(code)) {
+            return Some("audio clip post code".into());
+        }
+    }
+    for (_, channel) in project.mixer.channels() {
+        for entry in channel.chains.iter().flatten() {
+            if let Entry::Effect(effect) = entry
+                && calls(&|scan| {
+                    if has_name(&effect.opcodes, name) {
+                        scan.list_defaults(&effect.opcodes);
+                    } else {
+                        scan.effect(effect);
+                    }
+                })
+            {
+                return Some(format!("effect {}", effect.name));
+            }
+        }
+    }
+    None
 }
 
 pub(in crate::project) fn guard_effect_aliases(
@@ -405,7 +549,6 @@ pub(in crate::project) fn guard_effect_aliases(
         project,
         authored_bindings(project, &project.opcodes, None, None),
         authored_bindings(project, &project.opcodes, None, Some((location, candidate))),
-        None,
         original.map(|effect| Projection::Effect(effect, candidate)),
     )
 }
@@ -448,7 +591,6 @@ fn compare_bindings(
     project: &BlueData,
     before: AuthoredBindings,
     after: AuthoredBindings,
-    removed_assignment: Option<usize>,
     projection: Option<Projection<'_>>,
 ) -> Result<(), EditError> {
     // Equivalent bodies can induce A → B and an unrelated name collision
@@ -463,7 +605,6 @@ fn compare_bindings(
             let mut callers = References::new(name, None);
             match *owner {
                 BindingOwner::InsertedAssignment => continue,
-                BindingOwner::Assignment(slot) if Some(slot) == removed_assignment => continue,
                 BindingOwner::Assignment(slot) => {
                     let assignment = &project.assignment.iter().as_slice()[slot];
                     callers.instrument_code(&assignment.instrument, Some(assignment));
@@ -481,7 +622,7 @@ fn compare_bindings(
                 }
             }
             callers.check()?;
-            guard_projected_export(project, removed_assignment, name, projection)?;
+            guard_projected_export(project, None, name, projection)?;
         }
     }
     // Literal callers of a compiler-generated name cannot be rewritten
@@ -490,7 +631,7 @@ fn compare_bindings(
         if let Some(new) = after.generated.get(name)
             && !super::names::equivalent(old, new)
         {
-            guard_projected_export(project, removed_assignment, name, projection)?;
+            guard_projected_export(project, None, name, projection)?;
         }
     }
     let mut surviving = HashMap::new();
@@ -501,7 +642,7 @@ fn compare_bindings(
     for (name, owner) in &before.exports {
         let name = name.trim();
         if !name.is_empty() && checked.insert(name) && surviving.get(name) != Some(owner) {
-            guard_projected_export(project, removed_assignment, name, projection)?;
+            guard_projected_export(project, None, name, projection)?;
         }
     }
     Ok(())
@@ -612,6 +753,9 @@ fn visit_instrument_code(
         if &compiled != raw {
             visit(&compiled);
         }
+    }
+    if let Some(voice) = &instrument.blue_x7 {
+        visit(&voice.post);
     }
 }
 

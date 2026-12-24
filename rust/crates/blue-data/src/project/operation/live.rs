@@ -184,6 +184,20 @@ impl UndoOperation {
             } else {
                 LiveEdit::Compiled
             }),
+            // A pass keeps the Track instruments it compiled, so whatever it
+            // cannot take live is heard at the next Play and never stops it.
+            Self::Layer {
+                action:
+                    LayerAction::Edit(
+                        LayerEdit::SetInstrument { .. }
+                        | LayerEdit::NewInstrument { .. }
+                        | LayerEdit::ClearInstrument,
+                    ),
+                ..
+            } => Some(LiveEdit::Compiled),
+            Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::Opcode {
+                target, ..
+            })) if on_track(target) => Some(LiveEdit::Compiled),
             // The pass keeps what it compiled. These are heard at the next Play.
             Self::Arrangement(ArrangementAction::Edit(
                 ArrangementEdit::SetEnabled { .. }
@@ -211,6 +225,7 @@ impl UndoOperation {
                     return Candidate::Preset(target.clone(), Box::new(interface));
                 }
                 widget_edit(Some(&interface), edit)
+                    .or_else(|| on_track(target).then_some(LiveEdit::Compiled))
             }
             // A whole voice also restores the default post code, which is compiled.
             Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::BlueX7 {
@@ -279,6 +294,22 @@ impl UndoOperation {
                 MachineEdit::Opcode { .. } => Some(LiveEdit::Compiled),
             },
             Self::Text { edit, .. } => edit.instrument.as_ref().and_then(|edit| {
+                if on_track(&edit.target) {
+                    let now = document.track_instrument_target(&edit.target)?;
+                    let code_kept = now.text.as_ref().is_none_or(|text| *text == edit.text)
+                        && [
+                            (&edit.global_orc, &now.global_orc),
+                            (&edit.global_sco, &now.global_sco),
+                            (&edit.always_on, &now.always_on),
+                        ]
+                        .into_iter()
+                        .all(|(next, now)| next.is_none() || next == now);
+                    return Some(if code_kept {
+                        LiveEdit::Stored
+                    } else {
+                        LiveEdit::Compiled
+                    });
+                }
                 let key = target_key(&document.document, edit.target.strip_prefix("instrument:")?)?;
                 let slot = document.identities.assignment_slot(key)?;
                 let assignment = document.project()?.assignment.iter().nth(slot)?;
@@ -314,6 +345,10 @@ impl UndoOperation {
         };
         kind.map_or(Candidate::Incompatible, Candidate::Classified)
     }
+}
+
+fn on_track(target: &str) -> bool {
+    target.starts_with("layer:")
 }
 
 /// Comments are never compiled.

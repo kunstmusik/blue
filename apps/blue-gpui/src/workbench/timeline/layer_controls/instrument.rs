@@ -1,7 +1,12 @@
 //! The Track header's instrument control, following Electron's
-//! TrackInstrumentControl: a library copy is dropped or pasted on it.
+//! TrackInstrumentControl: its menu creates, edits, cuts, copies and pastes
+//! the instrument, and a library copy can be dropped on it.
 use super::{header::header_button, *};
-use crate::workbench::library_transfer::{self, ProjectDrag, Transfer};
+use crate::workbench::{
+    library_transfer::{self, ProjectDrag, Transfer},
+    track_instrument::TrackInstrumentRequest,
+};
+use blue_data::project::TrackInstrumentKind;
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
     assets::IconName,
@@ -13,6 +18,27 @@ use gpui_kit::{
 
 fn accepts(value: &Transfer, document: &str) -> bool {
     value.kind == LibraryType::Instrument && value.can_paste_into(document)
+}
+
+const NEW_INSTRUMENTS: [(&str, TrackInstrumentKind); 5] = [
+    ("Generic Instrument", TrackInstrumentKind::Generic),
+    ("Python Instrument", TrackInstrumentKind::Python),
+    ("JavaScript Instrument", TrackInstrumentKind::JavaScript),
+    ("BlueX7 Instrument", TrackInstrumentKind::BlueX7),
+    (
+        "BlueSynthBuilder Instrument",
+        TrackInstrumentKind::BlueSynthBuilder,
+    ),
+];
+
+/// Ask the Workbench, which commits unfinished fields before it builds the
+/// command. A patch made here would be stale by then.
+fn change_instrument(scope: &LayerScope, edit: LayerEdit, cx: &mut Context<Timeline>) {
+    cx.emit(TrackInstrumentRequest::Change {
+        document: scope.document.clone(),
+        track: scope.target.to_opaque_id(),
+        edit,
+    });
 }
 
 fn highlight(style: StyleRefinement, accepted: bool) -> StyleRefinement {
@@ -28,13 +54,8 @@ fn highlight(style: StyleRefinement, accepted: bool) -> StyleRefinement {
 impl Timeline {
     fn assign_instrument(&self, scope: &LayerScope, value: &Transfer, cx: &mut Context<Self>) {
         if accepts(value, &scope.document) && value.valid(cx) {
-            self.commit_layer(
-                scope,
-                LayerEdit::SetInstrument {
-                    xml: value.xml.clone(),
-                },
-                cx,
-            );
+            let xml = value.xml.clone();
+            change_instrument(scope, LayerEdit::SetInstrument { xml }, cx);
         }
     }
 
@@ -46,10 +67,26 @@ impl Timeline {
         width: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let label = match &layer.instrument {
+        let track = scope.target.to_opaque_id();
+        // An unnamed instrument goes by its type.
+        let shown = layer.instrument.as_ref().map(|name| {
+            if !name.trim().is_empty() {
+                return name.trim().to_owned();
+            }
+            self.project
+                .read(cx)
+                .document()
+                .and_then(|document| document.track_instrument_target(&track))
+                .map_or_else(String::new, |row| {
+                    row.kind.rsplit('.').next().unwrap_or(row.kind).to_owned()
+                })
+        });
+        let label = match &shown {
             Some(name) => format!("Track Instrument: {name}"),
             None => "Track Instrument: None".into(),
         };
+        let midi = scope.target.clone();
+        let edited = track.clone();
         let assigned = layer.instrument.is_some();
         let document = scope.document.clone();
         let accepted = move |data: &dyn std::any::Any, cx: &App| {
@@ -59,6 +96,7 @@ impl Timeline {
         let (dropped, dragged) = (scope.clone(), scope.clone());
         let timeline = cx.weak_entity();
         let target = scope.clone();
+        let project_editor = self.project.clone();
         div()
             .id("layer-instrument")
             .debug_selector(move || position.selector("instrument"))
@@ -85,7 +123,22 @@ impl Timeline {
                             palette::MUTED
                         },
                     )))
-                    .on_click(|_, _, cx| cx.stop_propagation()),
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        // Using the control routes MIDI input to its Track.
+                        this.project.update(cx, |project, cx| {
+                            if project.can_set_range(cx)
+                                && project
+                                    .midi_routing
+                                    .focus(FocusedTarget::Track(midi.clone()))
+                            {
+                                cx.notify();
+                            }
+                        });
+                        if assigned && event.click_count() == 2 {
+                            cx.emit(TrackInstrumentRequest::Open(edited.clone()));
+                        }
+                    })),
             )
             .can_drop(move |data, _, cx| accepted(data, cx))
             .drag_over::<Transfer>(move |style, value, _, cx| highlight(style, direct(value, cx)))
@@ -100,22 +153,68 @@ impl Timeline {
                     this.assign_instrument(&dragged, &value, cx);
                 }
             }))
-            .context_menu(move |menu, _, cx| {
+            .context_menu(move |menu, window, cx| {
+                // Unapplied text or an open question allows no change.
+                let ready = project_editor.read(cx).can_set_range(cx);
                 let value =
                     library_transfer::current(cx).filter(|value| accepts(value, &target.document));
-                let timeline = timeline.clone();
-                let target = target.clone();
-                menu.item(
+                let request = {
+                    let timeline = timeline.clone();
+                    let track = track.clone();
+                    move |label: &'static str,
+                          enabled: bool,
+                          request: fn(String) -> TrackInstrumentRequest| {
+                        let (timeline, track) = (timeline.clone(), track.clone());
+                        PopupMenuItem::new(label)
+                            .disabled(!enabled)
+                            .on_click(move |_, _, cx| {
+                                let _ = timeline.update(cx, |_, cx| {
+                                    cx.emit(request(track.clone()));
+                                });
+                            })
+                    }
+                };
+                let paste = {
+                    let (timeline, target) = (timeline.clone(), target.clone());
                     PopupMenuItem::new("Paste")
-                        .disabled(value.is_none())
+                        .disabled(!ready || value.is_none())
                         .on_click(move |_, _, cx| {
                             if let Some(value) = &value {
                                 let _ = timeline.update(cx, |this, cx| {
                                     this.assign_instrument(&target, value, cx);
                                 });
                             }
-                        }),
-                )
+                        })
+                };
+                let (timeline, target) = (timeline.clone(), target.clone());
+                menu.label("Track Instrument")
+                    .item(request(
+                        "Edit Instrument",
+                        assigned,
+                        TrackInstrumentRequest::Open,
+                    ))
+                    .submenu("Use New Instrument", window, cx, move |menu, _, _| {
+                        NEW_INSTRUMENTS
+                            .into_iter()
+                            .fold(menu, |menu, (label, kind)| {
+                                let (timeline, target) = (timeline.clone(), target.clone());
+                                let item = PopupMenuItem::new(label).disabled(!ready);
+                                menu.item(item.on_click(move |_, _, cx| {
+                                    let _ = timeline.update(cx, |_, cx| {
+                                        let edit = LayerEdit::NewInstrument { instrument: kind };
+                                        change_instrument(&target, edit, cx);
+                                    });
+                                }))
+                            })
+                    })
+                    .separator()
+                    .item(request(
+                        "Cut",
+                        assigned && ready,
+                        TrackInstrumentRequest::Cut,
+                    ))
+                    .item(request("Copy", assigned, TrackInstrumentRequest::Copy))
+                    .item(paste)
             })
     }
 }

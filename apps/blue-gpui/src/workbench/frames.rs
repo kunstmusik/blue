@@ -270,14 +270,18 @@ fn group_members(area: &DockArea, id: PanelId, group: bool) -> Option<Vec<PanelI
     Some(if group { origin.peers } else { vec![id] })
 }
 
+/// Where a draft editor is shown.
+#[derive(Clone, PartialEq)]
+pub(super) enum DraftHost {
+    Panel(PanelId),
+    Track(String),
+}
+
 impl Workbench {
     // Project commands can replace editor entities when a draft is applied.
     // The main window's focus alone cannot tell which child owns the caret.
-    pub(super) fn detached_draft_editors(&self, cx: &App) -> Vec<(PanelId, Entity<EditorState>)> {
+    pub(super) fn detached_draft_editors(&self, cx: &App) -> Vec<(DraftHost, Entity<EditorState>)> {
         use super::registry::PanelKey;
-        if self.frames.live.is_empty() {
-            return Vec::new();
-        }
         let super::Playback::Project(p) = &self.playback else {
             return Vec::new();
         };
@@ -285,6 +289,18 @@ impl Workbench {
         let Some(draft) = p.draft.as_ref() else {
             return Vec::new();
         };
+        let tracks = self.track_editors.views().filter_map(|(track, view)| {
+            let tab = p.tab_of(track);
+            let editor = if tab == crate::project::InstrumentTab::Udo {
+                view.read(cx).opcodes.read(cx).editor()
+            } else {
+                p.editor_of(track, tab).cloned()
+            };
+            Some((DraftHost::Track(track.clone()), editor?))
+        });
+        if self.frames.live.is_empty() {
+            return tracks.collect();
+        }
         [
             (PanelKey::ProjectProperties, Some(draft.title.clone())),
             (PanelKey::ScoreEditor, Some(draft.score.clone())),
@@ -307,32 +323,50 @@ impl Workbench {
         .filter_map(|(key, editor)| {
             let id = self.pane_for(key, cx)?.entity_id().into();
             self.frames.host(id)?;
-            Some((id, editor?))
+            Some((DraftHost::Panel(id), editor?))
         })
+        .chain(tracks)
         .collect()
     }
 
     pub(super) fn restore_draft_focus(
         &self,
-        previous: Vec<(PanelId, Entity<EditorState>)>,
+        previous: Vec<(DraftHost, Entity<EditorState>)>,
         window: &mut Window,
         cx: &mut App,
     ) {
         if previous.is_empty() {
             return;
         }
-        for (id, next) in self.detached_draft_editors(cx) {
-            if let Some((_, old)) = previous.iter().find(|(panel, _)| *panel == id)
-                && old != &next
-                && self.active_panel(id, cx)
-            {
-                self.in_panel_window(id, window, cx, |w, cx| {
-                    if old.focus_handle(cx).is_focused(w) {
-                        // Kit's automatic focus listener was installed in the
-                        // creation window. Also start the caret in this host.
-                        next.update(cx, |editor, cx| editor.focus(w, cx));
+        for (host, next) in self.detached_draft_editors(cx) {
+            let Some((_, old)) = previous.iter().find(|(before, _)| *before == host) else {
+                continue;
+            };
+            if old == &next {
+                continue;
+            }
+            // Kit's automatic focus listener was installed in the creation
+            // window. Also start the caret in this host.
+            let follow = |w: &mut Window, cx: &mut App| {
+                if old.focus_handle(cx).is_focused(w) {
+                    next.update(cx, |editor, cx| editor.focus(w, cx));
+                }
+            };
+            match &host {
+                DraftHost::Panel(id) if self.active_panel(*id, cx) => {
+                    self.in_panel_window(*id, window, cx, |w, cx| follow(w, cx));
+                }
+                DraftHost::Panel(_) => {}
+                DraftHost::Track(track) => {
+                    let Some(handle) = self.track_editors.handle(track) else {
+                        continue;
+                    };
+                    if handle == window.window_handle() {
+                        follow(window, cx);
+                    } else {
+                        _ = handle.update(cx, |_, w, cx| follow(w, cx));
                     }
-                });
+                }
             }
         }
     }

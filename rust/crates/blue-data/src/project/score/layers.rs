@@ -5,14 +5,18 @@ use super::{
 };
 use crate::project::{
     BlueData, ChangeKind, EditError, LayerKey, Mixer, ProjectDocument,
-    editing::{identity::Kind, target_key},
-    instrument::{GenericInstrument, track_instrument_copy},
+    editing::{
+        identity::{IdentityIndex, Kind, NodeId, allocate_id},
+        target_key,
+    },
+    instrument::{GenericInstrument, new_track_instrument, track_instrument_copy},
     mixer::Channel,
+    opcode::{OpcodeList, guard_removed_track_opcodes},
     operation::{named, named_patch},
     valid_text,
 };
 use serde::{Deserialize, Serialize};
-use std::{ops::ControlFlow, sync::Arc};
+use std::{collections::HashSet, ops::ControlFlow, sync::Arc};
 
 const MIN_HEIGHT: i64 = 22;
 const MAX_HEIGHT: i64 = 660;
@@ -43,6 +47,26 @@ pub enum LayerEdit {
     SetInstrument {
         xml: String,
     },
+    /// Give a Track a new instrument, replacing any it has.
+    NewInstrument {
+        instrument: TrackInstrumentKind,
+    },
+    #[serde(deserialize_with = "empty_edit")]
+    ClearInstrument,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackInstrumentKind {
+    #[serde(rename = "generic")]
+    Generic,
+    #[serde(rename = "python")]
+    Python,
+    #[serde(rename = "javascript")]
+    JavaScript,
+    #[serde(rename = "blueX7")]
+    BlueX7,
+    #[serde(rename = "blueSynthBuilder")]
+    BlueSynthBuilder,
 }
 
 fn empty_edit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
@@ -65,6 +89,8 @@ impl LayerEdit {
             Self::ResetHeight => "Reset Layer Height",
             Self::SetColor { .. } => "Set Layer Color",
             Self::SetInstrument { .. } => "Assign Track Instrument",
+            Self::NewInstrument { .. } => "New Track Instrument",
+            Self::ClearInstrument => "Remove Track Instrument",
         }
     }
 }
@@ -287,10 +313,13 @@ impl ProjectDocument {
             .ok_or(EditError::MissingLayerTarget)?;
         if matches!(
             action,
-            LayerAction::Edit(LayerEdit::SetInstrument { .. })
-                | LayerAction::Restore(LayerValue::Instrument(_))
+            LayerAction::Edit(
+                LayerEdit::SetInstrument { .. }
+                    | LayerEdit::NewInstrument { .. }
+                    | LayerEdit::ClearInstrument
+            ) | LayerAction::Restore(LayerValue::Instrument(_))
         ) {
-            return swap_instrument(project, &path, action);
+            return swap_instrument(project, &mut self.identities, key, &path, action);
         }
         let use_mixer = project.score.track_flags_use_mixer(project.mixer.enabled);
         let default = project.score.layer_default_height_index(&path);
@@ -341,6 +370,8 @@ impl ProjectDocument {
 
 fn swap_instrument(
     project: &mut BlueData,
+    index: &mut IdentityIndex,
+    key: NodeId,
     path: &[usize],
     action: &mut LayerAction,
 ) -> Result<Option<ChangeKind>, EditError> {
@@ -349,32 +380,75 @@ fn swap_instrument(
     };
     // Only Track rows have an identity, and only they hold an instrument.
     let track = row.id.clone().ok_or(EditError::InvalidLayerTarget)?;
-    let replacement = match action {
-        LayerAction::Edit(LayerEdit::SetInstrument { xml }) => {
-            Some(Box::new(track_instrument_copy(project, xml, &track)?))
-        }
-        LayerAction::Restore(LayerValue::Instrument(value)) => value.clone(),
-        _ => unreachable!("only instrument actions reach this swap"),
-    };
+    let present = row.instrument.is_some();
     let checked = matches!(action, LayerAction::Edit(_));
-    let previous = replace_instrument(project, path, replacement)?;
+    let replacement = match action {
+        LayerAction::Restore(LayerValue::Instrument(value)) => (**value).clone(),
+        LayerAction::Edit(edit) => {
+            let instrument = match edit {
+                LayerEdit::SetInstrument { xml } => {
+                    Some(track_instrument_copy(project, xml, &track)?)
+                }
+                LayerEdit::NewInstrument { instrument } => {
+                    Some(new_track_instrument(project, *instrument, &track)?)
+                }
+                LayerEdit::ClearInstrument if !present => return Ok(None),
+                LayerEdit::ClearInstrument => None,
+                _ => unreachable!("only instrument edits reach this swap"),
+            };
+            // Code elsewhere may call a UDO that leaves with the old instrument.
+            if present {
+                let none = OpcodeList::default();
+                let incoming = instrument
+                    .as_ref()
+                    .filter(|i| i.enabled())
+                    .map_or(&none, |i| &i.opcodes);
+                guard_removed_track_opcodes(project, &HashSet::from([track.as_str()]), incoming)?;
+            }
+            let count = instrument.as_ref().map_or(0, |i| i.opcodes.len());
+            TrackSlot {
+                instrument: instrument.map(Box::new),
+                opcode_keys: index
+                    .allocate(|next| (0..count).map(|_| allocate_id(next)).collect())?,
+                mark: Some(index.allocate(allocate_id)?),
+            }
+        }
+        LayerAction::Restore(_) => unreachable!("only instrument values reach this swap"),
+    };
+    let previous = replace_instrument(project, index, key, path, replacement)?;
     if checked && project.checked_save_xml().is_err() {
-        replace_instrument(project, path, previous)?;
+        replace_instrument(project, index, key, path, previous)?;
         return Err(EditError::TrackInstrumentXmlLimit);
     }
-    *action = LayerAction::Restore(LayerValue::Instrument(previous));
+    *action = LayerAction::Restore(LayerValue::Instrument(Box::new(previous)));
+    index.debug_validate(project);
     Ok(Some(ChangeKind::Layer))
 }
 
 fn replace_instrument(
     project: &mut BlueData,
+    index: &mut IdentityIndex,
+    key: NodeId,
     path: &[usize],
-    value: Option<Box<GenericInstrument>>,
-) -> Result<Option<Box<GenericInstrument>>, EditError> {
-    match project.score.node_mut(path) {
-        Some(ScoreNodeMut::Layer(row)) => Ok(std::mem::replace(&mut row.instrument, value)),
-        _ => Err(EditError::MissingLayerTarget),
-    }
+    next: TrackSlot,
+) -> Result<TrackSlot, EditError> {
+    let Some(ScoreNodeMut::Layer(row)) = project.score.node_mut(path) else {
+        return Err(EditError::MissingLayerTarget);
+    };
+    Ok(TrackSlot {
+        instrument: std::mem::replace(&mut row.instrument, next.instrument),
+        opcode_keys: std::mem::replace(index.assignment_opcodes_mut(key), next.opcode_keys),
+        mark: index.set_track_instrument_mark(key, next.mark),
+    })
+}
+
+/// A Track's instrument with the keys that leave and return with it. The mark
+/// tells a running pass one instrument of a Track from the next.
+#[derive(Clone, Debug)]
+pub(in crate::project) struct TrackSlot {
+    instrument: Option<Box<GenericInstrument>>,
+    opcode_keys: Vec<NodeId>,
+    mark: Option<NodeId>,
 }
 
 #[derive(Clone, Debug)]
@@ -394,7 +468,7 @@ pub(in crate::project) enum LayerValue {
     Solo(bool),
     Height(i64, Option<i64>),
     Color(i64),
-    Instrument(Option<Box<GenericInstrument>>),
+    Instrument(Box<TrackSlot>),
 }
 
 struct LayerFields<'a> {
@@ -480,7 +554,9 @@ impl<'a> LayerFields<'a> {
                 }
                 LayerValue::Color(color)
             }
-            LayerEdit::SetInstrument { .. } => return Err(EditError::InvalidLayerTarget),
+            LayerEdit::SetInstrument { .. }
+            | LayerEdit::NewInstrument { .. }
+            | LayerEdit::ClearInstrument => return Err(EditError::InvalidLayerTarget),
         };
         Ok(Some(value))
     }

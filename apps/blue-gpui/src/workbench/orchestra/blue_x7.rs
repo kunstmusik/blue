@@ -84,13 +84,8 @@ impl Editor {
         self.target.is_some()
     }
 
-    pub(super) fn sync(&mut self, project: &ProjectEditor) {
-        let target = project.selected_instrument().filter(|id| {
-            project
-                .instruments()
-                .iter()
-                .any(|row| row.id == *id && row.kind == KIND)
-        });
+    pub(super) fn sync(&mut self, project: &ProjectEditor, edited: Option<&str>) {
+        let target = edited.filter(|id| project.row_of(id).is_some_and(|row| row.kind == KIND));
         if self.target.as_deref() != target {
             self.target = target.map(str::to_owned);
             self.section = Section::Global;
@@ -109,7 +104,7 @@ struct Target {
 impl Target {
     fn current(&self, orchestra: &Orchestra, window: &Window, cx: &App) -> bool {
         self.scope.current(orchestra, window, cx)
-            && orchestra.project.read(cx).selected_instrument() == Some(self.id.as_str())
+            && orchestra.target(orchestra.project.read(cx)) == Some(self.id.as_str())
     }
 
     fn edit(&self, edit: BlueX7Edit, cx: &mut Context<Orchestra>) {
@@ -235,7 +230,9 @@ impl View<'_, '_> {
         let undo = can_replay && history.is_some_and(|history| history.undo_label().is_some());
         let redo = can_replay && history.is_some_and(|history| history.redo_label().is_some());
         let import_enabled = self.orchestra.copy_ready(&row.id, self.cx);
-        let comments = project.instrument_editor(InstrumentTab::Comments);
+        let comments = project.editor_of(&row.id, InstrumentTab::Comments);
+        // A Track instrument has no enabled switch.
+        let switchable = self.orchestra.track.is_none();
         let name = self.orchestra.field_input(FieldKind::BlueX7Name, &row.id);
         let name = self.field(
             "blue-x7-name",
@@ -271,7 +268,7 @@ impl View<'_, '_> {
                                     .child(name),
                             ),
                     )
-                    .child(
+                    .children(switchable.then(|| {
                         check("blue-x7-enabled", "Enabled", Some(row.enabled), false).on_click(
                             self.cx.listener(move |this, _, window, cx| {
                                 if toggle.current(this, window, cx) {
@@ -281,8 +278,8 @@ impl View<'_, '_> {
                                     }));
                                 }
                             }),
-                        ),
-                    )
+                        )
+                    }))
                     .children(comments.map(|input| {
                         row_with_gap(8.).child(label("Comment:")).child(
                             field_frame()
@@ -604,7 +601,7 @@ impl View<'_, '_> {
         panel("POST CODE").flex_1().min_h_0().child(
             div().flex().flex_col().gap(unit(6.)).flex_1().min_h_0()
                 .child(label("Post-processing code executed after the FM orchestra (e.g. mixer output, panning, effects):"))
-                .children(self.orchestra.project.read(self.cx).instrument_editor(InstrumentTab::Body)
+                .children(self.orchestra.project.read(self.cx).editor_of(&self.target.id, InstrumentTab::Body)
                     .map(|input| {
                         let source = input.clone();
                         let target = self.target.id.clone();

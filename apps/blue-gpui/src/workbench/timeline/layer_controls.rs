@@ -102,8 +102,15 @@ fn set_color(rgb: u32) -> LayerEdit {
 
 impl Timeline {
     fn scope_for_layer(&self, layer: &TimelineLayer, cx: &App) -> Option<LayerScope> {
+        self.layer_identity(layer, cx)
+            .filter(|_| self.project.read(cx).can_set_range(cx))
+    }
+
+    /// The layer's scope even while nothing can be committed, for controls
+    /// that stay in place.
+    fn layer_identity(&self, layer: &TimelineLayer, cx: &App) -> Option<LayerScope> {
         let p = self.project.read(cx);
-        let t = p.transport().filter(|_| p.can_set_range(cx))?;
+        let t = p.transport()?;
         Some(LayerScope {
             document: t.patch.document.clone(),
             revision: t.patch.revision,

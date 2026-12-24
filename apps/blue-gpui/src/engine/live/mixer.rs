@@ -1709,6 +1709,10 @@ aout2 = ain2 * &lt;gain&gt;</code>
 
     impl Pass {
         fn new(routed: bool) -> Self {
+            Self::with_score(routed, "", "<score/>")
+        }
+
+        fn with_score(routed: bool, groups: &str, score: &str) -> Self {
             let send = |to: &str| {
                 format!(
                     "<send><sendChannel>{to}</sendChannel><level>0.5</level><enabled>true</enabled></send>"
@@ -1743,7 +1747,7 @@ aout2 = ain2 * &lt;gain&gt;</code>
                 <mixer panningEnabled="{panned}" panLawDb="-3" panOffCenterBoost="false"><enabled>true</enabled>
                 <channelList list="channels">{}{}{}</channelList>
                 <channelList list="subChannels">{}{}</channelList>
-                <channel><name>Master</name><outChannel>Master</outChannel>{}</channel></mixer><score/></blueData>"#,
+                <channel><name>Master</name><outChannel>Master</outChannel>{}</channel>{groups}</mixer>{score}</blueData>"#,
                 channel("1", &first),
                 channel("2", ""),
                 channel("3", ""),
@@ -2950,6 +2954,316 @@ aout2 = ain2 * &lt;gain&gt;</code>
                         assert_eq!(actual, expected, "{label}: {:?}", gate.locator);
                     }
                 }
+            }
+        }
+    }
+
+    /// A pass with two Tracks, each playing an interface instrument. An
+    /// ordinary one has an automatable knob on each; a routed one has none,
+    /// since instrument controls beside Sends play through the ordinary Mixer.
+    fn knobbed_tracks(routed: bool) -> Pass {
+        let channel = |name: &str| {
+            format!(
+                "<channel association=\"{name}\"><name>{name}</name><outChannel>Master</outChannel></channel>"
+            )
+        };
+        let groups = format!(
+            r#"<channelListGroups><channelList listName="Tracks" association="group">{}{}</channelList></channelListGroups>"#,
+            channel("first"),
+            channel("second"),
+        );
+        let track = |name: &str| {
+            let mut knobbed = knobbed(name);
+            if routed {
+                let list = knobbed.find("<parameterList>").unwrap();
+                knobbed.truncate(list);
+                knobbed += "</instrument>";
+                knobbed = knobbed.replace("<automationAllowed>true", "<automationAllowed>false");
+            }
+            format!(r#"<track name="{name}" uniqueId="{name}">{knobbed}</track>"#)
+        };
+        let score = format!(
+            r#"<score><trackLayerGroup name="Tracks" uniqueId="group"><tracks>{}{}</tracks></trackLayerGroup></score>"#,
+            track("first"),
+            track("second"),
+        );
+        Pass::with_score(routed, &groups, &score)
+    }
+
+    fn knobbed(name: &str) -> String {
+        format!(
+            r#"<instrument type="blue.orchestra.BlueSynthBuilder"><name>{name}</name>
+            <instrumentText>aTone poscil &lt;gain&gt;, 440
+blueMixerOut aTone, aTone</instrumentText>
+            <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" version="2" uniqueId="{name}-knob">
+            <objectName>gain</objectName><value>0.5</value><automationAllowed>true</automationAllowed></bsbObject>
+            </bsbObject></graphicInterface>
+            <parameterList><parameter name="gain" uniqueId="{name}-gain" min="0" max="1" value="0.5" bdresolution="-1"/></parameterList></instrument>"#
+        )
+    }
+
+    fn track_id(pass: &Pass, row: usize) -> String {
+        let mut layers = pass.doc.score_layer_targets().into_iter();
+        layers.find(|layer| layer.path == [0, row]).unwrap().id
+    }
+
+    fn submit(pass: &mut Pass, operation: ProjectOperation) {
+        let change = pass.doc.submit(operation).unwrap().unwrap();
+        pass.follow(&change);
+        pass.applied.push(change);
+    }
+
+    /// Whether moving the Track's knob writes to the sounding instrument.
+    fn turns(pass: &mut Pass, target: &str, value: f64) -> bool {
+        use blue_data::project::{ArrangementEdit, BsbEdit};
+        let widget = pass.doc.bsb_interface(target).unwrap().widgets[0]
+            .id
+            .clone();
+        let edit = BsbEdit::SetValue { widget, value };
+        let patch = pass.doc.arrangement_patch(ArrangementEdit::Bsb {
+            target: target.into(),
+            edit,
+        });
+        submit(pass, ProjectOperation::Arrangement(patch));
+        pass.sent().values.iter().any(|write| write.3 == value)
+    }
+
+    /// Channel 3's level and Mute still reach the engine.
+    fn mixer_is_live(pass: &mut Pass, label: &str) {
+        let target = pass.channel("3");
+        pass.apply(MixerEdit::SetChannelLevel {
+            target: target.clone(),
+            level: -12.,
+        });
+        let written = pass.sent().values;
+        assert!(written.iter().any(|w| w.3 == -12.), "{label}: {written:?}");
+        let [muted, open] = [true, false].map(|muted| {
+            pass.apply(MixerEdit::SetChannelGates {
+                target: target.clone(),
+                muted: Some(muted),
+                solo: None,
+            });
+            let sent = pass.sent();
+            if pass.routed {
+                let strips = sent.graph.expect(label).strips;
+                strips.iter().map(|strip| strip.gate as u8).collect()
+            } else {
+                sent.gates.expect(label)
+            }
+        });
+        assert_ne!(muted, open, "{label}");
+    }
+
+    #[test]
+    fn a_track_instrument_edit_never_stops_a_pass_or_reaches_a_replaced_instrument() {
+        use blue_data::project::{
+            ArrangementEdit, BsbEdit, BsbWidgetType, InstrumentEdit, LayerEdit, ProjectEdit,
+            ProjectOpcodeEdit, TrackInstrumentKind as Kind,
+        };
+
+        fn layer(pass: &Pass, target: &str, edit: LayerEdit) -> ProjectOperation {
+            ProjectOperation::Layer(pass.doc.layer_patch(target.into(), edit))
+        }
+        fn arrange(pass: &Pass, edit: ArrangementEdit) -> ProjectOperation {
+            ProjectOperation::Arrangement(pass.doc.arrangement_patch(edit))
+        }
+        fn text(pass: &Pass, target: &str, text: &str, comment: &str) -> ProjectOperation {
+            let instrument = InstrumentEdit {
+                target: target.into(),
+                text: text.into(),
+                comment: Some(comment.into()),
+                ..Default::default()
+            };
+            ProjectOperation::Text(pass.doc.patch(
+                None,
+                ProjectEdit {
+                    instrument: Some(instrument),
+                    ..Default::default()
+                },
+            ))
+        }
+
+        type Edit = fn(&Pass, &str) -> ProjectOperation;
+        // The edit, whether it waits for the next Play, and whether it
+        // takes the sounding instrument away.
+        let cases: [(&str, Edit, bool, bool); 12] = [
+            (
+                "generic",
+                |p, t| {
+                    layer(
+                        p,
+                        t,
+                        LayerEdit::NewInstrument {
+                            instrument: Kind::Generic,
+                        },
+                    )
+                },
+                true,
+                true,
+            ),
+            (
+                "python",
+                |p, t| {
+                    layer(
+                        p,
+                        t,
+                        LayerEdit::NewInstrument {
+                            instrument: Kind::Python,
+                        },
+                    )
+                },
+                true,
+                true,
+            ),
+            (
+                "javascript",
+                |p, t| {
+                    layer(
+                        p,
+                        t,
+                        LayerEdit::NewInstrument {
+                            instrument: Kind::JavaScript,
+                        },
+                    )
+                },
+                true,
+                true,
+            ),
+            (
+                "bluex7",
+                |p, t| {
+                    layer(
+                        p,
+                        t,
+                        LayerEdit::NewInstrument {
+                            instrument: Kind::BlueX7,
+                        },
+                    )
+                },
+                true,
+                true,
+            ),
+            (
+                "interface",
+                |p, t| {
+                    layer(
+                        p,
+                        t,
+                        LayerEdit::NewInstrument {
+                            instrument: Kind::BlueSynthBuilder,
+                        },
+                    )
+                },
+                true,
+                true,
+            ),
+            (
+                "clear",
+                |p, t| layer(p, t, LayerEdit::ClearInstrument),
+                true,
+                true,
+            ),
+            (
+                "paste",
+                |p, t| {
+                    layer(
+                        p,
+                        t,
+                        LayerEdit::SetInstrument {
+                            xml: knobbed("first"),
+                        },
+                    )
+                },
+                true,
+                true,
+            ),
+            ("code", |p, t| text(p, t, "outs 0, 0", ""), true, false),
+            (
+                "comment",
+                |p, t| {
+                    let now = p.doc.track_instrument_target(t).unwrap();
+                    text(p, t, now.text.as_deref().unwrap_or_default(), "a note")
+                },
+                false,
+                false,
+            ),
+            (
+                "rename",
+                |p, t| {
+                    arrange(
+                        p,
+                        ArrangementEdit::Rename {
+                            target: t.into(),
+                            name: "Lead".into(),
+                        },
+                    )
+                },
+                false,
+                false,
+            ),
+            (
+                "opcode",
+                |p, t| {
+                    arrange(
+                        p,
+                        ArrangementEdit::Opcode {
+                            target: t.into(),
+                            edit: ProjectOpcodeEdit::Add {
+                                style: Default::default(),
+                                after: None,
+                            },
+                        },
+                    )
+                },
+                true,
+                false,
+            ),
+            (
+                "widget",
+                |p, t| {
+                    arrange(
+                        p,
+                        ArrangementEdit::Bsb {
+                            target: t.into(),
+                            edit: BsbEdit::AddWidget {
+                                parent: None,
+                                widget: "added".into(),
+                                kind: BsbWidgetType::Knob,
+                                x: 40,
+                                y: 40,
+                            },
+                        },
+                    )
+                },
+                true,
+                false,
+            ),
+        ];
+        for routed in [false, true] {
+            for (name, edit, waits, replaces) in cases {
+                let label = format!("{name}, routed {routed}");
+                let mut pass = knobbed_tracks(routed);
+                let [first, second] = [0, 1].map(|row| track_id(&pass, row));
+                assert!(routed || turns(&mut pass, &first, 0.1), "{label}");
+                pass.notice();
+                let start = pass.applied.len();
+                let operation = edit(&pass, &first);
+                submit(&mut pass, operation);
+                let notice = pass.notice();
+                let said = notice.is_some_and(|notice| notice.contains("next Play"));
+                assert_eq!(said, waits, "{label}");
+                pass.sent();
+                assert!(routed || turns(&mut pass, &second, 0.2), "{label}");
+                // Only an instrument with the knob can be turned.
+                if !routed && (!replaces || name == "paste") {
+                    assert_eq!(turns(&mut pass, &first, 0.3), !replaces, "{label}");
+                }
+                pass.notice();
+                mixer_is_live(&mut pass, &label);
+                pass.undo_to(start);
+                pass.sent();
+                assert!(routed || turns(&mut pass, &first, 0.4), "{label}: undo");
             }
         }
     }

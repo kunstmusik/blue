@@ -278,6 +278,7 @@ impl EventEmitter<SelectScores> for Timeline {}
 impl EventEmitter<ClipboardCommand> for Timeline {}
 impl EventEmitter<FreezeRequest> for Timeline {}
 impl EventEmitter<ProjectOperation> for Timeline {}
+impl EventEmitter<super::track_instrument::TrackInstrumentRequest> for Timeline {}
 
 // These indices address a view within one immutable placement snapshot.
 // Only the document's own GenericScore ID is ever used for an edit.

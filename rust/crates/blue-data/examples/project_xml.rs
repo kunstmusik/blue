@@ -130,7 +130,9 @@ struct AutomationPlaybackCase {
 #[derive(Deserialize)]
 struct LayerStep {
     path: Vec<usize>,
-    op: LayerEdit,
+    op: Option<LayerEdit>,
+    /// An edit of the Track instrument's code and comment.
+    code: Option<[String; 2]>,
     rejected: bool,
 }
 
@@ -395,11 +397,23 @@ fn exercise_placements(
     json!({ "steps": steps, "reopened": reopened })
 }
 
+/// Scripted instruments compile only with a language host.
+fn scripted(xml: &str) -> bool {
+    xml.contains("blue.orchestra.PythonInstrument")
+        || xml.contains("blue.orchestra.JavaScriptInstrument")
+}
+
 fn layer_snapshot(doc: &ProjectDocument) -> Value {
+    let xml = doc.project().unwrap().save_xml();
+    let csd = if scripted(&xml) {
+        json!({})
+    } else {
+        compile_pair(doc, false, false, false)
+    };
     json!({
         "layers": doc.score_layer_targets(),
-        "xml": doc.project().unwrap().save_xml(),
-        "csd": compile_pair(doc, false, false, false),
+        "xml": xml,
+        "csd": csd,
         "timeline": timeline(doc),
     })
 }
@@ -414,22 +428,43 @@ fn exercise_layers(
     let layers = doc.score_layer_targets();
     let targets = doc.score_targets();
     let mut steps = Vec::new();
-    for LayerStep { path, op, rejected } in edits {
+    for step in edits {
+        let LayerStep {
+            path,
+            op,
+            code,
+            rejected,
+        } = step;
         let id = layers
             .iter()
             .find(|layer| layer.path == path)
             .unwrap()
             .id
             .clone();
-        let patch = doc.layer_patch(id, op);
+        let operation = match (op, code) {
+            (Some(op), None) => ProjectOperation::Layer(doc.layer_patch(id, op)),
+            (None, Some([text, comment])) => ProjectOperation::Text(doc.patch(
+                None,
+                ProjectEdit {
+                    instrument: Some(InstrumentEdit {
+                        target: id,
+                        text,
+                        comment: Some(comment),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )),
+            _ => panic!("a layer step is one edit"),
+        };
         let revision = doc.revision();
         let previous = doc.project().unwrap().save_xml();
-        let outcome = doc.submit(ProjectOperation::Layer(patch.clone()));
+        let outcome = doc.submit(operation.clone());
         let changed = if rejected {
             assert!(outcome.is_err());
             false
         } else if let Some(change) = outcome.unwrap() {
-            assert!(doc.submit(ProjectOperation::Layer(patch)).is_err());
+            assert!(doc.submit(operation).is_err());
             if steps.is_empty() {
                 let committed = layer_snapshot(doc);
                 let redo = doc.replay(&change.inverse).unwrap();

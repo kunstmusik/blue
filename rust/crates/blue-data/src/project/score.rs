@@ -518,6 +518,13 @@ impl Score {
         }
     }
 
+    pub(super) fn track_instrument(&self, group: usize, row: usize) -> Option<&GenericInstrument> {
+        let Group::Tracks { layers, .. } = self.groups.get(group)? else {
+            return None;
+        };
+        layers.get(row)?.instrument.as_deref()
+    }
+
     pub(super) fn track_instrument_mut(
         &mut self,
         group: usize,

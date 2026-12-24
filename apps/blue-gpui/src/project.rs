@@ -25,6 +25,7 @@ use draft::{Draft, InstrumentTabs};
 pub(crate) use draft::{InstrumentTab, Selection, Target};
 use gpui_kit::*;
 use session::{Edit, Publication, Save};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub enum Command<'a> {
@@ -105,6 +106,9 @@ pub(crate) enum MixerClipboard {
 pub struct ProjectEditor {
     session: ProjectSession,
     pub(crate) midi_routing: crate::engine::input::routing::Routing,
+    /// Edit Mode of the builders this session made for Tracks, which outlives
+    /// their editor windows. The key names one instrument of one Track.
+    pub(crate) track_builder_modes: std::collections::HashMap<(String, u64), bool>,
     media: media::MediaLayout,
     clipboard: Option<blue_data::project::ScoreClipboard>,
     mixer_clipboard: Option<MixerClipboard>,
@@ -113,6 +117,9 @@ pub struct ProjectEditor {
     track_clip: Option<String>,
     pub(crate) draft: Option<Box<Draft>>,
     instrument_tabs: InstrumentTabs,
+    /// Tracks whose instrument editor is open, each with its own page.
+    open_tracks: BTreeSet<String>,
+    track_tabs: BTreeMap<String, InstrumentTabs>,
     pub(crate) message: String,
     /// A message for the output, taken by the window that shows it.
     pub(crate) script_notice: Option<String>,
@@ -130,9 +137,12 @@ impl ProjectEditor {
         Self {
             session,
             midi_routing: Default::default(),
+            track_builder_modes: Default::default(),
             media: Default::default(),
             draft: None,
             instrument_tabs: InstrumentTabs::default(),
+            open_tracks: Default::default(),
+            track_tabs: Default::default(),
             clipboard: None,
             mixer_clipboard: None,
             piano_note_clipboard: None,
@@ -534,6 +544,19 @@ impl ProjectEditor {
                 })
             )
         );
+        let authored_track = match &cmd {
+            Command::Operation(operation, _) => match operation.as_ref() {
+                ProjectOperation::Layer(patch) => matches!(
+                    patch.op,
+                    blue_data::project::LayerEdit::NewInstrument {
+                        instrument: blue_data::project::TrackInstrumentKind::BlueSynthBuilder,
+                    }
+                )
+                .then(|| patch.target.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
         let relink_path = match &cmd {
             Command::Operation(operation, _) => match operation.as_ref() {
                 ProjectOperation::AudioClip(patch) => patch.op.relink_path().map(str::to_owned),
@@ -561,6 +584,7 @@ impl ProjectEditor {
                 score: draft.score.read(cx).value().to_string(),
                 instrument: draft.instrument_edit(cx),
                 code: draft.code_changes(cx),
+                tracks: draft.track_changes(cx),
             },
         };
         let old_sample_rate = self.transport().map(Transport::score_sample_rate);
@@ -601,6 +625,13 @@ impl ProjectEditor {
             // The Orchestra initializes the mode before handling DraftReplaced.
             cx.emit(BuilderAuthored(change.target.clone()));
         }
+        if let Some(track) = authored_track
+            && outcome.change.is_some()
+            && let Some(document) = self.session.document()
+        {
+            let revision = document.track_instrument_revision(&track);
+            self.track_builder_modes.insert((track, revision), true);
+        }
         let sample_rate_changed = matches!(&outcome.change, Some(ChangeKind::ProjectProperties))
             && old_sample_rate != self.transport().map(Transport::score_sample_rate);
         let added_clip = match &outcome.change {
@@ -618,7 +649,13 @@ impl ProjectEditor {
                 .audio_clip_path(target)
                 .map(str::to_owned)
         });
+        // A Track header shows the name of its instrument.
+        let renamed_track = matches!(
+            &outcome.change,
+            Some(ChangeKind::Arrangement(change)) if change.target.starts_with("layer:")
+        );
         if sample_rate_changed
+            || renamed_track
             || matches!(
                 &outcome.change,
                 Some(

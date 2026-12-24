@@ -120,7 +120,7 @@ impl DetachedKeys {
         branch.note_keys = (0..node.piano_note_count())
             .map(|_| allocate_id(next))
             .collect::<Result<_, _>>()?;
-        branch.opcode_keys = allocate_opcode_keys(next, node.machine_opcode_count())?;
+        branch.opcode_keys = allocate_opcode_keys(next, node.opcode_count())?;
         Ok(branch)
     }
 }
@@ -235,6 +235,9 @@ pub(in crate::project) struct IdentityIndex {
     mixer_entries: MixerEntries,
     project_opcodes: Vec<NodeId>,
     nodes: HashMap<NodeId, Node>,
+    /// Tracks whose instrument was replaced or removed since loading. Keys are
+    /// never reused, so a removed Track keeps its entry for undo.
+    track_marks: HashMap<NodeId, NodeId>,
 }
 
 impl IdentityIndex {
@@ -712,6 +715,21 @@ impl IdentityIndex {
         &mut self.project_opcodes
     }
 
+    pub(in crate::project) fn track_marks(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
+        self.track_marks.iter().map(|(&track, &mark)| (track, mark))
+    }
+
+    pub(in crate::project) fn set_track_instrument_mark(
+        &mut self,
+        track: NodeId,
+        mark: Option<NodeId>,
+    ) -> Option<NodeId> {
+        match mark {
+            Some(mark) => self.track_marks.insert(track, mark),
+            None => self.track_marks.remove(&track),
+        }
+    }
+
     pub(in crate::project) fn assignment_opcodes(&self, assignment: NodeId) -> &[NodeId] {
         &self.nodes[&assignment].opcode_keys
     }
@@ -882,7 +900,7 @@ impl IdentityIndex {
             );
             assert_eq!(record.children.len(), model.child_count());
             assert_eq!(record.note_keys.len(), model.piano_note_count());
-            assert_eq!(record.opcode_keys.len(), model.machine_opcode_count());
+            assert_eq!(record.opcode_keys.len(), model.opcode_count());
             for &key in record.note_keys.iter().chain(&record.opcode_keys) {
                 assert!(seen.insert(key));
             }

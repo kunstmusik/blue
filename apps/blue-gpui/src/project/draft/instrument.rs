@@ -3,7 +3,7 @@ use crate::{
     csound::completion::{self, Cache, Definition, Source},
     project::{DraftReplaced, ProjectEditor},
 };
-use blue_data::project::InstrumentEdit;
+use blue_data::project::{InstrumentEdit, InstrumentTarget};
 use gpui_kit::{
     component::input::{EditorState, TabSize},
     *,
@@ -100,9 +100,8 @@ impl InstrumentTab {
                 completion::install(&mut editor, move |_, cx| {
                     let owner = owner.upgrade()?;
                     let project = owner.read(cx);
-                    if project.selected_instrument() != Some(target.as_str())
-                        || project.instrument_tab() != self
-                        || project.instrument_editor(self)?.entity_id() != source
+                    if project.tab_of(&target) != self
+                        || project.editor_of(&target, self)?.entity_id() != source
                     {
                         return None;
                     }
@@ -147,6 +146,14 @@ impl InstrumentTabs {
         self.code = InstrumentTab::Body;
     }
 
+    fn shown(&self) -> InstrumentTab {
+        if self.comments {
+            InstrumentTab::Comments
+        } else {
+            self.content
+        }
+    }
+
     fn show(&mut self, tab: InstrumentTab) {
         self.comments = tab == InstrumentTab::Comments;
         if !self.comments {
@@ -158,38 +165,114 @@ impl InstrumentTabs {
     }
 }
 
+/// The text buffers of one instrument, in the order of `EDITABLE`.
+pub(super) type Editors = [Option<Entity<EditorState>>; InstrumentTab::EDITABLE.len()];
+
 pub(super) fn buffers(
-    previous: Option<&Draft>,
+    previous: Option<(&InstrumentEdit, &Editors)>,
     edit: Option<&InstrumentEdit>,
     kind: Option<&str>,
     owner: WeakEntity<ProjectEditor>,
     window: &mut Window,
     cx: &mut App,
-) -> [Option<Entity<EditorState>>; InstrumentTab::EDITABLE.len()] {
+) -> Editors {
     // Conversion preserves the assignment key but changes the editor's
     // kind. Release the old buffers and their local undo history.
-    let previous = previous.filter(|draft| {
-        draft
-            .base
-            .edit
-            .instrument
-            .as_ref()
-            .zip(edit)
-            .is_some_and(|(old, next)| {
+    let previous = previous
+        .filter(|(old, _)| {
+            edit.is_some_and(|next| {
                 old.target == next.target && old.always_on.is_some() == next.always_on.is_some()
             })
-    });
+        })
+        .map(|(_, editors)| editors);
+    let mut index = 0;
     InstrumentTab::EDITABLE.map(|tab| {
+        let slot = index;
+        index += 1;
         let edit = edit?;
         let text = tab.value(edit)?;
         Some(
             previous
-                .and_then(|draft| draft.instrument_editor(tab))
+                .and_then(|editors| editors[slot].as_ref())
                 .filter(|editor| editor.read(cx).text() == text)
                 .cloned()
                 .unwrap_or_else(|| tab.buffer(text, edit, kind, owner.clone(), window, cx)),
         )
     })
+}
+
+pub(super) fn instrument_edit(
+    target: &InstrumentEdit,
+    editors: &Editors,
+    cx: &App,
+) -> Option<InstrumentEdit> {
+    let value = |tab: InstrumentTab| {
+        let slot = InstrumentTab::EDITABLE
+            .iter()
+            .position(|item| *item == tab)?;
+        editors[slot]
+            .as_ref()
+            .map(|editor| editor.read(cx).text().to_string())
+    };
+    Some(InstrumentEdit {
+        target: target.target.clone(),
+        text: value(InstrumentTab::Body)?,
+        always_on: value(InstrumentTab::AlwaysOn),
+        global_orc: value(InstrumentTab::GlobalOrc),
+        global_sco: value(InstrumentTab::GlobalSco),
+        comment: value(InstrumentTab::Comments),
+    })
+}
+
+pub(super) fn edit_of(row: &InstrumentTarget) -> Option<InstrumentEdit> {
+    Some(InstrumentEdit {
+        target: row.id.clone(),
+        text: row.text.clone()?,
+        always_on: row.always_on.clone(),
+        global_orc: row.global_orc.clone(),
+        global_sco: row.global_sco.clone(),
+        comment: row.comment.clone(),
+    })
+}
+
+/// The buffers of one open Track instrument editor.
+pub(super) struct TrackDraft {
+    pub(super) row: InstrumentTarget,
+    pub(super) edit: Option<InstrumentEdit>,
+    pub(super) editors: Editors,
+    revision: u64,
+}
+
+impl TrackDraft {
+    pub(super) fn same_instrument(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self.row.always_on.is_some() == other.row.always_on.is_some()
+    }
+
+    pub(super) fn pending(&self, cx: &App) -> bool {
+        let Some(baseline) = &self.edit else {
+            return false;
+        };
+        InstrumentTab::EDITABLE
+            .into_iter()
+            .zip(&self.editors)
+            .any(|(tab, editor)| {
+                match (
+                    editor.as_ref().map(|editor| editor.read(cx).text()),
+                    tab.value(baseline),
+                ) {
+                    (Some(current), Some(saved)) => current != saved,
+                    (None, None) => false,
+                    _ => true,
+                }
+            })
+    }
+
+    pub(super) fn change(&self, cx: &App) -> Option<(InstrumentEdit, InstrumentEdit)> {
+        let base = self.edit.as_ref()?;
+        let next = instrument_edit(base, &self.editors, cx)?;
+        (next != *base).then(|| (base.clone(), next))
+    }
 }
 
 impl Draft {
@@ -205,13 +288,12 @@ impl Draft {
     }
 
     pub(in crate::project) fn instrument_edit(&self, cx: &App) -> Option<InstrumentEdit> {
-        let baseline = self.base.edit.instrument.as_ref()?;
         let value = |tab| {
             self.instrument_editor(tab)
                 .map(|editor| editor.read(cx).text().to_string())
         };
         Some(InstrumentEdit {
-            target: baseline.target.clone(),
+            target: self.base.edit.instrument.as_ref()?.target.clone(),
             text: value(InstrumentTab::Body)?,
             always_on: value(InstrumentTab::AlwaysOn),
             global_orc: value(InstrumentTab::GlobalOrc),
@@ -219,56 +301,151 @@ impl Draft {
             comment: value(InstrumentTab::Comments),
         })
     }
+
+    pub(in crate::project) fn track_changes(
+        &self,
+        cx: &App,
+    ) -> Vec<(InstrumentEdit, InstrumentEdit)> {
+        self.tracks
+            .values()
+            .filter_map(|track| track.change(cx))
+            .collect()
+    }
 }
 
+/// Open editor buffers for a Track instrument, keeping what `previous` holds
+/// for the same instrument.
+pub(super) fn track_draft(
+    project: &ProjectEditor,
+    target: &str,
+    previous: Option<&TrackDraft>,
+    window: &mut Window,
+    cx: &mut Context<ProjectEditor>,
+) -> Option<TrackDraft> {
+    let document = project.history()?.document();
+    let row = document.track_instrument_target(target)?;
+    let revision = document.track_instrument_revision(target);
+    let edit = edit_of(&row);
+    let previous = previous.filter(|previous| previous.revision == revision);
+    let editors = buffers(
+        previous.and_then(|track| Some((track.edit.as_ref()?, &track.editors))),
+        edit.as_ref(),
+        Some(row.kind),
+        cx.weak_entity(),
+        window,
+        cx,
+    );
+    Some(TrackDraft {
+        row,
+        edit,
+        editors,
+        revision,
+    })
+}
+
+// `selected_instrument` names the Orchestra's instrument. The `_of` methods
+// take either that or the Track of an open Track instrument editor.
 impl ProjectEditor {
-    pub(crate) fn instrument_tab(&self) -> InstrumentTab {
-        if self.instrument_tabs.comments {
-            InstrumentTab::Comments
+    fn tabs_of(&self, target: &str) -> Option<&InstrumentTabs> {
+        if self.selected_instrument() == Some(target) {
+            Some(&self.instrument_tabs)
         } else {
-            self.instrument_tabs.content
+            self.track_tabs.get(target)
         }
     }
 
-    pub(crate) fn instrument_content_tab(&self) -> InstrumentTab {
-        self.instrument_tabs.content
+    pub(crate) fn tab_of(&self, target: &str) -> InstrumentTab {
+        self.tabs_of(target)
+            .map_or(InstrumentTab::Body, InstrumentTabs::shown)
     }
 
-    pub(crate) fn instrument_code_tab(&self) -> InstrumentTab {
-        self.instrument_tabs.code
+    pub(crate) fn content_tab_of(&self, target: &str) -> InstrumentTab {
+        self.tabs_of(target)
+            .map_or(InstrumentTab::Body, |tabs| tabs.content)
+    }
+
+    pub(crate) fn code_tab_of(&self, target: &str) -> InstrumentTab {
+        self.tabs_of(target)
+            .map_or(InstrumentTab::Body, |tabs| tabs.code)
+    }
+
+    pub(crate) fn editor_of(
+        &self,
+        target: &str,
+        tab: InstrumentTab,
+    ) -> Option<&Entity<EditorState>> {
+        if self.selected_instrument() == Some(target) {
+            return self.instrument_editor(tab);
+        }
+        let slot = InstrumentTab::EDITABLE
+            .iter()
+            .position(|item| *item == tab)?;
+        self.draft.as_ref()?.tracks.get(target)?.editors[slot].as_ref()
+    }
+
+    pub(crate) fn row_of(&self, target: &str) -> Option<&InstrumentTarget> {
+        self.instruments()
+            .iter()
+            .find(|row| row.id == target)
+            .or_else(|| Some(&self.draft.as_ref()?.tracks.get(target)?.row))
+    }
+
+    pub(crate) fn instrument_tab(&self) -> InstrumentTab {
+        self.instrument_tabs.shown()
     }
 
     pub(crate) fn instrument_editor(&self, tab: InstrumentTab) -> Option<&Entity<EditorState>> {
         self.draft.as_ref()?.instrument_editor(tab)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_instrument_tab(
         &mut self,
         tab: InstrumentTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(target) = self.selected_instrument().map(str::to_owned) {
+            self.set_tab_of(&target, tab, window, cx);
+        }
+    }
+
+    pub(crate) fn set_tab_of(
+        &mut self,
+        target: &str,
+        tab: InstrumentTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.prompt_active()
-            || self.instrument_editor(InstrumentTab::Body).is_none()
+            || self.editor_of(target, InstrumentTab::Body).is_none()
             || (tab == InstrumentTab::Interface
-                && self.instrument_editor(InstrumentTab::AlwaysOn).is_none())
-            || (tab.is_code() && self.instrument_editor(tab).is_none())
+                && self.editor_of(target, InstrumentTab::AlwaysOn).is_none())
+            || (tab.is_code() && self.editor_of(target, tab).is_none())
         {
             return;
         }
-        if let Some(editor) = self.instrument_editor(tab) {
+        let shown = self.tab_of(target);
+        if let Some(editor) = self.editor_of(target, tab) {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
         } else if self
-            .instrument_editor(self.instrument_tab())
+            .editor_of(target, shown)
             .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
         {
             window.blur(cx);
         }
-        if self.instrument_tab() != tab {
-            if let Some(editor) = self.instrument_editor(self.instrument_tab()) {
+        if shown != tab {
+            if let Some(editor) = self.editor_of(target, shown) {
                 editor.update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
             }
-            self.instrument_tabs.show(tab);
+            if self.selected_instrument() == Some(target) {
+                self.instrument_tabs.show(tab);
+            } else {
+                self.track_tabs
+                    .entry(target.to_owned())
+                    .or_default()
+                    .show(tab);
+            }
             cx.emit(DraftReplaced);
             cx.notify();
         }

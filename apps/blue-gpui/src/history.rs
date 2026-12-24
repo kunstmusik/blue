@@ -485,12 +485,22 @@ impl ProjectHistory {
         widest_change(kinds)
     }
 
+    #[cfg(test)]
     pub(crate) fn live_change(&self, undo: bool) -> Option<blue_data::project::LiveEdit> {
-        let step = if undo {
-            self.redo.last()
-        } else {
-            self.undo.last()
-        }?;
+        self.live_change_over(undo, 1)
+    }
+
+    /// The rule for the newest `steps` steps taken together, as when one
+    /// Apply commits several drafts.
+    pub(crate) fn live_change_over(
+        &self,
+        undo: bool,
+        steps: usize,
+    ) -> Option<blue_data::project::LiveEdit> {
+        let done = if undo { &self.redo } else { &self.undo };
+        if done.is_empty() {
+            return None;
+        }
         // Records of different kinds have no one live rule, except that a
         // stored setting adds nothing to hear, and control and Mixer edits
         // can be taken together.
@@ -517,8 +527,10 @@ impl ProjectHistory {
                 effects: a.2 || b.2,
             })
         };
-        step.inverse
-            .iter()
+        done.iter()
+            .rev()
+            .take(steps)
+            .flat_map(|step| &step.inverse)
             .map(|record| record.live_edit())
             .try_fold(Stored, |whole, kind| match (whole, kind?) {
                 (whole, Stored) => Some(whole),

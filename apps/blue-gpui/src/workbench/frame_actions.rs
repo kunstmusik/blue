@@ -212,10 +212,26 @@ impl FrameRoute {
             })
             .unwrap_or(false);
         let effect = owner.read(cx).effects.contains(self.frame, self.root);
-        if !source_is_live || !(effect || owner.read(cx).frames.contains_window(self.frame)) {
+        let track = owner.read(cx).track_editors.contains(self.frame, self.root);
+        if !source_is_live
+            || !(effect || track || owner.read(cx).frames.contains_window(self.frame))
+        {
             return;
         }
 
+        if track
+            && action.as_any().is::<crate::CloseWindow>()
+            && !self
+                .frame
+                .update(cx, |_, window, cx| {
+                    owner.update(cx, |owner, cx| {
+                        owner.settle_track_window(self.frame, window, cx)
+                    })
+                })
+                .unwrap_or(false)
+        {
+            return;
+        }
         let main = owner.read(cx).main_window;
         _ = main.update(cx, |_, window, cx| {
             if window_content_id(window, cx) != Some(owner.entity_id()) {
@@ -227,6 +243,8 @@ impl FrameRoute {
                 owner.update(cx, |owner, cx| {
                     if effect {
                         owner.close_effect(self.frame, window, cx)
+                    } else if track {
+                        owner.close_track_window(self.frame, window, cx)
                     } else {
                         owner.close_frame(self.frame, window, cx)
                     }

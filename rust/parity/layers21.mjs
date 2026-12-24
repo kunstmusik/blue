@@ -59,6 +59,30 @@ export function layerCases({ add, canonical, replace }) {
   const patternRow = [2, 0];
   const all = [510, 520, 530, 660];
   const step = (path, op, pitches = all, rejected = false) => ({ path, op, pitches, rejected });
+  // Creating, editing and clearing the instrument of a Track.
+  const code = (text, comment) => ({ ...step(event, undefined, [660]), code: [text, comment] });
+  const create = (instrument) => step(event, { type: 'newInstrument', instrument }, [660]);
+  const clear = step(event, { type: 'clearInstrument' }, [660]);
+  add(
+    'track instruments are created, edited and cleared',
+    append(canonical, tracks(track('layer-events', ''))),
+    {
+      timeline: true,
+      layerSteps: [
+        create('generic'),
+        code('outs 0, 0', 'note'),
+        clear,
+        clear,
+        create('python'),
+        create('javascript'),
+        create('blueX7'),
+        create('blueSynthBuilder'),
+        code('outs 1, 1', ''),
+        clear,
+      ],
+    },
+  );
+
   add('layer controls event authority across mixed score families', mixed, {
     timeline: true,
     layerSteps: [
@@ -197,7 +221,15 @@ function layerContents(project) {
   return result;
 }
 
-function applyReference(project, { path, op }) {
+const instrumentClasses = {
+  generic: 'GenericInstrument',
+  python: 'PythonInstrument',
+  javascript: 'JavaScriptInstrument',
+  blueX7: 'BlueX7',
+  blueSynthBuilder: 'BlueSynthBuilder',
+};
+
+function applyReference(project, { path, op, code }) {
   const score = project.getScore();
   const mixer = project.getMixer();
   let group = score[path[0]];
@@ -205,9 +237,23 @@ function applyReference(project, { path, op }) {
     group = group[path[depth]][path[depth + 1]];
   }
   const layer = group[path.at(-1)];
+  if (code) {
+    const [text, comment] = code;
+    const instrument = layer.getInstrument();
+    instrument.setComment(comment);
+    if (instrument.setInstrumentText) instrument.setInstrumentText(text);
+    else instrument.setText(text);
+    return;
+  }
   const mode = authority(score, mixer, layer);
   const channel = mode === 'audio' ? linkedChannel(mixer, layer) : undefined;
   switch (op.type) {
+    case 'newInstrument':
+      layer.setInstrument(new (referenceRequire('index.js')[instrumentClasses[op.instrument]])());
+      return;
+    case 'clearInstrument':
+      if (layer.getInstrument()) layer.clearInstrument();
+      return;
     case 'rename':
       layer.setName(op.name);
       mixerSource(mixer, layer)?.setName(op.name);
@@ -241,11 +287,14 @@ function applyReference(project, { path, op }) {
 }
 
 function capture(project, timelineReference) {
+  const xml = project.saveToString();
+  // Scripted instruments compile only with a language host.
+  const scripted = /blue\.orchestra\.(Python|JavaScript)Instrument/.test(xml);
   return {
     layers: layerContents(project),
     timeline: timelineReference(project.getScore()),
-    xml: project.saveToString(),
-    csd: compilePair(project, () => project.saveToString()),
+    xml,
+    csd: scripted ? {} : compilePair(project, () => project.saveToString()),
   };
 }
 
@@ -263,10 +312,10 @@ export function layerReference(project, edits, reload, timelineReference) {
       const pitches = Array.from(text.matchAll(/^i1\t[^\t]+\t[^\t]+\t(\d+)\t/gm), (event) =>
         Number(event[1]),
       ).sort((a, b) => a - b);
-      assert.deepEqual(pitches, edit.pitches, JSON.stringify(edit.op));
+      assert.deepEqual(pitches, edit.pitches, JSON.stringify(edit.op ?? edit.code));
     }
     if (
-      edit.op.type === 'setMuted' &&
+      edit.op?.type === 'setMuted' &&
       before.layers.some((layer) => layer.muteSoloAuthority === 'audio') &&
       changed
     ) {

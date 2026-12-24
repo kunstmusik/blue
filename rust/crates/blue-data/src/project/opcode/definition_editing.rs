@@ -271,6 +271,13 @@ pub(in crate::project) enum OpcodeOwner<'a> {
         project: &'a BlueData,
         instrument: &'a GenericInstrument,
     },
+    /// An instrument outside the arrangement. `slot` is its position among
+    /// the Track instruments.
+    Track {
+        project: &'a BlueData,
+        instrument: &'a GenericInstrument,
+        slot: usize,
+    },
     Effect {
         project: &'a BlueData,
         effect: &'a Effect,
@@ -288,7 +295,9 @@ impl OpcodeOwner<'_> {
                     .instrument
                     .opcodes
             }
-            Self::Machine { instrument, .. } => &instrument.opcodes,
+            Self::Machine { instrument, .. } | Self::Track { instrument, .. } => {
+                &instrument.opcodes
+            }
             Self::Effect { effect, .. } => &effect.opcodes,
         }
     }
@@ -311,7 +320,7 @@ impl OpcodeOwner<'_> {
                 EditError::InvalidProjectOpcodeTarget,
                 EditError::MissingProjectOpcodeTarget,
             ),
-            Self::Instrument { .. } => (
+            Self::Instrument { .. } | Self::Track { .. } => (
                 INSTRUMENT_OPCODE_PREFIX,
                 EditError::InvalidInstrumentOpcodeTarget,
                 EditError::MissingInstrumentOpcodeTarget,
@@ -349,6 +358,11 @@ impl OpcodeOwner<'_> {
             Self::Machine {
                 project,
                 instrument,
+            }
+            | Self::Track {
+                project,
+                instrument,
+                ..
             } => references::guard_machine(project, instrument, slot, replacement, renamed_to),
             Self::Effect {
                 effect, initial, ..
@@ -374,6 +388,11 @@ impl OpcodeOwner<'_> {
             Self::Machine {
                 project,
                 instrument,
+            }
+            | Self::Track {
+                project,
+                instrument,
+                ..
             } => {
                 let reserved = references::reserved_machine_names(project, instrument, base);
                 first_available(base, |name| !reserved.contains(name))
@@ -398,6 +417,15 @@ impl OpcodeOwner<'_> {
                 let mut candidate = self.opcodes().clone();
                 prepare(&mut candidate.0);
                 references::guard_instrument_aliases(project, *slot, &candidate)
+            }
+            Self::Track {
+                project,
+                instrument,
+                slot,
+            } if instrument.enabled() => {
+                let mut candidate = instrument.opcodes.clone();
+                prepare(&mut candidate.0);
+                references::guard_track_aliases(project, instrument, *slot, &candidate)
             }
             Self::Machine {
                 project,
@@ -448,6 +476,13 @@ impl OpcodeOwner<'_> {
             {
                 references::guard_instrument_aliases(project, *slot, candidate)
             }
+            Self::Track {
+                project,
+                instrument,
+                slot,
+            } if instrument.enabled() => {
+                references::guard_track_aliases(project, instrument, *slot, candidate)
+            }
             Self::Machine {
                 project,
                 instrument,
@@ -479,8 +514,10 @@ impl OpcodeOwner<'_> {
             let before = order[left];
             let after = order[right];
             references::guard_order_inversion(&rows[before], &rows[after])?;
-            if matches!(self, Self::Instrument { .. } | Self::Machine { .. })
-                && rows[before].name.trim() == rows[after].name.trim()
+            if matches!(
+                self,
+                Self::Instrument { .. } | Self::Machine { .. } | Self::Track { .. }
+            ) && rows[before].name.trim() == rows[after].name.trim()
             {
                 self.guard(before, Some(&rows[before]), None)?;
             }
@@ -502,6 +539,11 @@ impl OpcodeOwner<'_> {
             Self::Machine {
                 project,
                 instrument,
+            }
+            | Self::Track {
+                project,
+                instrument,
+                ..
             } => references::guard_machine_insert(project, instrument, name),
             Self::Effect { initial, .. } => references::guard_effect_insert(initial, name),
         }
@@ -675,11 +717,12 @@ impl OpcodeOwner<'_> {
                     return Ok(None);
                 }
                 references::guard_move(rows, slot, *to)?;
-                if matches!(self, Self::Instrument { .. } | Self::Machine { .. })
-                    && rows[slot.min(*to)..=slot.max(*to)].iter().any(|crossed| {
-                        crossed != &rows[slot] && crossed.name.trim() == rows[slot].name.trim()
-                    })
-                {
+                if matches!(
+                    self,
+                    Self::Instrument { .. } | Self::Machine { .. } | Self::Track { .. }
+                ) && rows[slot.min(*to)..=slot.max(*to)].iter().any(|crossed| {
+                    crossed != &rows[slot] && crossed.name.trim() == rows[slot].name.trim()
+                }) {
                     // Embedded alias application is name-based. Swapping
                     // same-name rows can retarget an otherwise valid caller.
                     self.guard(slot, Some(&rows[slot]), None)?;
@@ -741,8 +784,10 @@ impl OpcodeOwner<'_> {
                     let value = value.trim();
                     if value != current.name.trim() {
                         if !signatures::opcode_name(value)
-                            || (matches!(self, Self::Instrument { .. } | Self::Machine { .. })
-                                && names::is_generated_alias(value))
+                            || (matches!(
+                                self,
+                                Self::Instrument { .. } | Self::Machine { .. } | Self::Track { .. }
+                            ) && names::is_generated_alias(value))
                         {
                             return Err(EditError::InvalidProjectOpcodeName);
                         }

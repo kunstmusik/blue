@@ -161,12 +161,13 @@ impl Timeline {
                     .pt(unit(2.))
                     .child(name_label)
                     .when_some(
-                        scope.as_ref().filter(|scope| {
+                        // Stays while text is unapplied; its menu says what can run.
+                        self.layer_identity(layer, cx).filter(|scope| {
                             matches!(context, LayerContext::Track) && scope.path.is_empty()
                         }),
                         |el, scope| {
                             let width = if compact { 16. } else { 20. };
-                            el.child(self.instrument_control(position, layer, scope, width, cx))
+                            el.child(self.instrument_control(position, layer, &scope, width, cx))
                         },
                     )
                     .child(self.layer_color(&controls, cx))

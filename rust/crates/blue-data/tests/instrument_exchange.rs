@@ -143,7 +143,11 @@ fn replacement_and_removal_protect_live_references() {
     let source = target(&doc, "1").id;
     for edit in [replace(&source), ArrangementEdit::Remove { target: source }] {
         let op = command(&doc, edit);
-        rejects(&mut doc, op, EditError::ProjectOpcodeReferenced);
+        let error = doc.submit(op).unwrap_err();
+        assert!(
+            matches!(error, EditError::RemovedOpcodeStillCalled { opcode, .. } if opcode == "ToneGain".into()),
+            "{error}"
+        );
     }
     let xml = XML.replace(
         r#"<soundLayer name="Tone Events">"#,

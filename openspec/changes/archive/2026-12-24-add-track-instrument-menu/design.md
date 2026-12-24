@@ -18,6 +18,12 @@ Creating or replacing an instrument does not open the editor, as in Electron.
 
 Create, clear and edit are typed operations with the Track's stable key. Undo restores the instrument with its identity and automation.
 
+A replaced or cleared instrument can define UDOs that other code calls. The edit is refused only if known code would call a UDO that no longer exists or whose remaining definition has other argument types, and the message names the UDO and the caller. Script instruments whose generated code cannot be read are no reason to refuse, and Undo restores the instrument.
+
+### Playback
+
+Edits of a Track instrument keep the pass playing. Values of the sounding instrument stay live. Its code is heard at the next Play. The Orchestra can take the body of a Generic or BlueSynthBuilder instrument in a running schedule, and Electron offers the same for a Track. That needs a live body for the Track's own instrument in the schedule and is left for a later change.
+
 ## Electron UI reference
 
 - Source: `packages/blue-app/src/renderer/components/workbench/panels/score/TrackInstrumentControl.tsx` and the Track instrument editor window

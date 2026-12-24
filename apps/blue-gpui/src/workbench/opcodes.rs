@@ -148,6 +148,8 @@ enum EffectTab {
 pub(super) struct OpcodePanel {
     project: Entity<ProjectEditor>,
     owner: OpcodeOwner,
+    /// The Track instrument shown, in place of the Orchestra's selection.
+    track: Option<String>,
     effect_tab: EffectTab,
     state: Option<ProjectOpcodeState>,
     buffers: Option<Buffers>,
@@ -184,11 +186,17 @@ impl OpcodePanel {
         Self::with_owner(project, OpcodeOwner::Project, state, cx)
     }
 
-    pub(super) fn new_instrument(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
-        let owner =
-            OpcodeOwner::Instrument(Self::selected_instrument(project.read(cx)).map(str::to_owned));
+    pub(super) fn new_instrument(
+        project: Entity<ProjectEditor>,
+        track: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let shown = Self::shown_instrument(project.read(cx), track.as_deref());
+        let owner = OpcodeOwner::Instrument(shown.map(str::to_owned));
         let state = Self::load(project.read(cx), &owner);
-        Self::with_owner(project, owner, state, cx)
+        let mut panel = Self::with_owner(project, owner, state, cx);
+        panel.track = track;
+        panel
     }
 
     pub(in crate::workbench) fn new_machine(
@@ -276,6 +284,7 @@ impl OpcodePanel {
         Self {
             project,
             owner,
+            track: None,
             effect_tab: EffectTab::Hidden,
             state,
             buffers: None,
@@ -309,9 +318,10 @@ impl OpcodePanel {
         }
     }
 
-    fn selected_instrument(project: &ProjectEditor) -> Option<&str> {
-        project.instrument_editor(InstrumentTab::Body)?;
-        project.selected_instrument()
+    fn shown_instrument<'a>(project: &'a ProjectEditor, track: Option<&'a str>) -> Option<&'a str> {
+        let target = track.or(project.selected_instrument())?;
+        project.editor_of(target, InstrumentTab::Body)?;
+        Some(target)
     }
 
     /// The owner whose values are loaded, including a retained stale draft.
@@ -326,7 +336,8 @@ impl OpcodePanel {
         match &self.owner {
             OpcodeOwner::Project => true,
             OpcodeOwner::Instrument(target) => {
-                target.as_deref() == Self::selected_instrument(self.project.read(cx))
+                target.as_deref()
+                    == Self::shown_instrument(self.project.read(cx), self.track.as_deref())
             }
             OpcodeOwner::Machine { target, active, .. } => {
                 active.get()
@@ -350,9 +361,9 @@ impl OpcodePanel {
         self.owner_is_current(cx)
             && match self.owner {
                 OpcodeOwner::Project => true,
-                OpcodeOwner::Instrument(_) => {
-                    self.project.read(cx).instrument_tab() == InstrumentTab::Udo
-                }
+                OpcodeOwner::Instrument(ref target) => target.as_deref().is_some_and(|target| {
+                    self.project.read(cx).tab_of(target) == InstrumentTab::Udo
+                }),
                 OpcodeOwner::Machine { .. } => !self.preview_visible(),
                 OpcodeOwner::Effect { .. } => {
                     self.effect_tab == EffectTab::Visible && !self.preview_visible()
@@ -999,7 +1010,7 @@ impl OpcodePanel {
     fn rebind_instrument(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.deactivate(cx);
         self.owner = OpcodeOwner::Instrument(
-            Self::selected_instrument(self.project.read(cx)).map(str::to_owned),
+            Self::shown_instrument(self.project.read(cx), self.track.as_deref()).map(str::to_owned),
         );
         self.buffers = None;
         self.rows = OpcodeRows::default();

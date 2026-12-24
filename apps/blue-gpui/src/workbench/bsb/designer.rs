@@ -234,6 +234,17 @@ impl BsbSurface {
                 if let Some(mode) = s.authored_instrument_modes.get_mut(&binding.target) {
                     *mode = active;
                 }
+                if let Some(track) = s.track.clone() {
+                    s.project.update(cx, |project, _| {
+                        let Some(document) = project.document() else {
+                            return;
+                        };
+                        let key = (track.clone(), document.track_instrument_revision(&track));
+                        if let Some(mode) = project.track_builder_modes.get_mut(&key) {
+                            *mode = active;
+                        }
+                    });
+                }
                 s.designer.reset();
                 s.designer.active = active;
                 s.navigate(0, window, cx);

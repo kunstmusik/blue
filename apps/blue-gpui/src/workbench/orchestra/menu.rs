@@ -24,6 +24,19 @@ use gpui_kit::{
     *,
 };
 
+/// Whether `window` shows the active Orchestra panel.
+pub(in crate::workbench) fn owns_panel(
+    owner: &super::super::Workbench,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    let Some(pane) = owner.pane_for(super::super::PanelKey::Orchestra, cx) else {
+        return false;
+    };
+    let id = pane.entity_id().into();
+    owner.panel_window(id, cx) == window.window_handle() && owner.active_panel(id, cx)
+}
+
 #[derive(Clone)]
 pub(super) struct Scope {
     window: AnyWindowHandle,
@@ -32,21 +45,13 @@ pub(super) struct Scope {
 }
 
 impl Scope {
-    pub(super) fn owns_panel(owner: &super::super::Workbench, window: &Window, cx: &App) -> bool {
-        let Some(pane) = owner.pane_for(super::super::PanelKey::Orchestra, cx) else {
-            return false;
-        };
-        let id = pane.entity_id().into();
-        owner.panel_window(id, cx) == window.window_handle() && owner.active_panel(id, cx)
-    }
-
     // Kit builds the popup before moving focus. Settle the active cell
     // first so that its eventual blur cannot invalidate a fresh menu.
     fn open(entity: &Entity<Orchestra>, window: &mut Window, cx: &mut App) -> Option<Self> {
         let owner = entity.read(cx).owner.upgrade()?;
         let ready = owner.update(cx, |w, cx| {
             w.owns_project_window(window, cx)
-                && Self::owns_panel(w, window, cx)
+                && w.owns_instrument_host(entity.read(cx).track.as_deref(), window, cx)
                 && w.settle_arrangement(window, cx)
         });
         if !ready {
@@ -68,7 +73,10 @@ impl Scope {
         let Some(owner) = orchestra.owner.upgrade() else {
             return false;
         };
-        Self::owns_panel(owner.read(cx), window, cx) && self.matches_host(orchestra, window, cx)
+        owner
+            .read(cx)
+            .owns_instrument_host(orchestra.track.as_deref(), window, cx)
+            && self.matches_host(orchestra, window, cx)
     }
 
     fn matches_host(&self, orchestra: &Orchestra, window: &Window, cx: &App) -> bool {
@@ -441,7 +449,7 @@ impl Orchestra {
             return None;
         }
         let project = self.project.read(cx);
-        let row = project.instruments().iter().find(|row| row.id == target)?;
+        let row = project.row_of(target)?;
         let copy = project
             .history()?
             .document()

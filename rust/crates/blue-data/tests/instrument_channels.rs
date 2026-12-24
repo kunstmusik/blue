@@ -490,8 +490,8 @@ fn a_track_whose_opcode_is_called_elsewhere_stays() {
     let layer = doc.keyed_score_timeline()[1].layers[0].key.to_opaque_id();
     let op = ProjectOperation::Structure(doc.structure_patch(StructureEdit::RemoveLayer { layer }));
     assert_eq!(
-        doc.submit(op).unwrap_err(),
-        EditError::ProjectOpcodeReferenced
+        doc.submit(op).unwrap_err().to_string(),
+        "The UDO voiceTone would be missing, and instrument 1 (Caller) calls it"
     );
     assert_eq!(save(&doc), before);
 }

@@ -52,6 +52,9 @@ pub struct EnginePlan {
     pub(super) routed: Arc<Mutex<Option<Arc<Strips>>>>,
     #[serde(skip)]
     source_state: super::HistoryState,
+    /// The Track instruments this pass was compiled with, by control owner.
+    #[serde(skip)]
+    track_marks: Arc<HashMap<String, NodeId>>,
     #[serde(skip)]
     pub(super) track_recordings: std::collections::HashMap<String, super::HostReply>,
     #[serde(skip)]
@@ -455,6 +458,7 @@ impl ProjectDocument {
             binding_generation: Arc::new(()),
             routed: Default::default(),
             source_state: self.history_state.clone(),
+            track_marks: Arc::new(self.replaced_track_instruments()),
             track_recordings: Default::default(),
             live_only: false,
             machines: Arc::new(machines),
@@ -578,6 +582,7 @@ impl ProjectDocument {
             binding_generation: Arc::new(()),
             routed: Default::default(),
             source_state: self.history_state.clone(),
+            track_marks: Arc::new(self.replaced_track_instruments()),
             track_recordings: Default::default(),
             live_only: true,
             machines: Default::default(),

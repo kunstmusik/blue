@@ -140,6 +140,10 @@ pub(super) fn follow(
             rows[slot].id = id;
             renumbered = Some((old, id.as_str()));
         }
+        // A Track's channel is named after its Track.
+        Restore::Name { key, .. } if index.assignment_slot(*key).is_none() => {
+            return Ok(changes);
+        }
         Restore::Name { key, name } => {
             let row = &mut rows[slot_of(*key)?];
             renamed = Some((row.id, row.name, name.as_str()));

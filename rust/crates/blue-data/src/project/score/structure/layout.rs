@@ -13,7 +13,7 @@ use crate::project::{
         Channel, Mixer, MixerChannelSlot, UNLINKED_ASSOCIATION,
         linked::{self, ChannelChange},
     },
-    opcode::guard_removed_track_opcodes,
+    opcode::{OpcodeList, guard_removed_track_opcodes},
     score::{
         Content, DEFAULT_GENERIC_SCORE, Group, MuteSoloMode, Object, PolyObject, Score, SoundLayer,
         nodes::{ScoreNode, ScoreNodeKind},
@@ -425,7 +425,7 @@ impl Layout<'_> {
                 .flat_map(|instrument| instrument.automation_parameters())
                 .map(|parameter| parameter.id.clone()),
         );
-        guard_removed_track_opcodes(self.project, &tracks)?;
+        guard_removed_track_opcodes(self.project, &tracks, &OpcodeList::default())?;
         let surviving = self.project.surviving_control_ids(None, &tracks, &sources);
         if layers
             .iter()

@@ -8,7 +8,7 @@ mod python_test;
 mod split;
 
 pub(super) use field::{FieldKind, FinishField};
-pub(super) use menu::CutInstrument;
+pub(super) use menu::{CutInstrument, owns_panel};
 
 use super::{code_repository, opcodes::OpcodePanel};
 use crate::panels::CodeViewport;
@@ -60,6 +60,9 @@ const BUILDER_CODE_TABS: [TabItem; 4] = [
 pub(super) struct Orchestra {
     project: Entity<ProjectEditor>,
     owner: WeakEntity<super::Workbench>,
+    /// The Track whose instrument this view edits, or `None` for the
+    /// Orchestra, which follows its selection.
+    pub(super) track: Option<String>,
     viewport: CodeViewport,
     pub(super) surface: Entity<super::bsb::BsbSurface>,
     pub(super) opcodes: Entity<OpcodePanel>,
@@ -77,8 +80,21 @@ impl Orchestra {
         owner: WeakEntity<super::Workbench>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::editing(project, owner, None, cx)
+    }
+
+    pub(super) fn editing(
+        project: Entity<ProjectEditor>,
+        owner: WeakEntity<super::Workbench>,
+        track: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&project, |this, project, _: &DraftReplaced, cx| {
-            this.blue_x7.sync(project.read(cx));
+            let project = project.read(cx);
+            this.blue_x7.sync(
+                project,
+                this.track.as_deref().or(project.selected_instrument()),
+            );
             this.cancel_blue_x7_gesture(cx);
             this.sync_python_test(cx);
             cx.notify();
@@ -94,7 +110,9 @@ impl Orchestra {
             can_edit = next;
         })
         .detach();
-        let surface = cx.new(|cx| super::bsb::BsbSurface::new(project.clone(), owner.clone(), cx));
+        let surface = cx.new(|cx| {
+            super::bsb::BsbSurface::new(project.clone(), owner.clone(), track.clone(), cx)
+        });
         let mut dirty = false;
         cx.observe(&surface, move |_, surface, cx| {
             let next = surface.read(cx).field_dirty(cx);
@@ -112,7 +130,7 @@ impl Orchestra {
             cx.emit(op.clone());
         })
         .detach();
-        let opcodes = cx.new(|cx| OpcodePanel::new_instrument(project.clone(), cx));
+        let opcodes = cx.new(|cx| OpcodePanel::new_instrument(project.clone(), track.clone(), cx));
         let mut recovering = false;
         cx.observe(&opcodes, move |_, view, cx| {
             let next = view.read(cx).retaining_draft(cx);
@@ -123,8 +141,10 @@ impl Orchestra {
         })
         .detach();
         let mut blue_x7 = blue_x7::Editor::new(cx);
-        blue_x7.sync(project.read(cx));
+        let shown = project.read(cx);
+        blue_x7.sync(shown, track.as_deref().or(shown.selected_instrument()));
         Self {
+            track,
             project,
             owner,
             viewport: Default::default(),
@@ -139,6 +159,11 @@ impl Orchestra {
         }
     }
 
+    /// The instrument this view edits: its Track's, or the selected one.
+    fn target<'a>(&'a self, project: &'a ProjectEditor) -> Option<&'a str> {
+        self.track.as_deref().or(project.selected_instrument())
+    }
+
     fn activate_tab(
         &mut self,
         owner: &str,
@@ -147,7 +172,7 @@ impl Orchestra {
         cx: &mut Context<Self>,
     ) {
         let project = self.project.read(cx);
-        if project.selected_instrument() != Some(owner) || self.finish_blue_x7_press(cx) {
+        if self.target(project) != Some(owner) || self.finish_blue_x7_press(cx) {
             return;
         }
         if self.surface.read(cx).has_field()
@@ -161,10 +186,10 @@ impl Orchestra {
         self.surface.update(cx, |s, cx| {
             s.cancel_field(cx);
         });
-        let previous = self.project.read(cx).instrument_tab();
+        let previous = self.project.read(cx).tab_of(owner);
         let current = self.project.update(cx, |project, cx| {
-            project.set_instrument_tab(tab, window, cx);
-            project.instrument_tab()
+            project.set_tab_of(owner, tab, window, cx);
+            project.tab_of(owner)
         });
         if previous != current {
             self.sync_python_test(cx);
@@ -266,26 +291,29 @@ impl Orchestra {
                 .child(self.opcode_workspace(true));
         }
         let Some(item) = item else {
-            return panel
-                .child(editor_header())
-                .child(guidance("This project has no assigned instruments.".into()));
+            let message = if self.track.is_some() {
+                "The Track instrument is no longer available."
+            } else {
+                "This project has no assigned instruments."
+            };
+            return panel.child(editor_header()).child(guidance(message.into()));
         };
-        let Some(_) = project.instrument_editor(InstrumentTab::Body) else {
+        let Some(_) = project.editor_of(&item.id, InstrumentTab::Body) else {
             let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
             return panel.child(editor_header()).child(guidance(format!(
                 "{kind} editing is unavailable for this instrument."
             )));
         };
 
-        let active = project.instrument_tab();
+        let active = project.tab_of(&item.id);
         let in_comments = active == InstrumentTab::Comments;
         let builder = item.always_on.is_some();
-        let builder_code = project.instrument_code_tab();
+        let builder_code = project.code_tab_of(&item.id);
         let outer = [
             (
                 "orchestra-tab-editor",
                 "Instrument Editor",
-                project.instrument_content_tab(),
+                project.content_tab_of(&item.id),
             ),
             (
                 "orchestra-tab-comments",
@@ -295,7 +323,7 @@ impl Orchestra {
         ];
         let panel =
             panel.child(self.tabs("orchestra-editor-tabs", &item.id, &outer, active, false, cx));
-        let input = project.instrument_editor(active);
+        let input = project.editor_of(&item.id, active);
         if in_comments {
             return panel.children(input.map(|input| comments_view(input, cx)));
         }
@@ -459,7 +487,8 @@ impl Orchestra {
         };
         let revision = history.document().revision();
         // A BlueX7 post code editor shows the body without its tab.
-        let shown = self.project.read(cx).instrument_tab();
+        let shown = self.project.read(cx).tab_of(target);
+        let track = self.track.clone();
         let project = self.project.downgrade();
         let owner = self.owner.clone();
         let id = source.entity_id();
@@ -473,15 +502,16 @@ impl Orchestra {
                 };
                 let project = project.read(cx);
                 !project.prompt_active()
-                    && project.selected_instrument() == Some(target.as_str())
-                    && project.instrument_tab() == shown
+                    && project.tab_of(&target) == shown
                     && project
-                        .instrument_editor(tab)
+                        .editor_of(&target, tab)
                         .is_some_and(|editor| editor.entity_id() == id)
                     && project
                         .history()
                         .is_some_and(|history| history.document().revision() == revision)
-                    && menu::Scope::owns_panel(owner.read(cx), window, cx)
+                    && owner
+                        .read(cx)
+                        .owns_instrument_host(track.as_deref(), window, cx)
             },
             window,
             cx,
@@ -492,17 +522,25 @@ impl Orchestra {
 impl Render for Orchestra {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.project.read(cx);
+        if let Some(track) = &self.track {
+            return self
+                .editor(project, project.row_of(track), window, cx)
+                .size_full()
+                .into_any_element();
+        }
         let selected = project.selected_instrument();
         let current = project
             .instruments()
             .iter()
             .find(|item| selected == Some(item.id.as_str()));
-        self.split.element(
-            self.arrangement(project.instruments(), selected, cx),
-            self.editor(project, current, window, cx),
-            window,
-            cx,
-        )
+        self.split
+            .element(
+                self.arrangement(project.instruments(), selected, cx),
+                self.editor(project, current, window, cx),
+                window,
+                cx,
+            )
+            .into_any_element()
     }
 }
 

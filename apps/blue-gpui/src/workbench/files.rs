@@ -415,6 +415,7 @@ impl Workbench {
                         shell.cancel_missing_audio_discovery();
                         shell.cancel_media_observation(cx);
                         shell.effects.reset(cx);
+                        shell.track_editors.reset(cx);
                         shell.reset_frames(cx);
                         crate::replace_project(replacement, window, cx);
                     }

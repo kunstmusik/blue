@@ -1,11 +1,12 @@
 //! Detached instrument copies share the arrangement insertion boundary.
-use super::{Assignment, InstrumentClipboard, resolve};
+use super::{Assignment, InstrumentClipboard};
 use crate::project::{
     BlueData, EditError, ProjectDocument,
     blue_x7::BLUE_X7,
     bsb::editing::{project_binding_ids, subchannels, validate_design_depth},
     instrument::{BSB, Builder, GENERIC, GenericInstrument, JS, PYTHON},
     mixer::{Parameter, instrument_writer_targets},
+    score::layers::TrackInstrumentKind,
     xml::{Element, Writer},
 };
 use std::{collections::HashSet, sync::Arc};
@@ -81,8 +82,9 @@ impl ProjectDocument {
     /// UDOs. It does not export an assignment or project automation lanes.
     pub fn copy_library_instrument(&self, target: &str) -> Result<InstrumentClipboard, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
-        let (_, slot) = resolve(&self.document, &self.identities, target)?;
-        InstrumentClipboard::capture(&project.assignment.0[slot].instrument)
+        let (_, _, instrument) =
+            super::locate_instrument(project, &self.document, &self.identities, target)?;
+        InstrumentClipboard::capture(instrument)
     }
 }
 
@@ -95,6 +97,24 @@ pub(in crate::project) fn track_instrument_copy(
 ) -> Result<GenericInstrument, EditError> {
     let mut assignment =
         Assignment::detached_track(track, InstrumentClipboard::from_library_xml(xml)?.read()?);
+    prepare_assignment(project, &mut assignment)?;
+    Ok(assignment.instrument)
+}
+
+/// A new instrument for one Track, with the Orchestra's defaults.
+pub(in crate::project) fn new_track_instrument(
+    project: &BlueData,
+    kind: TrackInstrumentKind,
+    track: &str,
+) -> Result<GenericInstrument, EditError> {
+    let instrument = match kind {
+        TrackInstrumentKind::Generic => GenericInstrument::blank_generic(),
+        TrackInstrumentKind::Python => GenericInstrument::python(),
+        TrackInstrumentKind::JavaScript => GenericInstrument::javascript(),
+        TrackInstrumentKind::BlueX7 => GenericInstrument::blue_x7(),
+        TrackInstrumentKind::BlueSynthBuilder => GenericInstrument::blue_synth_builder(),
+    };
+    let mut assignment = Assignment::detached_track(track, instrument);
     prepare_assignment(project, &mut assignment)?;
     Ok(assignment.instrument)
 }

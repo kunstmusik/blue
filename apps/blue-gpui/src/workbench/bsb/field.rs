@@ -355,7 +355,7 @@ impl BsbSurface {
         if !self.source.is_definition() {
             return Ok(None);
         }
-        let live = self.source.binding(self.project.read(cx), document);
+        let live = self.source.binding(self.project.read(cx), document, None);
         Ok(self
             .prepare_field_edit(live.as_ref(), window, cx)?
             .map(|(binding, edit)| self.bound_operation(document, &binding, edit)))

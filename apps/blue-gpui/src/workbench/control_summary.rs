@@ -21,12 +21,14 @@ impl Workbench {
         self.frames.owns_content(window, cx)
             || crate::window_content_id(window, cx)
                 .is_some_and(|id| self.effects.contains(window.window_handle(), id))
+            || self.owns_track_window(window, cx)
     }
 
     pub(crate) fn control_frames(&self) -> Vec<AnyWindowHandle> {
         self.frames
             .control_windows()
             .chain(self.effects.control_windows())
+            .chain(self.track_editors.control_windows())
             .collect()
     }
 

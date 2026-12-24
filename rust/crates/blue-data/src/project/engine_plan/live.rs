@@ -223,7 +223,13 @@ impl EnginePlan {
             return Err(LiveControlError::ClockChanged);
         }
         let mixer = gate_mixer.unwrap_or(&project.mixer);
-        let parameters = document.automation_parameters();
+        let mut parameters = document.automation_parameters();
+        if running {
+            // A Track keeps its identity when its instrument is replaced. The
+            // new instrument's controls are not the ones this pass compiled.
+            let marks = document.replaced_track_instruments();
+            parameters.retain(|p| marks.get(&p.owner) == self.track_marks.get(&p.owner));
+        }
         // A control the pass compiled, still on the owner it compiled.
         let compiled_controls: HashSet<_> = self
             .controls
@@ -321,7 +327,6 @@ impl EnginePlan {
             return Err(LiveControlError::BindingChanged);
         }
         drop(by_id);
-        let mut parameters = parameters;
         let machines =
             self.machine_state(document, &mut parameters, &mut writable, &mut automation);
         Ok(EngineLiveState {

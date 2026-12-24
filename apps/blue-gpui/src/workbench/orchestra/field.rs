@@ -155,7 +155,7 @@ impl Orchestra {
         if self.field.is_some() || !project.can_set_range(cx) {
             return false;
         }
-        let Some(row) = project.instruments().iter().find(|row| row.id == target) else {
+        let Some(row) = project.row_of(target) else {
             return false;
         };
         let document = project.history().unwrap().document();
@@ -176,7 +176,7 @@ impl Orchestra {
                 },
             ),
             FieldKind::BlueX7Control(index, offset) => {
-                if project.selected_instrument() != Some(target) {
+                if self.target(project) != Some(target) {
                     return false;
                 }
                 let Ok(voice) = document.blue_x7(target) else {

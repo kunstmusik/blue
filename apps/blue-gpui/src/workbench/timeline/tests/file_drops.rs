@@ -339,7 +339,7 @@ fn track_header_paste_assigns_a_library_instrument_as_one_step(cx: &mut TestAppC
     view.simulate_mouse_down(at, gpui_kit::MouseButton::Right, Modifiers::default());
     view.simulate_mouse_up(at, gpui_kit::MouseButton::Right, Modifiers::default());
     view.run_until_parked();
-    view.simulate_keystrokes("down enter");
+    view.simulate_keystrokes("up enter");
     view.run_until_parked();
     assert_eq!(name(cx).as_deref(), Some("Voice"));
     // A BlueSynthBuilder, with its own interface and parameters, replaces it.
@@ -357,7 +357,7 @@ outs aTone, aTone</instrumentText>
     view.simulate_mouse_down(at, gpui_kit::MouseButton::Right, Modifiers::default());
     view.simulate_mouse_up(at, gpui_kit::MouseButton::Right, Modifiers::default());
     view.run_until_parked();
-    view.simulate_keystrokes("down enter");
+    view.simulate_keystrokes("up enter");
     view.run_until_parked();
     assert_eq!(name(cx).as_deref(), Some("Knobbed"));
     view.dispatch_action(crate::UndoProject);

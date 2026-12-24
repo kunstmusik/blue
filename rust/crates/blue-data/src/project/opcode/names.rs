@@ -31,6 +31,8 @@ pub(super) enum BindingOwner {
 pub(super) struct AuthoredBindings {
     pub overload_aliases: HashMap<(BindingOwner, String), Vec<String>>,
     pub exports: Vec<(String, Option<BindingOwner>)>,
+    /// Every definition the orchestra declares, under its compiled name.
+    pub definitions: Vec<Opcode>,
     // A generated spelling can survive a reorder but refer to a different
     // definition in the same owner. Keep only those emitted declarations.
     pub generated: HashMap<String, Opcode>,
@@ -43,6 +45,8 @@ pub(super) struct AuthoredBindings {
 pub(super) enum AssignmentCandidate<'a> {
     Replace(usize, &'a OpcodeList),
     Insert(usize, &'a OpcodeList),
+    /// The definitions of a Track instrument, by its position among them.
+    Track(usize, &'a OpcodeList),
 }
 
 /// Replay the compiler's binding pass with one detached candidate. Mixer
@@ -95,12 +99,11 @@ pub(super) fn authored_bindings(
     // deliberately absent from this authored projection.
     for (slot, (_, instrument)) in project.score.track_instruments().enumerate() {
         if instrument.enabled() {
-            bindings.merge(
-                BindingOwner::Track(slot),
-                &mut master,
-                &instrument.opcodes,
-                &mut counter,
-            );
+            let local = match assignment_candidate {
+                Some(AssignmentCandidate::Track(position, local)) if position == slot => local,
+                _ => &instrument.opcodes,
+            };
+            bindings.merge(BindingOwner::Track(slot), &mut master, local, &mut counter);
         }
     }
     let mixer = &project.mixer;
@@ -147,10 +150,11 @@ pub(super) fn authored_bindings(
     }
     bindings.generated = master
         .0
-        .into_iter()
+        .iter()
         .filter(|opcode| is_generated_alias(&opcode.name))
-        .map(|opcode| (opcode.name.clone(), opcode))
+        .map(|opcode| (opcode.name.clone(), opcode.clone()))
         .collect();
+    bindings.definitions = master.0;
     bindings
 }
 

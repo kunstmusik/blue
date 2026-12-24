@@ -8,7 +8,8 @@ pub(super) use instrument::InstrumentTabs;
 
 use super::{ProjectEditor, ScoreTarget};
 use blue_data::project::{
-    InstrumentEdit, ProjectCodeField, ProjectCodePatch, ProjectEdit, ProjectPatch, StructureChange,
+    EditError, ProjectCodeField, ProjectCodePatch, ProjectEdit, ProjectOperation, ProjectPatch,
+    StructureChange,
 };
 use gpui_kit::{
     component::{
@@ -17,6 +18,7 @@ use gpui_kit::{
     },
     *,
 };
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(PartialEq)]
@@ -25,6 +27,7 @@ struct Values {
     score: Rope,
     code: [Rope; 3],
     instrument: [Option<Rope>; InstrumentTab::EDITABLE.len()],
+    tracks: Vec<(String, Vec<Option<Rope>>)>,
 }
 
 pub(crate) struct EditSnapshot {
@@ -62,6 +65,7 @@ pub(crate) struct Draft {
     global_sco: Option<Entity<EditorState>>,
     comments: Option<Entity<EditorState>>,
     instrument_id: Option<String>,
+    tracks: BTreeMap<String, instrument::TrackDraft>,
 }
 
 impl Draft {
@@ -73,6 +77,11 @@ impl Draft {
                 InstrumentTab::EDITABLE
                     .into_iter()
                     .filter_map(|tab| self.instrument_editor(tab)),
+            )
+            .chain(
+                self.tracks
+                    .values()
+                    .flat_map(|track| track.editors.iter().flatten()),
             )
     }
 
@@ -211,16 +220,7 @@ impl ProjectEditor {
         }
         let original = target.map_or("", |t| t.text.as_str());
         let instrument_id = instrument.map(|i| i.id.clone());
-        let instrument_edit = instrument.and_then(|i| {
-            Some(InstrumentEdit {
-                target: i.id.clone(),
-                text: i.text.clone()?,
-                always_on: i.always_on.clone(),
-                global_orc: i.global_orc.clone(),
-                global_sco: i.global_sco.clone(),
-                comment: i.comment.clone(),
-            })
-        });
+        let instrument_edit = instrument.and_then(instrument::edit_of);
         let title_text = h.document().project().unwrap().view().title;
         let previous = self.draft.as_deref();
         let title = previous
@@ -251,14 +251,32 @@ impl ProjectEditor {
         let retained_instrument = previous.filter(|draft| {
             replaced_instrument.is_none_or(|target| draft.instrument_id.as_deref() != Some(target))
         });
+        let retained_editors = retained_instrument
+            .map(|draft| InstrumentTab::EDITABLE.map(|tab| draft.instrument_editor(tab).cloned()));
         let [body, always_on, global_orc, global_sco, comments] = instrument::buffers(
-            retained_instrument,
+            retained_instrument
+                .and_then(|draft| draft.base.edit.instrument.as_ref())
+                .zip(retained_editors.as_ref()),
             instrument_edit.as_ref(),
             instrument.map(|item| item.kind),
             cx.weak_entity(),
             window,
             cx,
         );
+        let mut tracks = BTreeMap::new();
+        let mut replaced = Vec::new();
+        for target in self.open_tracks.clone() {
+            let kept = previous.and_then(|draft| draft.tracks.get(&target));
+            if let Some(track) = instrument::track_draft(self, &target, kept, window, cx) {
+                let builder = track.row.always_on.is_some();
+                if kept.is_none_or(|kept| !kept.same_instrument(&track)) {
+                    replaced.push((target.clone(), builder));
+                }
+                tracks.insert(target, track);
+            }
+        }
+        let Some(h) = self.history() else { return };
+        let previous = self.draft.as_deref();
         let base = h.document().patch(
             target.map(|s| s.id.clone()),
             ProjectEdit {
@@ -278,33 +296,20 @@ impl ProjectEditor {
             global_sco,
             comments,
             instrument_id,
+            tracks,
             announced_pending: false,
             _subscriptions: Vec::new(),
         };
         draft._subscriptions = draft
             .editors()
-            .map(|editor| {
-                cx.subscribe(editor, |this, source, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change)
-                        && this
-                            .draft
-                            .as_ref()
-                            .is_some_and(|draft| draft.editors().any(|editor| editor == &source))
-                    {
-                        // Keep prompt replies revision-bound even while the draft
-                        // stays dirty. The buffer paints its own intermediate text.
-                        this.revision += 1;
-                        let pending = this.pending(cx);
-                        if let Some(draft) = &mut this.draft
-                            && draft.announced_pending != pending
-                        {
-                            draft.announced_pending = pending;
-                            cx.notify();
-                        }
-                    }
-                })
-            })
+            .map(|editor| Self::watch_buffer(editor, cx))
             .collect();
+        for (target, builder) in replaced {
+            self.track_tabs
+                .entry(target)
+                .or_default()
+                .reset_content(builder);
+        }
         let previous_tab = self.instrument_tab();
         let builder = draft.always_on.is_some();
         if previous.is_some_and(|previous| previous.always_on.is_some()) != builder {
@@ -318,6 +323,13 @@ impl ProjectEditor {
                 .editor(ProjectCodeField::GlobalOrchestra)
                 .update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
             if let Some(input) = previous.instrument_editor(previous_tab) {
+                input.update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
+            }
+            for input in previous
+                .tracks
+                .values()
+                .flat_map(|t| t.editors.iter().flatten())
+            {
                 input.update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
             }
             let focus = if previous.title.focus_handle(cx).is_focused(window) {
@@ -349,12 +361,119 @@ impl ProjectEditor {
         cx.notify();
     }
 
+    fn watch_buffer(editor: &Entity<EditorState>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(editor, |this, source, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && this
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.editors().any(|editor| editor == &source))
+            {
+                // Keep prompt replies revision-bound even while the draft
+                // stays dirty. The buffer paints its own intermediate text.
+                this.revision += 1;
+                let pending = this.pending(cx);
+                if let Some(draft) = &mut this.draft
+                    && draft.announced_pending != pending
+                {
+                    draft.announced_pending = pending;
+                    cx.notify();
+                }
+            }
+        })
+    }
+
+    /// Keep buffers for one Track instrument until its editor closes. Leaves
+    /// every other draft as it is.
+    pub(crate) fn open_track_instrument(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(track) = instrument::track_draft(self, target, None, window, cx) else {
+            return false;
+        };
+        let subscriptions: Vec<_> = track
+            .editors
+            .iter()
+            .flatten()
+            .map(|editor| Self::watch_buffer(editor, cx))
+            .collect();
+        let builder = track.row.always_on.is_some();
+        let Some(draft) = &mut self.draft else {
+            return false;
+        };
+        draft._subscriptions.extend(subscriptions);
+        draft.tracks.insert(target.to_owned(), track);
+        self.open_tracks.insert(target.to_owned());
+        self.track_tabs
+            .entry(target.to_owned())
+            .or_default()
+            .reset_content(builder);
+        true
+    }
+
+    /// Drop a closed editor's buffers along with any text not applied.
+    pub(crate) fn close_track_instrument(&mut self, target: &str, cx: &mut Context<Self>) {
+        self.open_tracks.remove(target);
+        self.track_tabs.remove(target);
+        if let Some(draft) = &mut self.draft
+            && draft.tracks.remove(target).is_some()
+        {
+            self.revision += 1;
+            cx.notify();
+        }
+    }
+
+    /// A library copy of a Track instrument with the text its editor shows,
+    /// applied or not.
+    pub(crate) fn track_instrument_copy(
+        &self,
+        target: &str,
+        cx: &App,
+    ) -> Result<String, EditError> {
+        let Some(history) = self.history() else {
+            return Err(EditError::MissingInstrumentTarget);
+        };
+        let shown = self
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.tracks.get(target))
+            .and_then(|track| track.change(cx));
+        let Some((_, instrument)) = shown else {
+            return Ok(history
+                .document()
+                .copy_library_instrument(target)?
+                .xml()
+                .to_owned());
+        };
+        let mut document = history.document().clone();
+        let patch = document.patch(
+            None,
+            ProjectEdit {
+                instrument: Some(instrument),
+                ..Default::default()
+            },
+        );
+        document.submit(ProjectOperation::Text(patch))?;
+        Ok(document.copy_library_instrument(target)?.xml().to_owned())
+    }
+
+    pub(crate) fn track_instrument_pending(&self, target: &str, cx: &App) -> bool {
+        self.draft
+            .as_ref()
+            .and_then(|draft| draft.tracks.get(target))
+            .is_some_and(|track| track.pending(cx))
+    }
+
     pub fn pending(&self, cx: &App) -> bool {
         let Some(d) = &self.draft else { return false };
         d.title.read(cx).text() != d.base.edit.title.as_deref().unwrap()
             || d.score.read(cx).text() != d.base.edit.score_text.as_deref().unwrap()
             || d.code.pending(cx)
             || d.instrument_pending(cx)
+            || d.tracks.values().any(|track| track.pending(cx))
     }
 
     pub(crate) fn begin_prompt(&mut self, cx: &mut Context<Self>) -> Option<EditSnapshot> {
@@ -742,6 +861,18 @@ impl ProjectEditor {
                     .instrument_editor(tab)
                     .map(|editor| editor.read(cx).text().clone())
             }),
+            tracks: draft
+                .tracks
+                .iter()
+                .map(|(target, track)| {
+                    let texts = track
+                        .editors
+                        .iter()
+                        .map(|editor| editor.as_ref().map(|e| e.read(cx).text().clone()))
+                        .collect();
+                    (target.clone(), texts)
+                })
+                .collect(),
         })
     }
 

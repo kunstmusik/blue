@@ -69,12 +69,20 @@ enum Source {
 }
 
 impl Source {
-    fn binding(&self, project: &ProjectEditor, document: &ProjectDocument) -> Option<Binding> {
+    fn binding(
+        &self,
+        project: &ProjectEditor,
+        document: &ProjectDocument,
+        track: Option<&str>,
+    ) -> Option<Binding> {
         let target = match self {
-            Self::Instrument if project.instrument_tab() == InstrumentTab::Interface => {
-                project.selected_instrument()?
+            Self::Instrument => {
+                let target = track.or(project.selected_instrument())?;
+                if project.tab_of(target) != InstrumentTab::Interface {
+                    return None;
+                }
+                target
             }
-            Self::Instrument => return None,
             Self::Machine { mount, .. } => {
                 let mount = mount.as_ref()?;
                 let binding = &mount.binding;
@@ -144,6 +152,8 @@ pub(super) struct BsbSurface {
     project: Entity<ProjectEditor>,
     owner: WeakEntity<Workbench>,
     source: Source,
+    /// The Track instrument shown, in place of the Orchestra's selection.
+    track: Option<String>,
     binding: Option<Binding>,
     interface: Option<Rc<BsbInterface>>,
     machine_curves: Rc<machine::MachineCurves>,
@@ -218,9 +228,32 @@ impl BsbSurface {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
         owner: WeakEntity<Workbench>,
+        track: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_source(project, owner, Source::Instrument, cx)
+        let mut surface = Self::with_source(project, owner, Source::Instrument, cx);
+        surface.track = track;
+        if let Some(track) = surface.track.clone()
+            && let Some(mode) = surface.track_builder_mode(&track, cx)
+        {
+            surface.authored_instrument_modes.insert(track, mode);
+        }
+        surface.refresh(cx);
+        surface
+    }
+
+    #[cfg(test)]
+    pub(super) fn designing(&self) -> bool {
+        self.designer.active
+    }
+
+    fn track_builder_mode(&self, track: &str, cx: &App) -> Option<bool> {
+        let project = self.project.read(cx);
+        let revision = project.document()?.track_instrument_revision(track);
+        project
+            .track_builder_modes
+            .get(&(track.to_owned(), revision))
+            .copied()
     }
 
     pub(super) fn machine(
@@ -332,6 +365,7 @@ impl BsbSurface {
             project,
             owner,
             source,
+            track: None,
             binding: None,
             interface: None,
             machine_curves: Rc::default(),
@@ -480,13 +514,7 @@ impl BsbSurface {
         };
         let owner = owner.read(cx);
         let owns_host = match &self.source {
-            Source::Instrument => {
-                let Some(pane) = owner.pane_for(PanelKey::Orchestra, cx) else {
-                    return false;
-                };
-                let id = pane.entity_id().into();
-                owner.panel_window(id, cx) == window.window_handle() && owner.active_panel(id, cx)
-            }
+            Source::Instrument => owner.owns_instrument_host(self.track.as_deref(), window, cx),
             Source::Machine { .. } => self.machine_scope(binding, window, cx).is_some(),
             Source::Effect { target, host } => {
                 *host == window.window_handle() && owner.owns_effect(target, window, cx)
@@ -580,8 +608,11 @@ impl BsbSurface {
     }
 
     fn live_binding(&self, cx: &App) -> Option<Binding> {
-        self.source
-            .binding(self.project.read(cx), self.document(cx)?)
+        self.source.binding(
+            self.project.read(cx),
+            self.document(cx)?,
+            self.track.as_deref(),
+        )
     }
 
     fn document<'a>(&self, cx: &'a App) -> Option<&'a ProjectDocument> {

@@ -10,10 +10,18 @@ pub(super) fn listen<V: 'static, T: EventEmitter<E> + 'static, E: 'static>(
     cx: &mut Context<V>,
     entity: &Entity<T>,
     window: &Window,
+    action: impl FnMut(&mut V, &Entity<T>, &E, &mut Window, &mut Context<V>) + 'static,
+) -> Subscription {
+    listen_in(cx, entity, window.window_handle(), action)
+}
+
+pub(super) fn listen_in<V: 'static, T: EventEmitter<E> + 'static, E: 'static>(
+    cx: &mut Context<V>,
+    entity: &Entity<T>,
+    handle: AnyWindowHandle,
     mut action: impl FnMut(&mut V, &Entity<T>, &E, &mut Window, &mut Context<V>) + 'static,
 ) -> Subscription {
     let owner = cx.weak_entity();
-    let handle = window.window_handle();
     App::subscribe(cx, entity, move |source, event, cx| {
         _ = handle.update(cx, |_, window, cx| {
             _ = owner.update(cx, |view, cx| action(view, &source, event, window, cx));

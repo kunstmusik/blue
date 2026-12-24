@@ -9,7 +9,9 @@ use std::sync::Arc;
 pub(super) const BSB: &str = "blue.orchestra.BlueSynthBuilder";
 use super::opcode::OpcodeList;
 use super::xml::{Element, Issue, Result, Writer};
-pub(in crate::project) use editing::track_instrument_copy;
+pub(in crate::project) use editing::{
+    locate_instrument, new_track_instrument, track_instrument_copy,
+};
 pub(super) use library::resolve_library;
 
 pub(super) const ALL_NOTES_OFF_ID: &str = "blueAllNotesOff";

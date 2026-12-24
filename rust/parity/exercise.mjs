@@ -407,12 +407,17 @@ function exerciseLayers(handle, edits, reload) {
   const save = () => handle.saveXml();
   const read = () => JSON.parse(handle.scoreLayerTargets());
   const apply = (patch) => handle.applyLayer(JSON.stringify(patch));
-  const capture = () => ({
-    layers: read(),
-    timeline: readTimeline(handle),
-    xml: save(),
-    csd: compilePair(handle, save),
-  });
+  const capture = () => {
+    const xml = save();
+    // Scripted instruments compile only with a language host.
+    const scripted = /blue\.orchestra\.(Python|JavaScript)Instrument/.test(xml);
+    return {
+      layers: read(),
+      timeline: readTimeline(handle),
+      xml,
+      csd: scripted ? {} : compilePair(handle, save),
+    };
+  };
   const before = capture();
   const ids = JSON.stringify(before.layers.map(({ id }) => id));
   const targets = handle.scoreTargets();
@@ -431,16 +436,25 @@ function exerciseLayers(handle, edits, reload) {
   if (save() !== before.xml || handle.revision() !== revision)
     throw new Error('Rejected layer patch changed the project');
 
-  const steps = edits.map(({ path, op, rejected }) => {
+  const steps = edits.map(({ path, op, code, rejected }) => {
     const current = handle.revision();
     const previous = save();
     const { id } = before.layers.find((layer) => layer.path.join('/') === path.join('/'));
-    const patch = { document, revision: current, target: id, op };
+    let patch = { document, revision: current, target: id, op };
+    let submit = () => apply(patch);
+    if (code) {
+      const [text, comment] = code;
+      const input = handle.patch(
+        undefined,
+        JSON.stringify({ instrument: { target: id, text, comment } }),
+      );
+      submit = () => Boolean(handle.applyPatch(input));
+    }
     let changed = false;
-    if (rejected) expectError(() => apply(patch));
-    else changed = apply(patch);
+    if (rejected) expectError(submit);
+    else changed = submit();
     const xml = save();
-    if (changed) expectError(() => apply(patch));
+    if (changed) expectError(submit);
     const snapshot = capture();
     if (
       changed !== (xml !== previous) ||

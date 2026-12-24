@@ -1,6 +1,6 @@
 use blue_data::project::{
     ChangeKind, EditError, HostReply, HostRequest, LayerEdit, LayerMuteSoloAuthority, LayerPatch,
-    ProjectChange, ProjectDocument, ProjectOperation, ScoreLayerTarget,
+    LiveEdit, ProjectChange, ProjectDocument, ProjectOperation, ScoreLayerTarget,
 };
 
 const XML: &str = include_str!("../../../fixtures/targets.blue");
@@ -827,7 +827,7 @@ fn a_track_takes_a_detached_instrument_copy_as_one_reversible_step() {
     let mut source = library_instrument("First", "aOut = 1");
     let layer = track_layer(&document);
     let change = submit(&mut document, &layer, assign(&source));
-    assert_eq!(change.inverse.live_edit(), None, "a structural edit");
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Compiled));
     // The project holds its own copy.
     source = source.replace("aOut = 1", "aOut = 2");
     assert_eq!(instrument_name(&document).as_deref(), Some("First"));

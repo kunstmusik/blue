@@ -1,6 +1,6 @@
 //! One Python Test owns the selected body draft and its host frame. The
 //! cancellable worker can return generated text without publishing a project edit.
-use super::{EDITOR_FILL, Orchestra, menu::Scope as PanelScope};
+use super::{EDITOR_FILL, Orchestra};
 use crate::{
     csound,
     project::{InstrumentTab, ProjectEditor},
@@ -50,14 +50,13 @@ impl Scope {
     fn matches_project(&self, project: &ProjectEditor, cx: &App) -> bool {
         !project.prompt_active()
             && project.prompt_epoch() == self.prompt
-            && project.instrument_tab() != InstrumentTab::Comments
-            && project.selected_instrument() == Some(self.target.as_str())
+            && project.tab_of(&self.target) != InstrumentTab::Comments
             && project.transport().is_some_and(|transport| {
                 transport.patch.document == self.document
                     && transport.patch.revision == self.revision
             })
             && project
-                .instrument_editor(InstrumentTab::Body)
+                .editor_of(&self.target, InstrumentTab::Body)
                 .is_some_and(|input| {
                     let state = input.read(cx);
                     input.entity_id() == self.input
@@ -97,22 +96,26 @@ impl Orchestra {
     fn owns_python_test_frame(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.owner.upgrade().is_some_and(|owner| {
             let owner = owner.read(cx);
-            owner
-                .orchestra
-                .as_ref()
-                .is_some_and(|view| view.entity_id() == cx.entity_id())
-                && PanelScope::owns_panel(owner, window, cx)
+            let registered = match &self.track {
+                Some(track) => owner.track_instrument_view(track),
+                None => owner.orchestra.as_ref(),
+            };
+            registered.is_some_and(|view| view.entity_id() == cx.entity_id())
+                && owner.owns_instrument_host(self.track.as_deref(), window, cx)
         })
     }
 
     fn python_editor_composing(&self, cx: &App) -> bool {
         let project = self.project.read(cx);
-        let tab = project.instrument_tab();
+        let Some(target) = self.target(project) else {
+            return false;
+        };
+        let tab = project.tab_of(target);
         if tab == InstrumentTab::Udo {
             return self.opcodes.read(cx).composing(cx);
         }
         project
-            .instrument_editor(tab)
+            .editor_of(target, tab)
             .is_some_and(|input| input.read(cx).is_composing())
     }
 
@@ -127,12 +130,9 @@ impl Orchestra {
         }
         let project = self.project.read(cx);
         if project.prompt_active()
-            || project.instrument_tab() == InstrumentTab::Comments
-            || project.selected_instrument() != Some(target)
-            || !project
-                .instruments()
-                .iter()
-                .any(|row| row.id == target && row.kind == KIND)
+            || project.tab_of(target) == InstrumentTab::Comments
+            || self.target(project) != Some(target)
+            || project.row_of(target).is_none_or(|row| row.kind != KIND)
             || self
                 .python_test
                 .run
@@ -141,7 +141,7 @@ impl Orchestra {
         {
             return None;
         }
-        let input = project.instrument_editor(InstrumentTab::Body)?.clone();
+        let input = project.editor_of(target, InstrumentTab::Body)?.clone();
         if self.python_editor_composing(cx) || input.read(cx).is_composing() {
             return None;
         }
@@ -710,5 +710,63 @@ mod tests {
                 assert!(!window.has_active_dialog(cx));
             });
         });
+    }
+
+    #[gpui::test]
+    fn a_track_python_instrument_can_be_tested(cx: &mut TestAppContext) {
+        init(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.blue");
+        let start = SINE.find("<score").unwrap();
+        let end = SINE.rfind("</score>").unwrap() + "</score>".len();
+        let track = format!(
+            r#"<score><trackLayerGroup uniqueId="tracks"><tracks><track name="One" uniqueId="one">
+            <instrument type="{KIND}"><name>Tracked</name><instrumentText>{CANONICAL}</instrumentText></instrument>
+            </track></tracks></trackLayerGroup></score>"#
+        );
+        fs::write(&path, format!("{}{track}{}", &SINE[..start], &SINE[end..])).unwrap();
+        let jar = dir.path().join("unused.jar");
+        let (shell, mut view) = open(
+            cx,
+            Input::from(ProjectEditor::with_runtime(path, true, Some(jar), None)),
+        );
+        view.simulate_resize(size(px(1200.), px(768.)));
+        let target = view.update(|window, cx| {
+            let crate::workbench::Playback::Project(project) = &shell.read(cx).playback else {
+                panic!("expected a project");
+            };
+            let document = project.read(cx).document().unwrap();
+            let target = document.score_layer_targets()[0].id.clone();
+            shell.update(cx, |shell, cx| {
+                shell.open_track_instrument(&target, window, cx)
+            });
+            target
+        });
+        view.run_until_parked();
+        let handle = cx.read(|cx| shell.read(cx).track_instrument_handle(&target));
+        let mut child = VisualTestContext::from_window(handle.unwrap(), cx);
+        child.run_until_parked();
+        let orchestra = cx.read(|cx| {
+            shell
+                .read(cx)
+                .track_instrument_view(&target)
+                .unwrap()
+                .clone()
+        });
+        let job = child.update(|window, cx| {
+            orchestra.update(cx, |this, cx| this.begin_python_test(&target, window, cx))
+        });
+        let job = job.expect("Test runs for a Track instrument");
+        assert_eq!(job.code, CANONICAL);
+        child.run_until_parked();
+        assert!(child.debug_bounds("python-test-cancel").is_some());
+        click(&mut child, "python-test-cancel");
+        assert!(job.ticket.load(Ordering::Acquire));
+    }
+
+    fn click(view: &mut VisualTestContext, selector: &'static str) {
+        let at = view.debug_bounds(selector).unwrap().center();
+        view.simulate_click(at, Modifiers::default());
+        view.run_until_parked();
     }
 }

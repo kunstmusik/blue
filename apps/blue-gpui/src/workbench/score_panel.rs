@@ -472,7 +472,7 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 12] {
+    ) -> [Subscription; 13] {
         [
             Self::subscribe_main(
                 cx,
@@ -554,6 +554,14 @@ impl Workbench {
                 window,
                 |this, _, operation: &ProjectOperation, window, cx| {
                     this.project_command(operation.clone().into(), window, cx);
+                },
+            ),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, _, request: &super::track_instrument::TrackInstrumentRequest, window, cx| {
+                    this.track_instrument_request(request, window, cx);
                 },
             ),
             Self::subscribe_panel(

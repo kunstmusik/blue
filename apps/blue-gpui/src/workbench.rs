@@ -73,6 +73,7 @@ mod undo_history;
 use crate::style::unit;
 use orchestra::Orchestra;
 mod timeline;
+mod track_instrument;
 use timeline::Timeline;
 pub(crate) mod transport;
 
@@ -286,6 +287,7 @@ pub struct Workbench {
     keyboard: Option<Entity<keyboard::Keyboard>>,
     mixer: Option<Entity<mixer::MixerPanel>>,
     effects: effects::Interfaces,
+    track_editors: track_instrument::Interfaces,
     project_panels: Option<ProjectPanels>,
     project_properties: Option<Entity<project_properties::ProjectProperties>>,
     clips_modal: clips::ModalPresence,
@@ -381,6 +383,7 @@ impl Workbench {
             this.cancel_missing_audio_discovery();
             this.cancel_media_observation(cx);
             this.effects.reset(cx);
+            this.track_editors.reset(cx);
             this.reset_frames(cx)
         }));
         subscriptions.push(cx.on_window_closed(move |cx, closed| {
@@ -392,6 +395,7 @@ impl Workbench {
                     this.cancel_missing_audio_discovery();
                     this.cancel_media_observation(cx);
                     this.effects.reset(cx);
+                    this.track_editors.reset(cx);
                     this.reset_frames(cx)
                 });
             }
@@ -818,6 +822,7 @@ impl Workbench {
             blue_live,
             mixer,
             effects: Default::default(),
+            track_editors: Default::default(),
             project_panels,
             project_properties,
             clips_modal,
@@ -870,6 +875,7 @@ impl Workbench {
                                 .update(cx, |view, cx| view.python_test_host_changed(None, cx));
                         }
                         this.effects.reset(cx);
+                        this.track_editors.reset(cx);
                         this.reset_frames(cx);
                     }));
             }
@@ -924,7 +930,9 @@ impl Workbench {
     }
 
     fn owns_project_window(&self, window: &Window, cx: &Context<Self>) -> bool {
-        Self::owns_window(window, cx) || self.frames.owns_content(window, cx)
+        Self::owns_window(window, cx)
+            || self.frames.owns_content(window, cx)
+            || self.owns_track_window(window, cx)
     }
 
     fn geometry_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1206,6 +1214,7 @@ impl Workbench {
                 });
             }
             self.sync_effects(cx);
+            self.sync_track_editors(window, cx);
             // Coalesced observations may skip individual undo steps. Rebind
             // now so each row transition applies exactly once.
             self.sync_score_panel(window, cx);

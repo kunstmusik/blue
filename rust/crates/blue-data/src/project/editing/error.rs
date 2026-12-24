@@ -1,5 +1,41 @@
 use std::fmt;
 
+/// A name carried in an error, cut short so that errors stay `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Label {
+    bytes: [u8; 48],
+    len: u8,
+}
+
+impl From<&str> for Label {
+    fn from(text: &str) -> Self {
+        let mut len = text.len().min(48);
+        while !text.is_char_boundary(len) {
+            len -= 1;
+        }
+        let mut bytes = [0; 48];
+        bytes[..len].copy_from_slice(&text.as_bytes()[..len]);
+        Self {
+            bytes,
+            len: len as u8,
+        }
+    }
+}
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&String::from_utf8_lossy(
+            &self.bytes[..usize::from(self.len)],
+        ))
+    }
+}
+
+impl fmt::Debug for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.to_string())
+    }
+}
+
 /// A rejected project edit, preview, or history step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -51,6 +87,13 @@ pub enum EditError {
     InvalidProjectOpcodePosition,
     ProjectOpcodeReferenced,
     ProjectOpcodeUnresolvedReference,
+    /// An instrument cannot leave while other code calls one of its UDOs.
+    /// `retyped` means the name stays with other argument types.
+    RemovedOpcodeStillCalled {
+        opcode: Label,
+        caller: Label,
+        retyped: bool,
+    },
     InvalidMixerChannelTarget,
     MissingMixerChannelTarget,
     InvalidMixerChannelLevel,
@@ -343,6 +386,18 @@ impl fmt::Display for EditError {
             Self::InvalidProjectOpcodePosition => "Project UDO position is outside the list",
             Self::ProjectOpcodeReferenced => "Project Csound code refers to this UDO name",
             Self::ProjectOpcodeUnresolvedReference => "External or generated orchestra code can refer to this UDO",
+            Self::RemovedOpcodeStillCalled {
+                opcode,
+                caller,
+                retyped,
+            } => {
+                let change = if *retyped {
+                    "take other argument types"
+                } else {
+                    "be missing"
+                };
+                return write!(f, "The UDO {opcode} would {change}, and {caller} calls it");
+            }
             Self::MissingBsbInstrument => "Target is not a BlueSynthBuilder instrument",
             Self::MissingBsbWidget => "BlueSynthBuilder control is unavailable",
             Self::InvalidBsbDesign => "Invalid widget, property or interface geometry",

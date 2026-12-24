@@ -1166,6 +1166,19 @@ function verifyStructure(actual, expected, label) {
 }
 
 function verifyLayerChanges(actual, expected, label) {
+  // A new instrument mints its own parameter identities on each host. Number
+  // them in order of appearance so that wrong or repeated ones still differ.
+  const mints = label.includes('track instruments are created');
+  function comparable(contents) {
+    if (!mints) return contents;
+    const seen = new Map();
+    return JSON.parse(
+      JSON.stringify(contents).replace(
+        /param-[0-9a-f-]{36}|library-instrument-track-[\w-]+/g,
+        (id) => seen.get(id) ?? seen.set(id, `minted-${seen.size}`).get(id),
+      ),
+    );
+  }
   function verify(snapshot, reference, stage) {
     const step = label + ' layer edit ' + stage;
     const { layers, timeline, ...contents } = snapshot;
@@ -1181,7 +1194,7 @@ function verifyLayerChanges(actual, expected, label) {
       expectedLayers,
       step,
     );
-    assert.deepEqual(contents, expectedContents, step);
+    assert.deepEqual(comparable(contents), comparable(expectedContents), step);
     verifyTimeline(timeline, expectedTimeline, step);
   }
   verify(actual.before, expected.before, 'before');

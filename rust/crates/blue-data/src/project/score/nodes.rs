@@ -42,8 +42,10 @@ impl<'a> ScoreNode<'a> {
         }
     }
 
-    pub(in crate::project) fn machine_opcode_count(self) -> usize {
+    /// Local UDOs held by this node's Machine or Track instrument.
+    pub(in crate::project) fn opcode_count(self) -> usize {
         match self.0 {
+            ScoreNodeKind::Layer(layer) => layer.instrument.as_ref().map_or(0, |i| i.opcodes.len()),
             ScoreNodeKind::Placement(Object {
                 content: Content::Machine(machine),
                 ..

@@ -60,7 +60,7 @@ impl Orchestra {
         if owner.read(cx).picking
             || !scope.current(self, window, cx)
             || !self.copy_ready(&target, cx)
-            || self.project.read(cx).selected_instrument() != Some(target.as_str())
+            || self.target(self.project.read(cx)) != Some(target.as_str())
         {
             return;
         }
@@ -115,7 +115,7 @@ impl Orchestra {
                 let panel = entity.read(cx);
                 if !scope.current(panel, window, cx)
                     || !panel.copy_ready(&target, cx)
-                    || panel.project.read(cx).selected_instrument() != Some(target.as_str())
+                    || panel.target(panel.project.read(cx)) != Some(target.as_str())
                 {
                     return;
                 }
@@ -162,7 +162,7 @@ impl Review {
             let project = panel.project.read(cx);
             if !self.scope.current(panel, window, cx)
                 || project.prompt_epoch() != self.epoch
-                || project.selected_instrument() != Some(self.target.as_str())
+                || panel.target(project) != Some(self.target.as_str())
                 || !panel.copy_ready(&self.target, cx)
             {
                 return;

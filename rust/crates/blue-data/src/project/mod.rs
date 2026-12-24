@@ -98,7 +98,9 @@ pub use score::jmask::editing::{
     JMaskAccumulator, JMaskContent, JMaskDistribution, JMaskGenerationMode, JMaskGenerator,
     JMaskMask, JMaskParameter, JMaskProbability, JMaskQuantizer, JMaskTable, JMaskTablePoint,
 };
-pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
+pub use score::layers::{
+    LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget, TrackInstrumentKind,
+};
 pub use score::line_editing::{NamedScoreLine, ScoreLine, ScoreLinePoint, ZakScoreLine};
 pub use score::machine::editing::{
     MachineEdit, MachineLanguage, MachineOutput, MachineParameter, MachineScoreMode, MachineSound,

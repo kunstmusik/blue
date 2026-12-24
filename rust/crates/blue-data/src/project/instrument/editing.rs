@@ -1,14 +1,18 @@
 //! Authored arrangement changes and their private history inverses.
 mod channels;
 mod library;
-pub(in crate::project) use library::track_instrument_copy;
+pub(in crate::project) use library::{new_track_instrument, track_instrument_copy};
+mod site;
+use site::Site;
+pub(in crate::project) use site::locate_instrument;
 mod references;
 
 pub(in crate::project) use references::check_always_on;
 
 use super::{Assignment, BSB, Builder, GENERIC, GenericInstrument, arrangement_number};
 use crate::project::{
-    AssignmentKey, BlueData, BlueX7Edit, BlueX7View, ChangeKind, EditError, ProjectDocument,
+    AssignmentKey, BlueData, BlueX7Edit, BlueX7View, ChangeKind, EditError, LayerKey,
+    ProjectDocument,
     blue_x7::{BLUE_X7, VoiceChange},
     bsb::{
         editing::{
@@ -255,9 +259,8 @@ impl ProjectDocument {
     /// complete set of widget trees for every assignment in the project.
     pub fn bsb_interface(&self, target: &str) -> Result<BsbInterface, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
-        let (_, slot) = resolve(&self.document, &self.identities, target)?;
-        let builder = project.assignment.0[slot]
-            .instrument
+        let (_, _, voice) = locate_instrument(project, &self.document, &self.identities, target)?;
+        let builder = voice
             .builder
             .as_ref()
             .ok_or(EditError::MissingBsbInstrument)?;
@@ -269,12 +272,11 @@ impl ProjectDocument {
         )
     }
 
-    /// Current controls for one BlueX7 Orchestra assignment.
+    /// Current controls for one BlueX7 instrument.
     pub fn blue_x7(&self, target: &str) -> Result<BlueX7View, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
-        let (_, slot) = resolve(&self.document, &self.identities, target)?;
-        let voice = project.assignment.0[slot]
-            .instrument
+        let (_, _, voice) = locate_instrument(project, &self.document, &self.identities, target)?;
+        let voice = voice
             .blue_x7
             .as_ref()
             .ok_or(EditError::MissingBlueX7Instrument)?;
@@ -282,18 +284,19 @@ impl ProjectDocument {
     }
 
     pub(in crate::project) fn blue_x7_has_default_post(&self, target: &str) -> bool {
-        resolve(&self.document, &self.identities, target).is_ok_and(|(_, slot)| {
-            self.project().is_some_and(|project| {
-                project.assignment.0[slot]
-                    .instrument
-                    .blue_x7
-                    .as_ref()
-                    .is_some_and(|voice| voice.has_default_post())
-            })
+        self.project().is_some_and(|project| {
+            locate_instrument(project, &self.document, &self.identities, target).is_ok_and(
+                |(_, _, voice)| {
+                    voice
+                        .blue_x7
+                        .as_ref()
+                        .is_some_and(|voice| voice.has_default_post())
+                },
+            )
         })
     }
 
-    /// Project UDO fields for one supported, keyed Orchestra assignment.
+    /// Project UDO fields for one supported instrument.
     pub fn instrument_opcode_state(&self, target: &str) -> Result<ProjectOpcodeState, EditError> {
         let (key, owner) = self.instrument_opcode_owner(target)?;
         Ok(self.opcode_state(
@@ -308,17 +311,17 @@ impl ProjectDocument {
         target: &str,
     ) -> Result<(NodeId, OpcodeOwner<'_>), EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
-        let (key, slot) = resolve(&self.document, &self.identities, target)?;
-        check_opcode_owner(&project.assignment.0[slot].instrument)?;
-        Ok((key, OpcodeOwner::Instrument { project, slot }))
+        let (key, site, voice) =
+            locate_instrument(project, &self.document, &self.identities, target)?;
+        check_opcode_owner(voice)?;
+        Ok((key, site.opcode_owner(project)))
     }
 
     /// Export one node using the canonical preset serializer and tree order.
     pub fn export_bsb_preset(&self, target: &str, path: &[usize]) -> Result<String, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
-        let (_, slot) = resolve(&self.document, &self.identities, target)?;
-        let builder = project.assignment.0[slot]
-            .instrument
+        let (_, _, voice) = locate_instrument(project, &self.document, &self.identities, target)?;
+        let builder = voice
             .builder
             .as_ref()
             .ok_or(EditError::MissingBsbInstrument)?;
@@ -328,9 +331,8 @@ impl ProjectDocument {
     /// A clipboard snapshot has no reference to the document or its history.
     pub fn copy_bsb_widgets(&self, target: &str, widgets: &[String]) -> Result<String, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
-        let (_, slot) = resolve(&self.document, &self.identities, target)?;
-        let builder = project.assignment.0[slot]
-            .instrument
+        let (_, _, voice) = locate_instrument(project, &self.document, &self.identities, target)?;
+        let builder = voice
             .builder
             .as_ref()
             .ok_or(EditError::MissingBsbInstrument)?;
@@ -365,8 +367,8 @@ impl ProjectDocument {
 
     pub fn copy_instrument(&self, target: &str) -> Result<InstrumentClipboard, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
-        let (_, slot) = resolve(&self.document, &self.identities, target)?;
-        let instrument = &project.assignment.0[slot].instrument;
+        let (_, _, instrument) =
+            locate_instrument(project, &self.document, &self.identities, target)?;
         if instrument.kind == BLUE_X7 || instrument.scripted() {
             return InstrumentClipboard::capture(instrument);
         }
@@ -431,7 +433,16 @@ impl ProjectDocument {
             channels,
         });
         index.debug_validate(project);
-        let target = AssignmentKey::new(&Arc::from(self.document.as_str()), key).to_opaque_id();
+        let document = Arc::from(self.document.as_str());
+        // A removed assignment has no slot, so ask whether this is a Track.
+        let target = if index
+            .score_path(key, super::super::editing::identity::Kind::Layer)
+            .is_some()
+        {
+            LayerKey::new(&document, key).to_opaque_id()
+        } else {
+            AssignmentKey::new(&document, key).to_opaque_id()
+        };
         Ok(Some(ChangeKind::Arrangement(ArrangementChange {
             target,
             action: kind,
@@ -498,15 +509,13 @@ fn prepare(
     let assignments = &project.assignment.0;
     let restore = match edit {
         ArrangementEdit::Bsb { target, edit } => {
-            let (key, slot) = resolve(document, index, target)?;
+            let (key, site, voice) = locate_instrument(project, document, index, target)?;
             // A preset can update several bindings before encountering an
             // invalid one. Only publish the complete, prepared instrument.
-            let mut state = assignments[slot]
-                .instrument
+            let mut state = voice
                 .builder
                 .clone()
                 .ok_or(EditError::MissingBsbInstrument)?;
-            let voice = &assignments[slot].instrument;
             let original = voice
                 .builder
                 .as_ref()
@@ -541,16 +550,7 @@ fn prepare(
                         ..
                     }
             ) {
-                validate_design_depth(
-                    &next.interface,
-                    next.presets.as_ref(),
-                    &[
-                        "blueData",
-                        "arrangement",
-                        "instrumentAssignment",
-                        "instrument",
-                    ],
-                )?;
+                validate_design_depth(&next.interface, next.presets.as_ref(), site.xml_path())?;
             }
             if matches!(edit, BsbEdit::Presets { .. }) {
                 validate_preset_paths(next.presets.as_ref())?;
@@ -576,15 +576,17 @@ fn prepare(
                 return Err(EditError::ArrangementAutomationReference);
             }
             let code = &voice.always_on;
-            if code.contains('<') {
+            // Only assignments share the named always-on helpers.
+            if let Site::Assignment(slot) = site
+                && code.contains('<')
+            {
                 references::check_builder(project, slot, next, code, false)?;
             }
             Restore::Bsb { key, state }
         }
         ArrangementEdit::BlueX7 { target, edit } => {
-            let (key, slot) = resolve(document, index, target)?;
-            let voice = assignments[slot]
-                .instrument
+            let (key, _, voice) = locate_instrument(project, document, index, target)?;
+            let voice = voice
                 .blue_x7
                 .as_ref()
                 .ok_or(EditError::MissingBlueX7Instrument)?;
@@ -594,10 +596,10 @@ fn prepare(
             Restore::BlueX7 { key, change }
         }
         ArrangementEdit::Opcode { target, edit } => {
-            let (key, slot) = resolve(document, index, target)?;
-            check_opcode_owner(&assignments[slot].instrument)?;
+            let (key, site, voice) = locate_instrument(project, document, index, target)?;
+            check_opcode_owner(voice)?;
             let Some(action) = index.allocate(|next| {
-                OpcodeOwner::Instrument { project, slot }.prepare(
+                site.opcode_owner(project).prepare(
                     document,
                     index.assignment_opcodes(key),
                     edit,
@@ -747,8 +749,7 @@ fn prepare(
             }
         }
         ArrangementEdit::Rename { target, name } => {
-            let (key, slot) = resolve(document, index, target)?;
-            let instrument = &assignments[slot].instrument;
+            let (key, _, instrument) = locate_instrument(project, document, index, target)?;
             if !valid_text(name) {
                 return Err(EditError::InvalidInstrumentName);
             }
@@ -823,6 +824,17 @@ impl Restore {
         index: &mut IdentityIndex,
     ) -> Result<(Self, NodeId, ArrangementActionKind), EditError> {
         use ArrangementActionKind as Kind;
+        if let Self::Bsb { key, .. }
+        | Self::BlueX7 { key, .. }
+        | Self::Opcode { key, .. }
+        | Self::Name { key, .. } = &self
+        {
+            let key = *key;
+            let voice = Site::of(index, key)?
+                .instrument_mut(project)
+                .ok_or(EditError::HistoryStateMismatch)?;
+            return self.swap_inside(voice, index.assignment_opcodes_mut(key));
+        }
         let assignments = &mut project.assignment.0;
         Ok(match self {
             Self::Convert { key, builder } => {
@@ -832,32 +844,6 @@ impl Restore {
                 instrument.kind = if builder.is_some() { BSB } else { GENERIC };
                 let builder = mem::replace(&mut instrument.builder, builder);
                 (Self::Convert { key, builder }, key, Kind::Convert)
-            }
-            Self::Bsb { key, state } => {
-                let active = assignments[assignment_slot(index, key)?]
-                    .instrument
-                    .builder
-                    .as_mut()
-                    .ok_or(EditError::HistoryStateMismatch)?;
-                let state = mem::replace(active, state);
-                (Self::Bsb { key, state }, key, Kind::Bsb)
-            }
-            Self::BlueX7 { key, mut change } => {
-                let voice = assignments[assignment_slot(index, key)?]
-                    .instrument
-                    .blue_x7
-                    .as_mut()
-                    .ok_or(EditError::HistoryStateMismatch)?;
-                change.swap(voice);
-                (Self::BlueX7 { key, change }, key, Kind::BlueX7)
-            }
-            Self::Opcode { key, mut action } => {
-                let slot = assignment_slot(index, key)?;
-                action.swap(
-                    &mut assignments[slot].instrument.opcodes,
-                    index.assignment_opcodes_mut(key),
-                )?;
-                (Self::Opcode { key, action }, key, Kind::Opcode)
             }
             Self::Attach(detached) => {
                 let key = detached.keys.id();
@@ -913,8 +899,41 @@ impl Restore {
                 let id = mem::replace(&mut assignments[slot].id, id);
                 (Self::Id { key, id }, key, Kind::Renumber)
             }
+            Self::Bsb { .. } | Self::BlueX7 { .. } | Self::Opcode { .. } | Self::Name { .. } => {
+                unreachable!("edits inside one instrument were applied above")
+            }
+        })
+    }
+
+    /// Edits that stay inside one instrument, whichever owns it.
+    fn swap_inside(
+        self,
+        instrument: &mut GenericInstrument,
+        keys: &mut Vec<NodeId>,
+    ) -> Result<(Self, NodeId, ArrangementActionKind), EditError> {
+        use ArrangementActionKind as Kind;
+        Ok(match self {
+            Self::Bsb { key, state } => {
+                let active = instrument
+                    .builder
+                    .as_mut()
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                let state = mem::replace(active, state);
+                (Self::Bsb { key, state }, key, Kind::Bsb)
+            }
+            Self::BlueX7 { key, mut change } => {
+                let voice = instrument
+                    .blue_x7
+                    .as_mut()
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                change.swap(voice);
+                (Self::BlueX7 { key, change }, key, Kind::BlueX7)
+            }
+            Self::Opcode { key, mut action } => {
+                action.swap(&mut instrument.opcodes, keys)?;
+                (Self::Opcode { key, action }, key, Kind::Opcode)
+            }
             Self::Name { key, name } => {
-                let instrument = &mut assignments[assignment_slot(index, key)?].instrument;
                 // BlueX7 serializes the name on the voice itself as well.
                 if let Some(voice) = &mut instrument.blue_x7 {
                     voice.name.clone_from(&name);
@@ -922,6 +941,7 @@ impl Restore {
                 let name = mem::replace(&mut instrument.name, name);
                 (Self::Name { key, name }, key, Kind::Rename)
             }
+            _ => return Err(EditError::HistoryStateMismatch),
         })
     }
 }

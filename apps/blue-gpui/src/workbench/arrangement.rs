@@ -28,12 +28,8 @@ impl Workbench {
                 &surface,
                 window,
                 move |owner, _, cut: &super::bsb::CutSelection, window, cx| {
-                    if owner.active_panel(panel, cx)
-                        && owner.project_accepts_editor_edits(window, cx)
-                        && owner.settle_timeline_edits(window, cx)
-                        && owner.apply_project_command(cut.0.clone().into(), window, cx)
-                    {
-                        cut.publish(cx);
+                    if owner.active_panel(panel, cx) {
+                        owner.cut_instrument_widgets(cut, window, cx);
                     }
                 },
             ),
@@ -42,12 +38,8 @@ impl Workbench {
                 panel,
                 cx,
                 move |owner, view, request: &BeginField, window, cx| {
-                    if owner.active_panel(panel, cx)
-                        && owner.project_accepts_editor_edits(window, cx)
-                        && owner.settle_timeline_edits(window, cx)
-                        && owner.active_panel(panel, cx)
-                    {
-                        view.update(cx, |v, cx| v.begin_field(request.0, &request.1, window, cx));
+                    if owner.active_panel(panel, cx) {
+                        owner.begin_instrument_field(view, request, window, cx);
                     }
                 },
             ),
@@ -56,11 +48,7 @@ impl Workbench {
                 view,
                 window,
                 |owner, view, request: &FinishField, window, cx| {
-                    if view.read(cx).current_field() == Some(request.0)
-                        || view.read(cx).surface.read(cx).field_id() == Some(request.0)
-                    {
-                        owner.settle_arrangement(window, cx);
-                    }
+                    owner.finish_instrument_field(view, request, window, cx);
                 },
             ),
             Self::subscribe_main(
@@ -68,23 +56,8 @@ impl Workbench {
                 view,
                 window,
                 move |owner, _, op: &ProjectOperation, window, cx| {
-                    if !owner.active_panel(panel, cx)
-                        || !owner.project_accepts_editor_edits(window, cx)
-                    {
-                        return;
-                    }
-                    let ready = match op {
-                        ProjectOperation::Arrangement(ArrangementPatch {
-                            op:
-                                ArrangementEdit::ImportInstrument { .. }
-                                | ArrangementEdit::ReplaceWithGeneric { .. }
-                                | ArrangementEdit::BlueX7 { .. },
-                            ..
-                        }) => owner.arrangement_transaction_ready(window, cx),
-                        _ => owner.settle_timeline_edits(window, cx),
-                    };
-                    if ready {
-                        owner.project_command(op.clone().into(), window, cx);
+                    if owner.active_panel(panel, cx) {
+                        owner.instrument_operation(op, window, cx);
                     }
                 },
             ),
@@ -118,6 +91,74 @@ impl Workbench {
         ]
     }
 
+    pub(super) fn cut_instrument_widgets(
+        &mut self,
+        cut: &super::bsb::CutSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_accepts_editor_edits(window, cx)
+            && self.settle_timeline_edits(window, cx)
+            && self.apply_project_command(cut.0.clone().into(), window, cx)
+        {
+            cut.publish(cx);
+        }
+    }
+
+    pub(super) fn begin_instrument_field(
+        &mut self,
+        view: &Entity<Orchestra>,
+        request: &BeginField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let track = view.read(cx).track.clone();
+        if self.project_accepts_editor_edits(window, cx)
+            && self.settle_timeline_edits(window, cx)
+            && self.owns_instrument_host(track.as_deref(), window, cx)
+        {
+            view.update(cx, |v, cx| v.begin_field(request.0, &request.1, window, cx));
+        }
+    }
+
+    pub(super) fn finish_instrument_field(
+        &mut self,
+        view: &Entity<Orchestra>,
+        request: &FinishField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if view.read(cx).current_field() == Some(request.0)
+            || view.read(cx).surface.read(cx).field_id() == Some(request.0)
+        {
+            self.settle_arrangement(window, cx);
+        }
+    }
+
+    pub(super) fn instrument_operation(
+        &mut self,
+        op: &ProjectOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.project_accepts_editor_edits(window, cx) {
+            return;
+        }
+        let ready = match op {
+            ProjectOperation::Arrangement(ArrangementPatch {
+                op:
+                    ArrangementEdit::ImportInstrument { .. }
+                    | ArrangementEdit::ReplaceWithGeneric { .. }
+                    | ArrangementEdit::BlueX7 { .. },
+                ..
+            }) => self.arrangement_transaction_ready(window, cx),
+            _ => self.settle_timeline_edits(window, cx),
+        };
+        if ready {
+            self.project_command(op.clone().into(), window, cx);
+        }
+    }
+
     pub(super) fn arrangement_transaction_ready(&self, window: &mut Window, cx: &mut App) -> bool {
         // These commands can fail validation. Settling an unrelated draft
         // would revise the captured operation and consume the redo branch.
@@ -147,28 +188,50 @@ impl Workbench {
         }
     }
 
+    /// The Orchestra and each open Track instrument editor.
+    fn instrument_views(&self) -> impl Iterator<Item = (Option<&str>, &Entity<Orchestra>)> {
+        self.orchestra.iter().map(|view| (None, view)).chain(
+            self.track_editors
+                .views()
+                .map(|(track, view)| (Some(track.as_str()), view)),
+        )
+    }
+
     pub(super) fn arrangement_dirty(&self, cx: &App) -> bool {
-        self.orchestra
-            .as_ref()
-            .is_some_and(|v| v.read(cx).field_dirty(cx))
+        self.instrument_views()
+            .any(|(_, v)| v.read(cx).field_dirty(cx))
     }
 
     pub(super) fn arrangement_editing(&self, cx: &App) -> bool {
-        self.orchestra.as_ref().is_some_and(|v| {
+        self.instrument_views().any(|(_, v)| {
             v.read(cx).current_field().is_some() || v.read(cx).surface.read(cx).has_field()
         })
     }
 
-    // Enter, blur and a synchronous Save can all arrive for the same input.
-    // Take its captured patch only once, before any resulting focus changes.
     pub(super) fn settle_arrangement(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(view) = self.orchestra.as_ref().cloned() else {
-            return true;
-        };
+        let views: Vec<_> = self
+            .instrument_views()
+            .map(|(track, view)| (track.map(str::to_owned), view.clone()))
+            .collect();
+        views
+            .iter()
+            .all(|(track, view)| self.settle_instrument_view(track.as_deref(), view, window, cx))
+    }
+
+    // Enter, blur and a synchronous Save can all arrive for the same input.
+    // Take its captured patch only once, before any resulting focus changes.
+    pub(super) fn settle_instrument_view(
+        &mut self,
+        track: Option<&str>,
+        view: &Entity<Orchestra>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let view = view.clone();
         let surface = view.read(cx).surface.clone();
         if view.read(cx).current_field().is_none() && !surface.read(cx).has_field() {
             return true;
@@ -183,13 +246,28 @@ impl Workbench {
         {
             return false;
         }
-        let Some(pane) = self.pane_for(PanelKey::Orchestra, cx) else {
-            return false;
+        // Where the edited input lives, and what takes focus when it goes.
+        let (host, restore) = match track {
+            Some(track) => {
+                let Some(host) = self.track_editors.handle(track) else {
+                    return false;
+                };
+                (host, None)
+            }
+            None => {
+                let Some(pane) = self.pane_for(PanelKey::Orchestra, cx) else {
+                    return false;
+                };
+                let id = pane.entity_id().into();
+                let active = self.active_panel(id, cx);
+                (
+                    self.panel_window(id, cx),
+                    active.then(|| pane.focus_handle(cx)),
+                )
+            }
         };
-        let id = pane.entity_id().into();
-        let active = self.active_panel(id, cx);
         if let Some(id_field) = surface.read(cx).field_id() {
-            let Some(result) = self.in_panel_window(id, window, cx, |window, cx| {
+            let Some(result) = in_host(host, window, cx, |window, cx| {
                 surface.update(cx, |s, cx| s.prepare_field(window, cx))
             }) else {
                 return false;
@@ -208,12 +286,12 @@ impl Workbench {
             }
             // Validation can reject even well-formed text after expanding
             // always-on code. Only release the input after acceptance.
-            self.in_panel_window(id, window, cx, |window, cx| {
+            in_host(host, window, cx, |window, cx| {
                 if surface.read(cx).field_id() == Some(id_field) {
                     let focused = surface.read(cx).field_focused(window, cx);
                     surface.update(cx, |s, cx| s.cancel_field(cx));
-                    if focused && active {
-                        window.focus(&pane.focus_handle(cx), cx);
+                    if focused && let Some(restore) = &restore {
+                        window.focus(restore, cx);
                     }
                 }
             });
@@ -222,13 +300,13 @@ impl Workbench {
         let field = view.read(cx).current_field();
         let retained = view.read(cx).has_blue_x7_field();
         let operation = view.read(cx).prepare_field(cx);
-        let release = |this: &Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.in_panel_window(id, window, cx, |window, cx| {
+        let release = |window: &mut Window, cx: &mut Context<Self>| {
+            in_host(host, window, cx, |window, cx| {
                 if view.read(cx).current_field() == field {
                     let focused = view.read(cx).field_focused(window, cx);
                     view.update(cx, |v, cx| v.cancel_field(window, cx));
-                    if focused && active {
-                        window.focus(&pane.focus_handle(cx), cx);
+                    if focused && let Some(restore) = &restore {
+                        window.focus(restore, cx);
                     }
                 }
             })
@@ -236,7 +314,7 @@ impl Workbench {
         };
         // Keep existing table behavior. BlueX7 can retain rejected numeric
         // input so it remains recoverable without changing document history.
-        if !retained && !release(self, window, cx) {
+        if !retained && !release(window, cx) {
             return false;
         }
         match operation {
@@ -251,6 +329,19 @@ impl Workbench {
                 return false;
             }
         }
-        !retained || release(self, window, cx)
+        !retained || release(window, cx)
+    }
+}
+
+fn in_host<R>(
+    host: AnyWindowHandle,
+    current: &mut Window,
+    cx: &mut App,
+    update: impl FnOnce(&mut Window, &mut App) -> R,
+) -> Option<R> {
+    if host == current.window_handle() {
+        Some(update(current, cx))
+    } else {
+        host.update(cx, |_, window, cx| update(window, cx)).ok()
     }
 }

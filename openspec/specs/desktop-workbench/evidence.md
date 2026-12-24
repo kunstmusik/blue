@@ -1683,3 +1683,17 @@ Limits: output and Send destination changes are live only in passes with live ro
 Six rounds of independent Opus 5.6 review found renames that blocked routing or sent audio to the wrong bus, a removed submix that stayed closed after a Solo, merged routes that refused an unrelated Mute, a source that jumped to Master and notices that were missing, false or hidden. All were fixed, and the last round had no actionable findings. The reviewer's own random walks covered about 15,800 edits with full undo and 3,639 comparisons with a fresh compile.
 
 `pnpm rust:ui:verify` passed 1,589 tests with 108 ignored. `pnpm rust:verify` passed 1,279 tests, 739 XML and 512 CSD comparisons. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed for this work.
+
+## Track instrument menu and editor
+
+`add-track-instrument-menu` gives the instrument button of a Track the entries Edit Instrument, Use New Instrument with five types, Cut, Copy and Paste. A double click opens the instrument in a window for that Track, with the editors of the Orchestra. The [window](../../../apps/blue-gpui/src/workbench/track_instrument.rs) follows a replaced instrument and closes with its Track, instrument or project. Edits of a Track instrument keep playback running. Knobs of the sounding instrument stay live and code is heard at the next Play.
+
+The open menu with its submenu and the editor of a new BlueSynthBuilder instrument were compared with Electron at `fff17d9bf` in the dark theme at 100% zoom (Electron components in Chromium at 520 by 320 and 1000 by 760, GPUI at double resolution). Labels, order, disabled Paste, tabs, preset bar and window size match. Electron also has an Apply to Audio button in this window.
+
+Intended differences: clearing the instrument closes the window, where Electron keeps it open with a message. Closing with unapplied text asks first, because Blue has drafts and Electron saves each change. Cut, Paste and Use New Instrument are disabled while text is unapplied.
+
+Three rounds of independent Opus 5.6 review found a Python Test and a SysEx import that did nothing for a Track, a button hidden beside unapplied text, a missing notice after a combined Apply, a Save that stopped playback, refusals that were too broad or too narrow, and lost focus. All were fixed. The primary agent fixed the one finding of the last round, a false refusal beside overloaded project opcodes, and that fix was not reviewed again. The reviewer's random walks made 300 rounds of 25 Track edits with exact undo, redo and reload.
+
+`pnpm rust:ui:verify` passed 1,609 tests with 108 ignored. `pnpm rust:verify` passed 1,292 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed for this work.
+
+Limits: a running pass cannot take new code of a Track instrument, which Electron offers through Apply to Audio. Native alerts were not checked for the window they appear in. Nothing ran on Linux or Windows.

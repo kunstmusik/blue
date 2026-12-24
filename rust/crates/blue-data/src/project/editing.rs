@@ -2,9 +2,10 @@
 pub(super) mod error;
 pub(super) mod identity;
 use super::operation::{named, named_patch, named_with_description};
-use super::{EditError, ProjectDocument, ProjectEdit, valid_text};
+use super::{EditError, LayerKey, ProjectDocument, ProjectEdit, valid_text};
 use identity::{AssignmentKey, Kind, NodeId};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -227,28 +228,48 @@ impl ProjectDocument {
             .iter()
             .zip(self.identities.assignments())
             .map(|(assignment, &key)| {
-                let voice = &assignment.instrument;
-                let editable = voice.supports_code_editing();
-                let blue_x7 = voice.blue_x7.as_deref();
-                InstrumentTarget {
-                    id: instrument_id(&self.document, key),
-                    arrangement_id: assignment.id.clone(),
-                    name: voice.name.clone(),
-                    kind: voice.kind,
-                    enabled: assignment.enabled,
-                    text: blue_x7
-                        .map(|voice| voice.post.clone())
-                        .or_else(|| editable.then(|| voice.text.clone())),
-                    comment: blue_x7
-                        .map(|voice| voice.comment.clone())
-                        .or_else(|| editable.then(|| voice.comment.clone())),
-                    global_orc: editable.then(|| voice.global_orc.clone()),
-                    global_sco: editable.then(|| voice.global_sco.clone()),
-                    always_on: voice.has_widgets().then(|| voice.always_on.clone()),
-                    udo_code: editable.then(|| voice.opcodes.render()),
-                }
+                instrument_target(
+                    instrument_id(&self.document, key),
+                    assignment.id.clone(),
+                    assignment.enabled,
+                    &assignment.instrument,
+                )
             })
             .collect()
+    }
+
+    /// Tracks whose instrument is no longer the loaded one, by control owner,
+    /// with a mark that differs between one such instrument and the next.
+    pub(super) fn replaced_track_instruments(&self) -> HashMap<String, NodeId> {
+        let document = Arc::from(self.document.as_str());
+        self.identities
+            .track_marks()
+            .map(|(track, mark)| (LayerKey::new(&document, track).to_opaque_id(), mark))
+            .collect()
+    }
+
+    /// Differs each time a Track's instrument is replaced or removed, and
+    /// returns to what it was on undo. Zero for the loaded instrument.
+    pub fn track_instrument_revision(&self, track: &str) -> u64 {
+        self.replaced_track_instruments()
+            .get(track)
+            .map_or(0, |mark| mark.0)
+    }
+
+    /// The editable fields of a Track's instrument, which has no arrangement
+    /// ID and no enabled switch.
+    pub fn track_instrument_target(&self, track: &str) -> Option<InstrumentTarget> {
+        if !track.starts_with("layer:") {
+            return None;
+        }
+        let (_, _, voice) = super::instrument::locate_instrument(
+            self.current.as_ref()?,
+            &self.document,
+            &self.identities,
+            track,
+        )
+        .ok()?;
+        Some(instrument_target(track.into(), String::new(), true, voice))
     }
 
     pub fn score_targets(&self) -> Vec<ScoreTarget> {
@@ -328,16 +349,18 @@ impl ProjectDocument {
         }
         let project = self.current.as_mut().ok_or(EditError::NoProject)?;
         let instrument = if let Some(change) = &mut edit.instrument {
-            let key = change
-                .target
-                .strip_prefix("instrument:")
-                .and_then(|target| target_key(&self.document, target))
-                .ok_or(EditError::InvalidInstrumentTarget)?;
-            let index = self
-                .identities
-                .assignment_slot(key)
-                .ok_or(EditError::MissingInstrumentTarget)?;
+            let (_, site, voice) = super::instrument::locate_instrument(
+                project,
+                &self.document,
+                &self.identities,
+                &change.target,
+            )
+            .map_err(|error| match error {
+                EditError::InvalidInstrumentTarget => error,
+                _ => EditError::MissingInstrumentTarget,
+            })?;
             if origin != TextOrigin::Replay
+                && let Some(index) = site.assignment()
                 && let Some(text) = &change.always_on
             {
                 super::instrument::editing::check_always_on(
@@ -347,20 +370,16 @@ impl ProjectDocument {
                     origin == TextOrigin::Wire,
                 )?;
             }
-            let assignment = project
-                .assignment
-                .iter_mut()
-                .nth(index)
-                .filter(|a| {
-                    a.instrument.has_widgets()
-                        || (a.instrument.supports_code_editing() && change.always_on.is_none())
-                        || (a.instrument.blue_x7.is_some()
-                            && change.always_on.is_none()
-                            && change.global_orc.is_none()
-                            && change.global_sco.is_none())
-                })
-                .ok_or(EditError::MissingInstrumentTarget)?;
-            Some((&mut assignment.instrument, change))
+            let editable = voice.has_widgets()
+                || (voice.supports_code_editing() && change.always_on.is_none())
+                || (voice.blue_x7.is_some()
+                    && change.always_on.is_none()
+                    && change.global_orc.is_none()
+                    && change.global_sco.is_none());
+            if !editable {
+                return Err(EditError::MissingInstrumentTarget);
+            }
+            Some((site, change))
         } else {
             None
         };
@@ -393,7 +412,10 @@ impl ProjectDocument {
             .as_mut()
             .is_some_and(|value| swap((&mut project.properties.title, value)));
         let score = score.is_some_and(swap);
-        let instrument = instrument.is_some_and(|(voice, edit)| {
+        let instrument = instrument.is_some_and(|(site, edit)| {
+            let voice = site
+                .instrument_mut(project)
+                .expect("located above and unchanged since");
             if let Some(voice) = &mut voice.blue_x7 {
                 let code = swap((&mut voice.post, &mut edit.text));
                 let comment = edit
@@ -422,5 +444,32 @@ impl ProjectDocument {
                 instrument,
             }),
         )
+    }
+}
+
+fn instrument_target(
+    id: String,
+    arrangement_id: String,
+    enabled: bool,
+    voice: &super::instrument::GenericInstrument,
+) -> InstrumentTarget {
+    let editable = voice.supports_code_editing();
+    let blue_x7 = voice.blue_x7.as_deref();
+    InstrumentTarget {
+        id,
+        arrangement_id,
+        name: voice.name.clone(),
+        kind: voice.kind,
+        enabled,
+        text: blue_x7
+            .map(|voice| voice.post.clone())
+            .or_else(|| editable.then(|| voice.text.clone())),
+        comment: blue_x7
+            .map(|voice| voice.comment.clone())
+            .or_else(|| editable.then(|| voice.comment.clone())),
+        global_orc: editable.then(|| voice.global_orc.clone()),
+        global_sco: editable.then(|| voice.global_sco.clone()),
+        always_on: voice.has_widgets().then(|| voice.always_on.clone()),
+        udo_code: editable.then(|| voice.opcodes.render()),
     }
 }
