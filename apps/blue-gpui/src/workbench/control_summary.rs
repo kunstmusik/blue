@@ -51,7 +51,9 @@ impl Workbench {
             mcp::Query::Instruments => inspect::instruments(&project),
             mcp::Query::Instrument(id) => inspect::instrument(&project, id),
             mcp::Query::ScoreObjects(query) => inspect::score_objects(&project, query),
-            mcp::Query::Csd | mcp::Query::EngineStatus => Err(inspect::no_project()),
+            mcp::Query::Csd | mcp::Query::EngineStatus | mcp::Query::Change(_) => {
+                Err(inspect::no_project())
+            }
         }
     }
 
@@ -92,7 +94,7 @@ impl Workbench {
         )
     }
 
-    fn control_document_id(&self, cx: &App) -> Option<String> {
+    pub(crate) fn control_document_id(&self, cx: &App) -> Option<String> {
         let Playback::Project(editor) = &self.playback else {
             return None;
         };
@@ -101,7 +103,7 @@ impl Workbench {
     }
 }
 
-fn state_id(history: &ProjectHistory) -> String {
+pub(super) fn state_id(history: &ProjectHistory) -> String {
     format!(
         "{}:{}",
         history.document().document_id(),

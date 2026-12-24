@@ -35,6 +35,7 @@ pub enum Command<'a> {
     Save,
     SaveAs(&'a Path),
     Discard,
+    Tool(Box<blue_host::mcp::edit::Applied>),
 }
 
 impl From<ProjectOperation> for Command<'_> {
@@ -204,6 +205,15 @@ impl ProjectEditor {
         Self::new(ProjectSession::untitled(include_str!(
             "../samples/Untitled.blue"
         )))
+    }
+
+    /// What names the project across an MCP server run.
+    pub(crate) fn control_keys(&self) -> Vec<String> {
+        let document = self
+            .history()
+            .map(|history| history.document().document_id().to_owned());
+        let path = self.path().map(|path| path.display().to_string());
+        document.into_iter().chain(path).collect()
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -488,7 +498,7 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if matches!(cmd, Command::Operation(..)) && !self.can_set_range(cx) {
+        if matches!(cmd, Command::Operation(..) | Command::Tool(_)) && !self.can_set_range(cx) {
             return false;
         }
         let Some(draft) = &self.draft else {
@@ -544,6 +554,7 @@ impl ProjectEditor {
             }
             Command::Undo => Edit::Undo,
             Command::Redo => Edit::Redo,
+            Command::Tool(edit) => Edit::Tool(edit),
             _ => Edit::Text {
                 base: &draft.base,
                 title: draft.title.read(cx).value().to_string(),
@@ -553,6 +564,7 @@ impl ProjectEditor {
             },
         };
         let old_sample_rate = self.transport().map(Transport::score_sample_rate);
+        let keys = save.is_some().then(|| self.control_keys());
         let outcome = match self
             .session
             .execute_with_playback(edit, save, |edit| reconcile(cx, edit))
@@ -575,6 +587,9 @@ impl ProjectEditor {
                     crate::recents::record(path, cx);
                 }
                 crate::script_permission::saved(self, cx);
+                if let Some(keys) = keys {
+                    crate::controls::permission::saved(&keys, self.control_keys(), cx);
+                }
             }
             Ok(Publication::Skipped) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

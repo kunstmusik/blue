@@ -1,4 +1,5 @@
 use super::{POLL_INTERVAL, rpc};
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,11 +8,14 @@ use std::time::Instant;
 use subtle::ConstantTimeEq;
 
 const HEADER_LIMIT: usize = 8 * 1024;
-const BODY_LIMIT: usize = 32 * 1024;
+/// Electron's limit. Instrument code and project notes can be long.
+const BODY_LIMIT: usize = 2 * 1024 * 1024;
+/// The bytes kept of a client's name.
+const CLIENT_NAME_LIMIT: usize = 128;
 
 pub(super) struct Response {
     status: &'static str,
-    extra_header: &'static str,
+    extra_header: Cow<'static, str>,
     body: Vec<u8>,
 }
 
@@ -19,7 +23,7 @@ impl Response {
     pub(super) const fn empty(status: &'static str) -> Self {
         Self {
             status,
-            extra_header: "",
+            extra_header: Cow::Borrowed(""),
             body: Vec::new(),
         }
     }
@@ -27,21 +31,42 @@ impl Response {
     pub(super) fn json(status: &'static str, body: Vec<u8>) -> Self {
         Self {
             status,
-            extra_header: "Content-Type: application/json\r\n",
+            extra_header: Cow::Borrowed("Content-Type: application/json\r\n"),
             body,
         }
     }
 
-    const fn with_header(mut self, header: &'static str) -> Self {
-        self.extra_header = header;
+    fn with_header(mut self, header: &'static str) -> Self {
+        self.extra_header = header.into();
+        self
+    }
+
+    /// A session ID that only holds the client's name. MCP clients repeat it
+    /// on later requests, so the server can name them and keep no state.
+    pub(super) fn naming(mut self, client: &str) -> Self {
+        let mut end = client.len().min(CLIENT_NAME_LIMIT);
+        while !client.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end > 0 {
+            let header = self.extra_header.to_mut();
+            header.push_str("Mcp-Session-Id: ");
+            for byte in &client.as_bytes()[..end] {
+                header.push_str(&format!("{byte:02x}"));
+            }
+            header.push_str("\r\n");
+        }
         self
     }
 }
 
 const BAD_REQUEST: Response = Response::empty("400 Bad Request");
 const FORBIDDEN: Response = Response::empty("403 Forbidden");
-const UNAUTHORIZED: Response =
-    Response::empty("401 Unauthorized").with_header("WWW-Authenticate: Bearer\r\n");
+const UNAUTHORIZED: Response = Response {
+    status: "401 Unauthorized",
+    extra_header: Cow::Borrowed("WWW-Authenticate: Bearer\r\n"),
+    body: Vec::new(),
+};
 const TOO_LARGE: Response = Response::empty("413 Content Too Large");
 
 pub(super) struct Connection<'a> {
@@ -55,7 +80,7 @@ impl Connection<'_> {
         &mut self,
         port: u16,
         credential: &str,
-    ) -> Result<Vec<u8>, Response> {
+    ) -> Result<(Vec<u8>, Option<String>), Response> {
         let mut headers = [0; HEADER_LIMIT];
         let mut filled: usize = 0;
         let head = loop {
@@ -79,7 +104,7 @@ impl Connection<'_> {
         while filled < body.len() {
             filled += self.read(&mut body[filled..])?;
         }
-        Ok(body)
+        Ok((body, head.client))
     }
 
     fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Response> {
@@ -127,6 +152,7 @@ impl Connection<'_> {
 struct Head {
     end: usize,
     length: usize,
+    client: Option<String>,
 }
 
 fn parse_head(bytes: &[u8], port: u16, credential: &str) -> Result<Head, Response> {
@@ -177,6 +203,8 @@ fn parse_head(bytes: &[u8], port: u16, credential: &str) -> Result<Head, Respons
         return Err(BAD_REQUEST);
     }
 
+    let client = header("mcp-session-id")?.and_then(client_name);
+
     // Use one bounded Content-Length frame per connection. Chunked, compressed,
     // ambiguous and expectation-based framing are outside this endpoint.
     if ["transfer-encoding", "content-encoding", "expect"]
@@ -206,7 +234,23 @@ fn parse_head(bytes: &[u8], port: u16, credential: &str) -> Result<Head, Respons
         .and_then(|digits| digits.parse::<usize>().ok())
         .filter(|length| *length <= BODY_LIMIT)
         .ok_or(TOO_LARGE)?;
-    Ok(Head { end, length })
+    Ok(Head {
+        end,
+        length,
+        client,
+    })
+}
+
+fn client_name(session: &[u8]) -> Option<String> {
+    if session.len() > 2 * CLIENT_NAME_LIMIT || !session.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = session
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect();
+    let name = String::from_utf8(bytes?).ok()?;
+    (!name.trim().is_empty()).then_some(name)
 }
 
 fn unique_header<'a>(

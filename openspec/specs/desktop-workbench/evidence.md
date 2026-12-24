@@ -1641,3 +1641,19 @@ Limits: the real Keychain, Secret Service and Windows credential store were neve
 Two rounds of independent Opus 5.6 security review found no critical or high problem. They found a repeated Rotate that wrongly reported success, unclear network and fallback warnings, a port that moved on every Apply, OSC that could stay silent after a project switch, and tests that could fail on Linux or under load. All were fixed or documented. The primary agent fixed the four small findings of the last round, and those fixes were not reviewed again.
 
 `pnpm rust:ui:verify` passed 1,525 tests with 104 ignored. `pnpm rust:verify` passed 1,236 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed.
+
+## MCP permission prompt and settings
+
+`add-mcp-editing-and-playback` asks in Blue before an MCP client may edit the project, control playback or render to disk. Each permission is separate. The answers are Don't Allow, Allow Once and Allow Until MCP Stops. Nothing is saved, and switching project, stopping MCP or closing Blue withdraws every permission. A prompt without an answer is refused after 60 seconds, and a refusal is repeated without a prompt for 30 seconds. The client's name is its own claim and is shown as quoted text.
+
+The Edit prompt always says that Csound code can write files or start commands. The playback and render prompts say it once any client may edit or has edited the project in this server run, and the warning follows the project through Save As. The render prompt names the new file and its folder.
+
+An edit by a client never stops playback. It is heard live where the pass can take it, and otherwise at the next Play with a warning in the result. An edit while Play prepares waits until the pass has started. Each call is one undo step.
+
+The MCP settings page was compared with `McpSettings.tsx` at `fff17d9bf` in both access modes, on a fallback port (Electron component in Chromium at 900 by 1000, GPUI in a 900 by 1000 window, dark theme, 100% zoom). GPUI has three permission rows in place of Access Mode. The prompt uses the same dialog as the script permission prompt.
+
+Limits: an edit that the engine has accepted for the running pass can still be refused later, so its result always carries a warning. A Score join that the engine already holds cannot be cancelled. A sounding Score or loop continues after the permission is withdrawn, while Electron refuses further loop restarts. Nothing ran on Linux or Windows.
+
+Three rounds of independent Opus 5.6 security review found no permission bypass. They found edits that stopped playback, a missing warning after Allow Once, project command options that could overwrite a file, a render prompt without the file name, false success answers and a waiting join that ignored withdrawal. All were fixed. The primary agent fixed the one small finding of the last round, and that fix was not reviewed again.
+
+`pnpm rust:ui:verify` passed 1,555 tests with 107 ignored. After the last fix all 1,556 desktop tests passed. `pnpm rust:verify` passed 1,245 tests and every later stage. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed. No dependency, asset or C++ source changed for this work.

@@ -1,8 +1,9 @@
-//! Serve one project's MCP read tools for the comparison with Electron in
-//! rust/parity/mcp.test.mjs. It prints the port, a new key and the client
-//! configurations, then stops when its input closes.
+//! Serve one project's MCP tools for the comparison with Electron in
+//! rust/parity/mcp.test.mjs. Edits need no permission here, and nothing plays
+//! or renders. It prints the port, a new key and the client configurations,
+//! then stops when its input closes.
 use blue_data::project::ProjectDocument;
-use blue_host::mcp::{self, Query, inspect};
+use blue_host::mcp::{self, Failure, Query, edit, inspect};
 use std::{io::Read, time::Duration};
 
 fn main() -> Result<(), String> {
@@ -23,14 +24,38 @@ fn main() -> Result<(), String> {
     println!("{} {}", server.port(), server.credential());
     println!("{}", serde_json::Value::Object(configs));
     let input = std::thread::spawn(|| std::io::stdin().read_to_end(&mut Vec::new()));
+    let mut edits = 0;
     while !input.is_finished() {
+        if let Some(request) = server.next_change() {
+            let Query::Change(change) = request.query() else {
+                unreachable!("reads arrive apart");
+            };
+            let state_id = format!("fixture:{edits}");
+            let result = change
+                .expected
+                .check(&document, &state_id)
+                .and_then(|()| match &change.action {
+                    edit::Action::Edit(wanted) => edit::apply(&document, wanted),
+                    _ => Err(Failure::new("ENGINE_UNAVAILABLE", "No engine.")),
+                })
+                .map(|applied| {
+                    let changed = !applied.inverse.is_empty();
+                    if changed {
+                        document = applied.document;
+                        edits += 1;
+                    }
+                    let state_id = format!("fixture:{edits}");
+                    edit::written(inspect::receipt(&document, &state_id), changed, &[])
+                });
+            request.respond(result);
+        }
         let Some(request) = server.next_request() else {
             std::thread::sleep(Duration::from_millis(5));
             continue;
         };
         let project = inspect::Snapshot {
             document: &document,
-            state_id: "fixture:0".into(),
+            state_id: format!("fixture:{edits}"),
             path: Some(&path),
             dirty: false,
         };
@@ -43,6 +68,7 @@ fn main() -> Result<(), String> {
                 inspect::csd_result(inspect::receipt(&document, &project.state_id), csd)
             }),
             Query::EngineStatus => Ok(inspect::engine_status(false, "stopped", None)),
+            Query::Change(_) => unreachable!("changes arrive apart"),
         };
         request.respond(result);
     }

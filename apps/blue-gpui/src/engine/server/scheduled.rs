@@ -22,6 +22,8 @@ use std::{
 
 #[derive(Default)]
 struct State {
+    /// The live Orchestra that the pass started from.
+    plan: Option<Arc<LiveOrchestraPlan>>,
     active: bool,
     // Every replacement must keep the startup's metering decision.
     metering: bool,
@@ -55,6 +57,33 @@ impl Schedule {
         self.lock().observe(doc)
     }
 
+    /// Whether the worker would take this document's instrument code. The
+    /// engine can still refuse it later.
+    pub(super) fn accepts(&self, document: &ProjectDocument) -> bool {
+        let (plan, metering) = {
+            let state = self.lock();
+            (state.plan.clone(), state.metering)
+        };
+        plan.is_some_and(|plan| {
+            document
+                .prepare_live_orchestra_with(metering)
+                .and_then(|next| plan.check_replacement(&next, next.score()))
+                .is_ok()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_plan(&self, plan: Option<LiveOrchestraPlan>) {
+        self.lock().plan = plan.map(Arc::new);
+    }
+
+    pub(super) fn catch_up(&self, doc: &ProjectDocument) {
+        let mut state = self.lock();
+        if state.document == doc.document_id() {
+            state.observed = state.observed.max(doc.revision());
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -67,6 +96,18 @@ impl Schedule {
     #[cfg(test)]
     pub(super) fn activate(&self) {
         self.lock().active = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn serve(&self, orchestra: bool) {
+        let mut state = self.lock();
+        state.active = true;
+        state.orchestra = orchestra;
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending(&self) -> usize {
+        self.lock().pending.len()
     }
 
     /// The queued note moves, as a worker would take them.
@@ -249,6 +290,7 @@ impl Schedule {
                 if !state.active {
                     state.active = true;
                     state.orchestra = orchestra.is_some();
+                    state.plan = orchestra.map(|plan| Arc::new(plan.clone()));
                     state.applied = last.revision;
                     state.requested = last.revision;
                     if let Some((_, published)) = pause {

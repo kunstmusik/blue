@@ -20,6 +20,7 @@ The owner approved disk rendering through MCP on 2026-12-23.
 
 - `host-execution`: MCP tools that edit and control playback.
 - `desktop-workbench`: Permission prompt and its settings.
+- `project-editing`: Edits by an MCP client never stop playback.
 
 ## Impact
 

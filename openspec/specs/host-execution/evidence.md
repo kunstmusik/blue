@@ -302,3 +302,13 @@ MCP adds `get_instrument`, `generate_csd` and the read-only project resources. [
 OSC listens on every IPv4 interface while its setting is on. It accepts the same seven messages, reads at most eight datagrams per poll and drops input that was queued for another project. A message never opens a permission prompt or gives a script permission. A test sends from the computer's own network address. No message was sent from a second computer.
 
 Differences from Electron: a CSD that needs an audio file is refused, while Electron accepts some. Electron refuses some Blue Synth Builder content that GPUI accepts. MCP protocol 2026-07-28 and subscriptions are absent. Console text is left out of the engine status. A CSD compile cannot be cancelled. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#osc-and-mcp-settings).
+
+## MCP editing, playback and rendering
+
+`add-mcp-editing-and-playback` adds `set_project_properties`, `upsert_instrument`, `update_instrument_code`, `update_score_object`, `transport_play`, `transport_stop` and `render_to_disk`. [Seven comparisons](../../../rust/parity/mcp.test.mjs) check schemas, results and errors against live Electron tools. A missing or wrong key never opens a prompt. At most eight changes wait at once.
+
+`render_to_disk` writes a new WAV file into the project's folder or a folder that the user picks. It never replaces a file, runs no after-render command and refuses projects with their own disk command options. Withdrawing the permission, stopping MCP, switching project or losing the client cancels it before the file is published.
+
+No tool gives a script, Java or external-command permission. When a client changes a script, the project's permission for that kind of script ends. No current tool can change one, so this is tested at the point where an edit is published.
+
+Differences from Electron: permission is asked in a prompt instead of stored as Read-write. Electron refuses to render Csound code outside its list of safe opcodes, while GPUI warns and renders what the user's own Render would. An edit during a render does not cancel it. The render publishes the project it started with. Renaming or resizing an Instance is refused. Undo names do not include the instrument. Validation errors leave out the schema reason. Review and check results are in the [desktop evidence](../desktop-workbench/evidence.md#mcp-permission-prompt-and-settings).

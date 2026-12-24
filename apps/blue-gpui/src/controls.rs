@@ -7,8 +7,12 @@ use gpui_kit::{component::WindowExt, *};
 use std::{rc::Rc, time::Duration};
 
 mod key;
+pub(crate) mod permission;
 #[cfg(test)]
 pub(crate) use key::{FakeStore, Keys};
+
+/// Said where a client may both edit a project and run it.
+pub(crate) const RUN_WARNING: &str = "A client that may edit and play or render can place code in an instrument and run it. Csound code can write files and start commands.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Service {
@@ -79,6 +83,9 @@ struct Services {
     /// A rotated key could neither be removed nor marked as refused.
     old_may_return: bool,
     compiling: bool,
+    permissions: permission::Permissions,
+    /// Projects that a client has edited in this server run.
+    edited: std::collections::HashSet<String>,
 }
 impl Global for Services {}
 
@@ -134,10 +141,15 @@ pub(crate) fn deselect(cx: &mut App) {
 
 fn set_target(target: Option<Target>, cx: &mut App) {
     let services = cx.default_global::<Services>();
+    let owner = |target: &Option<Target>| target.as_ref().map(|target| target.owner.entity_id());
+    let replaced = owner(&services.target) != owner(&target);
     services.target = target;
     // Input that arrived for the previous project must not reach the next.
     if let Some(osc) = &services.osc {
         osc.discard_pending();
+    }
+    if replaced {
+        permission::end(cx);
     }
 }
 
@@ -267,11 +279,21 @@ pub(crate) fn start(service: Service, preferred: u16, cx: &mut App) {
 /// The credential store has answered.
 fn install(found: key::Provision, cx: &mut App) {
     let enabled = Service::Mcp.saved(cx).enabled;
+    // Another key, or none, ends what the old one was allowed.
+    let held = cx.default_global::<Services>().key.as_ref();
+    let changed = match &found {
+        key::Provision::Ready { key, .. } => held.is_none_or(|(old, _)| old != key),
+        key::Provision::Locked => enabled,
+        key::Provision::Unavailable(_) => false,
+    };
+    if changed {
+        permission::new_run(cx);
+    }
     let s = cx.default_global::<Services>();
     s.key_busy = false;
     match found {
         key::Provision::Ready { key, saved } => {
-            if s.key.as_ref().is_none_or(|(old, _)| *old != key) {
+            if changed {
                 s.mcp = None;
             }
             s.key = Some((key, saved));
@@ -327,6 +349,7 @@ pub(crate) fn rotate(cx: &mut App) {
     s.key = None;
     s.key_locked = false;
     s.key_busy = true;
+    permission::new_run(cx);
     cx.refresh_windows();
     cx.spawn(async move |cx| {
         let (next, old_may_return) = key::replace(cx).await;
@@ -378,6 +401,7 @@ fn restart(service: Service, preferred: u16, cx: &mut App) {
                         Ok(server) if preferred == 0 || server.port() == preferred => {
                             s.mcp = Some(server);
                             s.mcp_error = None;
+                            permission::new_run(cx);
                         }
                         Ok(_) => s.mcp_error = Some(still_busy(preferred, active)),
                         Err(error) => s.mcp_error = Some(error),
@@ -435,8 +459,10 @@ fn stop(service: Service, cx: &mut App) {
             s.mcp_error = None;
             // Turning MCP on again reads a locked store again.
             s.key_locked = false;
+            permission::new_run(cx);
         }
     }
+    let s = cx.default_global::<Services>();
     if s.osc.is_none() && s.mcp.is_none() {
         s.monitor = None;
     }
@@ -493,8 +519,10 @@ fn poll(token: &Rc<()>, cx: &mut App) -> bool {
         return false;
     }
     let active = active_target(cx);
+    permission::tick(cx);
     let s = cx.global::<Services>();
     let request = s.mcp.as_ref().and_then(mcp::Server::next_request);
+    let change = s.mcp.as_ref().and_then(mcp::Server::next_change);
     // Without a project the command is read and dropped.
     let command = s.osc.as_ref().and_then(osc::Server::next_command);
     if let Some(error) = s.osc.as_ref().and_then(osc::Server::take_diagnostic)
@@ -508,6 +536,9 @@ fn poll(token: &Rc<()>, cx: &mut App) -> bool {
     }
     if let Some(request) = request {
         answer(request, active.as_ref().map(|(_, owner)| owner), cx);
+    }
+    if let Some(change) = change {
+        permission::receive(change, cx);
     }
     if let Some(command) = command
         && let Some((target, owner)) = active
@@ -544,6 +575,9 @@ fn answer(request: mcp::Request, owner: Option<&Entity<Workbench>>, cx: &mut App
         };
         return request.respond(result);
     };
+    if matches!(request.query(), mcp::Query::Change(_)) {
+        unreachable!("changes arrive apart from reads");
+    }
     if *request.query() == mcp::Query::Csd {
         return generate_csd(request, owner, cx);
     }

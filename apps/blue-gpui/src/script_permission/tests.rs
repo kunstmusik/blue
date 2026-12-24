@@ -919,7 +919,7 @@ fn a_low_window_at_high_zoom_keeps_the_warning_below_the_title_bar(cx: &mut Test
     });
     f.view.run_until_parked();
     let content = f.view.debug_bounds("window-content").unwrap().top();
-    let warning = f.view.debug_bounds("scripts-line-0").unwrap();
+    let warning = f.view.debug_bounds("prompt-line-0").unwrap();
     let buttons = f.view.debug_bounds("scripts-deny").unwrap();
     assert!(warning.top() >= content, "{warning:?} {content:?}");
     assert!(

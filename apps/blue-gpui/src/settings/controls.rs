@@ -6,7 +6,7 @@ use crate::{
     controls::{self, Service, Status},
     style::{palette, unit},
 };
-use blue_host::mcp::Client;
+use blue_host::mcp::{Client, edit::Permission};
 use gpui_kit::{
     base::A11yDisabledExt as _,
     component::{
@@ -90,7 +90,7 @@ impl Settings {
             Service::Mcp => (
                 "Enable MCP Server",
                 "Blue tries this loopback port first. If it is already in use, it binds an available fallback port without changing this preference.",
-                "MCP lets programs on this computer read the active project. Cursor, OpenCode and Antigravity configurations contain the credential. Keep them private: they work until the credential is rotated.",
+                "MCP lets programs on this computer read the active project, and change, play or render it as far as you allow. Cursor, OpenCode and Antigravity configurations contain the credential. Keep them private: they work until the credential is rotated.",
             ),
         };
         div()
@@ -156,7 +156,9 @@ impl Settings {
             .child(service_status(service, status, enabled, cx))
             .child(match service {
                 Service::Osc => osc_messages(wide, cx),
-                Service::Mcp => self.mcp_clients(running, enabled, cx),
+                Service::Mcp => self
+                    .mcp_clients(running, enabled, cx)
+                    .child(permissions(running, cx)),
             })
             .child(div().text_color(rgb(palette::WARNING)).child(warning))
     }
@@ -247,6 +249,59 @@ impl Settings {
                 )
             })
     }
+}
+
+/// What clients may do with the active project until MCP stops.
+fn permissions(running: bool, cx: &Context<Settings>) -> Div {
+    let allowed = controls::permission::allowed(cx);
+    let target = running && controls::has_target(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(unit(8.))
+        .child(heading("Permissions for the Active Project"))
+        .child(muted(
+            "Blue asks when a client first needs one. They are never saved: they end when MCP stops, another project becomes active or Blue closes.",
+        ))
+        .children(
+            [
+                (Permission::Edit, "settings-mcp-edit", "Edit project"),
+                (
+                    Permission::Playback,
+                    "settings-mcp-playback",
+                    "Control playback",
+                ),
+                (Permission::Render, "settings-mcp-render", "Render to disk"),
+            ]
+            .map(|(permission, id, name)| {
+                let on = allowed[permission as usize];
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(unit(8.))
+                    .child(format!(
+                        "{name}: {}",
+                        if on {
+                            "allowed until MCP stops"
+                        } else {
+                            "asks first"
+                        }
+                    ))
+                    .child(button(
+                        id,
+                        if on { "Withdraw" } else { "Allow" },
+                        on || target,
+                        cx,
+                        move |_, cx| controls::permission::set(permission, !on, cx),
+                    ))
+            }),
+        )
+        .child(
+            div()
+                .text_color(rgb(palette::WARNING))
+                .child(controls::RUN_WARNING),
+        )
 }
 
 fn client_select(client: Client, cx: &Context<Settings>) -> Div {

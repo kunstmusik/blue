@@ -3,7 +3,7 @@
 use super::{PanelKey, Playback, Workbench, files, freeze::PreparedFreeze};
 use crate::{
     engine::{
-        Log,
+        Gate, Log,
         offline::{
             Cancellation, Destination, StagedWave,
             command::{self, DiskOutput, OpenCommand, RenderPlan},
@@ -79,7 +79,7 @@ impl Export {
     }
 
     /// The normal disk render, or CSD export, of a chosen or configured path.
-    fn target(
+    pub(super) fn target(
         self,
         path: PathBuf,
         disk: &DiskOutput,
@@ -187,7 +187,7 @@ impl Export {
 }
 
 /// One checked export: what to run and where to publish it.
-struct Target {
+pub(super) struct Target {
     export: Export,
     path: PathBuf,
     /// `None` exports the CSD.
@@ -210,6 +210,7 @@ pub(super) struct Job {
     log: Log,
     /// Captured with the render's settings at start.
     open_command: String,
+    gate: Option<Gate>,
 }
 
 pub(super) struct Run {
@@ -250,6 +251,14 @@ impl Job {
         )
     }
 
+    /// Cancel a tool's render that may no longer go on.
+    fn confirm(&self) -> Result<(), String> {
+        if self.gate.as_ref().is_some_and(|gate| !gate()) {
+            self.cancel();
+        }
+        self.cancel.check().map_err(|error| error.to_string())
+    }
+
     pub(super) fn cancellation(&self) -> &Cancellation {
         &self.cancel
     }
@@ -265,6 +274,7 @@ impl Job {
             Some(message) if error.kind() == io::ErrorKind::AlreadyExists => message.to_owned(),
             _ => error.to_string(),
         };
+        self.confirm()?;
         let destination = Destination::new(&target.path).map_err(output_error)?;
         host.cancelled = self.cancel.compilation();
         // The session already bound the audio root. Re-canonicalizing here
@@ -272,7 +282,7 @@ impl Job {
         let csd = blue_host::compile_observed(document, true, &host)
             .0
             .map_err(crate::script_permission::app_wording)
-            .map_err(|error| format!("CSD generation failed: {error}"))?;
+            .map_err(|error| format!("{COMPILE_FAILED}{error}"))?;
         self.cancel.check().map_err(|e| e.to_string())?;
         let Some(plan) = &target.plan else {
             return destination
@@ -289,6 +299,7 @@ impl Job {
                 temporary.path()
             }
         };
+        crate::engine::executable().map_err(|error| format!("{NO_ENGINE}{error}"))?;
         self.micros.store(0, Ordering::Relaxed);
         self.rendering.store(true, Ordering::Release);
         stage_audio(
@@ -311,11 +322,27 @@ impl Job {
             if target.export == Export::WaveAndPlay {
                 staged.check_playable()?;
             }
+            if self.confirm().is_err() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Cancelled"));
+            }
             staged.publish(&self.cancel)
         })
         .map_err(output_error)
     }
 }
+
+pub(super) const COMPILE_FAILED: &str = "CSD generation failed: ";
+pub(super) const NO_ENGINE: &str = "Blue Engine is unavailable. ";
+
+/// A render that a tool asked for.
+pub(super) struct Caller {
+    pub(super) report: Report,
+    /// Checked before the work and again before publication.
+    pub(super) gate: Gate,
+}
+
+/// Hears a job's result on its thread, and whether it was cancelled.
+pub(super) type Report = Box<dyn FnOnce(Result<&PathBuf, &String>, bool) + Send>;
 
 pub(super) enum Completed {
     Export { path: PathBuf, export: Export },
@@ -339,6 +366,8 @@ enum WorkerStatus {
 struct Workers {
     #[cfg(test)]
     before_wave_publication: Option<BeforeWavePublication>,
+    #[cfg(test)]
+    before_job: Option<std::sync::mpsc::Receiver<()>>,
     #[cfg(test)]
     revealed_paths: Vec<PathBuf>,
     #[cfg(test)]
@@ -370,6 +399,37 @@ impl Workers {
             WorkerStatus::Running
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn idle(cx: &App) -> bool {
+    cx.global::<Workers>().active.is_empty()
+}
+
+/// Stop the next job before it starts until the returned end is dropped.
+#[cfg(test)]
+impl Workbench {
+    /// Whether the render that a tool asked for may still go on.
+    pub(crate) fn render_allowed(&self) -> bool {
+        let gate = self.offline.as_ref().and_then(|job| job.gate.as_ref());
+        gate.is_some_and(|gate| gate())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn hold_next_job(cx: &mut App) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel();
+    cx.global_mut::<Workers>().before_job = Some(held);
+    release
+}
+
+/// Cancel the next job after its audio is ready and before it is published.
+#[cfg(test)]
+pub(crate) fn cancel_before_publication(cx: &mut App) {
+    cx.global_mut::<Workers>().before_wave_publication = Some(Box::new(|cancel| {
+        cancel.request();
+        Ok(())
+    }));
 }
 
 pub(crate) fn install(cx: &mut App) {
@@ -499,7 +559,7 @@ impl Workbench {
         };
         match target {
             Some(Ok(target)) => {
-                self.start_offline(target, disk.open_command, window, cx);
+                self.start_offline(target, disk.open_command, None, window, cx);
                 return;
             }
             Some(Err(error)) => return files::alert(&error, window, cx),
@@ -540,7 +600,7 @@ impl Workbench {
                             && !shell.timeline_renaming(cx) =>
                         {
                             match export.target(path, &disk, &properties) {
-                                Ok(target) => shell.start_offline(target, disk.open_command, window, cx),
+                                Ok(target) => shell.start_offline(target, disk.open_command, None, window, cx),
                                 Err(error) => files::alert(&error, window, cx),
                             }
                         }
@@ -552,10 +612,11 @@ impl Workbench {
         }).detach();
     }
 
-    fn start_offline(
+    pub(super) fn start_offline(
         &mut self,
         target: Target,
         open_command: String,
+        caller: Option<Caller>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -573,7 +634,12 @@ impl Workbench {
             return;
         };
         let directory = editor.directory().map(PathBuf::from);
+        let (report, gate) = match caller {
+            Some(Caller { report, gate }) => (Some(report), Some(gate)),
+            None => (None, None),
+        };
         let job = Arc::new(Job {
+            gate,
             #[cfg(test)]
             before_wave_publication: cx
                 .global_mut::<Workers>()
@@ -584,13 +650,21 @@ impl Workbench {
             ..Job::default()
         });
         let worker_job = job.clone();
+        #[cfg(test)]
+        let held = cx.global_mut::<Workers>().before_job.take();
         let (export, path) = (target.export, target.path.clone());
         let worker = match thread::Builder::new()
             .name("blue-disk-render".into())
             .spawn(move || {
-                worker_job
-                    .run(&target, directory.as_deref(), &document, host)
-                    .map(|path| Completed::Export { path, export })
+                #[cfg(test)]
+                if let Some(held) = held {
+                    let _ = held.recv();
+                }
+                let result = worker_job.run(&target, directory.as_deref(), &document, host);
+                if let Some(report) = report {
+                    report(result.as_ref(), worker_job.cancel.cancelled());
+                }
+                result.map(|path| Completed::Export { path, export })
             }) {
             Ok(worker) => worker,
             Err(error) => {

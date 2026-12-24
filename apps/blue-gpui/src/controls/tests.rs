@@ -1,3 +1,5 @@
+mod permission;
+
 use super::{
     FakeStore, Keys, Service, Services, copy_config, copy_key, deselect, poll, restart,
     restart_osc_with, retire, rotate, set_enabled, start, start_saved, status, stop,

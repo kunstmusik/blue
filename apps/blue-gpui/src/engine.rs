@@ -10,14 +10,17 @@ pub(crate) mod runtime;
 mod server;
 pub(crate) use server::OrdinaryPauseCommand;
 #[cfg(test)]
+pub(crate) use server::launcher::TestJob;
+#[cfg(test)]
 pub(crate) use server::launcher::{LauncherBinding, LauncherResult};
 pub(crate) use server::launcher::{
-    LauncherChange, LauncherCommand, LauncherStatus, parse_csd_layout,
+    LauncherChange, LauncherCommand, LauncherStatus, Recall, parse_csd_layout,
 };
 
 #[cfg(test)]
 mod meter_signals;
 
+use blue_data::project::ProjectDocument;
 use gpui_kit::{Context, SharedString, Task};
 use meter::MeterPass;
 pub(crate) use meter::{MeterFrame, MeterLane, MeterObservation, MeterPassId};
@@ -264,8 +267,27 @@ fn next_run() -> u64 {
         .expect("playback run counter exhausted")
 }
 
+/// Says whether what an action was started for still stands.
+pub(crate) type Gate = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// A Score pass from the moment that Play is asked for until it stops.
+struct ScorePass {
+    /// The preparation that it came from.
+    token: Arc<AtomicBool>,
+    /// Set for a tool's Play, which needs its permission until the start.
+    gate: Option<Gate>,
+    /// Tool edits made while preparing: the project that is being compiled,
+    /// and the latest one.
+    edited: Option<Box<(ProjectDocument, ProjectDocument)>>,
+    /// Whether one of them will only be heard on the next Play.
+    audible: bool,
+}
+
 #[derive(Default)]
 pub struct Player {
+    score: Option<ScorePass>,
+    /// Why the latest run failed.
+    failure: Option<String>,
     #[cfg(test)]
     test_meter_frame: Option<MeterFrame>,
     #[cfg(test)]
@@ -360,6 +382,98 @@ impl Player {
         self.reset_messages();
         self.outcome = Some("Generating CSD…".into());
         self.pending.insert(Arc::default()).clone()
+    }
+
+    /// `prepare` for the Score, which tool edits do not cancel.
+    pub(crate) fn prepare_score(&mut self) -> Arc<AtomicBool> {
+        let token = self.prepare();
+        self.score = Some(ScorePass {
+            token: token.clone(),
+            gate: None,
+            edited: None,
+            audible: false,
+        });
+        token
+    }
+
+    /// The preparation of the Score pass that is preparing or playing.
+    pub(crate) fn score_token(&self) -> Option<Arc<AtomicBool>> {
+        self.score.as_ref().map(|pass| pass.token.clone())
+    }
+
+    /// Whether the pass of `token` has not been stopped or replaced.
+    pub(crate) fn runs_score(&self, token: &Arc<AtomicBool>) -> bool {
+        self.score
+            .as_ref()
+            .is_some_and(|pass| Arc::ptr_eq(&pass.token, token))
+    }
+
+    pub(crate) fn gate_score(&mut self, gate: Gate) {
+        if let Some(pass) = &mut self.score {
+            pass.gate = Some(gate);
+        }
+    }
+
+    pub(crate) fn score_allowed(&self) -> bool {
+        (self.score.as_ref())
+            .and_then(|pass| pass.gate.as_ref())
+            .is_none_or(|gate| gate())
+    }
+
+    /// Whether the Score is being prepared and takes tool edits afterwards.
+    pub(crate) fn keeps_tool_edits(&self) -> bool {
+        (self.score.as_ref().zip(self.pending.as_ref()))
+            .is_some_and(|(pass, pending)| Arc::ptr_eq(&pass.token, pending))
+    }
+
+    pub(crate) fn defer_audible_edit(&mut self) {
+        if let Some(pass) = &mut self.score {
+            pass.audible = true;
+        }
+    }
+
+    pub(crate) fn keep_tool_edit(&mut self, before: ProjectDocument, after: ProjectDocument) {
+        if let Some(pass) = &mut self.score {
+            match &mut pass.edited {
+                Some(edited) => edited.1 = after,
+                None => pass.edited = Some(Box::new((before, after))),
+            }
+        }
+    }
+
+    /// The project being compiled and the latest, if tools edited it since.
+    pub(crate) fn tool_edits(&self) -> Option<(&ProjectDocument, &ProjectDocument)> {
+        let edited = self.score.as_ref()?.edited.as_deref()?;
+        Some((&edited.0, &edited.1))
+    }
+
+    /// The pass has started from the older project. Bring it up to date.
+    pub(crate) fn catch_up_tool_edits(&mut self) {
+        let Some(pass) = self.score.as_mut() else {
+            return;
+        };
+        let audible = std::mem::take(&mut pass.audible);
+        let Some(edited) = pass.edited.take() else {
+            return;
+        };
+        if self.server.is_none() && self.run.is_none() {
+            return;
+        }
+        if audible {
+            self.follow_deferred(&edited.1);
+        } else {
+            self.follow_silent(&edited.1);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_log(&mut self) -> SharedString {
+        self.refresh_messages();
+        self.messages()
+    }
+
+    pub(crate) fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
     }
 
     pub fn finish_preparation<T>(
@@ -511,6 +625,7 @@ impl Player {
             self.test_meter_frame = None;
         }
         self.position = None;
+        self.score = None;
         self.finished_with_progress = false;
         self.audition_restore = None;
         if let Some(pending) = self.pending.take() {
@@ -638,6 +753,7 @@ impl Player {
         self.position = None;
         self.failed = true;
         self.outcome = Some("Failed".into());
+        self.failure = Some(error.clone());
         self.log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

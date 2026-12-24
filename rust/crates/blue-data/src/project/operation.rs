@@ -523,6 +523,14 @@ impl ProjectDocument {
         .ok_or(EditError::NoHistoryChange)
     }
 
+    /// Several edits made on a copy and published together count as one
+    /// revision after `base`, so that a running pass stays in step.
+    pub fn publish_as_one(&mut self, base: u32) {
+        if self.revision > base {
+            self.revision = base + 1;
+        }
+    }
+
     // Each family resolves and validates before its first infallible swap.
     // The swapped operation keeps the displaced values for the next step.
     fn transition(

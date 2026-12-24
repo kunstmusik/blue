@@ -29,6 +29,16 @@ impl PlaybackScope {
         self.transport.range.looping
     }
 
+    /// The same pass of a project that has since moved to `revision`.
+    pub(crate) fn at_revision(mut self, revision: u32) -> Self {
+        self.transport.revision = revision;
+        self
+    }
+
+    pub(crate) fn revision(&self) -> u32 {
+        self.transport.revision
+    }
+
     pub(crate) fn matches_plan(&self, plan: &EnginePlan) -> bool {
         self.transport.document == plan.document
             && self.transport.revision == plan.revision

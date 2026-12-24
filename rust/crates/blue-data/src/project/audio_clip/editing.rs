@@ -38,6 +38,9 @@ pub enum AudioClipEdit {
         channels: u32,
         duration_seconds: f64,
     },
+    Rename {
+        name: String,
+    },
     Move {
         start_beat: f64,
     },
@@ -97,6 +100,7 @@ impl AudioClipEdit {
             Self::Create { .. } => "Add Audio Clip",
             Self::Paste { .. } => "Paste Audio Clip",
             Self::Relink { .. } => "Replace Audio Clip File",
+            Self::Rename { .. } => "Rename Audio Clip",
             Self::Move { .. } | Self::MoveToTrack { .. } => "Move Audio Clip",
             Self::TrimLeft { .. }
             | Self::TrimRight { .. }
@@ -239,6 +243,13 @@ impl AudioClip {
     ) -> Result<Self, EditError> {
         let mut candidate = self.clone();
         match edit {
+            AudioClipEdit::Rename { name } => {
+                if !valid_text(name) {
+                    return Err(EditError::InvalidProjectText);
+                }
+                candidate.name.clone_from(name);
+                return Ok(candidate);
+            }
             AudioClipEdit::Relink {
                 path,
                 channels,

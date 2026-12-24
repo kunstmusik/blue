@@ -24,7 +24,7 @@ This differs from Electron, where Read and write is a stored setting. The reason
 
 ### Edits
 
-Tool names, input schemas, revision checks and results follow Electron. Each call is one typed operation in `ProjectHistory` with its own name in Undo. A call with an old revision is refused. A call that is invalid changes nothing. Edits while the project plays follow the same live rules as edits in the window and never stop playback. An open draft in an editor is not overwritten: the call is refused with the reason.
+Tool names, input schemas, revision checks and results follow Electron. Each call is one typed operation in `ProjectHistory` with its own name in Undo. A call with an old revision is refused. A call that is invalid changes nothing. Tool edits are heard live where the running pass can take them, otherwise at the next Play, which the result says; they never stop playback. An edit made while a pass is being prepared lets that pass start. Instrument code that a sounding pass can be seen not to take is not sent to it. Code that is sent can still be refused by the engine, so the result always says that it may be heard only on the next Play. An open draft in an editor is not overwritten: the call is refused with the reason.
 
 A permission to edit gives no permission to run anything. Text for scripts, commands and instruments is stored as data. It runs only when playback is started and only with the runtime permissions that the project already has. When a client adds or changes a script, the project's permission for that kind of script ends and Blue asks the user again (see `add-script-permission-prompt`).
 
@@ -32,7 +32,11 @@ A permission to edit gives no permission to run anything. Text for scripts, comm
 
 `transport_play` and `transport_stop` use the same commands as the toolbar. Play can run scripts of the project only as far as the user's own Play could. The answer reports what happened, including a refusal by an open prompt.
 
-A client that may edit and play could place code in an instrument and play it. Csound code can write files and start commands. The prompt for the second permission says so when the first is already allowed, and the settings repeat it.
+An edit can contain Csound code, which can write files and start commands, and which may be compiled into a sounding pass at once. The edit prompt always says so in one sentence. The playback and render prompts warn when editing is allowed, or when any client has edited the project in this server run, including through Allow Once or a permission that was later withdrawn. The settings repeat the warning.
+
+Withdrawing the permission, stopping MCP, another project becoming active or the client leaving cancels a tool's Play that is still preparing and a tool's render before it publishes its file. It also cancels a Score join into a Clips run while the join is still queued in Blue. Once the engine has the join it cannot be cancelled, and the answer says what the engine did.
+
+A Score that is already sounding, including a loop, continues after the permission is withdrawn, and the user ends it with Stop. Electron differs: it refuses further automatic loop restarts.
 
 ### Rendering to disk
 

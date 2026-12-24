@@ -35,6 +35,7 @@ type RoutedValues = BTreeMap<u16, f64>;
 const RESTORE_LIMIT: u8 = 8;
 
 const DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play.";
+const UNCONFIRMED: &str = "The change was sent to the running pass. If the engine cannot take it, it is heard on the next Play.";
 const MACHINE_DEFERRED: &str = "Some of this change cannot be applied while this pass runs. It is saved and is heard on the next Play. Apply to Audio in the Machine editor sends instrument changes now.";
 const SILENT_CURVE: &str = "The curve isn't playing, so this knob change isn't heard.";
 
@@ -558,6 +559,59 @@ impl Player {
             state: state.clone(),
             routing,
         })
+    }
+
+    /// A tool's edit. It is heard where the pass can take it. Otherwise the
+    /// pass plays on, the change waits for the next Play and this returns the
+    /// notice saying so. It never stops playback.
+    pub(crate) fn reconcile_keeping(
+        &mut self,
+        edit: Option<(&ProjectDocument, LiveEdit)>,
+    ) -> Option<&'static str> {
+        // A Score being prepared is told when it has started.
+        if self.keeps_tool_edits() {
+            let audible = edit.is_some_and(|(_, kind)| kind != LiveEdit::Stored);
+            if audible {
+                self.defer_audible_edit();
+            }
+            return audible.then_some(DEFERRED);
+        }
+        // A schedule can refuse a new body: without a live Orchestra, or with
+        // too many edits waiting.
+        if let Some((document, LiveEdit::Orchestra)) = edit
+            && !self.clips_active()
+            && self.schedule_accepts(document)
+            && matches!(
+                self.submit_scheduled_edit(document, LiveEdit::Orchestra),
+                Some(Ok(()))
+            )
+        {
+            return Some(UNCONFIRMED);
+        }
+        let (document, kind) = edit?;
+        if is_control(kind) {
+            self.reconcile(edit);
+            return None;
+        }
+        self.follow_deferred(document);
+        (self.active() || self.live.is_some()).then_some(DEFERRED)
+    }
+
+    /// Keep the pass in step with names and notes, which make no sound.
+    pub(super) fn follow_silent(&mut self, document: &ProjectDocument) {
+        if let Some(run) = &self.server {
+            run.catch_up(document);
+        }
+        self.reconcile(Some((document, LiveEdit::Stored)));
+    }
+
+    /// Keep the pass in step with a project that it cannot take in full.
+    pub(super) fn follow_deferred(&mut self, document: &ProjectDocument) {
+        if let Some(run) = &self.server {
+            run.catch_up(document);
+        }
+        self.reconcile(Some((document, LiveEdit::Compiled)));
+        self.note_deferred();
     }
 
     pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {

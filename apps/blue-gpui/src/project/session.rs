@@ -33,6 +33,8 @@ pub(super) enum Edit<'a> {
     Operation(ProjectOperation, &'static str, Option<&'a str>),
     Undo,
     Redo,
+    /// An MCP tool's edit of a copy of the current document.
+    Tool(Box<blue_host::mcp::edit::Applied>),
 }
 
 pub(super) enum Save<'a> {
@@ -507,6 +509,10 @@ impl ProjectSession {
             return Err(CommandError::ReadOnly);
         };
         let undo = matches!(edit, Edit::Undo);
+        let tool = match &edit {
+            Edit::Tool(applied) => Some(applied.silent),
+            _ => None,
+        };
         let change = match edit {
             Edit::Text {
                 base,
@@ -558,6 +564,9 @@ impl ProjectSession {
             }
             Edit::Undo => history.travel(false),
             Edit::Redo => history.travel(true),
+            Edit::Tool(edit) => {
+                Ok(history.adopt(edit.document, edit.inverse, edit.kinds, edit.label))
+            }
         }?;
         let mut previous_editor = None;
         if change.is_some()
@@ -568,7 +577,15 @@ impl ProjectSession {
         }
         let committed = change.is_some();
         if committed {
-            let live = history.live_change(undo).filter(|_| save.is_none());
+            // A tool never stops playback. One that changed what no live rule
+            // covers is marked with a kind that a pass cannot take.
+            let live = history
+                .live_change(undo)
+                .or(tool.map(|silent| match silent {
+                    true => blue_data::project::LiveEdit::Stored,
+                    false => blue_data::project::LiveEdit::Clips,
+                }))
+                .filter(|_| save.is_none());
             self.replace_generation(None);
             reconcile(self.document().zip(live));
         }

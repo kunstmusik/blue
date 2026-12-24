@@ -134,8 +134,8 @@ pub use score::structure::{
 };
 pub use score::timeline::{
     KeyedTimelineClip, KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject,
-    PolyObjectChild, ScoreLayerEntry, ScoreLayerInspectionError, TimelineGroup, TimelineLayer,
-    TimelineObject,
+    PolyObjectChild, ScoreEntryTarget, ScoreLayerEntry, ScoreLayerInspectionError, TimelineGroup,
+    TimelineLayer, TimelineObject,
 };
 pub use score::tracker::editing::{
     TrackerColumn, TrackerColumnKind, TrackerContent, TrackerRow, TrackerTrack,

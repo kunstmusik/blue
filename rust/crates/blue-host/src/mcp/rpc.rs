@@ -1,4 +1,4 @@
-use super::{Failure, InspectionResult, http::Response};
+use super::{Failure, InspectionResult, edit, http::Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -66,6 +66,8 @@ pub enum Query {
     ScoreObjects(ScoreObjectsQuery),
     Csd,
     EngineStatus,
+    /// Needs the user's permission.
+    Change(edit::Change),
 }
 
 impl Query {
@@ -77,6 +79,7 @@ impl Query {
             Self::ScoreObjects(_) => "score object list",
             Self::Csd => "generated CSD",
             Self::EngineStatus => "engine status",
+            Self::Change(_) => "requested change",
         }
     }
 }
@@ -195,7 +198,12 @@ pub(super) fn dispatch(body: &[u8]) -> Action {
     };
 
     let result = match message.method.as_str() {
-        "initialize" => initialize(&message.params),
+        "initialize" => {
+            return Action::Respond(match initialize(&message.params) {
+                Some((result, client)) => result_response(&id, result).naming(&client),
+                None => invalid_parameters(id),
+            });
+        }
         "ping" if only_metadata(&message.params) => Some(json!({})),
         "tools/list" if only_metadata(&message.params) => Some(tools()),
         "resources/list" if only_metadata(&message.params) => Some(resources()),
@@ -217,36 +225,172 @@ fn invalid_parameters(id: Value) -> Response {
     error_response(id, -32602, "Invalid parameters")
 }
 
-fn initialize(params: &Map<String, Value>) -> Option<Value> {
+/// The result and the client's name.
+fn initialize(params: &Map<String, Value>) -> Option<(Value, String)> {
     let version = params.get("protocolVersion")?.as_str()?;
     params.get("capabilities")?.as_object()?;
     let client = params.get("clientInfo")?.as_object()?;
-    client.get("name")?.as_str()?;
+    let name = client.get("name")?.as_str()?;
     client.get("version")?.as_str()?;
     let version = if supports_version(version.as_bytes()) {
         version
     } else {
         VERSION
     };
-    Some(json!({
+    let result = json!({
         "protocolVersion": version,
         "capabilities": {"resources": {}, "tools": {}},
         "serverInfo": {"name": "blue-gpui", "version": env!("CARGO_PKG_VERSION")}
-    }))
+    });
+    Some((result, name.to_owned()))
+}
+
+fn tool(name: &str, title: &str, description: &str, mut schema: Value) -> Value {
+    schema["$schema"] = SCHEMA.into();
+    schema["type"] = "object".into();
+    schema["additionalProperties"] = false.into();
+    json!({
+        "name": name, "title": title, "description": description, "inputSchema": schema,
+        "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true}
+    })
+}
+
+/// The tools that need the user's permission.
+fn changing_tools() -> [Value; 7] {
+    let object = |required: &[&str], properties: Value| {
+        let mut schema =
+            json!({"type": "object", "additionalProperties": false, "properties": properties});
+        if !required.is_empty() {
+            schema["required"] = required.into();
+        }
+        schema
+    };
+    let text = |max: usize| json!({"type": "string", "minLength": 1, "maxLength": max});
+    let string = json!({"type": "string"});
+    let index = |max: usize| json!({"type": "integer", "minimum": 0, "maximum": max});
+    let receipt = object(
+        &["documentId", "revision", "stateId"],
+        json!({
+            "documentId": text(512),
+            "revision": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
+            "stateId": text(512)
+        }),
+    );
+    let changing =
+        |name, title, description, idempotent: bool, required: &[&str], mut properties: Value| {
+            properties["expected"] = receipt.clone();
+            let mut value = tool(
+                name,
+                title,
+                description,
+                json!({"properties": properties, "required": required}),
+            );
+            value["annotations"] = json!({
+                "readOnlyHint": false, "destructiveHint": false, "idempotentHint": idempotent
+            });
+            value
+        };
+    [
+        changing(
+            edit::UPDATE_CODE,
+            "Update Instrument Code",
+            "Update code fields on an existing GenericInstrument or BlueSynthBuilder instrument in the Arrangement.",
+            true,
+            &["expected", "instrumentId", "changes"],
+            json!({
+                "instrumentId": text(MAX_INSTRUMENT_ID),
+                "changes": object(&[], json!({
+                    "text": string, "instrumentText": string, "alwaysOnInstrumentText": string,
+                    "globalOrc": string, "globalSco": string
+                }))
+            }),
+        ),
+        changing(
+            edit::UPSERT,
+            "Upsert Instrument",
+            "Update metadata/enabled state of an existing Arrangement instrument, or create a new GenericInstrument with the given ID and name.",
+            true,
+            &["expected", "instrumentId", "changes"],
+            json!({
+                "instrumentId": text(MAX_INSTRUMENT_ID),
+                "changes": object(&[], json!({
+                    "name": text(MAX_INSTRUMENT_ID), "enabled": {"type": "boolean"}
+                }))
+            }),
+        ),
+        changing(
+            edit::UPDATE_OBJECT,
+            "Update Score Object",
+            "Update timing and/or GenericScore text on an existing timeline score object identified by its layer locator and objectIndex.",
+            true,
+            &["expected", "locator", "changes"],
+            json!({
+                "locator": object(&["layerGroupPath", "layerIndex", "objectIndex"], json!({
+                    "layerGroupPath": {
+                        "type": "array", "minItems": 1, "maxItems": MAX_PATH_LEN,
+                        "items": index(MAX_PATH_ELEMENT)
+                    },
+                    "layerIndex": index(MAX_PATH_ELEMENT),
+                    "objectIndex": index(100_000)
+                })),
+                "changes": object(&[], json!({
+                    "start": {"type": "number", "minimum": 0},
+                    "duration": {"type": "number", "exclusiveMinimum": 0},
+                    "name": {"type": "string", "maxLength": 1000},
+                    "text": string
+                }))
+            }),
+        ),
+        changing(
+            edit::SET_PROPERTIES,
+            "Set Project Properties",
+            "Update realtime project metadata or audio properties (title, author, notes, sampleRate, ksmps, nchnls) without modifying disk render settings.",
+            true,
+            &["expected", "changes"],
+            json!({
+                "changes": object(&[], json!({
+                    "title": {"type": "string", "maxLength": 1000},
+                    "author": {"type": "string", "maxLength": 1000},
+                    "notes": {"type": "string", "maxLength": 200_000},
+                    "sampleRate": {"type": "integer", "minimum": 1, "maximum": MAX_OFFSET},
+                    "ksmps": {"type": "integer", "minimum": 1, "maximum": 0x7fff_ffff},
+                    "nchnls": {"type": "integer", "minimum": 1, "maximum": 256}
+                }))
+            }),
+        ),
+        changing(
+            edit::PLAY,
+            "Transport Play",
+            "Request local confirmation and start timeline playback for the active project receipt.",
+            true,
+            &["expected"],
+            json!({}),
+        ),
+        changing(
+            edit::STOP,
+            "Transport Stop",
+            "Stop active timeline playback for the matching active project receipt.",
+            true,
+            &["expected"],
+            json!({}),
+        ),
+        changing(
+            edit::RENDER,
+            "Render to Disk",
+            "Request local confirmation and render the active eligible project to a new single-leaf WAV file in the project directory or a chosen folder.",
+            false,
+            &["expected", "filename"],
+            json!({
+                "filename": text(255),
+                "destination": {"type": "string", "enum": ["project", "choose"]}
+            }),
+        ),
+    ]
 }
 
 fn tools() -> Value {
-    let tool = |name: &str, title: &str, description: &str, mut schema: Value| {
-        schema["$schema"] = SCHEMA.into();
-        schema["type"] = "object".into();
-        schema["additionalProperties"] = false.into();
-        json!({
-            "name": name, "title": title, "description": description, "inputSchema": schema,
-            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true}
-        })
-    };
     let index = json!({"type": "integer", "minimum": 0, "maximum": MAX_PATH_ELEMENT});
-    json!({"tools": [
+    let mut tools = json!([
         tool(
             SUMMARY,
             "Get Project Summary",
@@ -296,7 +440,11 @@ fn tools() -> Value {
             "Generate a disk-profile CSD for the active project when observation-only generation is eligible.",
             json!({"properties": {}}),
         ),
-    ]})
+    ]);
+    if let Some(list) = tools.as_array_mut() {
+        list.extend(changing_tools());
+    }
+    json!({"tools": tools})
 }
 
 fn resources() -> Value {
@@ -362,6 +510,15 @@ fn tool_call(id: Value, mut params: Map<String, Value>) -> Action {
         CSD => none.then_some(Query::Csd),
         INSTRUMENT => arguments.and_then(instrument_arguments),
         LIST => arguments.and_then(score_arguments),
+        edit::UPDATE_CODE
+        | edit::UPSERT
+        | edit::UPDATE_OBJECT
+        | edit::SET_PROPERTIES
+        | edit::PLAY
+        | edit::STOP
+        | edit::RENDER => arguments
+            .and_then(|arguments| edit::parse(name, arguments))
+            .map(Query::Change),
         _ => {
             let message = format!("Tool {name} not found");
             return Action::Respond(error_response(id, -32602, &message));

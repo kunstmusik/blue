@@ -135,7 +135,8 @@ fn instrument_label(
 
 struct Step {
     selection: Option<Box<ScoreSelection>>,
-    inverse: UndoRecord,
+    /// Usually one. A tool's edit holds several, in the order applied.
+    inverse: Vec<UndoRecord>,
     label: &'static str,
     committed_at: SystemTime,
     entry_revision: u32,
@@ -156,6 +157,16 @@ pub(crate) struct HistoryEntry {
     pub(crate) committed_at: SystemTime,
     pub(crate) applied: bool,
     pub(crate) saved: bool,
+}
+
+/// The change whose views also cover those of the other changes in one step.
+fn widest_change(kinds: Vec<ChangeKind>) -> Option<ChangeKind> {
+    kinds.into_iter().max_by_key(|kind| match kind {
+        ChangeKind::ObjectProperties => 3,
+        ChangeKind::AudioClip => 2,
+        ChangeKind::Arrangement(_) => 1,
+        _ => 0,
+    })
 }
 
 pub(crate) fn freeze_number(path: &str) -> Option<u64> {
@@ -410,7 +421,7 @@ impl ProjectHistory {
         };
         self.undo.push(Step {
             selection,
-            inverse: change.inverse,
+            inverse: vec![change.inverse],
             label,
             committed_at: SystemTime::now(),
             entry_revision: self.document.revision(),
@@ -429,11 +440,49 @@ impl ProjectHistory {
         let Some(step) = from.last() else {
             return Ok(None);
         };
-        let change = self.document.replay(&step.inverse)?;
+        // Several records replay on a copy, so that one refusal changes nothing.
+        let mut copy = (step.inverse.len() > 1).then(|| self.document.clone());
+        let document = copy.as_mut().unwrap_or(&mut self.document);
+        let mut inverse = Vec::with_capacity(step.inverse.len());
+        let mut kinds = Vec::with_capacity(step.inverse.len());
+        for record in step.inverse.iter().rev() {
+            let change = document.replay(record)?;
+            inverse.push(change.inverse);
+            kinds.push(change.kind);
+        }
+        if let Some(mut copy) = copy {
+            copy.publish_as_one(self.document.revision());
+            self.document = copy;
+        }
         let mut step = from.pop().expect("replayed the last step");
-        step.inverse = change.inverse;
+        step.inverse = inverse;
         to.push(step);
-        Ok(Some(change.kind))
+        Ok(widest_change(kinds))
+    }
+
+    /// Publish a tool's edit, made on a copy of the current document, as one
+    /// step. Nothing changed when it holds no record.
+    pub(crate) fn adopt(
+        &mut self,
+        document: ProjectDocument,
+        inverse: Vec<UndoRecord>,
+        kinds: Vec<ChangeKind>,
+        label: &'static str,
+    ) -> Option<ChangeKind> {
+        if inverse.is_empty() {
+            return None;
+        }
+        self.document = document;
+        self.undo.push(Step {
+            selection: None,
+            inverse,
+            label,
+            committed_at: SystemTime::now(),
+            entry_revision: self.document.revision(),
+            after: self.state(),
+        });
+        self.redo.clear();
+        widest_change(kinds)
     }
 
     pub(crate) fn live_change(&self, undo: bool) -> Option<blue_data::project::LiveEdit> {
@@ -442,7 +491,12 @@ impl ProjectHistory {
         } else {
             self.undo.last()
         }?;
-        step.inverse.live_edit()
+        // Records of different kinds have no one live rule.
+        let first = step.inverse.first()?.live_edit()?;
+        step.inverse
+            .iter()
+            .all(|record| record.live_edit() == Some(first))
+            .then_some(first)
     }
 
     pub(crate) fn selection_after(&self, undo: bool) -> Option<(&[String], Option<&str>)> {

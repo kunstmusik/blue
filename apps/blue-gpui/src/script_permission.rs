@@ -25,7 +25,7 @@ use std::{
 };
 
 /// What the chosen button of a dialog does, by its position.
-type Answer = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub(crate) type Answer = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// The one open prompt of a project.
 pub(crate) struct Pending {
@@ -69,7 +69,7 @@ pub(crate) fn visible(text: &str) -> String {
     let mut shown = String::new();
     for c in text.chars() {
         if c.is_control()
-            || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+            || matches!(c, '\u{00ad}' | '\u{e0000}'..='\u{e007f}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
         {
             shown.extend(c.escape_unicode());
         } else {
@@ -80,7 +80,7 @@ pub(crate) fn visible(text: &str) -> String {
 }
 
 /// `visible`, and short enough to leave the rest of a message in view.
-fn shown(text: &str) -> String {
+pub(crate) fn shown(text: &str) -> String {
     const LIMIT: usize = 60;
     let mut text = visible(text);
     if let Some((end, _)) = text.char_indices().nth(LIMIT - 1)
@@ -418,6 +418,23 @@ fn open_dialog(
         }
     });
 
+    dialog.set(Some(choice_dialog(
+        title, lines, buttons, live, window, cx, answer,
+    )));
+}
+
+/// A dialog of choices. The first button is the safe one: it has the focus and
+/// Escape chooses it. Return and Space choose the focused button. `live` lasts
+/// as long as the dialog.
+pub(crate) fn choice_dialog(
+    title: &'static str,
+    lines: Vec<String>,
+    buttons: Vec<(&'static str, &'static str)>,
+    live: Rc<()>,
+    window: &mut Window,
+    cx: &mut App,
+    answer: Answer,
+) -> DialogId {
     let focus: Rc<Vec<FocusHandle>> = Rc::new(buttons.iter().map(|_| cx.focus_handle()).collect());
     let first = focus[0].clone();
     let id = window.open_dialog(cx, move |view, window, _| {
@@ -443,7 +460,7 @@ fn open_dialog(
             })
             .children(lines.iter().enumerate().map(|(index, line)| {
                 div()
-                    .debug_selector(move || format!("scripts-line-{index}"))
+                    .debug_selector(move || format!("prompt-line-{index}"))
                     .pb(crate::style::unit(8.))
                     .child(line.clone())
             }))
@@ -470,8 +487,8 @@ fn open_dialog(
                     )),
             )
     });
-    dialog.set(Some(id));
     first.focus(window, cx);
+    id
 }
 
 /// End an open prompt, so that its action never runs.

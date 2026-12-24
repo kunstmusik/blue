@@ -26,7 +26,7 @@ use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     },
@@ -124,7 +124,41 @@ impl LauncherStatus {
     }
 }
 
+/// Lets a queued command be given up until the engine has it.
+pub(crate) struct Recall {
+    gate: crate::engine::Gate,
+    sent: Mutex<bool>,
+}
+
+impl Recall {
+    pub(crate) fn new(gate: crate::engine::Gate) -> Arc<Self> {
+        Arc::new(Self {
+            gate,
+            sent: Mutex::new(false),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wanted(&self) -> bool {
+        (self.gate)()
+    }
+
+    /// The worker takes the command, unless it is no longer wanted.
+    pub(crate) fn send(&self) -> bool {
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        *sent |= (self.gate)();
+        *sent
+    }
+
+    /// Whether the command can still be kept from the engine. The gate must
+    /// already refuse it, and it never opens again.
+    pub(crate) fn recall(&self) -> bool {
+        !*self.sent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 struct Job {
+    recall: Option<Arc<Recall>>,
     observed_run: u64,
     id: u64,
     command: LauncherCommand,
@@ -135,6 +169,8 @@ pub(super) type LiveReady = crate::engine::live::Live;
 pub(super) type Unheard = (Box<ProjectDocument>, bool);
 
 pub(super) struct Handle {
+    /// For the command being queued.
+    recall: Option<Arc<Recall>>,
     requests: SyncSender<Job>,
     published: Arc<Mutex<LauncherStatus>>,
     live_ready: Arc<Mutex<Option<LiveReady>>>,
@@ -222,6 +258,7 @@ impl Handle {
             let observed_run = self.latest.state.as_ref().map_or(0, |s| s.run_token);
             self.requests
                 .try_send(Job {
+                    recall: self.recall.take(),
                     id,
                     command,
                     observed_run,
@@ -242,6 +279,7 @@ impl Handle {
             let observed_run = self.latest.state.as_ref().map_or(0, |s| s.run_token);
             self.requests
                 .try_send(Job {
+                    recall: self.recall.take(),
                     id,
                     command,
                     observed_run,
@@ -331,6 +369,7 @@ impl Handle {
         let id = next_run();
         self.requests
             .try_send(Job {
+                recall: self.recall.take(),
                 id,
                 command,
                 observed_run,
@@ -449,6 +488,7 @@ impl Player {
         launcher
             .requests
             .try_send(Job {
+                recall: None,
                 observed_run: fence.1,
                 id: next_run(),
                 command: LauncherCommand::YieldAudition {
@@ -480,6 +520,7 @@ impl Player {
         }
         self.server = None;
         self.live = None;
+        self.score = None;
         self.monitor = None;
         self.position = None;
         self.finished_with_progress = false;
@@ -688,6 +729,24 @@ impl Player {
             Err(error) => self.fail(error.to_string()),
         }
         cx.notify();
+    }
+
+    /// `command_clips_for` with a command that can be given up.
+    pub(crate) fn command_clips_recallable(
+        &mut self,
+        document: &ProjectDocument,
+        owner: u64,
+        command: LauncherCommand,
+        recall: Arc<Recall>,
+    ) -> Result<u64, String> {
+        if let Some(handle) = (self.server.as_mut()).and_then(|run| run.launcher.as_mut()) {
+            handle.recall = Some(recall);
+        }
+        let result = self.command_clips_for(document, owner, command);
+        if let Some(handle) = (self.server.as_mut()).and_then(|run| run.launcher.as_mut()) {
+            handle.recall = None;
+        }
+        result
     }
 
     /// A callback must carry the owner observed when it captured its intent.
@@ -1199,12 +1258,14 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
     // A fresh queue always accepts its first command.
     let first_id = next_run();
     let _ = requests.try_send(Job {
+        recall: None,
         id: first_id,
         observed_run: 0,
         command,
     });
     (
         Handle {
+            recall: None,
             requests,
             published: Arc::new(Mutex::new(latest.clone())),
             live_ready: Arc::default(),
@@ -1486,6 +1547,12 @@ fn perform(
                             Report::failed(job.id, message)
                         }
                     };
+                    push_report(&mut reports, report)?;
+                    continue;
+                }
+                if job.recall.as_ref().is_some_and(|recall| !recall.send()) {
+                    let mut report = Report::applied(job.id);
+                    report.result.code = ClipResultCode::Cancelled;
                     push_report(&mut reports, report)?;
                     continue;
                 }
@@ -1793,7 +1860,11 @@ fn submit(
 }
 
 #[cfg(test)]
-pub(crate) struct TestJob(pub(crate) LauncherCommand);
+pub(crate) struct TestJob(
+    pub(crate) LauncherCommand,
+    pub(crate) u64,
+    pub(crate) Option<Arc<Recall>>,
+);
 
 #[cfg(test)]
 pub(super) fn test_handle(
@@ -1840,7 +1911,10 @@ pub(super) fn test_handle(
     thread::spawn(move || {
         let _guard = guard;
         while let Ok(job) = rx.recv() {
-            if tx_out.send(TestJob(job.command)).is_err() {
+            if tx_out
+                .send(TestJob(job.command, job.id, job.recall))
+                .is_err()
+            {
                 break;
             }
         }
@@ -2781,6 +2855,37 @@ mod tests {
         assert!(!player.finish_audition_yield(&token, true));
         assert!(!player.take_audition_restore(&token));
         assert!(!player.active());
+    }
+
+    #[test]
+    fn an_accepted_audition_yield_forgets_an_ended_score() {
+        let doc = document();
+        let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
+        pending.try_recv().unwrap();
+        observe_run(&mut handle, 0);
+        let _performer = Performer::new(handle.latest.input.clone());
+        let mut player = Player::default();
+        // A pass that ended by itself keeps its token.
+        player.score = Some(crate::engine::ScorePass {
+            token: Arc::default(),
+            gate: None,
+            edited: None,
+            audible: false,
+        });
+        player.server = Some(Run {
+            schedule: None,
+            audition: None,
+            launcher: Some(handle),
+            pause: None,
+            cancelled: Arc::default(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+        let fence = player.audition_yield_fence().unwrap();
+        let (token, _response) = player.request_audition_yield(fence).unwrap();
+        assert!(player.finish_audition_yield(&token, true));
+        assert!(player.score_token().is_none());
     }
 
     #[test]

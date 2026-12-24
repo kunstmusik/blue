@@ -91,12 +91,11 @@ fn negotiates_lists_and_returns_a_read_only_summary() {
     let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
     let result = parse(rpc(&server, list));
     let tools = result["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
-    assert!(
-        tools
-            .iter()
-            .all(|tool| tool["annotations"]["readOnlyHint"] == true)
-    );
+    let read_only = tools
+        .iter()
+        .map(|tool| tool["annotations"]["readOnlyHint"] == true)
+        .collect::<Vec<_>>();
+    assert_eq!(read_only, [[true; 4].as_slice(), &[false; 7]].concat());
     assert!(server.next_request().is_none());
 
     let socket = send(&server, &headers(&server, "POST", "/mcp", SUMMARY), SUMMARY);
@@ -217,7 +216,7 @@ fn malformed_messages_and_write_tools_never_reach_the_host() {
             -32602,
         ),
         (
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"render_to_disk"}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_project"}}"#,
             -32602,
         ),
     ] {
@@ -250,12 +249,15 @@ fn a_full_summary_queue_rejects_only_the_competing_request() {
     let expires = Instant::now() + PROJECT_LIMIT;
     send.try_send(Request {
         query: Query::ProjectSummary,
+        client: None,
+        gone: Arc::default(),
         expires,
         reply,
     })
     .unwrap();
+    let ask = || request_project(&send, Query::ProjectSummary, None, expires, &stop, None);
     assert_eq!(
-        request_project(&send, Query::ProjectSummary, expires, &stop).unwrap_err(),
+        ask().unwrap_err(),
         Failure::new("BUSY", "The project summary is busy. Try again.")
     );
     pending
@@ -264,7 +266,7 @@ fn a_full_summary_queue_rejects_only_the_competing_request() {
         .respond(Ok(json!({"title":"first"})));
     assert_eq!(first.recv().unwrap().unwrap()["title"], "first");
     thread::scope(|scope| {
-        let retry = scope.spawn(|| request_project(&send, Query::ProjectSummary, expires, &stop));
+        let retry = scope.spawn(ask);
         pending
             .recv_timeout(PROJECT_LIMIT)
             .unwrap()
@@ -536,4 +538,174 @@ fn score_objects_dispatches_a_bounded_metadata_request() {
     let page = json!({"receipt": {"revision": 7}, "objects": [], "nextOffset": null});
     request.respond(Ok(page.clone()));
     assert_eq!(parse(receive(socket))["result"]["structuredContent"], page);
+}
+
+const PLAY: &str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"transport_play","arguments":{"expected":{"documentId":"d","revision":0,"stateId":"d:0"}}}}"#;
+
+fn play(server: &Server) -> TcpStream {
+    send(server, &headers(server, "POST", "/mcp", PLAY), PLAY)
+}
+
+fn next_change(server: &Server) -> Request {
+    let deadline = Instant::now() + PROJECT_LIMIT;
+    loop {
+        if let Some(request) = server.next_change() {
+            return request;
+        }
+        assert!(Instant::now() < deadline, "no change reached the host");
+        thread::park_timeout(POLL_INTERVAL);
+    }
+}
+
+fn answer_text(socket: TcpStream) -> Value {
+    parse(receive(socket))["result"]["structuredContent"].take()
+}
+
+#[test]
+fn a_waiting_change_leaves_the_connections_free_and_the_count_bounded() {
+    let server = start();
+    let waiting: Vec<_> = (0..WAITING_CHANGES)
+        .map(|_| {
+            let socket = play(&server);
+            (socket, next_change(&server))
+        })
+        .collect();
+    // More waiting changes than there are connection workers.
+    const { assert!(WAITING_CHANGES > CONNECTION_WORKERS) }
+    assert_eq!(parse(rpc(&server, PING))["result"], json!({}));
+    assert_eq!(answer_text(play(&server))["code"], "BUSY");
+    assert!(server.next_change().is_none() && server.next_request().is_none());
+    for (socket, request) in waiting {
+        assert!(!request.cancelled());
+        request.respond(Ok(json!({"status": "started"})));
+        assert_eq!(answer_text(socket)["status"], "started");
+    }
+    let socket = play(&server);
+    next_change(&server).respond(Err(Failure::new("ACCESS_DENIED", "No")));
+    assert_eq!(answer_text(socket)["code"], "ACCESS_DENIED");
+}
+
+#[test]
+fn a_change_is_cancelled_when_its_client_leaves_or_the_server_stops() {
+    let server = start();
+    let socket = play(&server);
+    let request = next_change(&server);
+    assert!(!request.cancelled());
+    drop(socket);
+    let deadline = Instant::now() + PROJECT_LIMIT;
+    while !request.cancelled() {
+        assert!(Instant::now() < deadline, "the client's leaving was missed");
+        thread::park_timeout(POLL_INTERVAL);
+    }
+    let mut socket = play(&server);
+    let request = next_change(&server);
+    drop(server);
+    let deadline = Instant::now() + PROJECT_LIMIT;
+    while !request.cancelled() {
+        assert!(Instant::now() < deadline, "the stop was missed");
+        thread::park_timeout(POLL_INTERVAL);
+    }
+    assert_eq!(socket.read(&mut [0; 16]).unwrap(), 0);
+}
+
+#[test]
+fn a_change_needs_the_key_and_carries_the_clients_own_name() {
+    let server = start();
+    let valid = headers(&server, "POST", "/mcp", PLAY);
+    for wrong in [
+        valid.replace(server.credential(), &new_credential().unwrap()),
+        valid.replace("Authorization", "X-Authorization"),
+    ] {
+        assert_eq!(receive(send(&server, &wrong, PLAY)).0, 401);
+    }
+    assert!(server.next_change().is_none());
+
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Codex \n\u202e","version":"1"}}}"#;
+    let mut socket = send(&server, &headers(&server, "POST", "/mcp", init), init);
+    let mut response = String::new();
+    socket.read_to_string(&mut response).unwrap();
+    let session = response
+        .lines()
+        .find(|line| line.starts_with("Mcp-Session-Id: "))
+        .unwrap();
+    let named = format!("{valid}{session}\r\n");
+    let _socket = send(&server, &named, PLAY);
+    assert_eq!(next_change(&server).client(), Some("Codex \n\u{202e}"));
+    let _socket = send(&server, &format!("{valid}Mcp-Session-Id: zz\r\n"), PLAY);
+    assert_eq!(next_change(&server).client(), None);
+}
+
+#[test]
+fn write_arguments_follow_electrons_bounds() {
+    let server = start();
+    let receipt = r#""expected":{"documentId":"d","revision":0,"stateId":"d:0"}"#;
+    for (name, arguments) in [
+        ("transport_play", String::new()),
+        ("transport_play", format!(r#"{receipt},"loop":true"#)),
+        (
+            "transport_stop",
+            r#""expected":{"documentId":" ","revision":0,"stateId":"d"}"#.into(),
+        ),
+        (
+            "set_project_properties",
+            format!(r#"{receipt},"changes":{{}}"#),
+        ),
+        (
+            "set_project_properties",
+            format!(r#"{receipt},"changes":{{"title":null}}"#),
+        ),
+        (
+            "set_project_properties",
+            format!(r#"{receipt},"changes":{{"nchnls":257}}"#),
+        ),
+        (
+            "upsert_instrument",
+            format!(r#"{receipt},"instrumentId":"01","changes":{{"name":"a"}}"#),
+        ),
+        (
+            "render_to_disk",
+            format!(r#"{receipt},"filename":"../a.wav""#),
+        ),
+        (
+            "render_to_disk",
+            format!(r#"{receipt},"filename":"a.wav","destination":"/tmp""#),
+        ),
+    ] {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"{name}","arguments":{{{arguments}}}}}}}"#
+        );
+        let result = parse(rpc(&server, &body))["result"].take();
+        assert_eq!(result["isError"], true, "{name} {arguments}");
+        assert!(server.next_change().is_none());
+    }
+}
+
+#[test]
+fn a_render_takes_only_a_plain_new_wav_name() {
+    for good in ["a.wav", "My Mix 2.WAV", "con1.wav", "console.wav"] {
+        assert_eq!(edit::wav_filename(good), Ok(()), "{good}");
+    }
+    for bad in [
+        "",
+        ".",
+        "..",
+        ".wav",
+        " a.wav",
+        "a.wav ",
+        "a.wav.",
+        "a.aif",
+        "dir/a.wav",
+        r"dir\a.wav",
+        "C:a.wav",
+        "a\u{0}.wav",
+        "a\n.wav",
+        "a?.wav",
+        "CON.wav",
+        "nul.mix.wav",
+        "Com1.wav",
+        "lpt9.wav",
+        "aux .wav",
+    ] {
+        assert!(edit::wav_filename(bad).is_err(), "{bad:?}");
+    }
 }

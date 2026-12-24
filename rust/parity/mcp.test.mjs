@@ -1,4 +1,4 @@
-// Electron's MCP read tools and resources against the native ones, over one
+// Electron's MCP tools and resources against the native ones, over one
 // project. The TypeScript sources are loaded live through Vite.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -87,9 +87,13 @@ async function electron(vite, project, path) {
   const { McpBridge } = await load('/src/main/mcp-bridge.ts');
   const { ProjectSession } = await load('/src/main/project-session.ts');
   const { createMcpHandler } = await load('@modelcontextprotocol/server');
+  const { createProjectHistory } = await load('/src/main/project-history.ts');
   const session = new ProjectSession();
   session.replace(project, path);
+  const history = createProjectHistory({ session });
+  history.checkpointSave(session.read().stateId ?? undefined);
   const bridge = new McpBridge({
+    history,
     readSession: () => session.read(),
     getSaveState: () => 'saved',
     isDirty: () => false,
@@ -104,7 +108,7 @@ async function electron(vite, project, path) {
   const auth = (action, signal) => ({
     listenerGeneration: 1,
     credentialEpoch: 1,
-    accessMode: 'read-only',
+    accessMode: 'read-write',
     action,
     signal: signal ?? new AbortController().signal,
     isAuthorized: () => true,
@@ -164,9 +168,14 @@ const request = (method, params = {}) => ({
   body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
 });
 
-/** Document identities differ by design. Text results are compared as JSON. */
+/**
+ * Document identities differ by design. Text results are compared as JSON, and
+ * only Electron adds the schema library's reasons to rejected arguments.
+ */
 function comparable(value) {
   if (typeof value === 'string') {
+    const rejected = value.match(/^Input validation error: Invalid arguments for tool \w+/);
+    if (rejected) return rejected[0];
     try {
       const parsed = JSON.parse(value);
       return parsed && typeof parsed === 'object' ? comparable(parsed) : value;
@@ -187,7 +196,7 @@ function comparable(value) {
   );
 }
 
-test('MCP read tools and resources match Electron', { timeout: 600_000 }, async (t) => {
+test('MCP tools and resources match Electron', { timeout: 600_000 }, async (t) => {
   const require = createRequire(join(app, 'package.json'));
   const { createServer } = await import(pathToFileURL(require.resolve('vite')));
   const vite = await createServer({
@@ -203,7 +212,6 @@ test('MCP read tools and resources match Electron', { timeout: 600_000 }, async 
       external: [
         '@blue/score-host',
         '@blue/java-runtime',
-        '@blue/engine-client',
         '@blue/engine-native',
       ],
     },
@@ -238,7 +246,19 @@ test('MCP read tools and resources match Electron', { timeout: 600_000 }, async 
       const tools = await same('tools/list');
       assert.deepEqual(
         tools.result.tools.map((tool) => tool.name),
-        ['get_project_summary', 'get_instrument', 'list_score_objects', 'generate_csd'],
+        [
+          'get_project_summary',
+          'get_instrument',
+          'list_score_objects',
+          'generate_csd',
+          'update_instrument_code',
+          'upsert_instrument',
+          'update_score_object',
+          'set_project_properties',
+          'transport_play',
+          'transport_stop',
+          'render_to_disk',
+        ],
       );
       assert.equal((await same('resources/list')).result.resources.length, 4);
       await same('resources/templates/list');
@@ -286,6 +306,149 @@ test('MCP read tools and resources match Electron', { timeout: 600_000 }, async 
         const expected = buildMcpClientConfig(target, url, server.key);
         assert.equal(server.configs[target], expected, target);
       }
+    });
+
+    await t.test('edits, their errors and the project after them', async () => {
+      // Objects whose kind limits what an edit can change.
+      const kinds = fixture(blue);
+      const target = new blue.GenericScore();
+      target.setName('Shared');
+      target.setScoreText('i1 0 1 440');
+      kinds.getSoundObjectLibrary().addObject(target);
+      const instance = new blue.Instance();
+      instance.setSoundObject(target);
+      instance.setStartTime(blue.TimePosition.beats(20));
+      instance.setSubjectiveDuration(blue.TimeDuration.beats(2));
+      kinds.getScore()[0][0].push(instance);
+      const clip = new blue.AudioClip();
+      clip.setName('Clip');
+      clip.setAudioFile('clip.wav');
+      clip.setNumChannels(1);
+      clip.setAudioDuration(10);
+      clip.setStartTime(blue.TimePosition.beats(8));
+      clip.setSubjectiveDuration(blue.TimeDuration.beats(2));
+      kinds.getScore()[1][0].push(clip);
+      const edited = await open('edited', kinds);
+      const sides = [edited.reference, edited.server.send];
+      const tool = async (answer, name, args) =>
+        answer(request('tools/call', { name, arguments: args }));
+      const receipt = async (answer) =>
+        (await tool(answer, 'get_project_summary', {})).result.structuredContent.receipt;
+      // Each side answers with its own receipt.
+      const write = async (name, args, expected) => {
+        const [reference, actual] = await Promise.all(
+          sides.map(async (answer) =>
+            comparable(
+              await tool(answer, name, { expected: expected ?? (await receipt(answer)), ...args }),
+            ),
+          ),
+        );
+        assert.deepEqual(actual, reference, name + ' ' + JSON.stringify(args));
+        return actual.result;
+      };
+      const same = async (name, args = {}) => {
+        const [reference, actual] = await Promise.all(
+          sides.map(async (answer) => comparable(await tool(answer, name, args))),
+        );
+        assert.deepEqual(actual, reference, name + ' ' + JSON.stringify(args));
+      };
+      const inspect = async () => {
+        await same('get_project_summary');
+        for (const instrumentId of ['1', '2', 'Keys', '7', 'pad']) {
+          await same('get_instrument', { instrumentId });
+        }
+        for (const layerGroupPath of [[0], [1], [0, 0, 3]]) {
+          await same('list_score_objects', { layer: { layerGroupPath, layerIndex: 0 } });
+        }
+      };
+      const locator = (objectIndex, layerGroupPath = [0]) => ({
+        layerGroupPath,
+        layerIndex: 0,
+        objectIndex,
+      });
+      const changed = async (name, args) => {
+        const result = await write(name, args);
+        assert.equal(result.structuredContent.changed, true, name + ' ' + JSON.stringify(result));
+        // The same change again changes nothing.
+        assert.equal((await write(name, args)).structuredContent.changed, false, name);
+        await inspect();
+      };
+      await changed('update_instrument_code', {
+        instrumentId: '1',
+        changes: { text: 'outs 0, 0', globalOrc: '', globalSco: 'f0 1' },
+      });
+      await changed('update_instrument_code', {
+        instrumentId: '2',
+        changes: { instrumentText: 'outs 1, 1', alwaysOnInstrumentText: 'gkA = 1' },
+      });
+      await changed('upsert_instrument', {
+        instrumentId: '7',
+        changes: { name: 'Seven', enabled: false },
+      });
+      await changed('upsert_instrument', { instrumentId: 'pad', changes: { name: 'Pad' } });
+      await changed('upsert_instrument', { instrumentId: '1', changes: { name: 'Solo' } });
+      await changed('update_score_object', {
+        locator: locator(0),
+        changes: { start: 9, duration: 3, name: 'Moved', text: 'i1 0 1 100' },
+      });
+      await changed('update_score_object', {
+        locator: locator(0, [0, 0, 3]),
+        changes: { duration: 1.5 },
+      });
+      await changed('update_score_object', { locator: locator(0, [1]), changes: { start: 1 } });
+      await changed('set_project_properties', {
+        changes: {
+          title: 'T',
+          author: 'B',
+          notes: 'N\n2',
+          sampleRate: 48000,
+          ksmps: 16,
+          nchnls: 4,
+        },
+      });
+      for (const [name, args] of [
+        ['update_instrument_code', { instrumentId: '99', changes: { text: '' } }],
+        ['update_instrument_code', { instrumentId: '1', changes: { instrumentText: '' } }],
+        ['update_instrument_code', { instrumentId: '2', changes: { text: '' } }],
+        ['update_instrument_code', { instrumentId: 'Keys', changes: { text: '' } }],
+        ['update_instrument_code', { instrumentId: '1', changes: {} }],
+        ['upsert_instrument', { instrumentId: '8', changes: { enabled: true } }],
+        ['upsert_instrument', { instrumentId: '08', changes: { name: 'n' } }],
+        ['update_score_object', { locator: locator(99), changes: { start: 1 } }],
+        ['update_score_object', { locator: locator(0, [9]), changes: { start: 1 } }],
+        ['update_score_object', { locator: locator(0, [2]), changes: { start: 1 } }],
+        ['update_score_object', { locator: locator(3), changes: { text: 'i1 0 1' } }],
+        ['update_score_object', { locator: locator(0), changes: { duration: 0 } }],
+        ['set_project_properties', { changes: { nchnls: 300 } }],
+        ['set_project_properties', { changes: { ksmps: 2147483647, nchnls: 2 } }],
+        ['render_to_disk', { filename: '../out.wav' }],
+      ]) {
+        assert.equal((await write(name, args)).isError, true, name + ' ' + JSON.stringify(args));
+      }
+      await changed('update_score_object', { locator: locator(4), changes: { start: 22 } });
+      await changed('update_score_object', { locator: locator(1, [1]), changes: { duration: 3 } });
+      for (const at of [locator(3), locator(4), locator(1, [1])]) {
+        const refused = await write('update_score_object', {
+          locator: at,
+          changes: { text: 'i1 0 1' },
+        });
+        assert.equal(refused.structuredContent.code, 'UNSUPPORTED_CONTENT', JSON.stringify(at));
+      }
+      // Intended difference: the port resizes only what the window can resize.
+      const resize = { locator: locator(4), changes: { duration: 5 } };
+      const answer = await tool(edited.server.send, 'update_score_object', {
+        expected: await receipt(edited.server.send),
+        ...resize,
+      });
+      assert.equal(answer.result.structuredContent.code, 'UNSUPPORTED_CONTENT');
+      const stale = { documentId: 'other', revision: 0, stateId: 'other' };
+      for (const [name, args] of [
+        ['set_project_properties', { changes: { title: 'Stale' } }],
+        ['transport_stop', {}],
+      ]) {
+        assert.equal((await write(name, args, stale)).structuredContent.code, 'CONFLICT', name);
+      }
+      await inspect();
     });
 
     await t.test('a project that needs a script is refused', async () => {

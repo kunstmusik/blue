@@ -128,6 +128,22 @@ pub struct ScoreLayerEntry<'a> {
     pub text: Option<&'a str>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScoreEntryTarget {
+    Object {
+        target: String,
+        /// Present for a GenericScore.
+        text_target: Option<String>,
+        /// The `layer:` target that holds it.
+        layer: String,
+    },
+    Clip {
+        target: String,
+        start_beat: Option<f64>,
+        name: String,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScoreLayerInspectionError {
     MissingLayer,
@@ -210,6 +226,49 @@ impl ProjectDocument {
             return Err(InvalidTiming);
         }
         Ok(entries)
+    }
+
+    /// The editing identity of one entry of [`Self::score_layer_entries`]. A
+    /// pattern row has none.
+    pub fn score_layer_target(
+        &self,
+        group_path: &[usize],
+        layer_index: usize,
+        object_index: usize,
+    ) -> Option<ScoreEntryTarget> {
+        let score = &self.current.as_ref()?.score;
+        let mut groups = score.keyed_groups(&self.identities);
+        let mut node = groups.nth(*group_path.first()?)?;
+        for &slot in group_path[1..].iter().chain([&layer_index]) {
+            node = node.children().nth(slot)?;
+        }
+        let ScoreNodeKind::Layer(layer) = node.node.0 else {
+            return None;
+        };
+        let holder = format!("layer:{}", self.target_id(node.key));
+        let document = Arc::from(self.document.as_str());
+        node.children()
+            .enumerate()
+            .find_map(|(index, child)| match child.node.0 {
+                ScoreNodeKind::Clip { clip, slot } => {
+                    (slot == object_index).then(|| ScoreEntryTarget::Clip {
+                        target: ClipKey::new(&document, child.key).to_opaque_id(),
+                        start_beat: clip
+                            .bounds(score.time_context())
+                            .ok()
+                            .map(|(start, _)| start),
+                        name: clip.name().to_owned(),
+                    })
+                }
+                _ => {
+                    let clips_before = layer.audio.partition_point(|(before, _)| *before <= index);
+                    (index + clips_before == object_index).then(|| ScoreEntryTarget::Object {
+                        target: PlacementKey::new(&document, child.key).to_opaque_id(),
+                        text_target: child.node.phrase().map(|_| self.target_id(child.key)),
+                        layer: holder.clone(),
+                    })
+                }
+            })
     }
 
     /// Read only the selected PolyObject's immediate child placements.

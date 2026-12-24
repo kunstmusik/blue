@@ -730,8 +730,54 @@ The tools `get_project_summary`, `list_score_objects`, `get_instrument` and
 and `limit` (default 100, maximum 500). Check the receipt before combining
 pages. `generate_csd` runs no script, Java or external command and reports a
 project that needs one. It does not read audio files, so it also reports a
-project whose CSD needs them. Nothing here can run code, control playback or edit a
-project. Engine status leaves out console text.
+project whose CSD needs them. Reads never ask for permission and run no code.
+Engine status leaves out console text.
+
+Seven more tools change, play or render the active project. Each takes the
+receipt the client last read, and is refused when the project has changed since.
+They need one of three permissions: **Edit project**
+(`update_instrument_code`, `upsert_instrument`, `update_score_object`,
+`set_project_properties`), **Control playback** (`transport_play`,
+`transport_stop`) and **Render to disk** (`render_to_disk`). The first call that
+needs one asks in the project's window: **Don't Allow** (the default, and
+Escape), **Allow Once** for that call, or **Allow Until MCP Stops**. No answer
+within 60 seconds, a client that leaves, or an end of the server or project
+refuses. After a refusal the same permission is refused without a question for
+30 seconds. Nothing is saved: stopping MCP, rotating the key, moving the port,
+another project becoming active or closing Blue withdraws everything.
+**Settings → MCP** shows the three permissions, withdraws them and can allow
+them ahead. Calls are refused while Blue shows a dialog, such as a finished
+render's, and edits also while an editor has changes that are not applied.
+
+An edit can contain Csound code, which runs when the project plays, perhaps at
+once, and can write files or start commands. The edit question always says so.
+The playback and render questions warn when editing is allowed or when any
+client has edited this project since the MCP server run began, also with **Allow
+Once** or a permission that was withdrawn later. The render question names the
+new file and where it goes. A client's name is what it says it is.
+
+Each edit is one step in Undo History. An edit never stops playback. It is heard
+live where the running pass can take it, and otherwise on the next Play, which
+the result says. Instrument code sent to a running pass can still be refused by the
+engine, and the result says so too. A pass that is still being prepared starts as
+it was asked for. A Score that is sounding, looping or not, goes on after a
+permission is withdrawn; press Stop to end it.
+`update_score_object` moves an object that has no editable properties, such as
+an Instance, but refuses to rename or resize it. Scripts run for MCP only as
+they are already allowed, and a script that a tool adds or changes needs
+permission again.
+
+`transport_play` answers when the engine plays or has refused, and
+`transport_stop` says whether anything was stopped. Withdrawing the permission,
+stopping MCP, another project becoming active or the client leaving cancels a
+Play that is still preparing, a Score join that the engine does not have yet and a
+render that has not published its file.
+
+`render_to_disk` takes a plain new `.wav` name, never a path, and writes to the
+project folder or, with `destination: "choose"`, a folder you pick. It never
+replaces a file, shows the usual progress with **Cancel**, and runs no
+after-render command. A project with a disk command override or disk advanced
+settings is refused.
 
 ### Inspect recordings and SoundFonts
 
@@ -1238,7 +1284,7 @@ use ordinary playback.
 
 Opening a project runs no script. When you Play, render, freeze, Test, trigger, launch a clip or enter a console command that needs a script, Blue asks first. **Allow Once** lasts until you close the window. **Always Allow** (saved projects only) remembers the file and a fingerprint of its scripts; Blue asks again if another program changes them. Saving your own edits in Blue keeps it. **Don't Allow** is the default. Play asks only for scripts in the Score; a scripted clip asks when you launch it from silence. Turning on **Project Audio** still starts input if you refuse; a launch then says why clips were left out, and turning it off and on tries again. JavaScript and Python/Clojure are separate permissions. External commands stay refused.
 
-Allowed scripts run with no further question. Python and Clojure have your user permissions, including filesystem and network access, and can load other files, which the fingerprint does not cover. Allow only projects you trust. OSC and MCP never ask; they report that the project must be allowed first.
+Allowed scripts run with no further question. Python and Clojure have your user permissions, including filesystem and network access, and can load other files, which the fingerprint does not cover. Allow only projects you trust. OSC and MCP never ask this; they report that the project must be allowed first. An MCP permission to edit, play or render gives no permission to run scripts.
 
 **Settings → Scripts** lists remembered projects, with **Remove**, and holds the path of the Java helper. Project Properties shows the open project's permission and can withdraw it. A script or playback already running is not stopped.
 

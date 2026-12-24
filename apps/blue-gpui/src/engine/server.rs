@@ -180,6 +180,13 @@ pub(super) fn publish_meters(
 }
 
 impl Run {
+    /// Follow several revisions at once.
+    pub(super) fn catch_up(&self, doc: &blue_data::project::ProjectDocument) {
+        if let Some(schedule) = &self.schedule {
+            schedule.catch_up(doc);
+        }
+    }
+
     pub(super) fn observe_grid(&self, doc: &blue_data::project::ProjectDocument) -> bool {
         self.schedule
             .as_ref()
@@ -1123,30 +1130,46 @@ impl Player {
         (request, live)
     }
 
+    pub(super) fn schedule_accepts(&self, doc: &blue_data::project::ProjectDocument) -> bool {
+        (self.server.as_ref())
+            .and_then(|run| run.schedule.as_ref())
+            .is_some_and(|schedule| schedule.accepts(doc))
+    }
+
+    /// Queue an edit on a sounding schedule. `None` if there is none.
+    pub(super) fn submit_scheduled_edit(
+        &mut self,
+        doc: &blue_data::project::ProjectDocument,
+        kind: blue_data::project::LiveEdit,
+    ) -> Option<Result<(), String>> {
+        self.position?;
+        let schedule = self.server.as_ref()?.schedule.as_ref()?;
+        if !schedule.active() {
+            return None;
+        }
+        let result = schedule.submit(doc, kind, &self.log);
+        if result.is_ok() {
+            // Control edits continue from the revision of the move.
+            if let Some(live) = &mut self.live {
+                live.advance(doc);
+            }
+            self.refresh_messages();
+        }
+        Some(result)
+    }
+
     pub(super) fn request_scheduled_edit(
         &mut self,
         doc: &blue_data::project::ProjectDocument,
         kind: blue_data::project::LiveEdit,
     ) {
-        if self.position.is_some()
-            && let Some(schedule) = self.server.as_ref().and_then(|r| r.schedule.as_ref())
-            && schedule.active()
-        {
-            match schedule.submit(doc, kind, &self.log) {
-                Ok(()) => {
-                    // Control edits continue from the revision of the move.
-                    if let Some(live) = &mut self.live {
-                        live.advance(doc);
-                    }
-                    self.refresh_messages()
-                }
-                Err(e) => {
-                    self.stop();
-                    self.fail(format!("{e} Play again."));
-                }
+        match self.submit_scheduled_edit(doc, kind) {
+            Some(Ok(())) => {}
+            Some(Err(e)) => {
+                self.stop();
+                self.fail(format!("{e} Play again."));
             }
-        } else {
-            self.stop();
+            None => self.stop(),
         }
     }
 
@@ -1299,6 +1322,41 @@ impl Player {
 
     pub(crate) fn poll_test_server(&mut self) {
         self.poll_server();
+    }
+
+    /// A Score pass that serves live edits, as its worker would, without an
+    /// engine.
+    pub(crate) fn install_test_schedule(
+        &mut self,
+        document: &blue_data::project::ProjectDocument,
+        orchestra: bool,
+    ) {
+        let plan = Arc::new(document.to_realtime_engine_plan().unwrap());
+        let state = plan.live_state(document).unwrap();
+        self.live = state
+            .requires_ordinary_writer()
+            .then(|| live::Live::new(plan, state));
+        let schedule = Schedule::new(document.document_id(), document.revision(), false);
+        schedule.serve(orchestra);
+        if orchestra {
+            schedule.set_plan(document.prepare_live_orchestra().ok());
+        }
+        self.set_test_pass(0.5);
+        self.position = Some(0.5);
+        self.server.as_mut().expect("installed").schedule = Some(schedule);
+    }
+
+    /// Play the part of the worker of the run that is installed.
+    pub(crate) fn serve_test_schedule(&mut self, orchestra: bool) {
+        let run = self.server.as_ref().expect("a run");
+        run.schedule.as_ref().expect("a schedule").serve(orchestra);
+        self.position = Some(0.5);
+    }
+
+    /// Edits that wait for the worker.
+    pub(crate) fn test_pending_edits(&self) -> usize {
+        let run = self.server.as_ref().expect("a run");
+        run.schedule.as_ref().expect("a schedule").pending()
     }
 
     pub(crate) fn install_test_clips_launcher(
