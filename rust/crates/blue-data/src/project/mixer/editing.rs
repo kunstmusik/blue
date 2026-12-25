@@ -774,6 +774,16 @@ impl ProjectDocument {
         channel: &str,
         tap: MixerTap,
     ) -> Result<(Self, String), EditError> {
+        self.new_effect_draft_with_style(channel, tap, true)
+    }
+
+    /// Open the new effect editor initialized to the requested UDO declaration style.
+    pub fn new_effect_draft_with_style(
+        &self,
+        channel: &str,
+        tap: MixerTap,
+        modern: bool,
+    ) -> Result<(Self, String), EditError> {
         self.project().ok_or(EditError::NoProject)?;
         let (key, slot) = self.resolve_mixer_channel(channel)?;
         let mut draft = self.clone();
@@ -782,11 +792,23 @@ impl ProjectDocument {
         draft.history_state = Default::default();
         draft.next_redo = None;
         draft.revision = 0;
+        let edits = if modern {
+            vec![]
+        } else {
+            vec![EffectEdit::Definition {
+                name: "New Effect".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: false,
+                code: String::new(),
+                comments: String::new(),
+            }]
+        };
         draft.submit(ProjectOperation::Mixer(draft.mixer_patch(
             MixerEdit::AddEffect {
                 channel: draft.mixer_channel_id(key),
                 tap,
-                edits: vec![],
+                edits,
             },
         )))?;
         let entry = draft

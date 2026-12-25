@@ -142,7 +142,10 @@ pub use score::timeline::{
 pub use score::tracker::editing::{
     TrackerColumn, TrackerColumnKind, TrackerContent, TrackerRow, TrackerTrack,
 };
-pub use timing::{ObjectTimeBase, ScoreTimingEdit, ScoreTimingPatch, ScoreTimingView};
+pub use timing::{
+    DefaultLayerGroup, NewProjectDefaults, ObjectTimeBase, ScoreTimingEdit, ScoreTimingPatch,
+    ScoreTimingView,
+};
 mod tables;
 pub use tables::TableNumbers;
 mod editing;

@@ -3,6 +3,7 @@ mod controls;
 mod disk;
 mod manual;
 mod midi;
+mod project;
 mod realtime;
 mod scripts;
 mod store;
@@ -15,8 +16,8 @@ pub(crate) use manual::page_url as manual_page_url;
 pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
 pub(crate) use store::folder;
 pub(crate) use store::{
-    Control, Defaults, SavedKey, current, follow_preferences, install, manual_url,
-    midi_preferences, observe_follow, observe_midi, read_opcode_help_from_manual,
+    Control, Defaults, SavedKey, current, default_udo_style, follow_preferences, install,
+    manual_url, midi_preferences, observe_follow, observe_midi, read_opcode_help_from_manual,
     runtime_preferences, save_control, save_follow,
 };
 #[cfg(test)]
@@ -214,6 +215,7 @@ struct Settings {
     read_opcode_help_from_manual: bool,
     author: Entity<InputState>,
     mixer: bool,
+    project: project::ProjectDefaults,
     follow: bool,
     follow_on_start: bool,
     realtime: AudioFields,
@@ -302,6 +304,7 @@ impl Settings {
             allowed: crate::script_permission::store::entries(cx),
             focus,
             mixer: saved.mixer,
+            project: saved.project.clone(),
             follow: saved.follow,
             follow_on_start: saved.follow_on_start,
             author,
@@ -339,6 +342,7 @@ impl Settings {
             mcp: self.saved.mcp,
             manual_url: self.manual_url.read(cx).value().to_string(),
             read_opcode_help_from_manual: self.read_opcode_help_from_manual,
+            project: self.project.clone(),
         }
     }
 
@@ -390,6 +394,7 @@ impl Settings {
             Section::Project => {
                 reset_input(&self.author, &defaults.author, window, cx);
                 self.mixer = defaults.mixer;
+                self.project = defaults.project;
             }
             Section::Playback => {
                 self.follow = defaults.follow;
@@ -418,6 +423,7 @@ impl Settings {
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         reset_input(&self.author, &self.saved.author, window, cx);
         self.mixer = self.saved.mixer;
+        self.project = self.saved.project.clone();
         self.follow = self.saved.follow;
         self.follow_on_start = self.saved.follow_on_start;
         self.realtime.reset(&self.saved.realtime, window, cx);

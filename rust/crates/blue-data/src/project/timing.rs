@@ -14,6 +14,56 @@ pub(super) use object_time::{
     authored_time_for_beat, format_object_time, meter_edit_duration, parse_object_time,
 };
 
+/// Root layer group kind used when initializing a new project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DefaultLayerGroup {
+    #[default]
+    Track,
+    SoundObject,
+}
+
+/// Score, ruler, snap, and SMPTE defaults applied to a newly created project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewProjectDefaults {
+    pub layer_group: DefaultLayerGroup,
+    /// 0..=8 (displayed as 1..=9 in Settings).
+    pub layer_height_index: u8,
+    pub primary_time_base: String,
+    pub secondary_ruler_enabled: bool,
+    pub secondary_time_base: String,
+    pub snap_enabled: bool,
+    pub snap_value: String,
+    pub smpte_frame_rate: f64,
+    pub smpte_drop_frame: bool,
+}
+
+impl Default for NewProjectDefaults {
+    fn default() -> Self {
+        Self {
+            layer_group: DefaultLayerGroup::Track,
+            layer_height_index: 0,
+            primary_time_base: "BEATS".into(),
+            secondary_ruler_enabled: false,
+            secondary_time_base: "TIME".into(),
+            snap_enabled: false,
+            snap_value: "BEAT".into(),
+            smpte_frame_rate: DEFAULT_RATE,
+            smpte_drop_frame: false,
+        }
+    }
+}
+
+fn is_supported_smpte_rate(rate: f64) -> bool {
+    matches!(
+        rate,
+        23.976 | 24.0 | 25.0 | 29.97 | 30.0 | 50.0 | 59.94 | 60.0
+    )
+}
+
+fn is_drop_frame_rate(rate: f64) -> bool {
+    matches!(rate, 29.97 | 59.94)
+}
+
 use crate::time::{Curve, TempoPoint};
 
 use super::xml::{Element, Result, Writer, double, number};
@@ -518,6 +568,41 @@ impl TimeState {
         format!("{}{suffix}", self.frame_rate)
     }
 
+    pub(super) fn apply_new_project_defaults(
+        &mut self,
+        defaults: &NewProjectDefaults,
+    ) -> std::result::Result<(), super::EditError> {
+        use super::EditError;
+        let primary = DISPLAYS
+            .iter()
+            .copied()
+            .find(|value| *value == defaults.primary_time_base)
+            .ok_or(EditError::InvalidTimeDisplay)?;
+        let secondary = DISPLAYS
+            .iter()
+            .copied()
+            .find(|value| *value == defaults.secondary_time_base)
+            .ok_or(EditError::InvalidTimeDisplay)?;
+        let snap = SNAP_VALUES
+            .iter()
+            .copied()
+            .find(|value| *value == defaults.snap_value)
+            .ok_or(EditError::UnknownSnapValue)?;
+        if !is_supported_smpte_rate(defaults.smpte_frame_rate)
+            || (defaults.smpte_drop_frame && !is_drop_frame_rate(defaults.smpte_frame_rate))
+        {
+            return Err(EditError::InvalidSmpteFormat);
+        }
+        self.time_display = primary;
+        self.secondary_enabled = defaults.secondary_ruler_enabled;
+        self.secondary_display = secondary;
+        self.snap_enabled = defaults.snap_enabled;
+        self.snap_value = snap;
+        self.frame_rate = defaults.smpte_frame_rate;
+        self.drop_frame = defaults.smpte_drop_frame;
+        Ok(())
+    }
+
     pub(super) fn read(node: Option<&Element>) -> Result<Self> {
         let Some(node) = node else {
             return Ok(Self::default());
@@ -562,7 +647,7 @@ impl TimeState {
             .transpose()?
             .unwrap_or(DEFAULT_RATE);
         let drop_frame = node.bool_or("smpteDropFrame", false)?;
-        if drop_frame && !matches!(frame_rate, 29.97 | 59.94) {
+        if drop_frame && !is_drop_frame_rate(frame_rate) {
             return Err(node.required("smpteDropFrame")?.issue(
                 "conflict",
                 None,
@@ -654,10 +739,7 @@ fn read_frame_rate(node: &Element) -> Result<f64> {
         "30df" => 30.0,
         _ => node.number()?,
     };
-    if !matches!(
-        rate,
-        23.976 | 24.0 | 25.0 | 29.97 | 30.0 | 50.0 | 59.94 | 60.0
-    ) {
+    if !is_supported_smpte_rate(rate) {
         return Err(node.issue(
             "value",
             None,

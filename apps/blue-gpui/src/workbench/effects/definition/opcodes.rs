@@ -124,12 +124,14 @@ impl Draft {
         let Some(state) = view.read(cx).state() else {
             return;
         };
+        let default_udo_style = crate::settings::default_udo_style(cx);
         let PreparedList { edit, select, cut } = match list_edit(
             state,
             action,
             from.add_anchor(state),
             &self.candidate,
             Some(&self.target),
+            default_udo_style,
         ) {
             Ok(prepared) => prepared,
             Err(error) => {

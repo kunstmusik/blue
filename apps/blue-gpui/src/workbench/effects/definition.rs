@@ -113,13 +113,17 @@ fn open_draft(
     let started = paint_measurement::start_draft();
     let (candidate, target) = match &origin {
         Origin::Existing(request) => (document.clone(), request.target.clone()),
-        Origin::New(request) => match document.new_effect_draft(&request.channel, request.tap) {
-            Ok(draft) => draft,
-            Err(error) => {
-                files::alert(&error.to_string(), window, cx);
-                return;
+        Origin::New(request) => {
+            let modern = crate::settings::default_udo_style(cx)
+                == blue_data::project::ProjectOpcodeStyle::Modern;
+            match document.new_effect_draft_with_style(&request.channel, request.tap, modern) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    files::alert(&error.to_string(), window, cx);
+                    return;
+                }
             }
-        },
+        }
     };
     let initial = match candidate.effect_snapshot(&target) {
         Ok(effect) => effect,

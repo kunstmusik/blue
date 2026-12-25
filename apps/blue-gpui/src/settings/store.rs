@@ -3,13 +3,16 @@
 use super::{
     MidiPreferences,
     manual::{self, DEFAULT_MANUAL_URL},
+    project::ProjectDefaults,
 };
 use crate::{
     atomic_file,
     engine::{offline::command::DiskOutput, runtime::RuntimePreferences},
     zoom::preferences::config_dir,
 };
-use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation, ProjectPropertiesEdit};
+use blue_data::project::{
+    MixerEdit, ProjectDocument, ProjectOpcodeStyle, ProjectOperation, ProjectPropertiesEdit,
+};
 use gpui_kit::{App, Context, Global, Subscription};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -103,6 +106,8 @@ pub(crate) struct Defaults {
     pub manual_url: String,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub read_opcode_help_from_manual: bool,
+    #[serde(default, skip_serializing_if = "is_default_project")]
+    pub project: ProjectDefaults,
 }
 
 /// The saved state of a local control service. It never holds the access key.
@@ -136,6 +141,10 @@ fn saved_port<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16, 
 
 fn is_default(control: &Control) -> bool {
     *control == Control::default()
+}
+
+fn is_default_project(project: &ProjectDefaults) -> bool {
+    *project == ProjectDefaults::default()
 }
 
 fn default_manual_url() -> String {
@@ -176,12 +185,14 @@ impl Default for Defaults {
             mcp: Control::default(),
             manual_url: default_manual_url(),
             read_opcode_help_from_manual: true,
+            project: ProjectDefaults::default(),
         }
     }
 }
 
 impl Defaults {
     pub(crate) fn project_xml(&self) -> Result<String, String> {
+        self.project.validate()?;
         self.realtime.validate("Realtime Render")?;
         self.disk.validate("Disk Render")?;
         self.disk_output.validate()?;
@@ -192,6 +203,8 @@ impl Defaults {
         if !doc.load_xml(SEED, "New Project", "new-project").ok {
             return Err("Could not load the New Project template.".into());
         }
+        doc.apply_new_project_defaults(&self.project.to_new_project_defaults())
+            .map_err(|e| format!("Invalid project defaults: {e}"))?;
         let props = doc.project_properties_patch(ProjectPropertiesEdit {
             author: Some(self.author.clone()),
             sample_rate: Some(self.realtime.sample_rate.clone()),
@@ -384,6 +397,13 @@ pub(crate) fn manual_url(cx: &App) -> String {
 pub(crate) fn read_opcode_help_from_manual(cx: &App) -> bool {
     cx.try_global::<Store>()
         .is_none_or(|s| s.defaults.read_opcode_help_from_manual)
+}
+
+pub(crate) fn default_udo_style(cx: &App) -> ProjectOpcodeStyle {
+    cx.try_global::<Store>()
+        .map_or(ProjectOpcodeStyle::Modern, |s| {
+            s.defaults.project.udo_style.to_project_style()
+        })
 }
 
 pub(crate) fn midi_preferences(cx: &App) -> MidiPreferences {
@@ -697,5 +717,173 @@ mod tests {
             assert!(broken.publish(&Defaults::default()).is_err());
             assert_eq!(fs::read(&path).unwrap(), data);
         }
+    }
+
+    #[test]
+    fn project_defaults_upgrade_round_trip_omit_default_and_validate() {
+        use super::super::project::{
+            DefaultLayerGroup, DefaultUdoStyle, ProjectDefaults, SmpteFormatChoice,
+            SnapValueChoice, TimeBaseChoice,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("program-settings.json");
+        let mut legacy = serde_json::to_value(File {
+            version: 1,
+            defaults: Defaults {
+                author: "legacy".into(),
+                ..Defaults::default()
+            },
+        })
+        .unwrap();
+        legacy["defaults"]
+            .as_object_mut()
+            .unwrap()
+            .remove("project");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let mut store = Store::open(Some(path.clone()));
+        assert!(store.warning.is_none());
+        assert_eq!(store.defaults.author, "legacy");
+        assert_eq!(store.defaults.project, ProjectDefaults::default());
+
+        let mut next = store.defaults.clone();
+        next.project = ProjectDefaults {
+            layer_group: DefaultLayerGroup::SoundObject,
+            layer_height_default: 4,
+            udo_style: DefaultUdoStyle::Classic,
+            primary_time_base: TimeBaseChoice::Bbt,
+            secondary_ruler_enabled: true,
+            secondary_time_base: TimeBaseChoice::Smpte,
+            snap_enabled: true,
+            snap_value: SnapValueChoice::Eighth,
+            smpte_format: SmpteFormatChoice::Fps29_97Df,
+        };
+        store.publish(&next).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"project\""));
+        assert_eq!(Store::open(Some(path.clone())).defaults, next);
+
+        let saved_bytes = fs::read(&path).unwrap();
+        let mut invalid = next.clone();
+        invalid.project.layer_height_default = 9;
+        assert!(store.publish(&invalid).is_err());
+        assert_eq!(store.defaults, next);
+        assert_eq!(fs::read(&path).unwrap(), saved_bytes);
+
+        next.project = ProjectDefaults::default();
+        store.publish(&next).unwrap();
+        let reset_raw = fs::read_to_string(&path).unwrap();
+        assert!(!reset_raw.contains("\"project\""));
+    }
+
+    #[test]
+    fn project_xml_applies_track_and_sound_object_defaults_cleanly() {
+        use super::super::project::{
+            DefaultLayerGroup, ProjectDefaults, SmpteFormatChoice, SnapValueChoice, TimeBaseChoice,
+        };
+        // Track case
+        let track_defaults = Defaults {
+            project: ProjectDefaults {
+                layer_group: DefaultLayerGroup::Track,
+                layer_height_default: 5,
+                primary_time_base: TimeBaseChoice::Bbt,
+                secondary_ruler_enabled: true,
+                secondary_time_base: TimeBaseChoice::Smpte,
+                snap_enabled: true,
+                snap_value: SnapValueChoice::Eighth,
+                smpte_format: SmpteFormatChoice::Fps29_97Df,
+                ..ProjectDefaults::default()
+            },
+            ..Defaults::default()
+        };
+        let track_xml = track_defaults.project_xml().unwrap();
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(&track_xml, "track.blue", "track");
+        assert!(
+            report.ok && report.diagnostics.is_empty(),
+            "{:?}",
+            report.diagnostics
+        );
+        let transport = doc.transport().unwrap();
+        assert_eq!(transport.ruler_formats(), ["BBT", "SMPTE"]);
+        assert!(transport.secondary_ruler_enabled());
+        assert_eq!(transport.smpte_frame_rate(), 29.97);
+        assert_eq!(transport.smpte_at(60.06).as_deref(), Some("00:01:00;02"));
+        let markers = doc.marker_state().unwrap();
+        assert!(markers.snap_enabled);
+        assert_eq!(markers.snap_value, "EIGHTH");
+        assert!(track_xml.contains("<defaultHeightIndex>5</defaultHeightIndex>"));
+        assert!(track_xml.contains(r#"heightIndex="5""#));
+
+        // SoundObject case
+        let poly_defaults = Defaults {
+            project: ProjectDefaults {
+                layer_group: DefaultLayerGroup::SoundObject,
+                layer_height_default: 3,
+                primary_time_base: TimeBaseChoice::Time,
+                secondary_ruler_enabled: false,
+                secondary_time_base: TimeBaseChoice::Beats,
+                snap_enabled: false,
+                snap_value: SnapValueChoice::Sixteenth,
+                smpte_format: SmpteFormatChoice::Fps23_976,
+                ..ProjectDefaults::default()
+            },
+            ..Defaults::default()
+        };
+        let poly_xml = poly_defaults.project_xml().unwrap();
+        assert!(!poly_xml.contains("blue-track-group-0"));
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(&poly_xml, "poly.blue", "poly");
+        assert!(
+            report.ok && report.diagnostics.is_empty(),
+            "{:?}",
+            report.diagnostics
+        );
+        let transport = doc.transport().unwrap();
+        assert_eq!(transport.ruler_formats(), ["TIME", "BEATS"]);
+        assert!(!transport.secondary_ruler_enabled());
+        assert_eq!(transport.smpte_frame_rate(), 23.976);
+        let markers = doc.marker_state().unwrap();
+        assert!(!markers.snap_enabled);
+        assert!(poly_xml.contains("SoundObject Layer Group"));
+        assert!(poly_xml.contains("<defaultHeightIndex>3</defaultHeightIndex>"));
+        assert!(poly_xml.contains(r#"heightIndex="3""#));
+    }
+
+    #[test]
+    fn invalid_on_disk_project_defaults_warn_and_fall_back_safely() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("program-settings.json");
+        let base = serde_json::to_value(File {
+            version: 1,
+            defaults: Defaults::default(),
+        })
+        .unwrap();
+        for bad_project in [
+            serde_json::json!({ "layer_height_default": 9 }),
+            serde_json::json!({ "udo_style": "BOGUS" }),
+            serde_json::json!({ "unexpected_key": true }),
+        ] {
+            let mut file = base.clone();
+            file["defaults"]["project"] = bad_project.clone();
+            let raw = serde_json::to_vec(&file).unwrap();
+            fs::write(&path, &raw).unwrap();
+            let mut store = Store::open(Some(path.clone()));
+            assert!(
+                store.warning.is_some(),
+                "expected warning for {bad_project}"
+            );
+            assert_eq!(store.defaults, Defaults::default());
+            assert!(store.publish(&Defaults::default()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), raw);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn default_udo_style_is_modern_without_store(cx: &mut gpui_kit::TestAppContext) {
+        assert_eq!(
+            cx.read(default_udo_style),
+            blue_data::project::ProjectOpcodeStyle::Modern
+        );
     }
 }

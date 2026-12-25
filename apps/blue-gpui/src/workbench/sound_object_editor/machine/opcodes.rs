@@ -160,12 +160,14 @@ impl SoundObjectEditor {
                 let Some((state, document)) = inspector.state().zip(inspector.document(cx)) else {
                     return;
                 };
+                let default_udo_style = crate::settings::default_udo_style(cx);
                 let result = list_edit(
                     state,
                     action,
                     from.add_anchor(state),
                     document,
                     Some(&scope.binding.target),
+                    default_udo_style,
                 );
                 match result {
                     Ok(PreparedList { edit, select, cut }) => {

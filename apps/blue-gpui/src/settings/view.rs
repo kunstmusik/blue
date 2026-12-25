@@ -215,21 +215,7 @@ impl Settings {
                 .child(div().text_color(rgb(palette::MUTED)).child(
                     "Reads opcode manual pages when help is requested. When off, only generated information is shown.",
                 )),
-            Section::Project => panel
-                .child(text_field(
-                    "settings-author",
-                    "Default Author",
-                    &self.author,
-                    400.,
-                ))
-                .child(
-                    checkbox("settings-mixer", "Mixer Enabled", self.mixer).on_click(cx.listener(
-                        |this, value, _, cx| {
-                            this.mixer = *value;
-                            this.changed(cx);
-                        },
-                    )),
-                ),
+            Section::Project => self.project_panel(panel, cx),
             Section::Playback => panel
                 .child(
                     checkbox("settings-follow", "Follow Playback", self.follow).on_click(

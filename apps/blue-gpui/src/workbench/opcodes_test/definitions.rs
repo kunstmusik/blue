@@ -86,6 +86,37 @@ fn opcode_signature_and_code_apply_in_one_revision_and_reopen(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn default_udo_style_setting_applies_on_add(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{"version":1,"defaults":{"author":"","mixer":true,"follow":true,"realtime":{"sample_rate":"44100","ksmps":"64","channels":"2","use_zero_dbfs":true,"zero_dbfs":"1"},"disk":{"sample_rate":"44100","ksmps":"64","channels":"2","use_zero_dbfs":true,"zero_dbfs":"1"},"project":{"udo_style":"CLASSIC"}}}"#,
+    )
+    .unwrap();
+    cx.update(|cx| crate::settings::install_at(path.clone(), cx));
+
+    let before = w.state(cx).opcodes.len();
+    click(&mut v, "opcode-add");
+    let state = w.state(cx);
+    assert_eq!(state.opcodes.len(), before + 1);
+    assert_eq!(state.opcodes.last().unwrap().style, "CLASSIC");
+
+    std::fs::write(
+        &path,
+        r#"{"version":1,"defaults":{"author":"","mixer":true,"follow":true,"realtime":{"sample_rate":"44100","ksmps":"64","channels":"2","use_zero_dbfs":true,"zero_dbfs":"1"},"disk":{"sample_rate":"44100","ksmps":"64","channels":"2","use_zero_dbfs":true,"zero_dbfs":"1"},"project":{"udo_style":"MODERN"}}}"#,
+    )
+    .unwrap();
+    cx.update(|cx| crate::settings::install_at(path, cx));
+
+    click(&mut v, "opcode-add");
+    let state = w.state(cx);
+    assert_eq!(state.opcodes.len(), before + 2);
+    assert_eq!(state.opcodes.last().unwrap().style, "MODERN");
+}
+
+#[gpui::test]
 fn opcode_menu_copy_and_reorder_keep_the_selected_key_and_original(cx: &mut TestAppContext) {
     let (w, mut v) = Workspace::open(cx);
     let original = w.state(cx);

@@ -866,26 +866,134 @@ impl Layout<'_> {
     }
 
     fn available_track_id(&self, prefix: &str) -> Result<String, EditError> {
-        let mut occupied: HashSet<_> = self.project.mixer.score_associations().collect();
-        occupied.extend(
-            self.project
-                .assignment
-                .iter()
-                .map(|assignment| assignment.id.as_str()),
-        );
-        for group in &self.project.score.groups {
-            if let Group::Tracks { id, layers, .. } = group {
-                occupied.insert(id.as_str());
-                occupied.extend(layers.iter().filter_map(|layer| layer.id.as_deref()));
+        available_track_id_in(self.project, prefix)
+    }
+}
+
+fn available_track_id_in(project: &BlueData, prefix: &str) -> Result<String, EditError> {
+    let mut occupied: HashSet<_> = project.mixer.score_associations().collect();
+    occupied.extend(
+        project
+            .assignment
+            .iter()
+            .map(|assignment| assignment.id.as_str()),
+    );
+    for group in &project.score.groups {
+        if let Group::Tracks { id, layers, .. } = group {
+            occupied.insert(id.as_str());
+            occupied.extend(layers.iter().filter_map(|layer| layer.id.as_deref()));
+        }
+    }
+    for ordinal in 0..=occupied.len() {
+        let id = format!("{prefix}-{ordinal}");
+        if !occupied.contains(id.as_str()) {
+            return Ok(id);
+        }
+    }
+    Err(EditError::NodeIdentityExhausted)
+}
+
+impl ProjectDocument {
+    /// Validate and apply score, layer group, layer height, ruler, snap, and SMPTE defaults
+    /// to the active document atomically without adding a history entry.
+    /// Resets document edit authority and history after rebuilding identities.
+    pub fn apply_new_project_defaults(
+        &mut self,
+        defaults: &crate::project::NewProjectDefaults,
+    ) -> Result<(), EditError> {
+        use crate::project::DefaultLayerGroup;
+        if self.load_failed {
+            return Err(EditError::NoProject);
+        }
+        if defaults.layer_height_index > 8 {
+            return Err(EditError::InvalidLayerHeightIndex);
+        }
+        let mut candidate = self.current.as_ref().ok_or(EditError::NoProject)?.clone();
+        candidate
+            .score
+            .timing
+            .state
+            .apply_new_project_defaults(defaults)?;
+        let height = i64::from(defaults.layer_height_index);
+        match defaults.layer_group {
+            DefaultLayerGroup::Track => {
+                if let Some(Group::Tracks {
+                    height: h, layers, ..
+                }) = candidate.score.groups.first_mut()
+                {
+                    *h = height;
+                    for layer in layers {
+                        layer.height_index = height;
+                        layer.custom_height = None;
+                    }
+                } else {
+                    let id = available_track_id_in(&candidate, "blue-track-group")?;
+                    let row = available_track_id_in(&candidate, "blue-track")?;
+                    let name = "Track Layer Group".to_owned();
+                    if matches!(candidate.score.mute_solo_mode, MuteSoloMode::Audio) {
+                        let start = usize::from(!candidate.score.groups.is_empty());
+                        let following_groups = candidate.score.groups[start..].iter().filter_map(
+                            |group| match group {
+                                Group::Tracks { id, .. } => Some(id.as_str()),
+                                _ => None,
+                            },
+                        );
+                        let (group_index, source_index) = candidate
+                            .mixer
+                            .plan_track_group_channel(following_groups, &id, &row)?;
+                        let channel = authored_track_channel(&candidate, &row);
+                        candidate.mixer.insert_provisioned_track_channel(
+                            group_index,
+                            source_index,
+                            Some((name.clone(), Some(id.clone()))),
+                            channel,
+                        );
+                    }
+                    let group = Group::Tracks {
+                        name,
+                        id,
+                        height,
+                        layers: vec![SoundLayer::authored(Some(row), height)],
+                    };
+                    if candidate.score.groups.is_empty() {
+                        candidate.score.groups.push(group);
+                    } else {
+                        candidate.score.groups[0] = group;
+                    }
+                }
+            }
+            DefaultLayerGroup::SoundObject => {
+                if let Some(Group::Tracks { id, .. }) = candidate.score.groups.first() {
+                    let old_id = id.clone();
+                    candidate.mixer.remove_track_group_channel_list(&old_id);
+                }
+                let mut group = Score::authored_poly_group();
+                if let Group::Poly(object) = &mut group
+                    && let Content::Poly(poly) = &mut object.content
+                {
+                    poly.default_height_index = height;
+                    for layer in &mut poly.layers {
+                        layer.height_index = height;
+                        layer.custom_height = None;
+                    }
+                }
+                if candidate.score.groups.is_empty() {
+                    candidate.score.groups.push(group);
+                } else {
+                    candidate.score.groups[0] = group;
+                }
             }
         }
-        for ordinal in 0..=occupied.len() {
-            let id = format!("{prefix}-{ordinal}");
-            if !occupied.contains(id.as_str()) {
-                return Ok(id);
-            }
-        }
-        Err(EditError::NodeIdentityExhausted)
+        let identities = IdentityIndex::build(&candidate)?;
+        let document = crate::project::editing::document_id("new-project-defaults")?;
+        identities.debug_validate(&candidate);
+        self.current = Some(candidate);
+        self.identities = identities;
+        self.document = document;
+        self.history_state = Default::default();
+        self.next_redo = None;
+        self.revision = 0;
+        Ok(())
     }
 }
 
@@ -1052,4 +1160,374 @@ fn authored_track_channel(project: &BlueData, track_id: &str) -> Channel {
         "",
         track_id,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{DefaultLayerGroup, NewProjectDefaults};
+
+    const NEW_PROJECT_SEED: &str = r#"<blueData version="2.10.1">
+  <projectProperties>
+    <title>Untitled</title>
+    <sampleRate>44100</sampleRate>
+    <ksmps>64</ksmps>
+    <channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS>
+    <zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate>
+    <diskKsmps>64</diskKsmps>
+    <diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS>
+    <diskZeroDbFS>1</diskZeroDbFS>
+    <useAudioOut>true</useAudioOut>
+  </projectProperties>
+  <arrangement/>
+  <mixer panningEnabled="true" panLawDb="-3" panOffCenterBoost="false">
+    <enabled>false</enabled>
+    <enableMeters>true</enableMeters>
+    <meterProfile>peak-rms-mixing-plus-6</meterProfile>
+    <channelListGroups>
+      <channelList association="blue-track-group-0" listName="Track Layer Group">
+        <channel association="blue-track-0">
+          <name></name>
+          <outChannel>Master</outChannel>
+        </channel>
+      </channelList>
+    </channelListGroups>
+  </mixer>
+  <score trackLayerMuteSoloMode="audio">
+    <trackLayerGroup name="Track Layer Group" uniqueId="blue-track-group-0">
+      <tracks>
+        <track name="" uniqueId="blue-track-0"/>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+</blueData>"#;
+
+    fn seed_doc() -> ProjectDocument {
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(NEW_PROJECT_SEED, "seed.blue", "seed");
+        assert!(report.ok, "{:?}", report.diagnostics);
+        doc
+    }
+
+    #[test]
+    fn apply_new_project_defaults_track_round_trips_cleanly() {
+        let mut doc = seed_doc();
+        let defaults = NewProjectDefaults {
+            layer_group: DefaultLayerGroup::Track,
+            layer_height_index: 5,
+            primary_time_base: "BBT".into(),
+            secondary_ruler_enabled: true,
+            secondary_time_base: "SMPTE".into(),
+            snap_enabled: true,
+            snap_value: "SIXTEENTH".into(),
+            smpte_frame_rate: 29.97,
+            smpte_drop_frame: true,
+        };
+        doc.apply_new_project_defaults(&defaults).unwrap();
+        let xml = doc.project().unwrap().save_xml();
+
+        let mut reloaded = ProjectDocument::default();
+        let report = reloaded.load_xml(&xml, "reloaded.blue", "reloaded");
+        assert!(report.ok, "{:?}", report.diagnostics);
+        assert!(
+            report.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            report.diagnostics
+        );
+
+        let transport = reloaded.transport().unwrap();
+        assert_eq!(transport.ruler_formats(), ["BBT", "SMPTE"]);
+        assert!(transport.secondary_ruler_enabled());
+        assert_eq!(transport.smpte_frame_rate(), 29.97);
+        assert_eq!(transport.smpte_at(60.06).as_deref(), Some("00:01:00;02"));
+
+        let markers = reloaded.marker_state().unwrap();
+        assert!(markers.snap_enabled);
+        assert_eq!(markers.snap_value, "SIXTEENTH");
+
+        let project = reloaded.project().unwrap();
+        match &project.score.groups[0] {
+            Group::Tracks { height, layers, .. } => {
+                assert_eq!(*height, 5);
+                assert_eq!(layers[0].height_index, 5);
+                assert_eq!(layers[0].custom_height, None);
+            }
+            other => panic!("expected track group, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn apply_new_project_defaults_sound_object_cleans_mixer_and_round_trips() {
+        let mut doc = seed_doc();
+        let defaults = NewProjectDefaults {
+            layer_group: DefaultLayerGroup::SoundObject,
+            layer_height_index: 3,
+            primary_time_base: "TIME".into(),
+            secondary_ruler_enabled: false,
+            secondary_time_base: "BEATS".into(),
+            snap_enabled: false,
+            snap_value: "EIGHTH".into(),
+            smpte_frame_rate: 23.976,
+            smpte_drop_frame: false,
+        };
+        doc.apply_new_project_defaults(&defaults).unwrap();
+        let xml = doc.project().unwrap().save_xml();
+        assert!(!xml.contains("blue-track-group-0"));
+        assert!(!xml.contains("blue-track-0"));
+
+        let mut reloaded = ProjectDocument::default();
+        let report = reloaded.load_xml(&xml, "reloaded.blue", "reloaded");
+        assert!(report.ok, "{:?}", report.diagnostics);
+        assert!(
+            report.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            report.diagnostics
+        );
+
+        let project = reloaded.project().unwrap();
+        match &project.score.groups[0] {
+            Group::Poly(object) => {
+                assert_eq!(object.basic.name, "SoundObject Layer Group");
+                match &object.content {
+                    Content::Poly(poly) => {
+                        assert_eq!(poly.default_height_index, 3);
+                        assert_eq!(poly.layers[0].height_index, 3);
+                    }
+                    other => panic!("expected poly content, got {other:?}"),
+                }
+            }
+            other => panic!("expected poly group, got {other:?}"),
+        }
+        assert!(project.mixer.channel_lists("blue-track-group-0").is_empty());
+        assert!(project.mixer.sources.is_empty());
+        assert!(reloaded.transport().unwrap().smpte_frame_rate() == 23.976);
+    }
+
+    #[test]
+    fn apply_new_project_defaults_rejects_invalid_values_atomically() {
+        let mut doc = seed_doc();
+        let before = doc.project().unwrap().save_xml();
+        let base = NewProjectDefaults {
+            layer_group: DefaultLayerGroup::SoundObject,
+            layer_height_index: 4,
+            ..NewProjectDefaults::default()
+        };
+        let cases = [
+            (
+                NewProjectDefaults {
+                    layer_height_index: 9,
+                    ..base.clone()
+                },
+                EditError::InvalidLayerHeightIndex,
+            ),
+            (
+                NewProjectDefaults {
+                    primary_time_base: "BOGUS".into(),
+                    ..base.clone()
+                },
+                EditError::InvalidTimeDisplay,
+            ),
+            (
+                NewProjectDefaults {
+                    secondary_time_base: "BOGUS".into(),
+                    ..base.clone()
+                },
+                EditError::InvalidTimeDisplay,
+            ),
+            (
+                NewProjectDefaults {
+                    snap_value: "BOGUS".into(),
+                    ..base.clone()
+                },
+                EditError::UnknownSnapValue,
+            ),
+            (
+                NewProjectDefaults {
+                    smpte_frame_rate: 15.0,
+                    ..base.clone()
+                },
+                EditError::InvalidSmpteFormat,
+            ),
+            (
+                NewProjectDefaults {
+                    smpte_frame_rate: 24.0,
+                    smpte_drop_frame: true,
+                    ..base.clone()
+                },
+                EditError::InvalidSmpteFormat,
+            ),
+            (
+                NewProjectDefaults {
+                    smpte_frame_rate: 30.0,
+                    smpte_drop_frame: true,
+                    ..base.clone()
+                },
+                EditError::InvalidSmpteFormat,
+            ),
+        ];
+        for (invalid, expected) in cases {
+            assert_eq!(doc.apply_new_project_defaults(&invalid), Err(expected));
+            assert_eq!(doc.project().unwrap().save_xml(), before);
+        }
+        assert!(
+            EditError::InvalidLayerHeightIndex
+                .to_string()
+                .contains("0 and 8")
+        );
+    }
+
+    #[test]
+    fn apply_new_project_defaults_height_eight_and_59_94_drop_frame() {
+        let mut doc = seed_doc();
+        doc.apply_new_project_defaults(&NewProjectDefaults {
+            layer_group: DefaultLayerGroup::SoundObject,
+            layer_height_index: 8,
+            smpte_frame_rate: 59.94,
+            smpte_drop_frame: true,
+            ..NewProjectDefaults::default()
+        })
+        .unwrap();
+        let xml = doc.project().unwrap().save_xml();
+        let mut reloaded = ProjectDocument::default();
+        let report = reloaded.load_xml(&xml, "df5994.blue", "df5994");
+        assert!(
+            report.ok && report.diagnostics.is_empty(),
+            "{:?}",
+            report.diagnostics
+        );
+        let transport = reloaded.transport().unwrap();
+        assert_eq!(transport.smpte_frame_rate(), 59.94);
+        assert_eq!(transport.smpte_at(60.06).as_deref(), Some("00:01:00;04"));
+        match &reloaded.project().unwrap().score.groups[0] {
+            Group::Poly(object) => match &object.content {
+                Content::Poly(poly) => {
+                    assert_eq!(poly.default_height_index, 8);
+                    assert_eq!(poly.layers[0].height_index, 8);
+                }
+                other => panic!("expected poly content, got {other:?}"),
+            },
+            other => panic!("expected poly group, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn apply_new_project_defaults_shifts_remaining_mixer_groups_and_handles_empty_score() {
+        use crate::project::{ProjectOperation, StructureEdit};
+        let mut doc = seed_doc();
+        let add = doc.structure_patch(StructureEdit::AddGroup {
+            group_type: ScoreGroupType::Track,
+            index: 1,
+        });
+        doc.submit(ProjectOperation::Structure(add)).unwrap();
+        let second_group_id = match &doc.project().unwrap().score.groups[1] {
+            Group::Tracks { id, .. } => id.clone(),
+            other => panic!("expected second track group, got {other:?}"),
+        };
+        let prev_doc = doc.document_id().to_owned();
+        assert_eq!(doc.revision(), 1);
+
+        doc.apply_new_project_defaults(&NewProjectDefaults {
+            layer_group: DefaultLayerGroup::SoundObject,
+            layer_height_index: 2,
+            ..NewProjectDefaults::default()
+        })
+        .unwrap();
+        // Edit authority and history reset after rebuilding identities.
+        assert_ne!(doc.document_id(), prev_doc);
+        assert_eq!(doc.revision(), 0);
+
+        let xml = doc.project().unwrap().save_xml();
+        let mut reloaded = ProjectDocument::default();
+        let report = reloaded.load_xml(&xml, "shifted.blue", "shifted");
+        assert!(
+            report.ok && report.diagnostics.is_empty(),
+            "{:?}",
+            report.diagnostics
+        );
+        let project = reloaded.project().unwrap();
+        assert!(project.mixer.channel_lists("blue-track-group-0").is_empty());
+        assert_eq!(
+            project.mixer.channel_lists(&second_group_id),
+            vec![(0, 0..1)]
+        );
+
+        // Empty score.groups transitioning to Track inserts cleanly.
+        let mut empty_doc = seed_doc();
+        empty_doc
+            .apply_new_project_defaults(&NewProjectDefaults {
+                layer_group: DefaultLayerGroup::SoundObject,
+                ..NewProjectDefaults::default()
+            })
+            .unwrap();
+        empty_doc.current.as_mut().unwrap().score.groups.clear();
+        empty_doc
+            .apply_new_project_defaults(&NewProjectDefaults {
+                layer_group: DefaultLayerGroup::Track,
+                layer_height_index: 4,
+                ..NewProjectDefaults::default()
+            })
+            .unwrap();
+        let empty_xml = empty_doc.project().unwrap().save_xml();
+        let mut final_doc = ProjectDocument::default();
+        let report = final_doc.load_xml(&empty_xml, "empty.blue", "empty");
+        assert!(
+            report.ok && report.diagnostics.is_empty(),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(matches!(
+            final_doc.project().unwrap().score.groups.first(),
+            Some(Group::Tracks { height: 4, .. })
+        ));
+    }
+
+    #[test]
+    fn apply_new_project_defaults_rejects_load_failed_document() {
+        let mut doc = seed_doc();
+        let report = doc.load_xml("<broken", "broken.blue", "broken");
+        assert!(!report.ok);
+        assert_eq!(
+            doc.apply_new_project_defaults(&NewProjectDefaults::default()),
+            Err(EditError::NoProject)
+        );
+    }
+
+    #[test]
+    fn apply_new_project_defaults_switches_sound_object_back_to_track() {
+        let mut doc = seed_doc();
+        doc.apply_new_project_defaults(&NewProjectDefaults {
+            layer_group: DefaultLayerGroup::SoundObject,
+            layer_height_index: 2,
+            ..NewProjectDefaults::default()
+        })
+        .unwrap();
+        doc.apply_new_project_defaults(&NewProjectDefaults {
+            layer_group: DefaultLayerGroup::Track,
+            layer_height_index: 6,
+            ..NewProjectDefaults::default()
+        })
+        .unwrap();
+        let xml = doc.project().unwrap().save_xml();
+        let mut reloaded = ProjectDocument::default();
+        let report = reloaded.load_xml(&xml, "roundtrip.blue", "roundtrip");
+        assert!(
+            report.ok && report.diagnostics.is_empty(),
+            "{:?}",
+            report.diagnostics
+        );
+        let project = reloaded.project().unwrap();
+        match &project.score.groups[0] {
+            Group::Tracks {
+                id, height, layers, ..
+            } => {
+                assert_eq!(*height, 6);
+                assert_eq!(layers[0].height_index, 6);
+                assert_eq!(project.mixer.channel_lists(id).len(), 1);
+            }
+            other => panic!("expected track group, got {other:?}"),
+        }
+    }
 }

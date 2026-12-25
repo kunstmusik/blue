@@ -270,12 +270,14 @@ impl Workbench {
         let Some(doc) = panel.document(cx) else {
             return;
         };
+        let default_udo_style = crate::settings::default_udo_style(cx);
         let PreparedList { edit, select, cut } = match list_edit(
             state,
             action,
             from.add_anchor(state),
             doc,
             panel.instrument_target(),
+            default_udo_style,
         ) {
             Ok(prepared) => prepared,
             Err(reason) => {
@@ -465,6 +467,7 @@ pub(super) fn list_edit(
     add_anchor: Option<&str>,
     document: &blue_data::project::ProjectDocument,
     owner: Option<&str>,
+    default_udo_style: ProjectOpcodeStyle,
 ) -> Result<PreparedList, blue_data::project::EditError> {
     use blue_data::project::EditError::{InvalidProjectOpcodePosition, MissingProjectOpcodeTarget};
     let slot = |id: &str| {
@@ -501,7 +504,7 @@ pub(super) fn list_edit(
             };
             (
                 ProjectOpcodeEdit::Add {
-                    style: ProjectOpcodeStyle::Modern,
+                    style: default_udo_style,
                     after: add_anchor.map(str::to_owned),
                 },
                 Some(index),

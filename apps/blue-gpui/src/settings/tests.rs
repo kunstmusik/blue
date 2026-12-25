@@ -554,3 +554,75 @@ fn read_opcode_help_from_manual_defaults_on_persists_off_and_resets(cx: &mut Tes
             .contains("read_opcode_help_from_manual")
     );
 }
+
+#[gpui::test]
+fn project_defaults_controls_disabled_states_cancel_reset_and_apply(cx: &mut TestAppContext) {
+    use super::project::{
+        DefaultLayerGroup, DefaultUdoStyle, ProjectDefaults, SmpteFormatChoice, SnapValueChoice,
+        TimeBaseChoice,
+    };
+    crate::test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    let (mut view, settings) = open(cx);
+    view.simulate_resize(size(px(800.), px(1600.)));
+
+    let draft = |cx: &mut TestAppContext| cx.read(|cx| settings.read(cx).draft(cx).project);
+    assert_eq!(draft(cx), ProjectDefaults::default());
+
+    // Disabled selects ignore clicks when their toggles are off.
+    choose(&mut view, "settings-secondary-time-base", 1);
+    choose(&mut view, "settings-snap-value", 4);
+    assert_eq!(draft(cx), ProjectDefaults::default());
+
+    let edit = |view: &mut VisualTestContext| {
+        choose(view, "settings-layer-group", 1);
+        choose(view, "settings-layer-height", 4);
+        choose(view, "settings-udo-style", 0);
+        choose(view, "settings-primary-time-base", 1);
+        click(view, "settings-secondary-ruler-enabled");
+        choose(view, "settings-secondary-time-base", 6);
+        click(view, "settings-snap-enabled");
+        choose(view, "settings-snap-value", 3);
+        choose(view, "settings-smpte-format", 4);
+    };
+
+    edit(&mut view);
+    let expected = ProjectDefaults {
+        layer_group: DefaultLayerGroup::SoundObject,
+        layer_height_default: 4,
+        udo_style: DefaultUdoStyle::Classic,
+        primary_time_base: TimeBaseChoice::Bbt,
+        secondary_ruler_enabled: true,
+        secondary_time_base: TimeBaseChoice::Smpte,
+        snap_enabled: true,
+        snap_value: SnapValueChoice::Eighth,
+        smpte_format: SmpteFormatChoice::Fps29_97Df,
+    };
+    assert_eq!(draft(cx), expected);
+    assert_eq!(cx.read(current).project, ProjectDefaults::default());
+
+    // Cancel discards unsaved edits.
+    click(&mut view, "settings-cancel");
+    assert_eq!(draft(cx), ProjectDefaults::default());
+
+    // Apply persists edits across reload.
+    edit(&mut view);
+    click(&mut view, "settings-apply");
+    cx.read(|cx| assert_eq!(settings.read(cx).error, None));
+    cx.update(|cx| super::store::install_at(path.clone(), cx));
+    assert_eq!(cx.read(current).project, expected);
+
+    // Reset restores defaults and omits `project` on Apply.
+    click(&mut view, "settings-reset");
+    assert_eq!(draft(cx), ProjectDefaults::default());
+    click(&mut view, "settings-apply");
+    cx.read(|cx| assert_eq!(settings.read(cx).error, None));
+    assert_eq!(cx.read(current).project, ProjectDefaults::default());
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"project\"")
+    );
+}

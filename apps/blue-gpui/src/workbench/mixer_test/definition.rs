@@ -747,3 +747,38 @@ fn a_blue_menu_row_stages_in_the_effect_code_until_ok(cx: &mut TestAppContext) {
         format!("<INSTR_ID>{}", original.code)
     );
 }
+
+#[gpui::test]
+fn new_effect_respects_default_udo_style(cx: &mut TestAppContext) {
+    const BUS_POST: &str = "mixer-chain-1-post";
+    let (_dir, _shell, project, mut view) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let write_style = |style: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"version":1,"defaults":{{"author":"","mixer":true,"follow":true,"realtime":{{"sample_rate":"44100","ksmps":"64","channels":"2","use_zero_dbfs":true,"zero_dbfs":"1"}},"disk":{{"sample_rate":"44100","ksmps":"64","channels":"2","use_zero_dbfs":true,"zero_dbfs":"1"}},"project":{{"udo_style":"{style}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+
+    write_style("CLASSIC");
+    cx.update(|cx| crate::settings::install_at(path.clone(), cx));
+    open_new_effect(&mut view, BUS_POST);
+    click(&mut view, "effect-definition-tab-code");
+    assert!(view.debug_bounds("effect-definition-classic").is_none());
+    click(&mut view, OK);
+    assert!(view.debug_bounds(FIELDS).is_none());
+    let first_id = mixer(cx, &project).channels[1].post[0].id.clone();
+    assert!(!effect(cx, &project, &first_id).modern);
+
+    write_style("MODERN");
+    cx.update(|cx| crate::settings::install_at(path, cx));
+    open_new_effect(&mut view, BUS_POST);
+    click(&mut view, OK);
+    assert!(view.debug_bounds(FIELDS).is_none());
+    let second_id = mixer(cx, &project).channels[1].post[1].id.clone();
+    assert!(effect(cx, &project, &second_id).modern);
+}

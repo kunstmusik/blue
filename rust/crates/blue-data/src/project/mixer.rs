@@ -281,6 +281,17 @@ impl Mixer {
         Ok(name)
     }
 
+    pub(super) fn remove_track_group_channel_list(&mut self, group_id: &str) {
+        for (group_index, range) in self.channel_lists(group_id).into_iter().rev() {
+            let count = range.len();
+            self.sources.drain(range);
+            self.groups.remove(group_index);
+            for remaining in &mut self.groups[group_index..] {
+                remaining.end -= count;
+            }
+        }
+    }
+
     pub(super) fn unique_group_slot(&self, association: &str) -> Option<usize> {
         let mut found = None;
         for (index, group) in self.groups.iter().enumerate() {
