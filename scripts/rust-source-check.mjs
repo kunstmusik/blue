@@ -307,22 +307,23 @@ function verifyDesktop(work, source, engine, isolated) {
   });
   isolated.command('/bin/sh', [script], { BLUE_ENGINE_PATH: engine });
 
-  const app = join(source, 'apps/blue-gpui/target/Blue GPUI.app/Contents');
+  const app = join(source, 'apps/blue-gpui/target/Blue.app/Contents');
   const boundaryProblems = checkBundleContents(app);
   if (boundaryProblems.length) throw new Error(boundaryProblems.join('\n'));
   const target = join(source, 'apps/blue-gpui/target/debug');
   const plist = join(app, 'Info.plist');
   const plistValues = {
-    CFBundleIdentifier: 'org.blue.gpui',
-    CFBundleExecutable: 'blue-gpui',
+    CFBundleIdentifier: 'com.kunstmusik.blue',
+    CFBundleExecutable: 'blue',
     CFBundleIconFile: 'blue.icns',
+    CFBundleName: 'Blue',
   };
   for (const [key, expected] of Object.entries(plistValues)) {
     const value = isolated.output('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist]);
     if (value.trim() !== expected) throw new Error('Unexpected Info.plist value for ' + key);
   }
   for (const [actual, original, executable] of [
-    [join(app, 'MacOS/blue-gpui'), join(target, 'blue-gpui'), true],
+    [join(app, 'MacOS/blue'), join(target, 'blue'), true],
     [join(app, 'MacOS/blue-engine'), engine, true],
     [join(target, 'blue-engine'), engine, true],
     [join(app, 'Resources/blue.icns'), join(source, 'apps/blue-gpui/assets/blue.icns'), false],

@@ -5,6 +5,10 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+[[bin]]
+name = "blue"
+path = "src/main.rs"
+
 [features]
 zoom-probe = []
 physical-midi = ["blue-host/physical-midi"]

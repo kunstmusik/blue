@@ -1,6 +1,6 @@
-# Blue GPUI workbench
+# Blue desktop workbench
 
-Use Blue GPUI to create and edit Blue projects, work on standalone Csound text,
+Use Blue to create and edit Blue projects, work on standalone Csound text,
 and play either through Blue Engine.
 See the [desktop workbench specification](../../openspec/specs/desktop-workbench/spec.md)
 and [Rust data library](../../rust/README.md) for supported behavior.
@@ -81,7 +81,7 @@ points, from 50% to 300%. Actual Size returns to 100%.
 
 App zoom leaves project data, local magnification and undo history alone.
 
-Blue stores the percentage separately from Electron in `blue-gpui/zoom-percent`
+Blue stores the percentage in `Blue/zoom-percent`
 under the user's configuration directory. On macOS this is
 `~/Library/Application Support`, on Windows `%APPDATA%` and elsewhere
 `$XDG_CONFIG_HOME` or `~/.config`. Missing or invalid values start at 100%.
@@ -105,8 +105,8 @@ Cancelling the picker or choosing an unreadable file leaves the screen open.
 It shows up to ten distinct project paths, newest first. Move over a row and
 choose **×** to remove it from the list. The file stays on disk. Read-only
 previews, Csound files and unnamed projects stay out of this list.
-The desktop stores paths in `blue-gpui/recent-projects` in the same
-configuration directory as [app zoom](#app-zoom). Electron has its own list.
+The desktop stores paths in `Blue/recent-projects` in the same
+configuration directory as [app zoom](#app-zoom).
 
 **New Project** starts **Untitled** with one blank Track and an empty arrangement.
 Use **Orchestra** to add an instrument and **Manage** on the score ruler to
@@ -140,8 +140,8 @@ If a saved file has changed outside Blue, use Save As to keep a separate copy.
 ## Edit Csound text
 
 **File → Open Example Project** copies the bundled examples (including
-`pieces` and `THIRD_PARTY_NOTICES.md`) into `blue-gpui/examples` inside your
-configuration directory (separate from Electron's library) on first use, tracks
+`pieces` and `THIRD_PARTY_NOTICES.md`) into `Blue/examples` inside your
+configuration directory on first use, tracks
 the copied hashes in `examples-record.json`, and opens the system file selector
 in that folder. When a newer Blue ships different bundled examples, Blue offers
 **Update Examples** or **Keep Current**; updates never overwrite your edited
@@ -376,7 +376,7 @@ start with the defaults next time. This keeps your current edits and app zoom.
 
 Editable projects, read-only previews and standalone sources use separate
 `workbench-project.json`, `workbench-preview.json` and `workbench-source.json`
-preferences in the same `blue-gpui` directory as [app zoom](#app-zoom).
+preferences in the same `Blue` directory as [app zoom](#app-zoom).
 The layout stays outside the `.blue` file and its undo history. If a preference
 is unreadable or incompatible, Blue opens the default layout.
 
@@ -1432,7 +1432,7 @@ A full install builds the library helper. A standalone export can instead set
 `rust/target/libraries` directory containing the helper and its license tree.
 The bundle uses a separately installed Node runtime.
 The script stages the engine beside the debug binary and inside
-`target/Blue GPUI.app`. The bundle uses [Blue’s local icon](assets/blue.icns) and stages [licenses and notices](notices.sh). Check the finished bundle with `sh notices.sh check "target/Blue GPUI.app/Contents/Resources/licenses"`. Follow the [distribution checklist](../../LICENSING.md#rust-dependency-and-bundle-review) before distributing binaries. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
+`target/Blue.app`. The bundle uses [Blue’s local icon](assets/blue.icns) and stages [licenses and notices](notices.sh). Check the finished bundle with `sh notices.sh check "target/Blue.app/Contents/Resources/licenses"`. Follow the [distribution checklist](../../LICENSING.md#rust-dependency-and-bundle-review) before distributing binaries. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
 
 The script uses `BLUE_ENGINE_PATH`, the current worktree's
 engine build or the main checkout's build. Rebuild after changing either
@@ -1440,9 +1440,9 @@ binary. The script leaves the bundle unsigned. For local ad hoc signing
 and launch, run the following from this directory.
 
 ```sh
-codesign --force --sign - "target/Blue GPUI.app/Contents/MacOS/blue-engine"
-codesign --force --sign - "target/Blue GPUI.app"
-open "target/Blue GPUI.app"
+codesign --force --sign - "target/Blue.app/Contents/MacOS/blue-engine"
+codesign --force --sign - "target/Blue.app"
+open "target/Blue.app"
 ```
 
 ## Checks

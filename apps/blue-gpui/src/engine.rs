@@ -129,10 +129,7 @@ struct Performance {
 
 impl Performance {
     fn command(engine: &Path, text: &str, cwd: Option<&Path>) -> io::Result<(Command, TempPath)> {
-        let mut file = Builder::new()
-            .prefix("blue-gpui-")
-            .suffix(".csd")
-            .tempfile()?;
+        let mut file = Builder::new().prefix("blue-").suffix(".csd").tempfile()?;
         file.write_all(text.as_bytes())?;
         let snapshot = file.into_temp_path();
         let mut command = Command::new(engine);

@@ -1499,11 +1499,9 @@ mod tests {
     #[test]
     fn app_bundle_detection_matches_macos_bundle_layout() {
         assert!(in_app_bundle(Path::new(
-            "/Applications/Blue.app/Contents/MacOS/blue-gpui"
+            "/Applications/Blue.app/Contents/MacOS/blue"
         )));
-        assert!(!in_app_bundle(Path::new(
-            "/tmp/blue3/target/debug/blue-gpui"
-        )));
+        assert!(!in_app_bundle(Path::new("/tmp/blue3/target/debug/blue")));
     }
 
     #[test]
@@ -1594,7 +1592,7 @@ mod tests {
         let cargo_examples = target_debug.join("examples");
         fs::create_dir_all(&cargo_examples).unwrap();
         fs::write(cargo_examples.join("phase104_executor_probe"), b"bin").unwrap();
-        let exe = target_debug.join("blue-gpui");
+        let exe = target_debug.join("blue");
 
         let fallback = dir.path().join("repo").join("examples");
         fs::create_dir_all(&fallback).unwrap();
@@ -1611,5 +1609,18 @@ mod tests {
             bundled_root_from(Some(&exe), Some(fallback)),
             Some(cargo_examples)
         );
+    }
+
+    #[test]
+    fn default_locations_use_blue_config_dir() {
+        if config_dir().is_some() {
+            let locations = default_locations().unwrap();
+            assert!(locations.library.ends_with(Path::new("Blue/examples")));
+            assert!(
+                locations
+                    .record
+                    .ends_with(Path::new("Blue/examples-record.json"))
+            );
+        }
     }
 }

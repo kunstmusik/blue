@@ -109,7 +109,7 @@ test('a build-only Node dependency fails even without a shipped script', (t) => 
 test('packaged app Contents must not contain any JavaScript or Node artifacts', (t) => {
   const { root, write } = sourceFixture(t);
   const contents = join(root, 'Contents');
-  write('Contents/MacOS/blue-gpui');
+  write('Contents/MacOS/blue');
   write('Contents/MacOS/blue-engine');
   write('Contents/Resources/licenses/bundled-dependencies.json');
   assert.deepEqual(checkBundleContents(contents), []);

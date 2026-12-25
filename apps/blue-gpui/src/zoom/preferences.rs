@@ -48,7 +48,7 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".config")))?;
-    root.is_absolute().then(|| root.join("blue-gpui"))
+    root.is_absolute().then(|| root.join("Blue"))
 }
 
 fn replace(path: &Path, level: Level) -> io::Result<()> {
@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn hundred_save_and_reopen_cycles() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("blue-gpui/zoom-percent");
+        let path = dir.path().join("Blue/zoom-percent");
         let (mut prefs, mut current) = Preferences::at(path.clone());
         assert_eq!(current, Level::default());
         for i in 0..100 {
@@ -216,6 +216,13 @@ mod tests {
             drop(prefs);
             (prefs, current) = Preferences::at(path.clone());
             assert_eq!(current, next);
+        }
+    }
+
+    #[test]
+    fn config_dir_uses_blue_folder_name() {
+        if let Some(dir) = config_dir() {
+            assert_eq!(dir.file_name(), Some(std::ffi::OsStr::new("Blue")));
         }
     }
 }

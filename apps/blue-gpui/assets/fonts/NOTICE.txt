@@ -2,7 +2,7 @@ Roboto 2.137
 Copyright 2011 Google Inc. All Rights Reserved.
 
 These unmodified TrueType fonts are licensed under the Apache License,
-Version 2.0. The Blue GPUI application bundle includes Apache-2.0.txt.
+Version 2.0. The Blue application bundle includes Apache-2.0.txt.
 The repository copy is LICENSES/Apache-2.0.txt.
 
 Source

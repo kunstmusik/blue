@@ -80,6 +80,7 @@ fn negotiates_lists_and_returns_a_read_only_summary() {
     ));
     assert_eq!(init["id"], "setup");
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init["result"]["serverInfo"]["name"], "Blue");
     assert_eq!(
         init["result"]["capabilities"],
         json!({"resources": {}, "tools": {}})

@@ -160,7 +160,6 @@ impl Render for About {
                             .mt(unit(4.))
                             .flex()
                             .gap(unit(12.))
-                            .child(runtime_column("Interface", "GPUI"))
                             .child(runtime_column("Platform", platform()))
                             .child(runtime_column("Architecture", std::env::consts::ARCH)),
                     )),

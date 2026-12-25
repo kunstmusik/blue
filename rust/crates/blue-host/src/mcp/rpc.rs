@@ -240,7 +240,7 @@ fn initialize(params: &Map<String, Value>) -> Option<(Value, String)> {
     let result = json!({
         "protocolVersion": version,
         "capabilities": {"resources": {}, "tools": {}},
-        "serverInfo": {"name": "blue-gpui", "version": env!("CARGO_PKG_VERSION")}
+        "serverInfo": {"name": "Blue", "version": env!("CARGO_PKG_VERSION")}
     });
     Some((result, name.to_owned()))
 }
