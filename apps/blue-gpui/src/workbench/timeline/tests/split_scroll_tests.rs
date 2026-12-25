@@ -138,7 +138,7 @@ fn split_divider_drags_clamps_cancels_and_responds_to_keyboard(cx: &mut TestAppC
         view.update(|window, cx| timeline.read(cx).split.width_px(window))
     };
     let baseline = width(&mut view);
-    assert!((baseline - 206.).abs() <= 1.);
+    assert!((baseline - 200.).abs() <= 1.);
 
     // Drag right and press Escape to cancel back to baseline.
     let mods = Modifiers::default();
@@ -162,7 +162,7 @@ fn split_divider_drags_clamps_cancels_and_responds_to_keyboard(cx: &mut TestAppC
     assert!((after_drag - (baseline + 40.)).abs() <= 1.);
     let ruler_left = view.debug_bounds("timeline-ruler").unwrap().left();
     let layer_right = view.debug_bounds("timeline-layer-0-0").unwrap().right();
-    assert!((ruler_left - layer_right - px(6.)).abs() <= px(1.));
+    assert!((ruler_left - layer_right - px(12.)).abs() <= px(1.));
 
     // Keyboard resizing on the focused divider.
     view.simulate_keystrokes("right");
@@ -178,7 +178,7 @@ fn split_divider_drags_clamps_cancels_and_responds_to_keyboard(cx: &mut TestAppC
     view.run_until_parked();
     let max_width = width(&mut view);
     let scroll_width = cx.read(|cx| timeline.read(cx).scroll.bounds().size.width);
-    assert!(max_width > 206.);
+    assert!(max_width > 200.);
     assert!(scroll_width >= px(199.));
 
     // Split resizing is view-only and never dirties project history.
@@ -242,4 +242,191 @@ fn timeline_zoom_while_scrolled_preserves_left_header_position(cx: &mut TestAppC
         (beat_after - beat_before).abs() <= 0.1,
         "beat_before={beat_before}, beat_after={beat_after}"
     );
+}
+
+#[gpui::test]
+fn divider_settles_layer_name_without_starting_a_resize(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, TARGETS);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let layer_name = |cx: &gpui::App| {
+        project.read(cx).document().unwrap().keyed_score_timeline()[0].layers[0]
+            .name
+            .clone()
+    };
+    let original = cx.read(layer_name);
+    double_click(&mut view, "timeline-layer-name-0-0");
+    view.simulate_input("Bass");
+    let start = view.debug_bounds("score-split-divider").unwrap().center();
+    let end = start + point(px(50.), px(0.));
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, Left, mods);
+    view.simulate_mouse_move(end, Left, mods);
+    view.simulate_mouse_up(end, Left, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(layer_name), "Bass");
+    assert_eq!(cx.read(|cx| timeline.read(cx).split_width()), 200.);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(layer_name), original);
+}
+
+#[gpui::test]
+fn narrow_track_header_exposes_both_pages_inside_the_row(cx: &mut TestAppContext) {
+    let start = TARGETS.find("<score").unwrap();
+    let end = TARGETS.rfind("</score>").unwrap() + "</score>".len();
+    let xml = format!(
+        r#"{}<score><trackLayerGroup uniqueId="tracks"><tracks>
+        <track name="One" uniqueId="one"></track>
+        </tracks></trackLayerGroup></score>{}"#,
+        &TARGETS[..start],
+        &TARGETS[end..]
+    );
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    view.update(|_, cx| timeline.update(cx, |t, cx| t.set_split_width(80., cx)));
+    view.run_until_parked();
+    let row = view.debug_bounds("timeline-layer-0-0").unwrap();
+    let check = |view: &mut VisualTestContext, id: &'static str| {
+        let control = view
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(
+            control.left() >= row.left() && control.right() <= row.right(),
+            "{id}"
+        );
+        assert!(control.size.width >= px(12.), "{id}");
+    };
+    for id in [
+        "timeline-use-tempo",
+        "timeline-tempo-expand",
+        "timeline-layer-name-0-0",
+        "timeline-mute-0-0",
+        "timeline-solo-0-0",
+        "timeline-more-0-0",
+    ] {
+        check(&mut view, id);
+    }
+    click(&mut view, "timeline-more-0-0");
+    for id in [
+        "timeline-instrument-0-0",
+        "timeline-color-0-0",
+        "timeline-automation-0-0",
+        "timeline-more-0-0",
+    ] {
+        check(&mut view, id);
+    }
+    click(&mut view, "timeline-color-0-0");
+    assert!(view.debug_bounds("color-picker-hex").is_some());
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    click(&mut view, "timeline-more-0-0");
+    check(&mut view, "timeline-layer-name-0-0");
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn manual_horizontal_scroll_suspends_only_the_active_score_run(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &tall_score_xml());
+    let timeline = magnified(&shell, &mut view);
+    let player = cx.read(|cx| timeline.read(cx).player.clone());
+    let saved = cx.read(crate::settings::follow_preferences);
+    let follows = |cx: &gpui::App| timeline.read(cx).follow_playhead;
+    for ruler in [false, true] {
+        view.update(|_, cx| {
+            let seconds = project.read(cx).transport().unwrap().seconds_at(10.);
+            player.update(cx, |p, cx| {
+                p.set_test_pass(seconds);
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+        assert!(cx.read(follows));
+        let bounds = cx.read(|cx| timeline.read(cx).scroll.bounds());
+        assert!(cx.read(|cx| timeline.read(cx).scroll.offset().x < px(0.)));
+        view.simulate_event(gpui::ScrollEvent {
+            position: bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            ..Default::default()
+        });
+        view.run_until_parked();
+        assert!(cx.read(follows));
+        let position = if ruler {
+            point(
+                bounds.center().x,
+                view.debug_bounds("timeline-ruler").unwrap().center().y,
+            )
+        } else {
+            bounds.center()
+        };
+        view.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(200.), px(0.))),
+            ..Default::default()
+        });
+        view.run_until_parked();
+        assert!(!cx.read(follows));
+        assert_eq!(cx.read(crate::settings::follow_preferences), saved);
+    }
+}
+
+#[gpui::test]
+fn ruler_drag_and_marker_navigation_suspend_follow_until_next_run(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &marker_fixture());
+    let timeline = magnified(&shell, &mut view);
+    let (player, scroll) = cx.read(|cx| {
+        let t = timeline.read(cx);
+        (t.player.clone(), t.scroll.clone())
+    });
+    let saved = cx.read(crate::settings::follow_preferences);
+    let follows = |cx: &gpui::App| timeline.read(cx).follow_playhead;
+    for action in ["blue-next", "blue-previous", "blue-rewind", "drag"] {
+        view.update(|_, cx| {
+            let seconds = project.read(cx).transport().unwrap().seconds_at(10.);
+            player.update(cx, |p, cx| {
+                p.set_test_pass(seconds);
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+        assert!(cx.read(follows));
+        if action == "drag" {
+            let mods = Modifiers::default();
+            let bounds = scroll.bounds();
+            let y = view.debug_bounds("timeline-ruler").unwrap().center().y;
+            let anchor = point(bounds.center().x, y);
+            let edge = point(bounds.left() + px(4.), y);
+            let before = scroll.offset().x;
+            view.simulate_mouse_move(anchor, None, mods);
+            view.simulate_mouse_down(anchor, Left, mods);
+            view.simulate_mouse_move(edge, Left, mods);
+            view.run_until_parked();
+            assert!(!cx.read(follows));
+            view.executor()
+                .advance_clock(std::time::Duration::from_millis(32));
+            view.run_until_parked();
+            assert!(scroll.offset().x > before);
+            view.simulate_mouse_up(edge, Left, mods);
+            view.run_until_parked();
+        } else {
+            click(&mut view, action);
+            assert!(
+                scroll
+                    .bounds()
+                    .contains(&view.debug_bounds("timeline-start").unwrap().center()),
+                "{action}"
+            );
+        }
+        assert!(!cx.read(follows), "{action}");
+        let after = scroll.offset().x;
+        view.update(|_, cx| {
+            player.update(cx, |p, cx| {
+                p.set_test_elapsed(Some(20.));
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+        assert_eq!(scroll.offset().x, after, "{action}");
+        assert_eq!(cx.read(crate::settings::follow_preferences), saved);
+    }
 }

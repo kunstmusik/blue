@@ -922,7 +922,7 @@ fn score_split_width_persists_across_sessions_ignores_cancel_and_resets(cx: &mut
         view.update(|_, cx| timeline.read(cx).split_width())
     };
     let baseline = width(&mut view, &timeline);
-    assert!((baseline - 206.).abs() <= 1.);
+    assert!((baseline - 200.).abs() <= 1.);
 
     let divider = view.debug_bounds("score-split-divider").unwrap();
     let start_pos = divider.center();
@@ -1021,7 +1021,7 @@ fn invalid_score_header_width_is_rejected_atomically(cx: &mut TestAppContext) {
         assert!(cx.read(|cx| bogus.prepare(shell.read(cx), cx).is_none()));
     }
 
-    // Legacy JSON without score_header_width still loads and defaults to 206.
+    // Legacy JSON without score_header_width still loads and defaults to 200.
     let mut legacy = serde_json::to_value(&before).unwrap();
     legacy.as_object_mut().unwrap().remove("score_header_width");
     let decoded: Layout = serde_json::from_value(legacy).unwrap();
@@ -1037,6 +1037,6 @@ fn invalid_score_header_width_is_rejected_atomically(cx: &mut TestAppContext) {
     view.run_until_parked();
     cx.read(|cx| {
         let timeline = reopened.read(cx).timeline.clone().unwrap();
-        assert!((timeline.read(cx).split_width() - 206.).abs() <= 1.);
+        assert!((timeline.read(cx).split_width() - 200.).abs() <= 1.);
     });
 }

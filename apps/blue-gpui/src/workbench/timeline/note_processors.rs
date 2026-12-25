@@ -256,11 +256,12 @@ impl Timeline {
         &self,
         layer: &TimelineLayer,
         editable: bool,
+        compact: bool,
         cx: &Context<Self>,
     ) -> Div {
         let id = layer.key.to_opaque_id();
         div()
-            .w(unit(24.))
+            .w(unit(if compact { 20. } else { 24. }))
             .flex_none()
             .children(self.processor_control(
                 format!("layer-note-processors-{id}"),

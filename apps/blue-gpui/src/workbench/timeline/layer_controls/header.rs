@@ -1,7 +1,9 @@
 //! Timeline header presentation and button dispatch.
 use super::*;
 use blue_data::project::LayerMuteSoloAuthority;
-use gpui_kit::component::{button::ButtonCustomVariant, input::Input, popover::Popover};
+use gpui_kit::component::{
+    Icon, IconName, button::ButtonCustomVariant, input::Input, popover::Popover,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::workbench::timeline) struct LayerPosition(
@@ -80,7 +82,11 @@ impl Timeline {
         } else {
             layer.name.clone()
         };
-        let compact = axis.header < crate::style::rem_value(130.);
+        // A minimum-height row has room for one line. Page the controls instead
+        // of clipping them or stealing space from the lane below.
+        let compact = axis.header < crate::style::rem_value(160.);
+        let paged = compact && !matches!(context, LayerContext::Pattern);
+        let more = paged && self.layer_more.as_ref() == Some(&layer.key);
         let controls = LayerControls {
             position,
             layer,
@@ -155,28 +161,43 @@ impl Timeline {
                 div()
                     .flex()
                     .items_start()
-                    .gap(unit(1.))
-                    .pl(unit(if compact { 6. } else { 8. }))
-                    .pr(unit(4.))
+                    .when(!more, |el| {
+                        el.gap(unit(1.))
+                            .pl(unit(if compact { 3. } else { 8. }))
+                            .pr(unit(if compact { 2. } else { 4. }))
+                            .child(name_label)
+                    })
                     .pt(unit(2.))
-                    .child(name_label)
-                    .when_some(
-                        // Stays while text is unapplied; its menu says what can run.
-                        self.layer_identity(layer, cx).filter(|scope| {
-                            matches!(context, LayerContext::Track) && scope.path.is_empty()
-                        }),
-                        |el, scope| {
-                            let width = if compact { 16. } else { 20. };
-                            el.child(self.instrument_control(position, layer, &scope, width, cx))
-                        },
-                    )
-                    .child(self.layer_color(&controls, cx))
-                    .children([
-                        self.layer_toggle(&controls, LayerToggle::Mute, cx),
-                        self.layer_toggle(&controls, LayerToggle::Solo, cx),
-                    ])
-                    .when(!matches!(context, LayerContext::Pattern), |el| {
-                        el.child(self.layer_processor_control(layer, scope.is_some(), cx))
+                    .when(!paged || more, |el| {
+                        el.when_some(
+                            // Stays while text is unapplied. Its menu says what can run.
+                            self.layer_identity(layer, cx).filter(|scope| {
+                                matches!(context, LayerContext::Track) && scope.path.is_empty()
+                            }),
+                            |el, scope| {
+                                let width = if compact { 14. } else { 20. };
+                                el.child(
+                                    self.instrument_control(position, layer, &scope, width, cx),
+                                )
+                            },
+                        )
+                        .child(self.layer_color(&controls, cx))
+                    })
+                    .when(!more, |el| {
+                        el.children([
+                            self.layer_toggle(&controls, LayerToggle::Mute, cx),
+                            self.layer_toggle(&controls, LayerToggle::Solo, cx),
+                        ])
+                    })
+                    .when(
+                        (!paged || more) && !matches!(context, LayerContext::Pattern),
+                        |el| {
+                            el.child(self.layer_processor_control(
+                                layer,
+                                scope.is_some(),
+                                compact,
+                                cx,
+                            ))
                             .children(self.automation_button(
                                 position,
                                 layer,
@@ -184,6 +205,32 @@ impl Timeline {
                                 compact,
                                 cx,
                             ))
+                        },
+                    )
+                    .when(paged, |el| {
+                        // At 80 points the secondary page fits Track (16), color
+                        // (14), processors (20), automation (16) and return (14).
+                        let key = layer.key.clone();
+                        let (label, icon) = if more {
+                            ("Show layer name, mute and solo", IconName::ChevronLeft)
+                        } else {
+                            ("More layer controls", IconName::ChevronRight)
+                        };
+                        el.when(more, |el| el.child(div().flex_1().min_w_0()))
+                            .child(
+                                header_button("layer-more", 14.)
+                                    .debug_selector(move || position.selector("more"))
+                                    .accessibility_label(label)
+                                    .tooltip(label)
+                                    .child(Icon::new(icon).size(unit(12.)))
+                                    .on_click(cx.listener(move |timeline, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if timeline.prepare_layer_input(window, cx) {
+                                            timeline.layer_more = (!more).then(|| key.clone());
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
                     }),
             )
             .when(
@@ -357,7 +404,7 @@ impl Timeline {
         div()
             .debug_selector(move || position.selector("color"))
             .flex_none()
-            .mr(unit(2.))
+            .when(!compact, |el| el.mr(unit(2.)))
             .rounded(unit(3.))
             .bg(rgb(color))
             .border_1()

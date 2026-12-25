@@ -1,4 +1,4 @@
-//! Match the two fixed-width cards in Electron's ToolbarDisplays.
+//! Match the two content-sized cards in Electron's ToolbarDisplays.
 use super::{Layout, PlayheadClock, details, format};
 use crate::style::{palette, unit};
 use blue_data::project::{RenderRange, Transport};
@@ -96,9 +96,27 @@ fn render_cards(
     div()
         .id("transport-time")
         .flex()
-        .flex_none()
+        // In a single row flex leaves room for the controls. In a column
+        // the main axis is vertical, so cap the readouts horizontally.
+        .min_w_0()
+        .when(!layout.single_row(), |row| {
+            row.flex_none().max_w(unit(
+                (layout.width - 2. * layout.horizontal_padding()).max(0.),
+            ))
+        })
         .gap(unit(12.))
         .when_some(tip, |el, tip| {
+            // In a constrained row expose exactly the displayed units. Appending
+            // the precise beat coordinates here would duplicate the labels and
+            // push the tooltip outside the viewport at high zoom.
+            let tip = if layout.width < 580. {
+                format!(
+                    "Play  {}\n{}\nStart  {}\nEnd  {}\nLength  {}",
+                    playhead[0], playhead[1], selection[0], selection[1], selection[2]
+                )
+            } else {
+                tip
+            };
             el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         })
         .child(
@@ -135,7 +153,6 @@ fn card(layout: Layout, label: &'static str, min_width: f32, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .flex_none()
         .min_w(unit(min_width))
         .h(unit(layout.card_height()))
         .rounded(unit(12.))
@@ -186,8 +203,12 @@ fn values<const N: usize>(
             div()
                 .debug_selector(move || selectors[index].into())
                 .flex_grow(1.)
-                .flex_shrink_0()
+                // Preserve the ticking seconds and frames when space runs
+                // out. The card label and tooltip keep the entire value.
+                .min_w_0()
+                .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis_start()
                 .text_right()
                 .when(N == 2 && index == 0, |el| {
                     el.font_weight(FontWeight::MEDIUM)

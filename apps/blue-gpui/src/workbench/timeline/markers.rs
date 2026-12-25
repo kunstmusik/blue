@@ -335,6 +335,7 @@ impl Timeline {
             }
             MarkerDrag::Move(_) => {}
             MarkerDrag::Position => {
+                self.suspend_follow_for_navigation(cx);
                 if let Some(t) = self.project.read(cx).transport() {
                     let range = blue_data::project::RenderRange {
                         start: beat,

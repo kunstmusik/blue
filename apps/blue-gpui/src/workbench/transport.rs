@@ -457,11 +457,14 @@ impl Workbench {
                 label
             }
         };
-        self.project_command(
+        if self.apply_project_command(
             Command::Operation(Box::new(ProjectOperation::Transport(patch)), label),
             window,
             cx,
-        );
+        ) && matches!(cue, Cue::Previous | Cue::Next)
+        {
+            self.reveal_start(cx);
+        }
     }
 
     fn cue_button(&self, cue: Cue, project: Option<&ProjectEditor>, cx: &Context<Self>) -> Div {

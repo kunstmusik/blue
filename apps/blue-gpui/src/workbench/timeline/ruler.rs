@@ -311,6 +311,7 @@ impl Timeline {
                     let Some(anchor) = s.hit(axis, e.position.x, e.modifiers.shift, w, cx) else {
                         return;
                     };
+                    s.suspend_follow_for_navigation(cx);
                     w.focus(&s.focus, cx);
                     let base = s.project.read(cx).transport().unwrap().patch.clone();
                     s.gesture = Some(Gesture {

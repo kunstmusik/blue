@@ -1289,12 +1289,14 @@ fn clicking_a_timeline_target_settles_a_marker_rename_before_the_next_gesture(
         ("Prelude", "empty row"),
         ("Verse", "flag"),
         ("Intro", "ruler"),
+        ("Coda", "divider"),
     ] {
         let before = cx.read(state);
         type_marker_name(&mut view, name);
         let position = match target {
             "empty row" => marker_point(&mut view, 500.),
             "flag" => view.debug_bounds("timeline-marker-1").unwrap().center(),
+            "divider" => view.debug_bounds("score-split-divider").unwrap().center(),
             _ => ruler_point(&mut view, 450.),
         };
         view.simulate_click(position, Modifiers::default());

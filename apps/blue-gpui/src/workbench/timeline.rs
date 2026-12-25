@@ -352,12 +352,13 @@ pub(super) struct Timeline {
     structure_popup: Option<structure::OpenMenu>,
     manager: Option<manager::OpenManager>,
     layer_activity: Option<LayerActivity>,
+    layer_more: Option<LayerKey>,
     automation: AutomationUi,
     curves: CurveDisplay,
     multi: MultiLine,
     paste_point: Option<PastePoint>,
     last_start: Option<f64>,
-    reveal_zero: bool,
+    reveal_range_start: bool,
     focus: FocusHandle,
 }
 
@@ -544,12 +545,13 @@ impl Timeline {
             structure_popup: None,
             manager: None,
             layer_activity: None,
+            layer_more: None,
             automation,
             curves,
             multi: MultiLine::default(),
             paste_point: None,
             last_start: None,
-            reveal_zero: false,
+            reveal_range_start: false,
             focus: cx.focus_handle(),
             project,
             groups,
@@ -641,9 +643,16 @@ impl Timeline {
         self.placement_focus.clone()
     }
 
+    fn suspend_follow_for_navigation(&mut self, cx: &mut Context<Self>) {
+        if self.follow_session.is_some() {
+            self.set_follow_playhead(false, cx);
+        }
+    }
+
     pub(super) fn reveal_start(&mut self, cx: &mut Context<Self>) {
         if self.path.is_empty() {
-            self.reveal_zero = true;
+            self.suspend_follow_for_navigation(cx);
+            self.reveal_range_start = true;
             cx.notify();
         }
     }
@@ -658,7 +667,7 @@ impl Timeline {
         self.curves.editor.reset();
         self.reset_multi_line(cx);
         self.structure_generation += 1;
-        self.reveal_zero = false;
+        self.reveal_range_start = false;
         self.paste_point = None;
         if let Some(location) = location {
             self.path.push(location);
@@ -672,7 +681,7 @@ impl Timeline {
         cx.notify();
     }
 
-    fn sync_scrolls(&self) {
+    fn sync_scrolls(&self) -> bool {
         let prev = self.synced_scroll.get();
         let main = self.scroll.offset();
         let left_y = self.left_scroll.offset().y;
@@ -702,6 +711,7 @@ impl Timeline {
             self.header_scroll.set_offset(point(x, px(0.)));
         }
         self.synced_scroll.set(target);
+        x != prev.x
     }
 
     fn header_width(&self, window: &Window) -> f32 {
@@ -1381,7 +1391,11 @@ impl Render for Timeline {
         {
             self.work.renders += 1;
         }
-        self.sync_scrolls();
+        // Automatic reveals, zoom and edge scrolling sync immediately. Prepaint
+        // also records layout clamps. Only a new horizontal delta here is manual.
+        if self.sync_scrolls() {
+            self.suspend_follow_for_navigation(cx);
+        }
         self.invalidate_placement(window, cx);
         self.invalidate_file_ghost(cx);
         self.invalidate_audio_gesture(window, cx);
@@ -1416,7 +1430,7 @@ impl Render for Timeline {
         }
         let start = transport.map(|t| t.patch.range.start);
         let reveal = start.filter(|_| self.last_start != start);
-        let cue = self.reveal_zero.then_some(0.);
+        let cue = start.filter(|_| self.reveal_range_start);
         let viewport_ready = viewport_rem > 0.;
         let can_reveal = self.gesture.is_none()
             && self.audio_gesture.is_none()
@@ -1429,7 +1443,7 @@ impl Render for Timeline {
             && menu_axis.is_none()
             && viewport_ready;
         if can_reveal {
-            self.reveal_zero = false;
+            self.reveal_range_start = false;
         }
         if reveal.is_none() || viewport_ready {
             self.last_start = start;
@@ -1508,7 +1522,12 @@ impl Render for Timeline {
             .w_full()
             .bg(rgb(palette::SURFACE))
             .when_some(transport, |el, transport| {
-                el.child(self.score_timing_labels(transport, editable, cx))
+                el.child(self.score_timing_labels(
+                    transport,
+                    axis.header < crate::style::rem_value(140.),
+                    editable,
+                    cx,
+                ))
             })
             .when(marker_state.is_some() && markers_visible, |el| {
                 el.child(self.marker_row_label())
@@ -1600,11 +1619,13 @@ impl Render for Timeline {
                                     .flex()
                                     .items_center()
                                     .gap(unit(4.))
-                                    .child(if section.name.is_empty() {
-                                        label.to_owned()
-                                    } else {
-                                        format!("{label}  ·  {}", section.name)
-                                    })
+                                    .child(div().flex_1().min_w_0().truncate().child(
+                                        if section.name.is_empty() {
+                                            label.to_owned()
+                                        } else {
+                                            format!("{label}  ·  {}", section.name)
+                                        },
+                                    ))
                                     .children((!nested).then(|| &self.groups[g]).and_then(
                                         |group| self.group_processor_control(group, editable, cx),
                                     )),

@@ -338,6 +338,9 @@ impl Timeline {
         } else {
             None
         };
+        if kind != DraftKind::Color {
+            self.layer_more = None;
+        }
         self.layer_activity = Some(LayerActivity {
             scope: scope.clone(),
             mode: LayerMode::Draft {

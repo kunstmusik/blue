@@ -5,9 +5,9 @@ use crate::style::{palette, scale, unit};
 use gpui_kit::{base::ElementExt, *};
 use std::{cell::Cell, rc::Rc};
 
-pub(super) const DIVIDER: f32 = 6.;
-// 206 + 6 = 212 logical px at 100% zoom, matching the previous header extent.
-const DEFAULT_HEADER: f32 = 206.;
+pub(super) const DIVIDER: f32 = 12.;
+// ScorePanel uses a 200-point first pane and a 12-point handle.
+const DEFAULT_HEADER: f32 = 200.;
 const MIN_HEADER: f32 = 80.;
 const MIN_TIMELINE: f32 = 200.;
 
@@ -28,9 +28,13 @@ impl Frame {
     }
 
     fn limits(self) -> (f32, f32) {
-        let total = f32::from(self.bounds.size.width / scale(self.rem));
+        Self::width_limits(self.bounds.size.width, self.rem)
+    }
+
+    fn width_limits(width: Pixels, rem: Pixels) -> (f32, f32) {
+        let total = f32::from(width / scale(rem));
         let free = (total - DIVIDER).max(0.);
-        let min = MIN_HEADER.min(free * 0.4);
+        let min = MIN_HEADER.min(free);
         let max = (free - MIN_TIMELINE).max(min);
         (min, max)
     }
@@ -151,7 +155,21 @@ impl Split {
                     });
                 });
             })
-            .child(left.w(rems(extent_rem)).h_full().flex_none())
+            .child(
+                div()
+                    .id("score-header-viewport")
+                    .w(rems(extent_rem))
+                    .h_full()
+                    .flex_none()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(
+                        left.w(rems(extent_rem))
+                            .min_w(unit(MIN_HEADER))
+                            .h_full()
+                            .flex_none(),
+                    ),
+            )
             .child(self.handle(extent_rem / crate::style::rem_value(1.), cx))
             .child(right.flex_1().min_w_0().h_full())
             .child(Self::mouse_capture(cx))
@@ -267,6 +285,9 @@ impl Split {
 
 impl Timeline {
     fn press_score_divider(&mut self, origin: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settle_timeline_draft_on_press(window, cx) {
+            return;
+        }
         self.cancel_score_resize(cx);
         self.gesture = None;
         self.marker_activity = None;
@@ -334,5 +355,18 @@ impl Timeline {
             cx.notify();
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Frame, px};
+
+    #[test]
+    fn constrained_viewport_preserves_header_at_double_zoom() {
+        let rem = px(crate::style::BASE_REM * 2.);
+        assert_eq!(Frame::width_limits(px(320.), rem), (80., 80.));
+        assert_eq!(Frame::width_limits(px(120.), rem), (48., 48.));
+        assert_eq!(Frame::width_limits(px(800.), rem), (80., 188.));
     }
 }

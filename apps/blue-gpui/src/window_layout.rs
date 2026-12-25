@@ -581,7 +581,7 @@ impl TopLevelTracker {
         if let Some(entry) = window_entry(key, cx) {
             geometry.seed(&entry);
         }
-        let revision = storage_revision(cx);
+        let revision = storage::window_revision(key, cx);
         let reset_rev = reset_revision(cx);
         Self {
             key,
@@ -608,13 +608,13 @@ impl TopLevelTracker {
             return;
         }
         let current_rev = storage_revision(cx);
-        if current_rev != self.revision && !window.is_window_active() {
+        if storage::window_revision(self.key, cx) != self.revision && !window.is_window_active() {
             return;
         }
         if let Some(entry) = entry_from_geometry(&self.geometry)
-            && let Some(next_rev) = save_window_entry(self.key, entry, Some(current_rev), cx)
+            && save_window_entry(self.key, entry, Some(current_rev), cx).is_some()
         {
-            self.revision = next_rev;
+            self.revision = storage::window_revision(self.key, cx);
         }
     }
 
@@ -624,7 +624,7 @@ impl TopLevelTracker {
             return;
         }
         self.reset_rev = current_reset;
-        self.revision = storage_revision(cx);
+        self.revision = storage::window_revision(self.key, cx);
         let size = gpui_kit::size(
             gpui_kit::px(self.default_size[0]),
             gpui_kit::px(self.default_size[1]),

@@ -90,6 +90,7 @@ impl Timeline {
     pub(super) fn score_timing_labels(
         &self,
         transport: &Transport,
+        compact: bool,
         editable: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -103,13 +104,13 @@ impl Timeline {
                     .flex()
                     .flex_col()
                     .when(view.tempo_row_visible, |rows| {
-                        rows.child(self.tempo_region_label(transport, view, editable, cx))
+                        rows.child(self.tempo_region_label(transport, view, compact, editable, cx))
                             .when(view.tempo_visible, |rows| {
                                 rows.child(Self::tempo_graph_label())
                             })
                     })
                     .when(view.meter_visible, |rows| {
-                        rows.child(Self::meter_region_label())
+                        rows.child(Self::meter_region_label(compact))
                     })
             }))
     }
@@ -148,6 +149,7 @@ impl Timeline {
         &self,
         transport: &Transport,
         view: &ScoreTimingView,
+        compact: bool,
         editable: bool,
         cx: &Context<Self>,
     ) -> Div {
@@ -157,12 +159,21 @@ impl Timeline {
         let expand = transport.patch.clone();
         timing_label_row()
             .justify_end()
-            .gap(unit(6.))
-            .pr(unit(8.))
+            .gap(unit(if compact { 2. } else { 6. }))
+            .pr(unit(if compact { 2. } else { 8. }))
             .child(
                 Checkbox::new("timeline-use-tempo")
                     .debug_selector(|| "timeline-use-tempo".into())
-                    .label("Use Tempo")
+                    .when(compact, |checkbox| {
+                        checkbox
+                            .flex()
+                            .items_center()
+                            .gap(unit(3.))
+                            .text_size(unit(11.))
+                            .child("BPM")
+                    })
+                    .when(!compact, |checkbox| checkbox.label("Use Tempo"))
+                    .accessibility_label("Use Tempo")
                     .checked(enabled)
                     .disabled(!editable)
                     .on_click(cx.listener(move |timeline, value, window, cx| {
@@ -316,11 +327,11 @@ impl Timeline {
         )
     }
 
-    fn meter_region_label() -> Div {
+    fn meter_region_label(compact: bool) -> Div {
         timing_label_row()
             .justify_end()
             .pr(unit(8.))
-            .child("Time Signature")
+            .child(if compact { "Meter" } else { "Time Signature" })
     }
 
     fn meter_regions(

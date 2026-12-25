@@ -368,7 +368,7 @@ impl Timeline {
         cx: &Context<Self>,
     ) -> Option<Div> {
         self.automation_row(layer)?;
-        let width = if compact { 18. } else { 20. };
+        let width = if compact { 16. } else { 20. };
         let trigger = header::header_button("automation", width - 2.)
             .h(unit(14.))
             .disabled(scope.is_none())

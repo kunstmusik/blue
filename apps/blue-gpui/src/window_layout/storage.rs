@@ -18,6 +18,7 @@ const MAX_FILE_BYTES: usize = 256 * 1024;
 struct State {
     snapshot: Snapshot,
     revision: u64,
+    window_revisions: [u64; 2],
     writer: Option<Writer>,
 }
 
@@ -64,6 +65,7 @@ pub(crate) fn install(cx: &mut App, directory: Option<PathBuf>) {
         State {
             snapshot,
             revision: 0,
+            window_revisions: [0; 2],
             writer,
         }
     } else {
@@ -78,6 +80,11 @@ pub(crate) fn enabled(cx: &App) -> bool {
 
 pub(crate) fn revision(cx: &App) -> u64 {
     cx.try_global::<State>().map_or(0, |s| s.revision)
+}
+
+pub(super) fn window_revision(key: super::WindowKey, cx: &App) -> u64 {
+    cx.try_global::<State>()
+        .map_or(0, |s| s.window_revisions[key as usize])
 }
 
 pub(crate) fn snapshot(cx: &App) -> Option<Snapshot> {
@@ -116,8 +123,14 @@ pub(crate) fn update(
     if let Some(writer) = &state.writer {
         writer.queue.save(data);
     }
-    state.snapshot = next;
     state.revision += 1;
+    if next.windows.main != state.snapshot.windows.main {
+        state.window_revisions[super::WindowKey::Main as usize] = state.revision;
+    }
+    if next.windows.settings != state.snapshot.windows.settings {
+        state.window_revisions[super::WindowKey::Settings as usize] = state.revision;
+    }
+    state.snapshot = next;
     Some(state.revision)
 }
 
@@ -139,6 +152,7 @@ pub(crate) fn reset(cx: &mut App) {
     }
     state.snapshot = next;
     state.revision += 1;
+    state.window_revisions.fill(state.revision);
 }
 
 #[cfg(test)]

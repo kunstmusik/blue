@@ -22,6 +22,12 @@ const BAR_PRIORITY: usize = 90;
 struct Titles(HashMap<WindowId, SharedString>);
 impl Global for Titles {}
 
+pub(crate) fn forget_title(id: WindowId, cx: &mut App) {
+    if cx.has_global::<Titles>() {
+        cx.global_mut::<Titles>().0.remove(&id);
+    }
+}
+
 pub(crate) fn set_title(window: &mut Window, cx: &mut App, title: &str) {
     window.set_window_title(title);
     cx.default_global::<Titles>()

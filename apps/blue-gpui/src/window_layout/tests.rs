@@ -91,6 +91,7 @@ fn revision_guard_blocks_stale_window_writes_after_reset(cx: &mut TestAppContext
     cx.update(|cx| {
         storage::install(cx, Some(dir.path().to_owned()));
         let before = storage_revision(cx);
+        let settings = storage::window_revision(WindowKey::Settings, cx);
         let entry = WindowEntry {
             bounds: [10., 20., 1000., 700.],
             inset: [0., 0.],
@@ -101,6 +102,8 @@ fn revision_guard_blocks_stale_window_writes_after_reset(cx: &mut TestAppContext
         assert!(rev > before);
         save_split(SplitKey::OrchestraOuterH, Some(340.), cx);
 
+        assert_eq!(storage::window_revision(WindowKey::Settings, cx), settings);
+        assert_eq!(storage::window_revision(WindowKey::Main, cx), rev);
         let stale_rev = storage_revision(cx);
         reset_all(cx);
         assert!(storage_revision(cx) > stale_rev);
@@ -289,5 +292,44 @@ fn late_geometry_events_cannot_consume_or_reverse_reset(cx: &mut TestAppContext)
     view.update(|window, cx| {
         tracker.on_geometry_changed(window, cx);
         assert_eq!(window_entry(WindowKey::Main, cx).unwrap().bounds[2], 1010.);
+    });
+}
+
+#[gpui::test]
+fn settings_geometry_survives_a_score_split_change(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    crate::test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (_shell, mut view) = crate::test_support::open(
+        cx,
+        crate::Input::from(crate::project::ProjectEditor::untitled()),
+    );
+    let mut tracker = view.update(|window, cx| {
+        let tracker = TopLevelTracker::new(
+            WindowKey::Settings,
+            bounds::DEFAULT_SETTINGS_SIZE,
+            bounds::MIN_SETTINGS_SIZE,
+            window,
+            cx,
+        );
+        save_split(SplitKey::ScoreMain, Some(270.), cx);
+        assert_eq!(
+            tracker.revision,
+            storage::window_revision(WindowKey::Settings, cx)
+        );
+        tracker
+    });
+    view.simulate_resize(size(px(931.), px(720.)));
+    view.update(|window, cx| {
+        tracker.on_geometry_changed(window, cx);
+        assert_eq!(
+            window_entry(WindowKey::Settings, cx).unwrap().bounds[2],
+            931.
+        );
+        assert_eq!(split(SplitKey::ScoreMain, cx), Some(270.));
+        crate::window_frame::set_title(window, cx, "Settings");
+        let id = window.window_handle().window_id();
+        crate::window_frame::forget_title(id, cx);
+        assert_eq!(crate::window_frame::title(window, cx).as_ref(), "Blue");
     });
 }

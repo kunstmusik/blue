@@ -489,6 +489,73 @@ fn selection_display_never_truncates_time_or_smpte_values(cx: &mut TestAppContex
     }
 }
 
+#[gpui::test]
+fn constrained_smpte_cards_and_values_stay_in_bounds_at_zoom(cx: &mut TestAppContext) {
+    let xml = XML.replacen(
+        "<score>",
+        "<renderStartTime>60.06</renderStartTime><renderEndTime>600</renderEndTime>
+         <score><timeState><timeDisplay>SMPTE</timeDisplay>
+         <smpteFrameRate>29.97</smpteFrameRate><smpteDropFrame>true</smpteDropFrame></timeState>",
+        1,
+    );
+    let (_dir, _shell, project, mut view) = setup_fixture(cx, &xml);
+    view.read(|cx| {
+        let t = project.read(cx).transport().unwrap();
+        assert!(
+            super::transport::format::selection(t, t.patch.range)
+                .iter()
+                .all(|value| value.contains(';'))
+        );
+    });
+    for (width, zoom) in [
+        (354., 100),
+        (484., 100),
+        (708., 200),
+        (320., 200),
+        (480., 300),
+    ] {
+        set_app_zoom(&mut view, zoom);
+        view.simulate_resize(size(px(width), px(if zoom == 300 { 510. } else { 780. })));
+        view.run_until_parked();
+        let mut bounds = |id| view.debug_bounds(id).unwrap();
+        let playhead = bounds("blue-time");
+        let mut cards = vec![(
+            playhead,
+            vec![bounds("blue-time-primary"), bounds("blue-time-secondary")],
+        )];
+        if width / (f32::from(zoom) / 100.) < 354. {
+            assert!(view.debug_bounds("blue-range").is_none());
+        } else {
+            let selection = bounds("blue-range");
+            assert!(playhead.right() < selection.left());
+            cards.push((
+                selection,
+                vec![
+                    bounds("blue-range-start"),
+                    bounds("blue-range-end"),
+                    bounds("blue-range-length"),
+                ],
+            ));
+        }
+        for (card, cells) in cards {
+            assert!(
+                card.left() >= px(0.) && card.right() <= px(width),
+                "{width}@{zoom}%: {card:?}"
+            );
+            let mut left = card.left();
+            for cell in cells {
+                assert!(
+                    cell.left() >= left
+                        && cell.right() <= card.right()
+                        && cell.size.width >= px(16. * f32::from(zoom) / 100.),
+                    "{width}@{zoom}%: {cell:?} after {left:?} in {card:?}"
+                );
+                left = cell.right();
+            }
+        }
+    }
+}
+
 #[test]
 fn shared_playhead_and_details_follow_join_and_rewind_before_render_start() {
     let mut t = ProjectEditor::untitled().transport().unwrap().clone();
