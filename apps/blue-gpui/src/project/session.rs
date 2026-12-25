@@ -61,17 +61,12 @@ pub(super) struct Outcome {
 #[derive(Clone)]
 pub(crate) enum SourceDirectory {
     Import(PathBuf),
-    Example {
-        directory: PathBuf,
-        protected_root: PathBuf,
-    },
 }
 
 impl SourceDirectory {
     fn runtime(&self) -> &Path {
         match self {
             Self::Import(path) => path,
-            Self::Example { directory, .. } => directory,
         }
     }
 
@@ -80,13 +75,6 @@ impl SourceDirectory {
             .parent()
             .ok_or_else(|| io::Error::other("Choose a project folder."))?
             .canonicalize()?;
-        if let Self::Example { protected_root, .. } = self
-            && destination.starts_with(protected_root)
-        {
-            return Err(io::Error::other(
-                "Choose a folder outside the factory examples or application bundle.",
-            ));
-        }
         Ok(destination != self.runtime())
     }
 }
@@ -156,20 +144,6 @@ impl ProjectSession {
         source_directory: PathBuf,
     ) -> std::result::Result<Self, String> {
         Self::from_unsaved(xml, SourceDirectory::Import(source_directory))
-    }
-
-    pub(crate) fn from_example(
-        xml: String,
-        source_directory: PathBuf,
-        protected_root: PathBuf,
-    ) -> std::result::Result<Self, String> {
-        Self::from_unsaved(
-            xml,
-            SourceDirectory::Example {
-                directory: source_directory,
-                protected_root,
-            },
-        )
     }
 
     fn from_unsaved(xml: String, source: SourceDirectory) -> std::result::Result<Self, String> {
@@ -306,10 +280,7 @@ impl ProjectSession {
     pub(super) fn save_directory(&self) -> Option<&Path> {
         self.path()
             .and_then(Path::parent)
-            .or(match &self.source_directory {
-                Some(SourceDirectory::Import(path)) => Some(path.as_path()),
-                _ => None,
-            })
+            .or_else(|| self.source_directory.as_ref().map(SourceDirectory::runtime))
     }
 
     pub(super) fn source_directory(&self) -> Option<SourceDirectory> {

@@ -54,3 +54,4 @@ notice rust/crates/blue-data/resources/blue-x7-modern/ATTRIBUTION.md BlueX7-ATTR
 notice rust/crates/blue-data/resources/blue-x7-modern/provenance.json BlueX7-provenance.json
 notice native/blue-engine/LICENSE.txt Blue-Engine-MIT.txt
 notice native/blue-engine/THIRD_PARTY_NOTICES.md Blue-Engine-THIRD-PARTY-NOTICES.md
+notice examples/THIRD_PARTY_NOTICES.md Examples-THIRD-PARTY-NOTICES.md

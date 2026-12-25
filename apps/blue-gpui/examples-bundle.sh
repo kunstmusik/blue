@@ -16,7 +16,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$staging/content"
-while IFS= read -r item; do
+while IFS= read -r item || [ -n "$item" ]; do
     if [ ! -f "$source_root/$item" ] || [ -L "$source_root/$item" ]; then
         echo "Missing regular factory asset $source_root/$item." >&2
         exit 1
@@ -24,6 +24,10 @@ while IFS= read -r item; do
     mkdir -p "$staging/content/$(dirname "$item")"
     cp "$source_root/$item" "$staging/content/$item"
 done < "$asset_list"
+if [ ! -f "$source_root/THIRD_PARTY_NOTICES.md" ] || [ -L "$source_root/THIRD_PARTY_NOTICES.md" ]; then
+    echo "Missing regular factory notice $source_root/THIRD_PARTY_NOTICES.md." >&2
+    exit 1
+fi
 cp "$source_root/THIRD_PARTY_NOTICES.md" "$staging/content/THIRD_PARTY_NOTICES.md"
 if [ -e "$resources/examples" ] || [ -L "$resources/examples" ]; then
     mv "$resources/examples" "$staging/previous"

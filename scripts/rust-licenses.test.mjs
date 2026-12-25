@@ -107,6 +107,7 @@ test(
       ['apps/blue-gpui/assets/tree-sitter-MIT.txt', 'tree-sitter-MIT.txt'],
       ['apps/blue-gpui/assets/tree-sitter-csound-MIT.txt', 'tree-sitter-csound-MIT.txt'],
       ['apps/blue-gpui/assets/csound-opcodes-NOTICE.txt', 'Csound-opcodes-NOTICE.txt'],
+      ['examples/THIRD_PARTY_NOTICES.md', 'Examples-THIRD-PARTY-NOTICES.md'],
     ]) {
       assert.deepEqual(
         readFileSync(join(folder, name)),
@@ -120,5 +121,33 @@ test(
     writeFileSync(notice, original);
     rmSync(join(folder, 'LICENSE-LUCIDE'));
     assert.throws(() => run('check'), /LICENSE-LUCIDE/);
+  },
+);
+
+test(
+  'the example bundler stages the full catalog and notices as regular files',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { lstatSync } = await import('node:fs');
+    const folder = mkdtempSync(join(tmpdir(), 'blue examples '));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const root = fileURLToPath(new URL('..', import.meta.url));
+    const script = join(root, 'apps/blue-gpui/examples-bundle.sh');
+    execFileSync('sh', [script, join(root, 'examples'), folder], { stdio: 'pipe' });
+    const catalog = readFileSync(join(root, 'apps/blue-gpui/assets/examples.txt'), 'utf8')
+      .split('\n')
+      .filter((line) => line.length > 0);
+    assert.equal(catalog.length, 107);
+    for (const rel of [...catalog, 'THIRD_PARTY_NOTICES.md']) {
+      const staged = join(folder, 'examples', rel);
+      const stat = lstatSync(staged);
+      assert.equal(stat.isFile(), true, `expected regular file: ${rel}`);
+      assert.equal(stat.isSymbolicLink(), false, `unexpected symlink: ${rel}`);
+    }
+    const notices = readFileSync(join(folder, 'examples', 'THIRD_PARTY_NOTICES.md'), 'utf8');
+    assert.match(notices, /Gyre/);
+    assert.match(notices, /CC BY-NC 3\.0/);
+    assert.match(notices, /Triune/);
+    assert.match(notices, /CC BY-NC-SA 3\.0/);
   },
 );

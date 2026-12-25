@@ -96,6 +96,29 @@ impl Welcome {
         .detach();
     }
 
+    fn open_example_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+            return;
+        }
+        self.picking = true;
+        cx.notify();
+        let owner = cx.weak_entity();
+        files::open_example(window, cx, move |result, window, cx| {
+            _ = owner.update(cx, |welcome, cx| {
+                welcome.picking = false;
+                cx.notify();
+                if !Self::owns_window(window, cx) {
+                    return;
+                }
+                match result {
+                    Ok(Some(path)) => Self::load_project(path, window, cx),
+                    Ok(None) => {}
+                    Err(error) => files::alert(&error, window, cx),
+                }
+            });
+        });
+    }
+
     fn open_source(
         &mut self,
         request: files::Request,
@@ -118,14 +141,6 @@ impl Welcome {
                 match result {
                     Ok(Some(files::Prepared::Project(session))) => {
                         Self::enter_workbench(ProjectEditor::new(*session), window, cx);
-                    }
-                    Ok(Some(files::Prepared::Examples(examples))) => {
-                        let weak = cx.weak_entity();
-                        files::show_examples(examples, window, cx, move |path, window, cx| {
-                            _ = weak.update(cx, |welcome, cx| {
-                                welcome.open_source(files::Request::Example(path), window, cx);
-                            });
-                        });
                     }
                     Ok(None) => {}
                     Err(error) => files::alert(&error, window, cx),
@@ -200,7 +215,7 @@ impl Render for Welcome {
                 this.clear_recents(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenExample, window, cx| {
-                this.open_source(files::Request::Examples, window, cx);
+                this.open_example_project(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ImportCsd, window, cx| {
                 this.open_source(files::Request::Csd, window, cx);

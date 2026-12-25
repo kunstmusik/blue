@@ -139,12 +139,21 @@ If a saved file has changed outside Blue, use Save As to keep a separate copy.
 
 ## Edit Csound text
 
-**File → Open Example Project**, **Import CSD** and **Import ORC/SCO** open
-an unsaved project in a new window. Keep paired files in one directory.
-Review imported settings before playback. Relative paths use the source
-folder until the first save. Copy linked assets if you save elsewhere.
-**Revert** discards changes to a saved project after confirmation and
-reloads its current disk contents.
+**File → Open Example Project** copies the bundled examples (including
+`pieces` and `THIRD_PARTY_NOTICES.md`) into `blue-gpui/examples` inside your
+configuration directory (separate from Electron's library) on first use, tracks
+the copied hashes in `examples-record.json`, and opens the system file selector
+in that folder. When a newer Blue ships different bundled examples, Blue offers
+**Update Examples** or **Keep Current**; updates never overwrite your edited
+files, additions, or deletions, and Keep Current is remembered for that bundled
+version. Selected files open as ordinary editable projects with Save, Revert,
+and Recent Projects.
+
+**Import CSD** and **Import ORC/SCO** open an unsaved project in a new window.
+Keep paired files in one directory. Review imported settings before playback.
+Relative paths use the source folder until the first save. Copy linked assets
+if you save elsewhere. **Revert** discards changes to a saved project after
+confirmation and reloads its current disk contents.
 
 Right-click in a Csound editor and choose **Opcodes** to insert an opcode with
 its argument types, such as `a oscili k, k, j, o`. The letters are Csound's
@@ -1487,7 +1496,11 @@ BLUE_ENGINE_PATH="$PWD/target/debug/blue-engine" cargo test --locked real_ -- --
 ## Provenance
 
 Original Blue code and Csound examples use the repository's
-[GPL-3.0-or-later license](../../LICENSE). `Cargo.lock` pins dependencies.
+[GPL-3.0-or-later license](../../LICENSE). Bundled examples also include
+`pieces` with [examples/THIRD_PARTY_NOTICES.md](../../examples/THIRD_PARTY_NOTICES.md)
+(staged in the desktop bundle as `Examples-THIRD-PARTY-NOTICES.md` and copied
+into the user's example library); note that Gyre (CC BY-NC 3.0) and Triune
+(CC BY-NC-SA 3.0) carry noncommercial terms. `Cargo.lock` pins dependencies.
 The app uses the following components.
 
 - [Roboto 2.137](assets/fonts/NOTICE.txt), Copyright 2011 Google Inc., [Apache-2.0](../../LICENSES/Apache-2.0.txt). All 12 faces come unmodified from [Java Blue](https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-plaf/src/main/resources/blue/plaf/fonts).

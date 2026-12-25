@@ -1,40 +1,164 @@
-use crate::{project::ProjectSession, style::unit, window_content_id};
+use crate::{project::ProjectSession, window_content_id};
 use blue_data::project::{CsoundScoreImport, import_csd, import_orc_sco};
-use gpui_kit::{
-    component::{WindowExt, button::Button},
-    *,
-};
+use gpui_kit::*;
 use std::{
-    cell::Cell,
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    rc::Rc,
 };
+
+use super::examples::{self, PrepareOutcome};
 
 pub(crate) enum Request {
     Csd,
     OrcSco,
-    Examples,
-    Example(Example),
 }
 
 pub(crate) enum Prepared {
     Project(Box<ProjectSession>),
-    Examples(Vec<Example>),
 }
 
-#[derive(Clone)]
-pub(crate) struct Example {
-    label: String,
-    path: PathBuf,
-    protected_root: PathBuf,
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct ExampleLibraryOverride {
+    pub(crate) bundled: Option<PathBuf>,
+    pub(crate) library: PathBuf,
+    pub(crate) record: PathBuf,
+}
+
+#[cfg(test)]
+impl Global for ExampleLibraryOverride {}
+
+#[cfg(test)]
+pub(crate) fn set_example_library_override(override_: ExampleLibraryOverride, cx: &mut App) {
+    cx.set_global(override_);
+}
+
+#[cfg(test)]
+struct ExampleLibraryError(String);
+
+#[cfg(test)]
+impl Global for ExampleLibraryError {}
+
+#[cfg(test)]
+pub(crate) fn set_example_library_error(error: impl Into<String>, cx: &mut App) {
+    cx.set_global(ExampleLibraryError(error.into()));
+}
+
+fn example_locations(_cx: &App) -> Result<examples::Locations, String> {
+    #[cfg(test)]
+    if let Some(error) = _cx.try_global::<ExampleLibraryError>() {
+        return Err(error.0.clone());
+    }
+    #[cfg(test)]
+    if let Some(override_) = _cx.try_global::<ExampleLibraryOverride>() {
+        return Ok(examples::Locations {
+            bundled: override_.bundled.clone(),
+            library: override_.library.clone(),
+            record: override_.record.clone(),
+        });
+    }
+    examples::default_locations()
 }
 
 // Keep unsafe or oversized input out of the parser, and accept no writes or
 // execution from source text. Relative paths are resolved only at runtime.
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
-const EXAMPLE_CATALOG: &str = include_str!("../../../assets/examples.txt");
+
+pub(crate) fn open_example(
+    window: &mut Window,
+    cx: &mut App,
+    finished: impl FnOnce(Result<Option<PathBuf>, String>, &mut Window, &mut App) + 'static,
+) {
+    let owner = window_content_id(window, cx);
+    let locations = example_locations(cx);
+    let executor = cx.background_executor().clone();
+    window
+        .spawn(cx, async move |cx| {
+            let result = match locations {
+                Ok(locations) => choose_example(owner, locations, &executor, cx).await,
+                Err(error) => Err(error),
+            };
+            _ = cx.update(|window, cx| {
+                if window_content_id(window, cx) == owner {
+                    finished(result, window, cx);
+                }
+            });
+        })
+        .detach();
+}
+
+async fn choose_example(
+    owner: Option<EntityId>,
+    locations: examples::Locations,
+    executor: &BackgroundExecutor,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<PathBuf>, String> {
+    let outcome = executor
+        .spawn(async move {
+            examples::prepare(
+                locations.bundled.as_deref(),
+                &locations.library,
+                &locations.record,
+            )
+        })
+        .await?;
+    let library_dir = match outcome {
+        PrepareOutcome::Ready(dir) => dir,
+        PrepareOutcome::UpdateAvailable(pending) => {
+            let reply = cx
+                .update(|window, cx| {
+                    (window_content_id(window, cx) == owner).then(|| {
+                        window.prompt(
+                            PromptLevel::Info,
+                            "Example Updates Available",
+                            Some("The examples bundled with this version of Blue differ from your example library.\n\nUpdate refreshes examples you have not modified. Your edited files, new files, and deletions are always kept."),
+                            &["Update Examples", "Keep Current", "Cancel"],
+                            cx,
+                        )
+                    })
+                })
+                .map_err(|error| error.to_string())?;
+            let Some(reply) = reply else {
+                return Ok(None);
+            };
+            match reply.await {
+                Ok(0) => {
+                    executor
+                        .spawn(async move { examples::apply_update(&pending) })
+                        .await?
+                }
+                Ok(1) => {
+                    executor
+                        .spawn(async move { examples::record_decline(&pending) })
+                        .await?
+                }
+                _ => return Ok(None),
+            }
+        }
+    };
+    let chosen = cx
+        .update(|window, cx| {
+            (window_content_id(window, cx) == owner).then(|| {
+                crate::file_dialog::open_paths(
+                    crate::file_dialog::specs::EXAMPLE_OPEN
+                        .request()
+                        .starting_folder(Some(library_dir)),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    let Some(chosen) = chosen else {
+        return Ok(None);
+    };
+    let paths = chosen.await.map_err(|error| error.to_string())?;
+    let Some(path) = paths.and_then(|mut paths| paths.pop()) else {
+        return Ok(None);
+    };
+    super::project_path(path, false).map(Some)
+}
 
 pub(crate) fn open_source(
     request: Request,
@@ -47,28 +171,7 @@ pub(crate) fn open_source(
     let executor = cx.background_executor().clone();
     window
         .spawn(cx, async move |cx| {
-            let result = match request {
-                Request::Examples => executor
-                    .spawn(async { examples().map(Prepared::Examples) })
-                    .await
-                    .map(Some),
-                Request::Example(example) => executor
-                    .spawn(async move {
-                        let source = read_text(&example.path)?;
-                        let directory = directory(&example.path)?;
-                        let project = ProjectSession::from_example(
-                            source,
-                            directory,
-                            example.protected_root,
-                        )?;
-                        Ok(Prepared::Project(Box::new(project)))
-                    })
-                    .await
-                    .map(Some),
-                Request::Csd | Request::OrcSco => {
-                    import(request, owner, project_folder, &executor, cx).await
-                }
-            };
+            let result = import(request, owner, project_folder, &executor, cx).await;
             _ = cx.update(|window, cx| {
                 if window_content_id(window, cx) == owner {
                     finished(result, window, cx);
@@ -256,96 +359,4 @@ fn read_text(path: &Path) -> Result<String, String> {
         Ok(text)
     };
     read().map_err(|error| format!("Could not read {}: {error}", path.display()))
-}
-
-fn examples() -> Result<Vec<Example>, String> {
-    let bundled = std::env::current_exe()
-        .ok()
-        .and_then(|path| Some(path.parent()?.parent()?.join("Resources/examples")));
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    let root = bundled
-        .filter(|path| path.is_dir())
-        .or_else(|| source.is_dir().then_some(source))
-        .ok_or("No bundled Blue examples were found.")?
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let protected_root = root
-        .ancestors()
-        .find(|path| path.extension().is_some_and(|extension| extension == "app"))
-        .unwrap_or(&root)
-        .to_path_buf();
-    EXAMPLE_CATALOG
-        .lines()
-        .filter(|name| name.ends_with(".blue"))
-        .map(|label| {
-            let path = root.join(label);
-            if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-                return Err(format!(
-                    "Could not find the factory example {}.",
-                    path.display()
-                ));
-            }
-            Ok(Example {
-                label: label.to_owned(),
-                path,
-                protected_root: protected_root.clone(),
-            })
-        })
-        .collect()
-}
-
-pub(crate) fn show_examples(
-    examples: Vec<Example>,
-    window: &mut Window,
-    cx: &mut App,
-    chosen: impl Fn(Example, &mut Window, &mut App) + 'static,
-) {
-    let examples = Rc::new(examples);
-    let chosen = Rc::new(chosen);
-    let open = Rc::new(Cell::new(None));
-    let dialog_id = open.clone();
-    let id = window.open_dialog(cx, move |dialog, window, _| {
-        let viewport = window.viewport_size();
-        let list = examples.iter().enumerate().map(|(index, example)| {
-            let chosen = chosen.clone();
-            let example = example.clone();
-            let open = open.clone();
-            Button::new(("open-example", index))
-                .label(example.label.clone())
-                .on_click(move |_, window, cx| {
-                    let Some(id) = open.take() else {
-                        return;
-                    };
-                    window.close_dialog_by_id(id, cx);
-                    window.defer(cx, {
-                        let example = example.clone();
-                        let chosen = chosen.clone();
-                        move |window, cx| chosen(example, window, cx)
-                    });
-                })
-        });
-        let closed = open.clone();
-        dialog
-            .title("Open Example Project")
-            .centered()
-            .w((viewport.width * 0.8).min(unit(480.).to_pixels(window.rem_size())))
-            .on_ok(|_, _, _| false)
-            .on_close(move |_, _, _| closed.set(None))
-            .child(div().child("Open an editable copy of an example project."))
-            .child(
-                div()
-                    .id("example-project-list")
-                    .max_h(crate::window_frame::dialog_height(
-                        viewport.height * 0.55,
-                        unit(120.),
-                        window,
-                    ))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(unit(4.))
-                    .children(list),
-            )
-    });
-    dialog_id.set(Some(id));
 }

@@ -53,14 +53,43 @@ use std::{
 
 const MAX_TIME: Duration = Duration::from_secs(15);
 
-/// The SHA-256 of a project's canonical script bytes, as hexadecimal.
+/// Lowercase hexadecimal SHA-256 digest of `bytes`.
 #[cfg(any(feature = "code-repository", feature = "unified-library"))]
-pub fn script_fingerprint(source: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(source)
+    sha2::Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Streaming lowercase hexadecimal SHA-256 digest of a file on disk.
+#[cfg(any(feature = "code-repository", feature = "unified-library"))]
+pub fn sha256_file_hex(path: &Path) -> io::Result<String> {
+    use sha2::Digest;
+    let mut file = File::open(path)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let count = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        hasher.update(&buf[..count]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// The SHA-256 of a project's canonical script bytes, as hexadecimal.
+#[cfg(any(feature = "code-repository", feature = "unified-library"))]
+pub fn script_fingerprint(source: &[u8]) -> String {
+    sha256_hex(source)
 }
 
 #[derive(Debug, Clone)]

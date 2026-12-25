@@ -661,3 +661,47 @@ fn clear_on_welcome_and_global_fallback_modal_guards(cx: &mut TestAppContext) {
     });
     assert!(menu_has_second);
 }
+
+#[gpui::test]
+fn welcome_open_example_uses_managed_library_and_ignores_stale_reply(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("user/examples");
+    let record = dir.path().join("user/examples-record.json");
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    init(cx, &dir.path().join("recents"));
+    cx.update(|cx| {
+        crate::workbench::files::set_example_library_override(
+            crate::workbench::files::ExampleLibraryOverride {
+                bundled: Some(bundled),
+                library: library.clone(),
+                record,
+            },
+            cx,
+        );
+    });
+
+    // Normal open from Welcome replaces Welcome in place.
+    let (handle, mut view, _) = open(cx);
+    view.dispatch_action(crate::OpenExample);
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    let chosen = library.join("features/mixer.blue");
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen.clone()]));
+    view.run_until_parked();
+    assert_project(cx, handle, &mut view, Some(&chosen));
+
+    // Stale reply after replacing the Welcome view is ignored.
+    let (_, mut view2, old) = open(cx);
+    view2.dispatch_action(crate::OpenExample);
+    view2.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    let replacement = view2.update(|window, cx| {
+        let replacement = cx.new(|cx| Welcome::new(window, cx));
+        window.replace_root(cx, |window, cx| Root::new(replacement.clone(), window, cx));
+        replacement
+    });
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    view2.run_until_parked();
+    assert_ne!(old, replacement);
+    assert_welcome(&mut view2, &replacement);
+}

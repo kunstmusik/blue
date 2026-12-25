@@ -1060,56 +1060,373 @@ fn cancelling_paired_import_keeps_the_original_window_and_draft(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn example_save_as_protects_factory_assets_and_warns_about_the_new_base(cx: &mut TestAppContext) {
+fn open_example_copies_to_user_library_edits_saves_reopens_and_reverts(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let bundle = dir.path().join("Blue.app");
-    let factory = bundle.join("Contents/Resources/examples/soundObjects");
-    fs::create_dir_all(&factory).unwrap();
-    let factory = factory.canonicalize().unwrap();
-    let bundle = bundle.canonicalize().unwrap();
-    let original = factory.join("example.blue");
-    fs::write(&original, START).unwrap();
-    let session =
-        crate::project::ProjectSession::from_example(START.into(), factory.clone(), bundle.clone())
-            .unwrap();
+    let recents_path = dir.path().join("recents");
+    let library = dir.path().join("user/examples");
+    let record = dir.path().join("user/examples-record.json");
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+
     init(cx);
-    let (shell, mut view) = open(cx, Input::from(ProjectEditor::new(session)));
-    let project = project(cx, &shell);
-    cx.read(|cx| {
-        assert_eq!(project.read(cx).directory(), Some(factory.as_path()));
-        assert_eq!(project.read(cx).save_directory(), None);
+    install_recents(cx, &recents_path);
+    cx.update(|cx| {
+        super::files::set_example_library_override(
+            super::files::ExampleLibraryOverride {
+                bundled: Some(bundled.clone()),
+                library: library.clone(),
+                record: record.clone(),
+            },
+            cx,
+        );
     });
 
-    let protected = bundle.join("Contents/protected.blue");
-    key(&mut view, "s");
-    cx.simulate_new_path_selection(|_| Some(protected.clone()));
+    let (_, mut view) = open(cx, crate::parse_input(std::iter::empty()).unwrap());
+    view.dispatch_action(crate::OpenExample);
     view.run_until_parked();
+
+    // First use copies without prompting and opens the file selector in the user library.
+    assert!(!cx.has_pending_prompt());
+    assert!(cx.did_prompt_for_paths());
+    assert!(library.join("THIRD_PARTY_NOTICES.md").is_file());
     assert!(
-        cx.pending_prompt()
+        library
+            .join("pieces/brianWong/syzygr/syzygyr.blue")
+            .is_file()
+    );
+    assert!(record.is_file());
+
+    let canonical_library = library.canonicalize().unwrap();
+    cx.update(|cx| {
+        let recorded = crate::file_dialog::recorded_dialogs(cx);
+        let dialog = recorded.last().expect("expected EXAMPLE_OPEN dialog");
+        assert_eq!(dialog.category, crate::file_dialog::Category::Example);
+        assert_eq!(dialog.kind, crate::file_dialog::Kind::OpenFile);
+        assert_eq!(dialog.title, "Open Example Project");
+        assert_eq!(dialog.starting_folder.as_ref(), Some(&canonical_library));
+    });
+
+    // Pick an example with an audio file beside it (pieces/brianWong/syzygr/syzygyr.blue).
+    let chosen_blue = library.join("pieces/brianWong/syzygr/syzygyr.blue");
+    let audio_beside = chosen_blue.parent().unwrap().join("bd.wav");
+    assert!(audio_beside.is_file());
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen_blue.clone()]));
+    view.run_until_parked();
+
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    let handles = cx.read(|cx| cx.windows());
+    let mut example_view = VisualTestContext::from_window(handles[1], cx);
+    let example_shell = workbench(&mut example_view);
+    let example_project = project(cx, &example_shell);
+    assert_eq!(example_view.document_path().as_ref(), Some(&chosen_blue));
+    cx.read(|cx| {
+        let editor = example_project.read(cx);
+        assert_eq!(editor.directory(), chosen_blue.parent());
+        assert_eq!(recents::paths(cx), std::slice::from_ref(&chosen_blue));
+        assert!(editor.directory().unwrap().join("bd.wav").is_file());
+        assert!(editor.csd().unwrap().contains("bd.wav"));
+    });
+
+    // Verify the opened example copied its companion audio file intact.
+    let orig_syzygyr = fs::read(bundled.join("pieces/brianWong/syzygr/syzygyr.blue")).unwrap();
+    assert_eq!(fs::read(&chosen_blue).unwrap(), orig_syzygyr);
+    assert_eq!(
+        fs::read(&audio_beside).unwrap(),
+        fs::read(bundled.join("pieces/brianWong/syzygr/bd.wav")).unwrap()
+    );
+
+    // Edit -> Save -> reopen -> Revert directly on syzygyr.blue opened via OpenExample.
+    example_view.update(|window, cx| {
+        example_project.update(cx, |p, cx| {
+            let doc = p.document().expect("expected loaded syzygyr document");
+            let new_title = format!("{} Edited", doc.project().unwrap().view().title);
+            let patch = doc.patch(
+                None,
+                blue_data::project::ProjectEdit {
+                    title: Some(new_title),
+                    score_text: None,
+                    instrument: None,
+                },
+            );
+            assert!(p.command(
+                crate::project::Command::from(blue_data::project::ProjectOperation::Text(patch)),
+                |_| {},
+                window,
+                cx
+            ));
+        });
+    });
+    example_view.run_until_parked();
+    key(&mut example_view, "s");
+    assert!(!cx.did_prompt_for_new_path());
+    assert!(fs::read_to_string(&chosen_blue).unwrap().contains("Edited"));
+    assert_eq!(
+        fs::read(bundled.join("pieces/brianWong/syzygr/syzygyr.blue")).unwrap(),
+        orig_syzygyr
+    );
+
+    // Reopen cleanly from the user copy.
+    let reopened = ProjectEditor::open(chosen_blue.clone(), true);
+    assert!(
+        reopened
+            .document()
             .unwrap()
-            .1
-            .contains("outside the factory examples")
+            .project()
+            .unwrap()
+            .view()
+            .title
+            .contains("Edited")
+    );
+    assert_eq!(reopened.directory(), chosen_blue.parent());
+    assert!(reopened.csd().unwrap().contains("bd.wav"));
+
+    // Dirty again and Revert reloads from the user copy.
+    example_view.update(|window, cx| {
+        example_project.update(cx, |p, cx| {
+            let doc = p.document().unwrap();
+            let patch = doc.patch(
+                None,
+                blue_data::project::ProjectEdit {
+                    title: Some("Unsaved Change".into()),
+                    score_text: None,
+                    instrument: None,
+                },
+            );
+            assert!(p.command(
+                crate::project::Command::from(blue_data::project::ProjectOperation::Text(patch)),
+                |_| {},
+                window,
+                cx
+            ));
+        });
+    });
+    example_view.run_until_parked();
+    example_view.dispatch_action(crate::RevertProject);
+    example_view.run_until_parked();
+    cx.simulate_prompt_answer("Revert");
+    example_view.run_until_parked();
+    let reverted = project(cx, &workbench(&mut example_view));
+    cx.read(|cx| {
+        let editor = reverted.read(cx);
+        let title = editor
+            .document()
+            .unwrap()
+            .project()
+            .unwrap()
+            .view()
+            .title
+            .to_owned();
+        assert!(title.contains("Edited"), "{title}");
+        assert!(!title.contains("Unsaved"));
+        assert_eq!(editor.directory(), chosen_blue.parent());
+    });
+    assert_eq!(
+        fs::read(bundled.join("pieces/brianWong/syzygr/syzygyr.blue")).unwrap(),
+        orig_syzygyr
+    );
+
+    // Selecting a .blue file outside the library opens it as a normal project.
+    let outside = dir.path().join("outside.blue");
+    fs::write(&outside, START).unwrap();
+    example_view.dispatch_action(crate::OpenExample);
+    example_view.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![outside.clone()]));
+    example_view.run_until_parked();
+    cx.read(|cx| assert_eq!(recents::paths(cx).first(), Some(&outside)));
+
+    // Cancelling the file selector changes nothing.
+    let count_before = cx.read(|cx| cx.windows().len());
+    example_view.dispatch_action(crate::OpenExample);
+    example_view.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    example_view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), count_before);
+}
+
+#[gpui::test]
+fn open_example_location_error_resets_picking_and_alerts(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        super::files::set_example_library_error("Missing configuration directory.", cx);
+    });
+
+    let (shell, mut view) = open(cx, crate::parse_input(std::iter::empty()).unwrap());
+    view.dispatch_action(crate::OpenExample);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| shell.read(cx).picking));
+    let (_, message) = cx
+        .pending_prompt()
+        .expect("expected alert for location error");
+    assert!(
+        message.contains("Missing configuration directory."),
+        "{message}"
     );
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
-    assert!(!protected.exists());
 
-    let saved = dir.path().join("example-copy.blue");
-    key(&mut view, "s");
-    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    let mut welcome_view = open_welcome(cx);
+    let welcome = welcome_view.update(|window, cx| {
+        let root = window.root::<Root>().flatten().unwrap();
+        crate::window_content(root.read(cx), cx)
+            .downcast::<Welcome>()
+            .ok()
+            .unwrap()
+    });
+    welcome_view.dispatch_action(crate::OpenExample);
+    welcome_view.run_until_parked();
+    assert!(!cx.read(|cx| welcome.read(cx).picking));
+    let (_, message) = cx
+        .pending_prompt()
+        .expect("expected alert for Welcome location error");
+    assert!(
+        message.contains("Missing configuration directory."),
+        "{message}"
+    );
+}
+
+#[gpui::test]
+fn import_csd_save_as_different_folder_prompts_cancel_and_save(cx: &mut TestAppContext) {
+    let source_dir = tempfile::tempdir().unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let source = source_dir.path().join("source.csd");
+    let csd = "<CsoundSynthesizer>\n<CsInstruments>\nsr = 48000\nksmps = 64\nnchnls = 2\ninstr 1\naOsc oscili 0.1, 440\nout aOsc, aOsc\nendin\n</CsInstruments>\n<CsScore>\ni1 0 1\n</CsScore>\n</CsoundSynthesizer>";
+    fs::write(&source, csd).unwrap();
+    let moved = other_dir.path().join("moved.blue");
+    let source_canon = source_dir.path().canonicalize().unwrap();
+
+    init(cx);
+    let mut view = open_welcome(cx);
+    view.update(|window, cx| window.dispatch_action(Box::new(crate::ImportCsd), cx));
     view.run_until_parked();
-    assert!(cx.pending_prompt().unwrap().1.contains("Relative media"));
+    cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Single SoundObject");
+    view.run_until_parked();
+
+    let p = project(cx, &workbench(&mut view));
+    cx.read(|cx| {
+        assert_eq!(p.read(cx).directory(), Some(source_canon.as_path()));
+    });
+
+    // Save As to a different folder -> Cancel leaves the project untitled at the source folder.
+    view.dispatch_action(crate::SaveAsProject);
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(moved.clone()));
+    view.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().expect("expected folder warning").0,
+        "Save in a Different Folder?"
+    );
     cx.simulate_prompt_answer("Cancel");
     view.run_until_parked();
-    assert!(!saved.exists());
-    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    assert!(!moved.exists());
+    cx.read(|cx| {
+        let editor = p.read(cx);
+        assert_eq!(editor.path(), None);
+        assert_eq!(editor.directory(), Some(source_canon.as_path()));
+        assert!(editor.history().unwrap().dirty());
+    });
 
-    key(&mut view, "s");
-    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    // Save As to a different folder -> Save writes the file and retargets directory.
+    view.dispatch_action(crate::SaveAsProject);
     view.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(moved.clone()));
+    view.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().expect("expected folder warning").0,
+        "Save in a Different Folder?"
+    );
     cx.simulate_prompt_answer("Save");
     view.run_until_parked();
-    assert!(saved.is_file());
-    assert_eq!(fs::read_to_string(original).unwrap(), START);
-    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    assert!(moved.is_file());
+    cx.read(|cx| {
+        let editor = p.read(cx);
+        assert_eq!(editor.path(), Some(moved.as_path()));
+        assert_eq!(editor.directory(), Some(other_dir.path()));
+        assert!(!editor.history().unwrap().dirty());
+    });
+    assert_eq!(fs::read_to_string(&source).unwrap(), csd);
+}
+
+#[gpui::test]
+fn open_example_update_prompt_update_keep_current_and_cancel(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("user/examples");
+    let record = dir.path().join("user/examples-record.json");
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+
+    init(cx);
+    cx.update(|cx| {
+        super::files::set_example_library_override(
+            super::files::ExampleLibraryOverride {
+                bundled: Some(bundled.clone()),
+                library: library.clone(),
+                record: record.clone(),
+            },
+            cx,
+        );
+    });
+
+    // Seed library via first OpenExample (cancel file selector).
+    let (shell, mut view) = open(cx, crate::parse_input(std::iter::empty()).unwrap());
+    view.dispatch_action(crate::OpenExample);
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+
+    // Simulate an older version on disk where mixer.blue was untouched (old hash).
+    let mixer_path = library.join("features/mixer.blue");
+    fs::write(&mixer_path, "old-mixer").unwrap();
+    let mut rec: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    rec["bundle_hash"] = serde_json::json!("older-bundle-hash");
+    rec["files"]["features/mixer.blue"] = serde_json::json!(blue_host::sha256_hex(b"old-mixer"));
+    fs::write(&record, serde_json::to_vec_pretty(&rec).unwrap()).unwrap();
+
+    // Cancel leaves record and disk untouched and opens no selector.
+    view.dispatch_action(crate::OpenExample);
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().0.contains("Example Updates"));
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert!(!cx.did_prompt_for_paths());
+    assert_eq!(fs::read_to_string(&mixer_path).unwrap(), "old-mixer");
+    assert!(!cx.read(|cx| shell.read(cx).picking));
+
+    // Keep Current remembers the decline and opens the file selector.
+    view.dispatch_action(crate::OpenExample);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Keep Current");
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+    assert_eq!(fs::read_to_string(&mixer_path).unwrap(), "old-mixer");
+
+    // Next use skips the prompt because the bundle was declined.
+    view.dispatch_action(crate::OpenExample);
+    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+
+    // Clear the decline so the prompt appears again, then choose Update Examples.
+    let mut rec: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    rec.as_object_mut().unwrap().remove("declined_bundle_hash");
+    fs::write(&record, serde_json::to_vec_pretty(&rec).unwrap()).unwrap();
+
+    view.dispatch_action(crate::OpenExample);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Update Examples");
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+    assert_eq!(
+        fs::read(&mixer_path).unwrap(),
+        fs::read(bundled.join("features/mixer.blue")).unwrap()
+    );
 }

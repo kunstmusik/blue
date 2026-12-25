@@ -1,9 +1,14 @@
 //! Native menus, project paths and file pickers shared by document and welcome windows.
 use super::{Command, Input, Playback, ProjectEditor, Workbench};
 
+mod examples;
 mod sources;
 use gpui_kit::{component::WindowExt, *};
-pub(crate) use sources::{Prepared, Request, open_source, show_examples};
+#[cfg(test)]
+pub(crate) use sources::{
+    ExampleLibraryOverride, set_example_library_error, set_example_library_override,
+};
+pub(crate) use sources::{Prepared, Request, open_example, open_source};
 use std::{future::Future, path::PathBuf};
 
 fn items() -> [MenuItem; 18] {
@@ -310,6 +315,39 @@ impl Workbench {
         .detach();
     }
 
+    pub(super) fn open_example_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+            return;
+        }
+        self.picking = true;
+        let owner = cx.weak_entity();
+        open_example(window, cx, move |result, window, cx| {
+            _ = owner.update(cx, |shell, cx| {
+                shell.picking = false;
+                if !Self::owns_window(window, cx) {
+                    return;
+                }
+                match result {
+                    Ok(Some(path)) => {
+                        let preview = ProjectEditor::open(path.clone(), true);
+                        if preview.history().is_some() {
+                            crate::open_workbench(Input::from(preview), cx);
+                        } else {
+                            let message = format!(
+                                "Could not open {}.\n\n{}",
+                                path.display(),
+                                preview.diagnostics().join("\n")
+                            );
+                            alert(&message, window, cx);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => alert(&error, window, cx),
+                }
+            });
+        });
+    }
+
     pub(super) fn open_source(
         &mut self,
         request: Request,
@@ -342,14 +380,6 @@ impl Workbench {
                     match result {
                         Ok(Some(Prepared::Project(session))) => {
                             crate::open_workbench(Input::from(ProjectEditor::new(*session)), cx);
-                        }
-                        Ok(Some(Prepared::Examples(examples))) => {
-                            let weak = cx.weak_entity();
-                            show_examples(examples, window, cx, move |path, window, cx| {
-                                _ = weak.update(cx, |shell, cx| {
-                                    shell.open_source(Request::Example(path), window, cx);
-                                });
-                            });
                         }
                         Ok(None) => {}
                         Err(error) => alert(&error, window, cx),

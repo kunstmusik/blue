@@ -33,6 +33,7 @@ pub(crate) struct Filter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Category {
     Project,
+    Example,
     CsoundSource,
     Midi,
     JavaHelper,
@@ -473,6 +474,14 @@ pub(crate) mod specs {
         filters: BLUE_PROJECT_FILTERS,
         all_files: false,
         category: Category::Project,
+    };
+
+    pub(crate) const EXAMPLE_OPEN: Spec = Spec {
+        kind: Kind::OpenFile,
+        title: "Open Example Project",
+        filters: BLUE_PROJECT_FILTERS,
+        all_files: false,
+        category: Category::Example,
     };
 
     pub(crate) const PROJECT_SAVE: Spec = Spec {
@@ -1469,6 +1478,7 @@ mod tests {
                 specs::CODE_REPOSITORY_EXPORT,
             ),
             ("files.rs:98", specs::PROJECT_OPEN),
+            ("files/sources.rs (example)", specs::EXAMPLE_OPEN),
             ("files.rs:451", specs::PROJECT_SAVE),
             ("midi_import.rs:21", specs::MIDI_IMPORT),
             ("missing_audio.rs:366", specs::MISSING_AUDIO_REPLACE),

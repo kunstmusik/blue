@@ -2087,7 +2087,7 @@ impl Render for Workbench {
             }),
         )
         .on_action(cx.listener(|this, _: &crate::OpenExample, window, cx| {
-            this.open_source(files::Request::Examples, window, cx);
+            this.open_example_project(window, cx);
         }))
         .on_action(cx.listener(|this, _: &crate::ImportCsd, window, cx| {
             this.open_source(files::Request::Csd, window, cx);

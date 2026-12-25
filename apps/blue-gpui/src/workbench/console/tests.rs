@@ -604,26 +604,22 @@ fn a_project_with_only_a_source_folder_still_names_it(cx: &mut TestAppContext) {
         folder.display(),
         std::path::MAIN_SEPARATOR
     );
-    for session in [
-        ProjectSession::from_source(SINE.into(), folder.clone()),
-        ProjectSession::from_example(SINE.into(), folder.clone(), folder.clone()),
-    ] {
-        frame.update(|_, cx| {
-            let project = console.read(cx).project.clone();
-            project.update(cx, |project, cx| {
-                *project = ProjectEditor::new(session.unwrap());
-                project.allow(ScriptKind::JavaScript, Grant::Once);
-                cx.notify();
-            });
+    let session = ProjectSession::from_source(SINE.into(), folder.clone());
+    frame.update(|_, cx| {
+        let project = console.read(cx).project.clone();
+        project.update(cx, |project, cx| {
+            *project = ProjectEditor::new(session.unwrap());
+            project.allow(ScriptKind::JavaScript, Grant::Once);
+            cx.notify();
         });
-        frame.run_until_parked();
-        assert_eq!(
-            evaluate(
-                &console,
-                &mut frame,
-                "[blueData.filePath, blueProjectDir, blueData.projectDir, blueProject.projectDir].join('|')"
-            ),
-            expected
-        );
-    }
+    });
+    frame.run_until_parked();
+    assert_eq!(
+        evaluate(
+            &console,
+            &mut frame,
+            "[blueData.filePath, blueProjectDir, blueData.projectDir, blueProject.projectDir].join('|')"
+        ),
+        expected
+    );
 }
