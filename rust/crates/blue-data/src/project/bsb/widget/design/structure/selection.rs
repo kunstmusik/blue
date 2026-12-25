@@ -91,7 +91,7 @@ impl Widget {
         use super::super::super::Replacements;
         let collect = |owner: &Widget| {
             let mut values = Replacements::default();
-            owner.collect_replacements(&mut values, &|_| None);
+            owner.collect_replacements(&mut values, &|_| None, None);
             values
         };
         let old = collect(self);

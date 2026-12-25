@@ -569,6 +569,21 @@ impl Widget {
             _ => false,
         }
     }
+    pub(super) fn collect_string_channels(&self, out: &mut Vec<(String, String)>) {
+        match &self.settings {
+            Settings::Group { children, .. } => {
+                for child in children {
+                    child.collect_string_channels(out);
+                }
+            }
+            Settings::File {
+                path,
+                channel: true,
+                ..
+            } => out.push((self.meta.name.clone(), path.replace('\\', "/"))),
+            _ => {}
+        }
+    }
     pub(in crate::project) fn has_name(&self, name: &str) -> bool {
         self.meta.name == name
             || matches!(&self.settings, Settings::Group { children, .. }
@@ -683,9 +698,18 @@ impl Widget {
             ));
         }
     }
-    pub(super) fn substitute(&self, text: &mut String, parameters: &[Parameter], base: usize) {
+    pub(super) fn substitute(
+        &self,
+        text: &mut String,
+        parameters: &[Parameter],
+        base: usize,
+        string_base: usize,
+    ) {
         if text.contains('<') {
-            apply_replacements(text, self.control_replacements(parameters, base));
+            apply_replacements(
+                text,
+                self.control_replacements(parameters, base, string_base),
+            );
         }
     }
 
@@ -693,6 +717,7 @@ impl Widget {
         &self,
         parameters: &[Parameter],
         base: usize,
+        string_base: usize,
     ) -> Vec<(String, String)> {
         // Compilation references the first match, even in older projects
         // with multiple parameters sharing a name.
@@ -700,7 +725,10 @@ impl Widget {
         for (i, p) in parameters.iter().enumerate() {
             bindings.entry(p.name.as_str()).or_insert(base + i);
         }
-        self.replacements_with(&|key| bindings.get(key).map(|i| format!("gk_blue_auto{i}")))
+        self.replacements_with(
+            &|key| bindings.get(key).map(|i| format!("gk_blue_auto{i}")),
+            Some(string_base),
+        )
     }
 
     pub(in crate::project) fn substitute_with(
@@ -709,16 +737,17 @@ impl Widget {
         binding: &impl Fn(&str) -> Option<String>,
     ) {
         if text.contains('<') {
-            apply_replacements(text, self.replacements_with(binding));
+            apply_replacements(text, self.replacements_with(binding, None));
         }
     }
 
     fn replacements_with(
         &self,
         binding: &impl Fn(&str) -> Option<String>,
+        mut string_base: Option<usize>,
     ) -> Vec<(String, String)> {
         let mut replacements = Replacements::default();
-        self.collect_replacements(&mut replacements, binding);
+        self.collect_replacements(&mut replacements, binding, string_base.as_mut());
         replacements.entries
     }
 
@@ -726,12 +755,17 @@ impl Widget {
         &self,
         replacements: &mut Replacements,
         binding: &impl Fn(&str) -> Option<String>,
+        mut next_string_channel: Option<&mut usize>,
     ) {
         let name = &self.meta.name;
         let replacement = match &self.settings {
             Settings::Group { children, .. } => {
                 for c in children {
-                    c.collect_replacements(replacements, binding);
+                    c.collect_replacements(
+                        replacements,
+                        binding,
+                        next_string_channel.as_deref_mut(),
+                    );
                 }
                 return;
             }
@@ -751,7 +785,17 @@ impl Widget {
                 lines.collect_replacements(replacements, name);
                 return;
             }
-            Settings::File { path, .. } => path.replace('\\', "/").replace('"', r#"\""#),
+            Settings::File { path, channel, .. } => {
+                if *channel && let Some(next) = next_string_channel {
+                    let channel_name = format!("gS_blue_str{}", *next);
+                    *next += 1;
+                    if !name.is_empty() {
+                        replacements.record(name.clone(), channel_name);
+                    }
+                    return;
+                }
+                path.replace('\\', "/").replace('"', r#"\""#)
+            }
             Settings::Channel(channel) => channel.clone(),
             Settings::Label(..) => return,
         };

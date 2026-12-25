@@ -32,7 +32,7 @@ fn bank_bindings_keep_historical_duplicates_and_trim_like_electron() {
     let mut normal = Widget::root(&Element::parse(&xml.replace("&#xfeff;", "")).unwrap()).unwrap();
     normal.sync(&mut params, "i");
     let mut text = "<b_0> <b_1>".to_owned();
-    normal.substitute(&mut text, &params, 0);
+    normal.substitute(&mut text, &params, 0, 0);
     assert_eq!(text, "gk_blue_auto0 gk_blue_auto2");
 }
 
@@ -56,7 +56,7 @@ fn bank_allocates_default_member_without_stealing_later_ids() {
     </graphicInterface>"#;
     let tree = Widget::root(&Element::parse(xml).unwrap()).unwrap();
     let mut text = "<levels_0> <levels_1> <sibling>".to_owned();
-    tree.substitute(&mut text, &[], 0);
+    tree.substitute(&mut text, &[], 0, 0);
     assert_eq!(text, "0.5 <levels_1> 0");
 
     let canonical = write(&tree);
@@ -94,7 +94,7 @@ fn enabled_y_parameter_restores_automation_and_creates_x() {
     assert_eq!(parameters[1].automation.fixed, 12.5);
 
     let mut text = "<padX> <padY>".to_owned();
-    tree.substitute(&mut text, &parameters, 3);
+    tree.substitute(&mut text, &parameters, 3, 0);
     assert_eq!(text, "gk_blue_auto4 gk_blue_auto3");
 
     let canonical = write(&tree);

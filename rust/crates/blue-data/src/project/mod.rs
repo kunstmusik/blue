@@ -174,7 +174,7 @@ pub use csd::{
     MidiInstrumentTarget, MixerGate, MixerGateBindings, PannerBindings, PlaybackParameter,
     PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedTrackEvent, PreparedTrackScore,
     PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
-    ScheduledScoreEvent, ScheduledTempoPoint,
+    ScheduledScoreEvent, ScheduledTempoPoint, StringChannelBinding,
 };
 use format::blue_number;
 pub use format::java_double;

@@ -27,6 +27,10 @@ pub(super) struct Orchestra {
     pub parameter_base: usize,
     pub parameter_init: String,
     pub live_parameter_init: String,
+    pub string_channel_base: usize,
+    pub string_init: String,
+    pub live_string_init: String,
+    pub string_channels: Vec<super::playback::StringChannelBinding>,
     pub live_global_orc: String,
 
     pub opcodes: OpcodeCompilation,
@@ -114,6 +118,46 @@ impl Orchestra {
             };
             routing::control(destination, &symbol, &blue_number(value), !disk);
         }
+    }
+
+    fn register_string_channels(
+        &mut self,
+        channels: Vec<(String, String)>,
+        disk: bool,
+    ) -> Result<(), CompileError> {
+        use std::fmt::Write;
+        for (object_name, value) in channels {
+            if value.contains(['\r', '\n']) {
+                return Err(CompileError::new(
+                    PATH,
+                    "String channel value cannot contain newlines.",
+                ));
+            }
+            let channel_name = format!("gS_blue_str{}", self.string_channel_base);
+            self.string_channel_base += 1;
+            let escaped = value.replace('"', r#"\""#);
+            writeln!(self.string_init, "{channel_name} = \"{escaped}\"").unwrap();
+            if !disk {
+                writeln!(
+                    self.string_init,
+                    "{channel_name} chnexport \"{channel_name}\", 3"
+                )
+                .unwrap();
+            }
+            writeln!(self.live_string_init, "{channel_name} = \"{escaped}\"").unwrap();
+            writeln!(
+                self.live_string_init,
+                "{channel_name} chnexport \"{channel_name}\", 3"
+            )
+            .unwrap();
+            self.string_channels
+                .push(super::playback::StringChannelBinding {
+                    object_name,
+                    value,
+                    channel_name,
+                });
+        }
+        Ok(())
     }
 
     pub fn finish_mixer(
@@ -204,7 +248,7 @@ pub(super) fn render(
         orc.next_id = orc.next_id.max(u64::from(number.unwrap_or(0)) + 1);
 
         let source = &assignment.instrument;
-        if source.requires_string_channels() {
+        if assignment.private && source.requires_string_channels() {
             return Err(CompileError::new(
                 PATH,
                 "File selector requires a string channel.",
@@ -220,6 +264,7 @@ pub(super) fn render(
             return Err(CompileError::new(PATH, "Reserved mixer instrument name."));
         }
         if !assignment.private {
+            orc.register_string_channels(source.string_channels(), disk)?;
             orc.register_parameters(source.parameters(), disk, false);
         }
         if !source.global_sco.is_empty() {
@@ -282,8 +327,16 @@ pub(super) fn render(
     if mixer.enabled {
         routing::generate(&mut orc, mixer, layout, disk)?;
     } else {
-        orc.prelude = std::mem::take(&mut orc.parameter_init);
-        orc.live_prelude = std::mem::take(&mut orc.live_parameter_init);
+        orc.prelude = format!(
+            "{}{}",
+            orc.string_init,
+            std::mem::take(&mut orc.parameter_init)
+        );
+        orc.live_prelude = format!(
+            "{}{}",
+            orc.live_string_init,
+            std::mem::take(&mut orc.live_parameter_init)
+        );
         if !orc.live_prelude.is_empty() {
             orc.live_prelude.insert(0, '\n');
         }

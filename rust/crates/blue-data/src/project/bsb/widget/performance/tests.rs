@@ -127,7 +127,7 @@ fn preset_reads_legacy_knob_and_line_values_and_current_choice_identity() {
         Ok(true)
     );
     let mut rendered = "<knob> <choice> [<envelope_line>]".to_owned();
-    root.substitute(&mut rendered, &[], 0);
+    root.substitute(&mut rendered, &[], 0, 0);
     assert_eq!(rendered, "25 B [0.0 -1 1 1]");
     assert_eq!(
         root.edit_controls(&mut [], &mut presets, &[], &edit),

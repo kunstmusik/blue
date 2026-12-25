@@ -107,6 +107,14 @@ impl Interface {
     pub(super) fn requires_string_channels(&self) -> bool {
         self.root.requires_string_channels()
     }
+    pub(super) fn string_channels(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        self.root.collect_string_channels(&mut out);
+        out
+    }
+    pub(super) fn string_channel_count(&self) -> usize {
+        self.string_channels().len()
+    }
     pub(super) fn read(node: Option<&Element>, warnings: &mut Vec<Issue>) -> Result<Self> {
         let default = Element::container("graphicInterface", String::new());
         let supplied = node.is_some();
@@ -212,8 +220,19 @@ impl Interface {
         parameters: &[Parameter],
         base: usize,
     ) -> String {
+        self.expand_controls_with(text, parameters, base, 0)
+    }
+
+    pub(super) fn expand_controls_with(
+        &self,
+        text: &str,
+        parameters: &[Parameter],
+        base: usize,
+        string_base: usize,
+    ) -> String {
         let mut value = text.to_owned();
-        self.root.substitute(&mut value, parameters, base);
+        self.root
+            .substitute(&mut value, parameters, base, string_base);
         value
     }
 }

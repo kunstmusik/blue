@@ -19,7 +19,7 @@ pub use playback::{
     MidiInstrumentTarget, MixerGate, MixerGateBindings, PannerBindings, PlaybackParameter,
     PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedTrackEvent, PreparedTrackScore,
     PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
-    ScheduledScoreEvent, ScheduledTempoPoint,
+    ScheduledScoreEvent, ScheduledTempoPoint, StringChannelBinding,
 };
 pub(super) use playback::{authored_tempo, running_gates};
 
@@ -481,6 +481,7 @@ impl BlueData {
         result.voices = std::mem::take(&mut instruments.voices);
         result.udos = instruments.opcodes.definitions().to_vec();
         result.meter_binding_map = instruments.meter_binding_map;
+        result.string_channels = std::mem::take(&mut instruments.string_channels);
         Ok(result)
     }
 

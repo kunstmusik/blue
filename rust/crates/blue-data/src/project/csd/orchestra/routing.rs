@@ -376,10 +376,13 @@ pub(super) fn generate(
             body.insert_str(0, &pan::boost(m, disk));
         }
     }
-    let params = format!("{}{}", o.parameter_init, processing.params);
+    let params = format!("{}{}{}", o.string_init, o.parameter_init, processing.params);
     init.push_str(&processing.flags);
     o.prelude = format!("{init}{gates}{panner}{params}");
-    let params = format!("{}{}", o.live_parameter_init, processing.live_params);
+    let params = format!(
+        "{}{}{}",
+        o.live_string_init, o.live_parameter_init, processing.live_params
+    );
     if !panner.is_empty() {
         panner.push('\n');
     }

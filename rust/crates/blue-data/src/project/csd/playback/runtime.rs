@@ -299,6 +299,7 @@ impl BlueData {
         instruments.finish_mixer(&mut helpers, &mut duration)?;
         // The shared startup reuses the ordinary map for the same snapshot.
         startup.meter_binding_map = instruments.meter_binding_map;
+        startup.string_channels = std::mem::take(&mut instruments.string_channels);
         if let Some(id) = reserved {
             write!(
                 instruments.body,
@@ -317,15 +318,24 @@ impl BlueData {
         // The dependency signature describes channel layout, not initial
         // values. Changing a parameter alone must not force a restart.
         let mut structural = String::new();
+        structural.push_str(&instruments.string_init);
         let mut bindings = vec![];
         for param in &startup.parameters {
             let name = &param.compilation_var_name;
             writeln!(structural, "{name} chnexport \"{name}\", 3").unwrap();
             bindings.push(format!("{name}:{}", param.name));
         }
-        let mut global = self.global_orc.clone();
-        if !global.is_empty() && !global.ends_with('\n') && !structural.is_empty() {
-            global.push('\n');
+        let mut dependency_global = self.global_orc.clone();
+        if !dependency_global.is_empty()
+            && !dependency_global.ends_with('\n')
+            && !structural.is_empty()
+        {
+            dependency_global.push('\n');
+        }
+        let mut csd_global = self.global_orc.clone();
+        if !csd_global.is_empty() && !csd_global.ends_with('\n') && !instruments.prelude.is_empty()
+        {
+            csd_global.push('\n');
         }
         let tables = if live_only { "" } else { &self.tables };
         let sections = format!(
@@ -333,7 +343,7 @@ impl BlueData {
             instruments.global_orc, instruments.body, tables
         );
         let mut startup_dependency_signature = format!(
-            "<StartupDependencies>\n<ParameterBindings>\n{}\n</ParameterBindings>\n<CsInstruments>\n{header}\n\n{global}{structural}{sections}\n</StartupDependencies>",
+            "<StartupDependencies>\n<ParameterBindings>\n{}\n</ParameterBindings>\n<CsInstruments>\n{header}\n\n{dependency_global}{structural}{sections}\n</StartupDependencies>",
             bindings.join("\n")
         );
         if qualified && (!startup.parameters.is_empty() || startup.mixer_gate_bindings.is_some()) {
@@ -356,7 +366,7 @@ impl BlueData {
             .unwrap();
         }
         startup.csd_text = format!(
-            "{}<CsoundSynthesizer>\n\n<CsInstruments>\n{header}{markers}\n\n{global}{}{sections}\n\n</CsoundSynthesizer>",
+            "{}<CsoundSynthesizer>\n\n<CsInstruments>\n{header}{markers}\n\n{csd_global}{}{sections}\n\n</CsoundSynthesizer>",
             project_info(&self.properties),
             instruments.prelude
         );

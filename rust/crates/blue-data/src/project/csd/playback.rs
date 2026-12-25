@@ -53,8 +53,7 @@ pub struct RenderCsdResult {
     pub mixer_gate_bindings: Option<MixerGateBindings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meter_binding_map: Option<MeterBindingMap>,
-    // No supported source emits these yet.
-    pub string_channels: [(); 0],
+    pub string_channels: Vec<StringChannelBinding>,
     #[serde(rename = "blueX7Bindings")]
     pub blue_x7_bindings: Vec<BlueX7Binding>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,11 +73,19 @@ impl RenderCsdResult {
             midi_instrument_targets: vec![],
             mixer_gate_bindings: None,
             meter_binding_map: None,
-            string_channels: [],
+            string_channels: vec![],
             blue_x7_bindings: vec![],
             panner_bindings: None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StringChannelBinding {
+    pub object_name: String,
+    pub value: String,
+    pub channel_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -257,6 +257,16 @@ impl GenericInstrument {
             .as_ref()
             .is_some_and(|b| b.interface.requires_string_channels())
     }
+    pub(super) fn string_channels(&self) -> Vec<(String, String)> {
+        self.builder
+            .as_ref()
+            .map_or_else(Vec::new, |b| b.interface.string_channels())
+    }
+    pub(super) fn string_channel_count(&self) -> usize {
+        self.builder
+            .as_ref()
+            .map_or(0, |b| b.interface.string_channel_count())
+    }
     pub(super) fn parameters(&self) -> &[Parameter] {
         self.builder
             .as_ref()
@@ -324,22 +334,30 @@ impl GenericInstrument {
             builder
                 .interface
                 .root
-                .control_replacements(&builder.parameters, base),
+                .control_replacements(&builder.parameters, base, 0),
         )
     }
 
-    pub(super) fn expand_widgets(&mut self, base: usize) {
+    pub(super) fn expand_widgets(&mut self, base: usize, string_base: usize) {
         if let Some(b) = &self.builder {
-            self.text = b.interface.expand_controls(&self.text, &b.parameters, base);
-            self.always_on = b
-                .interface
-                .expand_controls(&self.always_on, &b.parameters, base);
-            self.global_orc = b
-                .interface
-                .expand_controls(&self.global_orc, &b.parameters, base);
-            self.global_sco = b
-                .interface
-                .expand_controls(&self.global_sco, &b.parameters, base);
+            self.text =
+                b.interface
+                    .expand_controls_with(&self.text, &b.parameters, base, string_base);
+            self.always_on =
+                b.interface
+                    .expand_controls_with(&self.always_on, &b.parameters, base, string_base);
+            self.global_orc = b.interface.expand_controls_with(
+                &self.global_orc,
+                &b.parameters,
+                base,
+                string_base,
+            );
+            self.global_sco = b.interface.expand_controls_with(
+                &self.global_sco,
+                &b.parameters,
+                base,
+                string_base,
+            );
         }
     }
     pub(super) fn bsb_subchannel_targets(&self) -> impl Iterator<Item = &str> {

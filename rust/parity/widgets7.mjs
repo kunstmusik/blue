@@ -57,8 +57,8 @@ export function widgetCases({ add, canonical }) {
     'widgets7 retained string channel',
     project(
       file.replace('</bsbObject>', '<stringChannelEnabled>true</stringChannelEnabled></bsbObject>'),
+      '; &lt;sample&gt;',
     ),
-    { compile: null },
   );
   for (const [name, xml] of [
     ['item attribute', dropdown.replace('uniqueId="a"', 'extra="x"')],

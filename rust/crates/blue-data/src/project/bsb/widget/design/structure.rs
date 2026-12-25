@@ -208,7 +208,7 @@ impl Widget {
     /// A literal replacement may itself insert another widget placeholder.
     pub(in crate::project) fn design_replacement_values(&self) -> Vec<String> {
         let mut replacements = super::super::Replacements::default();
-        self.collect_replacements(&mut replacements, &|_| None);
+        self.collect_replacements(&mut replacements, &|_| None, None);
         replacements
             .entries
             .into_iter()

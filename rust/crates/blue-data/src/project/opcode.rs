@@ -342,14 +342,21 @@ impl BlueData {
                     || (scripts.is_some() && a.instrument.scripted()))
         }) {
             let mut base = 0;
+            let mut string_base = 0;
             let mixer_controls = self.mixer.control_count();
             for a in arrangement.to_mut().iter_mut().filter(|a| a.enabled) {
-                a.instrument.expand_widgets(if a.private {
-                    base + mixer_controls
-                } else {
-                    base
-                });
+                a.instrument.expand_widgets(
+                    if a.private {
+                        base + mixer_controls
+                    } else {
+                        base
+                    },
+                    string_base,
+                );
                 base += a.instrument.control_count();
+                if !a.private {
+                    string_base += a.instrument.string_channel_count();
+                }
                 // Resolve local UDO names in generated Csound, never in the
                 // source sent to the runtime. Electron applies them to Python
                 // output, while its JavaScript instrument returns raw output.
