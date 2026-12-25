@@ -858,6 +858,7 @@ dependencies = [
 name = "blue-gpui"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "blue-data",
  "blue-host",
  "gpui-kit",
@@ -866,6 +867,8 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
+ "raw-window-handle",
  "rfd",
  "same-file",
  "serde",

@@ -1,8 +1,15 @@
-//! Single entry point for native open/save dialogs via `rfd`.
+//! Single entry point for native open/save dialogs.
+//!
+//! On macOS, dialogs use AppKit `NSOpenPanel` and `NSSavePanel` directly as
+//! window-modal sheets via `beginSheetModalForWindow:completionHandler:`
+//! (falling back to `beginWithCompletionHandler:` when no parent `NSWindow`
+//! exists), without `rfd`'s `CGShieldingWindowLevel()` elevation that hangs
+//! `Cmd+Shift+G`. On Linux and Windows, dialogs use `rfd`.
 //!
 //! No other production file in `apps/blue-gpui/src/` calls GPUI's path prompts
-//! or mentions `rfd`. In `#[cfg(test)]`, requests delegate to GPUI's simulated
-//! prompts and are recorded for descriptor assertions.
+//! or references `rfd`, `NSOpenPanel`, or `NSSavePanel`. In `#[cfg(test)]`,
+//! requests delegate to GPUI's simulated prompts and are recorded for
+//! descriptor assertions.
 
 use gpui_kit::{App, Global, Task, Window};
 use std::{
@@ -12,9 +19,10 @@ use std::{
 };
 
 #[cfg(not(test))]
-use gpui_kit::{AppContext as _, Result};
+use gpui_kit::AppContext as _;
 #[cfg(test)]
-use gpui_kit::{PathPromptOptions, Result};
+use gpui_kit::PathPromptOptions;
+use gpui_kit::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -707,14 +715,13 @@ fn resolve_starting_folder(request: &Request<'_>, cx: &mut App) -> Option<PathBu
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TargetOs {
     MacOs,
+    #[cfg(any(not(target_os = "macos"), test))]
     Linux,
     Windows,
 }
 
-#[cfg(not(test))]
-const CURRENT_TARGET: TargetOs = if cfg!(target_os = "macos") {
-    TargetOs::MacOs
-} else if cfg!(target_os = "windows") {
+#[cfg(all(not(target_os = "macos"), not(test)))]
+const CURRENT_TARGET: TargetOs = if cfg!(target_os = "windows") {
     TargetOs::Windows
 } else {
     TargetOs::Linux
@@ -816,6 +823,36 @@ fn effective_filters(
         out.rotate_left(last);
     }
     out
+}
+
+#[cfg(any(all(target_os = "macos", not(test)), test))]
+fn collect_unique_extensions(filters: &[Filter]) -> Vec<&'static str> {
+    let mut seen: Vec<&'static str> = Vec::new();
+    for filter in filters {
+        for ext in filter.extensions {
+            if !ext.is_empty()
+                && !seen
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(ext))
+            {
+                seen.push(ext);
+            }
+        }
+    }
+    seen
+}
+
+#[cfg(any(all(target_os = "macos", not(test)), test))]
+fn ut_type_matches_filter_extensions(
+    preferred_ext: Option<&str>,
+    filter_extensions: &[&str],
+) -> bool {
+    let Some(ext) = preferred_ext else {
+        return false;
+    };
+    filter_extensions
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(ext))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -969,9 +1006,447 @@ pub(crate) fn last_folder(category: Category, cx: &mut App) -> Option<PathBuf> {
     get_last_folder(category, cx)
 }
 
+// ── macOS AppKit backend ──────────────────────────────────────────────────────
+
+#[cfg(all(target_os = "macos", not(test)))]
+mod macos_dialog {
+    use super::*;
+    use block2::RcBlock;
+    use objc2::{
+        DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send,
+        rc::Retained, runtime::NSObjectProtocol, sel,
+    };
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton,
+        NSSavePanel, NSTextField, NSView, NSWindow,
+    };
+    use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
+    use objc2_uniform_type_identifiers::UTType;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::{
+        cell::Cell,
+        collections::HashSet,
+        future::Future,
+        pin::Pin,
+        rc::Rc,
+        sync::{Arc, Mutex},
+        task::{Context, Poll, Waker},
+    };
+
+    struct OneshotState<T> {
+        value: Option<T>,
+        waker: Option<Waker>,
+        closed: bool,
+    }
+
+    struct OneshotSender<T>(Arc<Mutex<OneshotState<T>>>);
+
+    struct OneshotReceiver<T>(Arc<Mutex<OneshotState<T>>>);
+
+    fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
+        let state = Arc::new(Mutex::new(OneshotState {
+            value: None,
+            waker: None,
+            closed: false,
+        }));
+        (OneshotSender(Arc::clone(&state)), OneshotReceiver(state))
+    }
+
+    impl<T> OneshotSender<T> {
+        fn send(self, value: T) {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            state.value = Some(value);
+            if let Some(waker) = state.waker.take() {
+                drop(state);
+                waker.wake();
+            }
+        }
+    }
+
+    impl<T> Drop for OneshotSender<T> {
+        fn drop(&mut self) {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if state.value.is_none() {
+                state.closed = true;
+                if let Some(waker) = state.waker.take() {
+                    drop(state);
+                    waker.wake();
+                }
+            }
+        }
+    }
+
+    impl<T> Future for OneshotReceiver<T> {
+        type Output = Option<T>;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(value) = state.value.take() {
+                Poll::Ready(Some(value))
+            } else if state.closed {
+                Poll::Ready(None)
+            } else {
+                state.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+
+    pub(super) fn parent_ns_window(window: &Window) -> Option<Retained<NSWindow>> {
+        let raw = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = raw.as_raw() else {
+            return None;
+        };
+        // SAFETY: Called synchronously inside `cx.update_window` on the main
+        // thread while GPUI guarantees the AppKit `NSView` handle is live.
+        let ns_view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+        ns_view.window()
+    }
+
+    struct PanelCancelGuard {
+        panel: Retained<NSSavePanel>,
+        completed: Rc<Cell<bool>>,
+        clear_accessory: bool,
+        target: Option<Rc<Cell<Option<Retained<BlueSaveFormatTarget>>>>>,
+    }
+
+    impl Drop for PanelCancelGuard {
+        fn drop(&mut self) {
+            if !self.completed.get() {
+                if self.clear_accessory {
+                    self.panel.setAccessoryView(None);
+                }
+                if let Some(target) = &self.target {
+                    let _ = target.take();
+                }
+                // SAFETY: Created and dropped on the main thread inside GPUI's
+                // foreground task. Cancelling with `None` sender dismisses an
+                // orphaned panel/sheet if the owning task or window drops early.
+                unsafe { self.panel.cancel(None) };
+            }
+        }
+    }
+
+    fn resolve_ut_types(filters: &[Filter]) -> Vec<Retained<UTType>> {
+        let mut seen = HashSet::new();
+        let mut types = Vec::new();
+        for ext in collect_unique_extensions(filters) {
+            if let Some(ut_type) = UTType::typeWithFilenameExtension(&NSString::from_str(ext)) {
+                let id = ut_type.identifier().to_string();
+                if seen.insert(id) {
+                    types.push(ut_type);
+                }
+            }
+        }
+        types
+    }
+
+    fn apply_save_filter(panel: &NSSavePanel, filter: &Filter) {
+        if filter.extensions.is_empty() {
+            panel.setAllowedContentTypes(&NSArray::new());
+            panel.setAllowsOtherFileTypes(true);
+            return;
+        }
+        let types = resolve_ut_types(std::slice::from_ref(filter));
+        let primary_ext = types
+            .first()
+            .and_then(|ut| ut.preferredFilenameExtension())
+            .map(|ext| ext.to_string());
+        if types.is_empty()
+            || !ut_type_matches_filter_extensions(primary_ext.as_deref(), filter.extensions)
+        {
+            // Fall back to unrestricted types when macOS has no matching UTType
+            // or LaunchServices maps the extension to an unrelated preferred
+            // extension (for example `.preset` -> `.anp`).
+            panel.setAllowedContentTypes(&NSArray::new());
+            panel.setAllowsOtherFileTypes(true);
+        } else {
+            panel.setAllowedContentTypes(&NSArray::from_retained_slice(&types));
+            panel.setAllowsOtherFileTypes(false);
+        }
+    }
+
+    struct FormatMenuIvars {
+        panel: Retained<NSSavePanel>,
+        filters: Vec<Filter>,
+    }
+
+    define_class!(
+        // SAFETY: `NSObject` has no subclassing requirements and
+        // `BlueSaveFormatTarget` does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = FormatMenuIvars]
+        struct BlueSaveFormatTarget;
+
+        unsafe impl NSObjectProtocol for BlueSaveFormatTarget {}
+
+        impl BlueSaveFormatTarget {
+            #[unsafe(method(formatChanged:))]
+            fn format_changed(&self, sender: &NSPopUpButton) {
+                let index = sender.indexOfSelectedItem();
+                if let Ok(index) = usize::try_from(index)
+                    && let Some(filter) = self.ivars().filters.get(index)
+                {
+                    apply_save_filter(&self.ivars().panel, filter);
+                }
+            }
+        }
+    );
+
+    impl BlueSaveFormatTarget {
+        fn new(
+            panel: Retained<NSSavePanel>,
+            filters: Vec<Filter>,
+            mtm: MainThreadMarker,
+        ) -> Retained<Self> {
+            let this = mtm
+                .alloc::<Self>()
+                .set_ivars(FormatMenuIvars { panel, filters });
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    fn build_format_accessory_view(
+        panel: &Retained<NSSavePanel>,
+        filters: &[Filter],
+        mtm: MainThreadMarker,
+    ) -> (Retained<NSView>, Retained<BlueSaveFormatTarget>) {
+        let row_height = 36.0;
+        let pad_x = 12.0;
+        let gap = 8.0;
+
+        let label = NSTextField::labelWithString(&NSString::from_str("Format:"), mtm);
+        label.sizeToFit();
+        let label_size = label.frame().size;
+        let label_y = (row_height - label_size.height) * 0.5;
+        label.setFrame(NSRect::new(NSPoint::new(pad_x, label_y), label_size));
+
+        let popup = NSPopUpButton::initWithFrame_pullsDown(
+            mtm.alloc(),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 26.0)),
+            false,
+        );
+        for filter in filters {
+            popup.addItemWithTitle(&NSString::from_str(filter.name));
+        }
+        popup.selectItemAtIndex(0);
+        popup.sizeToFit();
+        let fitted = popup.frame().size;
+        let popup_width = fitted.width.max(200.0);
+        let popup_height = fitted.height;
+        let popup_x = pad_x + label_size.width + gap;
+        let popup_y = (row_height - popup_height) * 0.5;
+        popup.setFrame(NSRect::new(
+            NSPoint::new(popup_x, popup_y),
+            NSSize::new(popup_width, popup_height),
+        ));
+
+        let target = BlueSaveFormatTarget::new(panel.clone(), filters.to_vec(), mtm);
+        // SAFETY: `BlueSaveFormatTarget` responds to `formatChanged:` taking a
+        // single `&NSPopUpButton` sender. `target` is kept alive until after
+        // `panel.setAccessoryView(None)` in the completion handler or drop guard.
+        unsafe {
+            popup.setTarget(Some(target.as_ref()));
+            popup.setAction(Some(sel!(formatChanged:)));
+        }
+
+        let total_width = popup_x + popup_width + pad_x;
+        let container = NSView::initWithFrame(
+            mtm.alloc(),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(total_width, row_height)),
+        );
+        container.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin,
+        );
+        container.addSubview(&label);
+        container.addSubview(&popup);
+        (container, target)
+    }
+
+    pub(super) async fn open_paths(
+        spec: Spec,
+        starting_folder: Option<PathBuf>,
+        parent: Option<Retained<NSWindow>>,
+    ) -> Result<Option<Vec<PathBuf>>> {
+        let Some(_mtm) = MainThreadMarker::new() else {
+            return Err(std::io::Error::other(
+                "macOS open dialog must be created on the main thread",
+            )
+            .into());
+        };
+        // AppKit can return nil despite objc2's nonnull annotation.
+        // Never call `setLevel`: elevating to CGShieldingWindowLevel hangs Cmd+Shift+G.
+        let panel: Option<Retained<NSOpenPanel>> =
+            unsafe { msg_send![class!(NSOpenPanel), openPanel] };
+        let Some(panel) = panel else {
+            return Err(std::io::Error::other("macOS could not create the open dialog").into());
+        };
+
+        panel.setMessage(Some(&NSString::from_str(spec.title)));
+        panel.setCanChooseFiles(matches!(spec.kind, Kind::OpenFile | Kind::OpenFiles));
+        panel.setCanChooseDirectories(matches!(spec.kind, Kind::OpenFolder));
+        panel.setAllowsMultipleSelection(matches!(spec.kind, Kind::OpenFiles));
+        panel.setCanCreateDirectories(true);
+        panel.setResolvesAliases(false);
+
+        if let Some(dir) = starting_folder {
+            panel.setDirectoryURL(NSURL::from_directory_path(&dir).as_deref());
+        }
+
+        let filters = effective_filters(
+            spec.kind,
+            spec.filters,
+            spec.all_files,
+            None,
+            TargetOs::MacOs,
+        );
+        if !filters.is_empty() {
+            let types = resolve_ut_types(&filters);
+            if !types.is_empty() {
+                panel.setAllowedContentTypes(&NSArray::from_retained_slice(&types));
+            }
+        }
+
+        let completed = Rc::new(Cell::new(false));
+        let _cancel_guard = PanelCancelGuard {
+            panel: Retained::into_super(panel.clone()),
+            completed: Rc::clone(&completed),
+            clear_accessory: false,
+            target: None,
+        };
+
+        let (done_tx, done_rx) = oneshot();
+        let done_tx = Cell::new(Some(done_tx));
+        let handler = RcBlock::new({
+            let panel = panel.clone();
+            let completed = Rc::clone(&completed);
+            move |response: NSModalResponse| {
+                completed.set(true);
+                let Some(done_tx) = done_tx.take() else {
+                    return;
+                };
+                let result = (response == NSModalResponseOK)
+                    .then(|| {
+                        panel
+                            .URLs()
+                            .iter()
+                            .filter(|url| url.isFileURL())
+                            .filter_map(|url| url.to_file_path())
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|paths| !paths.is_empty());
+                done_tx.send(result);
+            }
+        });
+
+        if let Some(parent) = parent.as_deref() {
+            panel.beginSheetModalForWindow_completionHandler(parent, &handler);
+        } else {
+            panel.beginWithCompletionHandler(&handler);
+        }
+        Ok(done_rx.await.flatten())
+    }
+
+    pub(super) async fn save_path(
+        spec: Spec,
+        starting_folder: Option<PathBuf>,
+        suggested_name: Option<String>,
+        parent: Option<Retained<NSWindow>>,
+    ) -> Result<Option<PathBuf>> {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Err(std::io::Error::other(
+                "macOS save dialog must be created on the main thread",
+            )
+            .into());
+        };
+        // AppKit can return nil despite objc2's nonnull annotation.
+        // Never call `setLevel`: elevating to CGShieldingWindowLevel hangs Cmd+Shift+G.
+        let panel: Option<Retained<NSSavePanel>> =
+            unsafe { msg_send![class!(NSSavePanel), savePanel] };
+        let Some(panel) = panel else {
+            return Err(std::io::Error::other("macOS could not create the save dialog").into());
+        };
+
+        panel.setMessage(Some(&NSString::from_str(spec.title)));
+        panel.setCanCreateDirectories(true);
+
+        if let Some(dir) = starting_folder {
+            panel.setDirectoryURL(NSURL::from_directory_path(&dir).as_deref());
+        }
+
+        let filters = effective_filters(
+            Kind::SaveFile,
+            spec.filters,
+            spec.all_files,
+            suggested_name.as_deref(),
+            TargetOs::MacOs,
+        );
+        // Configure allowed content types before setting the suggested name so
+        // AppKit does not rewrite the extension against stale defaults.
+        if let Some(first) = filters.first() {
+            apply_save_filter(&panel, first);
+        }
+        if let Some(name) = suggested_name.as_deref() {
+            panel.setNameFieldStringValue(&NSString::from_str(name));
+        }
+
+        let target = if filters.len() > 1 {
+            let (accessory, target) = build_format_accessory_view(&panel, &filters, mtm);
+            panel.setAccessoryView(Some(&accessory));
+            Some(target)
+        } else {
+            None
+        };
+        let target = Rc::new(Cell::new(target));
+
+        let completed = Rc::new(Cell::new(false));
+        let _cancel_guard = PanelCancelGuard {
+            panel: panel.clone(),
+            completed: Rc::clone(&completed),
+            clear_accessory: true,
+            target: Some(Rc::clone(&target)),
+        };
+
+        let (done_tx, done_rx) = oneshot();
+        let done_tx = Cell::new(Some(done_tx));
+        let handler = RcBlock::new({
+            let panel = panel.clone();
+            let completed = Rc::clone(&completed);
+            let target = Rc::clone(&target);
+            move |response: NSModalResponse| {
+                completed.set(true);
+                let Some(done_tx) = done_tx.take() else {
+                    return;
+                };
+                // Clear the accessory view and drop the target before resolving
+                // so no references remain between the panel and target.
+                panel.setAccessoryView(None);
+                let _ = target.take();
+                let result = (response == NSModalResponseOK)
+                    .then(|| {
+                        panel
+                            .URL()
+                            .filter(|url| url.isFileURL())
+                            .and_then(|url| url.to_file_path())
+                    })
+                    .flatten();
+                done_tx.send(result);
+            }
+        });
+
+        if let Some(parent) = parent.as_deref() {
+            panel.beginSheetModalForWindow_completionHandler(parent, &handler);
+        } else {
+            panel.beginWithCompletionHandler(&handler);
+        }
+        Ok(done_rx.await.flatten())
+    }
+}
+
 // ── Public dialog entry points ────────────────────────────────────────────────
 
-#[cfg(not(test))]
+#[cfg(all(not(target_os = "macos"), not(test)))]
 fn build_rfd_dialog(
     spec: Spec,
     starting_folder: Option<PathBuf>,
@@ -1044,7 +1519,27 @@ pub(crate) fn open_paths(
         })
     }
 
-    #[cfg(not(test))]
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let window_handle = window.window_handle();
+        let spec = request.spec;
+        cx.spawn(async move |cx| {
+            // Release GPUI's window borrow immediately before presenting the
+            // AppKit sheet (avoiding gpui-kit#1352).
+            let Ok(parent) = cx.update_window(window_handle, |_, window, _| {
+                macos_dialog::parent_ns_window(window)
+            }) else {
+                return Ok(None);
+            };
+            let result = macos_dialog::open_paths(spec, starting_folder, parent).await?;
+            if let Some(paths) = &result {
+                cx.update(|cx| record_last_folder(category, kind, paths, cx));
+            }
+            Ok(result)
+        })
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(test)))]
     {
         let window_handle = window.window_handle();
         let spec = request.spec;
@@ -1111,7 +1606,31 @@ pub(crate) fn save_path(
         })
     }
 
-    #[cfg(not(test))]
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let window_handle = window.window_handle();
+        let spec = request.spec;
+        let suggested_name = request.suggested_name.map(str::to_owned);
+        cx.spawn(async move |cx| {
+            // Release GPUI's window borrow immediately before presenting the
+            // AppKit sheet (avoiding gpui-kit#1352).
+            let Ok(parent) = cx.update_window(window_handle, |_, window, _| {
+                macos_dialog::parent_ns_window(window)
+            }) else {
+                return Ok(None);
+            };
+            let result =
+                macos_dialog::save_path(spec, starting_folder, suggested_name, parent).await?;
+            if let Some(path) = &result {
+                cx.update(|cx| {
+                    record_last_folder(category, Kind::SaveFile, std::slice::from_ref(path), cx)
+                });
+            }
+            Ok(result)
+        })
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(test)))]
     {
         let window_handle = window.window_handle();
         let spec = request.spec;
@@ -1520,13 +2039,13 @@ mod tests {
     }
 
     #[test]
-    fn no_other_production_file_calls_gpui_prompts_or_rfd() {
+    fn no_other_production_file_calls_gpui_prompts_rfd_or_appkit_panels() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut violations = Vec::new();
         scan_production_sources(&root, &mut violations);
         assert!(
             violations.is_empty(),
-            "Direct prompt or rfd usage outside file_dialog.rs:\n{}",
+            "Direct prompt, rfd, or AppKit panel usage outside file_dialog.rs:\n{}",
             violations.join("\n")
         );
     }
@@ -1550,11 +2069,45 @@ fn prod_after_tests() {
     let _ = rfd :: AsyncFileDialog::new();
     extern crate rfd;
     let _ = cx.prompt_for_new_path(todo!(), None);
+    use objc2_app_kit::NSOpenPanel;
+    let _ = class!(NSSavePanel);
 }
 "#;
         let hits = find_dialog_violations(sample);
         let lines: Vec<usize> = hits.iter().map(|(line, _)| *line).collect();
-        assert_eq!(lines, vec![14, 15, 16, 17], "{hits:?}");
+        assert_eq!(lines, vec![14, 15, 16, 17, 18, 19], "{hits:?}");
+    }
+
+    #[test]
+    fn ut_type_matches_filter_extensions_rejects_hijacked_and_missing_types() {
+        assert!(!ut_type_matches_filter_extensions(Some("anp"), &["preset"]));
+        assert!(ut_type_matches_filter_extensions(
+            Some("blueudo"),
+            &["blueUDO"]
+        ));
+        assert!(ut_type_matches_filter_extensions(
+            Some("aiff"),
+            &["aif", "aiff", "aifc"]
+        ));
+        assert!(!ut_type_matches_filter_extensions(None, &["blue"]));
+    }
+
+    #[test]
+    fn collect_unique_extensions_deduplicates_case_insensitively() {
+        let filters = &[
+            Filter {
+                name: "Audio A",
+                extensions: &["wav", "aif", "WAV"],
+            },
+            Filter {
+                name: "Audio B",
+                extensions: &["", "Aif", "flac"],
+            },
+        ];
+        assert_eq!(
+            collect_unique_extensions(filters),
+            vec!["wav", "aif", "flac"]
+        );
     }
 
     #[test]
@@ -1757,12 +2310,18 @@ fn prod_after_tests() {
             || tokens.windows(3).any(|w| w == ["extern", "crate", "rfd"])
     }
 
+    fn contains_appkit_panel_reference(line: &str) -> bool {
+        line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|token| token == "NSOpenPanel" || token == "NSSavePanel")
+    }
+
     fn find_dialog_violations(source: &str) -> Vec<(usize, String)> {
         let mut hits = Vec::new();
         for (line_no, text) in strip_cfg_test_items(source) {
             if text.contains("prompt_for_paths")
                 || text.contains("prompt_for_new_path")
                 || contains_rfd_reference(&text)
+                || contains_appkit_panel_reference(&text)
             {
                 hits.push((line_no, text.trim().to_owned()));
             }
