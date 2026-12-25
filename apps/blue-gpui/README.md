@@ -140,7 +140,7 @@ If a saved file has changed outside Blue, use Save As to keep a separate copy.
 ## Edit Csound text
 
 **File → Open Example Project** copies the bundled examples (including
-`pieces` and `THIRD_PARTY_NOTICES.md`) into `Blue/examples` inside your
+`pieces` and `THIRD_PARTY_NOTICES.md`) into `Blue/desktop/examples` inside your
 configuration directory on first use, tracks
 the copied hashes in `examples-record.json`, and opens the system file selector
 in that folder. When a newer Blue ships different bundled examples, Blue offers
@@ -707,7 +707,7 @@ Open **Blue → Settings** on macOS or **File → Settings** elsewhere with
 Cmd/Ctrl+Comma. Edit author, mixer and realtime or disk audio defaults for
 new projects. Playback follow applies to new windows. Reset Panel changes
 the selected section of the draft. Cancel restores saved values. Apply writes
-the GPUI profile’s program-settings.json and leaves open documents alone.
+`Blue/desktop-settings.json` and leaves open documents alone. Blue imports validated earlier Rust settings on first use. It leaves the Electron beta’s `program-settings.json` untouched.
 
 In **Realtime Render**, choose **Check Engine and Csound** to test the draft paths without starting playback. Use absolute paths to override the engine or library. Empty fields use the environment and installed defaults. Choose **Rescan Audio Devices**, select a driver, then choose its output. Apply affects the next managed project run. If a device disappears or its reported identity changes, rescan and select it again. Standalone CSD, file playback and disk output remain separate.
 

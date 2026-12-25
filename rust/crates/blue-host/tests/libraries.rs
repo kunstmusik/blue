@@ -226,6 +226,149 @@ fn preserves_unsupported_xml_and_migrates_legacy_folder() {
 }
 
 #[test]
+fn interrupted_migration_warns_without_rewriting_or_retrying() {
+    let temp = TempProfile::new();
+    let profile = temp.paths();
+    fs::create_dir(&profile.legacy).unwrap();
+    fs::write(
+        profile.legacy.join("userInstrumentLibrary.xml"),
+        format!(r#"<instrumentLibrary><instrumentCategory categoryName="Root">{INSTRUMENT}</instrumentCategory></instrumentLibrary>"#),
+    ).unwrap();
+    let state = json!({
+        "version": 1, "legacyMigrationState": "never", "attemptStatus": "inProgress",
+        "lastAttemptAt": "2026-01-02T00:00:00.000Z", "lastImportBatchId": null,
+        "lastResultKind": "none", "lastError": null, "knownBackups": []
+    })
+    .to_string();
+    fs::write(&profile.state, &state).unwrap();
+    let (_, snap) = Client::open(&profile, Arc::default()).unwrap();
+    assert!(snap.migration_warning.unwrap().contains("interrupted"));
+    assert_eq!(snap.item_counts.instrument, 0);
+    assert_eq!(fs::read_to_string(&profile.state).unwrap(), state);
+}
+
+#[test]
+fn automatic_migration_persists_pipeline_failure_after_a_source_commits() {
+    let temp = TempProfile::new();
+    let profile = temp.paths();
+    let (client, _) = Client::open(&profile, Arc::default()).unwrap();
+    client.close().unwrap();
+    fs::remove_file(&profile.state).unwrap();
+    fs::create_dir(&profile.legacy).unwrap();
+    fs::write(
+        profile.legacy.join("userInstrumentLibrary.xml"),
+        format!(r#"<instrumentLibrary><instrumentCategory categoryName="Root">{INSTRUMENT}</instrumentCategory></instrumentLibrary>"#),
+    ).unwrap();
+    let db = rusqlite::Connection::open(&profile.database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_finish BEFORE UPDATE ON import_batches
+         BEGIN SELECT RAISE(ABORT, 'batch finalization failed'); END;",
+    )
+    .unwrap();
+    let (client, snap) = Client::open(&profile, Arc::default()).unwrap();
+    let warning = snap.migration_warning.unwrap();
+    assert!(warning.contains("batch finalization failed"), "{warning}");
+    assert_eq!(snap.item_counts.instrument, 1);
+    client.close().unwrap();
+    let state: Value = serde_json::from_slice(&fs::read(&profile.state).unwrap()).unwrap();
+    assert_eq!(state["legacyMigrationState"], "failed");
+    assert_eq!(state["attemptStatus"], "idle");
+    assert_eq!(state["lastResultKind"], "pipelineFailure");
+    assert_eq!(state["lastError"], warning);
+    db.execute_batch("DROP TRIGGER fail_finish").unwrap();
+    let (_, reopened) = Client::open(&profile, Arc::default()).unwrap();
+    assert_eq!(reopened.migration_warning, Some(warning));
+    assert_eq!(reopened.item_counts.instrument, 1);
+}
+
+#[test]
+fn unwritable_migration_state_still_reports_failure() {
+    let temp = TempProfile::new();
+    let profile = temp.paths();
+    fs::create_dir(temp.0.join("blue-libraries-state.json.tmp")).unwrap();
+    let (_, snap) = Client::open(&profile, Arc::default()).unwrap();
+    assert!(
+        snap.migration_warning
+            .unwrap()
+            .contains("Could not save migration state")
+    );
+    assert!(!profile.state.exists());
+}
+
+#[test]
+fn legacy_containers_accept_trimmed_boolean_tokens_and_reject_direct_text() {
+    let temp = TempProfile::new();
+    let (mut client, _) = Client::open(&temp.paths(), Arc::default()).unwrap();
+    let path = temp.0.join("input.xml");
+    let valid = format!(
+        r#"<instrumentLibrary>
+        <instrumentCategory categoryName="Root" isRoot=" TrUe ">
+          <instrumentCategory categoryName="Nested" isRoot=" FALSE ">{INSTRUMENT}</instrumentCategory>
+        </instrumentCategory>
+    </instrumentLibrary>"#
+    );
+    fs::write(&path, &valid).unwrap();
+    let preview = client.preview_import(std::slice::from_ref(&path)).unwrap();
+    assert_eq!(preview.sources[0].error, None);
+    assert_eq!(preview.sources[0].item_count, 1);
+    for (xml, expected) in [
+        (
+            valid.replace(
+                "<instrumentLibrary>",
+                r#"<instrumentLibrary xmlns="urn:foreign">"#,
+            ),
+            "namespace",
+        ),
+        (valid.replace(" TrUe ", "1"), "Invalid boolean"),
+        (valid.replace(" FALSE ", " True "), "structural position"),
+        (
+            valid.replace("</instrumentLibrary>", "lost</instrumentLibrary>"),
+            "direct text",
+        ),
+        (
+            valid.replace(INSTRUMENT, &format!("{INSTRUMENT}<![CDATA[lost]]>")),
+            "direct text",
+        ),
+    ] {
+        fs::write(&path, xml).unwrap();
+        let preview = client.preview_import(std::slice::from_ref(&path)).unwrap();
+        let error = preview.sources[0].error.as_deref().unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
+    assert_eq!(client.get_snapshot().unwrap().item_counts.instrument, 0);
+}
+
+#[test]
+fn export_rejects_changed_xml_even_when_revision_and_counts_still_match() {
+    let temp = TempProfile::new();
+    let profile = temp.paths();
+    let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
+    let root = client.get_root(LibraryType::Instrument).unwrap();
+    let item = client
+        .create_item(LibraryType::Instrument, &root.id, "Pad", INSTRUMENT)
+        .unwrap();
+    let path = temp.0.join("out.xml");
+    fs::write(&path, "original").unwrap();
+    let preview = client
+        .preview_export(ExportScope::Current(LibraryType::Instrument), &path)
+        .unwrap();
+    rusqlite::Connection::open(&profile.database)
+        .unwrap()
+        .execute(
+            "UPDATE library_item_payloads SET payload_xml = ?1 WHERE node_id = ?2",
+            [INSTRUMENT.replace("out 0", "out 1"), item.id],
+        )
+        .unwrap();
+    assert_eq!(
+        client.get_snapshot().unwrap().content_revision,
+        preview.content_revision
+    );
+    let err = client.apply_export(&preview.preview_token).unwrap_err();
+    assert!(matches!(err, Error::Rejected(message) if message.contains("contents")));
+    assert_eq!(fs::read_to_string(path).unwrap(), "original");
+}
+
+#[test]
 fn manual_import_handles_duplicates_aliases_and_export_round_trips() {
     let temp = TempProfile::new();
     let profile = temp.paths();
@@ -276,6 +419,19 @@ fn manual_import_handles_duplicates_aliases_and_export_round_trips() {
     assert!(export_dir.join("userInstrumentLibrary.xml").is_file());
     assert!(export_dir.join("effectsLibrary.xml").is_file());
 
+    for name in [
+        "program-settings.json",
+        "desktop-settings.json",
+        "window-layout.json",
+    ] {
+        let path = temp.0.join(name);
+        fs::write(&path, b"settings").unwrap();
+        assert!(matches!(
+            client.preview_export(ExportScope::Current(LibraryType::Instrument), &path),
+            Err(Error::Rejected(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"settings");
+    }
     let refused = client.preview_export(
         ExportScope::Current(LibraryType::Instrument),
         &profile.database,

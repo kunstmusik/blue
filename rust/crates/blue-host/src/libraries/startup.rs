@@ -188,6 +188,7 @@ pub(super) fn open_repository(
     }
 
     let mut preserved = None;
+    let mut migration_warning = None;
     let outcome = (|| -> Result<Repository, Error> {
         if let Some(staged_opt) = replacement {
             assert_failed_library(&profile.database)?;
@@ -203,9 +204,24 @@ pub(super) fn open_repository(
             if current_state.legacy_migration_state == "never" {
                 state_store.finish_attempt("skipped", "noSources", None, None, None)?;
             }
-        } else {
-            let _ =
-                exchange::run_automatic_migration(&mut repository, &profile.legacy, &state_store);
+        } else if let Err(err) =
+            exchange::run_automatic_migration(&mut repository, &profile.legacy, &state_store)
+        {
+            // Individual source transactions may already have committed. Keep them
+            // available, and report the failure even if the state file cannot be saved.
+            let message = format!("Automatic library migration failed: {err}");
+            migration_warning = Some(
+                match state_store.finish_attempt(
+                    "failed",
+                    "pipelineFailure",
+                    None,
+                    Some(&message),
+                    None,
+                ) {
+                    Ok(_) => message,
+                    Err(save) => format!("{message}. Could not save migration state: {save}"),
+                },
+            );
         }
 
         if replacement.is_some() {
@@ -226,9 +242,17 @@ pub(super) fn open_repository(
             return Err(err);
         }
     };
+    let migration_warning = migration_warning.or_else(|| {
+        let state = state_store.load();
+        state.last_error.or_else(|| {
+            // Preserve the original attempt record for recovery, as Electron does.
+            (state.attempt_status == "interrupted").then(|| {
+                "Automatic library migration was interrupted. Review the library before importing any missing sources manually.".into()
+            })
+        })
+    });
     drop(coordinator);
 
-    let migration_warning = state_store.load().last_error;
     Ok(StartupOpen {
         repository,
         migration_warning,

@@ -676,6 +676,7 @@ fn main() -> std::io::Result<()> {
         .with_assets(assets::AllAssets)
         .run(move |cx| {
             configure(cx);
+            zoom::preferences::migrate_legacy();
             zoom::install(cx, Some(zoom::preferences::Preferences::open()));
             recents::install(cx);
             settings::install(cx);

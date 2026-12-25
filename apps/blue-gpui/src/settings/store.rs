@@ -8,7 +8,7 @@ use super::{
 use crate::{
     atomic_file,
     engine::{offline::command::DiskOutput, runtime::RuntimePreferences},
-    zoom::preferences::config_dir,
+    zoom::preferences::{config_dir, seed_preference},
 };
 use blue_data::project::{
     MixerEdit, ProjectDocument, ProjectOpcodeStyle, ProjectOperation, ProjectPropertiesEdit,
@@ -267,6 +267,31 @@ fn read(path: &std::path::Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 impl Store {
+    fn open_profile(dir: &Path) -> Self {
+        let target = dir.join("desktop-settings.json");
+        // Electron also uses Blue/program-settings.json. Accept only a complete
+        // validated desktop v1 envelope, preferring the more recent location.
+        if !target.try_exists().unwrap_or(true) {
+            for source in [
+                dir.join("program-settings.json"),
+                dir.with_file_name("blue-gpui")
+                    .join("program-settings.json"),
+            ] {
+                if !source.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    continue;
+                }
+                if let Some(bytes) = Self::open(Some(source)).bytes {
+                    if let Err(error) = seed_preference(&target, &bytes) {
+                        eprintln!("Cannot migrate {}: {error}", target.display());
+                    }
+                    break;
+                }
+            }
+        }
+        // Read the winning file even when another instance created it first.
+        Self::open(Some(target))
+    }
+
     fn open(path: Option<PathBuf>) -> Self {
         let mut store = Self {
             path,
@@ -348,9 +373,10 @@ pub(crate) fn folder(cx: &App) -> Option<PathBuf> {
 }
 
 pub(crate) fn install(cx: &mut App) {
-    cx.set_global(Store::open(
-        config_dir().map(|d| d.join("program-settings.json")),
-    ));
+    cx.set_global(match config_dir() {
+        Some(dir) => Store::open_profile(&dir),
+        None => Store::open(None),
+    });
 }
 #[cfg(test)]
 pub(crate) fn install_at(path: PathBuf, cx: &mut App) {
@@ -462,6 +488,67 @@ pub(super) fn save(value: &Defaults, cx: &mut App) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn electron_profile_does_not_block_desktop_apply_or_change_shared_files() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("Blue");
+        fs::create_dir(&dir).unwrap();
+        let shared = dir.join("program-settings.json");
+        let sqlite = dir.join("blue_libraries.sqlite");
+        let electron = r#"{"version":3,"general":{"author":"Electron"}}"#;
+        fs::write(&shared, electron).unwrap();
+        fs::write(&sqlite, b"unchanged").unwrap();
+
+        let mut store = Store::open_profile(&dir);
+        assert!(store.warning.is_none());
+        assert!(!dir.join("desktop-settings.json").exists());
+        let mut next = store.defaults.clone();
+        next.author = "Desktop".into();
+        store.publish(&next).unwrap();
+        assert_eq!(Store::open_profile(&dir).defaults, next);
+        assert_eq!(fs::read_to_string(shared).unwrap(), electron);
+        assert_eq!(fs::read(sqlite).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn migration_prefers_recent_valid_desktop_profiles_without_overwriting_any_file() {
+        for (version, expected) in [(1, "recent"), (3, "older")] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join("Blue");
+            let old = home.path().join("blue-gpui");
+            fs::create_dir(&dir).unwrap();
+            fs::create_dir(&old).unwrap();
+            let profile = |version, author: &str| {
+                serde_json::to_vec(&File {
+                    version,
+                    defaults: Defaults {
+                        author: author.into(),
+                        ..Defaults::default()
+                    },
+                })
+                .unwrap()
+            };
+            let older = old.join("program-settings.json");
+            let recent = dir.join("program-settings.json");
+            let target = dir.join("desktop-settings.json");
+            fs::write(&older, profile(1, "older")).unwrap();
+            fs::write(&recent, profile(version, "recent")).unwrap();
+
+            let mut store = Store::open_profile(&dir);
+            assert_eq!(store.defaults.author, expected);
+            assert_eq!(fs::read(&target).unwrap(), profile(1, expected));
+            let mut next = store.defaults.clone();
+            next.author = "updated".into();
+            store.publish(&next).unwrap();
+            assert_eq!(Store::open_profile(&dir).defaults, next);
+            fs::write(&target, b"broken").unwrap();
+            assert!(Store::open_profile(&dir).warning.is_some());
+            assert_eq!(fs::read(target).unwrap(), b"broken");
+            assert_eq!(fs::read(older).unwrap(), profile(1, "older"));
+            assert_eq!(fs::read(recent).unwrap(), profile(version, "recent"));
+        }
+    }
 
     #[test]
     fn apply_restart_and_competing_writer_preserve_both_profiles() {

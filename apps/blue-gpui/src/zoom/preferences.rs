@@ -1,7 +1,7 @@
 use crate::atomic_file;
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -49,6 +49,60 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".config")))?;
     root.is_absolute().then(|| root.join("Blue"))
+}
+
+/// Publish only absent settings, even when two app launches race.
+pub(crate) fn seed_preference(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let staged = atomic_file::stage(path, |file| file.write_all(bytes))?;
+    match staged.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error),
+    }
+}
+
+/// Run once at startup before the preference owners read their files. Settings
+/// with a shared Electron filename require separate validation in settings/store.
+/// Never import script grants, databases, locks or arbitrary profile contents.
+pub(crate) fn migrate_legacy() {
+    if let Some(dir) = config_dir() {
+        migrate_from_sibling(&dir);
+    }
+}
+
+fn migrate_from_sibling(dir: &Path) {
+    let legacy = dir.with_file_name("blue-gpui");
+    for name in [
+        "zoom-percent",
+        "recent-projects",
+        "workbench-project.json",
+        "workbench-preview.json",
+        "workbench-source.json",
+        "file-manager.json",
+    ] {
+        let target = dir.join(name);
+        if let Err(error) = migrate_file(&legacy.join(name), &target) {
+            eprintln!("Cannot migrate {}: {error}", target.display());
+        }
+    }
+}
+
+fn migrate_file(source: &Path, target: &Path) -> io::Result<()> {
+    // Largest allowed preference is the File Manager profile. Each owner
+    // applies its own format and size checks on load.
+    const LIMIT: u64 = 1024 * 1024;
+    if target.try_exists()? || !source.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(source)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 <= LIMIT {
+        seed_preference(target, &bytes)?;
+    }
+    Ok(())
 }
 
 fn replace(path: &Path, level: Level) -> io::Result<()> {
@@ -217,6 +271,41 @@ mod tests {
             (prefs, current) = Preferences::at(path.clone());
             assert_eq!(current, next);
         }
+    }
+
+    #[test]
+    fn legacy_preferences_fill_only_absent_desktop_files() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("Blue");
+        let old = home.path().join("blue-gpui");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("zoom-percent"), "130").unwrap();
+        fs::write(old.join("recent-projects"), [0, 255]).unwrap();
+        fs::write(old.join("workbench-project.json"), "{}").unwrap();
+        fs::write(old.join("file-manager.json"), "{}").unwrap();
+        let excluded = [
+            "program-settings.json",
+            "script-permissions.json",
+            "blue_libraries.sqlite",
+        ];
+        for name in excluded {
+            fs::write(old.join(name), "private").unwrap();
+        }
+        migrate_from_sibling(&dir);
+        let zoom = dir.join("zoom-percent");
+        assert_eq!(Preferences::at(zoom.clone()).1, Level(130));
+        assert_eq!(fs::read(dir.join("recent-projects")).unwrap(), [0, 255]);
+        for name in ["workbench-project.json", "file-manager.json"] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"{}");
+        }
+        for name in excluded {
+            assert!(!dir.join(name).exists());
+        }
+        fs::write(&zoom, "150").unwrap();
+        migrate_from_sibling(&dir);
+        seed_preference(&zoom, b"120").unwrap();
+        assert_eq!(fs::read(zoom).unwrap(), b"150");
+        assert_eq!(fs::read(old.join("zoom-percent")).unwrap(), b"130");
     }
 
     #[test]

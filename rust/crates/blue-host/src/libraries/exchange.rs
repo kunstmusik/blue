@@ -122,10 +122,38 @@ fn read_regular_file(path: &Path) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+// Match String.trim() in Electron's XML shape and boolean checks.
+fn trim_xml_token(text: &str) -> &str {
+    text.trim_matches(|ch: char| ch == '\u{feff}' || (ch.is_whitespace() && ch != '\u{85}'))
+}
+
+fn validate_container_text(node: roxmltree::Node<'_, '_>) -> Result<(), Error> {
+    if node.namespaces().next().is_some() || node.attributes().any(|a| a.namespace().is_some()) {
+        return Err(Error::Rejected(
+            "Unexpected library container namespace.".into(),
+        ));
+    }
+    if node
+        .children()
+        .filter(|child| child.is_text())
+        .any(|child| {
+            child
+                .text()
+                .is_some_and(|text| !trim_xml_token(text).is_empty())
+        })
+    {
+        return Err(Error::Rejected(format!(
+            "Container <{}> contains meaningful direct text.",
+            node.tag_name().name()
+        )));
+    }
+    Ok(())
+}
+
 fn parse_xml_bool(value: &str) -> Result<bool, Error> {
-    match value {
-        "true" => Ok(true),
-        "false" => Ok(false),
+    match trim_xml_token(value) {
+        token if token.eq_ignore_ascii_case("true") => Ok(true),
+        token if token.eq_ignore_ascii_case("false") => Ok(false),
         other => Err(Error::Rejected(format!(
             "Invalid boolean value for @isRoot: {other}"
         ))),
@@ -151,11 +179,10 @@ fn validate_category(
             )));
         }
     }
-    let cat_name = node
-        .attribute("categoryName")
-        .filter(|s| !s.trim().is_empty())
+    validate_container_text(node)?;
+    node.attribute("categoryName")
+        .filter(|s| !trim_xml_token(s).is_empty())
         .ok_or_else(|| Error::Rejected("Library category requires a nonempty name.".into()))?;
-    let _ = cat_name;
     if let Some(flag) = node.attribute("isRoot")
         && parse_xml_bool(flag)? != is_root
     {
@@ -228,6 +255,7 @@ fn parse_legacy_xml(
             desc.root_element
         )));
     }
+    validate_container_text(root)?;
     let mut root_categories = root
         .children()
         .filter(|c| c.is_element() && c.tag_name().name() == desc.category_element);
@@ -557,6 +585,7 @@ struct ExportReview {
     destination: PathBuf,
     outputs: Vec<ExportOutput>,
     targets: Vec<TargetState>,
+    content_hashes: Vec<String>,
 }
 
 pub(super) struct ExchangeState {
@@ -860,7 +889,9 @@ impl ExchangeState {
         let built = build_export_outputs(repo, scope, destination)?;
         let mut targets = Vec::with_capacity(built.len());
         let mut outputs = Vec::with_capacity(built.len());
-        for (output, _) in built {
+        let mut content_hashes = Vec::with_capacity(built.len());
+        for (output, contents) in built {
+            content_hashes.push(sha256_hex(contents.as_bytes()));
             targets.push(validate_export_target(&output.target_path, profile)?);
             outputs.push(output);
         }
@@ -875,6 +906,7 @@ impl ExchangeState {
             destination: destination.to_owned(),
             outputs: outputs.clone(),
             targets,
+            content_hashes,
         });
         Ok(ExportPreview {
             preview_token,
@@ -900,13 +932,21 @@ impl ExchangeState {
             return Err(Error::Rejected("Stale library content revision.".into()));
         }
         let built = build_export_outputs(repo, review.scope, &review.destination)?;
-        let current_outputs: Vec<ExportOutput> = built.iter().map(|(o, _)| o.clone()).collect();
-        if current_outputs != review.outputs {
+        if built.iter().map(|(output, _)| output).ne(&review.outputs)
+            || built
+                .iter()
+                .map(|(_, xml)| sha256_hex(xml.as_bytes()))
+                .ne(review.content_hashes)
+        {
             return Err(Error::Rejected(
                 "The export contents or destinations changed after review.".into(),
             ));
         }
         let verify_targets = || -> Result<(), Error> {
+            // A peer can commit during the rebuild or while files are being staged.
+            if repo.get_content_revision()? != review.content_revision {
+                return Err(Error::Rejected("Stale library content revision.".into()));
+            }
             for (output, expected) in review.outputs.iter().zip(&review.targets) {
                 let actual = validate_export_target(&output.target_path, profile)?;
                 if &actual != expected {
@@ -1377,7 +1417,17 @@ fn validate_export_target(path: &Path, profile: &Profile) -> Result<TargetState,
         .to_owned();
     let code_db = profile_dir.join("blue_code_repository.sqlite");
     let code_state = profile_dir.join("blue-code-repository-state.json");
-    let settings = profile_dir.join("program-settings.json");
+    let preferences = [
+        "program-settings.json",
+        "desktop-settings.json",
+        "window-layout.json",
+        "workbench-project.json",
+        "workbench-preview.json",
+        "workbench-source.json",
+        "file-manager.json",
+        "zoom-percent",
+        "recent-projects",
+    ];
 
     let mut protected = Vec::new();
     for db in [
@@ -1390,7 +1440,14 @@ fn validate_export_target(path: &Path, profile: &Profile) -> Result<TargetState,
     ] {
         protected.extend(companion_files(&db));
     }
-    for p in [state, code_state, settings] {
+    for p in [
+        state,
+        code_state,
+        profile_dir.join("desktop").join("examples-record.json"),
+    ]
+    .into_iter()
+    .chain(preferences.map(|name| profile_dir.join(name)))
+    {
         protected.push(append_suffix(&p, ".tmp"));
         protected.push(p);
     }
