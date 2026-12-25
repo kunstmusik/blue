@@ -166,14 +166,27 @@ pub(crate) fn publish_clips(
     loop_range: Option<(f64, f64)>,
     limits: Limits,
 ) -> Result<Vec<u8>, EngineError> {
+    publish_clips_revision(owner, revision, 0, score, loop_range, limits)
+}
+
+pub(crate) fn publish_clips_revision(
+    owner: Owner,
+    revision: u64,
+    expected_applied: u64,
+    score: &PreparedClipScore,
+    loop_range: Option<(f64, f64)>,
+    limits: Limits,
+) -> Result<Vec<u8>, EngineError> {
     let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
+    let allow_empty_clips = expected_applied > 0;
     let tracks: HashSet<_> = score.tracks.iter().copied().collect();
     if revision == 0
+        || revision <= expected_applied
         || owner.session == 0
         || owner.generation == 0
         || tracks.len() != score.tracks.len()
         || tracks.contains(&0)
-        || tracks.is_empty() != score.clips.is_empty()
+        || (expected_applied == 0 && tracks.is_empty() != score.clips.is_empty())
         || (tracks.is_empty()
             && (score.events.is_empty()
                 || !score.grid.is_empty()
@@ -210,10 +223,17 @@ pub(crate) fn publish_clips(
             .map(|clip| clip.events.len())
             .sum::<usize>(),
     );
-    if event_count > MAX_EVENTS
-        || event_count > limits.events
-        || tracks.len() > limits.tracks
-        || score.clips.len() > limits.clips
+    if event_count > MAX_EVENTS || event_count > limits.events {
+        return Err(EngineError::UnsupportedCapability(
+            "The compiled launcher exceeds negotiated engine event limits",
+        ));
+    }
+    if score.clips.len() > limits.clips {
+        return Err(EngineError::UnsupportedCapability(
+            "The compiled launcher exceeds negotiated engine clip limits",
+        ));
+    }
+    if tracks.len() > limits.tracks
         || limits.commands == 0
         || limits.records == 0
         || limits.pending == 0
@@ -226,7 +246,7 @@ pub(crate) fn publish_clips(
     let mut bytes = vec![0; 4];
     owner_bytes(&mut bytes, owner);
     bytes.extend_from_slice(&revision.to_le_bytes());
-    bytes.extend_from_slice(&0_u64.to_le_bytes()); // Park a fresh revision.
+    bytes.extend_from_slice(&expected_applied.to_le_bytes());
     bytes.extend_from_slice(&score.end_beat.to_le_bytes());
     bytes.extend_from_slice(&score.tail_seconds.to_le_bytes());
     bytes.extend_from_slice(&1_u32.to_le_bytes());
@@ -273,7 +293,7 @@ pub(crate) fn publish_clips(
                 || !tracks.contains(&clip.track_key)
                 || !(0. ..=65_536.).contains(&clip.length_beats)
                 || clip.length_beats == 0.
-                || clip.events.is_empty()
+                || (!allow_empty_clips && clip.events.is_empty())
             {
                 return Err(invalid());
             }
@@ -769,6 +789,7 @@ pub(crate) struct Snapshot {
     pub score_readers: Option<Vec<(u64, u64)>>,
     pub clip_tracks: Vec<ClipTrackState>,
     pub clip_retirement: Option<u64>,
+    pub retained_clips: Vec<u64>,
     pub clip_commands: Vec<ClipDetails>,
     pub clip_records: Vec<(u64, ClipDetails, u32)>,
 }
@@ -1099,13 +1120,16 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
     }
     let mut score_readers = None;
     let mut clip_retirement = None;
+    let mut retained_clips = Vec::new();
     if !r.0.is_empty() {
         let retirement = r.u64()?;
         expect(readiness == Ready && retirement <= last_command)?;
         if clip_phase {
             clip_retirement = Some(retirement);
         }
-        retention(&mut r, limits.voices + limits.tracks * 3, false)?;
+        let retained = retention(&mut r, limits.voices + limits.tracks * 3, false)?;
+        retained_clips = retained.into_iter().map(|(id, _)| id).collect();
+        retained_clips.dedup();
         if !r.0.is_empty() {
             score_readers = Some(retention(&mut r, 4 * MAX_EVENTS + MAX_VOICES, true)?);
         }
@@ -1134,6 +1158,7 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
         score_readers,
         clip_tracks,
         clip_retirement,
+        retained_clips,
         clip_commands,
         clip_records,
     })
@@ -1233,6 +1258,96 @@ mod tests {
         graph.events.clear();
         graph.score_track_keys.clear();
         assert!(encode(&graph).is_err());
+    }
+
+    #[test]
+    fn later_clip_revision_allows_empty_clips_sets_expected_applied_and_enforces_limits() {
+        let owner = Owner {
+            session: 9,
+            generation: 5,
+        };
+        let limits = Limits {
+            bytes: MAX_BYTES,
+            events: MAX_EVENTS,
+            pending: 4,
+            commands: 8,
+            due: 16,
+            wraps: 8,
+            voices: 128,
+            terminal: 32,
+            generations: 2,
+            tracks: 16,
+            clips: 8,
+            readers: 0,
+            records: MAX_RECORDS,
+        };
+        let mut doc = blue_data::project::ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../fixtures/scheduled-piano-roll.blue"),
+                "score.blue",
+                "wire"
+            )
+            .ok
+        );
+        let mut graph: PreparedClipScore = doc.prepare_scheduled_score().unwrap().into();
+        graph.tracks = vec![1];
+        graph.events.clear();
+        graph.score_track_keys.clear();
+        graph.end_beat = 0.;
+        graph.clips = vec![blue_data::project::PreparedClip {
+            clip_id: "c1".into(),
+            instance_id: 1,
+            track_key: 1,
+            length_beats: 2.,
+            looping: true,
+            events: vec![],
+        }];
+
+        // Initial revision rejects empty clips; later revision allows them.
+        assert!(publish_clips(owner, 2, &graph, None, limits).is_err());
+        let bytes = publish_clips_revision(owner, 3, 2, &graph, None, limits).unwrap();
+        assert_eq!(u64::from_le_bytes(bytes[20..28].try_into().unwrap()), 3);
+        assert_eq!(u64::from_le_bytes(bytes[28..36].try_into().unwrap()), 2);
+
+        // Enforce exact wire byte boundary: exact len succeeds, len - 1 fails.
+        let mut exact_bytes = limits;
+        exact_bytes.bytes = bytes.len();
+        assert!(publish_clips_revision(owner, 3, 2, &graph, None, exact_bytes).is_ok());
+        let mut one_short = limits;
+        one_short.bytes = bytes.len() - 1;
+        let err = publish_clips_revision(owner, 3, 2, &graph, None, one_short).unwrap_err();
+        assert!(err.to_string().contains("byte"), "{err}");
+
+        // Must strictly advance past expected_applied.
+        assert!(publish_clips_revision(owner, 2, 2, &graph, None, limits).is_err());
+
+        // Enforce clip limit.
+        let mut tight_clips = limits;
+        tight_clips.clips = 0;
+        let err = publish_clips_revision(owner, 3, 2, &graph, None, tight_clips).unwrap_err();
+        assert!(err.to_string().contains("clip"), "{err}");
+
+        // Enforce event limit.
+        graph.clips[0]
+            .events
+            .push(blue_data::project::PreparedClipEvent {
+                key: 1,
+                source_order: 0,
+                start_beat: 0.,
+                end_beat: 1.,
+                pfields: vec![1., 0., 1., 440.],
+            });
+        let mut tight_events = limits;
+        tight_events.events = 0;
+        let err = publish_clips_revision(owner, 3, 2, &graph, None, tight_events).unwrap_err();
+        assert!(err.to_string().contains("event"), "{err}");
+
+        // Enforce byte limit.
+        let mut tight_bytes = limits;
+        tight_bytes.bytes = 16;
+        let err = publish_clips_revision(owner, 3, 2, &graph, None, tight_bytes).unwrap_err();
+        assert!(err.to_string().contains("byte"), "{err}");
     }
 
     #[test]

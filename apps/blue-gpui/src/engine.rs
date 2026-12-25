@@ -9,10 +9,11 @@ mod output;
 pub(crate) mod runtime;
 mod server;
 pub(crate) use server::OrdinaryPauseCommand;
+pub(crate) use server::launcher::LauncherBinding;
+#[cfg(test)]
+pub(crate) use server::launcher::LauncherResult;
 #[cfg(test)]
 pub(crate) use server::launcher::TestJob;
-#[cfg(test)]
-pub(crate) use server::launcher::{LauncherBinding, LauncherResult};
 pub(crate) use server::launcher::{
     LauncherChange, LauncherCommand, LauncherStatus, Recall, parse_csd_layout,
 };

@@ -713,11 +713,33 @@ impl Player {
         };
         // A pass still compiling takes the edit when it is ready.
         let held = self.live.is_none() && self.holds_live_edits();
+        let live_clips = !held && self.has_clip_refresher();
         let current = self.settle_compiled(document);
         if current {
             self.retract_deferred();
         }
         let inaudible = matches!(kind, LiveEdit::Stored | LiveEdit::ManagedInput);
+        // Clip edits on a live launcher graph refresh on the background worker
+        // and only show the next-Play notice if a clip fails, needs a script,
+        // mismatches the graph, exceeds a limit, or is rejected by the engine.
+        if kind == LiveEdit::Clips && live_clips {
+            self.queue_clip_refresh(document);
+            if let Some(live) = self.live.as_mut() {
+                live.advance(document);
+            }
+            if let Some((true, _)) = clips {
+                self.advance_live_input_revision(document, (!current).then_some(false));
+            }
+            if let Some(run) = &self.server {
+                run.catch_up(document);
+            }
+            return None;
+        }
+        // Removed clips (ClearCell, SetStop, RemoveScene, Undo of CreateClip)
+        // classify as Stored; refresh the clip graph without marking waiting.
+        if kind == LiveEdit::Stored && live_clips {
+            self.queue_clip_refresh(document);
+        }
         // The session compiling now may already be past what it can't be told.
         let missed = held && !current && !inaudible && !handed_over(kind);
         let mut waits = (needs_replay(kind) || missed) && !current;
@@ -739,6 +761,17 @@ impl Player {
             Some((false, _)) => return None,
             None => {}
         }
+        // Edits that may touch a shared library object, Track note processor,
+        // instrument identity, or tempo still trigger a background clip refresh
+        // so unrelated waiting edits elsewhere never block clip updates.
+        if live_clips
+            && matches!(
+                kind,
+                LiveEdit::Compiled | LiveEdit::Orchestra | LiveEdit::ScheduledNoteMove
+            )
+        {
+            self.queue_clip_refresh(document);
+        }
         // A shared schedule shares this history's revisions.
         if let Some(run) = &self.server {
             run.catch_up(document);
@@ -753,7 +786,7 @@ impl Player {
     }
 
     /// Nothing waits any more, so a notice that still says so goes.
-    fn retract_deferred(&mut self) {
+    pub(super) fn retract_deferred(&mut self) {
         let retracted = self
             .log
             .lock()
@@ -763,6 +796,15 @@ impl Player {
             self.new_notice = false;
             self.refresh_messages();
         }
+    }
+
+    pub(super) fn notify_clip_deferred(&mut self) {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .notice(DEFERRED.into());
+        self.new_notice = true;
+        self.refresh_messages();
     }
 
     pub(crate) fn note_deferred(&mut self) {

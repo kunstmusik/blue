@@ -178,6 +178,48 @@ impl Clips {
             })
     }
 
+    /// Every occupied clip with its scene id/name, clip id, display name, mode, and sound object.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn launch_items_detailed(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &str,
+            &str,
+            &str,
+            &str,
+            &str,
+            &str,
+            ClipMode,
+            Option<&Object>,
+        ),
+    > {
+        self.scenes
+            .iter()
+            .flat_map(|row| {
+                row.cells
+                    .iter()
+                    .map(move |cell| (row.id.as_str(), row.name.as_str(), cell))
+            })
+            .filter_map(|(scene_id, scene_name, cell)| {
+                let clip = cell.clip.as_ref()?;
+                let sound = match &clip.item {
+                    Item::Audio(_) => None,
+                    Item::Sound(object) => Some(object.as_ref()),
+                };
+                Some((
+                    cell.group.as_str(),
+                    cell.track.as_str(),
+                    scene_id,
+                    scene_name,
+                    clip.id.as_str(),
+                    clip.item.metadata().0,
+                    clip.mode,
+                    sound,
+                ))
+            })
+    }
+
     pub(super) fn sounds(&self) -> impl Iterator<Item = &Object> {
         self.scenes
             .iter()

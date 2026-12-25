@@ -3,7 +3,9 @@ use super::{
     Chain, Content, Generation, Group, MAX_REPEAT_EVENTS, Note, Object, Processor, Score, Session,
     SoundLayer, blue_number, retarget_track_events,
 };
-use crate::project::{CompileError, MAX_SCHEDULED_PFIELDS, PreparedClipEvent};
+use crate::project::{
+    ClipMode, CompileError, MAX_SCHEDULED_PFIELDS, PreparedClipEvent, xml::Writer,
+};
 use std::collections::{BTreeSet, HashSet};
 
 const HOST: &str = "Clip playback";
@@ -99,6 +101,155 @@ impl Score {
             .map(|(_, _, _, _, layer)| layer)
     }
 
+    /// Deterministic FNV-1a 64-bit fingerprint of everything that determines a
+    /// clip's generated notes (object XML, recursively referenced library
+    /// objects, mode, track address, Track & Score note processor chains, and
+    /// Track instrument identity/kind). Used to skip unedited clips so unedited
+    /// scripted clips are not falsely refused and unedited random clips are not
+    /// re-rolled.
+    pub(in crate::project) fn clip_content_fingerprint(
+        &self,
+        group: &str,
+        track: &str,
+        mode: ClipMode,
+        object: &Object,
+        track_instrument: Option<(&str, u64)>,
+    ) -> u64 {
+        fn fnv_update(hash: &mut u64, bytes: &[u8]) {
+            for &byte in bytes {
+                *hash ^= u64::from(byte);
+                *hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        fn collect_lib_refs<'a>(
+            score: &'a Score,
+            object: &'a Object,
+            visited: &mut BTreeSet<&'a str>,
+        ) {
+            match &object.content {
+                Content::Instance(id) if visited.insert(id.as_str()) => {
+                    if let Some((_, target)) = score.library.iter().find(|(k, _)| k == id) {
+                        collect_lib_refs(score, target, visited);
+                    }
+                }
+                Content::Poly(poly) => {
+                    for layer in &poly.layers {
+                        for child in &layer.objects {
+                            collect_lib_refs(score, child, visited);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        fnv_update(&mut hash, group.as_bytes());
+        fnv_update(&mut hash, b"\0");
+        fnv_update(&mut hash, track.as_bytes());
+        fnv_update(&mut hash, b"\0");
+        fnv_update(
+            &mut hash,
+            match mode {
+                ClipMode::Loop => b"loop",
+                ClipMode::OneShot => b"oneShot",
+            },
+        );
+        fnv_update(&mut hash, b"\0");
+        if let Some((kind, mark)) = track_instrument {
+            fnv_update(&mut hash, kind.as_bytes());
+            fnv_update(&mut hash, &mark.to_le_bytes());
+        } else {
+            fnv_update(&mut hash, b"<no-track-inst>");
+        }
+        fnv_update(&mut hash, b"\0");
+        let mut writer = Writer::default();
+        object.write(&mut writer, None);
+        if let Some(layer) = self.clip_track(group, track) {
+            layer.chain.write(&mut writer);
+        }
+        self.chain.write(&mut writer);
+        let mut refs = BTreeSet::new();
+        collect_lib_refs(self, object, &mut refs);
+        for id in refs {
+            fnv_update(&mut hash, b"\0lib:");
+            fnv_update(&mut hash, id.as_bytes());
+            if let Some((_, target)) = self.library.iter().find(|(k, _)| k == id) {
+                target.write(&mut writer, None);
+            }
+        }
+        fnv_update(&mut hash, writer.finish().as_bytes());
+        hash
+    }
+
+    /// True if a Track layer (identified by its `(group_idx, track_idx)` path)
+    /// contains no Score objects or Score audio clips, so editing its note
+    /// processors only affects Clips.
+    pub(in crate::project) fn layer_has_no_score_items(&self, path: &[usize]) -> bool {
+        let [group_idx, layer_idx] = path else {
+            return false;
+        };
+        let Some(Group::Tracks { layers, .. }) = self.groups.get(*group_idx) else {
+            return false;
+        };
+        layers
+            .get(*layer_idx)
+            .is_some_and(|layer| layer.objects.is_empty() && layer.audio.is_empty())
+    }
+
+    /// True if a library object ID is referenced by `clips` and not by any
+    /// Score object outside `soundObjectLibrary`.
+    pub(in crate::project) fn library_id_is_clip_only(
+        &self,
+        lib_id: &str,
+        clips: Option<&crate::project::clips::Clips>,
+    ) -> bool {
+        fn uses(score: &Score, object: &Object, target: &str, seen: &mut HashSet<String>) -> bool {
+            match &object.content {
+                Content::Instance(id) => {
+                    if id == target {
+                        return true;
+                    }
+                    if seen.insert(id.clone())
+                        && let Some((_, next)) = score.library.iter().find(|(k, _)| k == id)
+                    {
+                        return uses(score, next, target, seen);
+                    }
+                    false
+                }
+                Content::Poly(poly) => poly.layers.iter().any(|layer| {
+                    layer
+                        .objects
+                        .iter()
+                        .any(|child| uses(score, child, target, seen))
+                }),
+                _ => false,
+            }
+        }
+        let Some(clips) = clips else {
+            return false;
+        };
+        let in_clips = clips
+            .sounds()
+            .any(|object| uses(self, object, lib_id, &mut HashSet::new()));
+        if !in_clips {
+            return false;
+        }
+        let in_score = self.groups.iter().any(|group| match group {
+            Group::Tracks { layers, .. } => layers.iter().any(|layer| {
+                layer
+                    .objects
+                    .iter()
+                    .any(|object| uses(self, object, lib_id, &mut HashSet::new()))
+            }),
+            Group::Poly(root) => uses(self, root, lib_id, &mut HashSet::new()),
+            Group::Patterns(patterns) => patterns
+                .rows
+                .iter()
+                .any(|row| uses(self, &row.object, lib_id, &mut HashSet::new())),
+        });
+        !in_score
+    }
+
     /// Script runtimes one bin would call, without calling any. Objects the
     /// launcher cannot play are refused here, before any host use.
     pub(in crate::project) fn clip_runtimes(
@@ -139,6 +290,31 @@ impl Score {
         targets: &HashSet<u32>,
         session: &mut Session<'_>,
     ) -> Result<(f64, Vec<PreparedClipEvent>), CompileError> {
+        self.generate_launch_events(object, track, instrument, targets, session, false)
+    }
+
+    /// Generate events for a single clip refresh against a running graph,
+    /// allowing an empty cycle so cleared clips repeat in silence.
+    pub(in crate::project) fn launch_events_allow_empty(
+        &self,
+        object: &Object,
+        track: Option<&SoundLayer>,
+        instrument: Option<&str>,
+        targets: &HashSet<u32>,
+        session: &mut Session<'_>,
+    ) -> Result<(f64, Vec<PreparedClipEvent>), CompileError> {
+        self.generate_launch_events(object, track, instrument, targets, session, true)
+    }
+
+    fn generate_launch_events(
+        &self,
+        object: &Object,
+        track: Option<&SoundLayer>,
+        instrument: Option<&str>,
+        targets: &HashSet<u32>,
+        session: &mut Session<'_>,
+        allow_empty: bool,
+    ) -> Result<(f64, Vec<PreparedClipEvent>), CompileError> {
         let length = object.basic.duration.beats;
         if !length.is_finite() || length <= 0. || length > 65536. {
             return Err(invalid(
@@ -164,7 +340,7 @@ impl Score {
             .enumerate()
             .map(|(index, n)| event(n, targets, index, Some(length)))
             .collect::<Result<Vec<_>, _>>()?;
-        if events.is_empty() {
+        if !allow_empty && events.is_empty() {
             return Err(invalid(
                 "Every clip needs notes within its finite duration.",
             ));

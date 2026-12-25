@@ -9,6 +9,7 @@ use crate::project::{
     score::layers::LayerAction,
     score::{
         machine::editing::{MachineEdit, MachineTextField},
+        selection::{SelectionAction, SelectionEdit},
         sound_object_editing::{SoundObjectAction, SoundObjectEdit},
     },
 };
@@ -341,6 +342,19 @@ impl UndoOperation {
                         .is_none_or(|text| text == &voice.global_sco))
                 .then_some(LiveEdit::Orchestra)
             }),
+            Self::NoteProcessors { target, .. } => {
+                clip_only_note_processor(document, target).then_some(LiveEdit::Clips)
+            }
+            Self::Selection(SelectionAction::Edit(SelectionEdit::ReplaceShared { id, .. })) => {
+                document
+                    .project()
+                    .is_some_and(|project| {
+                        project
+                            .score
+                            .library_id_is_clip_only(id, project.clips.as_ref())
+                    })
+                    .then_some(LiveEdit::Clips)
+            }
             Self::PianoRoll { action, .. } if action.is_single_note_move() => {
                 Some(LiveEdit::ScheduledNoteMove)
             }
@@ -348,6 +362,30 @@ impl UndoOperation {
         };
         kind.map_or(Candidate::Incompatible, Candidate::Classified)
     }
+}
+
+fn clip_only_note_processor(
+    document: &ProjectDocument,
+    target: &crate::project::NoteProcessorTarget,
+) -> bool {
+    let crate::project::NoteProcessorTarget::Layer { target } = target else {
+        return false;
+    };
+    let Some(key) = target
+        .strip_prefix("layer:")
+        .and_then(|id| target_key(&document.document, id))
+    else {
+        return false;
+    };
+    let Some(path) = document
+        .identities
+        .score_path(key, crate::project::editing::identity::Kind::Layer)
+    else {
+        return false;
+    };
+    document
+        .project()
+        .is_some_and(|project| project.score.layer_has_no_score_items(&path))
 }
 
 fn on_track(target: &str) -> bool {

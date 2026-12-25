@@ -749,6 +749,7 @@ mod tests {
             score_readers: Some(readers),
             clip_tracks: vec![],
             clip_retirement: None,
+            retained_clips: vec![],
             clip_commands: vec![],
             clip_records: vec![],
         }

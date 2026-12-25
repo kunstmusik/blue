@@ -139,6 +139,26 @@ pub struct ClipEffect {
     pub releases: u32,
 }
 
+/// Negotiated engine limits for shared Clip graphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipLimits {
+    pub bytes: usize,
+    pub events: usize,
+    pub clips: usize,
+    pub tracks: usize,
+}
+
+impl Default for ClipLimits {
+    fn default() -> Self {
+        Self {
+            bytes: 4 * 1024 * 1024,
+            events: 8192,
+            clips: 128,
+            tracks: 128,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ClipSessionState {
     pub frame: u64,
@@ -146,6 +166,12 @@ pub struct ClipSessionState {
     pub beat: f64,
     pub pass: u64,
     pub applied_revision: u32,
+    pub applied_wire_revision: u64,
+    pub limits: ClipLimits,
+    pub retained_clips: Vec<u64>,
+    /// True while at least one submitted control command has not yet been
+    /// retired by the engine audio thread.
+    pub commands_in_flight: bool,
     pub sample_rate: f64,
     pub ksmps: u32,
     pub transport: ScheduledTransport,
@@ -255,6 +281,10 @@ mod tests {
             beat: 0.,
             pass: 0,
             applied_revision: 0,
+            applied_wire_revision: 0,
+            limits: ClipLimits::default(),
+            retained_clips: Vec::new(),
+            commands_in_flight: false,
             sample_rate: 0.,
             ksmps: 0,
             transport,

@@ -739,12 +739,12 @@ impl<'a> Peer<'a> {
                 project.meter_manifest.as_deref(),
             )?;
         }
-        if !stock && (!clips && !track_media || catalog) {
+        if !stock && (!track_media || catalog) {
             self.negotiate_writes(
                 &capabilities,
                 context,
                 &expected,
-                shared || live_mixer || live_routing,
+                shared || live_mixer || live_routing || clips,
                 deadline,
             )?;
         }
@@ -1053,6 +1053,15 @@ impl<'a> Peer<'a> {
                         return Err(error);
                     }
                     let _ = answer.send(result);
+                    continue;
+                }
+                Command::PublishClipsRevision(score, loop_range, answer) => {
+                    let result = self.publish_clips_revision(*score, loop_range, deadline);
+                    let fatal = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if fatal {
+                        return Ok(());
+                    }
                     continue;
                 }
                 Command::ManagedInput(action, answer) => {

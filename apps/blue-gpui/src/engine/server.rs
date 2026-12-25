@@ -1239,6 +1239,15 @@ impl Player {
         if let Some(launcher) = &mut run.launcher {
             launcher.refresh();
         }
+        if let Some((_, waiting, was_waiting)) = self.take_clip_notice_update() {
+            if waiting {
+                self.notify_clip_deferred();
+            } else if was_waiting && !self.compiled_waits() {
+                self.retract_deferred();
+            } else {
+                self.refresh_messages();
+            }
+        }
         self.adopt_live_input();
         self.take_machine_reports();
         let Some(run) = self.server.as_mut() else {

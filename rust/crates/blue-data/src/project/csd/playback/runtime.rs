@@ -12,7 +12,11 @@ mod live_orchestra;
 pub use live_orchestra::LiveOrchestraPlan;
 mod scheduled;
 pub(in crate::project) use launcher::clip_requirements;
-pub use launcher::{ClipHost, PreparedClip, PreparedClipEvent, PreparedClipScore};
+pub use launcher::{
+    ClipHost, ClipUpdateBatch, ClipUpdateRefusal, CompiledClipGraph, CompiledInstrument,
+    CompiledTrackInstrument, PreparedClip, PreparedClipEvent, PreparedClipScore,
+    PreparedClipUpdate,
+};
 mod track_media;
 pub use scheduled::{ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint};
 pub use track_media::{PreparedTrackEvent, PreparedTrackScore, PreparedTrackStretch};

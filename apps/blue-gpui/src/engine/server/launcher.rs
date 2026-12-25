@@ -1,5 +1,6 @@
 //! The launcher uses the same Player run and exclusive project-engine lock
 //! as Score playback. GPUI submits intents; this worker owns all engine I/O.
+mod refresh;
 use super::compiled::Compiled;
 use super::{
     Endpoint, FailedEffects, Metering, Observation, Request, Run, SharedRequest, compile_rejected,
@@ -23,6 +24,7 @@ use blue_host::engine::{
     DeliveryError, EngineConfig, EngineError, EngineSession, EngineState, ScheduledTransport,
 };
 use gpui_kit::Context;
+use refresh::{ClipGraphBase, ClipGraphState, ClipRefreshChannel, ClipRefresher};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -83,7 +85,18 @@ pub(crate) struct LauncherResult {
 pub(crate) struct LauncherBinding {
     pub(crate) clip_id: String,
     pub(crate) track_key: u32,
+    /// Instance ID used for the next launch of this clip.
     pub(crate) instance_id: u64,
+    /// Additional active/queued/retained instance IDs belonging to this clip
+    /// (for example, a sounding loop after a mode change or an older one-shot
+    /// still finishing after an edit).
+    pub(crate) retained_instances: Arc<[u64]>,
+}
+
+impl LauncherBinding {
+    pub(crate) fn matches_instance(&self, id: u64) -> bool {
+        id == self.instance_id || self.retained_instances.contains(&id)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +120,12 @@ pub(crate) struct LauncherStatus {
     pub(crate) score_end: Option<f64>,
     /// Why the Score of a session compiled again for Play cannot share it.
     pub(crate) score_refused: Option<String>,
+    /// Clip-specific refusal, limit, or engine-rejection message(s), naming each clip.
+    pub(crate) clip_notice: Option<String>,
+    /// True only when at least one clip edit could not reach the running pass.
+    pub(crate) clips_waiting: bool,
+    /// Document revision most recently settled by the clip refresher.
+    pub(crate) clip_refresh_revision: u32,
 }
 
 impl LauncherStatus {
@@ -199,6 +218,12 @@ pub(super) struct Handle {
     runs: [bool; 3],
     /// Set once they have run.
     ran: Arc<AtomicBool>,
+    /// Background single-clip preparation worker for this session.
+    refresher: Option<ClipRefresher>,
+    /// Last clip notice echoed into the Player log (for deduplication).
+    last_clip_notice: Option<String>,
+    /// Whether the last observed clip refresh left waiting edits.
+    last_clips_waiting: bool,
 }
 
 struct Startup {
@@ -608,6 +633,50 @@ impl Player {
             .is_some_and(Handle::drop_held_edits)
     }
 
+    pub(in crate::engine) fn has_clip_refresher(&self) -> bool {
+        self.server
+            .as_ref()
+            .and_then(|run| run.launcher.as_ref())
+            .and_then(|handle| handle.refresher.as_ref())
+            .is_some_and(ClipRefresher::has_base)
+    }
+
+    pub(in crate::engine) fn queue_clip_refresh(&self, document: &ProjectDocument) -> bool {
+        let Some(refresher) = self
+            .server
+            .as_ref()
+            .and_then(|run| run.launcher.as_ref())
+            .and_then(|handle| handle.refresher.as_ref())
+        else {
+            return false;
+        };
+        if !refresher.has_base() {
+            return false;
+        }
+        refresher.enqueue(document);
+        true
+    }
+
+    pub(in crate::engine) fn clips_waiting(&self) -> bool {
+        self.clips_status()
+            .is_some_and(|status| status.clips_waiting)
+    }
+
+    pub(in crate::engine) fn take_clip_notice_update(
+        &mut self,
+    ) -> Option<(Option<String>, bool, bool)> {
+        let handle = self.server.as_mut()?.launcher.as_mut()?;
+        let notice = handle.latest.clip_notice.clone();
+        let waiting = handle.latest.clips_waiting;
+        if notice == handle.last_clip_notice && waiting == handle.last_clips_waiting {
+            return None;
+        }
+        let was_waiting = handle.last_clips_waiting;
+        handle.last_clip_notice = notice.clone();
+        handle.last_clips_waiting = waiting;
+        Some((notice, waiting, was_waiting))
+    }
+
     /// Stand for a session that is still compiling.
     #[cfg(test)]
     pub(crate) fn set_test_compiling(&mut self) {
@@ -967,6 +1036,9 @@ impl Startup {
         let compiling = handle.compiling.clone();
         let cancelled = Arc::<AtomicBool>::default();
         let token = cancelled.clone();
+        let refresh_channel = ClipRefreshChannel::new(cancelled.clone());
+        let refresher = ClipRefresher::spawn(refresh_channel.clone())?;
+        handle.refresher = Some(refresher);
         let current = Arc::<Mutex<Observation>>::default();
         let monitor = current.clone();
         let schedule = self
@@ -996,6 +1068,7 @@ impl Startup {
                 token,
                 pause_rx,
                 monitor,
+                refresh_channel,
             )
         })?;
         Ok((
@@ -1024,7 +1097,15 @@ impl Startup {
         token: Arc<AtomicBool>,
         pause: Option<super::PauseEndpoint>,
         observation: Arc<Mutex<Observation>>,
+        refresh_channel: Arc<ClipRefreshChannel>,
     ) -> Result<(), String> {
+        struct CancelOnDrop(Arc<ClipRefreshChannel>);
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                self.0.cancel();
+            }
+        }
+        let _cancel_refresher = CancelOnDrop(refresh_channel.clone());
         if token.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -1132,6 +1213,7 @@ impl Startup {
                         &published,
                         &token,
                         &self.log,
+                        None,
                     );
                     match powered_admission(attempt, &token)? {
                         None => return Ok(()),
@@ -1300,6 +1382,7 @@ impl Startup {
                 &published,
                 &token,
                 &self.log,
+                Some(refresh_channel),
             )
         })();
         match (attempt, self.ordinary) {
@@ -1480,6 +1563,9 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
         score_clock: None,
         score_end: None,
         score_refused: None,
+        clip_notice: None,
+        clips_waiting: false,
+        clip_refresh_revision: document.revision(),
     };
     let (requests, worker) = sync_channel(REQUESTS);
     // A fresh queue always accepts its first command.
@@ -1506,6 +1592,9 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             left_out: None,
             runs: [false; 3],
             ran: Arc::default(),
+            refresher: None,
+            last_clip_notice: None,
+            last_clips_waiting: false,
         },
         worker,
         first_id,
@@ -1590,6 +1679,7 @@ type Performance = (
     Option<Controls>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn perform(
     (score, saved_loop, mut meters, controls): Performance,
     config: EngineConfig,
@@ -1598,6 +1688,7 @@ fn perform(
     published: &Mutex<LauncherStatus>,
     cancelled: &AtomicBool,
     log: &Log,
+    refresh_channel: Option<Arc<ClipRefreshChannel>>,
 ) -> Result<(), LauncherError> {
     let mut status = published
         .lock()
@@ -1613,6 +1704,7 @@ fn perform(
             clip_id: clip.clip_id.clone(),
             track_key: clip.track_key,
             instance_id: clip.instance_id,
+            retained_instances: Arc::from([]),
         })
         .collect();
     status.startup_instruments = startup_instruments(&score.startup.csd_text).into();
@@ -1678,6 +1770,17 @@ fn perform(
     let mut first = true;
     let mut score_first = false;
     let mut confirmation = None;
+    let mut graph_state = if let Some(channel) = &refresh_channel
+        && let Some(base) = ClipGraphBase::from_prepared(&score)
+    {
+        channel.set_engine_thread(thread::current());
+        channel.install_base(Arc::new(base));
+        Some(ClipGraphState::from_initial(&score))
+    } else {
+        None
+    };
+    let mut last_clip_notice: Option<String> = None;
+    let mut pending_refresh: Option<refresh::ClipRefreshPrepared> = None;
     while !cancelled.load(Ordering::Acquire) {
         let mut state = match session.clips_state() {
             Ok(state) => state,
@@ -1704,6 +1807,69 @@ fn perform(
             let report = reports.front().ok_or("Missing initial Clip request")?;
             if confirm_start(&report.result, state.run_token, Instant::now() < deadline)? {
                 confirmation = None;
+            }
+        }
+        if let Some(channel) = &refresh_channel
+            && let Some(fresh) = channel.take_prepared()
+        {
+            pending_refresh = Some(fresh);
+        }
+        // Defer publishing while any control command is still unconsumed in
+        // the engine queue so we never race against a pending launch or stop.
+        if confirmation.is_none()
+            && !state.audition_active
+            && !state.commands_in_flight
+            && let Some(graph) = &mut graph_state
+            && let Some(prepared) = pending_refresh.take()
+        {
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let plan = graph.plan_batch(&prepared.batch, &state);
+            if let Some(candidate) = plan.candidate {
+                match session.publish_clips_revision(candidate.score.clone(), None) {
+                    Ok(_) => {
+                        graph.clear_publish_failure();
+                        status.bindings = graph
+                            .commit(candidate, plan.refusals, prepared.document_revision)
+                            .into();
+                        if let Some(channel) = &refresh_channel {
+                            channel.record_applied(&prepared.batch);
+                        }
+                    }
+                    Err(DeliveryError::Fenced) => {
+                        // A control command entered the engine queue between
+                        // observation and send: retry on the next tick.
+                        pending_refresh = Some(prepared);
+                    }
+                    Err(DeliveryError::Unresolved(_)) if cancelled.load(Ordering::Acquire) => {
+                        return Ok(());
+                    }
+                    Err(DeliveryError::Unresolved(error)) => {
+                        return Err(format!("{error} Start playback again.").into());
+                    }
+                    Err(error) => {
+                        graph.set_refusals(plan.refusals, prepared.document_revision);
+                        graph.record_publish_failure(error.to_string(), prepared.document_revision);
+                    }
+                }
+            } else {
+                let no_refusals = plan.refusals.is_empty();
+                graph.set_refusals(plan.refusals, prepared.document_revision);
+                if no_refusals && let Some(channel) = &refresh_channel {
+                    channel.record_applied(&prepared.batch);
+                }
+            }
+            status.clip_notice = graph.clip_notice();
+            status.clips_waiting = graph.waiting();
+            status.clip_refresh_revision = graph.settled_revision();
+            if status.clip_notice != last_clip_notice {
+                if let Some(message) = &status.clip_notice
+                    && let Ok(mut out) = log.lock()
+                {
+                    out.notice(message.clone());
+                }
+                last_clip_notice = status.clip_notice.clone();
             }
         }
         let score_finished = score_first
@@ -1807,7 +1973,13 @@ fn perform(
                     .as_ref()
                     .is_some_and(|s| s.run_token == job.observed_run)
                 {
-                    submit(&mut session, &status, &reports, &job.command)
+                    submit(
+                        &mut session,
+                        &status,
+                        &reports,
+                        graph_state.as_ref(),
+                        &job.command,
+                    )
                 } else {
                     Err(DeliveryError::Fenced)
                 };
@@ -2050,6 +2222,7 @@ fn submit(
     session: &mut EngineSession,
     status: &LauncherStatus,
     reports: &VecDeque<Report>,
+    graph: Option<&ClipGraphState>,
     command: &LauncherCommand,
 ) -> Result<ClipTicket, DeliveryError> {
     let bind = |id: &str| {
@@ -2090,8 +2263,15 @@ fn submit(
             session.reserve_clip_changes(&changes, *grid, true)
         }
         LauncherCommand::StopClip(id) => {
-            let binding = bind(id)?;
-            session.stop_clip(binding.track_key, binding.instance_id)
+            if let Some((track_key, instance_id)) = graph
+                .zip(status.state.as_deref())
+                .and_then(|(graph, state)| graph.sounding_instance_for(id, state))
+            {
+                session.stop_clip(track_key, instance_id)
+            } else {
+                let binding = bind(id)?;
+                session.stop_clip(binding.track_key, binding.instance_id)
+            }
         }
         LauncherCommand::StopAll(grid) => session.stop_all_clips(*grid),
         LauncherCommand::Power
@@ -2160,6 +2340,10 @@ pub(super) fn test_handle(
         beat: 0.,
         pass: 0,
         applied_revision: document.revision(),
+        applied_wire_revision: u64::from(document.revision()) + 1,
+        limits: blue_host::engine::ClipLimits::default(),
+        retained_clips: vec![],
+        commands_in_flight: false,
         sample_rate,
         ksmps,
         transport: if audition_active {
@@ -2252,6 +2436,10 @@ mod tests {
             beat: 0.,
             pass: 0,
             applied_revision: handle.latest.revision,
+            applied_wire_revision: u64::from(handle.latest.revision) + 1,
+            limits: blue_host::engine::ClipLimits::default(),
+            retained_clips: vec![],
+            commands_in_flight: false,
             sample_rate: 48_000.,
             ksmps: 64,
             transport: blue_host::engine::ScheduledTransport::Parked,
@@ -3229,6 +3417,7 @@ mod tests {
                 &published,
                 &cancelled,
                 &Log::default(),
+                None,
             )
             .map_err(LauncherError::message)
         })
@@ -3430,6 +3619,10 @@ mod tests {
             beat: 0.,
             pass: 0,
             applied_revision: 1,
+            applied_wire_revision: 2,
+            limits: blue_host::engine::ClipLimits::default(),
+            retained_clips: vec![],
+            commands_in_flight: false,
             sample_rate: 48_000.,
             ksmps: 64,
             transport,
@@ -3571,5 +3764,446 @@ mod tests {
             replayed.consume(),
             crate::engine::MeterObservation::Unavailable { .. }
         ));
+    }
+
+    #[test]
+    fn clip_edit_emits_no_next_play_notice_while_unrelated_waiting_edit_stays_marked() {
+        use blue_data::project::{ClipsEdit, ClipsSlot, LiveEdit, ProjectOperation};
+
+        let xml = r##"<blueData version="3.0.0">
+  <projectProperties><sampleRate>48000</sampleRate><ksmps>64</ksmps></projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>One</name><instrumentText>out oscil 0.2, p4</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext>
+    <trackLayerGroup name="Tracks" uniqueId="group">
+      <tracks><track name="One" uniqueId="t1"/></tracks>
+    </trackLayerGroup>
+  </score>
+  <clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>LoopOne</name><scoreText>i1 0 1 440</scoreText>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>
+</blueData>"##;
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(xml, "clips.blue", "notice-test").ok);
+        let (initial, _) = doc
+            .prepare_clips(false, blue_data::project::ClipHost::default())
+            .unwrap();
+        let (mut handle, _, _) = channel(&doc, LauncherCommand::Power);
+        observe_run(&mut handle, 1);
+        handle.compiling.store(false, Ordering::Release);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let refresh_channel = ClipRefreshChannel::new(cancelled);
+        refresh_channel.install_base(Arc::new(ClipGraphBase::from_prepared(&initial).unwrap()));
+        handle.refresher = Some(ClipRefresher::spawn(refresh_channel.clone()).unwrap());
+
+        let mut player = Player::default();
+        player.compiled = Some(Compiled::stand_in(doc.document_id(), &doc.history_state()));
+        player.server = Some(Run {
+            schedule: None,
+            audition: None,
+            launcher: Some(handle),
+            pause: None,
+            cancelled: Arc::default(),
+            current: Arc::default(),
+            worker: None,
+            latest: Observation::default(),
+        });
+
+        // Pure clip edit: NO next-Play notice, NOT out of date, queued on refresher.
+        let slot = ClipsSlot {
+            scene_id: "s1".into(),
+            group_id: "group".into(),
+            track_id: "t1".into(),
+        };
+        doc.submit(ProjectOperation::Clips(doc.clips_patch(
+            ClipsEdit::SetClipText {
+                slot: slot.clone(),
+                clip_id: "c1".into(),
+                text: "i1 0 1 880".into(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+        assert!(player.reconcile(Some((&doc, LiveEdit::Clips))).is_none());
+        assert!(!player.out_of_date(None));
+        assert!(!player.test_log().contains("heard on the next Play"));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let prepared = loop {
+            if let Some(item) = refresh_channel.take_prepared() {
+                break item;
+            }
+            assert!(Instant::now() < deadline, "refresher timed out");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(prepared.batch.updates[0].events[0].pfields[3], 880.);
+
+        // Unrelated instrument body edit waits for next Play, does NOT block
+        // subsequent clip note updates!
+        let inst1 = doc.instrument_targets()[0].id.clone();
+        let patch = doc.patch(
+            None,
+            blue_data::project::ProjectEdit {
+                title: None,
+                score_text: None,
+                instrument: Some(blue_data::project::InstrumentEdit {
+                    target: inst1,
+                    text: "out oscil 0.3, p4".into(),
+                    comment: None,
+                    global_orc: None,
+                    global_sco: None,
+                    always_on: None,
+                }),
+            },
+        );
+        doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
+        assert!(player.reconcile(Some((&doc, LiveEdit::Compiled))).is_some());
+        assert!(player.out_of_date(None));
+        assert!(player.test_log().contains("heard on the next Play"));
+
+        doc.submit(ProjectOperation::Clips(doc.clips_patch(
+            ClipsEdit::SetClipText {
+                slot,
+                clip_id: "c1".into(),
+                text: "i1 0 1 660".into(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+        assert!(player.reconcile(Some((&doc, LiveEdit::Clips))).is_none());
+        assert!(player.out_of_date(None));
+        let expected_rev = doc.revision();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let prepared = loop {
+            if let Some(item) = refresh_channel.take_prepared()
+                && item.document_revision >= expected_rev
+            {
+                break item;
+            }
+            assert!(Instant::now() < deadline, "refresher timed out");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(prepared.batch.updates[0].events[0].pfields[3], 660.);
+
+        // ClearCell classifies as LiveEdit::Stored and STILL triggers a refresh
+        // so removed clips leave bindings and clear notices.
+        doc.submit(ProjectOperation::Clips(doc.clips_patch(
+            ClipsEdit::ClearCell {
+                slot: ClipsSlot {
+                    scene_id: "s1".into(),
+                    group_id: "group".into(),
+                    track_id: "t1".into(),
+                },
+                expected: blue_data::project::ClipsExpected::Clip {
+                    clip_id: "c1".into(),
+                },
+            },
+        )))
+        .unwrap()
+        .unwrap();
+        let clear_rev = doc.revision();
+        player.reconcile(Some((&doc, LiveEdit::Stored)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let cleared = loop {
+            if let Some(item) = refresh_channel.take_prepared()
+                && item.document_revision >= clear_rev
+            {
+                break item;
+            }
+            assert!(Instant::now() < deadline, "clear refresher timed out");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!cleared.batch.present_clip_ids.contains("c1"));
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
+    fn looping_clip_switches_pitch_at_repeat_while_other_track_and_one_shot_continue() {
+        use blue_data::project::{ClipsEdit, ClipsSlot, ProjectOperation};
+
+        let xml = r##"<blueData version="3.0.0">
+  <projectProperties><sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>1</channels></projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>LoopInst</name><instrumentText>a1 poscil 0.25, p4
+out a1</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+    <instrumentAssignment arrangementId="2" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>KeepInst</name><instrumentText>a1 poscil 0.15, p4
+out a1</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+    <instrumentAssignment arrangementId="3" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>OneShotInst</name><instrumentText>a1 poscil 0.20, p4
+out a1</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext>
+    <trackLayerGroup name="Tracks" uniqueId="group">
+      <tracks>
+        <track name="One" uniqueId="t1"/>
+        <track name="Two" uniqueId="t2"/>
+        <track name="Three" uniqueId="t3"/>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  <clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>1</subjectiveDuration><startTime>0</startTime>
+          <name>Loop</name><scoreText>i1 0 1 440</scoreText>
+        </soundObject>
+      </clip>
+      <clip id="c2" groupId="group" trackId="t2" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>Keep</name><scoreText>i2 0 2 330</scoreText>
+        </soundObject>
+      </clip>
+      <clip id="c3" groupId="group" trackId="t3" mode="oneShot">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>1.5</subjectiveDuration><startTime>0</startTime>
+          <name>OneShot</name><scoreText>i3 0 1.5 554</scoreText>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>
+</blueData>"##;
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(xml, "live-refresh.blue", "engine-test").ok);
+        let (score, _) = doc
+            .prepare_clips(false, blue_data::project::ClipHost::default())
+            .unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let path = output.path().join("refresh.raw");
+        let (mut handle, pending, _) = channel(
+            &doc,
+            LauncherCommand::Scene {
+                changes: vec![
+                    LauncherChange::Play {
+                        clip_id: "c1".into(),
+                        entry: ClipEntry::FromStart,
+                    },
+                    LauncherChange::Play {
+                        clip_id: "c2".into(),
+                        entry: ClipEntry::FromStart,
+                    },
+                    LauncherChange::Play {
+                        clip_id: "c3".into(),
+                        entry: ClipEntry::FromStart,
+                    },
+                ],
+                grid: ClipGrid::Immediate,
+            },
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let token = cancelled.clone();
+        let refresh_channel = ClipRefreshChannel::new(cancelled.clone());
+        let refresher = ClipRefresher::spawn(refresh_channel.clone()).unwrap();
+        handle.refresher = Some(refresher);
+        let config = Endpoint::open(&Runtime::default(), &token, true)
+            .unwrap()
+            .configure(token.clone(), None, None);
+        let config = capture_config(config, Some(path.clone()));
+        let published = handle.published.clone();
+        let run = handle.latest.run;
+        let log = Log::default();
+        let worker_log = log.clone();
+        let worker = spawn_worker("test-clip-refresh", Arc::default(), move || {
+            perform(
+                (score, None, None, None),
+                config,
+                (run, false),
+                &pending,
+                &published,
+                &cancelled,
+                &worker_log,
+                Some(refresh_channel),
+            )
+            .map_err(LauncherError::message)
+        })
+        .unwrap();
+
+        // Wait until all three clips are sounding.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            handle.refresh();
+            if handle.latest.state.as_ref().is_some_and(|s| {
+                s.tracks
+                    .iter()
+                    .filter(|t| matches!(t.source, ClipSource::Clip(_)))
+                    .count()
+                    == 3
+            }) {
+                break;
+            }
+            if worker.is_finished() {
+                let result = worker.join();
+                let messages = log.lock().unwrap().snapshot().unwrap_or_default();
+                panic!("worker exited early: {result:?}\nlog:\n{messages}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{:?}\nlog:\n{}",
+                handle.latest,
+                log.lock().unwrap().snapshot().unwrap_or_default()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // Edit loop c1 from 440 -> 880 Hz and one-shot c3 from 554 -> 660 Hz mid-cycle.
+        thread::sleep(Duration::from_millis(120));
+        doc.submit(ProjectOperation::Clips(doc.clips_patch(
+            ClipsEdit::SetClipText {
+                slot: ClipsSlot {
+                    scene_id: "s1".into(),
+                    group_id: "group".into(),
+                    track_id: "t1".into(),
+                },
+                clip_id: "c1".into(),
+                text: "i1 0 1 880".into(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+        doc.submit(ProjectOperation::Clips(doc.clips_patch(
+            ClipsEdit::SetClipText {
+                slot: ClipsSlot {
+                    scene_id: "s1".into(),
+                    group_id: "group".into(),
+                    track_id: "t3".into(),
+                },
+                clip_id: "c3".into(),
+                text: "i3 0 1.5 660".into(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+        handle.refresher.as_ref().unwrap().enqueue(&doc);
+
+        let edit_rev = doc.revision();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            handle.refresh();
+            if handle.latest.clip_refresh_revision >= edit_rev {
+                break;
+            }
+            if worker.is_finished() {
+                let result = worker.join();
+                let messages = log.lock().unwrap().snapshot().unwrap_or_default();
+                panic!("worker exited early during refresh: {result:?}\nlog:\n{messages}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{:?}\nlog:\n{}",
+                handle.latest,
+                log.lock().unwrap().snapshot().unwrap_or_default()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !handle.latest.clips_waiting,
+            "{:?}",
+            handle.latest.clip_notice
+        );
+        // Let the second repeat play past the 0.5 s wrap.
+        thread::sleep(Duration::from_millis(1200));
+        token.store(true, Ordering::Release);
+        worker.thread().unpark();
+        worker.join().unwrap().unwrap();
+
+        let captured = std::fs::read(path).unwrap();
+        assert_eq!(&captured[..8], b"BLUEMAST");
+        let samples: Vec<f64> = captured[16..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| f64::from_le_bytes(*chunk))
+            .collect();
+        let t0 = samples
+            .iter()
+            .position(|&s| s.abs() > 1e-4)
+            .expect("non-silent audio");
+        assert!(
+            samples.len() >= t0 + 34_000,
+            "too few samples: len={}, t0={t0}",
+            samples.len()
+        );
+        let dft_mag = |slice: &[f64], freq: f64| -> f64 {
+            let sr = 48_000.0;
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (i, &s) in slice.iter().enumerate() {
+                let phase = 2.0 * std::f64::consts::PI * freq * (i as f64) / sr;
+                re += s * phase.cos();
+                im -= s * phase.sin();
+            }
+            (re * re + im * im).sqrt() / (slice.len() as f64)
+        };
+        let first_cycle = &samples[t0 + 2_000..t0 + 10_000];
+        let second_cycle = &samples[t0 + 26_000..t0 + 34_000];
+        assert!(
+            dft_mag(first_cycle, 440.0) > 0.05,
+            "missing 440 Hz in first cycle"
+        );
+        assert!(
+            dft_mag(first_cycle, 330.0) > 0.03,
+            "missing 330 Hz on Track 2"
+        );
+        assert!(
+            dft_mag(first_cycle, 554.0) > 0.03,
+            "missing 554 Hz one-shot"
+        );
+        assert!(
+            dft_mag(first_cycle, 880.0) < 0.02,
+            "unexpected 880 Hz in first cycle"
+        );
+        assert!(
+            dft_mag(first_cycle, 660.0) < 0.02,
+            "unexpected 660 Hz in first cycle"
+        );
+        for (idx, chunk) in samples[t0 + 22_000..t0 + 26_000].chunks(512).enumerate() {
+            let peak = chunk.iter().map(|s| s.abs()).fold(0.0_f64, f64::max);
+            assert!(
+                peak > 0.05,
+                "silence gap at repeat wrap chunk {idx}: {peak}"
+            );
+        }
+        assert!(
+            dft_mag(second_cycle, 880.0) > 0.05,
+            "missing 880 Hz after repeat"
+        );
+        assert!(
+            dft_mag(second_cycle, 440.0) < 0.02,
+            "440 Hz still playing after repeat"
+        );
+        assert!(dft_mag(second_cycle, 330.0) > 0.03, "Track 2 stopped");
+        assert!(
+            dft_mag(second_cycle, 554.0) > 0.03,
+            "one-shot did not finish at 554 Hz"
+        );
+        assert!(
+            dft_mag(second_cycle, 660.0) < 0.02,
+            "one-shot changed mid-play"
+        );
     }
 }

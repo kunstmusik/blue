@@ -18,8 +18,9 @@ mod unix;
 mod zmq;
 use shared::clips::ClipAction;
 pub use shared::clips::{
-    ClipChange, ClipCrossing, ClipEffect, ClipEntry, ClipGrid, ClipLaunch, ClipMember, ClipPending,
-    ClipReceipt, ClipResultCode, ClipSessionState, ClipSource, ClipTicket, ClipTrackState,
+    ClipChange, ClipCrossing, ClipEffect, ClipEntry, ClipGrid, ClipLaunch, ClipLimits, ClipMember,
+    ClipPending, ClipReceipt, ClipResultCode, ClipSessionState, ClipSource, ClipTicket,
+    ClipTrackState,
 };
 pub use shared::{
     OrchestraApplied, OrchestraRollback, OrchestraState, ScheduledApplied, ScheduledState,
@@ -528,6 +529,11 @@ enum Command {
     Stock(StockAction, SyncSender<Result<ScheduledState, EngineError>>),
     ClipsState(SyncSender<Result<ClipSessionState, EngineError>>),
     Clips(ClipAction, SyncSender<Result<ClipTicket, DeliveryError>>),
+    PublishClipsRevision(
+        Box<blue_data::project::PreparedClipScore>,
+        Option<(f64, f64)>,
+        SyncSender<Result<u64, DeliveryError>>,
+    ),
     ManagedInput(
         managed_input::Action,
         SyncSender<Result<managed_input::ResultValue, DeliveryError>>,
@@ -1532,6 +1538,36 @@ impl EngineSession {
             return Err(self.join().err().unwrap_or(EngineError::Worker));
         }
         self.receive(receive)?
+    }
+
+    /// Publish a later revision of the running launcher graph without stopping
+    /// playback. Rejected and limit-exceeded replies leave the previous
+    /// revision playing; uncertain replies read back engine state before
+    /// returning or sending anything else.
+    pub fn publish_clips_revision(
+        &mut self,
+        score: blue_data::project::PreparedClipScore,
+        loop_range: Option<(f64, f64)>,
+    ) -> Result<u64, DeliveryError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::PublishClipsRevision(
+                Box::new(score),
+                loop_range,
+                send,
+            ))
+            .is_err()
+        {
+            return Err(DeliveryError::Unresolved(
+                self.join().err().unwrap_or(EngineError::Worker),
+            ));
+        }
+        let result = self.receive(receive).map_err(DeliveryError::Unresolved)?;
+        if matches!(result, Err(DeliveryError::Unresolved(_))) {
+            let _ = self.join();
+        }
+        result
     }
 
     /// Reserve a group at the next eligible native boundary. A ready group

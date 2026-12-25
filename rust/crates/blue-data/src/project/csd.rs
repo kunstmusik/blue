@@ -15,11 +15,12 @@ mod tempo;
 pub use meters::{MeterBindingMap, MeterChannelBinding, MeterChannelKind};
 pub(super) use orchestra::{CompiledVoice, mixer_calls, runs_once, track_clip_output};
 pub use playback::{
-    BlueX7Binding, ChannelPannerBinding, ClipHost, GateLocator, LiveOrchestraPlan,
+    BlueX7Binding, ChannelPannerBinding, ClipHost, ClipUpdateBatch, ClipUpdateRefusal,
+    CompiledClipGraph, CompiledInstrument, CompiledTrackInstrument, GateLocator, LiveOrchestraPlan,
     MidiInstrumentTarget, MixerGate, MixerGateBindings, PannerBindings, PlaybackParameter,
-    PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedTrackEvent, PreparedTrackScore,
-    PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
-    ScheduledScoreEvent, ScheduledTempoPoint, StringChannelBinding,
+    PreparedClip, PreparedClipEvent, PreparedClipScore, PreparedClipUpdate, PreparedTrackEvent,
+    PreparedTrackScore, PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove,
+    ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint, StringChannelBinding,
 };
 pub(super) use playback::{authored_tempo, running_gates};
 

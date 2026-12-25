@@ -856,6 +856,10 @@ impl IdentityIndex {
         (node.kind == Kind::Assignment).then_some(node.slot)
     }
 
+    pub(in crate::project) fn assignment_key_at(&self, slot: usize) -> Option<u64> {
+        self.assignments.get(slot).map(|id| id.0)
+    }
+
     /// Positional lookup is private and computed from the current reverse
     /// locators. Long-lived callers retain the document-qualified key.
     pub(in crate::project) fn score_path(&self, key: NodeId, kind: Kind) -> Option<Vec<usize>> {

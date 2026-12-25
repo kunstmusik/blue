@@ -62,6 +62,7 @@ fn graph() -> PreparedClipScore {
         bounded: false,
         tail_seconds: 0.,
         grid: vec![(0., 4.)],
+        compiled_graph: None,
     }
 }
 

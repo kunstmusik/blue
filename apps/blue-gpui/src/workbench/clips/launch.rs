@@ -1,7 +1,7 @@
 //! Clips controls project committed bins into commands for the current
 //! Player owner. Only native snapshots show a Clip as queued or sounding.
 use super::*;
-use crate::engine::{LauncherChange, LauncherCommand, LauncherStatus};
+use crate::engine::{LauncherBinding, LauncherChange, LauncherCommand, LauncherStatus};
 use blue_data::project::{ClipLaunchMode, ClipLaunchQuantization, ClipsScene, ClipsTrack};
 use blue_host::engine::{
     ClipEntry, ClipGrid, ClipPending, ClipResultCode, ClipSource, ClipTrackState,
@@ -110,12 +110,36 @@ fn request_for(status: Option<&LauncherStatus>, native_id: u64) -> Option<u64> {
         .find_map(|result| (result.native_id == Some(native_id)).then_some(result.request))
 }
 
-fn instance_in(status: Option<&LauncherStatus>, clip: &str) -> Option<(u32, u64)> {
-    let binding = status?
+fn binding_for<'a>(status: Option<&'a LauncherStatus>, clip: &str) -> Option<&'a LauncherBinding> {
+    status?
         .bindings
         .iter()
-        .find(|binding| binding.clip_id == clip)?;
+        .find(|binding| binding.clip_id == clip)
+}
+
+fn instance_in(status: Option<&LauncherStatus>, clip: &str) -> Option<(u32, u64)> {
+    let binding = binding_for(status, clip)?;
     Some((binding.track_key, binding.instance_id))
+}
+
+fn matching_track<'a>(
+    status: Option<&'a LauncherStatus>,
+    binding: &LauncherBinding,
+) -> Option<(&'a ClipTrackState, u64)> {
+    let tracks = &status?.state.as_ref()?.tracks;
+    if let Some((track, id)) = tracks.iter().find_map(|track| match track.source {
+        ClipSource::Clip(id) if binding.matches_instance(id) => Some((track, id)),
+        _ => None,
+    }) {
+        return Some((track, id));
+    }
+    tracks.iter().find_map(|track| match track.pending {
+        Some(pending) => match pending.source {
+            ClipSource::Clip(id) if binding.matches_instance(id) => Some((track, id)),
+            _ => None,
+        },
+        None => None,
+    })
 }
 
 fn sounding_scene(scene: &ClipsScene, status: &LauncherStatus) -> Option<&'static str> {
@@ -127,9 +151,10 @@ fn sounding_scene(scene: &ClipsScene, status: &LauncherStatus) -> Option<&'stati
             let ClipsCellContent::Clip { id, .. } = &cell.content else {
                 return false;
             };
-            instance_in(Some(status), id).is_some_and(|(key, instance)| {
-                track_in(Some(status), key)
-                    .is_some_and(|track| track.source == ClipSource::Clip(instance))
+            binding_for(Some(status), id).is_some_and(|binding| {
+                state.tracks.iter().any(|track| {
+                    matches!(track.source, ClipSource::Clip(instance) if binding.matches_instance(instance))
+                })
             })
         })
         .count();
@@ -169,7 +194,7 @@ fn track_stop(
     })
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum ActionState {
     Bin {
         instance: Option<u64>,
@@ -188,7 +213,7 @@ enum ActionState {
     ReturnAll(Option<ScheduledTransport>, Vec<(u32, TrackActionState)>),
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 struct TrackActionState {
     source: ClipSource,
     pending: Option<(ClipSource, u64)>,
@@ -206,12 +231,16 @@ impl From<&ClipTrackState> for TrackActionState {
 }
 
 fn bin_action_state(status: Option<&LauncherStatus>, id: &str) -> ActionState {
-    let binding = instance_in(status, id);
+    let binding = binding_for(status, id);
     let feedback = binding
-        .and_then(|(key, instance)| track_in(status, key).map(|track| project_bin(track, instance)))
+        .and_then(|binding| {
+            matching_track(status, binding).map(|(track, _)| project_bin(track, binding))
+        })
         .unwrap_or_default();
+    let instance = binding
+        .map(|binding| matching_track(status, binding).map_or(binding.instance_id, |(_, id)| id));
     ActionState::Bin {
-        instance: binding.map(|(_, id)| id),
+        instance,
         playing: feedback.playing,
         pending: feedback.pending.map(|pending| pending.command_id),
     }
@@ -344,13 +373,14 @@ pub(super) fn track_key(
         .map_or(0, |index| index as u32 + 1)
 }
 
-fn project_bin(track: &ClipTrackState, instance: u64) -> BinState {
-    let playing = track.source == ClipSource::Clip(instance);
+fn project_bin(track: &ClipTrackState, binding: &LauncherBinding) -> BinState {
+    let playing =
+        matches!(track.source, ClipSource::Clip(instance) if binding.matches_instance(instance));
     BinState {
         playing,
-        pending: track
-            .pending
-            .filter(|pending| pending.source == ClipSource::Clip(instance)),
+        pending: track.pending.filter(|pending| {
+            matches!(pending.source, ClipSource::Clip(instance) if binding.matches_instance(instance))
+        }),
         stopping: track.pending.filter(|pending| {
             playing && matches!(pending.source, ClipSource::Stopped | ClipSource::Score)
         }),
@@ -392,6 +422,15 @@ fn same_feedback(old: &LauncherStatus, new: &LauncherStatus) -> bool {
     old.run == new.run
         && old.document == new.document
         && old.revision == new.revision
+        && old.clip_notice == new.clip_notice
+        && old.clips_waiting == new.clips_waiting
+        && old.bindings.len() == new.bindings.len()
+        && old.bindings.iter().zip(new.bindings.iter()).all(|(a, b)| {
+            a.clip_id == b.clip_id
+                && a.track_key == b.track_key
+                && a.instance_id == b.instance_id
+                && a.retained_instances == b.retained_instances
+        })
         && match (&old.state, &new.state) {
             (Some(a), Some(b)) => {
                 a.tracks == b.tracks
@@ -465,6 +504,12 @@ impl Clips {
         self.playback
             .error
             .as_deref()
+            .or_else(|| {
+                self.playback
+                    .status
+                    .as_deref()
+                    .and_then(|status| status.clip_notice.as_deref())
+            })
             .or(self.playback.preparing.then_some("Preparing Clips…"))
     }
 
@@ -481,13 +526,14 @@ impl Clips {
     }
 
     pub(super) fn bin_feedback(&self, id: &str) -> BinState {
-        let Some((key, instance)) = self.instance(id) else {
+        let status = self.playback.status.as_deref();
+        let Some(binding) = binding_for(status, id) else {
             return BinState::default();
         };
-        let Some(track) = self.track_feedback(key) else {
+        let Some((track, _)) = matching_track(status, binding) else {
             return BinState::default();
         };
-        project_bin(track, instance)
+        project_bin(track, binding)
     }
 
     pub(super) fn preparing_clips(&self) -> bool {
@@ -618,10 +664,13 @@ impl Clips {
                 };
                 let state = self.bin_feedback(id);
                 if let Some(pending) = state.pending {
-                    LauncherCommand::CancelTrack(
-                        self.cancel_request(pending)?,
-                        self.instance(id)?.0,
-                    )
+                    let track_key = binding_for(self.playback.status.as_deref(), id)
+                        .and_then(|binding| {
+                            matching_track(self.playback.status.as_deref(), binding)
+                                .map(|(track, _)| track.track_key)
+                        })
+                        .or_else(|| self.instance(id).map(|(key, _)| key))?;
+                    LauncherCommand::CancelTrack(self.cancel_request(pending)?, track_key)
                 } else if state.playing {
                     LauncherCommand::StopClip(id.clone())
                 } else if self.paused() {
@@ -1087,12 +1136,19 @@ mod tests {
             score_clock: None,
             score_end: Some(16.),
             score_refused: None,
+            clip_notice: None,
+            clips_waiting: false,
+            clip_refresh_revision: 1,
             state: Some(Arc::new(ClipSessionState {
                 frame: 0,
                 run_token: 1,
                 beat: 0.,
                 pass: 0,
                 applied_revision: 1,
+                applied_wire_revision: 2,
+                limits: blue_host::engine::ClipLimits::default(),
+                retained_clips: vec![],
+                commands_in_flight: false,
                 sample_rate: 48_000.,
                 ksmps: 64,
                 transport: ScheduledTransport::Playing,
@@ -1112,16 +1168,19 @@ mod tests {
                     clip_id: "low".into(),
                     track_key: 1,
                     instance_id: 11,
+                    retained_instances: Arc::from([]),
                 },
                 LauncherBinding {
                     clip_id: "high".into(),
                     track_key: 2,
                     instance_id: 12,
+                    retained_instances: Arc::from([]),
                 },
                 LauncherBinding {
                     clip_id: "short".into(),
                     track_key: 2,
                     instance_id: 13,
+                    retained_instances: Arc::from([]),
                 },
             ]
             .into(),
@@ -1210,11 +1269,23 @@ mod tests {
             }),
             phase_frames: Some((24_000., 48_000.)),
         };
-        let playing = project_bin(&track, 11);
+        let low = LauncherBinding {
+            clip_id: "low".into(),
+            track_key: 1,
+            instance_id: 11,
+            retained_instances: Arc::from([]),
+        };
+        let high = LauncherBinding {
+            clip_id: "high".into(),
+            track_key: 1,
+            instance_id: 12,
+            retained_instances: Arc::from([]),
+        };
+        let playing = project_bin(&track, &low);
         assert!(playing.playing);
         assert_eq!(playing.phase, Some(0.5));
         assert!(playing.pending.is_none());
-        let queued = project_bin(&track, 12);
+        let queued = project_bin(&track, &high);
         assert!(!queued.playing);
         assert!(queued.phase.is_none());
         assert_eq!(queued.pending.unwrap().command_id, 9);
@@ -1327,5 +1398,49 @@ mod tests {
             return_track_keys(&status(vec![stopped, clip, pending])),
             vec![1, 2, 3]
         );
+    }
+
+    #[test]
+    fn bin_feedback_and_scene_status_track_retained_instances_after_edit_or_move() {
+        use super::{ActionState, ClipsCellContent, ClipsScene, binding_for, matching_track};
+        let mut s = status(vec![track(1, ClipSource::Clip(1), None)]);
+        s.bindings = Arc::from([LauncherBinding {
+            clip_id: "c1".into(),
+            track_key: 3, // moved or rebound next launch
+            instance_id: 2,
+            retained_instances: Arc::from([1]),
+        }]);
+        let binding = binding_for(Some(&s), "c1").unwrap();
+        let (matched_track, matched_id) = matching_track(Some(&s), binding).unwrap();
+        assert_eq!(matched_track.track_key, 1);
+        assert_eq!(matched_id, 1);
+        let bin = project_bin(matched_track, binding);
+        assert!(bin.playing);
+        assert_eq!(
+            bin_action_state(Some(&s), "c1"),
+            ActionState::Bin {
+                instance: Some(1),
+                playing: true,
+                pending: None,
+            }
+        );
+        let scene = ClipsScene {
+            id: "s1".into(),
+            name: "Scene".into(),
+            color: "#404040".into(),
+            cells: vec![blue_data::project::ClipsCell {
+                group_id: "g".into(),
+                track_id: "t3".into(),
+                content: ClipsCellContent::Clip {
+                    id: "c1".into(),
+                    name: "Clip".into(),
+                    color: "#404040".into(),
+                    mode: blue_data::project::ClipMode::OneShot,
+                    object_type: "GenericScore".into(),
+                    duration_beats: 2.,
+                },
+            }],
+        };
+        assert_eq!(sounding_scene(&scene, &s), Some("Playing"));
     }
 }

@@ -12,6 +12,217 @@ use crate::project::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, atomic::AtomicBool};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompiledInstrument {
+    /// Authored arrangement instrument matched by its stable identity (`NodeId`).
+    Arrangement(u64),
+    /// Track-owned instrument matched by its Track uniqueId, kind, and replacement mark.
+    Track {
+        track_id: String,
+        kind: String,
+        mark: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledTrackInstrument {
+    pub number: u32,
+    pub kind: String,
+    pub mark: u64,
+}
+
+/// Dependencies captured when a launcher graph is compiled. Later single-clip
+/// refreshes match instrument identity (not just number), Track, and tempo
+/// against this snapshot without re-running any scripts.
+#[derive(Clone, Debug)]
+pub struct CompiledClipGraph {
+    pub document: String,
+    pub tempo_bpm: f64,
+    pub sample_rate: f64,
+    pub ksmps: u32,
+    pub tracks: BTreeMap<(String, String), u32>,
+    pub instruments: BTreeMap<u32, CompiledInstrument>,
+    pub track_instruments: BTreeMap<String, CompiledTrackInstrument>,
+    pub emitted_targets: BTreeSet<u32>,
+    pub score_event_count: usize,
+    /// Per-clip content fingerprints captured at compile time.
+    pub clip_fingerprints: BTreeMap<String, u64>,
+    /// Instrument target numbers referenced by each clip at compile time.
+    pub clip_used_targets: BTreeMap<String, BTreeSet<u32>>,
+}
+
+fn track_marks_by_unique_id(document: &ProjectDocument, data: &BlueData) -> BTreeMap<String, u64> {
+    let mut marks = BTreeMap::new();
+    for (track_node, mark) in document.identities.track_marks() {
+        let Some(path) = document
+            .identities
+            .score_path(track_node, crate::project::editing::identity::Kind::Layer)
+        else {
+            continue;
+        };
+        if let [group_idx, layer_idx] = path.as_slice()
+            && let Some((_, _, _, track_id, _)) = data
+                .score
+                .instrument_track_layers()
+                .find(|(g, l, _, _, _)| g == group_idx && l == layer_idx)
+        {
+            marks.insert(track_id.to_owned(), mark.scheduled_event_id());
+        }
+    }
+    marks
+}
+
+impl CompiledClipGraph {
+    #[allow(clippy::too_many_arguments)]
+    fn from_compiled(
+        document: &ProjectDocument,
+        data: &BlueData,
+        tempo_bpm: f64,
+        keys: &HashMap<(&str, &str), (u32, &str, &str)>,
+        arrangement: &crate::project::instrument::Arrangement,
+        emitted_targets: &HashSet<u32>,
+        score_event_count: usize,
+        bins: &[PreparedClip],
+    ) -> Result<Self, CompileError> {
+        let error = |message| CompileError::new("/blueData/clips", message);
+        let sample_rate = data
+            .properties
+            .sample_rate
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| error("Invalid shared playback sample rate."))?;
+        let ksmps = data
+            .properties
+            .ksmps
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| error("Invalid shared playback control period."))?;
+        let tracks = keys
+            .iter()
+            .map(|((group, track), (key, _, _))| (((*group).to_owned(), (*track).to_owned()), *key))
+            .collect();
+        let mut instruments = BTreeMap::new();
+        for (slot, assignment) in data.assignment.iter().enumerate() {
+            let voice = &assignment.instrument;
+            if !assignment.enabled
+                || !(voice.scripted() || voice.blue_x7.is_some() || !voice.text.is_empty())
+            {
+                continue;
+            }
+            let Some(number) = assignment
+                .id
+                .parse::<u32>()
+                .ok()
+                .filter(|id| id.to_string() == assignment.id)
+            else {
+                continue;
+            };
+            if let Some(node_id) = document.identities.assignment_key_at(slot) {
+                instruments.insert(number, CompiledInstrument::Arrangement(node_id));
+            }
+        }
+        let marks = track_marks_by_unique_id(document, data);
+        let mut track_instruments = BTreeMap::new();
+        for assignment in arrangement.iter() {
+            let Some(track_id) = assignment.track.as_deref() else {
+                continue;
+            };
+            let Some(number) = assignment
+                .id
+                .parse::<u32>()
+                .ok()
+                .filter(|id| id.to_string() == assignment.id)
+            else {
+                continue;
+            };
+            let mark = marks.get(track_id).copied().unwrap_or(0);
+            let kind = assignment.instrument.kind.to_owned();
+            instruments.insert(
+                number,
+                CompiledInstrument::Track {
+                    track_id: track_id.to_owned(),
+                    kind: kind.clone(),
+                    mark,
+                },
+            );
+            track_instruments.insert(
+                track_id.to_owned(),
+                CompiledTrackInstrument { number, kind, mark },
+            );
+        }
+        let mut clip_fingerprints = BTreeMap::new();
+        if let Some(clips) = data.clips.as_ref() {
+            for (group, track, _, _, id, _, mode, sound) in clips.launch_items_detailed() {
+                if let Some(object) = sound {
+                    let track_info = track_instruments
+                        .get(track)
+                        .map(|ti| (ti.kind.as_str(), ti.mark));
+                    let fp = data
+                        .score
+                        .clip_content_fingerprint(group, track, mode, object, track_info);
+                    clip_fingerprints.insert(id.to_owned(), fp);
+                }
+            }
+        }
+        let clip_used_targets = bins
+            .iter()
+            .map(|clip| {
+                let used = clip
+                    .events
+                    .iter()
+                    .map(|event| event.pfields[0].trunc() as u32)
+                    .collect();
+                (clip.clip_id.clone(), used)
+            })
+            .collect();
+        Ok(Self {
+            document: document.document_id().to_owned(),
+            tempo_bpm,
+            sample_rate,
+            ksmps,
+            tracks,
+            instruments,
+            track_instruments,
+            emitted_targets: emitted_targets.iter().copied().collect(),
+            score_event_count,
+            clip_fingerprints,
+            clip_used_targets,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedClipUpdate {
+    pub clip_id: String,
+    pub scene_id: String,
+    pub clip_name: String,
+    pub track_key: u32,
+    pub length_beats: f64,
+    pub looping: bool,
+    pub events: Vec<PreparedClipEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipUpdateRefusal {
+    pub clip_id: String,
+    pub clip_name: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClipUpdateBatch {
+    pub updates: Vec<PreparedClipUpdate>,
+    pub refusals: Vec<ClipUpdateRefusal>,
+    pub present_clip_ids: BTreeSet<String>,
+    /// Clip IDs whose fingerprint matched the previously prepared graph and
+    /// whose Track/tempo/layout/instrument dependencies are still valid.
+    pub unchanged_clip_ids: BTreeSet<String>,
+    /// Latest fingerprints for every clip successfully verified or updated.
+    pub fingerprints: BTreeMap<String, u64>,
+    /// Instrument target numbers referenced by each updated/verified clip.
+    pub used_targets: BTreeMap<String, BTreeSet<u32>>,
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedClipScore {
@@ -28,6 +239,8 @@ pub struct PreparedClipScore {
     pub bounded: bool,
     pub tail_seconds: f64,
     pub grid: Vec<(f64, f64)>,
+    #[serde(skip)]
+    pub compiled_graph: Option<CompiledClipGraph>,
 }
 
 impl PreparedClipScore {
@@ -106,6 +319,7 @@ impl From<super::ScheduledScore> for PreparedClipScore {
             bounded: score.bounded,
             tail_seconds: score.tail_seconds,
             grid: vec![],
+            compiled_graph: None,
         }
     }
 }
@@ -691,6 +905,16 @@ impl ProjectDocument {
         {
             return Err(error(&format!("Instrument {missing} has no code to play.")));
         }
+        let compiled_graph = CompiledClipGraph::from_compiled(
+            self,
+            data,
+            tempo[0].bpm,
+            &keys,
+            &arrangement,
+            &emitted,
+            events.len(),
+            &bins,
+        )?;
         let plan = self.bind_live_input_plan(runtime.startup.clone())?;
         Ok((
             PreparedClipScore {
@@ -707,8 +931,981 @@ impl ProjectDocument {
                 bounded,
                 tail_seconds: 0.,
                 grid,
+                compiled_graph: Some(compiled_graph),
             },
             plan,
         ))
+    }
+
+    /// Prepare chosen clips for an already-compiled launcher graph without
+    /// running any scripts. Failures are isolated per clip with a reason that
+    /// names the clip. Matches instrument identity (not just number), Track,
+    /// and tempo against `graph`.
+    pub fn prepare_clip_updates(
+        &self,
+        graph: &CompiledClipGraph,
+        clip_ids: Option<&BTreeSet<String>>,
+    ) -> Result<ClipUpdateBatch, CompileError> {
+        self.prepare_clip_updates_incremental(
+            graph,
+            clip_ids,
+            &graph.clip_fingerprints,
+            &graph.clip_used_targets,
+        )
+    }
+
+    /// Incremental variant that skips clips whose content fingerprint matches
+    /// `known_fingerprints` and whose Track/tempo/layout/instrument
+    /// dependencies still match `graph`, avoiding false refusals for unedited
+    /// scripted clips and avoiding re-rolling unedited unseeded Random clips.
+    pub fn prepare_clip_updates_incremental(
+        &self,
+        graph: &CompiledClipGraph,
+        clip_ids: Option<&BTreeSet<String>>,
+        known_fingerprints: &BTreeMap<String, u64>,
+        known_used_targets: &BTreeMap<String, BTreeSet<u32>>,
+    ) -> Result<ClipUpdateBatch, CompileError> {
+        if self.document_id() != graph.document {
+            return Err(CompileError::new(
+                "/blueData/clips",
+                "The project changed while preparing clip updates.",
+            ));
+        }
+        let data = self.compilable()?;
+        let Some(clips) = data.clips.as_ref() else {
+            return Ok(ClipUpdateBatch::default());
+        };
+        let mut batch = ClipUpdateBatch::default();
+        fn label_for<'a>(name: &'a str, id: &'a str) -> &'a str {
+            let trimmed = name.trim();
+            if trimmed.is_empty() { id } else { trimmed }
+        }
+        let refuse_all = |batch: &mut ClipUpdateBatch, message: &str| {
+            for (_, _, _, _, id, name, _, _) in clips.launch_items_detailed() {
+                batch.present_clip_ids.insert(id.to_owned());
+                if clip_ids.is_some_and(|filter| !filter.contains(id)) {
+                    continue;
+                }
+                let label = label_for(name, id);
+                batch.refusals.push(ClipUpdateRefusal {
+                    clip_id: id.to_owned(),
+                    clip_name: label.to_owned(),
+                    reason: format!("Clip \"{label}\": {message}"),
+                });
+            }
+        };
+        let tempo = match clips_tempo(data) {
+            Ok(tempo) => tempo,
+            Err(err) => {
+                refuse_all(&mut batch, &err.message);
+                return Ok(batch);
+            }
+        };
+        if (tempo[0].bpm - graph.tempo_bpm).abs() > 1e-9 * graph.tempo_bpm.max(1.) {
+            refuse_all(
+                &mut batch,
+                &format!(
+                    "tempo changed from {} to {} BPM. Stop and play again to hear it.",
+                    graph.tempo_bpm, tempo[0].bpm
+                ),
+            );
+            return Ok(batch);
+        }
+        let frames = match Frames::new(data, &tempo) {
+            Ok(frames) => frames,
+            Err(err) => {
+                refuse_all(&mut batch, &err.message);
+                return Ok(batch);
+            }
+        };
+        let current_sr = data.properties.sample_rate.trim().parse::<f64>().ok();
+        let current_ksmps = data.properties.ksmps.trim().parse::<u32>().ok();
+        if current_sr != Some(graph.sample_rate) || current_ksmps != Some(graph.ksmps) {
+            refuse_all(
+                &mut batch,
+                "audio layout changed since playback began. Stop and play again to hear it.",
+            );
+            return Ok(batch);
+        }
+        let data = match on_launch_clock(data, graph.tempo_bpm) {
+            Ok(clocked) => clocked,
+            Err(err) => {
+                refuse_all(&mut batch, &err.message);
+                return Ok(batch);
+            }
+        };
+        let Some(clips) = data.clips.as_ref() else {
+            return Ok(batch);
+        };
+
+        // Match arrangement instruments by stable identity (NodeId), NOT merely
+        // by instrument number, and verify they were compiled into the running graph.
+        let mut verified_targets = HashSet::new();
+        for (slot, assignment) in data.assignment.iter().enumerate() {
+            let voice = &assignment.instrument;
+            if !assignment.enabled
+                || !(voice.scripted() || voice.blue_x7.is_some() || !voice.text.is_empty())
+            {
+                continue;
+            }
+            let Some(number) = assignment
+                .id
+                .parse::<u32>()
+                .ok()
+                .filter(|id| id.to_string() == assignment.id)
+            else {
+                continue;
+            };
+            let Some(node_id) = self.identities.assignment_key_at(slot) else {
+                continue;
+            };
+            if graph.instruments.get(&number) == Some(&CompiledInstrument::Arrangement(node_id))
+                && graph.emitted_targets.contains(&number)
+            {
+                verified_targets.insert(number);
+            }
+        }
+        // Match Track-owned instruments against their compiled number, kind, and
+        // replacement mark. Any added, cleared, or replaced Track instrument
+        // invalidates every clip on that Track instead of silently falling
+        // through with `track_instrument = None`.
+        let marks = track_marks_by_unique_id(self, &data);
+        let mut verified_track_numbers: HashMap<&str, u32> = HashMap::new();
+        let mut current_track_info: HashMap<&str, (&str, u64)> = HashMap::new();
+        let mut changed_track_instruments: HashSet<&str> = HashSet::new();
+        for (track_id, voice) in data.score.track_instruments() {
+            if !voice.enabled() {
+                if graph.track_instruments.contains_key(track_id) {
+                    changed_track_instruments.insert(track_id);
+                }
+                continue;
+            }
+            let mark = marks.get(track_id).copied().unwrap_or(0);
+            current_track_info.insert(track_id, (voice.kind, mark));
+            let Some(compiled) = graph.track_instruments.get(track_id) else {
+                changed_track_instruments.insert(track_id);
+                continue;
+            };
+            if compiled.kind == voice.kind
+                && compiled.mark == mark
+                && graph.emitted_targets.contains(&compiled.number)
+            {
+                verified_targets.insert(compiled.number);
+                verified_track_numbers.insert(track_id, compiled.number);
+            } else {
+                changed_track_instruments.insert(track_id);
+            }
+        }
+        for compiled_track in graph.track_instruments.keys() {
+            if !current_track_info.contains_key(compiled_track.as_str()) {
+                changed_track_instruments.insert(compiled_track.as_str());
+            }
+        }
+
+        // Also build the current candidate target set so we can emit a clearer
+        // diagnostic when an event targets a replaced/changed instrument number.
+        let mut all_targets = numbered_targets(data.assignment.iter());
+        let mut track_instrument_strings: HashMap<&str, String> = HashMap::new();
+        for (track_id, &number) in &verified_track_numbers {
+            all_targets.insert(number);
+            track_instrument_strings.insert(*track_id, number.to_string());
+        }
+
+        for (group, track, scene_id, _scene_name, id, name, mode, sound) in
+            clips.launch_items_detailed()
+        {
+            batch.present_clip_ids.insert(id.to_owned());
+            if clip_ids.is_some_and(|filter| !filter.contains(id)) {
+                continue;
+            }
+            let label = label_for(name, id);
+            let refuse = |batch: &mut ClipUpdateBatch, reason: String| {
+                batch.refusals.push(ClipUpdateRefusal {
+                    clip_id: id.to_owned(),
+                    clip_name: label.to_owned(),
+                    reason: format!("Clip \"{label}\": {reason}"),
+                });
+            };
+            let Some(&track_key) = graph.tracks.get(&(group.to_owned(), track.to_owned())) else {
+                refuse(
+                    &mut batch,
+                    "Track is not in the running performance. Stop and play again to hear it."
+                        .into(),
+                );
+                continue;
+            };
+            if changed_track_instruments.contains(track) {
+                refuse(
+                    &mut batch,
+                    "Track instrument changed since playback began. Stop and play again to hear it."
+                        .into(),
+                );
+                continue;
+            }
+            let Some(object) = sound else {
+                refuse(
+                    &mut batch,
+                    "audio clips are not supported during live clip playback.".into(),
+                );
+                continue;
+            };
+            let track_info = current_track_info.get(track).copied();
+            let fingerprint = data
+                .score
+                .clip_content_fingerprint(group, track, mode, object, track_info);
+            // Skip clips whose content and dependencies are unchanged so
+            // unedited scripted clips are not refused and unedited random clips
+            // are not re-rolled.
+            if clip_ids.is_none()
+                && known_fingerprints.get(id) == Some(&fingerprint)
+                && known_used_targets
+                    .get(id)
+                    .is_some_and(|used| used.iter().all(|target| verified_targets.contains(target)))
+            {
+                batch.unchanged_clip_ids.insert(id.to_owned());
+                batch.fingerprints.insert(id.to_owned(), fingerprint);
+                if let Some(used) = known_used_targets.get(id) {
+                    batch.used_targets.insert(id.to_owned(), used.clone());
+                }
+                continue;
+            }
+            let layer = data.score.clip_track(group, track);
+            let mut runtimes = BTreeSet::new();
+            if let Err(err) = data.score.clip_runtimes(object, layer, &mut runtimes) {
+                refuse(&mut batch, err.message);
+                continue;
+            }
+            if let Some(runtime) = runtimes.iter().next() {
+                refuse(
+                    &mut batch,
+                    format!("needs a {runtime} script runtime. Stop and play again to hear it."),
+                );
+                continue;
+            }
+            let track_instrument = track_instrument_strings.get(track).map(String::as_str);
+            let mut session = Session {
+                live_seed: Some(0),
+                ..Default::default()
+            };
+            let generated = data.score.launch_events_allow_empty(
+                object,
+                layer,
+                track_instrument,
+                &all_targets,
+                &mut session,
+            );
+            let (length_beats, events) = match generated {
+                Ok(pair) => pair,
+                Err(err) => {
+                    refuse(&mut batch, err.message);
+                    continue;
+                }
+            };
+            if let Some(bad) = events
+                .iter()
+                .map(|event| event.pfields[0].trunc() as u32)
+                .find(|number| !verified_targets.contains(number))
+            {
+                refuse(
+                    &mut batch,
+                    format!(
+                        "instrument {bad} changed since playback began. Stop and play again to hear it."
+                    ),
+                );
+                continue;
+            }
+            let looping = mode == ClipMode::Loop;
+            if let Err(message) = frames.clip(length_beats, &events, looping) {
+                refuse(&mut batch, message.to_owned());
+                continue;
+            }
+            let used: BTreeSet<u32> = events
+                .iter()
+                .map(|event| event.pfields[0].trunc() as u32)
+                .collect();
+            batch.fingerprints.insert(id.to_owned(), fingerprint);
+            batch.used_targets.insert(id.to_owned(), used);
+            batch.updates.push(PreparedClipUpdate {
+                clip_id: id.to_owned(),
+                scene_id: scene_id.to_owned(),
+                clip_name: label.to_owned(),
+                track_key,
+                length_beats,
+                looping,
+                events,
+            });
+        }
+        Ok(batch)
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    use crate::project::{
+        ArrangementEdit, ClipsEdit, ClipsSlot, NoteProcessorEdit, ProjectOperation,
+    };
+
+    fn load(xml: &str) -> ProjectDocument {
+        let mut doc = ProjectDocument::default();
+        let outcome = doc.load_xml(xml, "clips.blue", "refresh-test");
+        assert!(outcome.ok, "{:?}", outcome.diagnostics);
+        doc
+    }
+
+    fn base_xml(body: &str) -> String {
+        format!(
+            r##"<blueData version="3.0.0">
+  <projectProperties><sampleRate>48000</sampleRate><ksmps>64</ksmps></projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>One</name><instrumentText>out oscil 0.2, p4</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+    <instrumentAssignment arrangementId="2" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>Two</name><instrumentText>out oscil 0.2, p4</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext>
+    <trackLayerGroup name="Tracks" uniqueId="group">
+      <tracks>
+        <track name="Track One" uniqueId="t1"/>
+        <track name="Track Two" uniqueId="t2"/>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  {body}
+</blueData>"##
+        )
+    }
+
+    #[test]
+    fn single_clip_preparation_matches_full_compile_for_generic_piano_pattern_library_and_processor()
+     {
+        let xml = r##"<blueData version="3.0.0">
+  <projectProperties><sampleRate>48000</sampleRate><ksmps>64</ksmps></projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>One</name><instrumentText>out oscil 0.2, p4</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext>
+    <trackLayerGroup name="Tracks" uniqueId="group">
+      <tracks>
+        <track name="Track One" uniqueId="t1">
+          <noteProcessorChain>
+            <noteProcessor type="blue.noteProcessor.AddProcessor">
+              <pfield>4</pfield><value>10</value>
+            </noteProcessor>
+          </noteProcessorChain>
+        </track>
+        <track name="Track Two" uniqueId="t2"/>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  <soundObjectLibrary>
+    <soundObject objRefId="lib-1" type="blue.soundObject.GenericScore">
+      <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+      <name>LibObj</name><scoreText>i1 0 1 440</scoreText>
+    </soundObject>
+  </soundObjectLibrary>
+  <clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c-gen" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>Gen</name><scoreText>i1 0 0.5 220
+i1 1 0.5 330</scoreText>
+        </soundObject>
+      </clip>
+      <clip id="c-pat" groupId="group" trackId="t2" mode="oneShot">
+        <soundObject type="blue.soundObject.PatternObject">
+          <subjectiveDuration>4</subjectiveDuration><startTime>0</startTime>
+          <name>Pat</name>
+          <patterns><pattern><patternName>Pulse</patternName>
+            <patternScore>i1 0 0.1 440 0.2</patternScore>
+            <solo>false</solo><values>1000000010000000</values>
+          </pattern></patterns>
+        </soundObject>
+      </clip>
+    </scene>
+    <scene id="s2" name="Scene 2" color="#404040">
+      <clip id="c-inst" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.Instance">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <soundObjectReference soundObjectLibraryID="lib-1"/>
+        </soundObject>
+      </clip>
+      <clip id="c-piano" groupId="group" trackId="t2" mode="loop">
+        <soundObject type="blue.soundObject.PianoRoll">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>4</csoundBeats></subjectiveDuration>
+          <name>Piano</name><timeBehavior>2</timeBehavior>
+          <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; 0.12</noteTemplate>
+          <instrumentId>1</instrumentId>
+          <scale>
+            <scaleName>12-TET</scaleName><baseFrequency>261.6255653005986</baseFrequency><octave>2</octave>
+            <ratios><ratio>1</ratio><ratio>1.5</ratio></ratios>
+          </scale>
+          <pianoNote><octave>0</octave><scaleDegree>0</scaleDegree><start>0</start><duration>1</duration></pianoNote>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>
+</blueData>"##;
+        let doc = load(xml);
+        let (full, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+        let graph = full.compiled_graph.as_ref().unwrap();
+        let all_ids: BTreeSet<String> = full.clips.iter().map(|c| c.clip_id.clone()).collect();
+        let batch = doc.prepare_clip_updates(graph, Some(&all_ids)).unwrap();
+        assert!(batch.refusals.is_empty(), "{:?}", batch.refusals);
+        assert_eq!(batch.updates.len(), full.clips.len());
+        for full_clip in &full.clips {
+            let single = batch
+                .updates
+                .iter()
+                .find(|u| u.clip_id == full_clip.clip_id)
+                .unwrap();
+            assert_eq!(single.track_key, full_clip.track_key);
+            assert_eq!(single.length_beats, full_clip.length_beats);
+            assert_eq!(single.looping, full_clip.looping);
+            assert_eq!(single.events, full_clip.events);
+        }
+    }
+
+    #[test]
+    fn empty_clip_length_mode_add_remove_and_track_note_processor_updates() {
+        let xml = base_xml(
+            r##"<clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>LoopOne</name><scoreText>i1 0 1 440</scoreText>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>"##,
+        );
+        let mut doc = load(&xml);
+        let (full, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+        let graph = full.compiled_graph.clone().unwrap();
+
+        let slot = ClipsSlot {
+            scene_id: "s1".into(),
+            group_id: "group".into(),
+            track_id: "t1".into(),
+        };
+
+        // Remove all notes -> repeats in silence instead of failing.
+        let op = ProjectOperation::Clips(doc.clips_patch(ClipsEdit::SetClipText {
+            slot: slot.clone(),
+            clip_id: "c1".into(),
+            text: String::new(),
+        }));
+        let cleared = doc.submit(op).unwrap().unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert!(batch.refusals.is_empty(), "{:?}", batch.refusals);
+        let c1 = batch.updates.iter().find(|u| u.clip_id == "c1").unwrap();
+        assert!(c1.events.is_empty());
+        assert_eq!(c1.length_beats, 2.0);
+        assert!(c1.looping);
+
+        // Undo restores the note.
+        let undone = doc.replay(&cleared.inverse).unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert!(batch.unchanged_clip_ids.contains("c1"));
+        let forced = doc
+            .prepare_clip_updates(&graph, Some(&["c1".into()].into_iter().collect()))
+            .unwrap();
+        assert_eq!(forced.updates[0].events.len(), 1);
+        assert_eq!(forced.updates[0].events[0].pfields[3], 440.0);
+
+        // Redo clears it again.
+        let redone = doc.replay(&undone.inverse).unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert!(batch.updates[0].events.is_empty());
+
+        // Undo back to having a note, then switch mode to oneShot.
+        doc.replay(&redone.inverse).unwrap();
+        let op = ProjectOperation::Clips(doc.clips_patch(ClipsEdit::UpdateClip {
+            slot: slot.clone(),
+            clip_id: "c1".into(),
+            name: None,
+            color: None,
+            mode: Some(crate::project::ClipMode::OneShot),
+        }));
+        doc.submit(op).unwrap().unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert!(!batch.updates[0].looping);
+
+        // Track note processor edit applies to single-clip preparation.
+        let layer_target = doc.score_layer_targets()[0].id.clone();
+        let patch = doc.note_processor_patch(
+            crate::project::NoteProcessorTarget::Layer {
+                target: layer_target,
+            },
+            NoteProcessorEdit::Replace {
+                processors: vec![crate::project::NoteProcessor::Add {
+                    field: 4,
+                    value: 110.,
+                }],
+                save_preset: None,
+            },
+        );
+        doc.submit(ProjectOperation::NoteProcessors(patch))
+            .unwrap()
+            .unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert!(batch.refusals.is_empty(), "{:?}", batch.refusals);
+        assert_eq!(batch.updates[0].events[0].pfields[3], 550.0);
+
+        // Remove clip -> absent from present_clip_ids.
+        let op = ProjectOperation::Clips(doc.clips_patch(ClipsEdit::ClearCell {
+            slot,
+            expected: crate::project::ClipsExpected::Clip {
+                clip_id: "c1".into(),
+            },
+        }));
+        doc.submit(op).unwrap().unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert!(!batch.present_clip_ids.contains("c1"));
+        assert!(batch.updates.is_empty());
+    }
+
+    fn set_instrument_text(doc: &mut ProjectDocument, target: String, text: String) {
+        let patch = doc.patch(
+            None,
+            crate::project::ProjectEdit {
+                title: None,
+                score_text: None,
+                instrument: Some(crate::project::InstrumentEdit {
+                    target,
+                    text,
+                    comment: None,
+                    global_orc: None,
+                    global_sco: None,
+                    always_on: None,
+                }),
+            },
+        );
+        doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
+    }
+
+    #[test]
+    fn instrument_identity_mismatch_refuses_only_affected_clip() {
+        let xml = base_xml(
+            r##"<clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>ClipA</name><scoreText>i1 0 1 440</scoreText>
+        </soundObject>
+      </clip>
+      <clip id="c2" groupId="group" trackId="t2" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>ClipB</name><scoreText>i2 0 1 330</scoreText>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>"##,
+        );
+        let mut doc = load(&xml);
+        let (full, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+        let graph = full.compiled_graph.clone().unwrap();
+
+        // Replace instrument 1 with a new instrument using the SAME number 1:
+        // identity differs -> c1 refused naming ClipA, while c2 STILL updates!
+        let inst1 = doc.instrument_targets()[0].id.clone();
+        doc.submit(ProjectOperation::Arrangement(
+            doc.arrangement_patch(ArrangementEdit::Remove { target: inst1 }),
+        ))
+        .unwrap()
+        .unwrap();
+        doc.submit(ProjectOperation::Arrangement(
+            doc.arrangement_patch(ArrangementEdit::AddAt { id: "1".into() }),
+        ))
+        .unwrap()
+        .unwrap();
+        let new_inst1 = doc
+            .instrument_targets()
+            .into_iter()
+            .find(|t| t.arrangement_id == "1")
+            .unwrap()
+            .id;
+        set_instrument_text(&mut doc, new_inst1, "out oscil 0.3, p4".into());
+
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert_eq!(batch.refusals.len(), 1, "{:?}", batch.refusals);
+        assert!(
+            batch.refusals[0].reason.contains("ClipA"),
+            "{:?}",
+            batch.refusals
+        );
+        assert!(batch.unchanged_clip_ids.contains("c2"));
+        let forced = doc
+            .prepare_clip_updates(&graph, Some(&["c2".into()].into_iter().collect()))
+            .unwrap();
+        assert_eq!(forced.updates.len(), 1);
+        assert_eq!(forced.updates[0].clip_id, "c2");
+    }
+
+    #[test]
+    fn instrument_body_edit_does_not_block_clip_updates_and_scripted_clips_run_no_script() {
+        let xml = base_xml(
+            r##"<clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>GoodClip</name><scoreText>i1 0 1 440</scoreText>
+        </soundObject>
+      </clip>
+      <clip id="c-script" groupId="group" trackId="t2" mode="loop">
+        <soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="false">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>ScriptedClip</name><javaScriptCode>throw new Error("must not run");</javaScriptCode>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>"##,
+        );
+        let mut doc = load(&xml);
+        // Compile a graph from a version without the scripted clip.
+        let base_doc = load(&base_xml(
+            r##"<clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>GoodClip</name><scoreText>i1 0 1 440</scoreText>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>"##,
+        ));
+        let (full, _) = base_doc.prepare_clips(false, ClipHost::default()).unwrap();
+        let mut graph = full.compiled_graph.clone().unwrap();
+        graph.document = doc.document_id().to_owned();
+
+        // Prepare against doc that has a scripted clip: NO script runs,
+        // ScriptedClip is refused naming it, while GoodClip still prepares!
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert_eq!(batch.refusals.len(), 1, "{:?}", batch.refusals);
+        assert!(
+            batch.refusals[0].reason.contains("ScriptedClip"),
+            "{:?}",
+            batch.refusals
+        );
+        assert!(batch.refusals[0].reason.contains("javascript"));
+        assert!(batch.unchanged_clip_ids.contains("c1"));
+
+        // Editing instrument 1's body text (same identity, same number) does
+        // NOT hold back clip note updates.
+        let inst1 = doc.instrument_targets()[0].id.clone();
+        set_instrument_text(&mut doc, inst1, "out oscil 0.4, p4".into());
+        let slot = ClipsSlot {
+            scene_id: "s1".into(),
+            group_id: "group".into(),
+            track_id: "t1".into(),
+        };
+        doc.submit(ProjectOperation::Clips(doc.clips_patch(
+            ClipsEdit::SetClipText {
+                slot,
+                clip_id: "c1".into(),
+                text: "i1 0 1 880".into(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert_eq!(batch.updates.len(), 1);
+        assert_eq!(batch.updates[0].clip_id, "c1");
+        assert_eq!(batch.updates[0].events[0].pfields[3], 880.0);
+
+        // Tempo change refuses every clip naming it.
+        let mut changed_tempo = graph.clone();
+        changed_tempo.tempo_bpm = 90.0;
+        let batch = doc.prepare_clip_updates(&changed_tempo, None).unwrap();
+        assert!(batch.updates.is_empty());
+        assert_eq!(batch.refusals.len(), 2);
+        assert!(batch.refusals.iter().any(|r| r.reason.contains("GoodClip")));
+        assert!(
+            batch
+                .refusals
+                .iter()
+                .any(|r| r.reason.contains("ScriptedClip"))
+        );
+    }
+
+    #[test]
+    fn track_instrument_add_replace_and_clear_refuse_every_clip_on_that_track() {
+        use crate::project::{LayerEdit, TrackInstrumentKind};
+
+        let xml = base_xml(
+            r##"<clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>TrackOneClip</name><scoreText>i1 0 1 440</scoreText>
+        </soundObject>
+      </clip>
+      <clip id="c2" groupId="group" trackId="t2" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>TrackTwoClip</name><scoreText>i2 0 1 330</scoreText>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>"##,
+        );
+        let mut doc = load(&xml);
+        let (full, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+        let graph = full.compiled_graph.clone().unwrap();
+        let layer1 = doc.score_layer_targets()[0].id.clone();
+
+        // Adding a Track instrument to t1 refuses TrackOneClip (naming it)
+        // while TrackTwoClip remains clean.
+        let added = doc
+            .submit(ProjectOperation::Layer(doc.layer_patch(
+                layer1.clone(),
+                LayerEdit::NewInstrument {
+                    instrument: TrackInstrumentKind::Generic,
+                },
+            )))
+            .unwrap()
+            .unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert_eq!(batch.refusals.len(), 1, "{:?}", batch.refusals);
+        assert!(
+            batch.refusals[0].reason.contains("TrackOneClip"),
+            "{:?}",
+            batch.refusals
+        );
+
+        // Give the new Track instrument body code so it compiles, then clear
+        // and recreate with the SAME kind (different replacement mark!) -> refused!
+        let _ = added;
+        set_instrument_text(&mut doc, layer1.clone(), "out oscil 0.2, p4".into());
+        let (full2, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+        let graph2 = full2.compiled_graph.clone().unwrap();
+        doc.submit(ProjectOperation::Layer(
+            doc.layer_patch(layer1.clone(), LayerEdit::ClearInstrument),
+        ))
+        .unwrap()
+        .unwrap();
+        // Cleared -> refused!
+        let cleared_batch = doc.prepare_clip_updates(&graph2, None).unwrap();
+        assert_eq!(
+            cleared_batch.refusals.len(),
+            1,
+            "{:?}",
+            cleared_batch.refusals
+        );
+        assert!(cleared_batch.refusals[0].reason.contains("TrackOneClip"));
+
+        // Recreated with SAME kind (different replacement mark!) -> still refused!
+        doc.submit(ProjectOperation::Layer(doc.layer_patch(
+            layer1,
+            LayerEdit::NewInstrument {
+                instrument: TrackInstrumentKind::Generic,
+            },
+        )))
+        .unwrap()
+        .unwrap();
+        let replaced_batch = doc.prepare_clip_updates(&graph2, None).unwrap();
+        assert_eq!(
+            replaced_batch.refusals.len(),
+            1,
+            "{:?}",
+            replaced_batch.refusals
+        );
+        assert!(replaced_batch.refusals[0].reason.contains("TrackOneClip"));
+    }
+
+    #[test]
+    fn unedited_scripted_clip_is_skipped_and_clip_only_processor_classifies_as_clips() {
+        let xml = base_xml(
+            r##"<clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c-gen" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>Gen</name><scoreText>i1 0 1 440</scoreText>
+        </soundObject>
+      </clip>
+      <clip id="c-script" groupId="group" trackId="t2" mode="loop">
+        <soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="false">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <name>ScriptedClip</name><javaScriptCode>score = 'i1 0 1 440';</javaScriptCode>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>"##,
+        );
+        let mut doc = load(&xml);
+        let mut reply = |_: crate::project::HostRequest| {
+            Ok(HostReply::Text {
+                text: "i1 0 1 440".into(),
+            })
+        };
+        let (full, _) = doc
+            .prepare_clips(
+                false,
+                ClipHost {
+                    javascript: true,
+                    callback: Some(&mut reply),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let graph = full.compiled_graph.clone().unwrap();
+
+        // Edit only c-gen: unedited ScriptedClip is skipped via fingerprint
+        // (NO bogus refusal, NO script executed!).
+        let slot = ClipsSlot {
+            scene_id: "s1".into(),
+            group_id: "group".into(),
+            track_id: "t1".into(),
+        };
+        doc.submit(ProjectOperation::Clips(doc.clips_patch(
+            ClipsEdit::SetClipText {
+                slot,
+                clip_id: "c-gen".into(),
+                text: "i1 0 1 880".into(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+        let batch = doc.prepare_clip_updates(&graph, None).unwrap();
+        assert!(batch.refusals.is_empty(), "{:?}", batch.refusals);
+        assert!(batch.unchanged_clip_ids.contains("c-script"));
+        assert_eq!(batch.updates.len(), 1);
+        assert_eq!(batch.updates[0].clip_id, "c-gen");
+
+        // Track note processor edit on a clip-only Track (no Score objects)
+        // classifies as LiveEdit::Clips (no false next-Play notice).
+        let layer1 = doc.score_layer_targets()[0].id.clone();
+        let patch = doc.note_processor_patch(
+            crate::project::NoteProcessorTarget::Layer { target: layer1 },
+            NoteProcessorEdit::Replace {
+                processors: vec![crate::project::NoteProcessor::Add {
+                    field: 4,
+                    value: 10.,
+                }],
+                save_preset: None,
+            },
+        );
+        let change = doc
+            .submit(ProjectOperation::NoteProcessors(patch))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            change.inverse.live_edit(),
+            Some(crate::project::LiveEdit::Clips)
+        );
+    }
+
+    #[test]
+    fn replace_shared_classifies_clip_only_library_as_clips_and_score_referenced_as_none() {
+        use crate::project::SelectionEdit;
+
+        let shared_xml = |freq: f64| {
+            format!(
+                r#"<soundObject type="blue.soundObject.GenericScore">
+  <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+  <name>Shared</name><scoreText>i1 0 1 {freq}</scoreText>
+</soundObject>"#
+            )
+        };
+        let xml = r##"<blueData version="3.0.0">
+  <projectProperties><sampleRate>48000</sampleRate><ksmps>64</ksmps></projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>One</name><instrumentText>out oscil 0.2, p4</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <timeContext><tempoMap><enabled>true</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext>
+    <trackLayerGroup name="Tracks" uniqueId="group">
+      <tracks>
+        <track name="ClipOnly" uniqueId="t1"/>
+        <track name="HasScore" uniqueId="t2">
+          <soundObject type="blue.soundObject.Instance">
+            <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+            <soundObjectReference soundObjectLibraryID="score-lib"/>
+          </soundObject>
+        </track>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  <soundObjectLibrary>
+    <soundObject objRefId="lib-1" type="blue.soundObject.GenericScore">
+      <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+      <name>ClipDash</name><scoreText>i1 0 1 440</scoreText>
+    </soundObject>
+    <soundObject objRefId="lib_1" type="blue.soundObject.GenericScore">
+      <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+      <name>ClipUnderscore</name><scoreText>i1 0 1 330</scoreText>
+    </soundObject>
+    <soundObject objRefId="score-lib" type="blue.soundObject.GenericScore">
+      <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+      <name>ScoreShared</name><scoreText>i1 0 1 220</scoreText>
+    </soundObject>
+  </soundObjectLibrary>
+  <clips version="1">
+    <scene id="s1" name="Scene 1" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.Instance">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <soundObjectReference soundObjectLibraryID="lib-1"/>
+        </soundObject>
+      </clip>
+      <clip id="c2" groupId="group" trackId="t2" mode="loop">
+        <soundObject type="blue.soundObject.Instance">
+          <subjectiveDuration>2</subjectiveDuration><startTime>0</startTime>
+          <soundObjectReference soundObjectLibraryID="lib_1"/>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>
+</blueData>"##;
+        let mut doc = load(xml);
+        for lib_id in ["lib-1", "lib_1"] {
+            let patch = doc.selection_patch(SelectionEdit::ReplaceShared {
+                id: lib_id.into(),
+                xml: shared_xml(880.),
+            });
+            let change = doc
+                .submit(ProjectOperation::Selection(patch))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                change.inverse.live_edit(),
+                Some(crate::project::LiveEdit::Clips),
+                "expected LiveEdit::Clips for clip-only library id {lib_id}"
+            );
+        }
+        let patch = doc.selection_patch(SelectionEdit::ReplaceShared {
+            id: "score-lib".into(),
+            xml: shared_xml(660.),
+        });
+        let change = doc
+            .submit(ProjectOperation::Selection(patch))
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.inverse.live_edit(), None);
     }
 }

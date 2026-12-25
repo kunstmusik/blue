@@ -85,12 +85,17 @@ impl Player {
     /// Whether another pass would sound different: an edit waits, or the
     /// project has moved from the folder that its paths were resolved in.
     pub(crate) fn out_of_date(&self, directory: Option<&Path>) -> bool {
-        (self.compiled.as_ref()).is_some_and(|c| {
-            c.waits
-                || c.directory
-                    .as_ref()
-                    .is_some_and(|d| d.as_deref() != directory)
-        })
+        self.clips_waiting()
+            || (self.compiled.as_ref()).is_some_and(|c| {
+                c.waits
+                    || c.directory
+                        .as_ref()
+                        .is_some_and(|d| d.as_deref() != directory)
+            })
+    }
+
+    pub(super) fn compiled_waits(&self) -> bool {
+        self.compiled.as_ref().is_some_and(|c| c.waits)
     }
 
     /// Media was repaired in place, under the same project revision.

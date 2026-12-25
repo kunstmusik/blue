@@ -14,9 +14,10 @@ pub(in crate::project) use gates::running as running_gates;
 pub use gates::{GateLocator, MixerGate, MixerGateBindings};
 pub(in crate::project) use runtime::clip_requirements;
 pub use runtime::{
-    ClipHost, LiveOrchestraPlan, PreparedClip, PreparedClipEvent, PreparedClipScore,
-    PreparedTrackEvent, PreparedTrackScore, PreparedTrackStretch, RuntimeScoreCsd,
-    ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
+    ClipHost, ClipUpdateBatch, ClipUpdateRefusal, CompiledClipGraph, CompiledInstrument,
+    CompiledTrackInstrument, LiveOrchestraPlan, PreparedClip, PreparedClipEvent, PreparedClipScore,
+    PreparedClipUpdate, PreparedTrackEvent, PreparedTrackScore, PreparedTrackStretch,
+    RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
 };
 
 /// How to take the code of effects that are off out of a pass that would

@@ -7,8 +7,8 @@ use super::{
     },
 };
 use crate::engine::{
-    ClipCrossing, ClipEffect, ClipEntry, ClipSessionState, ClipSource, ClipTicket, DeliveryError,
-    ScheduledTransport,
+    ClipCrossing, ClipEffect, ClipEntry, ClipLimits, ClipSessionState, ClipSource, ClipTicket,
+    DeliveryError, ScheduledTransport,
     shared::{
         clips::ClipAction,
         transaction::{self as tx, TxAction, TxHeader, TxMode, TxOutcome, TxReason, TxSnapshot},
@@ -25,8 +25,11 @@ use std::{
 pub(super) struct Session {
     owner: Owner,
     revision: u32,
+    wire_revision: u64,
+    next_wire_revision: u64,
     tracks: Vec<u32>,
     clips: HashMap<u64, u32>,
+    retained_clips: Vec<u64>,
     rate: f64,
     quantum: u32,
     limits: Limits,
@@ -67,10 +70,20 @@ struct ScoreRange {
 
 struct Issued {
     action: ClipAction,
+    revision: u64,
     run: u64,
     frame: u64,
     parked: bool,
     crossing: Option<ClipCrossing>,
+}
+
+fn clip_limits(limits: Limits) -> ClipLimits {
+    ClipLimits {
+        bytes: limits.bytes,
+        events: limits.events,
+        clips: limits.clips,
+        tracks: limits.tracks,
+    }
 }
 
 impl Peer<'_> {
@@ -130,12 +143,15 @@ impl Peer<'_> {
         let mut session = Session {
             owner,
             revision: score.revision,
+            wire_revision: revision,
+            next_wire_revision: revision.saturating_add(1),
             tracks,
             clips: score
                 .clips
                 .iter()
                 .map(|clip| (clip.instance_id, clip.track_key))
                 .collect(),
+            retained_clips: Vec::new(),
             rate,
             quantum,
             limits: initial.limits,
@@ -614,6 +630,10 @@ impl Peer<'_> {
                         beat: tx_snap.beat,
                         pass: 0,
                         applied_revision: session.revision,
+                        applied_wire_revision: session.wire_revision,
+                        limits: clip_limits(session.limits),
+                        retained_clips: session.retained_clips.clone(),
+                        commands_in_flight: false,
                         sample_rate: session.rate,
                         ksmps: session.quantum,
                         transport: ScheduledTransport::Playing,
@@ -642,6 +662,7 @@ impl Peer<'_> {
         session.clock = session.verify_snapshot(&snapshot)?;
         session.prune(&snapshot);
         session.frame = snapshot.frame;
+        session.retained_clips = snapshot.retained_clips.clone();
         if let Some((record, _)) = snapshot.records.last() {
             session.record = *record;
         }
@@ -667,6 +688,12 @@ impl Peer<'_> {
             beat: snapshot.beat,
             pass: snapshot.pass,
             applied_revision: session.revision,
+            applied_wire_revision: session.wire_revision,
+            limits: clip_limits(session.limits),
+            retained_clips: snapshot.retained_clips,
+            commands_in_flight: snapshot
+                .clip_retirement
+                .is_none_or(|fence| fence < snapshot.last_command),
             sample_rate: snapshot.rate,
             ksmps: snapshot.quantum,
             transport: snapshot.transport,
@@ -692,6 +719,150 @@ impl Peer<'_> {
             meters,
             meters_unavailable,
         })
+    }
+
+    pub(super) fn publish_clips_revision(
+        &mut self,
+        score: PreparedClipScore,
+        loop_range: Option<(f64, f64)>,
+        deadline: Instant,
+    ) -> Result<u64, DeliveryError> {
+        let Some(mut session) = self.clips.take() else {
+            return Err(DeliveryError::Unsupported);
+        };
+        let result = self.run_publish_clips_revision(&mut session, score, loop_range, deadline);
+        self.clips = Some(session);
+        result
+    }
+
+    fn run_publish_clips_revision(
+        &mut self,
+        session: &mut Session,
+        score: PreparedClipScore,
+        loop_range: Option<(f64, f64)>,
+        deadline: Instant,
+    ) -> Result<u64, DeliveryError> {
+        if session.tx.active_candidate.is_some() {
+            return Err(DeliveryError::Rejected(
+                "Wait for the active audition to finish before updating Clips.".into(),
+            ));
+        }
+        let mut tracks = score.tracks.clone();
+        tracks.sort_unstable();
+        if tracks != session.tracks {
+            return Err(DeliveryError::InvalidInput(
+                "Clip update Tracks do not match the running performance.".into(),
+            ));
+        }
+        let old_revision = session.wire_revision;
+        let revision = session.next_wire_revision;
+        let next_after =
+            revision
+                .checked_add(1)
+                .ok_or(DeliveryError::Unresolved(EngineError::Protocol(
+                    "Clip wire revisions exhausted",
+                )))?;
+        let payload = wire::publish_clips_revision(
+            session.owner,
+            revision,
+            old_revision,
+            &score,
+            loop_range,
+            session.limits,
+        )
+        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+
+        let before = self
+            .read_clips(session.owner, session.record, deadline)
+            .map_err(DeliveryError::Unresolved)?;
+        session.clock = session
+            .verify_snapshot(&before)
+            .map_err(DeliveryError::Unresolved)?;
+        session.prune(&before);
+        session.frame = before.frame;
+        session.retained_clips = before.retained_clips.clone();
+        if let Some((record, _)) = before.records.last() {
+            session.record = *record;
+        }
+        // Defer publication while any control command is still unconsumed in
+        // the engine's queue so we never race against a pending launch/stop.
+        if before
+            .clip_retirement
+            .is_none_or(|fence| fence < before.last_command)
+        {
+            return Err(DeliveryError::Fenced);
+        }
+        if before.accepted != old_revision || before.applied != old_revision {
+            return Err(DeliveryError::Fenced);
+        }
+
+        // Reserve this wire revision before sending so even a rejected or
+        // uncertain reply never reuses it (Blue Engine records highestRevision_).
+        session.next_wire_revision = next_after;
+        session.tx.next_candidate = session.tx.next_candidate.max(next_after);
+
+        let send_deadline = self.recovery_deadline(deadline);
+        let response = self
+            .send(Request::SharedPublish, &payload, send_deadline)
+            .and_then(wire::clip_receipt);
+        let mut admission = match classify_publish_reply(revision, response) {
+            PublishReplyOutcome::Proceed(state) => state,
+            PublishReplyOutcome::Rejected(message) => return Err(DeliveryError::Rejected(message)),
+            PublishReplyOutcome::Timeout(error) => {
+                if !self.use_standby() {
+                    return Err(DeliveryError::Unresolved(error));
+                }
+                PublishAdmission::Unknown
+            }
+            PublishReplyOutcome::Unresolved(error) => return Err(DeliveryError::Unresolved(error)),
+        };
+
+        // Poll engine state until the engine either adopts `revision` or
+        // confirms a boundary rejection. On an uncertain timeout reply, stay
+        // fenced until `accepted == revision` or the deadline elapses (never
+        // assume an immediate `old_revision` read means it was dropped).
+        loop {
+            let snapshot = self
+                .read_clips(session.owner, session.record, deadline)
+                .map_err(DeliveryError::Unresolved)?;
+            let expected_rev = if snapshot.applied == revision {
+                revision
+            } else {
+                old_revision
+            };
+            let clock = session
+                .verify_snapshot_for(&snapshot, old_revision, revision)
+                .map_err(DeliveryError::Unresolved)?;
+            session.clock = clock;
+            session.prune(&snapshot);
+            session.frame = snapshot.frame;
+            session.retained_clips = snapshot.retained_clips.clone();
+            if let Some((record, _)) = snapshot.records.last() {
+                session.record = *record;
+            }
+            match confirm_clip_publication(&snapshot, revision, old_revision, &mut admission)? {
+                ClipPollOutcome::Pending => {
+                    if expected_rev == revision {
+                        return Err(DeliveryError::Unresolved(EngineError::Protocol(
+                            "unexpected Clip graph revision state during readback",
+                        )));
+                    }
+                    thread::sleep(TICK);
+                }
+                ClipPollOutcome::Applied => {
+                    session.wire_revision = revision;
+                    session.clips = score
+                        .clips
+                        .iter()
+                        .map(|clip| (clip.instance_id, clip.track_key))
+                        .collect();
+                    return Ok(revision);
+                }
+                ClipPollOutcome::Rejected(message) => {
+                    return Err(DeliveryError::Rejected(message));
+                }
+            }
+        }
     }
 
     pub(super) fn command_clips(
@@ -739,7 +910,7 @@ impl Peer<'_> {
         let action = session.resolve_action(&before, action)?;
         session.validate_action(&before, clock, &action)?;
         session.prune(&before);
-        let revision = wire_revision(session.revision);
+        let revision = session.wire_revision;
         let id = session.next_id;
         session.next_id = id
             .checked_add(1)
@@ -774,6 +945,7 @@ impl Peer<'_> {
             id,
             Issued {
                 action,
+                revision,
                 run: before.run,
                 frame: before.frame,
                 parked: before.transport == ScheduledTransport::Parked,
@@ -865,18 +1037,28 @@ impl Session {
     }
 
     fn verify_snapshot(&self, snapshot: &Snapshot) -> Result<ObservedClock, EngineError> {
+        self.verify_snapshot_for(snapshot, self.wire_revision, self.wire_revision)
+    }
+
+    fn verify_snapshot_for(
+        &self,
+        snapshot: &Snapshot,
+        old_revision: u64,
+        new_revision: u64,
+    ) -> Result<ObservedClock, EngineError> {
         self.check_layout(snapshot)?;
-        let revision = wire_revision(self.revision);
         expect_revision(
-            snapshot.accepted == revision
-                && snapshot.applied == revision
+            (snapshot.accepted == old_revision || snapshot.accepted == new_revision)
+                && (snapshot.applied == old_revision || snapshot.applied == new_revision)
                 && snapshot.track_keys == self.tracks
                 && snapshot.last_command < self.next_id
                 && snapshot.clip_retirement.is_some(),
         )?;
         for track in &snapshot.clip_tracks {
             let known_source = |source| match source {
-                ClipSource::Clip(id) => self.clips.get(&id) == Some(&track.track_key),
+                ClipSource::Clip(id) => {
+                    new_revision != old_revision || self.clips.get(&id) == Some(&track.track_key)
+                }
                 _ => true,
             };
             expect_revision(
@@ -892,6 +1074,16 @@ impl Session {
         }
         let mut clock = self.clock;
         for (_, packet, _) in &snapshot.clip_records {
+            if packet.proof.kind == 0 {
+                expect_revision(
+                    packet.proof.code == ResultCode::Applied
+                        && packet.proof.reason == 0
+                        && packet.proof.revision == packet.proof.identity
+                        && packet.proof.revision <= new_revision
+                        && packet.proof.run == clock.run,
+                )?;
+                continue;
+            }
             let issued = self.verify_command(packet)?;
             let proof = packet.proof;
             let starts_run = matches!(issued.action, ClipAction::StartScore { .. })
@@ -1043,7 +1235,7 @@ impl Session {
         };
         expect_revision(
             proof.kind == issued.action.kind()
-                && proof.revision == wire_revision(self.revision)
+                && proof.revision == issued.revision
                 && packet.target == issued.action.target().map(|ticket| ticket.id)
                 && (proof.code != ResultCode::Applied
                     || issued
@@ -1266,5 +1458,361 @@ fn rejected_tx(command: &'static str, outcome: TxOutcome, reason: TxReason) -> E
     EngineError::Rejected {
         command,
         message: format!("{outcome:?}: {reason:?}"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublishAdmission {
+    Unknown,
+    Admitted,
+    ReportedApplied,
+}
+
+#[derive(Debug)]
+enum PublishReplyOutcome {
+    Proceed(PublishAdmission),
+    Rejected(String),
+    Timeout(EngineError),
+    Unresolved(EngineError),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClipPollOutcome {
+    Pending,
+    Applied,
+    Rejected(String),
+}
+
+fn classify_publish_reply(
+    revision: u64,
+    response: Result<ClipDetails, EngineError>,
+) -> PublishReplyOutcome {
+    match response {
+        Ok(details) => {
+            let proof = details.proof;
+            if proof.kind != 0 || proof.identity != revision || proof.revision != revision {
+                return PublishReplyOutcome::Unresolved(EngineError::Protocol(
+                    "mismatched Clip graph publication receipt",
+                ));
+            }
+            match proof.code {
+                ResultCode::Ready => PublishReplyOutcome::Proceed(PublishAdmission::Admitted),
+                ResultCode::Applied => {
+                    PublishReplyOutcome::Proceed(PublishAdmission::ReportedApplied)
+                }
+                // STALE_OWNER means our session no longer owns the engine.
+                ResultCode::Stale if proof.reason == 2 => {
+                    PublishReplyOutcome::Unresolved(rejected("Clip graph update", proof))
+                }
+                ResultCode::Rejected
+                | ResultCode::Stale
+                | ResultCode::Missed
+                | ResultCode::Cancelled
+                | ResultCode::Expired => {
+                    PublishReplyOutcome::Rejected(rejected("Clip graph update", proof).to_string())
+                }
+                _ => PublishReplyOutcome::Unresolved(rejected("Clip graph update", proof)),
+            }
+        }
+        Err(EngineError::Rejected { message, .. }) => PublishReplyOutcome::Rejected(message),
+        Err(error @ EngineError::Timeout(_)) => PublishReplyOutcome::Timeout(error),
+        Err(error) => PublishReplyOutcome::Unresolved(error),
+    }
+}
+
+fn confirm_clip_publication(
+    snapshot: &Snapshot,
+    revision: u64,
+    old_revision: u64,
+    admission: &mut PublishAdmission,
+) -> Result<ClipPollOutcome, DeliveryError> {
+    if snapshot.applied == revision {
+        let adopted = snapshot.records.iter().any(|(_, proof)| {
+            proof.kind == 0
+                && proof.code == ResultCode::Applied
+                && proof.revision == revision
+                && proof.reason == 0
+        });
+        if !adopted {
+            return Err(DeliveryError::Unresolved(EngineError::Protocol(
+                "missing Clip graph revision adoption record",
+            )));
+        }
+        return Ok(ClipPollOutcome::Applied);
+    }
+    if snapshot.accepted == old_revision && snapshot.applied == old_revision {
+        return match *admission {
+            PublishAdmission::Admitted => Ok(ClipPollOutcome::Rejected(
+                "Blue Engine rejected the Clip update; the previous version keeps playing.".into(),
+            )),
+            PublishAdmission::ReportedApplied => Err(DeliveryError::Unresolved(
+                EngineError::Protocol("Clip graph reported Applied but snapshot stayed behind"),
+            )),
+            // Timed-out request may still be in flight: wait until it appears or times out.
+            PublishAdmission::Unknown => Ok(ClipPollOutcome::Pending),
+        };
+    }
+    if snapshot.accepted == revision {
+        *admission = PublishAdmission::Admitted;
+        return Ok(ClipPollOutcome::Pending);
+    }
+    Err(DeliveryError::Unresolved(EngineError::Protocol(
+        "unexpected Clip graph revision state during readback",
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::shared::wire::{Readiness, Receipt};
+
+    fn base_session() -> Session {
+        Session {
+            owner: Owner {
+                session: 1,
+                generation: 1,
+            },
+            revision: 1,
+            wire_revision: 2,
+            next_wire_revision: 3,
+            tracks: vec![1],
+            clips: HashMap::from([(1, 1)]),
+            retained_clips: vec![],
+            rate: 48_000.,
+            quantum: 64,
+            limits: Limits {
+                bytes: 4 * 1024 * 1024,
+                events: 8192,
+                pending: 4,
+                commands: 8,
+                due: 16,
+                wraps: 1,
+                voices: 128,
+                terminal: 32,
+                generations: 2,
+                tracks: 16,
+                clips: 16,
+                readers: 0,
+                records: 32,
+            },
+            record: 1,
+            frame: 0,
+            clock: ObservedClock::default(),
+            score_range: None,
+            next_id: 2,
+            issued: HashMap::new(),
+            tx: SharedAuditionState::default(),
+        }
+    }
+
+    #[test]
+    fn verify_snapshot_accepts_publish_record_and_mixed_revision_commands() {
+        let mut session = base_session();
+        // Command 1 was issued on wire revision 2 before graph moved to 3.
+        session.issued.insert(
+            1,
+            Issued {
+                action: ClipAction::StopAll(crate::engine::ClipGrid::Immediate),
+                revision: 2,
+                run: 0,
+                frame: 0,
+                parked: false,
+                crossing: None,
+            },
+        );
+        // Graph revision 3 is now applied.
+        session.wire_revision = 3;
+        session.next_wire_revision = 4;
+
+        let publish_proof = Receipt {
+            kind: 0,
+            code: ResultCode::Applied,
+            identity: 3,
+            run: 0,
+            revision: 3,
+            reason: 0,
+            effective: Some((64, 0)),
+        };
+        let old_command_proof = Receipt {
+            kind: 11,
+            code: ResultCode::Applied,
+            identity: 1,
+            run: 0,
+            revision: 2,
+            reason: 0,
+            effective: Some((128, 0)),
+        };
+        let snapshot = Snapshot {
+            readiness: Readiness::Ready,
+            owner: session.owner,
+            accepted: 3,
+            applied: 3,
+            frame: 128,
+            last_command: 1,
+            run: 0,
+            beat: 0.,
+            pass: 0,
+            transport: ScheduledTransport::Parked,
+            participating: false,
+            rate: 48_000.,
+            quantum: 64,
+            limits: session.limits,
+            commands: vec![old_command_proof],
+            overflow: false,
+            records: vec![(2, publish_proof), (3, old_command_proof)],
+            track_keys: vec![1],
+            score_tracks_only: false,
+            score_readers: None,
+            clip_tracks: vec![],
+            clip_retirement: Some(1),
+            retained_clips: vec![1],
+            clip_commands: vec![ClipDetails {
+                proof: old_command_proof,
+                crossing: None,
+                target: None,
+                members: vec![],
+                loop_range: None,
+            }],
+            clip_records: vec![
+                (
+                    2,
+                    ClipDetails {
+                        proof: publish_proof,
+                        crossing: None,
+                        target: None,
+                        members: vec![],
+                        loop_range: None,
+                    },
+                    0,
+                ),
+                (
+                    3,
+                    ClipDetails {
+                        proof: old_command_proof,
+                        crossing: None,
+                        target: None,
+                        members: vec![],
+                        loop_range: None,
+                    },
+                    0,
+                ),
+            ],
+        };
+        assert!(session.verify_snapshot(&snapshot).is_ok());
+    }
+
+    #[test]
+    fn publish_reply_and_readback_handle_rejected_stale_owner_and_timeout_safely() {
+        let details = |code, reason, revision| ClipDetails {
+            proof: Receipt {
+                kind: 0,
+                code,
+                identity: revision,
+                run: 0,
+                revision,
+                reason,
+                effective: None,
+            },
+            crossing: None,
+            target: None,
+            members: vec![],
+            loop_range: None,
+        };
+        assert!(matches!(
+            classify_publish_reply(3, Ok(details(ResultCode::Ready, 0, 3))),
+            PublishReplyOutcome::Proceed(PublishAdmission::Admitted)
+        ));
+        assert!(matches!(
+            classify_publish_reply(3, Ok(details(ResultCode::Applied, 0, 3))),
+            PublishReplyOutcome::Proceed(PublishAdmission::ReportedApplied)
+        ));
+        assert!(matches!(
+            classify_publish_reply(3, Ok(details(ResultCode::Rejected, 0, 3))),
+            PublishReplyOutcome::Rejected(_)
+        ));
+        assert!(matches!(
+            classify_publish_reply(3, Ok(details(ResultCode::Stale, 1, 3))),
+            PublishReplyOutcome::Rejected(_)
+        ));
+        // STALE_OWNER (reason == 2) must fail closed as Unresolved.
+        assert!(matches!(
+            classify_publish_reply(3, Ok(details(ResultCode::Stale, 2, 3))),
+            PublishReplyOutcome::Unresolved(_)
+        ));
+        // Timeout must go through standby switch + readback, never direct rejection.
+        assert!(matches!(
+            classify_publish_reply(3, Err(EngineError::Timeout("timed out"))),
+            PublishReplyOutcome::Timeout(_)
+        ));
+
+        let session = base_session();
+        let make_snap = |accepted, applied, records| Snapshot {
+            readiness: Readiness::Ready,
+            owner: session.owner,
+            accepted,
+            applied,
+            frame: 128,
+            last_command: 0,
+            run: 0,
+            beat: 0.,
+            pass: 0,
+            transport: ScheduledTransport::Parked,
+            participating: false,
+            rate: 48_000.,
+            quantum: 64,
+            limits: session.limits,
+            commands: vec![],
+            overflow: false,
+            records,
+            track_keys: vec![1],
+            score_tracks_only: false,
+            score_readers: None,
+            clip_tracks: vec![],
+            clip_retirement: Some(0),
+            retained_clips: vec![],
+            clip_commands: vec![],
+            clip_records: vec![],
+        };
+
+        // Timeout (Unknown) stays Pending on old_revision instead of assuming rejection.
+        let mut unknown = PublishAdmission::Unknown;
+        assert_eq!(
+            confirm_clip_publication(&make_snap(2, 2, vec![]), 3, 2, &mut unknown).unwrap(),
+            ClipPollOutcome::Pending
+        );
+        // Once engine accepts rev 3, Unknown promotes to Admitted.
+        assert_eq!(
+            confirm_clip_publication(&make_snap(3, 2, vec![]), 3, 2, &mut unknown).unwrap(),
+            ClipPollOutcome::Pending
+        );
+        assert_eq!(unknown, PublishAdmission::Admitted);
+        // Boundary rejection reverts accepted back to old_revision -> Rejected.
+        assert!(matches!(
+            confirm_clip_publication(&make_snap(2, 2, vec![]), 3, 2, &mut unknown).unwrap(),
+            ClipPollOutcome::Rejected(_)
+        ));
+        // Applied without adoption record fails closed as Unresolved.
+        let mut admitted = PublishAdmission::Admitted;
+        assert!(matches!(
+            confirm_clip_publication(&make_snap(3, 3, vec![]), 3, 2, &mut admitted),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        // Applied with adoption record succeeds.
+        let record = (
+            2,
+            Receipt {
+                kind: 0,
+                code: ResultCode::Applied,
+                identity: 3,
+                run: 0,
+                revision: 3,
+                reason: 0,
+                effective: Some((128, 0)),
+            },
+        );
+        assert_eq!(
+            confirm_clip_publication(&make_snap(3, 3, vec![record]), 3, 2, &mut admitted).unwrap(),
+            ClipPollOutcome::Applied
+        );
     }
 }
