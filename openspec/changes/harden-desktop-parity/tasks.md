@@ -1,7 +1,7 @@
 ## Corrections
 
 - [x] 1.1 Separate settings and examples, guard updates and correct library migration and exchange.
-- [ ] 1.2 Protect mixer ownership and UDO dependencies on removal and renumber.
+- [x] 1.2 Protect mixer ownership and UDO dependencies on removal and renumber.
 - [ ] 1.3 Reconcile playback, immediate launches, pause and held MIDI.
 - [ ] 1.4 Supervise child processes and validate staged render and media ownership.
 - [ ] 1.5 Exercise independent clients on a shared disposable library.

@@ -3,8 +3,8 @@
 use super::{
     Opcode, OpcodeList, OpcodeOwner,
     names::{
-        AssignmentCandidate, AuthoredBindings, BindingOwner, active_code, affected_machine_exports,
-        authored_bindings,
+        AssignmentCandidate, AuthoredBindings, BindingOwner, RemovedOwners, active_code,
+        affected_machine_exports, authored_bindings,
     },
     signatures::{modern_inputs, same_callable},
 };
@@ -352,12 +352,13 @@ pub(in crate::project) fn guard_removed_track_opcodes(
     project: &BlueData,
     tracks: &HashSet<&str>,
     incoming: &OpcodeList,
+    sources: &HashSet<usize>,
 ) -> Result<(), EditError> {
     let mut instruments = project.score.track_instruments();
     let defines = instruments.any(|(track, instrument)| {
         tracks.contains(track) && instrument.enabled() && instrument.opcodes.len() != 0
     });
-    if !defines && incoming.len() == 0 {
+    if !defines && incoming.len() == 0 && sources.is_empty() {
         return Ok(());
     }
     // The compiler drops a definition that repeats an earlier one, so the
@@ -366,20 +367,16 @@ pub(in crate::project) fn guard_removed_track_opcodes(
         .score
         .track_instruments()
         .position(|(track, _)| tracks.contains(track));
-    let after = match replaced {
-        Some(slot) if incoming.len() != 0 => authored_bindings(
-            project,
-            &project.opcodes,
-            Some(AssignmentCandidate::Track(slot, incoming)),
-            None,
-        ),
-        _ => {
-            let mut remaining = project.clone();
-            remaining.score.clear_track_instruments(tracks);
-            authored_bindings(&remaining, &remaining.opcodes, None, None)
-        }
+    let leaving = RemovedOwners {
+        assignment: None,
+        tracks,
+        sources,
     };
-    guard_missing_calls(project, &after, None, tracks)
+    let candidate = match replaced {
+        Some(slot) if incoming.len() != 0 => AssignmentCandidate::Track(slot, incoming),
+        _ => AssignmentCandidate::Remove(leaving),
+    };
+    guard_missing_calls(project, candidate, leaving)
 }
 
 pub(in crate::project) fn guard_inserted_instrument_opcodes(
@@ -414,19 +411,41 @@ pub(in crate::project) fn guard_inserted_instrument_opcodes(
 pub(in crate::project) fn guard_removed_instrument_opcodes(
     project: &BlueData,
     slot: usize,
+    sources: &HashSet<usize>,
 ) -> Result<(), EditError> {
     let removed = &project.assignment.iter().as_slice()[slot];
-    if !removed.enabled || removed.instrument.opcodes.len() == 0 {
+    if sources.is_empty() && (!removed.enabled || removed.instrument.opcodes.len() == 0) {
         return Ok(());
     }
-    let empty = OpcodeList::default();
+    let leaving = RemovedOwners {
+        assignment: Some(slot),
+        tracks: &HashSet::new(),
+        sources,
+    };
+    guard_missing_calls(project, AssignmentCandidate::Remove(leaving), leaving)
+}
+
+/// Renumbering can reverse which equivalent definition the compiler emits.
+/// Preserve original slots for comparisons and scan only the authored callers.
+pub(in crate::project) fn guard_renumbered_opcodes(
+    project: &BlueData,
+    assignments: &[usize],
+    sources: &[Option<usize>],
+) -> Result<(), EditError> {
+    let before = authored_bindings(project, &project.opcodes, None, None);
     let after = authored_bindings(
         project,
         &project.opcodes,
-        Some(AssignmentCandidate::Replace(slot, &empty)),
+        Some(AssignmentCandidate::Reorder(assignments, sources)),
         None,
     );
-    guard_missing_calls(project, &after, Some(slot), &HashSet::new())
+    let nobody = RemovedOwners {
+        assignment: None,
+        tracks: &HashSet::new(),
+        sources: &HashSet::new(),
+    };
+    check_calls(project, &before, &after, nobody)?;
+    compare_bindings(project, before, after, None)
 }
 
 /// An instrument leaves only if nothing else calls a UDO name that would be
@@ -434,11 +453,20 @@ pub(in crate::project) fn guard_removed_instrument_opcodes(
 /// cannot be read, such as a script, is no evidence of a call.
 fn guard_missing_calls(
     project: &BlueData,
-    after: &AuthoredBindings,
-    leaving_slot: Option<usize>,
-    leaving_tracks: &HashSet<&str>,
+    candidate: AssignmentCandidate<'_>,
+    leaving: RemovedOwners<'_>,
 ) -> Result<(), EditError> {
     let before = authored_bindings(project, &project.opcodes, None, None);
+    let after = authored_bindings(project, &project.opcodes, Some(candidate), None);
+    check_calls(project, &before, &after, leaving)
+}
+
+fn check_calls(
+    project: &BlueData,
+    before: &AuthoredBindings,
+    after: &AuthoredBindings,
+    leaving: RemovedOwners<'_>,
+) -> Result<(), EditError> {
     for old in &before.definitions {
         let name = old.name.trim();
         // Overloads share a name, so any one of the same types will do.
@@ -449,7 +477,7 @@ fn guard_missing_calls(
         if name.is_empty() || named.any(|new| same_callable(old, new)) {
             continue;
         }
-        if let Some(caller) = caller_of(project, name, leaving_slot, leaving_tracks) {
+        if let Some(caller) = caller_of(project, name, leaving) {
             return Err(EditError::RemovedOpcodeStillCalled {
                 opcode: name.into(),
                 caller: caller.as_str().into(),
@@ -460,13 +488,8 @@ fn guard_missing_calls(
     Ok(())
 }
 
-/// The first known code outside the leaving instruments that calls `name`.
-fn caller_of(
-    project: &BlueData,
-    name: &str,
-    leaving_slot: Option<usize>,
-    leaving_tracks: &HashSet<&str>,
-) -> Option<String> {
+/// The first known code outside the leaving owners that calls `name`.
+fn caller_of(project: &BlueData, name: &str, leaving: RemovedOwners<'_>) -> Option<String> {
     let calls = |visit: &dyn Fn(&mut References<'_>)| {
         let mut scan = References::new(name, None);
         visit(&mut scan);
@@ -498,13 +521,13 @@ fn caller_of(
         }
     }
     for (slot, assignment) in project.assignment.iter().enumerate() {
-        if Some(slot) != leaving_slot && voice(&assignment.instrument, Some(assignment)) {
+        if Some(slot) != leaving.assignment && voice(&assignment.instrument, Some(assignment)) {
             let instrument = &assignment.instrument.name;
             return Some(format!("instrument {} ({instrument})", assignment.id));
         }
     }
     for (_, _, _, track, layer) in project.score.instrument_track_layers() {
-        if !leaving_tracks.contains(track)
+        if !leaving.tracks.contains(track)
             && let Some(instrument) = &layer.instrument
             && voice(instrument, None)
         {
@@ -521,7 +544,10 @@ fn caller_of(
             return Some("audio clip post code".into());
         }
     }
-    for (_, channel) in project.mixer.channels() {
+    for (slot, channel) in project.mixer.channels() {
+        if leaving.removes_channel(slot) {
+            continue;
+        }
         for entry in channel.chains.iter().flatten() {
             if let Entry::Effect(effect) = entry
                 && calls(&|scan| {

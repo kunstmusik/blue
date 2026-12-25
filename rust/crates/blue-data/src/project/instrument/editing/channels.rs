@@ -6,6 +6,7 @@ use crate::project::{
     bsb::editing::project_binding_ids,
     editing::identity::IdentityIndex,
     mixer::{Channel, Mixer, UNLINKED_ASSOCIATION, linked::ChannelChange},
+    opcode::guard_removed_instrument_opcodes,
 };
 use std::collections::HashSet;
 
@@ -29,21 +30,35 @@ struct Sources {
 
 impl Sources {
     fn linked(&self, id: &str) -> Option<usize> {
-        self.rows.iter().position(|(link, _)| link.trim() == id)
+        self.rows.iter().position(|(link, _)| link == id)
     }
 
-    /// The channel linked to an ID, or else the flat channel without a link
-    /// that is named after it, as Blue 2 writes it.
+    /// CSD uses the first exact association, then the first exact name,
+    /// even on a grouped or differently linked strip.
     fn channel_of(&self, id: &str) -> Option<usize> {
+        self.linked(id)
+            .or_else(|| self.rows.iter().position(|(_, name)| name == id))
+    }
+
+    /// A route is not necessarily an instrument's to remove or retarget.
+    /// Only a flat, unlinked name match is a historical Blue 2 owner.
+    fn owned(&self, id: &str, rows: &[Row]) -> Result<Option<usize>, EditError> {
         if !linkable(id) {
-            return None;
+            return Ok(None);
         }
-        self.linked(id).or_else(|| {
-            (self.flat_start..self.rows.len()).find(|&slot| {
-                let (link, name) = &self.rows[slot];
-                link.trim().is_empty() && name.trim() == id
-            })
-        })
+        let Some(slot) = self.channel_of(id) else {
+            return Ok(None);
+        };
+        let (link, name) = &self.rows[slot];
+        if (link != id && (slot < self.flat_start || !link.is_empty()))
+            || self.rows[slot + 1..].iter().any(|(link, _)| link == id)
+            || (name != id
+                && rows.iter().any(|row| row.id == name)
+                && self.channel_of(name) == Some(slot))
+        {
+            return Err(EditError::ArrangementMixerReference);
+        }
+        Ok(Some(slot))
     }
 
     /// Where the flat channel of `rows[row]` belongs: after the channels of the
@@ -71,7 +86,7 @@ pub(super) fn follow(
     let mut rows: Vec<Row> = assignments
         .iter()
         .map(|assignment| Row {
-            id: assignment.id.trim(),
+            id: &assignment.id,
             name: &assignment.instrument.name,
         })
         .collect();
@@ -84,13 +99,17 @@ pub(super) fn follow(
             .collect(),
         flat_start: project.mixer.flat_start(),
     };
+    // A name fallback can silently move to another strip when a different
+    // assignment changes order or name. Follow the original slots through
+    // the plan, including insertions for previously missing channels.
+    let mut origins: Vec<_> = (0..sources.rows.len()).map(Some).collect();
     let mut changes = vec![];
     let mut reserved: Option<HashSet<String>> = None;
     let mut added = None;
     // An ID that an instrument takes and no other one has.
     let mut taken = None;
-    // The ID that moves, with its new value.
     let mut renumbered = None;
+    let mut moving = None;
     let mut renamed = None;
     match edit {
         Restore::Attach(detached) => {
@@ -115,16 +134,18 @@ pub(super) fn follow(
                 .collect();
             let mut channels = HashSet::new();
             if !rows.iter().any(|row| row.id == removed.id)
-                && let Some(channel) = sources.channel_of(removed.id)
+                && let Some(channel) = sources.owned(removed.id, &rows)?
             {
                 ids.extend(project.mixer.source_control_ids([channel]));
                 channels.insert(channel);
                 changes.push(ChannelChange::Remove { slot: channel });
                 sources.rows.remove(channel);
+                origins.remove(channel);
                 if channel < sources.flat_start {
                     sources.flat_start -= 1;
                 }
             }
+            guard_removed_instrument_opcodes(project, slot, &channels)?;
             if !ids.is_empty() {
                 let surviving =
                     project.surviving_control_ids(Some(slot), &HashSet::new(), &channels);
@@ -137,8 +158,15 @@ pub(super) fn follow(
         Restore::Id { key, id } => {
             let slot = slot_of(*key)?;
             let old = rows[slot].id;
+            // Resolve before clearing leftovers for the destination ID. A
+            // strip linked to it might already route the old ID by name.
+            if rows.iter().filter(|row| row.id == old).count() == 1 {
+                moving = sources
+                    .owned(old, &rows)?
+                    .map(|source| (old, id.as_str(), source));
+            }
             rows[slot].id = id;
-            renumbered = Some((old, id.as_str()));
+            renumbered = Some(id.as_str());
         }
         // A Track's channel is named after its Track.
         Restore::Name { key, .. } if index.assignment_slot(*key).is_none() => {
@@ -161,7 +189,7 @@ pub(super) fn follow(
 
     if let Some(id) = added
         .map(|assignment| assignment.id.as_str())
-        .or(renumbered.map(|(_, next)| next))
+        .or(renumbered)
         && rows.iter().filter(|row| row.id == id).count() == 1
     {
         taken = Some(id);
@@ -173,24 +201,28 @@ pub(super) fn follow(
             return Err(EditError::ArrangementMixerReference);
         }
         // A leftover channel keeps its settings and gives up the link.
-        while let Some(slot) = linkable(id).then(|| sources.linked(id)).flatten() {
-            if slot < sources.flat_start {
+        // Keep the legacy cleanup of padded leftovers separate from routing.
+        for (slot, (link, name)) in sources.rows.iter_mut().enumerate() {
+            if !linkable(id) || link.trim() != id {
+                continue;
+            }
+            if slot < sources.flat_start
+                || rows
+                    .iter()
+                    .any(|row| row.id != id && row.id == link.as_str())
+            {
                 return Err(EditError::ArrangementMixerReference);
             }
-            let name = sources.rows[slot].1.clone();
-            sources.rows[slot].0.clear();
+            link.clear();
             changes.push(ChannelChange::Link {
                 slot,
                 association: String::new(),
-                name,
+                name: name.clone(),
             });
         }
     }
 
-    if let Some((old, next)) = renumbered
-        && !rows.iter().any(|row| row.id == old)
-        && let Some(slot) = sources.channel_of(old)
-    {
+    if let Some((old, next, slot)) = moving {
         let (_, name) = &sources.rows[slot];
         let follows = name == old;
         // Loading would normalize this value and break the link.
@@ -228,13 +260,15 @@ pub(super) fn follow(
             if let Some(to) = to {
                 let moved = sources.rows.remove(slot);
                 sources.rows.insert(to, moved);
+                let origin = origins.remove(slot);
+                origins.insert(to, origin);
                 changes.push(ChannelChange::Move { from: slot, to });
             }
         }
     }
 
     if let Some((id, old, new)) = renamed
-        && let Some(slot) = sources.channel_of(id)
+        && let Some(slot) = sources.owned(id, &rows)?
         && sources.rows[slot].1 == channel_name(old, id)
     {
         // A source needs a name. The ID stands in for an empty one.
@@ -260,7 +294,7 @@ pub(super) fn follow(
             sources.channel_of(id)
         };
         if let Some(slot) = existing {
-            if sources.rows[slot].0.trim().is_empty() {
+            if slot >= sources.flat_start && sources.rows[slot].0.is_empty() {
                 sources.rows[slot].0 = id.to_owned();
                 changes.push(ChannelChange::Link {
                     slot,
@@ -285,12 +319,25 @@ pub(super) fn follow(
         let channel =
             Mixer::authored_source_channel(reserved, format!("mixer-instrument-{id}"), name, id);
         sources.rows.insert(slot, (id.to_owned(), name.to_owned()));
+        origins.insert(slot, None);
         changes.push(ChannelChange::Insert {
             slot,
             group: None,
             channel: Box::new(channel),
             keys: index.allocate_mixer_channel()?,
         });
+    }
+    for row in &rows {
+        if !linkable(row.id) || taken == Some(row.id) {
+            continue;
+        }
+        let previous = project
+            .mixer
+            .source_slot(row.id)
+            .or_else(|| project.mixer.source_name_slot(row.id));
+        if previous.is_some() && sources.channel_of(row.id).and_then(|i| origins[i]) != previous {
+            return Err(EditError::ArrangementMixerReference);
+        }
     }
     Ok(changes)
 }

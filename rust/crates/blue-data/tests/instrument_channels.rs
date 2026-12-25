@@ -477,6 +477,82 @@ fn removing_a_track_takes_its_instrument_channel_and_lines() {
     }
 }
 
+const PROVIDER: &str = r#"<effectsChain bin="pre"><effect><name>Provider</name>
+    <code>aout1 = ain1
+aout2 = ain2</code>
+    <opcodeList><udo><opcodeName>stripGain</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes>
+    <codeBody>aSignal xin
+xout aSignal * 0.5</codeBody></udo></opcodeList></effect></effectsChain>"#;
+
+const CALLER: &str = r#"<effectsChain bin="post"><effect><name>Caller</name>
+    <code>aout1 stripGain ain1
+aout2 = ain2</code></effect></effectsChain>"#;
+
+fn protects_strip_gain(doc: &mut ProjectDocument, op: ProjectOperation) {
+    let before = (save(doc), doc.revision(), doc.history_state());
+    assert_eq!(
+        doc.submit(op).unwrap_err(),
+        EditError::RemovedOpcodeStillCalled {
+            opcode: "stripGain".into(),
+            caller: "effect Caller".into(),
+            retyped: false,
+        }
+    );
+    assert_eq!((save(doc), doc.revision(), doc.history_state()), before);
+}
+
+#[test]
+fn removing_an_instrument_checks_its_effect_exports_only_for_surviving_callers() {
+    let instruments = instrument("1", "Lead", "lead") + &instrument("2", "Pad", "pad");
+    for caller_stays in [true, false] {
+        let (lead, pad) = if caller_stays {
+            (PROVIDER.to_string(), CALLER)
+        } else {
+            (format!("{PROVIDER}{CALLER}"), "")
+        };
+        let strips = channel("Lead", "1", &lead) + &channel("Pad", "2", pad);
+        let mut doc = load(&project(&instruments, &strips, ""));
+        let edit = ArrangementEdit::Remove {
+            target: target(&doc, "1"),
+        };
+        let op = ProjectOperation::Arrangement(doc.arrangement_patch(edit));
+        if caller_stays {
+            protects_strip_gain(&mut doc, op);
+        } else {
+            step(&mut doc, op);
+            assert!(!save(&doc).contains("stripGain"));
+        }
+    }
+}
+
+#[test]
+fn removing_tracks_checks_effect_exports_even_on_a_track_without_an_instrument() {
+    let second = USED.replace("level-id", "two-level");
+    let xml = track_voices("")
+        .replace(&second, PROVIDER)
+        .replacen("aout1 = ain1", "aout1 stripGain ain1", 1)
+        .replacen("Gain</name>", "Caller</name>", 1);
+    let mut doc = load(&xml);
+    let group = &doc.keyed_score_timeline()[1];
+    let layer = group.layers[1].key.to_opaque_id();
+    let group = group.key.to_opaque_id();
+    let op = ProjectOperation::Structure(doc.structure_patch(StructureEdit::RemoveLayer { layer }));
+    protects_strip_gain(&mut doc, op);
+    let op = ProjectOperation::Structure(doc.structure_patch(StructureEdit::RemoveGroup { group }));
+    step(&mut doc, op);
+    assert!(!save(&doc).contains("stripGain"));
+}
+
+#[test]
+fn an_effect_calling_its_own_track_instrument_leaves_with_it() {
+    let xml = track_voices("").replacen("aout1 = ain1", "aout1 voiceTone 330", 1);
+    let mut doc = load(&xml);
+    let layer = doc.keyed_score_timeline()[1].layers[0].key.to_opaque_id();
+    let op = ProjectOperation::Structure(doc.structure_patch(StructureEdit::RemoveLayer { layer }));
+    step(&mut doc, op);
+    assert!(!save(&doc).contains("voiceTone"));
+}
+
 #[test]
 fn a_track_whose_opcode_is_called_elsewhere_stays() {
     let xml = track_voices("").replace(
@@ -565,4 +641,163 @@ fn removing_a_track_group_takes_its_channel_list_and_lines() {
     let saved = save(&doc);
     assert!(!saved.contains("mono-track") && !saved.contains(r#"association="track-audio""#));
     assert!(!saved.contains("level-id") && !saved.contains("<send>"));
+}
+
+#[test]
+fn exact_routing_beats_padded_links_and_preserves_the_other_strips() {
+    for association in ["1", ""] {
+        // The exact historical name is also the CSD fallback without a link.
+        let channels = channel("Padded", " 1 ", "")
+            + &channel(" 1 ", "", "")
+            + &channel("1", association, USED);
+        let xml = project(
+            &instrument("1", "Lead", "gain"),
+            &channels,
+            "<parameterId>level-id</parameterId>",
+        );
+        let mut doc = load(&xml);
+        let routed = doc.mixer_snapshot().channels[2].id.clone();
+        let before = doc.to_csd().unwrap();
+        assert!(before.contains("ga_bluemix_2_0 +=  aTone"));
+        let lead = target(&doc, "1");
+        let renumber = arrange(
+            &mut doc,
+            ArrangementEdit::Renumber {
+                target: lead.clone(),
+                id: "7".into(),
+            },
+        );
+        assert_eq!(
+            sources(&doc),
+            pairs(&[("Padded", " 1 "), (" 1 ", ""), ("7", "7")])
+        );
+        assert_eq!(doc.mixer_snapshot().channels[2].id, routed);
+        assert!(doc.to_csd().unwrap().contains("ga_bluemix_2_0 +=  aTone"));
+        doc.replay(&renumber.inverse).unwrap();
+        assert_eq!(doc.to_csd().unwrap(), before);
+        let removal = arrange(&mut doc, ArrangementEdit::Remove { target: lead });
+        assert_eq!(sources(&doc), pairs(&[("Padded", " 1 "), (" 1 ", "")]));
+        assert!(!save(&doc).contains("level-id"));
+        doc.replay(&removal.inverse).unwrap();
+        assert_eq!(doc.to_csd().unwrap(), before);
+    }
+}
+
+fn refuses_route_loss(doc: &mut ProjectDocument, op: ProjectOperation, expected: EditError) {
+    let before = (save(doc), doc.revision(), doc.history_state());
+    let channels = ids(&doc.mixer_snapshot().channels);
+    assert_eq!(doc.submit(op).unwrap_err(), expected);
+    assert_eq!((save(doc), doc.revision(), doc.history_state()), before);
+    assert_eq!(ids(&doc.mixer_snapshot().channels), channels);
+}
+
+#[test]
+fn destructive_edits_refuse_duplicate_links_and_shared_name_routes() {
+    for channels in [
+        channel("Lead", "1", "") + &channel("Twin", "1", ""),
+        channel("2", "1", ""),
+        channel("1", "2", ""),
+    ] {
+        let instruments = instrument("1", "Lead", "a") + &instrument("2", "Pad", "b");
+        let mut doc = load(&project(&instruments, &channels, ""));
+        let lead = target(&doc, "1");
+        for edit in [
+            ArrangementEdit::Remove {
+                target: lead.clone(),
+            },
+            ArrangementEdit::Renumber {
+                target: lead.clone(),
+                id: "7".into(),
+            },
+        ] {
+            let op = ProjectOperation::Arrangement(doc.arrangement_patch(edit));
+            refuses_route_loss(&mut doc, op, EditError::ArrangementMixerReference);
+        }
+    }
+}
+
+#[test]
+fn track_removal_protects_surviving_orchestra_routes_by_link_and_name() {
+    let xml = track_voices("").replace(
+        "<arrangement/>",
+        &format!(
+            "<arrangement>{}</arrangement>",
+            instrument("9", "Lead", "lead-id")
+        ),
+    );
+    let extra = xml.replace(
+        "</channelList></channelListGroups>",
+        &format!(
+            "{}</channelList></channelListGroups>",
+            channel("Lead", "9", "")
+        ),
+    );
+    let named = xml.replace("<name>one</name>", "<name>9</name>");
+    for (source, slot) in [(&extra, 2), (&named, 0)] {
+        let mut doc = load(source);
+        assert!(
+            doc.to_csd()
+                .unwrap()
+                .contains(&format!("ga_bluemix_{slot}_0 +=  aTone"))
+        );
+        let group = doc.keyed_score_timeline()[1].clone();
+        let edit = StructureEdit::RemoveGroup {
+            group: group.key.to_opaque_id(),
+        };
+        let op = ProjectOperation::Structure(doc.structure_patch(edit));
+        refuses_route_loss(&mut doc, op, EditError::LinkedScoreStructure);
+        if slot == 0 {
+            let edit = StructureEdit::RemoveLayer {
+                layer: group.layers[0].key.to_opaque_id(),
+            };
+            let op = ProjectOperation::Structure(doc.structure_patch(edit));
+            refuses_route_loss(&mut doc, op, EditError::LinkedScoreStructure);
+        }
+    }
+
+    // The exact flat route wins over the grouped name, so the group can go.
+    let mut doc = load(&named.replace(
+        "</channelListGroups>",
+        &format!(
+            "</channelListGroups><channelList list=\"channels\">{}</channelList>",
+            channel("Lead", "9", "")
+        ),
+    ));
+    let group = doc.keyed_score_timeline()[1].key.to_opaque_id();
+    let op = ProjectOperation::Structure(doc.structure_patch(StructureEdit::RemoveGroup { group }));
+    step(&mut doc, op);
+    assert_eq!(sources(&doc), pairs(&[("Lead", "9")]));
+    assert!(doc.to_csd().unwrap().contains("ga_bluemix_0_0 +=  aTone"));
+}
+
+#[test]
+fn reordering_sources_cannot_steal_a_surviving_name_route() {
+    let instruments =
+        instrument("2", "A", "a") + &instrument("3", "B", "b") + &instrument("5", "C", "c");
+    let channels = channel("3", "2", "") + &channel("3", "5", "");
+    let mut doc = load(&project(&instruments, &channels, ""));
+    let edit = ArrangementEdit::Renumber {
+        target: target(&doc, "5"),
+        id: "1".into(),
+    };
+    let op = ProjectOperation::Arrangement(doc.arrangement_patch(edit));
+    refuses_route_loss(&mut doc, op, EditError::ArrangementMixerReference);
+}
+
+#[test]
+fn renumbering_keeps_the_export_called_by_a_third_strip() {
+    let other = PROVIDER.replace("stripGain", "otherGain");
+    let instruments = instrument("1", "Lead", "lead")
+        + &instrument("2", "Pad", "pad")
+        + &instrument("3", "Bass", "bass");
+    let strips = channel("Lead", "1", PROVIDER)
+        + &channel("Pad", "2", &other)
+        + &channel("Bass", "3", CALLER);
+    let mut doc = load(&project(&instruments, &strips, ""));
+    let edit = ArrangementEdit::Renumber {
+        target: target(&doc, "1"),
+        id: "4".into(),
+    };
+    let op = ProjectOperation::Arrangement(doc.arrangement_patch(edit));
+    protects_strip_gain(&mut doc, op);
 }

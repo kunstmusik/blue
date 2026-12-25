@@ -47,6 +47,22 @@ pub(super) enum AssignmentCandidate<'a> {
     Insert(usize, &'a OpcodeList),
     /// The definitions of a Track instrument, by its position among them.
     Track(usize, &'a OpcodeList),
+    Remove(RemovedOwners<'a>),
+    // Original owner slots in the proposed compile order. New strips have no effects.
+    Reorder(&'a [usize], &'a [Option<usize>]),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RemovedOwners<'a> {
+    pub assignment: Option<usize>,
+    pub tracks: &'a HashSet<&'a str>,
+    pub sources: &'a HashSet<usize>,
+}
+
+impl RemovedOwners<'_> {
+    pub fn removes_channel(self, channel: MixerChannelSlot) -> bool {
+        matches!(channel, MixerChannelSlot::Source(slot) if self.sources.contains(&slot))
+    }
 }
 
 /// Replay the compiler's binding pass with one detached candidate. Mixer
@@ -67,6 +83,10 @@ pub(super) fn authored_bindings(
         ..AuthoredBindings::default()
     };
     let mut counter = 0;
+    let removed = match assignment_candidate {
+        Some(AssignmentCandidate::Remove(owners)) => Some(owners),
+        _ => None,
+    };
     let assignments = project.assignment.iter();
     for slot in 0..=assignments.len() {
         if let Some(AssignmentCandidate::Insert(position, local)) = assignment_candidate
@@ -79,8 +99,16 @@ pub(super) fn authored_bindings(
                 &mut counter,
             );
         }
+        let slot = match assignment_candidate {
+            Some(AssignmentCandidate::Reorder(order, _)) => match order.get(slot) {
+                Some(&original) => original,
+                None => break,
+            },
+            _ => slot,
+        };
         if let Some(assignment) = assignments.as_slice().get(slot)
             && assignment.enabled
+            && removed.is_none_or(|owners| owners.assignment != Some(slot))
         {
             let local = match assignment_candidate {
                 Some(AssignmentCandidate::Replace(position, local)) if position == slot => local,
@@ -97,8 +125,8 @@ pub(super) fn authored_bindings(
     // Enabled Track instruments are appended before the mixer even when
     // their tracks contain no notes. Timeline-dependent Machine voices are
     // deliberately absent from this authored projection.
-    for (slot, (_, instrument)) in project.score.track_instruments().enumerate() {
-        if instrument.enabled() {
+    for (slot, (track, instrument)) in project.score.track_instruments().enumerate() {
+        if instrument.enabled() && !removed.is_some_and(|owners| owners.tracks.contains(track)) {
             let local = match assignment_candidate {
                 Some(AssignmentCandidate::Track(position, local)) if position == slot => local,
                 _ => &instrument.opcodes,
@@ -108,11 +136,15 @@ pub(super) fn authored_bindings(
     }
     let mixer = &project.mixer;
     if mixer.enabled {
-        let channels = mixer
-            .sources
-            .iter()
-            .enumerate()
-            .map(|(slot, channel)| (MixerChannelSlot::Source(slot), channel))
+        let order = match assignment_candidate {
+            Some(AssignmentCandidate::Reorder(_, sources)) => Some(sources),
+            _ => None,
+        };
+        let channels = (0..order.map_or(mixer.sources.len(), <[_]>::len))
+            .filter_map(|slot| {
+                let original = order.map_or(Some(slot), |slots| slots[slot])?;
+                Some((MixerChannelSlot::Source(original), &mixer.sources[original]))
+            })
             .chain(
                 mixer
                     .render_sub_slots()
@@ -121,6 +153,9 @@ pub(super) fn authored_bindings(
             )
             .chain([(MixerChannelSlot::Master, &mixer.master)]);
         for (slot, channel) in channels {
+            if removed.is_some_and(|owners| owners.removes_channel(slot)) {
+                continue;
+            }
             for tap in MixerTap::ALL {
                 let chain = &channel.chains[tap.slot()];
                 for index in 0..=chain.len() {

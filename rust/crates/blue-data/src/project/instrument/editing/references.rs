@@ -149,8 +149,8 @@ pub(super) fn prepare_new_id(project: &BlueData, new: &Assignment) -> Result<(),
 /// The channel and automation lines leave with the instrument. Only a Track or
 /// a caller of its opcodes can still need it.
 pub(super) fn prepare_removal(project: &BlueData, slot: usize) -> Result<(), EditError> {
-    check_track(project, &project.assignment.0[slot].id, None)?;
-    guard_removed_instrument_opcodes(project, slot)
+    // Check UDOs once the channel plan identifies every departing effect.
+    check_track(project, &project.assignment.0[slot].id, None)
 }
 
 /// Check dependencies on the instrument contents. Replacement keeps the
@@ -170,7 +170,7 @@ pub(super) fn prepare_discard_instrument(project: &BlueData, slot: usize) -> Res
     {
         return Err(EditError::ArrangementAutomationReference);
     }
-    guard_removed_instrument_opcodes(project, slot)
+    guard_removed_instrument_opcodes(project, slot, &HashSet::new())
 }
 
 pub(super) fn next_assignment(project: &BlueData, slot: usize) -> Result<String, EditError> {

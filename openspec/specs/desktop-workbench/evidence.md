@@ -1826,3 +1826,7 @@ Verification on macOS arm64 included `pnpm rust:verify` (740 XML, 514 CSD, 358 p
 ## Desktop parity corrections after 0fd4dfe00
 
 Blue owns desktop-settings.json and desktop/examples under the Blue profile. Keep the beta's settings and managed examples untouched. Native startup imports recognized prior Rust preferences without overwriting newer ones and shares only the intended library format. Independent review led to protecting export destinations, preserving backup-like user files and guarding the previous record. The desktop check passed 1,769 tests with 110 ignored. After review the 17 example tests and 14 native library tests passed, including interruption warnings, XML container validation and changed payload detection. A noncooperating writer can still race the final filesystem check and rename. No dependency or asset changes.
+
+### Instrument and mixer ownership
+
+The compiler and Electron arrangement lookup at 0fd4dfe00 prefer exact links then exact names. Removal and renumbering now protect surviving routes and compare available UDO definitions after departing owners are excluded. Review found two additional ordering cases. Regression tests cover a third assignment whose name route would switch strips, and a caller of an equivalent UDO whose exported name would disappear. All 1,026 integration tests and native, Node and Chromium comparisons passed (740 XML and 514 CSD cases per target). No wire, license or asset changes.

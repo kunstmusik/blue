@@ -28,6 +28,7 @@ use crate::project::{
     mixer::linked::{self, ChannelChange},
     opcode::{
         INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner, guard_inserted_instrument_opcodes,
+        guard_renumbered_opcodes,
     },
     operation::{named, named_patch},
     xml::{Writer, valid_text},
@@ -419,6 +420,31 @@ impl ProjectDocument {
                         | ArrangementEdit::Renumber { .. }
                 );
                 let changes = channels::follow(project, index, &restore, sort)?;
+                if let Restore::Id { key, id } = &restore {
+                    let slot = assignment_slot(index, *key)?;
+                    let proposed_id = |i: usize| {
+                        if i == slot {
+                            id.as_str()
+                        } else {
+                            project.assignment.0[i].id.as_str()
+                        }
+                    };
+                    let mut order: Vec<_> = (0..project.assignment.0.len()).collect();
+                    order.sort_by(|&a, &b| compare_ids(proposed_id(a), proposed_id(b)));
+                    let mut sources: Vec<_> = (0..project.mixer.sources.len()).map(Some).collect();
+                    for change in &changes {
+                        match *change {
+                            ChannelChange::Move { from, to } => {
+                                let moved = sources.remove(from);
+                                sources.insert(to, moved);
+                            }
+                            ChannelChange::Insert { slot, .. } => sources.insert(slot, None),
+                            ChannelChange::Link { .. } => {}
+                            _ => return Err(EditError::HistoryStateMismatch),
+                        }
+                    }
+                    guard_renumbered_opcodes(project, &order, &sources)?;
+                }
                 (restore, sort, None, changes)
             }
             ArrangementAction::Restore(inverse) => (

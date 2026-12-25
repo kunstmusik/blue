@@ -403,7 +403,12 @@ fn swap_instrument(
                     .as_ref()
                     .filter(|i| i.enabled())
                     .map_or(&none, |i| &i.opcodes);
-                guard_removed_track_opcodes(project, &HashSet::from([track.as_str()]), incoming)?;
+                guard_removed_track_opcodes(
+                    project,
+                    &HashSet::from([track.as_str()]),
+                    incoming,
+                    &HashSet::new(),
+                )?;
             }
             let count = instrument.as_ref().map_or(0, |i| i.opcodes.len());
             TrackSlot {

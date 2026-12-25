@@ -414,6 +414,16 @@ impl Layout<'_> {
                 _ => return Err(EditError::InvalidMixerGroupAssociation),
             }
         }
+        // A group may own extra strips, and an Orchestra instrument can
+        // reach a Track strip by name even when their IDs differ.
+        if self.project.assignment.iter().any(|assignment| {
+            mixer
+                .source_slot(assignment.track.as_deref().unwrap_or(&assignment.id))
+                .or_else(|| mixer.source_name_slot(&assignment.id))
+                .is_some_and(|slot| sources.contains(&slot))
+        }) {
+            return Err(NEEDED);
+        }
         // Lines on the removed layers stay on them for Undo. Each of their
         // parameters has to leave as well.
         let mut ids = mixer.source_control_ids(sources.iter().copied());
@@ -425,7 +435,7 @@ impl Layout<'_> {
                 .flat_map(|instrument| instrument.automation_parameters())
                 .map(|parameter| parameter.id.clone()),
         );
-        guard_removed_track_opcodes(self.project, &tracks, &OpcodeList::default())?;
+        guard_removed_track_opcodes(self.project, &tracks, &OpcodeList::default(), &sources)?;
         let surviving = self.project.surviving_control_ids(None, &tracks, &sources);
         if layers
             .iter()
