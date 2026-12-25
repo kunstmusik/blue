@@ -7,14 +7,14 @@ pub use managed_input::{
     EvaluationDisposition, EvaluationLanguage, ManagedInputDisposition, ManagedInputField,
     ManagedInputNote, ManagedInputReceipt,
 };
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 mod observation;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 mod protocol;
 mod shared;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod unix;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod zmq;
 use shared::clips::ClipAction;
 pub use shared::clips::{
@@ -63,6 +63,57 @@ pub fn clear_engine_profiles(command: &mut std::process::Command) {
     }
 }
 
+/// Strip Windows extended-length verbatim prefixes (`\\?\C:\...` and
+/// `\\?\UNC\server\share\...`) while leaving other paths untouched.
+#[cfg(any(windows, test))]
+pub(super) fn strip_windows_verbatim_prefix(text: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return std::borrow::Cow::Owned(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return std::borrow::Cow::Borrowed(rest);
+        }
+    }
+    std::borrow::Cow::Borrowed(text)
+}
+
+#[cfg(windows)]
+pub(super) fn normalize_windows_path(path: &std::path::Path) -> PathBuf {
+    path.to_str()
+        .map(|text| PathBuf::from(strip_windows_verbatim_prefix(text).into_owned()))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+#[test]
+fn strips_windows_verbatim_prefixes_only() {
+    assert_eq!(
+        strip_windows_verbatim_prefix(r"\\?\C:\Temp\blue-123"),
+        r"C:\Temp\blue-123"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix(r"\\?\c:/Temp/blue-123"),
+        r"c:/Temp/blue-123"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix(r"\\?\UNC\srv\share\blue-123"),
+        r"\\srv\share\blue-123"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix(r"\\?\Volume{abc}\foo"),
+        r"\\?\Volume{abc}\foo"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix("/var/folders/tmp/blue-123"),
+        "/var/folders/tmp/blue-123"
+    );
+}
+
 #[test]
 fn inherited_capture_and_profiling_are_not_launch_options() {
     let mut command = std::process::Command::new("engine");
@@ -86,6 +137,17 @@ fn inherited_capture_and_profiling_are_not_launch_options() {
     assert_eq!(retained, ["LIBCSOUND_PATH"]);
 }
 
+/// Managed transport used to connect `blue-host` to its private `blue-engine` child.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EngineTransport {
+    /// Unix IPC sockets on macOS/Linux; loopback TCP (`127.0.0.1`) on Windows.
+    #[default]
+    PlatformDefault,
+    #[cfg(unix)]
+    UnixIpc,
+    LoopbackTcp,
+}
+
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
     /// Explicit desktop playback. Proof sessions default to the null backend.
@@ -102,6 +164,7 @@ pub struct EngineConfig {
     /// Keep the null backend clock during an interactive capture.
     pub paced_capture: bool,
     pub working_directory: Option<PathBuf>,
+    pub transport: EngineTransport,
     pub startup_timeout: Duration,
     pub request_timeout: Duration,
     /// A superseded pass can be invalidated even while start is blocking.
@@ -120,6 +183,7 @@ impl EngineConfig {
             capture_path: None,
             paced_capture: false,
             working_directory: None,
+            transport: EngineTransport::PlatformDefault,
             startup_timeout: Duration::from_secs(10),
             request_timeout: Duration::from_secs(2),
             cancelled: Arc::default(),
@@ -188,7 +252,7 @@ fn check_catalog(
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn check_clips_catalog(
     score: &blue_data::project::PreparedClipScore,
     plan: Option<&blue_data::project::EnginePlan>,
@@ -202,7 +266,7 @@ fn check_clips_catalog(
 }
 
 /// Channels without automation and the gate banks of a shared performance.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn shared_catalog(
     plan: Option<&blue_data::project::EnginePlan>,
 ) -> (Vec<Control>, Option<GateCatalog>) {
@@ -376,7 +440,12 @@ impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedCapability(reason) => write!(f, "Blue Engine: {reason}"),
-            Self::UnsupportedPlatform => write!(f, "Blue Engine IPC requires macOS or Linux"),
+            Self::UnsupportedPlatform => {
+                write!(
+                    f,
+                    "Blue Engine managed transport requires macOS, Linux, or Windows"
+                )
+            }
             Self::InvalidInput(reason) => write!(f, "Invalid engine input: {reason}"),
             Self::Transport(reason) => write!(f, "ZeroMQ: {reason}"),
             Self::Io(operation, error) => write!(f, "{operation}: {error}"),
@@ -452,7 +521,7 @@ enum Delivery {
     Remove(String),
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 struct GateCatalog {
     signature: String,
     banks: Vec<[String; 2]>,
@@ -460,7 +529,7 @@ struct GateCatalog {
     applied: &'static str,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 impl From<&blue_data::project::MixerGateBindings> for GateCatalog {
     fn from(bindings: &blue_data::project::MixerGateBindings) -> Self {
         Self {
@@ -476,7 +545,7 @@ impl From<&blue_data::project::MixerGateBindings> for GateCatalog {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 enum Preparation {
     Scheduled(Box<blue_data::project::ScheduledScore>),
     ManagedInput(Box<blue_data::project::ScheduledScore>),
@@ -611,7 +680,7 @@ impl EngineSession {
         plan: &blue_data::project::EnginePlan,
         id: u64,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             let pass = Pass {
                 document: plan.document.clone(),
@@ -625,7 +694,7 @@ impl EngineSession {
                 .map(GateCatalog::from);
             Self::start_worker(config, pass, EngineProgram::try_from(plan)?, gates, None)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, plan, id);
             Err(EngineError::UnsupportedPlatform)
@@ -641,7 +710,7 @@ impl EngineSession {
         startup: &blue_data::project::LiveMixerStartup,
         id: u64,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             if !startup.matches_plan(plan) {
                 return Err(EngineError::InvalidInput(
@@ -680,7 +749,7 @@ impl EngineSession {
                 Some(Preparation::LiveMixer(startup)),
             )
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, plan, startup, id);
             Err(EngineError::UnsupportedPlatform)
@@ -695,7 +764,7 @@ impl EngineSession {
         startup: &blue_data::project::LiveMixerRoutingStartup,
         id: u64,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             if !startup.matches_plan(plan) {
                 return Err(EngineError::InvalidInput(
@@ -740,14 +809,17 @@ impl EngineSession {
             session.routing_binding = Some(binding);
             Ok(session)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, plan, startup, id);
             Err(EngineError::UnsupportedPlatform)
         }
     }
 
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    #[cfg(all(
+        test,
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    ))]
     fn start(
         config: EngineConfig,
         pass: Pass,
@@ -756,7 +828,7 @@ impl EngineSession {
         Self::start_worker(config, pass, program, None, None)
     }
 
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    #[cfg(all(test, unix))]
     fn start_with_gates(
         config: EngineConfig,
         pass: Pass,
@@ -815,7 +887,7 @@ impl EngineSession {
         id: u64,
         play_score: bool,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             let (orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
             let score_profile = Box::new(score.clone());
@@ -841,7 +913,7 @@ impl EngineSession {
                 Some(preparation),
             )
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, score, plan, id, play_score);
             Err(EngineError::UnsupportedPlatform)
@@ -855,7 +927,7 @@ impl EngineSession {
         plan: &blue_data::project::LiveOrchestraPlan,
         id: u64,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             if config
                 .project
@@ -884,7 +956,7 @@ impl EngineSession {
                 Some(Preparation::LiveOrchestra(Box::new(plan.clone()))),
             )
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, plan, id);
             Err(EngineError::UnsupportedPlatform)
@@ -899,7 +971,7 @@ impl EngineSession {
         score: &blue_data::project::StockScore,
         id: u64,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             let plan = &score.plan;
             if !plan.controls.is_empty()
@@ -928,7 +1000,7 @@ impl EngineSession {
                 Some(Preparation::Stock(preparation)),
             )
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, score, id);
             Err(EngineError::UnsupportedPlatform)
@@ -964,7 +1036,7 @@ impl EngineSession {
         plan: Option<&blue_data::project::EnginePlan>,
         id: u64,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             let cancelled = config.cancelled.clone();
             let score = &media.score;
@@ -992,7 +1064,7 @@ impl EngineSession {
                 Err(error)
             })
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, media, plan, id);
             Err(EngineError::UnsupportedPlatform)
@@ -1027,7 +1099,7 @@ impl EngineSession {
         id: u64,
         loop_range: Option<(f64, f64)>,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             check_clips_catalog(score, plan)?;
             let (channels, gates) = shared_catalog(plan);
@@ -1051,14 +1123,14 @@ impl EngineSession {
                 }),
             )
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (config, score, plan, id, loop_range);
             Err(EngineError::UnsupportedPlatform)
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     fn start_worker(
         config: EngineConfig,
         pass: Pass,
@@ -1738,7 +1810,7 @@ impl Drop for EngineSession {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn checked_deadline(timeout: Duration) -> Result<std::time::Instant, EngineError> {
     std::time::Instant::now()
         .checked_add(timeout)

@@ -2,14 +2,22 @@
 //! the library path and keeps all sockets and their context on the worker.
 //! Neither Cargo nor the bundle links or ships this optional library.
 use super::{EngineError, protocol};
+#[cfg(unix)]
+use std::ffi::CString;
+#[cfg(windows)]
+use std::io;
 use std::{
-    ffi::{CStr, CString, c_char, c_int, c_void},
-    io,
-    os::unix::ffi::OsStrExt,
+    ffi::{CStr, c_char, c_int, c_void},
     path::Path,
     ptr::NonNull,
 };
 
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+
+#[cfg(unix)]
 const RTLD_NOW: c_int = 2;
 const SUB: c_int = 2;
 const REQ: c_int = 3;
@@ -23,12 +31,50 @@ const SNDHWM: c_int = 23;
 const RCVHWM: c_int = 24;
 const IMMEDIATE: c_int = 39;
 
+// libzmq's `zmq_errno()` returns POSIX/CRT errno values rather than Win32
+// `GetLastError()` codes, so Windows must not pass them through
+// `io::Error::from_raw_os_error`.
+#[cfg(target_os = "macos")]
+const EAGAIN: c_int = 35;
+#[cfg(any(target_os = "linux", windows))]
+const EAGAIN: c_int = 11;
+#[cfg(target_os = "macos")]
+const EWOULDBLOCK: c_int = 35;
+#[cfg(target_os = "linux")]
+const EWOULDBLOCK: c_int = 11;
+#[cfg(windows)]
+const EWOULDBLOCK: c_int = 140;
+const EINTR: c_int = 4;
+
+fn is_would_block(errno: c_int) -> bool {
+    errno == EAGAIN || errno == EWOULDBLOCK
+}
+
+fn is_interrupted(errno: c_int) -> bool {
+    errno == EINTR
+}
+
+#[cfg(unix)]
 #[cfg_attr(target_os = "linux", link(name = "dl"))]
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
     fn dlclose(handle: *mut c_void) -> c_int;
+}
+
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *mut c_void;
+    fn FreeLibrary(module: *mut c_void) -> c_int;
+    fn GetLastError() -> u32;
 }
 
 struct Library(NonNull<c_void>);
@@ -40,21 +86,67 @@ impl Library {
                 "libzmq path must be absolute".into(),
             ));
         }
-        let path = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| EngineError::InvalidInput("NUL in libzmq path".into()))?;
-        // SAFETY: path is terminated and lives through this call. The owning
-        // Library closes the returned handle after its users have been dropped.
-        unsafe {
-            if let Some(handle) = NonNull::new(dlopen(path.as_ptr(), RTLD_NOW)) {
-                return Ok(Self(handle));
+        #[cfg(unix)]
+        {
+            let path = CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| EngineError::InvalidInput("NUL in libzmq path".into()))?;
+            // SAFETY: path is terminated and lives through this call. The owning
+            // Library closes the returned handle after its users have been dropped.
+            unsafe {
+                if let Some(handle) = NonNull::new(dlopen(path.as_ptr(), RTLD_NOW)) {
+                    return Ok(Self(handle));
+                }
+                let error = dlerror();
+                let message = if error.is_null() {
+                    "could not open library".into()
+                } else {
+                    CStr::from_ptr(error).to_string_lossy().into_owned()
+                };
+                Err(EngineError::Transport(message))
             }
-            let error = dlerror();
-            let message = if error.is_null() {
-                "could not open library".into()
-            } else {
-                CStr::from_ptr(error).to_string_lossy().into_owned()
-            };
-            Err(EngineError::Transport(message))
+        }
+        #[cfg(windows)]
+        {
+            let normalized = super::normalize_windows_path(path);
+            let mut wide: Vec<u16> = normalized.as_os_str().encode_wide().collect();
+            if wide.contains(&0) {
+                return Err(EngineError::InvalidInput("NUL in libzmq path".into()));
+            }
+            // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR rejects '/' with ERROR_INVALID_PARAMETER.
+            for unit in &mut wide {
+                if *unit == u16::from(b'/') {
+                    *unit = u16::from(b'\\');
+                }
+            }
+            wide.push(0);
+            let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+            // SAFETY: wide is an absolute, NUL-terminated UTF-16 path living
+            // through this call. Search flags allow sibling DLLs beside
+            // libzmq to resolve. FreeLibrary runs after all users are dropped.
+            unsafe {
+                if let Some(handle) =
+                    NonNull::new(LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), flags))
+                {
+                    return Ok(Self(handle));
+                }
+                let code = GetLastError();
+                let message = io::Error::from_raw_os_error(code as i32).to_string();
+                Err(EngineError::Transport(format!(
+                    "LoadLibraryExW failed ({code}): {message}"
+                )))
+            }
+        }
+    }
+
+    fn symbol(&self, name: &CStr) -> *mut c_void {
+        // SAFETY: the library is open and `name` is NUL-terminated.
+        #[cfg(unix)]
+        unsafe {
+            dlsym(self.0.as_ptr(), name.as_ptr())
+        }
+        #[cfg(windows)]
+        unsafe {
+            GetProcAddress(self.0.as_ptr(), name.as_ptr())
         }
     }
 }
@@ -62,7 +154,14 @@ impl Library {
 impl Drop for Library {
     fn drop(&mut self) {
         // SAFETY: this is the single owning handle and nothing borrows it now.
-        unsafe { dlclose(self.0.as_ptr()) };
+        #[cfg(unix)]
+        unsafe {
+            dlclose(self.0.as_ptr());
+        }
+        #[cfg(windows)]
+        unsafe {
+            FreeLibrary(self.0.as_ptr());
+        }
     }
 }
 
@@ -70,10 +169,10 @@ macro_rules! binding {
     ($library:expr, $symbol:literal, $signature:ty) => {{
         // SAFETY: the library is open, the name is nul-terminated, and each
         // signature below matches the named symbol in libzmq 4.3.5's zmq.h.
-        // POSIX dlsym represents function pointers as void pointers. All uses
+        // Both dlsym and GetProcAddress return pointer-sized addresses. All uses
         // stay within the lifetime of the Library stored in Api.
         unsafe {
-            let address = dlsym($library.0.as_ptr(), $symbol.as_ptr());
+            let address = $library.symbol($symbol);
             if address.is_null() {
                 return Err(EngineError::Transport(format!(
                     "missing {}",
@@ -247,9 +346,8 @@ impl Drop for Context<'_> {
         // SAFETY: all borrowing sockets have closed with zero linger. Repeat
         // only EINTR, which leaves termination incomplete.
         while unsafe { (self.api.end_context)(self.raw.as_ptr()) } == -1
-            && io::Error::from_raw_os_error(self.api.errno()).kind() == io::ErrorKind::Interrupted
-        {
-        }
+            && is_interrupted(self.api.errno())
+        {}
     }
 }
 
@@ -346,9 +444,11 @@ impl Socket<'_> {
         if let Ok(n) = usize::try_from(count) {
             return Ok(Some(n));
         }
-        match io::Error::from_raw_os_error(self.ctx.api.errno()).kind() {
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(None),
-            _ => Err(self.ctx.api.error(operation)),
+        let errno = self.ctx.api.errno();
+        if is_would_block(errno) || is_interrupted(errno) {
+            Ok(None)
+        } else {
+            Err(self.ctx.api.error(operation))
         }
     }
 }
@@ -370,7 +470,7 @@ impl Drop for Socket<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Context<'_> {
     pub(super) fn test_binder(&self, kind: c_int, endpoint: &CStr) -> Socket<'_> {
         let bind = binding_for_test(self.api);
@@ -387,12 +487,12 @@ impl Context<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn binding_for_test(api: &Api) -> unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int {
     // SAFETY: zmq_bind is declared in zmq.h with this signature and the test
     // uses the resulting function only while sockets borrow this Api.
     unsafe {
-        let address = dlsym(api._library.0.as_ptr(), c"zmq_bind".as_ptr());
+        let address = api._library.symbol(c"zmq_bind");
         assert!(!address.is_null());
         std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int>(
             address,
@@ -400,7 +500,7 @@ fn binding_for_test(api: &Api) -> unsafe extern "C" fn(*mut c_void, *const c_cha
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Socket<'_> {
     // ZMQ_SNDMORE from zmq.h. Any other value publishes every part as a
     // separate single-frame message, which the subscriber then filters.
@@ -430,6 +530,20 @@ impl Socket<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errno_classification_matches_platform_constants() {
+        assert!(is_would_block(EAGAIN));
+        assert!(is_would_block(EWOULDBLOCK));
+        assert!(is_interrupted(EINTR));
+        assert!(!is_would_block(EINTR));
+        assert!(!is_interrupted(EAGAIN));
+        #[cfg(target_os = "macos")]
+        assert_eq!(EAGAIN, 35);
+        #[cfg(any(target_os = "linux", windows))]
+        assert_eq!(EAGAIN, 11);
+        assert_eq!(EINTR, 4);
+    }
 
     #[test]
     fn rcvmore_requires_an_exact_c_int_length() {

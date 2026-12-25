@@ -221,9 +221,7 @@ impl Peer<'_> {
             .as_mut()
             .map(|live| self.observe_orchestra(live, session.owner, snapshot.applied, deadline))
             .transpose()?;
-        let tail = &self.child.tail;
-        let output = tail[tail.len() - self.child.pending..].to_vec();
-        self.child.pending = 0;
+        let output = self.child.take_output();
         let (meters, meters_unavailable) = self.meters.observe(
             snapshot.run,
             transport != ScheduledTransport::Completed,
@@ -482,9 +480,7 @@ impl Peer<'_> {
         transport: ScheduledTransport,
         orchestra: Option<crate::engine::OrchestraState>,
     ) -> Result<ScheduledState, EngineError> {
-        let tail = &self.child.tail;
-        let output = tail[tail.len() - self.child.pending..].to_vec();
-        self.child.pending = 0;
+        let output = self.child.take_output();
         let (meters, meters_unavailable) = self.meters.observe(
             snapshot.run,
             transport != ScheduledTransport::Completed,

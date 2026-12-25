@@ -1,7 +1,7 @@
 //! Desktop-facing managed input. The caller owns source lifetimes and maps
 //! physical presses to the opaque voice tokens returned by a single session.
 //! Explicit code evaluation uses the same owned Project Audio connection.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 pub(super) mod wire;
 
 use super::{Command, DeliveryError, EngineError, EngineSession, MAX_REQUEST};

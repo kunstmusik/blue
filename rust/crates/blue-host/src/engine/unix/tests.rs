@@ -1,11 +1,19 @@
+#[cfg(unix)]
 mod meters;
+#[cfg(unix)]
 mod mixer;
+#[cfg(unix)]
 mod pause_audition;
+#[cfg(unix)]
 mod routing;
 use super::*;
+#[cfg(unix)]
 use crate::engine::{
     AutomationUpdate, Control, Curve, CurveKind, DeliveryError, EngineSession, Pass,
 };
+#[cfg(not(unix))]
+use crate::engine::{EngineSession, Pass};
+#[cfg(unix)]
 use std::{io::Write, os::unix::fs::PermissionsExt};
 
 fn pass(id: u64) -> Pass {
@@ -16,6 +24,7 @@ fn pass(id: u64) -> Pass {
     }
 }
 
+#[cfg(unix)]
 fn zmq_library() -> PathBuf {
     std::env::var_os("BLUE_ZMQ_LIBRARY")
         .map(PathBuf::from)
@@ -50,6 +59,7 @@ fn cancellation_and_invalid_paths_fail_before_loading() {
     ));
 }
 
+#[cfg(unix)]
 fn script_path(private: &Private, name: &str, body: &str) -> PathBuf {
     let script = private.dir.join(name);
     fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -59,6 +69,7 @@ fn script_path(private: &Private, name: &str, body: &str) -> PathBuf {
 
 // This harness becomes a deliberately small owned REP/PUB child when the
 // opt-in tests below exec its unit test binary as the supplied engine.
+#[cfg(unix)]
 #[test]
 fn scripted_peer() {
     let Ok(mode) = std::env::var("BLUE_ENGINE_SCRIPTED_PEER") else {
@@ -415,10 +426,12 @@ fn scripted_peer() {
     }
 }
 
+#[cfg(unix)]
 fn shell_arg(path: &std::path::Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', "'\"'\"'"))
 }
 
+#[cfg(unix)]
 fn scripted(private: &Private, mode: &str) -> (EngineConfig, PathBuf) {
     let trace = private.dir.join(mode);
     let bin = std::env::current_exe().unwrap();
@@ -437,6 +450,7 @@ fn scripted(private: &Private, mode: &str) -> (EngineConfig, PathBuf) {
     (config, trace)
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn ordinary_capability_refusal_releases_sockets_and_bad_meters_leave_progress_alive() {
@@ -477,6 +491,7 @@ fn ordinary_capability_refusal_releases_sockets_and_bad_meters_leave_progress_al
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn private_peer_failure_never_advances_or_retries_mutation() {
@@ -547,6 +562,7 @@ fn private_peer_failure_never_advances_or_retries_mutation() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn replaced_staged_recording_survives_private_cleanup() {
     let mut private = Private::new().unwrap();
@@ -561,6 +577,7 @@ fn replaced_staged_recording_survives_private_cleanup() {
     fs::remove_dir(path.parent().unwrap()).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn replacement_endpoint_receives_no_writes_or_cleanup() {
@@ -595,6 +612,7 @@ fn replacement_endpoint_receives_no_writes_or_cleanup() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn child_startup_abort_and_early_exit_reap_without_waiting_on_output() {
@@ -635,6 +653,7 @@ fn child_startup_abort_and_early_exit_reap_without_waiting_on_output() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH and BLUE_ZMQ_LIBRARY"]
 fn real_exports_capacity_and_performance_failure() {
@@ -730,6 +749,7 @@ fn real_exports_capacity_and_performance_failure() {
     fresh.stop().unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn manual_writes_require_drain_and_resolve_only_the_exact_identity() {
@@ -795,6 +815,7 @@ fn manual_writes_require_drain_and_resolve_only_the_exact_identity() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn gate_switch_recovers_a_lost_reply_only_with_the_applied_echo() {
@@ -839,6 +860,7 @@ fn gate_switch_recovers_a_lost_reply_only_with_the_applied_echo() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 fn automation_program() -> EngineProgram {
     let mut result = program();
     for name in ["one", "two", "fixed", "manual"] {
@@ -853,6 +875,7 @@ fn automation_program() -> EngineProgram {
     result
 }
 
+#[cfg(unix)]
 fn test_automation(name: &str, value: f64) -> AutomationUpdate {
     AutomationUpdate {
         channel: name.into(),
@@ -864,6 +887,7 @@ fn test_automation(name: &str, value: f64) -> AutomationUpdate {
     }
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn live_automation_sends_one_qualified_request_and_keeps_authority_on_rejection() {
@@ -918,6 +942,7 @@ fn live_automation_sends_one_qualified_request_and_keeps_authority_on_rejection(
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn uncertain_equal_count_automation_retires_before_any_conflicting_write() {
@@ -981,6 +1006,7 @@ fn uncertain_equal_count_automation_retires_before_any_conflicting_write() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn automation_definitions_move_the_owner_of_a_running_channel() {
@@ -1060,6 +1086,7 @@ fn automation_definitions_move_the_owner_of_a_running_channel() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[derive(Default)]
 struct SharedScript {
     owner: u64,
@@ -1073,6 +1100,7 @@ struct SharedScript {
     admission_before_rejection: Option<u64>,
 }
 
+#[cfg(unix)]
 impl SharedScript {
     fn reply(&mut self, mode: &str, code: u8, payload: &[u8]) -> Vec<u8> {
         const GENERATION: u64 = 23;
@@ -1311,6 +1339,7 @@ impl SharedScript {
     }
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn shared_publication_uses_exact_evidence_after_lost_replies_and_retires_uncertain_runs() {
@@ -1435,6 +1464,7 @@ fn shared_publication_uses_exact_evidence_after_lost_replies_and_retires_uncerta
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn stock_score_fallback_ends_at_publication_and_lost_play_retires_the_child() {
@@ -1505,6 +1535,7 @@ fn stock_score_fallback_ends_at_publication_and_lost_play_retires_the_child() {
     fs::remove_dir_all(&private.dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn evaluation_negotiates_once_and_retires_unproven_delivery() {
@@ -1603,5 +1634,155 @@ fn evaluation_negotiates_once_and_retires_unproven_delivery() {
             expected_requests
         );
     }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+fn loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints() {
+    let (control_port, pub_port) = allocate_tcp_pair().unwrap();
+    assert_ne!(control_port, 0);
+    assert_ne!(pub_port, 0);
+    assert_ne!(control_port, pub_port);
+
+    let private = Private::with_transport(EngineTransport::LoopbackTcp).unwrap();
+    let EndpointKind::LoopbackTcp {
+        control_port: private_control,
+        pub_port: private_pub,
+    } = private.endpoints
+    else {
+        panic!("expected loopback TCP endpoints");
+    };
+    assert_ne!(private_control, 0);
+    assert_ne!(private_pub, 0);
+    assert_ne!(private_control, private_pub);
+    assert_eq!(
+        private.endpoint("c").to_str().unwrap(),
+        format!("tcp://127.0.0.1:{private_control}")
+    );
+    assert_eq!(
+        private.endpoint("p").to_str().unwrap(),
+        format!("tcp://127.0.0.1:{private_pub}")
+    );
+    assert!(private.unchanged().is_ok());
+
+    let default = resolve_transport(EngineTransport::PlatformDefault);
+    #[cfg(unix)]
+    assert_eq!(default, ResolvedTransport::UnixIpc);
+    #[cfg(not(unix))]
+    assert_eq!(default, ResolvedTransport::LoopbackTcp);
+    assert_eq!(
+        resolve_transport(EngineTransport::LoopbackTcp),
+        ResolvedTransport::LoopbackTcp
+    );
+}
+
+#[test]
+fn log_tail_bounds_output_and_drains_pending_bytes() {
+    let mut log = LogTail::new();
+    assert_eq!(log.take_pending(), Vec::<u8>::new());
+    assert_eq!(log.snapshot(), "");
+
+    log.push(b"hello ");
+    log.push(b"world");
+    assert_eq!(log.take_pending(), b"hello world");
+    assert_eq!(log.take_pending(), Vec::<u8>::new());
+    assert_eq!(log.snapshot(), "hello world");
+
+    let oversized = vec![b'x'; LOG_TAIL + 500];
+    log.push(&oversized);
+    assert_eq!(log.tail.len(), LOG_TAIL);
+    assert_eq!(log.pending, LOG_TAIL);
+    assert_eq!(log.take_pending().len(), LOG_TAIL);
+    assert_eq!(log.take_pending().len(), 0);
+
+    let mut suffix = vec![b'a'; LOG_TAIL - 4];
+    suffix.extend_from_slice(b"tail");
+    log.push(b"prefix");
+    log.push(&suffix);
+    assert_eq!(log.tail.len(), LOG_TAIL);
+    assert!(log.snapshot().ends_with("tail"));
+    assert_eq!(log.take_pending().len(), LOG_TAIL);
+}
+
+#[test]
+fn loopback_tcp_bound_probes_both_ports_before_reporting_ready() {
+    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let events = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let control_port = control.local_addr().unwrap().port();
+    let pub_port = events.local_addr().unwrap().port();
+    let mut private = Private {
+        dir: std::env::temp_dir(),
+        name: "probe-test".into(),
+        writer: [0; 16],
+        endpoints: EndpointKind::LoopbackTcp {
+            control_port,
+            pub_port,
+        },
+        track_copies: Vec::new(),
+        child_reaped: false,
+        verified: false,
+    };
+    assert!(private.bound().unwrap());
+    drop(events);
+    assert!(!private.bound().unwrap());
+    drop(control);
+    assert!(!private.bound().unwrap());
+    // Prevent Drop from attempting to remove temp_dir().
+    private.dir = PathBuf::from("/nonexistent-blue-probe-dir");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn loopback_tcp_rejects_mismatched_launch_name_with_wrong_peer() {
+    let private = Private::new().unwrap();
+    let (mut config, trace) = scripted(&private, "foreign");
+    config.transport = EngineTransport::LoopbackTcp;
+    let error = EngineSession::start(config, pass(1), program()).unwrap_err();
+    assert!(matches!(error, EngineError::WrongPeer), "{error}");
+    let control = fs::read_to_string(trace.with_extension("control")).unwrap();
+    assert!(control.starts_with("tcp://127.0.0.1:"), "{control}");
+    assert_eq!(fs::read(&trace).unwrap(), [9, 0x13]);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn loopback_tcp_rejects_foreign_tcp_listener_without_hanging() {
+    let private = Private::new().unwrap();
+    // Bind plain TCP listeners directly on the child's endpoints so a non-ZMQ
+    // peer accepts the probe and stalls or rejects ZMTP framing.
+    let path = script_path(
+        &private,
+        "foreign-tcp.sh",
+        "python3 -c 'import socket, sys, time
+def port(ep): return int(ep.rsplit(\":\", 1)[1])
+c = socket.create_server((\"127.0.0.1\", port(sys.argv[1])))
+p = socket.create_server((\"127.0.0.1\", port(sys.argv[2])))
+conns = []
+deadline = time.time() + 10
+while time.time() < deadline:
+    for s in (c, p):
+        s.settimeout(0.05)
+        try:
+            conn, _ = s.accept()
+            conns.append(conn)
+        except OSError:
+            pass
+' \"$2\" \"$4\"",
+    );
+    let mut config = EngineConfig::new(path, zmq_library());
+    config.transport = EngineTransport::LoopbackTcp;
+    config.startup_timeout = Duration::from_millis(900);
+    config.request_timeout = Duration::from_millis(350);
+    let error = EngineSession::start(config, pass(1), program()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            EngineError::WrongPeer | EngineError::Protocol(_) | EngineError::Timeout(_)
+        ),
+        "{error}"
+    );
     fs::remove_dir_all(&private.dir).unwrap();
 }

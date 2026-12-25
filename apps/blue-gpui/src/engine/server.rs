@@ -236,13 +236,37 @@ struct Request {
     capture_path: Option<PathBuf>,
 }
 
-fn library() -> Result<PathBuf, String> {
+const WINDOWS_ZMQ_LIBRARIES: &[&str] = &[
+    "libzmq.dll",
+    "libzmq-mt-4_3_5.dll",
+    "libzmq-v143-mt-4_3_5.dll",
+    "zmq.dll",
+];
+
+fn find_windows_zmq_library(exe_dir: Option<&Path>, engine_dir: Option<&Path>) -> Option<PathBuf> {
+    [exe_dir, engine_dir]
+        .into_iter()
+        .flatten()
+        .flat_map(|dir| WINDOWS_ZMQ_LIBRARIES.iter().map(move |name| dir.join(name)))
+        .find(|path| path.is_file())
+}
+
+fn library(engine: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("BLUE_ZMQ_LIBRARY") {
         let path = PathBuf::from(path);
         return path
             .is_absolute()
             .then_some(path)
             .ok_or("BLUE_ZMQ_LIBRARY must be an absolute path.".into());
+    }
+    if cfg!(target_os = "windows") {
+        let exe = env::current_exe().ok();
+        let exe_dir = exe.as_deref().and_then(Path::parent);
+        let engine_dir = engine.and_then(Path::parent);
+        return find_windows_zmq_library(exe_dir, engine_dir).ok_or(
+            "Set BLUE_ZMQ_LIBRARY to the absolute path of libzmq 4.3.5 for project playback."
+                .into(),
+        );
     }
     let paths: &[&str] = if cfg!(target_os = "macos") {
         &[
@@ -273,25 +297,33 @@ struct Endpoint {
 
 impl Endpoint {
     fn open(runtime: &Runtime, cancelled: &Arc<AtomicBool>, capture: bool) -> Result<Self, String> {
-        Self::discover(cfg!(any(target_os = "macos", target_os = "linux")), || {
-            let (engine, csound_library) = runtime.resolve()?;
-            #[cfg(test)]
-            if !capture {
-                return Err(
-                    "Refusing to open a real audio device in a test without capture_path.".into(),
-                );
-            }
-            let zmq = library()?;
-            if !capture {
-                runtime.qualify_output(&engine, csound_library.as_deref(), cancelled)?;
-            }
-            Ok(Self {
-                engine,
-                zmq,
-                csound_library,
-                realtime_output: runtime.output.clone(),
-            })
-        })
+        Self::discover(
+            cfg!(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            )),
+            || {
+                let (engine, csound_library) = runtime.resolve()?;
+                #[cfg(test)]
+                if !capture {
+                    return Err(
+                        "Refusing to open a real audio device in a test without capture_path."
+                            .into(),
+                    );
+                }
+                let zmq = library(Some(&engine))?;
+                if !capture {
+                    runtime.qualify_output(&engine, csound_library.as_deref(), cancelled)?;
+                }
+                Ok(Self {
+                    engine,
+                    zmq,
+                    csound_library,
+                    realtime_output: runtime.output.clone(),
+                })
+            },
+        )
     }
 
     // Check managed IPC before either lookup. Standalone CSD and disk
@@ -1490,14 +1522,56 @@ mod tests {
         );
         let lookup = Endpoint::discover(true, || Err("missing executable".into()));
         assert_eq!(lookup.err().as_deref(), Some("missing executable"));
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         assert_eq!(
             Endpoint::open(&Runtime::default(), &Arc::default(), true).err(),
             Some(EngineError::UnsupportedPlatform.to_string())
         );
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn windows_zmq_library_discovery_checks_exe_and_engine_dirs_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe_dir = dir.path().join("exe");
+        let engine_dir = dir.path().join("engine");
+        std::fs::create_dir(&exe_dir).unwrap();
+        std::fs::create_dir(&engine_dir).unwrap();
+
+        assert_eq!(
+            find_windows_zmq_library(Some(&exe_dir), Some(&engine_dir)),
+            None
+        );
+
+        let engine_zmq = engine_dir.join("zmq.dll");
+        std::fs::write(&engine_zmq, b"").unwrap();
+        assert_eq!(
+            find_windows_zmq_library(Some(&exe_dir), Some(&engine_dir)),
+            Some(engine_zmq.clone())
+        );
+
+        let engine_v143 = engine_dir.join("libzmq-v143-mt-4_3_5.dll");
+        std::fs::write(&engine_v143, b"").unwrap();
+        assert_eq!(
+            find_windows_zmq_library(Some(&exe_dir), Some(&engine_dir)),
+            Some(engine_v143.clone())
+        );
+
+        let exe_mt = exe_dir.join("libzmq-mt-4_3_5.dll");
+        std::fs::write(&exe_mt, b"").unwrap();
+        assert_eq!(
+            find_windows_zmq_library(Some(&exe_dir), Some(&engine_dir)),
+            Some(exe_mt.clone())
+        );
+
+        let exe_plain = exe_dir.join("libzmq.dll");
+        std::fs::write(&exe_plain, b"").unwrap();
+        assert_eq!(
+            find_windows_zmq_library(Some(&exe_dir), Some(&engine_dir)),
+            Some(exe_plain)
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     #[test]
     fn endpoint_open_resolves_engine_before_refusing_realtime_audio_in_tests() {
         let dir = tempfile::tempdir().unwrap();

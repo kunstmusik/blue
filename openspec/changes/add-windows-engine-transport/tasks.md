@@ -1,0 +1,15 @@
+## 1. Host loopback TCP and Windows transport
+
+- [x] 1.1 Add `EngineTransport`, Windows `LoadLibraryExW` `libzmq 4.3.5` loading (with verbatim-prefix and `/` → `\` normalization), loopback TCP port-pair allocation/probing/authentication, Windows `OwnedChild` (`CREATE_NO_WINDOW`, `PeekNamedPipe` readers with bounded post-stop drain, immediate `kill()`/`wait()` after `Stop`/`Destroy`), and Windows-safe `track_media` staging in `blue-host`.
+
+## 2. Desktop Windows discovery
+
+- [x] 2.1 Enable Windows managed transport discovery and `libzmq` DLL search in `apps/blue-gpui/src/engine/server.rs`, update `UnsupportedPlatform` wording, and add unit tests.
+
+## Delivery
+
+- [x] 3.1 Checks — Passed `portable fmt`, `gpui fmt`, `gpui clippy` (`default` + `zoom-probe`), `gpui build --locked`, `node scripts/rust-licenses.mjs` (portable 148, gpui 904), `pnpm test:governance` (26/26), `pnpm rust:verify`, `pnpm rust:ui:verify` (1,742 passed, 0 failed, 110 ignored), `blue-host --lib engine::` (66 passed, 0 failed, 29 ignored), peer-rejection tests `loopback_tcp_` (2/2), and live real-engine `blue-host --test loopback_tcp -- --ignored --test-threads=1` (2/2 in 1.27 s on `blue-engine` + `libzmq.5.dylib` + Csound 7).
+- [x] 3.2 Licensing — Confirmed no new dependency, `Cargo.toml`/`Cargo.lock` change, asset, or C++ source change (`rust-licenses.mjs`: portable 148, gpui 904 match).
+- [x] 3.3 Review — Completed 3-round independent adversarial review (`Gemini Neon (High)`, `c29ec3b7-92e3-4963-a8c3-28b515e20cb3`): resolved 5 Round 1 findings (1 Blocker, 4 Majors) and 3 Round 2 findings (2 Majors, 1 Minor doc sync); Round 3 returned `NO ACTIONABLE FINDINGS`.
+- [x] 3.4 Evidence — Updated `openspec/specs/host-execution/evidence.md`, `openspec/specs/desktop-workbench/evidence.md`, and the `Windows transport` row in `openspec/electron-parity.md`.
+- [ ] 3.5 Qualify on a native Windows host (CI/hardware playback, teardown, meters, controls, scheduling).

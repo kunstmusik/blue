@@ -16,21 +16,17 @@ mod scheduled;
 mod stock;
 mod track_media;
 use super::{
-    Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, GateCatalog, Lifecycle,
-    Preparation, StopReason, checked_deadline,
+    Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, EngineTransport,
+    GateCatalog, Lifecycle, Preparation, StopReason, checked_deadline,
     protocol::{self, Request},
     zmq::{Api, Context, Socket},
 };
 use std::{
     collections::HashSet,
-    ffi::{CString, c_int},
-    fs::{self, DirBuilder, File, Metadata},
+    ffi::{CString, OsString},
+    fs::{self, DirBuilder, File},
     io::{self, Read},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt},
-        net::UnixStream,
-    },
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command as Process, Stdio},
     sync::{
@@ -41,35 +37,182 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::{
+    ffi::c_int,
+    fs::Metadata,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+        net::UnixStream,
+    },
+};
+#[cfg(windows)]
+use std::{
+    os::windows::{io::AsRawHandle, process::CommandExt},
+    sync::Mutex,
+    thread::JoinHandle,
+};
 
 const TICK: Duration = Duration::from_millis(5);
 const POLL: Duration = Duration::from_millis(20);
 const CLEANUP: Duration = Duration::from_millis(500);
 const LOG_TAIL: usize = 8192;
+#[cfg(unix)]
 const SIGTERM: c_int = 15; // macOS and Linux signal.h
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn kill(pid: c_int, signal: c_int) -> c_int;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResolvedTransport {
+    #[cfg(unix)]
+    UnixIpc,
+    LoopbackTcp,
+}
+
+fn resolve_transport(transport: EngineTransport) -> ResolvedTransport {
+    match transport {
+        EngineTransport::PlatformDefault => {
+            #[cfg(unix)]
+            {
+                ResolvedTransport::UnixIpc
+            }
+            #[cfg(not(unix))]
+            {
+                ResolvedTransport::LoopbackTcp
+            }
+        }
+        #[cfg(unix)]
+        EngineTransport::UnixIpc => ResolvedTransport::UnixIpc,
+        EngineTransport::LoopbackTcp => ResolvedTransport::LoopbackTcp,
+    }
+}
+
+fn allocate_tcp_pair() -> Result<(u16, u16), EngineError> {
+    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .map_err(|e| EngineError::Io("Allocate Blue Engine control TCP port", e))?;
+    let events = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .map_err(|e| EngineError::Io("Allocate Blue Engine event TCP port", e))?;
+    let control_port = control
+        .local_addr()
+        .map_err(|e| EngineError::Io("Inspect Blue Engine control TCP port", e))?
+        .port();
+    let pub_port = events
+        .local_addr()
+        .map_err(|e| EngineError::Io("Inspect Blue Engine event TCP port", e))?
+        .port();
+    drop((control, events));
+    if control_port == 0 || pub_port == 0 || control_port == pub_port {
+        return Err(EngineError::InvalidInput(
+            "failed to allocate distinct non-zero loopback TCP ports".into(),
+        ));
+    }
+    Ok((control_port, pub_port))
+}
+
+#[cfg(unix)]
+fn random_writer() -> Result<[u8; 16], EngineError> {
+    let mut writer = [0_u8; 16];
+    File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut writer))
+        .map_err(|e| EngineError::Io("Read Blue Engine launch identity", e))?;
+    Ok(writer)
+}
+
+#[cfg(windows)]
+fn random_writer() -> Result<[u8; 16], EngineError> {
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            algorithm: *mut std::ffi::c_void,
+            buffer: *mut u8,
+            count: u32,
+            flags: u32,
+        ) -> i32;
+    }
+    let mut writer = [0_u8; 16];
+    // SAFETY: writer is a valid writable 16-byte buffer; null algorithm with
+    // BCRYPT_USE_SYSTEM_PREFERRED_RNG selects the system CSPRNG.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            writer.as_mut_ptr(),
+            writer.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err(EngineError::Io(
+            "Read Blue Engine launch identity",
+            io::Error::other(format!(
+                "BCryptGenRandom failed with NTSTATUS 0x{status:08x}"
+            )),
+        ));
+    }
+    Ok(writer)
+}
+
+fn endpoint_arg(endpoint: &CString) -> OsString {
+    #[cfg(unix)]
+    {
+        OsString::from(std::ffi::OsStr::from_bytes(endpoint.to_bytes()))
+    }
+    #[cfg(not(unix))]
+    {
+        OsString::from(endpoint.to_str().expect("TCP endpoint is valid UTF-8"))
+    }
+}
+
 struct BoundPath {
     path: PathBuf,
+    #[cfg(unix)]
     dev: u64,
+    #[cfg(unix)]
     ino: u64,
 }
 
 impl BoundPath {
+    #[cfg(unix)]
     fn matches(&self) -> bool {
         fs::symlink_metadata(&self.path)
             .is_ok_and(|m| m.file_type().is_socket() && m.dev() == self.dev && m.ino() == self.ino)
     }
+
+    fn matches_file(&self) -> bool {
+        #[cfg(unix)]
+        {
+            fs::symlink_metadata(&self.path)
+                .is_ok_and(|m| m.is_file() && m.dev() == self.dev && m.ino() == self.ino)
+        }
+        #[cfg(not(unix))]
+        {
+            fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_file())
+        }
+    }
+}
+
+enum EndpointKind {
+    #[cfg(unix)]
+    Ipc {
+        binding: Vec<BoundPath>,
+    },
+    LoopbackTcp {
+        control_port: u16,
+        pub_port: u16,
+    },
 }
 
 struct Private {
     dir: PathBuf,
     name: String,
     writer: [u8; 16],
-    binding: Vec<BoundPath>,
+    endpoints: EndpointKind,
     track_copies: Vec<BoundPath>,
     child_reaped: bool,
     verified: bool,
@@ -77,42 +220,73 @@ struct Private {
 
 impl Private {
     fn remember_recording(&mut self, path: PathBuf, file: &File) -> Result<(), EngineError> {
-        let metadata = file
-            .metadata()
-            .map_err(|e| EngineError::Io("Inspect private Track file", e))?;
-        self.track_copies.push(BoundPath {
-            path,
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-        });
+        #[cfg(unix)]
+        {
+            let metadata = file
+                .metadata()
+                .map_err(|e| EngineError::Io("Inspect private Track file", e))?;
+            self.track_copies.push(BoundPath {
+                path,
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+            });
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            self.track_copies.push(BoundPath { path });
+        }
         Ok(())
     }
 
+    #[cfg(all(test, unix))]
     fn new() -> Result<Self, EngineError> {
-        let mut writer = [0_u8; 16];
-        File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut writer))
-            .map_err(|e| EngineError::Io("Read Blue Engine launch identity", e))?;
-        // Keep the launch name and the IPC paths beneath the POSIX name limits.
+        Self::with_transport(EngineTransport::PlatformDefault)
+    }
+
+    fn with_transport(transport: EngineTransport) -> Result<Self, EngineError> {
+        let writer = random_writer()?;
+        // Keep the launch name and any IPC paths beneath the POSIX name limits.
         let name = format!("blue-{:032x}", u128::from_ne_bytes(writer));
         let dir = std::env::temp_dir()
             .canonicalize()
-            .map_err(|e| EngineError::Io("Resolve Blue Engine IPC directory", e))?
-            .join(&name[..25]);
-        if dir.join("c").as_os_str().as_bytes().len() > 100 {
-            return Err(EngineError::InvalidInput(
-                "temporary directory is too long for Unix IPC".into(),
-            ));
-        }
-        DirBuilder::new()
-            .mode(0o700)
+            .map_err(|e| EngineError::Io("Resolve Blue Engine private directory", e))?;
+        // Avoid wasting 4 bytes of publish_track's wire path limit and keep
+        // staged .orc/.probe and m*.wav paths conventional for Csound/libsndfile.
+        #[cfg(windows)]
+        let dir = super::normalize_windows_path(&dir);
+        let dir = dir.join(&name[..25]);
+        let endpoints = match resolve_transport(transport) {
+            #[cfg(unix)]
+            ResolvedTransport::UnixIpc => {
+                if dir.join("c").as_os_str().as_bytes().len() > 100 {
+                    return Err(EngineError::InvalidInput(
+                        "temporary directory is too long for Unix IPC".into(),
+                    ));
+                }
+                EndpointKind::Ipc {
+                    binding: Vec::new(),
+                }
+            }
+            ResolvedTransport::LoopbackTcp => {
+                let (control_port, pub_port) = allocate_tcp_pair()?;
+                EndpointKind::LoopbackTcp {
+                    control_port,
+                    pub_port,
+                }
+            }
+        };
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
             .create(&dir)
-            .map_err(|e| EngineError::Io("Create private Blue Engine IPC directory", e))?;
+            .map_err(|e| EngineError::Io("Create private Blue Engine directory", e))?;
         Ok(Self {
             dir,
             name,
             writer,
-            binding: Vec::new(),
+            endpoints,
             track_copies: Vec::new(),
             child_reaped: true,
             verified: false,
@@ -120,36 +294,94 @@ impl Private {
     }
 
     fn endpoint(&self, entry: &str) -> CString {
-        let mut bytes = b"ipc://".to_vec();
-        bytes.extend_from_slice(self.dir.join(entry).as_os_str().as_bytes());
-        // Native paths cannot contain NUL.
-        CString::new(bytes).expect("native IPC path has no NUL")
+        match &self.endpoints {
+            #[cfg(unix)]
+            EndpointKind::Ipc { .. } => {
+                let mut bytes = b"ipc://".to_vec();
+                bytes.extend_from_slice(self.dir.join(entry).as_os_str().as_bytes());
+                // Native paths cannot contain NUL.
+                CString::new(bytes).expect("native IPC path has no NUL")
+            }
+            EndpointKind::LoopbackTcp {
+                control_port,
+                pub_port,
+            } => {
+                let port = match entry {
+                    "c" => *control_port,
+                    "p" => *pub_port,
+                    other => panic!("unexpected endpoint entry: {other}"),
+                };
+                CString::new(format!("tcp://127.0.0.1:{port}"))
+                    .expect("numeric TCP endpoint has no NUL")
+            }
+        }
     }
 
     fn bound(&mut self) -> Result<bool, EngineError> {
-        let mut bindings = Vec::with_capacity(2);
-        for entry in ["c", "p"] {
-            let path = self.dir.join(entry);
-            match fs::symlink_metadata(&path) {
-                Ok(m) if m.file_type().is_socket() => bindings.push(bound_path(path, m)),
-                Ok(_) => return Err(EngineError::WrongPeer),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(e) => return Err(EngineError::Io("Inspect Blue Engine IPC endpoint", e)),
+        match &mut self.endpoints {
+            #[cfg(unix)]
+            EndpointKind::Ipc { binding } => {
+                let mut bindings = Vec::with_capacity(2);
+                for entry in ["c", "p"] {
+                    let path = self.dir.join(entry);
+                    match fs::symlink_metadata(&path) {
+                        Ok(m) if m.file_type().is_socket() => bindings.push(bound_path(path, m)),
+                        Ok(_) => return Err(EngineError::WrongPeer),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                        Err(e) => {
+                            return Err(EngineError::Io("Inspect Blue Engine IPC endpoint", e));
+                        }
+                    }
+                }
+                *binding = bindings;
+                Ok(true)
+            }
+            EndpointKind::LoopbackTcp {
+                control_port,
+                pub_port,
+            } => {
+                for port in [*control_port, *pub_port] {
+                    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+                    match TcpStream::connect_timeout(&addr, TICK) {
+                        Ok(stream) => drop(stream),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::ConnectionRefused
+                                    | io::ErrorKind::TimedOut
+                                    | io::ErrorKind::WouldBlock
+                                    | io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            return Err(EngineError::Io("Probe Blue Engine TCP endpoint", e));
+                        }
+                    }
+                }
+                Ok(true)
             }
         }
-        self.binding = bindings;
-        Ok(true)
     }
 
     fn unchanged(&self) -> Result<(), EngineError> {
-        if self.binding.iter().all(BoundPath::matches) {
-            Ok(())
-        } else {
-            Err(EngineError::WrongPeer)
+        match &self.endpoints {
+            #[cfg(unix)]
+            EndpointKind::Ipc { binding } => {
+                if binding.iter().all(BoundPath::matches) {
+                    Ok(())
+                } else {
+                    Err(EngineError::WrongPeer)
+                }
+            }
+            // Loopback TCP peer identity is enforced by Request::LaunchName + child.check().
+            EndpointKind::LoopbackTcp { .. } => Ok(()),
         }
     }
 }
 
+#[cfg(unix)]
 fn bound_path(path: PathBuf, metadata: Metadata) -> BoundPath {
     BoundPath {
         path,
@@ -162,8 +394,11 @@ impl Drop for Private {
     fn drop(&mut self) {
         // libzmq normally removes its own names on orderly exit. For a
         // forced exit remove only the previously verified socket files.
-        if self.verified {
-            for entry in &self.binding {
+        #[cfg(unix)]
+        if self.verified
+            && let EndpointKind::Ipc { binding } = &self.endpoints
+        {
+            for entry in binding {
                 if entry.matches() {
                     let _ = fs::remove_file(&entry.path);
                 }
@@ -173,9 +408,7 @@ impl Drop for Private {
         // failure and releasing voices. Leave them in place on a reap error.
         if self.child_reaped {
             for file in &self.track_copies {
-                if fs::symlink_metadata(&file.path)
-                    .is_ok_and(|m| m.is_file() && m.dev() == file.dev && m.ino() == file.ino)
-                {
+                if file.matches_file() {
                     let _ = fs::remove_file(&file.path);
                 }
             }
@@ -232,15 +465,92 @@ fn managed_playback_options_do_not_leak_device_preferences_into_proof_runs() {
     assert_eq!(performance_options(&config, true).unwrap(), proof);
 }
 
+struct LogTail {
+    tail: Vec<u8>,
+    pending: usize,
+}
+
+impl LogTail {
+    fn new() -> Self {
+        Self {
+            tail: Vec::new(),
+            pending: 0,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let trim = (self.tail.len() + bytes.len()).saturating_sub(LOG_TAIL);
+        if trim >= self.tail.len() {
+            self.tail.clear();
+            let skip = bytes.len().saturating_sub(LOG_TAIL);
+            self.tail.extend_from_slice(&bytes[skip..]);
+        } else {
+            self.tail.drain(..trim);
+            self.tail.extend_from_slice(bytes);
+        }
+        self.pending = (self.pending + bytes.len()).min(self.tail.len());
+    }
+
+    fn take_pending(&mut self) -> Vec<u8> {
+        let start = self.tail.len() - self.pending;
+        let out = self.tail[start..].to_vec();
+        self.pending = 0;
+        out
+    }
+
+    fn snapshot(&self) -> String {
+        String::from_utf8_lossy(&self.tail).into_owned()
+    }
+}
+
+fn configure_engine_command(config: &EngineConfig, private: &Private) -> Process {
+    let control = private.endpoint("c");
+    let publish = private.endpoint("p");
+    let mut command = Process::new(&config.executable);
+    command
+        .arg("--control-endpoint")
+        .arg(endpoint_arg(&control))
+        .arg("--pub-endpoint")
+        .arg(endpoint_arg(&publish))
+        .arg("--shm")
+        .arg(&private.name)
+        .arg("--disable-shared-memory")
+        .arg("--disable-thread-priority-elevation")
+        .arg("--owner-pid")
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::null())
+        .env("CSOUND7RC", "");
+    super::clear_engine_profiles(&mut command);
+    if let Some(directory) = &config.working_directory {
+        command.current_dir(directory);
+    }
+    if let Some(library) = &config.csound_library {
+        command.env("LIBCSOUND_PATH", library);
+    }
+    if let Some(path) = &config.capture_path {
+        if config.paced_capture {
+            command.env("BLUE_EXAMPLE_MASTER_CAPTURE_PACED", "1");
+        }
+        command
+            .env("BLUE_EXAMPLE_MASTER_CAPTURE_PATH", path)
+            .env("BLUE_SHARED_PLAYBACK_TEST_PROFILE", "1");
+    }
+    command
+}
+
+#[cfg(unix)]
 struct OwnedChild {
     child: Child,
     log: UnixStream,
-    tail: Vec<u8>,
-    pending: usize,
+    output: LogTail,
     reaped: bool,
     hard_abort: bool,
 }
 
+#[cfg(unix)]
 impl OwnedChild {
     fn spawn(config: &EngineConfig, private: &Private) -> Result<Self, EngineError> {
         let (log, writer) =
@@ -252,47 +562,15 @@ impl OwnedChild {
             .map_err(|e| EngineError::Io("Duplicate engine diagnostic pipe", e))?
             .into();
         let stderr: std::os::fd::OwnedFd = writer.into();
-        let control = private.endpoint("c");
-        let publish = private.endpoint("p");
-        let mut command = Process::new(&config.executable);
-        command
-            .arg("--control-endpoint")
-            .arg(std::ffi::OsStr::from_bytes(control.to_bytes()))
-            .arg("--pub-endpoint")
-            .arg(std::ffi::OsStr::from_bytes(publish.to_bytes()))
-            .arg("--shm")
-            .arg(&private.name)
-            .arg("--disable-shared-memory")
-            .arg("--disable-thread-priority-elevation")
-            .arg("--owner-pid")
-            .arg(std::process::id().to_string())
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr)
-            .env("CSOUND7RC", "");
-        super::clear_engine_profiles(&mut command);
-        if let Some(directory) = &config.working_directory {
-            command.current_dir(directory);
-        }
-        if let Some(library) = &config.csound_library {
-            command.env("LIBCSOUND_PATH", library);
-        }
-        if let Some(path) = &config.capture_path {
-            if config.paced_capture {
-                command.env("BLUE_EXAMPLE_MASTER_CAPTURE_PACED", "1");
-            }
-            command
-                .env("BLUE_EXAMPLE_MASTER_CAPTURE_PATH", path)
-                .env("BLUE_SHARED_PLAYBACK_TEST_PROFILE", "1");
-        }
+        let mut command = configure_engine_command(config, private);
+        command.stdout(stdout).stderr(stderr);
         let child = command
             .spawn()
             .map_err(|e| EngineError::Io("Launch Blue Engine executable", e))?;
         Ok(Self {
             child,
             log,
-            tail: Vec::new(),
-            pending: 0,
+            output: LogTail::new(),
             reaped: false,
             hard_abort: false,
         })
@@ -303,16 +581,19 @@ impl OwnedChild {
         for _ in 0..8 {
             match self.log.read(&mut buffer) {
                 Ok(0) => break,
-                Ok(n) => {
-                    let trim = (self.tail.len() + n).saturating_sub(LOG_TAIL);
-                    self.tail.drain(..trim);
-                    self.tail.extend_from_slice(&buffer[..n]);
-                    self.pending = (self.pending + n).min(self.tail.len());
-                }
+                Ok(n) => self.output.push(&buffer[..n]),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
+    }
+
+    fn take_output(&mut self) -> Vec<u8> {
+        self.output.take_pending()
+    }
+
+    fn output_snapshot(&self) -> String {
+        self.output.snapshot()
     }
 
     fn check(&mut self) -> Result<(), EngineError> {
@@ -324,7 +605,7 @@ impl OwnedChild {
                 self.drain();
                 Err(EngineError::Exited {
                     status,
-                    output: String::from_utf8_lossy(&self.tail).into_owned(),
+                    output: self.output.snapshot(),
                 })
             }
             Err(e) => Err(EngineError::Io("Observe owned Blue Engine child", e)),
@@ -369,6 +650,199 @@ impl OwnedChild {
             .wait()
             .map_err(|e| EngineError::Io("Reap Blue Engine child", e))?;
         self.reaped = true;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn peek_pipe_available(pipe: &impl AsRawHandle) -> io::Result<usize> {
+    use std::{ffi::c_void, ptr::null_mut};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn PeekNamedPipe(
+            pipe: *mut c_void,
+            buffer: *mut c_void,
+            size: u32,
+            read: *mut u32,
+            available: *mut u32,
+            remaining: *mut u32,
+        ) -> i32;
+    }
+    let mut count = 0;
+    // SAFETY: The borrowed child pipe is live and count is a writable DWORD.
+    // Peek requests only the available byte count without copying data.
+    if unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut count,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(count as usize)
+}
+
+#[cfg(windows)]
+fn spawn_log_reader<R: Read + AsRawHandle + Send + 'static>(
+    mut reader: R,
+    output: Arc<Mutex<LogTail>>,
+    stop: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        let mut post_stop_bytes: usize = 0;
+        loop {
+            let stopping = stop.load(Ordering::Acquire);
+            if stopping && post_stop_bytes >= LOG_TAIL {
+                break;
+            }
+            match peek_pipe_available(&reader) {
+                Ok(0) => {
+                    if stopping {
+                        break;
+                    }
+                    thread::sleep(TICK);
+                }
+                Ok(avail) => {
+                    let budget = if stopping {
+                        LOG_TAIL - post_stop_bytes
+                    } else {
+                        buffer.len()
+                    };
+                    let size = avail.min(buffer.len()).min(budget);
+                    match reader.read(&mut buffer[..size]) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Ok(mut tail) = output.lock() {
+                                tail.push(&buffer[..n]);
+                            }
+                            if stopping {
+                                post_stop_bytes = post_stop_bytes.saturating_add(n);
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+#[cfg(windows)]
+struct OwnedChild {
+    child: Child,
+    output: Arc<Mutex<LogTail>>,
+    stop_readers: Arc<AtomicBool>,
+    readers: Vec<JoinHandle<()>>,
+    reaped: bool,
+    // Set by shared peer checks on fatal errors; Windows always terminates
+    // directly after Peer::cleanup() has sent Stop/Destroy.
+    #[allow(dead_code)]
+    hard_abort: bool,
+}
+
+#[cfg(windows)]
+impl OwnedChild {
+    fn spawn(config: &EngineConfig, private: &Private) -> Result<Self, EngineError> {
+        let mut command = configure_engine_command(config, private);
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW);
+        let mut child = command
+            .spawn()
+            .map_err(|e| EngineError::Io("Launch Blue Engine executable", e))?;
+        let output = Arc::new(Mutex::new(LogTail::new()));
+        let stop_readers = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::with_capacity(2);
+        if let Some(stdout) = child.stdout.take() {
+            readers.push(spawn_log_reader(
+                stdout,
+                Arc::clone(&output),
+                Arc::clone(&stop_readers),
+            ));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            readers.push(spawn_log_reader(
+                stderr,
+                Arc::clone(&output),
+                Arc::clone(&stop_readers),
+            ));
+        }
+        Ok(Self {
+            child,
+            output,
+            stop_readers,
+            readers,
+            reaped: false,
+            hard_abort: false,
+        })
+    }
+
+    fn drain(&mut self) {}
+
+    fn join_readers(&mut self) {
+        self.stop_readers.store(true, Ordering::Release);
+        for handle in self.readers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+
+    fn take_output(&mut self) -> Vec<u8> {
+        self.output
+            .lock()
+            .map(|mut tail| tail.take_pending())
+            .unwrap_or_default()
+    }
+
+    fn output_snapshot(&self) -> String {
+        self.output
+            .lock()
+            .map(|tail| tail.snapshot())
+            .unwrap_or_default()
+    }
+
+    fn check(&mut self) -> Result<(), EngineError> {
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            Ok(Some(status)) => {
+                self.reaped = true;
+                self.join_readers();
+                Err(EngineError::Exited {
+                    status,
+                    output: self.output_snapshot(),
+                })
+            }
+            Err(e) => Err(EngineError::Io("Observe owned Blue Engine child", e)),
+        }
+    }
+
+    fn reap(&mut self) -> Result<(), EngineError> {
+        if self.reaped {
+            self.join_readers();
+            return Ok(());
+        }
+        let status = self
+            .child
+            .try_wait()
+            .map_err(|e| EngineError::Io("Poll Blue Engine exit", e))?;
+        // Peer::cleanup() has already sent LaunchName, Stop, and Destroy;
+        // blue-engine.exe stays in its IPC loop until terminated.
+        if status.is_none() {
+            let _ = self.child.kill();
+        }
+        self.child
+            .wait()
+            .map_err(|e| EngineError::Io("Reap Blue Engine child", e))?;
+        self.reaped = true;
+        self.join_readers();
         Ok(())
     }
 }
@@ -1143,9 +1617,7 @@ impl<'a> Peer<'a> {
             let result = match action {
                 Action::State => {
                     let mut state = self.state(deadline)?;
-                    let tail = &self.child.tail;
-                    state.output = tail[tail.len() - self.child.pending..].to_vec();
-                    self.child.pending = 0;
+                    state.output = self.child.take_output();
                     if let Some(bytes) = self.observations.meter_request() {
                         // Keep transport and peer errors fatal. A well-framed
                         // but unusable meter reply cannot invalidate the Score.
@@ -1284,7 +1756,7 @@ pub(super) fn run(
     let deadline = checked_deadline(config.startup_timeout)?;
     let api = Api::load(&config.zmq_library)?;
     let context = api.context()?;
-    let mut private = Private::new()?;
+    let mut private = Private::with_transport(config.transport)?;
     cancellation.check()?;
     let mut child = OwnedChild::spawn(&config, &private)?;
     private.child_reaped = false;
@@ -1314,7 +1786,7 @@ pub(super) fn run(
                     &mut error
                 {
                     message.push('\n');
-                    message.push_str(&String::from_utf8_lossy(&peer.child.tail));
+                    message.push_str(&peer.child.output_snapshot());
                 }
             }
             error

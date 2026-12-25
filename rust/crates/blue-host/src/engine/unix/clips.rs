@@ -619,9 +619,7 @@ impl Peer<'_> {
             let tx_snap = self.read_tx(session, deadline)?;
             match tx_snap.mode {
                 TxMode::Audition => {
-                    let tail = &self.child.tail;
-                    let output = tail[tail.len() - self.child.pending..].to_vec();
-                    self.child.pending = 0;
+                    let output = self.child.take_output();
                     let (meters, meters_unavailable) =
                         self.meters.observe(tx_snap.run, true, Instant::now());
                     return Ok(ClipSessionState {
@@ -666,9 +664,7 @@ impl Peer<'_> {
         if let Some((record, _)) = snapshot.records.last() {
             session.record = *record;
         }
-        let tail = &self.child.tail;
-        let output = tail[tail.len() - self.child.pending..].to_vec();
-        self.child.pending = 0;
+        let output = self.child.take_output();
         // A frame published just before a park can still be queued on the
         // subscriber, so only a session that still renders may report it.
         let sounding = snapshot

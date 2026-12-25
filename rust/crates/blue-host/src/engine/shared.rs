@@ -1,8 +1,8 @@
 //! Narrow desktop view of the shared Score transport.
 pub(super) mod clips;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 pub(super) mod transaction;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 pub(super) mod wire;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +67,7 @@ pub struct ScheduledApplied {
     pub frame: u64,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub(super) struct StockPreparation {
     pub(super) revision: u32,
     pub(super) start: f64,
@@ -77,7 +77,7 @@ pub(super) struct StockPreparation {
     pub(super) quantum: u32,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 impl StockPreparation {
     pub(super) fn new(
         score: &blue_data::project::StockScore,

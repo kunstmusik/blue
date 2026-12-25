@@ -171,9 +171,7 @@ impl Peer<'_> {
         if let Some(control) = control {
             snapshot = self.stock_control(session, &snapshot, control, deadline)?;
         }
-        let tail = &self.child.tail;
-        let output = tail[tail.len() - self.child.pending..].to_vec();
-        self.child.pending = 0;
+        let output = self.child.take_output();
         let (meters, meters_unavailable) = self.meters.observe(
             snapshot.run,
             snapshot.transport != Completed,

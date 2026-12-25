@@ -14,11 +14,12 @@ use crate::{
     },
 };
 use ScheduledTransport::{Completed, Draining, Parked, Paused, Playing};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     collections::{BTreeMap, HashSet},
     fs::OpenOptions,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     thread,
     time::Instant,
@@ -220,10 +221,11 @@ impl Peer<'_> {
                 .recording(id)
                 .ok_or(EngineError::Protocol("missing prepared Track recording"))?;
             self.check(false, deadline, "stage Track recording")?;
-            let mut staged = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o400)
+            let mut options = OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            options.mode(0o400);
+            let mut staged = options
                 .open(path)
                 .map_err(|error| EngineError::Io("Stage private Track recording", error))?;
             self.private.remember_recording(path.clone(), &staged)?;
@@ -376,9 +378,7 @@ impl Peer<'_> {
         let Some((after, proof)) = self.control_track(session, &before, action, deadline)? else {
             session.paused_at = None;
             let after = self.read_track_playback(session, deadline)?;
-            let tail = &self.child.tail;
-            let output = tail[tail.len() - self.child.pending..].to_vec();
-            self.child.pending = 0;
+            let output = self.child.take_output();
             let (meters, meters_unavailable) =
                 self.meters.observe(after.run, false, Instant::now());
             return Ok(ScheduledState {
@@ -429,9 +429,7 @@ impl Peer<'_> {
             _ => return Err(EngineError::Protocol("unexpected Track transport action")),
         };
         session.update(&after);
-        let tail = &self.child.tail;
-        let output = tail[tail.len() - self.child.pending..].to_vec();
-        self.child.pending = 0;
+        let output = self.child.take_output();
         let (meters, meters_unavailable) =
             self.meters.observe(after.run, !completed, Instant::now());
         let (frame, beat) = if let Some(pause_frame) = session.paused_at {
@@ -478,9 +476,7 @@ impl Peer<'_> {
     ) -> Result<ScheduledState, EngineError> {
         let mut session = self.track_media.take().ok_or(EngineError::Worker)?;
         let snapshot = self.read_track_playback(&mut session, deadline)?;
-        let tail = &self.child.tail;
-        let output = tail[tail.len() - self.child.pending..].to_vec();
-        self.child.pending = 0;
+        let output = self.child.take_output();
         let completed = session.completed(&snapshot)?;
         let (meters, meters_unavailable) =
             self.meters
