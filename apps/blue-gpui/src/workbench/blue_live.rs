@@ -47,7 +47,7 @@ pub(super) struct BlueLive {
     port: Option<Port>,
     repeat: Option<Repeat>,
     repeats: u64,
-    revocations: [u32; 3],
+    revocations: [u32; 4],
     preparer: prepare::Preparer,
     notice: Option<String>,
     _project_observe: Subscription,
@@ -106,7 +106,7 @@ struct Scope {
 struct Repeat {
     id: u64,
     scope: Scope,
-    revocations: [u32; 3],
+    revocations: [u32; 4],
     ready: Option<BlueLiveBatch>,
     _task: Task<()>,
 }

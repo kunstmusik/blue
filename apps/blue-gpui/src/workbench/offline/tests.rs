@@ -12,6 +12,26 @@ use std::{
 };
 
 #[test]
+fn job_runs_bitmask_roundtrips_and_matches_revocations() {
+    let job = Job::default();
+    assert_eq!(job.runs(), [false; 4]);
+    let flags = [false, true, true, false];
+    job.set_runs(flags);
+    assert_eq!(job.runs(), flags);
+    assert!(crate::script_permission::overlaps_revoked(
+        job.runs(),
+        [false, false, true, false]
+    ));
+    assert!(!crate::script_permission::overlaps_revoked(
+        job.runs(),
+        [true, false, false, true]
+    ));
+    assert!(!job.cancellation().cancelled());
+    job.cancel();
+    assert!(job.cancellation().cancelled());
+}
+
+#[test]
 fn offline_paths_honor_project_settings_and_use_explicit_names_for_unsaved_projects() {
     let mut document = ProjectDocument::default();
     assert!(document.load_xml(SINE, "study.blue", "paths").ok);

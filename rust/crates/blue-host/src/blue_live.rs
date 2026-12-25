@@ -33,6 +33,8 @@ pub fn prepare_blue_live_trigger(
 struct Identity {
     document: String,
     javascript: bool,
+    external: bool,
+    project_dir: Option<PathBuf>,
     java: Option<(PathBuf, PathBuf, Vec<blue_data::project::ClojureDependency>)>,
     on_load: Arc<[BlueLiveOnLoad]>,
 }
@@ -95,6 +97,7 @@ impl Scripts {
         let runtimes = BlueLiveRuntimes {
             javascript: options.javascript && cfg!(feature = "javascript"),
             java: options.java.is_some(),
+            external: options.external,
         };
         // A batch without scripts neither reads On Load nor touches the session.
         let on_load = if doc.blue_live_is_scripted(&request) {
@@ -102,6 +105,8 @@ impl Scripts {
             let identity = Identity {
                 document: doc.document_id().into(),
                 javascript: runtimes.javascript,
+                external: runtimes.external,
+                project_dir: options.project_dir.clone(),
                 java: options.java.as_ref().map(|java| {
                     (
                         java.jar.clone(),
@@ -193,6 +198,14 @@ impl Session {
             #[cfg(feature = "javascript")]
             request if matches!(&request, HostRequest::Script { language, .. } if language == "javascript") => {
                 self.javascript.resolve(request, options)
+            }
+            HostRequest::Script {
+                language,
+                code,
+                command,
+                ..
+            } if language == "external" => {
+                super::external::resolve(command.as_deref().unwrap_or(""), &code, options)
             }
             // Blue Live never reads audio files.
             HostRequest::Audio { .. } => Err("Blue Live cannot read audio files.".into()),
@@ -304,6 +317,8 @@ mod tests {
         let a = Identity {
             document: "doc".into(),
             javascript: false,
+            external: false,
+            project_dir: None,
             java: Some((
                 jar.clone(),
                 dir.clone(),
@@ -314,6 +329,8 @@ mod tests {
         let b = Identity {
             document: "doc".into(),
             javascript: false,
+            external: false,
+            project_dir: None,
             java: Some((
                 jar.clone(),
                 dir.clone(),
@@ -324,6 +341,8 @@ mod tests {
         let empty = Identity {
             document: "doc".into(),
             javascript: false,
+            external: false,
+            project_dir: None,
             java: Some((jar, dir, vec![])),
             on_load: Arc::from([]),
         };

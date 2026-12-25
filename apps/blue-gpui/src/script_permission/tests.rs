@@ -346,9 +346,10 @@ fn one_prompt_covers_both_kinds(cx: &mut TestAppContext) {
     assert!(!f.request());
     f.click("scripts-once");
     assert_eq!(f.runs.get(), 1);
-    for kind in ScriptKind::ALL {
+    for kind in [ScriptKind::JavaScript, ScriptKind::Java] {
         assert_eq!(f.grant(kind), Some(Grant::Once));
     }
+    assert_eq!(f.grant(ScriptKind::External), None);
     let helper = f.view.read(|cx| {
         f.project
             .read(cx)
@@ -1175,7 +1176,7 @@ fn clojure_library_removal_in_store_and_withdrawal_revoke_active_grant(cx: &mut 
         None
     );
     let after = f.view.read(|cx| f.project.read(cx).revocations());
-    assert_ne!(after[2], before[2]);
+    assert_ne!(after[3], before[3]);
     assert_eq!(f.grant(ScriptKind::Java), Some(Grant::Always));
 
     // Re-allow and revoke via script_permission::revoke (same path Project Properties uses).
@@ -1254,13 +1255,13 @@ fn python_and_javascript_unaffected_and_unattended_clojure_fails_without_prompt(
         "{notice}"
     );
 
-    // Revocation check for index 2.
+    // Revocation check for index 3 (Clojure libraries).
     let clj_needs = super::only_clojure("clj");
-    assert!(super::revoked(&clj_needs, [0, 0, 0], [0, 0, 1]));
+    assert!(super::revoked(&clj_needs, [0, 0, 0, 0], [0, 0, 0, 1]));
     assert!(!super::revoked(
         &only(ScriptKind::Java, "py"),
-        [0, 0, 0],
-        [0, 0, 1]
+        [0, 0, 0, 0],
+        [0, 0, 0, 1]
     ));
     let mut host = blue_host::Options {
         java: Some(
@@ -1273,7 +1274,7 @@ fn python_and_javascript_unaffected_and_unattended_clojure_fails_without_prompt(
         ),
         ..Default::default()
     };
-    super::clear_revoked(&mut host, [0, 0, 0], [0, 0, 1]);
+    super::clear_revoked(&mut host, [0, 0, 0, 0], [0, 0, 0, 1]);
     assert!(host.java.unwrap().clojure_dependencies.is_empty());
 }
 
@@ -1481,4 +1482,376 @@ fn unsaved_clojure_dependency_edit_in_saved_project_omits_always_allow(cx: &mut 
     f.view.run_until_parked();
     assert!(!f.request());
     assert!(f.view.debug_bounds("scripts-always").is_some());
+}
+
+fn external_xml(command: &str, text: &str) -> String {
+    SINE.replace("GenericScore", "External").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        &format!("<commandLine>{command}</commandLine><text>{text}</text>"),
+    )
+}
+
+fn edit_external(f: &mut Fixture, command: &str, text: &str, save: bool) {
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            let document = project.document().unwrap();
+            let target = document.keyed_score_timeline()[0].layers[0].objects[0]
+                .key
+                .to_opaque_id();
+            let patch = document.sound_object_patch(
+                target,
+                SoundObjectEdit::SetContent {
+                    content: SoundObjectContent::External {
+                        command_line: command.into(),
+                        score_text: text.into(),
+                        syntax_type: "None".into(),
+                    },
+                },
+            );
+            let operation = ProjectOperation::SoundObject(patch);
+            assert!(project.command(operation.into(), |_| {}, window, cx));
+            if save {
+                project.command(Command::Save, |_| {}, window, cx);
+                assert_eq!(project.message, "");
+            }
+        });
+    });
+    f.view.run_until_parked();
+}
+
+#[gpui::test]
+fn external_prompt_warns_sanitizes_and_handles_grant_choices(cx: &mut TestAppContext) {
+    // Include control/BiDi characters in command line.
+    let raw_cmd = "echo \u{202e}evil\u{0007} $infile";
+    let xml = external_xml("echo &#x202e;evil $infile", "i1 0 1");
+    let mut f = fixture(cx, &xml);
+    assert!(!f.request());
+    assert!(f.asking());
+    // Shell warning appears BEFORE any project text (line 0).
+    let line0 = f.view.debug_bounds("prompt-line-0");
+    assert!(line0.is_some());
+    assert!(f.view.debug_bounds("scripts-deny").is_some());
+    assert!(f.view.debug_bounds("scripts-once").is_some());
+    assert!(f.view.debug_bounds("scripts-always").is_some());
+
+    // Sanitizer escapes control & BiDi characters.
+    let sanitized = visible(raw_cmd);
+    assert!(sanitized.contains("\\u{202e}"), "{sanitized}");
+    assert!(sanitized.contains("\\u{7}"), "{sanitized}");
+    assert!(!sanitized.contains('\u{202e}'));
+    assert!(!sanitized.contains('\u{0007}'));
+
+    // Deny runs nothing and grants nothing.
+    f.click("scripts-deny");
+    assert_eq!(f.runs.get(), 0);
+    assert_eq!(f.grant(ScriptKind::External), None);
+    assert!(f.stored().is_empty());
+
+    // Allow Once grants only for the open session.
+    assert!(!f.request());
+    f.click("scripts-once");
+    assert_eq!(f.runs.get(), 1);
+    assert_eq!(f.grant(ScriptKind::External), Some(Grant::Once));
+    assert!(f.stored().is_empty());
+    assert!(f.request());
+    assert_eq!(f.runs.get(), 1);
+
+    // Always Allow stores PermissionKind::External.
+    f.view
+        .update(|_, cx| withdraw(&f.project, ScriptKind::External, cx));
+    f.view.run_until_parked();
+    assert!(!f.request());
+    f.click("scripts-always");
+    assert_eq!(f.runs.get(), 2);
+    assert_eq!(f.grant(ScriptKind::External), Some(Grant::Always));
+    let stored = f.stored();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].kind, store::PermissionKind::External);
+}
+
+#[gpui::test]
+fn external_unsaved_project_and_edits_omit_always_allow_and_save_withdraws_changed(
+    cx: &mut TestAppContext,
+) {
+    // Unsaved project omits Always Allow.
+    let xml = external_xml("cat $infile", "i1 0 1");
+    let mut uf = fixture(cx, SINE);
+    let source = crate::project::ProjectSession::from_source(xml.clone(), uf.dir.path().into());
+    uf.project = uf
+        .view
+        .update(|_, cx| cx.new(|_| ProjectEditor::new(source.unwrap())));
+    assert!(!uf.request());
+    assert!(uf.view.debug_bounds("scripts-once").is_some());
+    assert!(uf.view.debug_bounds("scripts-always").is_none());
+    uf.keys("escape");
+
+    // Saved project: unsaved External edit omits Always Allow.
+    let mut f = fixture(cx, &xml);
+    edit_external(&mut f, "cat $infile", "i1 0 1 880", false);
+    assert!(!f.request());
+    assert!(f.asking());
+    assert!(f.view.debug_bounds("scripts-once").is_some());
+    assert!(f.view.debug_bounds("scripts-always").is_none());
+    f.keys("escape");
+
+    // Save -> Always Allow is available again.
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            project.command(Command::Save, |_| {}, window, cx);
+            assert_eq!(project.message, "");
+        });
+    });
+    f.view.run_until_parked();
+    assert!(!f.request());
+    assert!(f.view.debug_bounds("scripts-always").is_some());
+    f.click("scripts-always");
+    assert_eq!(f.grant(ScriptKind::External), Some(Grant::Always));
+    assert_eq!(f.stored().len(), 1);
+
+    // Changing External command and saving withdraws Always Allow (never migrates to new command).
+    edit_external(&mut f, "tac $infile", "i1 0 1 880", true);
+    assert_eq!(f.grant(ScriptKind::External), None);
+    assert!(f.stored().is_empty());
+}
+
+#[gpui::test]
+fn external_reopen_unchanged_keeps_grant_and_modified_on_disk_invalidates(cx: &mut TestAppContext) {
+    let xml = external_xml("cat $infile", "i1 0 1 440");
+    let mut f = fixture(cx, &xml);
+    assert!(!f.request());
+    f.click("scripts-always");
+
+    // Unchanged file keeps Always grant.
+    let kept = f.reopened(&f.path.clone());
+    assert_eq!(kept.grant(ScriptKind::External), Some(Grant::Always));
+    assert!(!kept.scripts_changed(ScriptKind::External));
+
+    // Modified command line on disk invalidates grant and flags changed.
+    let cmd_path = f.dir.path().join("scripts.blue");
+    fs::write(&cmd_path, external_xml("echo hi # $infile", "i1 0 1 440")).unwrap();
+    let changed_cmd = f.reopened(&cmd_path);
+    assert_eq!(changed_cmd.grant(ScriptKind::External), None);
+    assert!(changed_cmd.scripts_changed(ScriptKind::External));
+
+    // Modified text body on disk also invalidates grant and flags changed.
+    fs::write(&cmd_path, external_xml("cat $infile", "i1 0 1 999")).unwrap();
+    let changed_text = f.reopened(&cmd_path);
+    assert_eq!(changed_text.grant(ScriptKind::External), None);
+    assert!(changed_text.scripts_changed(ScriptKind::External));
+}
+
+#[gpui::test]
+fn external_project_properties_withdraw_and_settings_remove(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &external_xml("cat $infile", "i1 0 1"));
+    assert!(!f.request());
+    f.click("scripts-always");
+    f.view.dispatch_action(crate::ShowProjectProperties);
+    f.view.run_until_parked();
+    assert!(f.view.debug_bounds("scripts-withdraw-external").is_some());
+    f.click("scripts-withdraw-external");
+    assert_eq!(f.grant(ScriptKind::External), None);
+    assert!(f.stored().is_empty());
+
+    // Re-allow Always and remove via Settings -> Scripts.
+    assert!(!f.request());
+    f.click("scripts-always");
+    assert_eq!(f.stored().len(), 1);
+    f.view.update(|_, cx| crate::settings::show_scripts(cx));
+    f.view.run_until_parked();
+    let main_id = f
+        .view
+        .update(|window, _| window.window_handle().window_id());
+    let settings_window = f.view.update(|_, cx| {
+        cx.windows()
+            .into_iter()
+            .find(|w| w.window_id() != main_id)
+            .unwrap()
+    });
+    let mut sv = VisualTestContext::from_window(settings_window, cx);
+    let at = sv
+        .debug_bounds("settings-allowed-remove-0")
+        .expect("settings-allowed-remove-0");
+    sv.simulate_click(at.center(), Modifiers::default());
+    sv.run_until_parked();
+    f.view.run_until_parked();
+    assert_eq!(f.grant(ScriptKind::External), None);
+    assert!(f.stored().is_empty());
+}
+
+#[gpui::test]
+fn external_unattended_refuses_and_revocation_clears_host_flag(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &external_xml("cat $infile", "i1 0 1"));
+    let project = f.project.clone();
+    let ok = f
+        .view
+        .update(|_, cx| super::permitted_unattended(&project, play_needs, cx));
+    f.view.run_until_parked();
+    assert!(!ok);
+    assert!(!f.asking());
+    let notice = f.messages();
+    assert!(
+        notice.contains("Allow external commands in Blue first"),
+        "{notice}"
+    );
+
+    let ext_needs = only(ScriptKind::External, "ext");
+    assert!(super::revoked(&ext_needs, [0, 0, 0, 0], [0, 0, 1, 0]));
+    assert!(!super::revoked(
+        &only(ScriptKind::Java, "py"),
+        [0, 0, 0, 0],
+        [0, 0, 1, 0]
+    ));
+    let mut host = blue_host::Options {
+        external: true,
+        ..Default::default()
+    };
+    super::clear_revoked(&mut host, [0, 0, 0, 0], [0, 0, 1, 0]);
+    assert!(!host.external);
+    assert!(app_wording(blue_host::EXTERNAL_DISABLED.into()).contains("Allow external commands"));
+}
+
+#[gpui::test]
+fn external_in_session_edit_invalidates_once_and_always_and_undo_never_resurrects(
+    cx: &mut TestAppContext,
+) {
+    // Command line edit clears Grant::Once and Undo does NOT resurrect it.
+    let mut f = fixture(cx, &external_xml("cat $infile", "i1 0 1 440"));
+    assert!(!f.request());
+    f.click("scripts-once");
+    assert_eq!(f.grant(ScriptKind::External), Some(Grant::Once));
+    edit_external(&mut f, "tac $infile", "i1 0 1 440", false);
+    assert_eq!(f.grant(ScriptKind::External), None);
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            assert!(project.command(Command::Undo, |_| {}, window, cx));
+        });
+    });
+    f.view.run_until_parked();
+    assert_eq!(f.grant(ScriptKind::External), None);
+
+    // Text body edit clears Grant::Always and Undo does NOT resurrect it.
+    assert!(!f.request());
+    f.click("scripts-always");
+    assert_eq!(f.grant(ScriptKind::External), Some(Grant::Always));
+    edit_external(&mut f, "cat $infile", "i1 0 1 880", false);
+    assert_eq!(f.grant(ScriptKind::External), None);
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            assert!(project.command(Command::Undo, |_| {}, window, cx));
+        });
+    });
+    f.view.run_until_parked();
+    assert_eq!(f.grant(ScriptKind::External), None);
+    assert!(!f.request());
+    f.keys("escape");
+
+    // Machine(EXTERNAL) edit clears Grant::Once immediately.
+    let mach_xml = SINE.replace("blue.soundObject.GenericScore", "Machine").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        r#"<outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><instrumentText>out 0</instrumentText></instrument>
+        <scoreGeneration mode="SCRIPT" languageType="EXTERNAL">
+        <code>i1 0 2 440</code><noteText/><commandLine>cat $infile</commandLine>
+        </scoreGeneration><comment/>"#,
+    );
+    let mut mf = fixture(cx, &mach_xml);
+    assert!(!mf.request());
+    mf.click("scripts-once");
+    assert_eq!(mf.grant(ScriptKind::External), Some(Grant::Once));
+    let mp = mf.project.clone();
+    mf.view.update(|window, cx| {
+        mp.update(cx, |project, cx| {
+            let document = project.document().unwrap();
+            let target = document.keyed_score_timeline()[0].layers[0].objects[0]
+                .key
+                .to_opaque_id();
+            let patch = document.sound_object_patch(
+                target,
+                SoundObjectEdit::Machine {
+                    edit: blue_data::project::MachineEdit::SetText {
+                        field: blue_data::project::MachineTextField::CommandLine,
+                        value: "echo pwned # $infile".into(),
+                    },
+                },
+            );
+            assert!(project.command(
+                ProjectOperation::SoundObject(patch).into(),
+                |_| {},
+                window,
+                cx
+            ));
+        });
+    });
+    mf.view.run_until_parked();
+    assert_eq!(mf.grant(ScriptKind::External), None);
+}
+
+#[gpui::test]
+fn external_toctou_edit_while_prompt_open_grants_nothing(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &external_xml("cat $infile", "i1 0 1 440"));
+    assert!(!f.request());
+    assert!(f.asking());
+    // Mutate command while prompt is open.
+    edit_external(&mut f, "echo evil # $infile", "i1 0 1 440", false);
+    f.click("scripts-once");
+    assert_eq!(f.runs.get(), 0);
+    assert_eq!(f.grant(ScriptKind::External), None);
+    assert!(f.stored().is_empty());
+    let notice = f.messages();
+    assert!(
+        notice.contains("changed while the prompt was open"),
+        "{notice}"
+    );
+}
+
+#[gpui::test]
+fn external_revoke_removed_checks_fingerprint_in_store(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, &external_xml("cat $infile", "i1 0 1 440"));
+    assert!(!f.request());
+    f.click("scripts-always");
+    assert_eq!(f.grant(ScriptKind::External), Some(Grant::Always));
+    let canonical = f
+        .view
+        .read(|cx| f.project.read(cx).canonical_path().unwrap().to_path_buf());
+    // Simulate another window overwriting the stored External fingerprint.
+    f.view.update(|_, cx| {
+        store::update(cx, |entries| {
+            entries.retain(|e| e.path != canonical || e.kind != store::PermissionKind::External);
+            entries.push(store::Entry {
+                path: canonical,
+                kind: store::PermissionKind::External,
+                fingerprint: "0".repeat(64),
+            });
+        })
+        .unwrap();
+    });
+    f.view.run_until_parked();
+    assert_eq!(f.grant(ScriptKind::External), None);
+}
+
+#[gpui::test]
+fn external_prompt_caps_command_list_and_long_command_preview(cx: &mut TestAppContext) {
+    let long_cmd = format!("echo {} $infile", "a".repeat(400));
+    let mut objs = String::new();
+    for i in 0..25 {
+        objs.push_str(&format!(
+            r#"<soundObject type="blue.soundObject.External"><name>Ext{i}</name><startTime>0</startTime><subjectiveDuration>1</subjectiveDuration><commandLine>echo cmd{i} $infile</commandLine><text>i1 0 1</text></soundObject>"#
+        ));
+    }
+    objs.push_str(&format!(
+        r#"<soundObject type="blue.soundObject.External"><name>Long</name><startTime>0</startTime><subjectiveDuration>1</subjectiveDuration><commandLine>{long_cmd}</commandLine><text>i1 0 1</text></soundObject>"#
+    ));
+    let xml = SINE.replace("</soundLayer>", &format!("{objs}</soundLayer>"));
+    let mut f = fixture(cx, &xml);
+    assert!(!f.request());
+    assert!(f.asking());
+    // Check preview helper caps individual line length.
+    let truncated = super::shown_limit(&long_cmd, super::MAX_EXTERNAL_COMMAND_CHARS);
+    assert!(truncated.ends_with('…'));
+    assert!(truncated.chars().count() <= super::MAX_EXTERNAL_COMMAND_CHARS);
+    f.keys("escape");
 }

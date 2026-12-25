@@ -251,7 +251,7 @@ impl Workbench {
         // A new or changed script or Clojure dependency list needs permission again.
         let after = sources(project.read(cx));
         for kind in ScriptKind::ALL {
-            let source = |all: &Option<([Vec<u8>; 2], Vec<u8>)>| {
+            let source = |all: &Option<([Vec<u8>; 3], Vec<u8>)>| {
                 all.as_ref()
                     .map(|(scripts, _)| scripts[kind as usize].clone())
             };

@@ -118,11 +118,13 @@ impl Draft {
 enum ScriptRuntime {
     Java(blue_host::JavaConfig),
     JavaScript,
+    External(Option<std::path::PathBuf>),
 }
 
 struct Run {
     ticket: Arc<AtomicBool>,
     scope: Option<TestScope>,
+    runs: [bool; 4],
     _closed: Subscription,
 }
 
@@ -137,6 +139,8 @@ struct Completion {
     epoch: u64,
     draft: Option<Draft>,
     ticket: Arc<AtomicBool>,
+    runs: [bool; 4],
+    revocations: [u32; 4],
 }
 
 struct Job {
@@ -171,6 +175,17 @@ impl Job {
                     ..Default::default()
                 },
             ),
+            Some(ScriptRuntime::External(project_dir)) => blue_host::test_external_score_object(
+                &self.snapshot,
+                &self.target,
+                &blue_host::Options {
+                    external: true,
+                    project_dir,
+                    cancelled: self.ticket,
+                    ..Default::default()
+                },
+            )
+            .map_err(crate::script_permission::app_wording),
             None => self
                 .snapshot
                 .test_score_object(&self.target)
@@ -218,6 +233,19 @@ impl State {
         if running
             .as_ref()
             .is_some_and(|run| run.scope.as_ref().is_some_and(|scope| !keep(scope)))
+        {
+            running.take();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn end_revoked(&self, revoked: [bool; 4]) -> bool {
+        let mut running = self.running.borrow_mut();
+        if running
+            .as_ref()
+            .is_some_and(|run| crate::script_permission::overlaps_revoked(run.runs, revoked))
         {
             running.take();
             true
@@ -347,9 +375,16 @@ impl Workbench {
                 return None;
             }
         };
+        enum TestLanguage {
+            Script(ScoreScriptLanguage),
+            External,
+        }
         let language = match &request.scope {
             Some(TestScope::Content(scope)) => match &scope.binding.content {
-                SoundObjectContent::Script { language, .. } => Some(*language),
+                SoundObjectContent::Script { language, .. } => {
+                    Some(TestLanguage::Script(*language))
+                }
+                SoundObjectContent::External { .. } => Some(TestLanguage::External),
                 _ => None,
             },
             Some(TestScope::Machine(scope)) => {
@@ -362,10 +397,16 @@ impl Workbench {
                     None
                 } else {
                     match sound.language {
-                        MachineLanguage::Python => Some(ScoreScriptLanguage::Python),
-                        MachineLanguage::Clojure => Some(ScoreScriptLanguage::Clojure),
-                        MachineLanguage::JavaScript => Some(ScoreScriptLanguage::JavaScript),
-                        MachineLanguage::External => None,
+                        MachineLanguage::Python => {
+                            Some(TestLanguage::Script(ScoreScriptLanguage::Python))
+                        }
+                        MachineLanguage::Clojure => {
+                            Some(TestLanguage::Script(ScoreScriptLanguage::Clojure))
+                        }
+                        MachineLanguage::JavaScript => {
+                            Some(TestLanguage::Script(ScoreScriptLanguage::JavaScript))
+                        }
+                        MachineLanguage::External => Some(TestLanguage::External),
                     }
                 }
             }
@@ -375,11 +416,39 @@ impl Workbench {
             let Playback::Project(project) = &self.playback else {
                 return None;
             };
-            let kind = match language {
-                ScoreScriptLanguage::Python | ScoreScriptLanguage::Clojure => ScriptKind::Java,
-                ScoreScriptLanguage::JavaScript => ScriptKind::JavaScript,
+            let (kind, is_clojure) = match language {
+                TestLanguage::Script(ScoreScriptLanguage::Python) => (ScriptKind::Java, false),
+                TestLanguage::Script(ScoreScriptLanguage::Clojure) => (ScriptKind::Java, true),
+                TestLanguage::Script(ScoreScriptLanguage::JavaScript) => {
+                    (ScriptKind::JavaScript, false)
+                }
+                TestLanguage::External => (ScriptKind::External, false),
             };
-            let is_clojure = language == ScoreScriptLanguage::Clojure;
+            // Refuse uncommitted drafts that modify External commands or input
+            // text rather than prompting against stale committed commands or
+            // running an unpreviewed command.
+            if kind == ScriptKind::External
+                && let Some(ref draft) = draft
+            {
+                let mut preview_doc = snapshot.clone();
+                if let Err(error) =
+                    preview_doc.submit(draft.clone().operation(&request.target, &preview_doc))
+                {
+                    show(Err(error.to_string()), state, window, cx);
+                    return None;
+                }
+                if preview_doc.script_source(ScriptKind::External)
+                    != snapshot.script_source(ScriptKind::External)
+                {
+                    show(
+                        Err("Apply changes to this External object before testing it.".into()),
+                        state,
+                        window,
+                        cx,
+                    );
+                    return None;
+                }
+            }
             if !crate::script_permission::permit(
                 project,
                 move |_| {
@@ -400,9 +469,27 @@ impl Workbench {
                     ScriptRuntime::Java(project.read(cx).java_config_for(is_clojure)?)
                 }
                 ScriptKind::JavaScript => ScriptRuntime::JavaScript,
+                ScriptKind::External => ScriptRuntime::External(
+                    project
+                        .read(cx)
+                        .directory()
+                        .map(std::path::Path::to_path_buf),
+                ),
             })
         } else {
             None
+        };
+        let runs = match &runtime {
+            Some(ScriptRuntime::Java(config)) => {
+                [false, true, false, !config.clojure_dependencies.is_empty()]
+            }
+            Some(ScriptRuntime::JavaScript) => [true, false, false, false],
+            Some(ScriptRuntime::External(_)) => [false, false, true, false],
+            None => [false; 4],
+        };
+        let revocations = match &self.playback {
+            Playback::Project(project) => project.read(cx).revocations(),
+            _ => [0; 4],
         };
         let ticket = Arc::new(AtomicBool::new(false));
         let job = Job {
@@ -417,6 +504,8 @@ impl Workbench {
             epoch,
             draft,
             ticket: ticket.clone(),
+            runs,
+            revocations,
         };
         let weak = Rc::downgrade(state);
         let host_id = request.host.window_id();
@@ -431,6 +520,7 @@ impl Workbench {
         state.running.replace(Some(Run {
             ticket,
             scope: request.scope.clone(),
+            runs,
             _closed: closed,
         }));
         if state.object_running() {
@@ -456,7 +546,18 @@ impl Workbench {
         if run.scope.is_some() {
             panel.sound_object.update(cx, |_, cx| cx.notify());
         }
-        if !run.ticket.load(Ordering::Acquire)
+        let revoked = match &self.playback {
+            Playback::Project(project) => {
+                let now = project.read(cx).revocations();
+                crate::script_permission::overlaps_revoked(
+                    completion.runs,
+                    crate::script_permission::revoked_diff(completion.revocations, now),
+                )
+            }
+            _ => false,
+        };
+        if !revoked
+            && !run.ticket.load(Ordering::Acquire)
             && !window.has_active_dialog(cx)
             && self
                 .preview_source(&completion.request, window, cx)

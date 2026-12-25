@@ -26,14 +26,16 @@ pub struct BlueLiveRuntimes {
     pub javascript: bool,
     /// Python and Clojure run in the Java helper.
     pub java: bool,
+    /// External shell score commands.
+    pub external: bool,
 }
 
 impl BlueLiveRuntimes {
     fn allows(self, language: &str) -> bool {
-        if language == "javascript" {
-            self.javascript
-        } else {
-            self.java
+        match language {
+            "javascript" => self.javascript,
+            "external" => self.external,
+            _ => self.java,
         }
     }
 }
@@ -63,6 +65,9 @@ fn runtime_needed(language: &str) -> &'static str {
         }
         "python" => {
             "Python, which this project has not been allowed to run. Allow scripts in Blue first"
+        }
+        "external" => {
+            "External commands, which this project has not been allowed to run. Allow scripts in Blue first"
         }
         _ => "Clojure, which this project has not been allowed to run. Allow scripts in Blue first",
     }

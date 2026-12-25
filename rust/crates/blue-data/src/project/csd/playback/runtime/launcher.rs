@@ -374,6 +374,8 @@ pub struct ClipHost<'h> {
     pub javascript: bool,
     /// Python and Clojure objects, and Python instruments and processors.
     pub java: bool,
+    /// External shell score commands.
+    pub external: bool,
     /// Seeds the random processors that have no authored seed.
     pub seed: Option<u64>,
     pub cancelled: Option<Arc<AtomicBool>>,
@@ -751,6 +753,7 @@ impl ProjectDocument {
         for (runtime, what) in requirements {
             let granted = match runtime {
                 "javascript" => host.javascript,
+                "external" => host.external,
                 _ => host.java,
             };
             if !granted || host.callback.is_none() {

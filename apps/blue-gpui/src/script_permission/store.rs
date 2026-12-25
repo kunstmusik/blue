@@ -20,6 +20,8 @@ pub(crate) enum PermissionKind {
     JavaScript,
     #[serde(rename = "java")]
     Java,
+    #[serde(rename = "external")]
+    External,
     #[serde(rename = "clojure-libraries")]
     ClojureLibraries,
 }
@@ -29,6 +31,7 @@ impl From<ScriptKind> for PermissionKind {
         match kind {
             ScriptKind::JavaScript => Self::JavaScript,
             ScriptKind::Java => Self::Java,
+            ScriptKind::External => Self::External,
         }
     }
 }

@@ -10,15 +10,17 @@ use std::collections::{BTreeSet, HashMap};
 pub enum ScriptKind {
     JavaScript,
     Java,
+    External,
 }
 
 impl ScriptKind {
-    pub const ALL: [Self; 2] = [Self::JavaScript, Self::Java];
+    pub const ALL: [Self; 3] = [Self::JavaScript, Self::Java, Self::External];
 
     fn of(language: &str) -> Option<Self> {
         match language {
             "javascript" => Some(Self::JavaScript),
             "python" | "clojure" => Some(Self::Java),
+            "external" => Some(Self::External),
             _ => None,
         }
     }
@@ -29,6 +31,7 @@ impl ScriptKind {
 pub struct ScriptNeeds {
     pub javascript: Option<String>,
     pub java: Option<String>,
+    pub external: Option<String>,
     pub clojure: Option<String>,
 }
 
@@ -37,6 +40,7 @@ impl ScriptNeeds {
         match kind {
             ScriptKind::JavaScript => self.javascript.as_deref(),
             ScriptKind::Java => self.java.as_deref(),
+            ScriptKind::External => self.external.as_deref(),
         }
     }
 
@@ -44,17 +48,22 @@ impl ScriptNeeds {
         match kind {
             ScriptKind::JavaScript => &mut self.javascript,
             ScriptKind::Java => &mut self.java,
+            ScriptKind::External => &mut self.external,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.javascript.is_none() && self.java.is_none() && self.clojure.is_none()
+        self.javascript.is_none()
+            && self.java.is_none()
+            && self.external.is_none()
+            && self.clojure.is_none()
     }
 
     /// Both sets of needs. The first name of a kind is kept.
     pub fn or(mut self, other: Self) -> Self {
         self.javascript = self.javascript.or(other.javascript);
         self.java = self.java.or(other.java);
+        self.external = self.external.or(other.external);
         self.clojure = self.clojure.or(other.clojure);
         self
     }
@@ -71,6 +80,9 @@ impl ScriptNeeds {
             }
             "javascript" => {
                 self.javascript.get_or_insert_with(name);
+            }
+            "external" => {
+                self.external.get_or_insert_with(name);
             }
             _ => {}
         }
@@ -145,6 +157,7 @@ impl ProjectDocument {
         put(match kind {
             ScriptKind::JavaScript => "javascript",
             ScriptKind::Java => "java",
+            ScriptKind::External => "external",
         });
         for script in self.found_scripts() {
             if ScriptKind::of(script.language) == Some(kind) {
@@ -154,6 +167,22 @@ impl ProjectDocument {
             }
         }
         bytes
+    }
+
+    /// Unique non-empty trimmed command lines across all stored External and
+    /// Machine(EXTERNAL) objects, in stable discovery order.
+    pub fn external_commands(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut commands = Vec::new();
+        for script in self.found_scripts() {
+            if script.language == "external" && script.place == "commandLine" {
+                let trimmed = script.code.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+                    commands.push(trimmed.to_owned());
+                }
+            }
+        }
+        commands
     }
 
     /// What a Score render with these settings would call, from a pass whose

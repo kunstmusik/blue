@@ -99,6 +99,10 @@ impl MachineTicket {
     pub(crate) fn cancelled(&self) -> Arc<AtomicBool> {
         self.run.clone()
     }
+
+    pub(crate) fn request(&self) -> u64 {
+        self.request
+    }
 }
 
 impl Player {
@@ -167,6 +171,15 @@ impl Player {
         })
     }
 
+    pub(crate) fn register_machine_apply_cancel(
+        &mut self,
+        request: u64,
+        cancel: Arc<AtomicBool>,
+        runs: [bool; 4],
+    ) {
+        self.machine_apply_cancels.push((request, cancel, runs));
+    }
+
     /// Take the plan compiled for `ticket` and hand the replacement to the
     /// worker. A reply for another run, document, request or Machine
     /// revision is dropped.
@@ -176,6 +189,8 @@ impl Player {
         document: Option<&ProjectDocument>,
         candidate: Result<Arc<EnginePlan>, String>,
     ) {
+        self.machine_apply_cancels
+            .retain(|(request, _, _)| *request != ticket.request);
         let same_run = self
             .server
             .as_ref()

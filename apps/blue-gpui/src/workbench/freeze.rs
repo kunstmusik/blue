@@ -123,7 +123,21 @@ impl Workbench {
         let Some((host, snapshot)) = project.read(cx).disk_snapshot() else {
             return;
         };
+        let mut needs = blue_data::project::ScriptNeeds::default();
+        for (target, mode) in &items {
+            if *mode != FreezeMode::Unfreeze {
+                let item_needs = snapshot
+                    .clone()
+                    .into_freeze_render_snapshot(target)
+                    .map_or_else(
+                        |_| snapshot.stored_scripts(),
+                        |isolated| isolated.render_script_needs(true),
+                    );
+                needs = needs.or(item_needs);
+            }
+        }
         let job = Arc::new(Job::default());
+        job.set_runs(crate::script_permission::runs_flags(&needs, &host));
         let token = job.clone();
         let destination = directory.clone();
         let worker = thread::Builder::new()

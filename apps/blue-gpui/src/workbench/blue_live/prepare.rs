@@ -39,7 +39,7 @@ pub(super) struct Job {
     pub(super) document: Arc<ProjectDocument>,
     revision: u32,
     port: Port,
-    pub(super) revocations: [u32; 3],
+    pub(super) revocations: [u32; 4],
 }
 
 pub(super) struct Running {
@@ -150,7 +150,7 @@ impl Preparer {
                 document: Arc::default(),
                 revision: 0,
                 port: Port::default(),
-                revocations: [0; 3],
+                revocations: [0; 4],
             },
             cancelled: cancelled.clone(),
             replaced: false,
@@ -183,7 +183,7 @@ impl BlueLive {
 
     /// Stop Repeat and discard running/queued preparation jobs that used a
     /// revoked script or Clojure library permission.
-    pub(in crate::workbench) fn end_revoked(&mut self, now: [u32; 3], cx: &mut Context<Self>) {
+    pub(in crate::workbench) fn end_revoked(&mut self, now: [u32; 4], cx: &mut Context<Self>) {
         if now == self.revocations {
             return;
         }
@@ -488,7 +488,7 @@ impl BlueLive {
         port: Port,
         mut batch: BlueLiveBatch,
         interval: std::time::Duration,
-        revocations: [u32; 3],
+        revocations: [u32; 4],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

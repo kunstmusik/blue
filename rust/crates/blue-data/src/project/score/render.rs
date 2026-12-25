@@ -816,6 +816,15 @@ impl crate::project::ProjectDocument {
         self.test_script_score_object(target, &["javascript"], host)
     }
 
+    /// Generate notes via the caller's external command host for one placement.
+    pub fn test_external_score_object_with_host<'a>(
+        &self,
+        target: &str,
+        host: &'a mut crate::project::CompileHost<'a>,
+    ) -> Result<String, CompileError> {
+        self.test_script_score_object(target, &["external"], host)
+    }
+
     fn test_script_score_object<'a>(
         &self,
         target: &str,
@@ -833,6 +842,7 @@ impl crate::project::ProjectDocument {
                 render_host::language(field),
                 on_load.then_some(code.as_str()),
             ),
+            Content::External { .. } => ("external", None),
             Content::Machine(machine) => (
                 machine
                     .test_language()
@@ -851,7 +861,7 @@ impl crate::project::ProjectDocument {
         }
         let mut session = Session {
             callback: Some(host),
-            python_processor: language != "javascript",
+            python_processor: !matches!(language, "javascript" | "external"),
             ..Session::default()
         };
         if let Some(code) = initializer {

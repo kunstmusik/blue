@@ -60,7 +60,7 @@ impl Score {
             Content::External { text, command, .. }
                 if !text.trim().is_empty() || !command.trim().is_empty() =>
             {
-                return refuse("does not run external commands.");
+                runtimes.insert("external");
             }
             Content::Audio { file, .. } if !file.is_empty() => {
                 return refuse("cannot trigger audio files.");

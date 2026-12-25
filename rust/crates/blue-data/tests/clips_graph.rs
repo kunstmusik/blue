@@ -178,7 +178,7 @@ fn material_the_launcher_would_drop_is_refused_by_name() {
                 "External",
                 "<text>i1 0 1 220 0.1</text><commandLine>echo</commandLine>",
             ),
-            "external commands",
+            "external runtime",
         ),
         (
             edit(

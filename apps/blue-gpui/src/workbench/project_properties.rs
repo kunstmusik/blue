@@ -144,7 +144,7 @@ type TitleCaret = (EntityId, usize, Bounds<Pixels>, Pixels);
 
 struct Information {
     file: SharedString,
-    scripts: [Option<Grant>; 2],
+    scripts: [Option<Grant>; 3],
     clojure_libraries: Option<Grant>,
     has_scripts: bool,
     has_clojure_dependencies: bool,

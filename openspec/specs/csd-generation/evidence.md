@@ -347,3 +347,10 @@ Refused by name before any sound: Machine, audio-file and external clips, extern
 - Instrument body edits with an unchanged identity do not block clip updates. Arrangement identity mismatches and Track instrument add, clear, kind change, or same-kind replacement (`mark` mismatch) refuse every affected clip by name rather than falling through with `track_instrument = None`.
 - Unchanged clips are skipped via `clip_fingerprints` so unedited scripted clips are not falsely refused and unedited unseeded random clips are not re-rolled. `Score::layer_has_no_score_items` and `Score::library_id_is_clip_only` classify clip-only Track note processors and `SelectionEdit::ReplaceShared` library edits (exact ID match, cyclic/nested safe) as `LiveEdit::Clips`.
 - `blue-data` `refresh_tests` passed 7/7; `blue-host` wire/unit tests verified empty-clip revisions, `expectedAppliedRevision`, exact wire-byte limits (`bytes.len()` vs `bytes.len() - 1`), and `verify_snapshot_for` record verification.
+
+## External script needs, fingerprinting, and live-refresh isolation
+
+- `blue-data` adds `ScriptKind::External`, `ScriptNeeds::external`, `ProjectDocument::external_commands()`, `ClipHost::external`, and `BlueLiveRuntimes::external`.
+- `score/scripts.rs` and `machine.rs` visit non-empty `Content::External` and `Machine(EXTERNAL)` objects (both command lines and widget-expanded code/text bodies) across Score, Library, `PolyObject`, Clips, Blue Live, and `Frozen` originals. Empty `Machine(EXTERNAL)` returns `None` from `stored_script()` and `Ok(String::new())` from `score()`, matching `Content::External` and Electron.
+- Host-free `test_score_object` keeps refusing non-empty `External` objects (`"External commands are unavailable in Score Object Test."`), while `test_external_score_object_with_host` runs with an explicit host callback. `prepare_clip_updates_incremental` continues to refuse edited `External` clips without executing any shell command.
+- `blue-data` `script_needs` passed 9/9, `blue_live_generation` 11/11, `clips_graph` 11/11, and `score_object_test` 9/9.

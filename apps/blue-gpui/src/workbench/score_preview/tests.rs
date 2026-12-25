@@ -549,32 +549,206 @@ fn machine_shortcut_accepts_the_pending_score_and_keeps_it_out_of_history(cx: &m
 }
 
 #[gpui::test]
-fn external_score_test_shows_the_unavailable_runtime(cx: &mut TestAppContext) {
-    for (command, text, enabled) in [
-        ("unused", "unused", true),
-        ("unused", "", true),
-        ("", "unused", true),
-        (" ", " ", false),
-    ] {
+fn external_score_test_requires_permission_executes_and_withdraws(cx: &mut TestAppContext) {
+    // Empty External placeholder does not prompt or open a dialog.
+    let empty_xml = SINE.replace("GenericScore", "External").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        "<commandLine> </commandLine><text> </text>",
+    );
+    let (_dir, shell, mut view) = open_score(cx, &empty_xml, true);
+    click(&mut view, "timeline-block-0-0-0");
+    click(&mut view, "external-score-test");
+    assert!(!view.update(|window, cx| window.has_active_dialog(cx)));
+    cx.read(|cx| assert!(!shell.read(cx).player.read(cx).active()));
+
+    // Non-empty External prompts -> Deny runs nothing -> Allow Once runs `cat $infile` -> Withdraw prompts again.
+    #[cfg(unix)]
+    {
+        init(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ext.blue");
         let xml = SINE.replace("GenericScore", "External").replace(
             "<score>i1 0 2 440 0.2</score>",
-            &format!("<commandLine>{command}</commandLine><text>{text}</text>"),
+            "<commandLine>cat $infile</commandLine><text>i1 0 1 555 0.2</text>",
         );
-        let (_dir, shell, mut view) = open_score(cx, &xml, true);
+        fs::write(&path, xml).unwrap();
+        let project = ProjectEditor::open(path, true);
+        let (shell, mut view) = open(cx, Input::from(project));
+        view.simulate_resize(size(px(1300.), px(920.)));
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
         click(&mut view, "timeline-block-0-0-0");
         click(&mut view, "external-score-test");
-        assert_eq!(
-            view.update(|window, cx| window.has_active_dialog(cx)),
-            enabled
-        );
-        if enabled {
-            assert!(
-                preview_text(&mut view, &shell)
-                    .contains("External commands are unavailable in Score Object Test.")
-            );
+        assert!(view.debug_bounds("scripts-once").is_some());
+        click(&mut view, "scripts-deny");
+        assert!(!view.update(|window, cx| window.has_active_dialog(cx)));
+
+        click(&mut view, "external-score-test");
+        assert!(view.debug_bounds("scripts-once").is_some());
+        click(&mut view, "scripts-once");
+        view.run_until_parked();
+        // Wait for background thread executing `cat $infile`.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !view.update(|window, cx| window.has_active_dialog(cx))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            view.run_until_parked();
         }
-        cx.read(|cx| assert!(!shell.read(cx).player.read(cx).active()));
+        assert!(preview_text(&mut view, &shell).contains("555"));
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+
+        // Withdraw -> prompts again.
+        let project = view.read(|cx| shell.read(cx).script_project().unwrap());
+        view.update(|_, cx| {
+            crate::script_permission::revoke(
+                &project,
+                blue_data::project::ScriptKind::External,
+                cx,
+            );
+        });
+        view.run_until_parked();
+        click(&mut view, "external-score-test");
+        assert!(view.debug_bounds("scripts-once").is_some());
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
     }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn machine_external_score_test_requires_permission_and_executes(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mach-ext.blue");
+    let xml = SINE.replace("blue.soundObject.GenericScore", "Machine").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        r#"<outputMode>SCORE</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><instrumentText>out 0</instrumentText></instrument>
+        <scoreGeneration mode="SCRIPT" languageType="EXTERNAL">
+        <code>i1 0 2 777</code><noteText/><commandLine>cat $infile</commandLine>
+        </scoreGeneration><comment/>"#,
+    );
+    fs::write(&path, xml).unwrap();
+    let project = ProjectEditor::open(path, true);
+    let (shell, mut view) = open(cx, Input::from(project));
+    view.simulate_resize(size(px(1300.), px(920.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    click(&mut view, "timeline-block-0-0-0");
+    click(&mut view, "machine-tab-score");
+    click(&mut view, "machine-test");
+    assert!(view.debug_bounds("scripts-once").is_some());
+    click(&mut view, "scripts-once");
+    view.run_until_parked();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !view.update(|window, cx| window.has_active_dialog(cx))
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        view.run_until_parked();
+    }
+    assert!(preview_text(&mut view, &shell).contains("777"));
+}
+
+#[gpui::test]
+fn external_uncommitted_draft_refuses_without_prompt_or_execution(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ext-draft.blue");
+    let xml = SINE.replace("GenericScore", "External").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        "<commandLine>cat $infile</commandLine><text>i1 0 1 440</text>",
+    );
+    fs::write(&path, xml).unwrap();
+    let marker = dir.path().join("uncommitted-ran");
+    for pregrant in [None, Some(crate::project::Grant::Once)] {
+        let project = ProjectEditor::open(path.clone(), true);
+        let (shell, mut view) = open(cx, Input::from(project));
+        view.simulate_resize(size(px(1300.), px(920.)));
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+        if let Some(grant) = pregrant {
+            let p = view.read(|cx| shell.read(cx).script_project().unwrap());
+            view.update(|_, cx| {
+                p.update(cx, |editor, _| {
+                    editor.allow(blue_data::project::ScriptKind::External, grant);
+                });
+            });
+        }
+        click(&mut view, "timeline-block-0-0-0");
+        click(&mut view, "sound-object-command");
+        view.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        view.simulate_input(&format!("touch '{}' # $infile", marker.display()));
+        view.run_until_parked();
+        click(&mut view, "external-score-test");
+        assert!(
+            preview_text(&mut view, &shell)
+                .contains("Apply changes to this External object before testing it.")
+        );
+        assert!(!marker.exists(), "uncommitted draft must never execute");
+    }
+}
+
+#[gpui::test]
+fn revoking_external_cancels_running_score_test_and_suppresses_late_output(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ext-rev.blue");
+    let xml = SINE.replace("GenericScore", "External").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        "<commandLine>cat $infile</commandLine><text>i1 0 1 440</text>",
+    );
+    fs::write(&path, xml).unwrap();
+    let project = ProjectEditor::open(path, true);
+    let (shell, mut view) = open(cx, Input::from(project));
+    view.simulate_resize(size(px(1300.), px(920.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let p = view.read(|cx| shell.read(cx).script_project().unwrap());
+    view.update(|_, cx| {
+        p.update(cx, |editor, _| {
+            editor.allow(
+                blue_data::project::ScriptKind::External,
+                crate::project::Grant::Once,
+            );
+        });
+    });
+    click(&mut view, "timeline-block-0-0-0");
+    let completion = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let scope = owner
+                .score_panel()
+                .unwrap()
+                .sound_object
+                .read(cx)
+                .scope(window, cx)
+                .unwrap();
+            let request = Request::sound_object(&TestScope::Content(scope), window, cx);
+            owner
+                .begin_score_test(&request, window, cx, |_, _| {})
+                .unwrap()
+                .1
+        })
+    });
+    view.update(|_, cx| {
+        crate::script_permission::revoke(&p, blue_data::project::ScriptKind::External, cx);
+    });
+    view.run_until_parked();
+    assert!(completion.ticket.load(Ordering::Acquire));
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.complete_score_test(&completion, Ok("late-output".into()), window, cx);
+        });
+        assert!(!window.has_active_dialog(cx));
+    });
 }
 #[gpui::test]
 fn machine_javascript_test_observes_opt_in_and_previews_a_detached_draft(cx: &mut TestAppContext) {

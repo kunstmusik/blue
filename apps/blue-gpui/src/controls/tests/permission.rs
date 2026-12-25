@@ -760,6 +760,63 @@ fn transport_runs_no_script_that_was_not_allowed_and_asks_nothing_more(cx: &mut 
 }
 
 #[gpui::test]
+fn external_mcp_play_refuses_without_prompt_and_edit_revokes_grant(cx: &mut TestAppContext) {
+    let external = SINE.replace("GenericScore", "External").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        "<commandLine>cat $infile</commandLine><text>i1 0 2 440 0.2</text>",
+    );
+    let mut f = fixture(cx, &external);
+    f.allow(Permission::Edit);
+    f.allow(Permission::Playback);
+    let call = f.send("transport_play", json!({}));
+    assert_eq!(f.code(call), "EXECUTION_REQUIRED");
+    let shell = f.shell.clone();
+    f.view.update(|window, cx| {
+        let shell_ref = shell.read(cx);
+        assert!(!shell_ref.script_prompt_open(cx));
+        assert!(!shell_ref.script_player().read(cx).active());
+
+        // Now grant External Once and apply an MCP edit that changes the External command.
+        let project = shell_ref.script_project().unwrap();
+        project.update(cx, |editor, _| {
+            editor.allow(ScriptKind::External, crate::project::Grant::Once);
+            editor.allow(ScriptKind::JavaScript, crate::project::Grant::Once);
+        });
+        let mut document = project.read(cx).history().unwrap().document().clone();
+        let target = document.keyed_score_timeline()[0].layers[0].objects[0]
+            .key
+            .to_opaque_id();
+        let patch = document.sound_object_patch(
+            target,
+            blue_data::project::SoundObjectEdit::SetContent {
+                content: blue_data::project::SoundObjectContent::External {
+                    command_line: "tac $infile".into(),
+                    score_text: "i1 0 2 440 0.2".into(),
+                    syntax_type: "None".into(),
+                },
+            },
+        );
+        let change = document
+            .submit(ProjectOperation::SoundObject(patch))
+            .unwrap()
+            .unwrap();
+        let applied = Applied {
+            document,
+            inverse: vec![change.inverse],
+            kinds: vec![change.kind],
+            label: "MCP: Update External",
+            silent: false,
+        };
+        shell.update(cx, |shell, cx| {
+            shell.control_publish(applied, window, cx).unwrap();
+        });
+        let editor = project.read(cx);
+        assert_eq!(editor.grant(ScriptKind::External), None);
+        assert!(editor.grant(ScriptKind::JavaScript).is_some());
+    });
+}
+
+#[gpui::test]
 fn play_reports_an_engine_that_cannot_start(cx: &mut TestAppContext) {
     let mut f = fixture(cx, SINE);
     let missing = f.dir.path().join("no-engine").display().to_string();

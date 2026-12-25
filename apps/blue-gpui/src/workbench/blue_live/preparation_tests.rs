@@ -628,7 +628,7 @@ fn revoking_clojure_libraries_stops_repeat_and_discards_pending_batches(cx: &mut
         live.update(cx, |live, cx| {
             live.notice = None;
             live.preparer = replaced_preparer;
-            live.end_revoked([rev2[0], rev2[1], rev2[2] + 1], cx);
+            live.end_revoked([rev2[0], rev2[1], rev2[2], rev2[3] + 1], cx);
         });
     });
     assert!(replaced_cancelled.load(std::sync::atomic::Ordering::Acquire));
@@ -643,9 +643,89 @@ fn revoking_clojure_libraries_stops_repeat_and_discards_pending_batches(cx: &mut
             live.notice = None;
             live.preparer = super::prepare::Preparer::default();
             live.preparer.worker = Some((port.clone(), idle_worker));
-            live.end_revoked([rev2[0], rev2[1], rev2[2] + 2], cx);
+            live.end_revoked([rev2[0], rev2[1], rev2[2], rev2[3] + 2], cx);
         });
     });
     assert!(view.read(|cx| live.read(cx).preparer.worker.is_none()));
     assert!(view.read(|cx| live.read(cx).notice.is_none()));
+}
+
+#[gpui::test]
+fn revoking_external_stops_repeat_and_discards_pending_batches(cx: &mut TestAppContext) {
+    let ext_cell = r#"<soundObject type="blue.soundObject.External"><name>Ext</name><timeBehavior>2</timeBehavior><commandLine>cat $infile</commandLine><text>i1 0 1 440 0.1</text></soundObject>"#;
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live-ext.blue");
+    let xml = PROJECT.replace(
+        "</blueData>",
+        &format!(
+            r#"<liveData><tempo>60</tempo><repeat>4</repeat><liveObjectBins columns="1" rows="1"><bin>{}</bin></liveObjectBins></liveData></blueData>"#,
+            cell("e", ext_cell)
+        ),
+    );
+    std::fs::write(&path, xml).unwrap();
+    let editor = ProjectEditor::open(path, true);
+    let (shell, mut view) = open(cx, Input::from(editor));
+    view.simulate_resize(size(px(1300.), px(920.)));
+    let (live, project) = view.update(|window, cx| {
+        window.activate_window();
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            (shell.blue_live.clone().unwrap(), project.clone())
+        })
+    });
+    view.run_until_parked();
+    let port = view.update(|_, cx| Port::for_document(document(&project, cx)));
+    let _worker = Performer::new(port.clone());
+    view.update(|_, cx| {
+        let player = shell.read(cx).player.clone();
+        player.update(cx, |player, cx| {
+            player.set_test_input_port(Some(port.clone()));
+            cx.notify();
+        });
+        project.update(cx, |project, cx| {
+            project.allow(
+                blue_data::project::ScriptKind::External,
+                crate::project::Grant::Once,
+            );
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+
+    let (preparer, cancelled) = super::prepare::Preparer::with_running(Purpose::Beat(1));
+    let job_doc = view.read(|cx| document(&project, cx).clone());
+    let job_revocations = view.read(|cx| project.read(cx).revocations());
+    view.update(|window, cx| {
+        live.update(cx, |live, cx| {
+            live.preparer = preparer;
+            live.revocations = job_revocations;
+            live.repeat = Some(super::Repeat {
+                id: 1,
+                scope: live.scope(window, cx).unwrap(),
+                revocations: job_revocations,
+                ready: None,
+                _task: gpui::Task::ready(()),
+            });
+            if let Some(running) = &mut live.preparer.running {
+                running.job.document = std::sync::Arc::new(job_doc);
+                running.job.trigger = BlueLiveTrigger::Enabled;
+                running.job.revocations = job_revocations;
+            }
+        });
+    });
+
+    view.update(|_, cx| {
+        crate::script_permission::revoke(&project, blue_data::project::ScriptKind::External, cx);
+    });
+    view.run_until_parked();
+    assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!view.read(|cx| live.read(cx).repeat_active()));
+    assert_eq!(
+        view.read(|cx| live.read(cx).notice.clone()).as_deref(),
+        Some(crate::script_permission::REVOKED)
+    );
 }

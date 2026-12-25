@@ -333,6 +333,8 @@ pub struct Player {
     position: Option<f64>,
     finished_with_progress: bool,
     pending: Option<Arc<AtomicBool>>,
+    pending_runs: [bool; 4],
+    machine_apply_cancels: Vec<(u64, Arc<AtomicBool>, [bool; 4])>,
     audition_restore: Option<Arc<AtomicBool>>,
     // Only background workers lock this. A replay waits for the preceding
     // helper's teardown, including cancellation and reaping the child.
@@ -410,7 +412,15 @@ impl Player {
         self.failed = false;
         self.reset_messages();
         self.outcome = Some("Generating CSD…".into());
+        self.pending_runs = [false; 4];
         self.pending.insert(Arc::default()).clone()
+    }
+
+    /// Record which script/library permissions the pending preparation exercises.
+    pub(crate) fn note_pending_runs(&mut self, runs: [bool; 4]) {
+        if self.pending.is_some() {
+            self.pending_runs = runs;
+        }
     }
 
     /// A preparation, and a flag for the published edits that reach the
@@ -529,6 +539,7 @@ impl Player {
             return false;
         }
         self.pending = None;
+        self.pending_runs = [false; 4];
         if let Err(message) = result {
             self.fail(message.clone());
         }
@@ -711,6 +722,10 @@ impl Player {
         if let Some(pending) = self.pending.take() {
             pending.store(true, Ordering::Release);
             self.outcome = Some("Stopped".into());
+        }
+        self.pending_runs = [false; 4];
+        for (_, cancel, _) in self.machine_apply_cancels.drain(..) {
+            cancel.store(true, Ordering::Release);
         }
         self.monitor = None;
         self.live = None;

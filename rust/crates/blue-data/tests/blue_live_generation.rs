@@ -8,10 +8,12 @@ const FIXTURE: &str = include_str!("../../../fixtures/scheduled-piano-roll.blue"
 const ALL: BlueLiveRuntimes = BlueLiveRuntimes {
     javascript: true,
     java: true,
+    external: true,
 };
 const NONE: BlueLiveRuntimes = BlueLiveRuntimes {
     javascript: false,
     java: false,
+    external: false,
 };
 const PYTHON_PROCESSOR: &str = r#"<noteProcessorChain><noteProcessor type="blue.noteProcessor.PythonProcessor"><code>pass</code></noteProcessor></noteProcessorChain>"#;
 
@@ -144,10 +146,12 @@ fn ungranted_runtimes_refuse_the_batch_before_any_host_call() {
     let javascript_only = BlueLiveRuntimes {
         javascript: true,
         java: false,
+        external: false,
     };
     let java_only = BlueLiveRuntimes {
         javascript: false,
         java: true,
+        external: false,
     };
     for (cell, runtimes, needs) in [
         (javascript("direct"), NONE, "JavaScript"),
@@ -189,6 +193,7 @@ fn on_load_scripts_follow_the_score_path_under_the_same_grants() {
     let javascript_only = BlueLiveRuntimes {
         javascript: true,
         java: false,
+        external: false,
     };
     let (result, calls) = prepare(&doc, javascript_only, "i1 0 1");
     assert!(
@@ -249,8 +254,6 @@ fn objects_without_a_live_runtime_are_refused_by_name_without_a_host_call() {
         doc.blue_live_object_xml(&id).unwrap()
     };
     for (cell, reason) in [
-        (external.clone(), "external commands"),
-        (poly(&external), "external commands"),
         (audio, "audio files"),
         (machine.clone(), "Machine"),
         (poly(&machine), "Machine"),
@@ -261,6 +264,23 @@ fn objects_without_a_live_runtime_are_refused_by_name_without_a_host_call() {
         assert!(message.contains(reason), "{message}");
         assert!(message.contains("(c1)"), "{message}");
         assert!(calls.is_empty(), "{calls:?}");
+    }
+    // External objects require an explicit external grant (never covered by JS/Java).
+    let js_and_java = BlueLiveRuntimes {
+        javascript: true,
+        java: true,
+        external: false,
+    };
+    for cell in [external.clone(), poly(&external)] {
+        let doc = document(&[javascript("first"), cell], "", "");
+        let (result, calls) = prepare(&doc, js_and_java, "i1 0 1");
+        let message = result.unwrap_err().message;
+        assert!(message.contains("External commands"), "{message}");
+        assert!(message.contains("(c1)"), "{message}");
+        assert!(calls.is_empty(), "{calls:?}");
+        let (allowed, calls) = prepare(&doc, ALL, "i1 0 1");
+        assert_eq!(allowed.unwrap().notes.len(), 2);
+        assert!(calls.iter().any(|c| c.starts_with("external ")));
     }
     // A muted layer is not generated, so it asks for nothing.
     let muted = object(
@@ -401,6 +421,7 @@ fn arrangement_processors_do_not_block_scripted_cells() {
     let javascript_only = BlueLiveRuntimes {
         javascript: true,
         java: false,
+        external: false,
     };
     for chain in [PYTHON_PROCESSOR, RANDOM_PROCESSOR] {
         for on_load in ["", marked] {

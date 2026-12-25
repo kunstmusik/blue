@@ -103,7 +103,9 @@ pub(crate) struct ProjectSession {
     file: ProjectFile,
     source_directory: Option<SourceDirectory>,
     /// What the user allowed, indexed by `ScriptKind`.
-    grants: [Option<Grant>; 2],
+    grants: [Option<Grant>; 3],
+    /// Fingerprint of `ScriptKind::External` when the active grant was issued.
+    external_grant_fingerprint: Option<String>,
     /// Permission for the project's exact ordered Clojure dependency list.
     clojure_libraries: Option<ClojureLibraryGrant>,
     /// The helper, only while Java is allowed and one was found.
@@ -112,11 +114,11 @@ pub(crate) struct ProjectSession {
     launch_jar: Option<PathBuf>,
     /// The file's canonical path, kept for while the file is missing.
     canonical: Option<PathBuf>,
-    /// Fingerprints of the file as loaded or last saved.
-    pub(super) on_disk: Option<[String; 2]>,
+    /// Fingerprints of the file as loaded or last saved (single source of truth).
+    pub(super) on_disk: Option<[String; 3]>,
     pub(super) clojure_libraries_on_disk: Option<String>,
     /// The file's scripts no longer match what was always allowed.
-    pub(super) changed: [bool; 2],
+    pub(super) changed: [bool; 3],
     pub(super) clojure_libraries_changed: bool,
     pub(super) audio_root: Option<PathBuf>,
     pub(super) transport: Option<Transport>,
@@ -191,14 +193,15 @@ impl ProjectSession {
             project: Project::LoadFailure,
             file,
             source_directory,
-            grants: [None; 2],
+            grants: [None; 3],
+            external_grant_fingerprint: None,
             clojure_libraries: None,
             java: None,
             launch_jar: None,
             canonical: None,
             on_disk: None,
             clojure_libraries_on_disk: None,
-            changed: [false; 2],
+            changed: [false; 3],
             clojure_libraries_changed: false,
             audio_root: None,
             transport: None,
@@ -257,6 +260,9 @@ impl ProjectSession {
             return session;
         }
         session.canonical = session.path().and_then(|path| path.canonicalize().ok());
+        session.on_disk = session.path().is_some().then(|| {
+            ScriptKind::ALL.map(|kind| blue_host::script_fingerprint(&document.script_source(kind)))
+        });
         session.clojure_libraries_on_disk = session
             .path()
             .is_some()
@@ -328,7 +334,23 @@ impl ProjectSession {
         }
     }
 
+    fn external_grant_valid(&self) -> bool {
+        let Some(expected) = self.external_grant_fingerprint.as_deref() else {
+            return false;
+        };
+        self.document().is_some_and(|doc| {
+            blue_host::script_fingerprint(&doc.script_source(ScriptKind::External)) == expected
+        })
+    }
+
+    pub(super) fn external_grant_fingerprint(&self) -> Option<&str> {
+        self.external_grant_fingerprint.as_deref()
+    }
+
     pub(super) fn grant(&self, kind: ScriptKind) -> Option<Grant> {
+        if kind == ScriptKind::External && !self.external_grant_valid() {
+            return None;
+        }
         self.grants[kind as usize]
     }
 
@@ -380,7 +402,12 @@ impl ProjectSession {
 
     /// The caller takes this from the user. Java also needs `use_helper`.
     pub(super) fn allow(&mut self, kind: ScriptKind, grant: Grant) {
-        if self.document().is_some() {
+        if let Some(document) = self.document() {
+            if kind == ScriptKind::External {
+                self.external_grant_fingerprint = Some(blue_host::script_fingerprint(
+                    &document.script_source(ScriptKind::External),
+                ));
+            }
             self.grants[kind as usize] = Some(grant);
             self.refresh(None);
         }
@@ -397,6 +424,9 @@ impl ProjectSession {
     }
 
     pub(super) fn withdraw(&mut self, kind: ScriptKind) {
+        if kind == ScriptKind::External {
+            self.external_grant_fingerprint = None;
+        }
         if self.grants[kind as usize].take().is_some() {
             if kind == ScriptKind::Java {
                 self.java = None;
@@ -439,14 +469,23 @@ impl ProjectSession {
         self.grants[ScriptKind::JavaScript as usize].is_some()
     }
 
+    pub(super) fn external_enabled(&self) -> bool {
+        self.grant(ScriptKind::External).is_some()
+    }
+
     pub(super) fn host_enabled(&self) -> bool {
-        self.javascript_enabled() || self.java_enabled() || self.audio_root.is_some()
+        self.javascript_enabled()
+            || self.java_enabled()
+            || self.external_enabled()
+            || self.audio_root.is_some()
     }
 
     pub(super) fn host_options(&self) -> Option<blue_host::Options> {
         self.host_enabled().then(|| blue_host::Options {
             java: self.java_config_for(true),
             javascript: self.javascript_enabled(),
+            external: self.external_enabled(),
+            project_dir: self.directory().map(Path::to_path_buf),
             audio_root: self.audio_root.clone(),
             ..Default::default()
         })
@@ -659,12 +698,27 @@ impl ProjectSession {
         }
         let committed = change.is_some();
         if committed {
-            // Any edit that changes Clojure dependencies away from the granted
-            // list immediately clears the grant so undo cannot resurrect it.
+            // Any edit that changes Clojure dependencies or External commands/text
+            // away from the granted snapshot immediately clears the grant so
+            // neither subsequent edits nor undo can reuse or resurrect it.
             if self.clojure_libraries.as_ref().is_some_and(|grant| {
                 history.document().clojure_dependencies() != grant.dependencies.as_slice()
             }) {
                 self.clojure_libraries = None;
+            }
+            if self.grants[ScriptKind::External as usize].is_some() {
+                let valid = self
+                    .external_grant_fingerprint
+                    .as_deref()
+                    .is_some_and(|expected| {
+                        blue_host::script_fingerprint(
+                            &history.document().script_source(ScriptKind::External),
+                        ) == expected
+                    });
+                if !valid {
+                    self.grants[ScriptKind::External as usize] = None;
+                    self.external_grant_fingerprint = None;
+                }
             }
             // No edit stops playback. What no live rule covers waits for
             // the next Play.
@@ -692,9 +746,10 @@ impl ProjectSession {
             // Saving over the same file keeps its permissions.
             if before.is_none() || self.canonical != before {
                 self.java = None;
-                self.grants = [None; 2];
+                self.grants = [None; 3];
+                self.external_grant_fingerprint = None;
                 self.clojure_libraries = None;
-                self.changed = [false; 2];
+                self.changed = [false; 3];
                 self.clojure_libraries_changed = false;
             }
             self.audio_root = None;

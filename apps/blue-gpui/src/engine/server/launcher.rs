@@ -213,9 +213,9 @@ pub(super) struct Handle {
     for_play: Option<Option<Arc<Recall>>>,
     /// Why this session started without its clips, when scripts are why.
     left_out: Option<String>,
-    /// The kinds of permission (JavaScript, Java, Clojure libraries) that
+    /// The kinds of permission (JavaScript, Java, External, Clojure libraries) that
     /// starting this session runs.
-    runs: [bool; 3],
+    runs: [bool; 4],
     /// Set once they have run.
     ran: Arc<AtomicBool>,
     /// Background single-clip preparation worker for this session.
@@ -852,20 +852,33 @@ impl Player {
         }
     }
 
-    /// End a session that is still running scripts of a kind that has just
-    /// been taken back.
-    pub(crate) fn end_revoked(&mut self, revoked: [bool; 3]) -> bool {
-        let uses = (self.server.as_ref())
+    /// End a session or pending preparation that is still running scripts of a
+    /// kind that has just been taken back.
+    pub(crate) fn end_revoked(&mut self, revoked: [bool; 4]) -> bool {
+        let pending_uses = self.pending.is_some()
+            && crate::script_permission::overlaps_revoked(self.pending_runs, revoked);
+        let launcher_uses = (self.server.as_ref())
             .and_then(|run| run.launcher.as_ref())
             .is_some_and(|handle| {
                 !handle.ran.load(Ordering::Acquire)
-                    && (revoked.iter().zip(handle.runs)).any(|(&gone, runs)| gone && runs)
+                    && crate::script_permission::overlaps_revoked(handle.runs, revoked)
             });
+        let mut apply_uses = false;
+        self.machine_apply_cancels.retain(|(_, cancel, runs)| {
+            if crate::script_permission::overlaps_revoked(*runs, revoked) {
+                cancel.store(true, Ordering::Release);
+                apply_uses = true;
+                false
+            } else {
+                true
+            }
+        });
+        let uses = pending_uses || launcher_uses;
         if uses {
             self.stop();
             self.fail(crate::script_permission::REVOKED.into());
         }
-        uses
+        uses || apply_uses
     }
 
     pub(crate) fn clips_active(&self) -> bool {
@@ -1019,6 +1032,7 @@ impl Startup {
         handle.runs = [
             needs.javascript.is_some() && self.host.javascript,
             needs.java.is_some() && self.host.java.is_some(),
+            needs.external.is_some() && self.host.external,
             needs.clojure.is_some()
                 && self
                     .host
@@ -1590,7 +1604,7 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             park_after_request: false,
             for_play: None,
             left_out: None,
-            runs: [false; 3],
+            runs: [false; 4],
             ran: Arc::default(),
             refresher: None,
             last_clip_notice: None,

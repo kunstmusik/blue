@@ -135,8 +135,8 @@ pub struct ProjectEditor {
     /// The last command repaired media in place.
     media_repaired: bool,
     /// How often the user has taken each script permission back
-    /// (JavaScript, Java, Clojure libraries).
-    revocations: [u32; 3],
+    /// (JavaScript, Java, External, Clojure libraries).
+    revocations: [u32; 4],
 }
 
 impl ProjectEditor {
@@ -163,7 +163,7 @@ impl ProjectEditor {
             revision: 0,
             opcode_revision: 0,
             media_repaired: false,
-            revocations: [0; 3],
+            revocations: [0; 4],
         }
     }
 
@@ -345,7 +345,7 @@ impl ProjectEditor {
 
     pub(crate) fn revoke_clojure_libraries(&mut self) {
         self.withdraw_clojure_libraries();
-        self.revocations[2] += 1;
+        self.revocations[crate::script_permission::CLOJURE_LIBRARIES_REVOCATION] += 1;
     }
 
     pub(crate) fn can_run(&self, kind: ScriptKind) -> bool {
@@ -377,7 +377,7 @@ impl ProjectEditor {
         std::mem::take(&mut self.media_repaired)
     }
 
-    pub(crate) fn revocations(&self) -> [u32; 3] {
+    pub(crate) fn revocations(&self) -> [u32; 4] {
         self.revocations
     }
 
@@ -394,9 +394,13 @@ impl ProjectEditor {
         Some(&on_disk[kind as usize])
     }
 
-    pub(crate) fn set_on_disk(&mut self, fingerprints: [String; 2]) {
+    pub(crate) fn set_on_disk(&mut self, fingerprints: [String; 3]) {
         self.session.on_disk = Some(fingerprints);
-        self.session.changed = [false; 2];
+        self.session.changed = [false; 3];
+    }
+
+    pub(crate) fn external_grant_fingerprint(&self) -> Option<&str> {
+        self.session.external_grant_fingerprint()
     }
 
     pub(crate) fn clojure_libraries_on_disk(&self) -> Option<&str> {

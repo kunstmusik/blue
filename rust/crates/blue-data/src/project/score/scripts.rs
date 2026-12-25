@@ -100,6 +100,21 @@ pub(in crate::project) fn object_scripts(object: &Object, visit: &mut Visit<'_>)
             },
             code,
         }),
+        Content::External { command, text, .. }
+            if !command.trim().is_empty() || !text.trim().is_empty() =>
+        {
+            for (place, code) in [
+                ("external", text.as_str()),
+                ("commandLine", command.as_str()),
+            ] {
+                visit(StoredScript {
+                    language: "external",
+                    place,
+                    name: owner.clone(),
+                    code,
+                });
+            }
+        }
         // Code is kept while the Machine plays its note text instead.
         Content::Machine(machine) => {
             if let Some((language, code, command)) = machine.stored_script() {

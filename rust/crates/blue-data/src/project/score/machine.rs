@@ -187,14 +187,15 @@ impl Machine {
             "PYTHON" => "python",
             "CLOJURE" => "clojure",
             "JAVASCRIPT" => "javascript",
+            "EXTERNAL" => "external",
             _ => return None,
         };
         // Widget values are written into the script before it runs.
-        Some((
-            language,
-            self.template.expand_score(&self.code),
-            &self.command,
-        ))
+        let expanded = self.template.expand_score(&self.code);
+        if language == "external" && self.command.trim().is_empty() && expanded.trim().is_empty() {
+            return None;
+        }
+        Some((language, expanded, &self.command))
     }
 
     pub(super) fn test_language(&self) -> Option<&'static str> {
@@ -205,6 +206,7 @@ impl Machine {
             "PYTHON" => Some("python"),
             "CLOJURE" => Some("clojure"),
             "JAVASCRIPT" => Some("javascript"),
+            "EXTERNAL" => Some("external"),
             _ => None,
         }
     }
@@ -215,6 +217,13 @@ impl Machine {
         duration: f64,
     ) -> std::result::Result<String, crate::project::CompileError> {
         if self.scripted {
+            let expanded = self.template.expand_score(&self.code);
+            if self.language == "EXTERNAL"
+                && self.command.trim().is_empty()
+                && expanded.trim().is_empty()
+            {
+                return Ok(String::new());
+            }
             if host.callback.is_none() {
                 return Err(crate::project::CompileError::new(
                     "/blueData/score/soundObject/scoreGeneration",
@@ -225,7 +234,7 @@ impl Machine {
                 "/blueData/score/soundObject/scoreGeneration",
                 &self.language.to_ascii_lowercase(),
                 "score",
-                &self.template.expand_score(&self.code),
+                &expanded,
                 duration,
                 Some(&self.command),
             );

@@ -5,6 +5,7 @@ mod blue_live;
 pub mod code_repository;
 mod console_bindings;
 pub mod engine;
+mod external;
 pub mod file_manager;
 mod java;
 #[cfg(feature = "javascript")]
@@ -27,6 +28,7 @@ use blue_data::project::{
 };
 pub use blue_live::{BlueLiveWorker, prepare_blue_live_trigger};
 pub use console_bindings::ConsoleBindings;
+pub use external::{EXTERNAL_DISABLED, run_external_score_command, test_external_score_object};
 pub use java::{
     CLOJURE_DEPENDENCIES_DISABLED, ConsoleEvaluation, ConsoleLanguage, JAVA_DISABLED, JavaConfig,
     JavaConsole, find_java, test_python_instrument, test_score_object,
@@ -98,6 +100,11 @@ pub fn script_fingerprint(source: &[u8]) -> String {
 pub struct Options {
     pub java: Option<JavaConfig>,
     pub javascript: bool,
+    pub external: bool,
+    /// Optional timeout override for external score commands.
+    /// `None` or `Some(Duration::ZERO)` uses the 30-second default.
+    pub external_timeout: Option<Duration>,
+    pub project_dir: Option<PathBuf>,
     pub audio_root: Option<PathBuf>,
     pub timeout: Duration,
     pub cancelled: Arc<AtomicBool>,
@@ -108,6 +115,9 @@ impl Default for Options {
         Self {
             java: None,
             javascript: false,
+            external: false,
+            external_timeout: None,
+            project_dir: None,
             audio_root: None,
             timeout: MAX_TIME,
             cancelled: Arc::default(),
@@ -195,6 +205,7 @@ pub fn prepare_clips(
             ClipHost {
                 javascript: options.javascript && cfg!(feature = "javascript"),
                 java,
+                external: options.external,
                 // Random processors without a seed differ at each launch.
                 seed: Some(RandomState::new().build_hasher().finish()),
                 cancelled: Some(options.cancelled.clone()),
@@ -250,6 +261,14 @@ fn generate<T>(
                 #[cfg(feature = "javascript")]
                 request if matches!(&request, HostRequest::Script { language, .. } if language == "javascript") => {
                     js.resolve(request, options)
+                }
+                HostRequest::Script {
+                    language,
+                    code,
+                    command,
+                    ..
+                } if language == "external" => {
+                    external::resolve(command.as_deref().unwrap_or(""), &code, options)
                 }
                 HostRequest::Audio { path } => media.audio(&path, options),
                 request => java.resolve(doc, request, options.java.as_ref(), &options.cancelled),

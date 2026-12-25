@@ -460,9 +460,18 @@ impl Workbench {
             })
         });
         let jobs = self.player.read(cx).generation.clone();
-        let needs = crate::script_permission::play_needs(&document);
-        let revocations = request.project.read(cx).revocations();
         let selection = request.targets.clone();
+        let needs = document
+            .clone()
+            .into_audition_snapshot(&selection)
+            .map_or_else(
+                |_| document.stored_scripts(),
+                |audition| audition.render_script_needs(false),
+            );
+        let pending_runs = crate::script_permission::runs_flags(&needs, &host);
+        self.player
+            .update(cx, |player, _| player.note_pending_runs(pending_runs));
+        let revocations = request.project.read(cx).revocations();
         host.cancelled = token.clone();
         let worker = cx.background_executor().spawn(async move {
             let doc = document.into_audition_snapshot(&selection)?;

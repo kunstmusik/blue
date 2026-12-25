@@ -304,23 +304,19 @@ impl ProjectProperties {
                     Grant::Once => "Allowed until the project is closed.",
                     Grant::Always => "Always allowed for this project.",
                 };
-                let effect = if kind == ScriptKind::Java {
-                    " Scripts run with your permissions."
-                } else {
-                    ""
+                let effect = match kind {
+                    ScriptKind::Java => " Scripts run with your permissions.",
+                    ScriptKind::External => " Commands run with your permissions.",
+                    ScriptKind::JavaScript => "",
                 };
-                let id: &'static str = if kind == ScriptKind::Java {
-                    "scripts-withdraw-java"
-                } else {
-                    "scripts-withdraw-javascript"
+                let (id, heading): (&'static str, &'static str) = match kind {
+                    ScriptKind::Java => ("scripts-withdraw-java", "Java Access"),
+                    ScriptKind::External => ("scripts-withdraw-external", "External Commands"),
+                    ScriptKind::JavaScript => ("scripts-withdraw-javascript", "JavaScript Access"),
                 };
                 field_row(
                     wide,
-                    if kind == ScriptKind::Java {
-                        "Java Access"
-                    } else {
-                        "JavaScript Access"
-                    },
+                    heading,
                     div()
                         .flex()
                         .flex_wrap()

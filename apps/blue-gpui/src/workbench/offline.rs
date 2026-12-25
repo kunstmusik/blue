@@ -206,6 +206,8 @@ pub(super) struct Job {
     cancel: Cancellation,
     skip_followup: AtomicBool,
     rendering: AtomicBool,
+    /// Bitmask of `[bool; 4]` permission slots exercised by this job.
+    runs_mask: std::sync::atomic::AtomicU8,
     micros: AtomicU64,
     log: Log,
     /// Captured with the render's settings at start.
@@ -221,6 +223,21 @@ pub(super) struct Run {
 }
 
 impl Job {
+    pub(super) fn set_runs(&self, runs: [bool; 4]) {
+        let mut mask = 0u8;
+        for (i, &flag) in runs.iter().enumerate() {
+            if flag {
+                mask |= 1 << i;
+            }
+        }
+        self.runs_mask.store(mask, Ordering::Release);
+    }
+
+    pub(super) fn runs(&self) -> [bool; 4] {
+        let mask = self.runs_mask.load(Ordering::Acquire);
+        [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0]
+    }
+
     pub(super) fn cancel(&self) {
         // A published file can win the publication race while playback or
         // reveal is still pending on the app thread.
@@ -645,6 +662,8 @@ impl Workbench {
         let Some((host, document)) = editor.disk_snapshot() else {
             return;
         };
+        let needs = document.render_script_needs(true);
+        let runs = crate::script_permission::runs_flags(&needs, &host);
         let directory = editor.directory().map(PathBuf::from);
         let (report, gate) = match caller {
             Some(Caller { report, gate }) => (Some(report), Some(gate)),
@@ -661,6 +680,7 @@ impl Workbench {
             open_command,
             ..Job::default()
         });
+        job.set_runs(runs);
         let worker_job = job.clone();
         #[cfg(test)]
         let held = cx.global_mut::<Workers>().before_job.take();
@@ -743,6 +763,10 @@ impl Workbench {
             thread: worker,
         });
         self.offline = Some(job.clone());
+        let before_rev = match &self.playback {
+            Playback::Project(project) => project.read(cx).revocations(),
+            _ => [0; 4],
+        };
         let restore = window.focused(cx);
         let parent = cx.weak_entity();
         let dialog = cx.new(|cx| Status {
@@ -810,6 +834,23 @@ impl Workbench {
                                 let result = result.and_then(|completed| {
                                     parent
                                         .update(cx, |workbench, cx| {
+                                            let revoked = match &workbench.playback {
+                                                Playback::Project(project) => {
+                                                    let now = project.read(cx).revocations();
+                                                    crate::script_permission::overlaps_revoked(
+                                                        job.runs(),
+                                                        crate::script_permission::revoked_diff(
+                                                            before_rev, now,
+                                                        ),
+                                                    )
+                                                }
+                                                _ => false,
+                                            };
+                                            if revoked {
+                                                return Err(
+                                                    crate::script_permission::REVOKED.into()
+                                                );
+                                            }
                                             if !Self::owns_window(window, cx)
                                                 || !workbench.offline.as_ref().is_some_and(
                                                     |current| Arc::ptr_eq(current, &job),

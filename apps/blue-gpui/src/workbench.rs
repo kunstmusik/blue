@@ -297,12 +297,13 @@ pub struct Workbench {
     playback: Playback,
     player: Entity<Player>,
     /// The script permissions taken back from the project so far.
-    revocations: [u32; 3],
+    revocations: [u32; 4],
     output: PanelId,
     pub(crate) picking: bool,
     audio_browse: Option<Arc<std::sync::atomic::AtomicBool>>,
     missing_audio_discovery: Option<Arc<std::sync::atomic::AtomicBool>>,
     offline: Option<Arc<offline::Job>>,
+    active_inspection: Option<(Arc<std::sync::atomic::AtomicBool>, [bool; 4])>,
     /// What the last tool edit could not apply to the running pass.
     tool_notice: Option<&'static str>,
     focus: FocusHandle,
@@ -695,22 +696,38 @@ impl Workbench {
             subscriptions.push(cx.observe(project, |this, project, cx| {
                 let now = project.read(cx).revocations();
                 let before = std::mem::replace(&mut this.revocations, now);
+                let mut ended_playback = false;
                 if now != before {
-                    let revoked = [
-                        now[0] != before[0],
-                        now[1] != before[1],
-                        now[2] != before[2],
-                    ];
+                    let revoked = crate::script_permission::revoked_diff(before, now);
                     this.player.update(cx, |player, cx| {
                         if player.end_revoked(revoked) {
+                            ended_playback = true;
                             cx.notify();
                         }
                     });
                     if let Some(live) = this.blue_live.clone() {
                         live.update(cx, |live, cx| live.end_revoked(now, cx));
                     }
+                    if let Some(panel) = this.score_panel() {
+                        panel.score_test.end_revoked(revoked);
+                    }
+                    if let Some(job) = &this.offline
+                        && crate::script_permission::overlaps_revoked(job.runs(), revoked)
+                    {
+                        job.cancel();
+                    }
+                    if let Some((cancel, runs)) = &this.active_inspection
+                        && crate::script_permission::overlaps_revoked(*runs, revoked)
+                    {
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                    }
                 }
                 if let Some(message) = project.update(cx, |p, _| p.script_notice.take()) {
+                    let message = if ended_playback {
+                        format!("{}\n{message}", crate::script_permission::REVOKED)
+                    } else {
+                        message
+                    };
                     this.player
                         .update(cx, |player, cx| player.report_input(message, cx));
                 }
@@ -851,12 +868,13 @@ impl Workbench {
             converter_draft: None,
             playback,
             player,
-            revocations: [0; 3],
+            revocations: [0; 4],
             output,
             picking: false,
             audio_browse: None,
             missing_audio_discovery: None,
             offline: None,
+            active_inspection: None,
             tool_notice: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -1774,6 +1792,9 @@ impl Workbench {
             // Scripts run only as approved now, whatever is edited meanwhile.
             let needs = crate::script_permission::play_needs(&compiled);
             let host = snapshot.host().cloned().unwrap_or_default();
+            let pending_runs = crate::script_permission::runs_flags(&needs, &host);
+            self.player
+                .update(cx, |player, _| player.note_pending_runs(pending_runs));
             let revocations = preview.read(cx).revocations();
             let worker = cx
                 .background_executor()
@@ -1873,13 +1894,36 @@ impl Workbench {
         }) else {
             return;
         };
-        let cancelled = ticket.cancelled();
-        let worker = cx
-            .background_executor()
-            .spawn(async move { snapshot.compile_plan(cancelled) });
+        let needs = document.render_script_needs(false);
+        let default_host = blue_host::Options::default();
+        let runs =
+            crate::script_permission::runs_flags(&needs, snapshot.host().unwrap_or(&default_host));
+        let before_rev = project.read(cx).revocations();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.player.update(cx, |player, _| {
+            player.register_machine_apply_cancel(ticket.request(), cancel.clone(), runs);
+        });
+        let run_cancelled = ticket.cancelled();
+        let compile_cancel = cancel.clone();
+        let worker = cx.background_executor().spawn(async move {
+            if run_cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Compilation cancelled".into());
+            }
+            snapshot.compile_plan(compile_cancel)
+        });
         cx.spawn_in(window, async move |shell, cx| {
             let candidate = worker.await;
             _ = shell.update(cx, |shell, cx| {
+                let now = project.read(cx).revocations();
+                let revoked = crate::script_permission::overlaps_revoked(
+                    runs,
+                    crate::script_permission::revoked_diff(before_rev, now),
+                );
+                let candidate = if revoked {
+                    Err(crate::script_permission::REVOKED.into())
+                } else {
+                    candidate
+                };
                 let document = project.read(cx).history().map(|h| h.document().clone());
                 shell.player.update(cx, |player, cx| {
                     player.finish_machine_apply(ticket, document.as_ref(), candidate);

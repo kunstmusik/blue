@@ -69,8 +69,13 @@ impl Workbench {
             return;
         };
         let scope = editor.playback_scope();
+        let before_rev = editor.revocations();
+        let needs = document.render_script_needs(disk);
+        let runs = crate::script_permission::runs_flags(&needs, &options);
         let cancel = Arc::new(AtomicBool::new(false));
         options.cancelled = cancel.clone();
+        self.active_inspection = Some((cancel.clone(), runs));
+        let owner = cx.weak_entity();
         let panel = cx.new(|cx: &mut Context<Inspection>| {
             let task = cx.background_executor().spawn(async move {
                 blue_host::compile_observed(&document, disk, &options)
@@ -82,6 +87,27 @@ impl Workbench {
                 let result = task.await;
                 let _ = cx.update(|window, cx| {
                     let _ = view.update(cx, |this, cx| {
+                        let _ = owner.update(cx, |workbench, _| {
+                            if workbench
+                                .active_inspection
+                                .as_ref()
+                                .is_some_and(|(active, _)| Arc::ptr_eq(active, &this.cancel))
+                            {
+                                workbench.active_inspection = None;
+                            }
+                        });
+                        let revoked = project.upgrade().is_some_and(|p| {
+                            let now = p.read(cx).revocations();
+                            crate::script_permission::overlaps_revoked(
+                                runs,
+                                crate::script_permission::revoked_diff(before_rev, now),
+                            )
+                        });
+                        if revoked {
+                            this.result = Some(Err(crate::script_permission::REVOKED.into()));
+                            cx.notify();
+                            return;
+                        }
                         if this.cancel.load(Ordering::Acquire) {
                             return;
                         }
@@ -111,10 +137,12 @@ impl Workbench {
                 result: None,
             }
         });
+        let close_owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, _| {
             let size = window.viewport_size();
             let cancel = cancel.clone();
             let panel = panel.clone();
+            let close_owner = close_owner.clone();
             dialog
                 .title("Generated CSD")
                 .centered()
@@ -131,7 +159,18 @@ impl Workbench {
                 .bg(rgb(palette::CODE_BACKGROUND))
                 .border_color(rgb(palette::SURFACE_EDGE))
                 .on_ok(|_, _, _| false)
-                .on_close(move |_, _, _| cancel.store(true, Ordering::Release))
+                .on_close(move |_, _, cx| {
+                    cancel.store(true, Ordering::Release);
+                    let _ = close_owner.update(cx, |workbench, _| {
+                        if workbench
+                            .active_inspection
+                            .as_ref()
+                            .is_some_and(|(active, _)| Arc::ptr_eq(active, &cancel))
+                        {
+                            workbench.active_inspection = None;
+                        }
+                    });
+                })
                 .content(move |content, _, _| content.p_0().min_h_0().child(panel.clone()))
         });
     }
@@ -235,5 +274,55 @@ mod tests {
             view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
             assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
         }
+    }
+
+    #[gpui::test]
+    fn revoking_external_cancels_active_inspection(cx: &mut TestAppContext) {
+        let xml = SINE.replace("GenericScore", "External").replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<commandLine>cat $infile</commandLine><text>i1 0 1 440</text>",
+        );
+        let (_dir, shell, mut view) = open_score(cx, &xml, true);
+        let project = view.read(|cx| shell.read(cx).script_project().unwrap());
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let apply_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let unrelated_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let player = view.read(|cx| shell.read(cx).script_player());
+        view.update(|_, cx| {
+            shell.update(cx, |workbench, _| {
+                workbench.active_inspection = Some((cancel.clone(), [false, false, true, false]));
+            });
+            player.update(cx, |player, _| {
+                player.register_machine_apply_cancel(
+                    1,
+                    apply_cancel.clone(),
+                    [false, false, true, false],
+                );
+                player.register_machine_apply_cancel(
+                    2,
+                    unrelated_cancel.clone(),
+                    [true, false, false, false],
+                );
+            });
+            project.update(cx, |editor, _| {
+                editor.allow(
+                    blue_data::project::ScriptKind::External,
+                    crate::project::Grant::Once,
+                );
+            });
+            crate::script_permission::revoke(
+                &project,
+                blue_data::project::ScriptKind::External,
+                cx,
+            );
+        });
+        view.run_until_parked();
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(apply_cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!unrelated_cancel.load(std::sync::atomic::Ordering::Acquire));
+        view.update(|_, cx| {
+            player.update(cx, |player, _| player.stop());
+        });
+        assert!(unrelated_cancel.load(std::sync::atomic::Ordering::Acquire));
     }
 }

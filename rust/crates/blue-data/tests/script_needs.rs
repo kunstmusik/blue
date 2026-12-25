@@ -90,7 +90,7 @@ fn load(xml: &str) -> ProjectDocument {
     document
 }
 
-fn sources(document: &ProjectDocument) -> [Vec<u8>; 2] {
+fn sources(document: &ProjectDocument) -> [Vec<u8>; 3] {
     ScriptKind::ALL.map(|kind| document.script_source(kind))
 }
 
@@ -145,6 +145,7 @@ fn a_render_names_only_what_it_would_run() {
         ScriptNeeds {
             javascript: Some("object \"Melody\"".into()),
             java: None,
+            external: None,
             clojure: None,
         }
     );
@@ -256,4 +257,241 @@ fn script_needs_distinguish_clojure_python_and_javascript() {
     assert!(!only_clojure.is_empty());
     let merged = ScriptNeeds::default().or(only_clojure.clone());
     assert_eq!(merged, only_clojure);
+}
+
+#[test]
+fn external_and_machine_external_needs_sources_and_commands() {
+    use blue_data::project::{HostReply, HostRequest};
+
+    let xml = r##"<blueData version="2.10.1">
+<score>
+  <polyObject type="blue.soundObject.PolyObject">
+    <soundLayer>
+      <soundObject type="blue.soundObject.External"><name>ExtA</name><commandLine>  python3 gen.py $infile  </commandLine><text>i1 0 1</text></soundObject>
+      <soundObject type="blue.soundObject.External"><name>ExtEmpty</name><commandLine>   </commandLine><text>   </text></soundObject>
+      <soundObject type="Machine"><outputMode>SCORE</outputMode><name>MachExt</name>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>T</name><instrumentText/>
+          <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel"><objectName>freq</objectName><label>freq</label></bsbObject></graphicInterface>
+        </instrument>
+        <scoreGeneration mode="SCRIPT" languageType="EXTERNAL"><code>echo &lt;freq&gt;</code><noteText/><commandLine>python3 gen.py $infile</commandLine></scoreGeneration>
+        <comment/></soundObject>
+      <soundObject type="Machine"><outputMode>SCORE</outputMode><name>MachExt2</name>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>T</name><instrumentText/><graphicInterface/></instrument>
+        <scoreGeneration mode="SCRIPT" languageType="EXTERNAL"><code>body</code><noteText/><commandLine>cat $infile</commandLine></scoreGeneration>
+        <comment/></soundObject>
+    </soundLayer>
+  </polyObject>
+  <trackLayerGroup name="G" uniqueId="g"><tracks><track name="T" uniqueId="t"/></tracks></trackLayerGroup>
+</score>
+<soundObjectLibrary>
+  <soundObject type="blue.soundObject.External"><name>LibExt</name><commandLine>awk '{print}'</commandLine><text>lib</text></soundObject>
+</soundObjectLibrary>
+<liveData><liveObjectBins columns="1" rows="1"><bin><liveObject uniqueId="ext-cell"><enabled>true</enabled>
+  <soundObject type="blue.soundObject.External"><name>LiveExt</name><commandLine>sed '' $infile</commandLine><text>i1 0 1</text></soundObject>
+</liveObject></bin></liveObjectBins></liveData>
+<clips version="1" launchQuantization="1 bar" launchMode="triggerFromStart"><scene id="s" name="S" color="#abcdef">
+  <clip id="c" groupId="g" trackId="t" mode="loop">
+    <soundObject type="blue.soundObject.External"><name>ClipExt</name><commandLine>cat $infile</commandLine><text>i1 0 1</text></soundObject>
+  </clip></scene></clips>
+</blueData>"##;
+    let doc = load(xml);
+    let stored = doc.stored_scripts();
+    assert!(stored.external.is_some());
+    assert!(stored.java.is_none());
+    assert!(stored.javascript.is_none());
+
+    let render = doc.render_script_needs(false);
+    assert!(render.external.is_some());
+
+    let live = doc.blue_live_script_needs(&BlueLiveTrigger::Enabled);
+    assert!(live.external.is_some());
+
+    // Unique trimmed command lines in stable order; empty placeholders skipped.
+    assert_eq!(
+        doc.external_commands(),
+        vec![
+            "python3 gen.py $infile",
+            "cat $infile",
+            "awk '{print}'",
+            "sed '' $infile",
+        ]
+    );
+
+    // Changing either commandLine OR text changes only ScriptKind::External source.
+    let base = sources(&doc);
+    let cmd_changed = sources(&load(&xml.replace("cat $infile", "tac $infile")));
+    assert_eq!(cmd_changed[0], base[0]);
+    assert_eq!(cmd_changed[1], base[1]);
+    assert_ne!(cmd_changed[2], base[2]);
+
+    let text_changed = sources(&load(&xml.replace("<text>lib</text>", "<text>lib2</text>")));
+    assert_eq!(text_changed[0], base[0]);
+    assert_eq!(text_changed[1], base[1]);
+    assert_ne!(text_changed[2], base[2]);
+
+    let mach_code_changed = sources(&load(
+        &xml.replace("<code>body</code>", "<code>body2</code>"),
+    ));
+    assert_eq!(mach_code_changed[0], base[0]);
+    assert_eq!(mach_code_changed[1], base[1]);
+    assert_ne!(mach_code_changed[2], base[2]);
+
+    // Host-free Score Object Test refuses both External and Machine(EXTERNAL).
+    let objects = &doc.keyed_score_timeline()[0].layers[0].objects;
+    let ext_id = objects
+        .iter()
+        .find(|o| o.name == "ExtA")
+        .unwrap()
+        .key
+        .to_opaque_id();
+    let mach_id = objects
+        .iter()
+        .find(|o| o.name == "MachExt2")
+        .unwrap()
+        .key
+        .to_opaque_id();
+    assert!(
+        doc.test_score_object(&ext_id)
+            .unwrap_err()
+            .message
+            .contains("External commands are unavailable")
+    );
+    assert!(
+        doc.test_score_object(&mach_id)
+            .unwrap_err()
+            .message
+            .contains("EXTERNAL")
+    );
+
+    // Host-backed External Score Object Test runs External and Machine(EXTERNAL).
+    let mut seen = Vec::new();
+    let out = doc
+        .test_external_score_object_with_host(&ext_id, &mut |req| {
+            if let HostRequest::Script {
+                language,
+                command,
+                code,
+                ..
+            } = req
+            {
+                seen.push((language, command, code));
+            }
+            Ok(HostReply::Text {
+                text: "i1 0 1 440 0.2".into(),
+            })
+        })
+        .unwrap();
+    assert!(
+        out.contains("i1\t0.0\t") && out.contains("\t440\t0.2"),
+        "{out}"
+    );
+    assert_eq!(seen[0].0, "external");
+    assert_eq!(seen[0].1.as_deref(), Some("  python3 gen.py $infile  "));
+    assert_eq!(seen[0].2, "i1 0 1");
+
+    let mach_out = doc
+        .test_external_score_object_with_host(&mach_id, &mut |req| {
+            if let HostRequest::Script {
+                language,
+                command,
+                code,
+                ..
+            } = req
+            {
+                seen.push((language, command, code));
+            }
+            Ok(HostReply::Text {
+                text: "i1 0 2 880 0.1".into(),
+            })
+        })
+        .unwrap();
+    assert!(
+        mach_out.contains("i1\t0.0\t") && mach_out.contains("\t880\t0.1"),
+        "{mach_out}"
+    );
+    assert_eq!(seen[1].0, "external");
+    assert_eq!(seen[1].1.as_deref(), Some("cat $infile"));
+    assert_eq!(seen[1].2, "body");
+}
+
+#[test]
+fn external_clip_needs_and_live_refresh_refusal_without_execution() {
+    use blue_data::project::ClipHost;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let xml = r##"<blueData version="3.0.0">
+  <projectProperties><sampleRate>48000</sampleRate><ksmps>64</ksmps></projectProperties>
+  <arrangement><instrumentAssignment arrangementId="1" isEnabled="true">
+    <instrument type="blue.orchestra.GenericInstrument" enabled="true"><name>S</name><instrumentText>out oscili 0.1, p4</instrumentText></instrument>
+  </instrumentAssignment></arrangement>
+  <score><trackLayerGroup name="G" uniqueId="g"><tracks><track name="T" uniqueId="t"/></tracks></trackLayerGroup></score>
+  <clips version="1" launchQuantization="1 bar" launchMode="triggerFromStart"><scene id="s" name="S" color="#abcdef">
+    <clip id="c" groupId="g" trackId="t" mode="loop">
+      <soundObject type="blue.soundObject.External"><name>ExtClip</name><subjectiveDuration>2</subjectiveDuration><commandLine>cat $infile</commandLine><text>i1 0 1 440</text></soundObject>
+    </clip>
+  </scene></clips>
+</blueData>"##;
+    let doc = load(xml);
+    assert!(doc.clip_script_needs().external.is_some());
+    // Refused when ClipHost.external is false.
+    let err = doc.prepare_clips(false, ClipHost::default()).unwrap_err();
+    assert!(err.message.contains("external"), "{}", err.message);
+    assert!(err.message.contains("Allow scripts"), "{}", err.message);
+
+    // Initial compile works with explicit ClipHost.external = true, and live
+    // refresh refuses the clip WITHOUT invoking any external command.
+    let (prepared, _) = doc
+        .prepare_clips(
+            false,
+            ClipHost {
+                external: true,
+                callback: Some(&mut |_| {
+                    Ok(blue_data::project::HostReply::Text {
+                        text: "i1 0 1 440".into(),
+                    })
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let graph = prepared.compiled_graph.unwrap();
+    let changed_xml = xml.replace("i1 0 1 440", "i1 0 1 880");
+    let mut changed_doc = ProjectDocument::default();
+    assert!(
+        changed_doc
+            .load_xml(&changed_xml, "clips.blue", "refresh")
+            .ok
+    );
+    // Keep same document id by editing isn't needed if we test via prepare_clip_updates_incremental
+    // with empty known_fingerprints on the original doc.
+    let batch = doc
+        .prepare_clip_updates_incremental(
+            &graph,
+            Some(&BTreeSet::from(["c".to_owned()])),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert!(batch.updates.is_empty());
+    assert_eq!(batch.refusals.len(), 1);
+    assert!(batch.refusals[0].reason.contains("external"));
+    assert!(batch.refusals[0].reason.contains("Stop and play again"));
+}
+
+#[test]
+fn empty_machine_external_needs_no_grant_and_returns_empty_score() {
+    let xml = r##"<blueData version="2.10.1">
+<score><polyObject type="blue.soundObject.PolyObject"><soundLayer>
+  <soundObject type="Machine"><outputMode>SCORE</outputMode><name>EmptyMachExt</name><subjectiveDuration>2</subjectiveDuration>
+    <instrument type="blue.orchestra.BlueSynthBuilder"><name>T</name><instrumentText/><graphicInterface/></instrument>
+    <scoreGeneration mode="SCRIPT" languageType="EXTERNAL"><code>   </code><noteText/><commandLine>   </commandLine></scoreGeneration>
+    <comment/></soundObject>
+</soundLayer></polyObject></score></blueData>"##;
+    let doc = load(xml);
+    assert_eq!(doc.stored_scripts(), ScriptNeeds::default());
+    assert_eq!(doc.render_script_needs(false), ScriptNeeds::default());
+    assert!(doc.external_commands().is_empty());
+    // Compiles without a host and produces no notes.
+    let csd = doc.to_csd().unwrap();
+    assert!(!csd.contains("EXTERNAL"), "{csd}");
 }
