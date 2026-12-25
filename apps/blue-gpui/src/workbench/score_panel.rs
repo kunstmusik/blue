@@ -472,7 +472,7 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 13] {
+    ) -> [Subscription; 14] {
         [
             Self::subscribe_main(
                 cx,
@@ -613,6 +613,14 @@ impl Workbench {
                             timeline.retain_transformed_range(request, cx)
                         });
                     }
+                },
+            ),
+            Self::subscribe_main(
+                cx,
+                score,
+                window,
+                |this, _, _: &timeline::SplitWidthChanged, _, cx| {
+                    this.schedule_layout(cx);
                 },
             ),
             Self::observe_main(cx, score, window, |this, _, window, cx| {

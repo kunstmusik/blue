@@ -880,3 +880,131 @@ fn reset_layout_restores_defaults_and_preserves_unsaved_edits_and_history(cx: &m
         assert_eq!(history.undo_label(), undo_label.as_deref());
     });
 }
+
+#[gpui::test]
+fn score_split_width_persists_across_sessions_ignores_cancel_and_resets(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left, point, px, size};
+
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let start =
+        |cx: &mut TestAppContext| cx.update(|cx| storage::install(cx, Some(dir.path().to_owned())));
+    start(cx);
+    let (shell, mut view) = project(cx);
+    view.run_until_parked();
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let width = |view: &mut VisualTestContext, timeline: &Entity<crate::workbench::Timeline>| {
+        view.update(|_, cx| timeline.read(cx).split_width())
+    };
+    let baseline = width(&mut view, &timeline);
+    assert!((baseline - 206.).abs() <= 1.);
+
+    let divider = view.debug_bounds("score-split-divider").unwrap();
+    let start_pos = divider.center();
+    let mods = Modifiers::default();
+
+    // Cancelled drag must not overwrite the persisted width.
+    view.simulate_mouse_move(start_pos, None, mods);
+    view.simulate_mouse_down(start_pos, Left, mods);
+    view.simulate_mouse_move(start_pos + point(px(60.), px(0.)), Left, mods);
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(start_pos + point(px(60.), px(0.)), Left, mods);
+    view.run_until_parked();
+    cx.read(storage::flush);
+    assert!((width(&mut view, &timeline) - baseline).abs() <= 1.);
+    let path = dir.path().join("workbench-project.json");
+    if let Ok(bytes) = std::fs::read(&path) {
+        let persisted_after_cancel: Envelope = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            persisted_after_cancel
+                .layout
+                .and_then(|l| l.score_header_width)
+                .is_none_or(|w| (w - baseline).abs() <= 1.)
+        );
+    }
+
+    // Committed drag persists without dirtying project history.
+    view.simulate_mouse_move(start_pos, None, mods);
+    view.simulate_mouse_down(start_pos, Left, mods);
+    view.simulate_mouse_move(start_pos + point(px(50.), px(0.)), Left, mods);
+    view.simulate_mouse_up(start_pos + point(px(50.), px(0.)), Left, mods);
+    view.run_until_parked();
+    assert!((width(&mut view, &timeline) - (baseline + 50.)).abs() <= 1.);
+
+    // Committed keyboard resize persists on top of the dragged width.
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    let expected = baseline + 58.;
+    assert!((width(&mut view, &timeline) - expected).abs() <= 1.);
+
+    cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        assert!(!p.read(cx).history().unwrap().dirty());
+        storage::flush(cx);
+    });
+    let text = std::fs::read_to_string(dir.path().join("workbench-project.json")).unwrap();
+    assert!(text.contains("score_header_width"), "{text}");
+
+    // Close and reopen in a fresh session reading from disk.
+    view.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    start(cx);
+    let (reopened, mut view) = project(cx);
+    view.run_until_parked();
+    let timeline = cx.read(|cx| reopened.read(cx).timeline.clone().unwrap());
+    assert!((width(&mut view, &timeline) - expected).abs() <= 1.);
+
+    // Narrowing the window clamps display only; committed logical width stays intact.
+    view.simulate_resize(size(px(400.), px(600.)));
+    view.run_until_parked();
+    assert!((width(&mut view, &timeline) - expected).abs() <= 1.);
+
+    // Reset Windows restores the default split width both live and on disk.
+    view.dispatch_action(crate::ResetLayout);
+    view.run_until_parked();
+    assert!((width(&mut view, &timeline) - baseline).abs() <= 1.);
+    cx.read(storage::flush);
+    view.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    start(cx);
+    let (fresh, mut view) = project(cx);
+    view.run_until_parked();
+    let timeline = cx.read(|cx| fresh.read(cx).timeline.clone().unwrap());
+    assert!((width(&mut view, &timeline) - baseline).abs() <= 1.);
+}
+
+#[gpui::test]
+fn invalid_score_header_width_is_rejected_atomically(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (shell, mut view) = project(cx);
+    let before = cx.read(|cx| Layout::capture(shell.read(cx), cx).unwrap());
+
+    for invalid in [0., -12., f32::NAN, 100_000.] {
+        let mut bogus = before.clone();
+        bogus.score_header_width = Some(invalid);
+        assert!(cx.read(|cx| bogus.prepare(shell.read(cx), cx).is_none()));
+    }
+
+    // Legacy JSON without score_header_width still loads and defaults to 206.
+    let mut legacy = serde_json::to_value(&before).unwrap();
+    legacy.as_object_mut().unwrap().remove("score_header_width");
+    let decoded: Layout = serde_json::from_value(legacy).unwrap();
+    assert!(decoded.score_header_width.is_none());
+    let envelope = Envelope {
+        version: VERSION,
+        layout: Some(decoded),
+    };
+    cx.update(|cx| storage::save(cx, "project", serde_json::to_vec(&envelope).unwrap()));
+    view.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    let (reopened, view) = project(cx);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let timeline = reopened.read(cx).timeline.clone().unwrap();
+        assert!((timeline.read(cx).split_width() - 206.).abs() <= 1.);
+    });
+}

@@ -25,6 +25,7 @@ mod placement;
 mod ruler;
 mod selection;
 mod split;
+pub(super) use split::SplitWidthChanged;
 mod structure;
 mod timing;
 mod timing_rows;
@@ -561,6 +562,20 @@ impl Timeline {
             synced_scroll: Rc::default(),
             split: split::Split::new(cx),
         }
+    }
+
+    pub(super) fn split_width(&self) -> f32 {
+        self.split.width()
+    }
+
+    pub(super) fn set_split_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.split.set_width(width);
+        cx.notify();
+    }
+
+    pub(super) fn reset_split_width(&mut self, cx: &mut Context<Self>) {
+        self.split.reset_width();
+        cx.notify();
     }
 
     fn refresh_automation(&mut self, project: &Entity<ProjectEditor>, cx: &mut Context<Self>) {

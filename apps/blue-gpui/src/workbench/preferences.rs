@@ -62,6 +62,8 @@ struct Layout {
     rails: Vec<Return>,
     closed: Vec<Return>,
     windows: Vec<Detached>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    score_header_width: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,6 +99,7 @@ struct Plan {
     rails: Parked,
     closed: Parked,
     windows: Vec<FrameLayout>,
+    score_header_width: Option<f32>,
 }
 
 fn scale(cx: &App) -> f32 {
@@ -190,6 +193,7 @@ impl Layout {
             rails,
             closed: names.save(&closed, scale)?,
             windows,
+            score_header_width: shell.timeline.as_ref().map(|t| t.read(cx).split_width()),
         })
     }
 
@@ -279,11 +283,18 @@ impl Layout {
         {
             return None;
         }
+        if self
+            .score_header_width
+            .is_some_and(|width| !(1.0..=65536.).contains(&width))
+        {
+            return None;
+        }
         Some(Plan {
             docks,
             rails,
             closed,
             windows,
+            score_header_width: self.score_header_width,
         })
     }
 }
@@ -395,6 +406,12 @@ impl Workbench {
             cx.notify();
         });
         self.geometry = None;
+        if let Some(timeline) = &self.timeline {
+            timeline.update(cx, |timeline, cx| match plan.score_header_width {
+                Some(width) => timeline.set_split_width(width, cx),
+                None => timeline.reset_split_width(cx),
+            });
+        }
         self.reflow(window, cx);
         if let Some(id) = self
             .area
@@ -506,6 +523,9 @@ impl Workbench {
         self.preferences.reveal.set(None);
         self.preferences.focus.set(None);
         self.preferences.focus_file = None;
+        if let Some(timeline) = &self.timeline {
+            timeline.update(cx, |timeline, cx| timeline.reset_split_width(cx));
+        }
         self.layout(window, cx);
         if self.preferences.ready {
             // Defaults depend on project contents. Preserve that distinction

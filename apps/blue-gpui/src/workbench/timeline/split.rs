@@ -49,6 +49,10 @@ struct Resize {
     _guards: [Subscription; 3],
 }
 
+pub(in crate::workbench) struct SplitWidthChanged;
+
+impl EventEmitter<SplitWidthChanged> for Timeline {}
+
 pub(super) struct Split {
     measured: Rc<Cell<Option<Frame>>>,
     focus: FocusHandle,
@@ -68,6 +72,20 @@ impl Split {
 
     pub(super) fn header_rem(&self, window: &Window) -> f32 {
         crate::style::rem_value(self.extent(self.frame(window)))
+    }
+
+    pub(super) fn width(&self) -> f32 {
+        self.width
+    }
+
+    pub(super) fn set_width(&mut self, width: f32) {
+        self.resize = None;
+        self.width = width;
+    }
+
+    pub(super) fn reset_width(&mut self) {
+        self.resize = None;
+        self.width = DEFAULT_HEADER;
     }
 
     #[cfg(test)]
@@ -186,6 +204,7 @@ impl Split {
                 let next = frame.limit(extent + delta);
                 if next != extent {
                     this.split.width = next;
+                    cx.emit(SplitWidthChanged);
                     cx.notify();
                 }
             }))
@@ -226,6 +245,7 @@ impl Split {
                             {
                                 if drag.preview != drag.baseline {
                                     this.split.width = drag.preview;
+                                    cx.emit(SplitWidthChanged);
                                 }
                                 cx.stop_propagation();
                                 cx.notify();
