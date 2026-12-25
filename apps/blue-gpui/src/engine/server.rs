@@ -273,14 +273,14 @@ struct Endpoint {
 
 impl Endpoint {
     fn open(runtime: &Runtime, cancelled: &Arc<AtomicBool>, capture: bool) -> Result<Self, String> {
-        #[cfg(test)]
-        if !capture {
-            return Err(
-                "Refusing to open a real audio device in a test without capture_path.".into(),
-            );
-        }
         Self::discover(cfg!(any(target_os = "macos", target_os = "linux")), || {
             let (engine, csound_library) = runtime.resolve()?;
+            #[cfg(test)]
+            if !capture {
+                return Err(
+                    "Refusing to open a real audio device in a test without capture_path.".into(),
+                );
+            }
             let zmq = library()?;
             if !capture {
                 runtime.qualify_output(&engine, csound_library.as_deref(), cancelled)?;
@@ -1485,6 +1485,36 @@ mod tests {
         assert_eq!(
             Endpoint::open(&Runtime::default(), &Arc::default(), true).err(),
             Some(EngineError::UnsupportedPlatform.to_string())
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn endpoint_open_resolves_engine_before_refusing_realtime_audio_in_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = Runtime::capture(crate::engine::runtime::RuntimePreferences {
+            engine: dir.path().join("no-engine").display().to_string(),
+            ..Default::default()
+        });
+        assert!(
+            Endpoint::open(&missing, &Arc::default(), false)
+                .err()
+                .expect("missing engine should fail")
+                .contains("no-engine")
+        );
+
+        let fake_engine = dir.path().join("fake-engine");
+        std::fs::write(&fake_engine, b"").unwrap();
+        let present = Runtime::capture(crate::engine::runtime::RuntimePreferences {
+            engine: fake_engine.display().to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            Endpoint::open(&present, &Arc::default(), false)
+                .err()
+                .expect("realtime audio without capture should be refused")
+                .as_str(),
+            "Refusing to open a real audio device in a test without capture_path."
         );
     }
 

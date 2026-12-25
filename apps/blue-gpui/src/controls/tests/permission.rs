@@ -117,6 +117,20 @@ impl Fixture {
         self.view.run_until_parked();
     }
 
+    fn wait_offline_finished(&mut self) {
+        self.pump("the job did not finish", |view| {
+            view.executor().advance_clock(Duration::from_millis(75));
+            view.run_until_parked();
+            view.update(|_, cx| crate::workbench::offline::idle(cx))
+        });
+    }
+
+    fn dismiss_offline(&mut self) {
+        self.wait_offline_finished();
+        self.click("offline-dismiss");
+        assert!(self.view.debug_bounds("offline-dismiss").is_none());
+    }
+
     fn result(&mut self, stream: TcpStream) -> Value {
         let (status, mut answer) = receive(stream, &mut self.view.cx);
         assert_eq!(status, 200, "{answer}");
@@ -794,9 +808,10 @@ fn a_render_never_replaces_a_file_or_leaves_its_folder(cx: &mut TestAppContext) 
             "{result}"
         );
         // The job's dialog stays until the user closes it.
+        f.wait_offline_finished();
         let call = render(&mut f, "next.wav", "project");
         assert_eq!(f.code(call), "BUSY");
-        f.click("offline-dismiss");
+        f.dismiss_offline();
     }
     assert_eq!(
         std::fs::read_to_string(folder.join("kept.wav")).unwrap(),
@@ -814,7 +829,7 @@ fn a_render_never_replaces_a_file_or_leaves_its_folder(cx: &mut TestAppContext) 
         Some(vec![picked])
     });
     assert_eq!(f.code(call), "OUTPUT_REJECTED");
-    f.click("offline-dismiss");
+    f.dismiss_offline();
 
     let call = render(&mut f, "none.wav", "choose");
     f.pump("no folder picker", |view| view.cx.did_prompt_for_paths());
@@ -885,11 +900,7 @@ fn an_allowed_render_publishes_a_new_file_and_can_be_cancelled(cx: &mut TestAppC
         .unwrap_or_else(|| panic!("{result}"));
     assert!(std::fs::metadata(published).unwrap().len() > 44);
     assert_eq!(result["receipt"], f.receipt());
-    f.pump("the job did not finish", |view| {
-        view.executor().advance_clock(Duration::from_millis(75));
-        view.update(|_, cx| crate::workbench::offline::idle(cx))
-    });
-    f.click("offline-dismiss");
+    f.dismiss_offline();
 
     f.allow(Permission::Render);
     f.view.update(|_, cx| {
