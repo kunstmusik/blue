@@ -112,22 +112,34 @@ fn in_app_bundle(exe: &Path) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
+fn is_bundled_examples_dir(candidate: &Path) -> bool {
+    let dir_ok = fs::symlink_metadata(candidate)
+        .is_ok_and(|meta| !is_symlink_or_reparse_point(&meta) && meta.file_type().is_dir());
+    if !dir_ok {
+        return false;
+    }
+    fs::symlink_metadata(candidate.join(NOTICE_FILE))
+        .is_ok_and(|meta| !is_symlink_or_reparse_point(&meta) && meta.file_type().is_file())
+}
+
+fn bundled_root_from(exe: Option<&Path>, dev_fallback: Option<PathBuf>) -> Option<PathBuf> {
+    let candidates = [
+        exe.and_then(|path| Some(path.parent()?.parent()?.join("Resources").join("examples"))),
+        exe.and_then(|path| Some(path.parent()?.join("examples"))),
+        dev_fallback,
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|candidate| is_bundled_examples_dir(candidate))
+}
+
 pub(crate) fn bundled_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
     let in_bundle = exe.as_deref().is_some_and(in_app_bundle);
     let dev_fallback = (cfg!(debug_assertions) && !in_bundle)
         .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"));
-    let candidates = [
-        exe.as_deref()
-            .and_then(|path| Some(path.parent()?.parent()?.join("Resources").join("examples"))),
-        exe.as_deref()
-            .and_then(|path| Some(path.parent()?.join("examples"))),
-        dev_fallback,
-    ];
-    candidates.into_iter().flatten().find(|candidate| {
-        fs::symlink_metadata(candidate)
-            .is_ok_and(|meta| !is_symlink_or_reparse_point(&meta) && meta.file_type().is_dir())
-    })
+    bundled_root_from(exe.as_deref(), dev_fallback)
 }
 
 pub(crate) fn validate_relative_path(entry: &str) -> Result<PathBuf, String> {
@@ -1573,5 +1585,31 @@ mod tests {
             }
         }
         assert_eq!(loaded_blue, 67);
+    }
+
+    #[test]
+    fn bundled_root_skips_cargo_target_examples_dir_and_uses_dev_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let target_debug = dir.path().join("target").join("debug");
+        let cargo_examples = target_debug.join("examples");
+        fs::create_dir_all(&cargo_examples).unwrap();
+        fs::write(cargo_examples.join("phase104_executor_probe"), b"bin").unwrap();
+        let exe = target_debug.join("blue-gpui");
+
+        let fallback = dir.path().join("repo").join("examples");
+        fs::create_dir_all(&fallback).unwrap();
+        fs::write(fallback.join(NOTICE_FILE), b"notices").unwrap();
+
+        assert_eq!(
+            bundled_root_from(Some(&exe), Some(fallback.clone())),
+            Some(fallback.clone())
+        );
+
+        // When adjacent examples/ actually contains THIRD_PARTY_NOTICES.md, prefer it.
+        fs::write(cargo_examples.join(NOTICE_FILE), b"bundled").unwrap();
+        assert_eq!(
+            bundled_root_from(Some(&exe), Some(fallback)),
+            Some(cargo_examples)
+        );
     }
 }
