@@ -86,10 +86,21 @@ impl Split {
         Self {
             measured: Rc::default(),
             focus: cx.focus_handle().tab_stop(true),
-            width: ARRANGEMENT_WIDTH,
-            height: ARRANGEMENT_HEIGHT,
+            width: crate::window_layout::split(crate::window_layout::SplitKey::OrchestraOuterH, cx)
+                .unwrap_or(ARRANGEMENT_WIDTH),
+            height: crate::window_layout::split(
+                crate::window_layout::SplitKey::OrchestraOuterV,
+                cx,
+            )
+            .unwrap_or(ARRANGEMENT_HEIGHT),
             resize: None,
         }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.resize = None;
+        self.width = ARRANGEMENT_WIDTH;
+        self.height = ARRANGEMENT_HEIGHT;
     }
 
     pub(super) fn editor_width(&self, window: &Window) -> f32 {
@@ -129,12 +140,15 @@ impl Split {
             .map_or_else(|| frame.limit(committed), |resize| resize.preview)
     }
 
-    fn commit(&mut self, frame: Frame, extent: f32) {
-        if frame.stacked() {
+    fn commit(&mut self, frame: Frame, extent: f32, cx: &mut App) {
+        let key = if frame.stacked() {
             self.height = extent;
+            crate::window_layout::SplitKey::OrchestraOuterV
         } else {
             self.width = extent;
-        }
+            crate::window_layout::SplitKey::OrchestraOuterH
+        };
+        crate::window_layout::save_split(key, Some(extent), cx);
     }
 
     pub(super) fn element(
@@ -229,11 +243,7 @@ impl Split {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let frame = this.split.frame(window);
-                let step = if event.keystroke.modifiers.shift {
-                    32.
-                } else {
-                    8.
-                };
+                let step = crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
                 let delta = match (frame.stacked(), event.keystroke.key.as_str()) {
                     (false, "left") | (true, "up") => -step,
                     (false, "right") | (true, "down") => step,
@@ -246,7 +256,7 @@ impl Split {
                 let extent = this.split.extent(frame);
                 let next = frame.limit(extent + delta);
                 if next != extent {
-                    this.split.commit(frame, next);
+                    this.split.commit(frame, next, cx);
                     cx.notify();
                 }
             }))
@@ -286,7 +296,7 @@ impl Split {
                                 && let Some(drag) = this.split.resize.take()
                             {
                                 if drag.preview != drag.baseline {
-                                    this.split.commit(drag.frame, drag.preview);
+                                    this.split.commit(drag.frame, drag.preview, cx);
                                 }
                                 cx.stop_propagation();
                                 cx.notify();

@@ -86,19 +86,26 @@ pub(crate) fn show(cx: &mut App) {
         .and_then(|handle| handle.update(cx, |_, window, cx| window.display(cx)).ok())
         .flatten()
         .map(|display| display.id());
+    let saved = crate::window_layout::window_entry(crate::window_layout::WindowKey::Settings, cx);
+    let (window_bounds, display_id) = crate::window_layout::bounds::restore_window_bounds(
+        saved.as_ref(),
+        crate::window_layout::bounds::DEFAULT_SETTINGS_SIZE,
+        crate::window_layout::bounds::MIN_SETTINGS_SIZE,
+        display,
+        cx,
+    );
     cx.set_global(SettingsWindow(None));
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Settings".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            display,
-            size(px(800.), px(600.)),
-            cx,
-        ))),
-        display_id: display,
-        window_min_size: Some(size(px(440.), px(320.))),
+        window_bounds: Some(window_bounds),
+        display_id,
+        window_min_size: Some(size(
+            px(crate::window_layout::bounds::MIN_SETTINGS_SIZE[0]),
+            px(crate::window_layout::bounds::MIN_SETTINGS_SIZE[1]),
+        )),
         is_minimizable: false,
         ..Default::default()
     };
@@ -229,6 +236,7 @@ struct Settings {
     controls: ControlFields,
     error: Option<String>,
     close_prompt: bool,
+    layout_tracker: crate::window_layout::TopLevelTracker,
     _inputs: Vec<Subscription>,
 }
 
@@ -298,6 +306,14 @@ impl Settings {
         } else {
             Section::default()
         };
+        let layout_tracker = crate::window_layout::TopLevelTracker::new(
+            crate::window_layout::WindowKey::Settings,
+            crate::window_layout::bounds::DEFAULT_SETTINGS_SIZE,
+            crate::window_layout::bounds::MIN_SETTINGS_SIZE,
+            window,
+            cx,
+        );
+        inputs.extend(crate::observe_top_level_window!(window, cx, layout_tracker));
         Self {
             section,
             java_helper,
@@ -320,6 +336,7 @@ impl Settings {
             saved,
             error: None,
             close_prompt: false,
+            layout_tracker,
             _inputs: inputs,
         }
     }

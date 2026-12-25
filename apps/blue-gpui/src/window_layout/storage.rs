@@ -1,0 +1,303 @@
+//! Durable storage for `window-layout.json` (`version: 1`) using atomic
+//! replacement, bounded regular-file reads, coalesced background writes,
+//! quit flush, and monotonic revision tracking.
+use super::{FILENAME, Snapshot, parse_snapshot};
+use crate::atomic_file;
+use gpui_kit::{App, Global};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
+    thread::{self, JoinHandle},
+};
+
+const MAX_FILE_BYTES: usize = 256 * 1024;
+
+#[derive(Default)]
+struct State {
+    snapshot: Snapshot,
+    revision: u64,
+    writer: Option<Writer>,
+}
+
+impl Global for State {}
+
+pub(crate) fn install(cx: &mut App, directory: Option<PathBuf>) {
+    if cx.has_global::<State>() {
+        if let Some(worker) = stop(cx) {
+            join(worker);
+        }
+    } else {
+        cx.on_app_quit(|cx| {
+            let worker = stop(cx);
+            let executor = cx.background_executor().clone();
+            async move {
+                if let Some(worker) = worker {
+                    executor.spawn(async move { join(worker) }).await;
+                }
+            }
+        })
+        .detach();
+    }
+
+    let state = if let Some(directory) = directory {
+        let path = directory.join(FILENAME);
+        let snapshot = match read(&path) {
+            Ok(bytes) => parse_snapshot(&bytes).unwrap_or_else(|| {
+                eprintln!(
+                    "Ignoring unreadable or incompatible window layout from {}",
+                    path.display()
+                );
+                Snapshot::default()
+            }),
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("Cannot read window layout from {}: {error}", path.display());
+                }
+                Snapshot::default()
+            }
+        };
+        let writer = Writer::start(directory)
+            .inspect_err(|error| eprintln!("Cannot start window layout writer: {error}"))
+            .ok();
+        State {
+            snapshot,
+            revision: 0,
+            writer,
+        }
+    } else {
+        State::default()
+    };
+    cx.set_global(state);
+}
+
+pub(crate) fn enabled(cx: &App) -> bool {
+    cx.has_global::<State>()
+}
+
+pub(crate) fn revision(cx: &App) -> u64 {
+    cx.try_global::<State>().map_or(0, |s| s.revision)
+}
+
+pub(crate) fn snapshot(cx: &App) -> Option<Snapshot> {
+    Some(cx.try_global::<State>()?.snapshot.clone())
+}
+
+/// Mutate the snapshot if `expected_revision` matches (or is `None`),
+/// increment the revision counter, and queue an atomic background write.
+pub(crate) fn update(
+    expected_revision: Option<u64>,
+    cx: &mut App,
+    mutate: impl FnOnce(&mut Snapshot),
+) -> Option<u64> {
+    if !enabled(cx) {
+        return None;
+    }
+    let state = cx.global_mut::<State>();
+    if let Some(expected) = expected_revision
+        && state.revision != expected
+    {
+        return None;
+    }
+    let mut next = state.snapshot.clone();
+    mutate(&mut next);
+    if next == state.snapshot {
+        return Some(state.revision);
+    }
+    let Ok(bytes) = serde_json::to_vec(&next) else {
+        return None;
+    };
+    if bytes.len() > MAX_FILE_BYTES {
+        eprintln!("Cannot save {FILENAME}: window layout exceeds {MAX_FILE_BYTES} bytes");
+        return None;
+    }
+    let data: Arc<[u8]> = Arc::from(bytes);
+    if let Some(writer) = &state.writer {
+        writer.queue.save(data);
+    }
+    state.snapshot = next;
+    state.revision += 1;
+    Some(state.revision)
+}
+
+pub(crate) fn reset(cx: &mut App) {
+    if !enabled(cx) {
+        return;
+    }
+    let state = cx.global_mut::<State>();
+    // Reset in a Source or Preview window leaves the legacy project file intact.
+    let next = Snapshot {
+        legacy_score_consumed: true,
+        ..Snapshot::default()
+    };
+    if let Ok(bytes) = serde_json::to_vec(&next) {
+        let data: Arc<[u8]> = Arc::from(bytes);
+        if let Some(writer) = &state.writer {
+            writer.queue.save(data);
+        }
+    }
+    state.snapshot = next;
+    state.revision += 1;
+}
+
+#[cfg(test)]
+pub(crate) fn flush(cx: &App) {
+    if let Some(writer) = cx.try_global::<State>().and_then(|s| s.writer.as_ref()) {
+        writer.queue.flush();
+    }
+}
+
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular layout file",
+        ));
+    }
+    if metadata.len() > MAX_FILE_BYTES as u64 {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "window layout exceeds the byte limit",
+    )
+}
+
+fn replace(directory: &Path, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    let path = directory.join(FILENAME);
+    atomic_file::stage(&path, |file| file.write_all(bytes))?.persist(path)?;
+    Ok(())
+}
+
+fn stop(cx: &mut App) -> Option<JoinHandle<()>> {
+    cx.global_mut::<State>().writer.take()?.stop()
+}
+
+fn join(worker: JoinHandle<()>) {
+    if worker.join().is_err() {
+        eprintln!("Window layout writer stopped unexpectedly");
+    }
+}
+
+#[derive(Default)]
+struct Queue {
+    state: Mutex<Pending>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct Pending {
+    bytes: Option<Arc<[u8]>>,
+    closed: bool,
+    #[cfg(test)]
+    writing: bool,
+}
+
+impl Queue {
+    fn wait_while(
+        &self,
+        predicate: impl FnMut(&mut Pending) -> bool,
+    ) -> LockResult<MutexGuard<'_, Pending>> {
+        self.ready.wait_while(self.state.lock()?, predicate)
+    }
+
+    fn save(&self, bytes: Arc<[u8]>) {
+        if let Ok(mut pending) = self.state.lock()
+            && !pending.closed
+        {
+            pending.bytes = Some(bytes);
+        }
+        self.ready.notify_all();
+    }
+
+    fn close(&self) {
+        if let Ok(mut pending) = self.state.lock() {
+            pending.closed = true;
+        }
+        self.ready.notify_all();
+    }
+
+    #[cfg(test)]
+    fn flush(&self) {
+        drop(self.wait_while(|pending| pending.writing || pending.bytes.is_some()));
+    }
+}
+
+struct Writer {
+    queue: Arc<Queue>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(directory: PathBuf) -> io::Result<Self> {
+        let queue = Arc::new(Queue::default());
+        let pending = queue.clone();
+        let thread = thread::Builder::new()
+            .name("window-layout".into())
+            .spawn(move || {
+                run(&pending, |bytes| {
+                    if let Err(error) = replace(&directory, bytes) {
+                        let path = directory.join(FILENAME);
+                        eprintln!("Cannot save window layout to {}: {error}", path.display());
+                    }
+                });
+            })?;
+        Ok(Self {
+            queue,
+            thread: Some(thread),
+        })
+    }
+
+    fn stop(&mut self) -> Option<JoinHandle<()>> {
+        let thread = self.thread.take()?;
+        self.queue.close();
+        Some(thread)
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        drop(self.stop());
+    }
+}
+
+fn run(queue: &Queue, mut write: impl FnMut(&[u8])) {
+    loop {
+        let Ok(mut pending) =
+            queue.wait_while(|pending| !pending.closed && pending.bytes.is_none())
+        else {
+            eprintln!("Window layout writer stopped: layout queue poisoned");
+            return;
+        };
+        let Some(bytes) = pending.bytes.take() else {
+            return;
+        };
+        #[cfg(test)]
+        {
+            pending.writing = true;
+        }
+        drop(pending);
+        write(&bytes);
+        #[cfg(test)]
+        {
+            if let Ok(mut pending) = queue.state.lock() {
+                pending.writing = false;
+            }
+            queue.ready.notify_all();
+        }
+    }
+}

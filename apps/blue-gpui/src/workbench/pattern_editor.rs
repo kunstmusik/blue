@@ -2,6 +2,7 @@
 //! Project history owns the data. The view holds row selection, text drafts and a paint preview.
 mod dimensions;
 mod grid;
+mod split;
 mod text;
 
 pub(crate) use text::PatternTextRequest;
@@ -35,6 +36,7 @@ pub(crate) struct PatternEditor {
     viewport: Rc<Cell<Option<GridSpace>>>,
     focus: FocusHandle,
     gesture: Option<Paint>,
+    splits: split::Splits,
     text: text::TextFields,
     dimensions: Option<[dimensions::DimensionInput; 2]>,
     inspector_pending: bool,
@@ -99,6 +101,7 @@ impl PatternEditor {
             viewport: Default::default(),
             focus: cx.focus_handle(),
             gesture: None,
+            splits: split::Splits::new(cx),
             text: text::TextFields::default(),
             dimensions: None,
             inspector_pending: false,
@@ -112,6 +115,7 @@ impl PatternEditor {
         if self.host != host {
             self.host = host;
             self.viewport.set(None);
+            self.splits.clear_frames();
             self.invalidate_text_requests();
             self.cancel(cx);
             cx.notify();
@@ -202,10 +206,16 @@ impl PatternEditor {
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         let active = self.gesture.take().is_some();
-        if active {
+        let split = self.splits.cancel();
+        if active || split {
             cx.notify();
         }
-        active
+        active || split
+    }
+
+    pub(in crate::workbench) fn reset_splits(&mut self, cx: &mut Context<Self>) {
+        self.splits.reset();
+        cx.notify();
     }
 
     fn valid_binding(&self, binding: &PatternBinding, cx: &App) -> bool {
@@ -721,79 +731,62 @@ impl Render for PatternEditor {
         };
         let space = self.space(binding, window.rem_size());
         let pressed = binding.clone();
+        let row_labels = div()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .border_r_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .child(Self::row_header())
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "pattern-rows-{}-{}",
+                        binding.grid.id, binding.revision
+                    )))
+                    .relative()
+                    .overflow_hidden()
+                    .flex_1()
+                    .children(space.rows().map(|row| self.row(binding, row, space, cx))),
+            )
+            .child(self.row_controls(binding, cx));
+        let grid_area = div()
+            .flex()
+            .flex_col()
+            .h_full()
+            .overflow_hidden()
+            .pl(unit(4.))
+            .child(Self::beat_header(binding, space))
+            .child(
+                div()
+                    .id("pattern-grid")
+                    .debug_selector(|| "pattern-grid".into())
+                    .track_focus(&self.focus)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .when(self.editable, |el| el.cursor_pointer())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, event, window, cx| {
+                            s.begin_paint(pressed.clone(), event, window, cx)
+                        }),
+                    )
+                    .child(self.canvas(binding.clone(), cx)),
+            )
+            .child(div().flex_none().h(unit(ROW_CONTROLS_HEIGHT)));
+        let top = self
+            .splits
+            .score_container(row_labels, grid_area, window, cx);
+        let bottom = self.score_fields(window, cx);
         // Clipping the entire grid at high zoom would make the last rows
         // unreachable. Scroll the outer editor once the pane gets this small.
         let content = root
             .min_h(unit(181.))
             .min_w(unit(270.))
             .child(self.dimension_controls(binding, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .on_scroll(cx.listener(Self::scroll))
-                    .child(
-                        div()
-                            .w(relative(0.25))
-                            .min_w(unit(84.))
-                            .max_w(unit(200.))
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .border_r_1()
-                            .border_color(rgb(palette::SURFACE_EDGE))
-                            .child(Self::row_header())
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "pattern-rows-{}-{}",
-                                        binding.grid.id, binding.revision
-                                    )))
-                                    .relative()
-                                    .overflow_hidden()
-                                    .flex_1()
-                                    .children(
-                                        space.rows().map(|row| self.row(binding, row, space, cx)),
-                                    ),
-                            )
-                            .child(self.row_controls(binding, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .pl(unit(12.))
-                            .child(Self::beat_header(binding, space))
-                            .child(
-                                div()
-                                    .id("pattern-grid")
-                                    .debug_selector(|| "pattern-grid".into())
-                                    .track_focus(&self.focus)
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_hidden()
-                                    .when(self.editable, |el| el.cursor_pointer())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, event, window, cx| {
-                                            s.begin_paint(pressed.clone(), event, window, cx)
-                                        }),
-                                    )
-                                    .child(self.canvas(binding.clone(), cx)),
-                            )
-                            .child(div().flex_none().h(unit(ROW_CONTROLS_HEIGHT))),
-                    ),
-            )
-            // Leave room for four complete steps in the default dock.
-            .child(div().flex_none().h(unit(10.)).bg(rgb(palette::SIDEBAR)))
-            .child(self.score_fields(window, cx));
+            .child(self.splits.layers_container(top, bottom, window, cx));
         div().size_full().overflow_hidden().child(
             div()
                 .id(SharedString::from(format!(

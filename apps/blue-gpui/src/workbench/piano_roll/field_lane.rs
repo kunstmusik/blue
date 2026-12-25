@@ -16,20 +16,31 @@ pub(super) struct LaneFrame {
 pub(super) struct FieldLane {
     field: Option<usize>,
     height: f32,
+    split_focus: FocusHandle,
     limit: Cell<Option<f32>>,
     measured: Rc<Cell<Option<LaneFrame>>>,
     resize: Option<LaneResize>,
 }
 
-impl Default for FieldLane {
-    fn default() -> Self {
+impl FieldLane {
+    pub(super) fn new(cx: &mut App) -> Self {
         Self {
             field: None,
-            height: MIN_LANE,
+            height: crate::window_layout::split(
+                crate::window_layout::SplitKey::PianoRollFieldEditor,
+                cx,
+            )
+            .unwrap_or(MIN_LANE),
+            split_focus: cx.focus_handle().tab_stop(true),
             limit: Cell::new(None),
             measured: Rc::default(),
             resize: None,
         }
+    }
+
+    pub(super) fn reset_height(&mut self) {
+        self.resize = None;
+        self.height = MIN_LANE;
     }
 }
 
@@ -384,10 +395,12 @@ impl PianoRollEditor {
         };
         let rem = window.rem_size();
         let height = lane.bounds.size.height.as_f32() / scale(rem);
-        window.focus(&self.focus, cx);
-        if !self.valid_target(&binding, false, window, cx) {
+        let focus = self.field_lane.split_focus.clone();
+        window.focus(&focus, cx);
+        if !window.is_window_active() || !self.current_binding(&binding, cx) {
             return;
         }
+        let guards = self.gesture_guards(&focus, window, cx);
         self.field_lane.resize = Some(LaneResize {
             binding,
             frame,
@@ -395,7 +408,7 @@ impl PianoRollEditor {
             start: event.position.y,
             height,
             next: height,
-            _guards: self.edit_guards(window, cx),
+            _guards: guards,
         });
         window.prevent_default();
         cx.stop_propagation();
@@ -424,8 +437,16 @@ impl PianoRollEditor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(next) = self.split_height(event.position.y, window, cx) {
+        let baseline = self.field_lane.resize.as_ref().map(|d| d.height);
+        if let Some(next) = self.split_height(event.position.y, window, cx)
+            && baseline != Some(next)
+        {
             self.field_lane.height = next;
+            crate::window_layout::save_split(
+                crate::window_layout::SplitKey::PianoRollFieldEditor,
+                Some(next),
+                cx,
+            );
         }
         self.field_lane.cancel_split();
         cx.notify();
@@ -435,11 +456,37 @@ impl PianoRollEditor {
     fn split_height(&self, y: Pixels, window: &Window, cx: &App) -> Option<f32> {
         let drag = self.field_lane.resize.as_ref()?;
         let max = self.field_lane.limit.get()?;
-        (window.rem_size() == drag.rem
+        (self.field_lane.split_focus.is_focused(window)
+            && window.is_window_active()
+            && self.current_binding(&drag.binding, cx)
+            && window.rem_size() == drag.rem
             && cx.theme().font_size == drag.rem
-            && self.frame(window, cx).as_ref() == Some(&drag.frame)
-            && self.valid_target(&drag.binding, false, window, cx))
+            && self.frame(window, cx).as_ref() == Some(&drag.frame))
         .then(|| (drag.height + (drag.start - y).as_f32() / scale(drag.rem)).clamp(MIN_LANE, max))
+    }
+
+    fn step_lane_split(&mut self, delta: f32, window: &Window, cx: &mut Context<Self>) {
+        let Some(max) = self.field_lane.limit.get() else {
+            return;
+        };
+        let Some(binding) = self.binding.clone() else {
+            return;
+        };
+        if !window.is_window_active() || !self.current_binding(&binding, cx) {
+            return;
+        }
+        self.field_lane.cancel_split();
+        let current = self.field_lane.height.clamp(MIN_LANE, max);
+        let next = (current + delta).clamp(MIN_LANE, max);
+        if next != current {
+            self.field_lane.height = next;
+            crate::window_layout::save_split(
+                crate::window_layout::SplitKey::PianoRollFieldEditor,
+                Some(next),
+                cx,
+            );
+            cx.notify();
+        }
     }
 
     #[cfg(test)]

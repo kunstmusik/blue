@@ -19,6 +19,19 @@ impl Drop for Mount {
 }
 
 impl SoundObjectEditor {
+    pub(in crate::workbench::sound_object_editor) fn reset_machine_opcode_split(
+        &self,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mount) = self
+            .machine
+            .as_ref()
+            .and_then(|state| state.opcodes.as_ref())
+        {
+            mount.panel.update(cx, |panel, cx| panel.reset_split(cx));
+        }
+    }
+
     pub(in crate::workbench::sound_object_editor) fn suspend_machine_opcodes(
         &self,
         cx: &mut Context<Self>,

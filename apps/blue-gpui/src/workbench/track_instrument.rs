@@ -33,6 +33,7 @@ pub(super) enum TrackInstrumentRequest {
 
 #[derive(Default)]
 pub(super) struct Interfaces {
+    pub(super) session_id: u64,
     pending: BTreeMap<String, u64>,
     next: u64,
     open: BTreeMap<String, Instance>,
@@ -49,6 +50,10 @@ struct Instance {
 }
 
 impl Interfaces {
+    pub(super) fn set_session_id(&mut self, id: u64) {
+        self.session_id = id;
+    }
+
     pub(super) fn control_windows(&self) -> impl Iterator<Item = AnyWindowHandle> + '_ {
         self.open.values().map(|slot| slot.handle)
     }
@@ -69,6 +74,9 @@ impl Interfaces {
 
     pub(super) fn reset(&mut self, cx: &mut App) {
         self.pending.clear();
+        if self.session_id != 0 {
+            crate::window_layout::clear_session_editor_bounds(self.session_id, cx);
+        }
         for (_, slot) in std::mem::take(&mut self.open) {
             release(&slot.view, cx);
             frames::remove_frame(slot.handle, slot.content, cx);
@@ -274,15 +282,35 @@ impl Workbench {
             px(1000. * scale).min(available.width - px(32.)),
             px(760. * scale).min(available.height - px(80.)),
         );
+        let session_id = self.track_editors.session_id;
+        let (window_bounds, target_display) = crate::window_layout::session_editor_bounds(
+            session_id,
+            crate::window_layout::SessionEditorKind::TrackInstrument,
+            track,
+            cx,
+        )
+        .map(|saved| {
+            let (bounds, disp) = crate::window_layout::restore_session_editor_bounds(
+                &saved,
+                initial,
+                crate::window_layout::bounds::MIN_FRAME_SIZE,
+                cx,
+            );
+            (WindowBounds::Windowed(bounds), disp)
+        })
+        .unwrap_or_else(|| {
+            (
+                WindowBounds::Windowed(Bounds::centered(display, initial, cx)),
+                display,
+            )
+        });
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(title.clone().into()),
                 ..Default::default()
             }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                display, initial, cx,
-            ))),
-            display_id: display,
+            window_bounds: Some(window_bounds),
+            display_id: target_display,
             is_resizable: true,
             ..Default::default()
         };
@@ -301,7 +329,7 @@ impl Workbench {
         let (id, source) = (key.clone(), project.clone());
         let open = gpui_kit::open_window(options, cx, move |win, cx| {
             crate::window_frame::set_title(win, cx, &title);
-            cx.new(|cx| TrackInstrumentFrame::new(owner, source, id, win, cx))
+            cx.new(|cx| TrackInstrumentFrame::new(owner, source, session_id, id, initial, win, cx))
         });
         cx.spawn(async move |owner, cx| {
             let result = open.await;
@@ -447,7 +475,13 @@ impl Workbench {
     /// Close editors whose Track or instrument is gone, and rebuild one whose
     /// instrument was replaced.
     pub(super) fn sync_track_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.track_editors.open.is_empty() && self.track_editors.pending.is_empty() {
+        let has_saved = crate::window_layout::has_session_editor_bounds(
+            self.track_editors.session_id,
+            crate::window_layout::SessionEditorKind::TrackInstrument,
+            cx,
+        );
+        if self.track_editors.open.is_empty() && self.track_editors.pending.is_empty() && !has_saved
+        {
             return;
         }
         let Playback::Project(project) = &self.playback else {
@@ -457,6 +491,27 @@ impl Workbench {
         if project.read(cx).history().is_none() {
             self.track_editors.reset(cx);
             return;
+        }
+        if has_saved {
+            let candidates = crate::window_layout::session_editor_targets(
+                self.track_editors.session_id,
+                crate::window_layout::SessionEditorKind::TrackInstrument,
+                cx,
+            );
+            if let Some(document) = project.read(cx).document() {
+                let stale: Vec<String> = candidates
+                    .into_iter()
+                    .filter(|track| document.track_instrument_target(track).is_none())
+                    .collect();
+                for track in stale {
+                    crate::window_layout::clear_session_editor_target(
+                        self.track_editors.session_id,
+                        crate::window_layout::SessionEditorKind::TrackInstrument,
+                        &track,
+                        cx,
+                    );
+                }
+            }
         }
         let tracks: Vec<String> = self
             .track_editors
@@ -470,6 +525,12 @@ impl Workbench {
                 return;
             };
             let Some(row) = document.track_instrument_target(&track) else {
+                crate::window_layout::clear_session_editor_target(
+                    self.track_editors.session_id,
+                    crate::window_layout::SessionEditorKind::TrackInstrument,
+                    &track,
+                    cx,
+                );
                 self.close_track_editor(&track, cx);
                 continue;
             };
@@ -570,9 +631,60 @@ pub(super) struct TrackInstrumentFrame {
     owner: WeakEntity<Workbench>,
     view: Entity<Orchestra>,
     focus: FocusHandle,
+    session_id: u64,
+    track: String,
+    geometry: crate::window_layout::bounds::Geometry,
+    reset_rev: u64,
+    reset_resize: crate::window_layout::ResetResize,
+    _bounds_subs: Vec<Subscription>,
 }
 
 impl TrackInstrumentFrame {
+    fn save_bounds(&mut self, window: &mut Window, cx: &mut App) {
+        if self.session_id == 0 || crate::window_layout::reset_revision(cx) != self.reset_rev {
+            return;
+        }
+        if self.reset_resize.observing(window) {
+            self.geometry.refresh(window, cx);
+            return;
+        }
+        if self.geometry.refresh(window, cx)
+            && self.geometry.has_valid_normal()
+            && self.geometry.display_state == crate::window_layout::bounds::DisplayState::Normal
+        {
+            crate::window_layout::set_session_editor_bounds(
+                self.session_id,
+                crate::window_layout::SessionEditorKind::TrackInstrument,
+                self.track.clone(),
+                crate::window_layout::SessionEditorBounds {
+                    outer: self.geometry.outer,
+                    inset: self.geometry.inset,
+                    display: self.geometry.display.clone(),
+                },
+                cx,
+            );
+        }
+    }
+
+    fn reset_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = crate::window_layout::reset_revision(cx);
+        if current == self.reset_rev {
+            return;
+        }
+        self.reset_rev = current;
+        let scale = f32::from(window.rem_size()) / 16.;
+        let available = window
+            .display(cx)
+            .map(|d| d.bounds().size)
+            .unwrap_or_else(|| window.viewport_size());
+        let default = size(
+            px(1000. * scale).min(available.width - px(32.)),
+            px(760. * scale).min(available.height - px(80.)),
+        );
+        self.reset_resize.start(default, window, cx);
+        self.geometry.refresh(window, cx);
+    }
+
     fn refresh_commands(&mut self, win: &mut Window, cx: &mut Context<Self>) {
         if let Some(owner) = self.owner.upgrade()
             && owner.read(cx).owns_track_window(win, cx)
@@ -587,7 +699,9 @@ impl TrackInstrumentFrame {
     fn new(
         owner: WeakEntity<Workbench>,
         project: Entity<ProjectEditor>,
+        session_id: u64,
         track: String,
+        requested: Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -612,7 +726,7 @@ impl TrackInstrumentFrame {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let view = cx.new(|cx| Orchestra::editing(project, owner.clone(), Some(track), cx));
+        let view = cx.new(|cx| Orchestra::editing(project, owner.clone(), Some(track.clone()), cx));
         if let Some(wb) = owner.upgrade() {
             cx.observe_in(&wb, window, |this, _, window, cx| {
                 this.refresh_commands(window, cx)
@@ -636,7 +750,33 @@ impl TrackInstrumentFrame {
         };
         cx.observe_window_activation(window, activate).detach();
         cx.defer_in(window, activate);
-        Self { owner, view, focus }
+        let geometry = crate::window_layout::bounds::Geometry::new(window, Some(requested), cx);
+        let reset_rev = crate::window_layout::reset_revision(cx);
+        let bounds_subs = vec![
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.save_bounds(window, cx);
+            }),
+            cx.observe_window_display(window, |this, window, cx| {
+                this.save_bounds(window, cx);
+            }),
+            cx.observe_global_in::<crate::window_layout::ResetRevision>(
+                window,
+                |this, window, cx| {
+                    this.reset_bounds(window, cx);
+                },
+            ),
+        ];
+        Self {
+            owner,
+            view,
+            focus,
+            session_id,
+            track,
+            geometry,
+            reset_rev,
+            reset_resize: Default::default(),
+            _bounds_subs: bounds_subs,
+        }
     }
 }
 

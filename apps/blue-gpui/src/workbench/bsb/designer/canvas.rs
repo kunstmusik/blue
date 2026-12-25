@@ -13,15 +13,17 @@ impl BsbSurface {
         };
         let grid = interface.grid;
         let d = &self.designer;
+        let measured = d.viewport.clone();
+        let resized = cx.weak_entity();
+        let (available, height) = measured.get().map(Frame::logical_size).unwrap_or_default();
+        let max_sheet = (available - 212.).max(180.);
         let width = d
             .drag
             .as_ref()
             .and_then(|p| p.width)
             .or(d.sheet_width)
-            .unwrap_or(250.);
-        let measured = d.viewport.clone();
-        let resized = cx.weak_entity();
-        let (available, height) = measured.get();
+            .unwrap_or(250.)
+            .clamp(180., max_sheet);
         let canvas_width = available - 12. - width;
         let canvas_height = height - if d.path.is_empty() { 0. } else { 29. };
         let view = cx.weak_entity();
@@ -196,8 +198,12 @@ impl BsbSurface {
         }
         let divider = div()
             .id("bsb-sheet-divider")
+            .debug_selector(|| "bsb-sheet-divider".into())
             .role(Role::Splitter)
             .aria_label("BSB Interface and Properties")
+            .aria_value(format!("{width:.0} pixels"))
+            .track_focus(&d.sheet_focus)
+            .tab_index(0)
             .w(unit(12.))
             .h_full()
             .flex_none()
@@ -208,6 +214,7 @@ impl BsbSurface {
             .justify_center()
             .child(div().bg(rgba(palette::DIVIDER)).w(px(1.)).h(unit(40.)))
             .hover(|s| s.bg(rgb(palette::BUTTON)))
+            .focus_visible(|s| s.bg(rgb(palette::BUTTON_HOVER)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, event: &MouseDownEvent, window, cx| {
@@ -219,23 +226,75 @@ impl BsbSurface {
                     }
                     window.prevent_default();
                     cx.stop_propagation();
-                    window.focus(&s.focus, cx);
+                    window.focus(&s.designer.sheet_focus, cx);
                     if event.click_count == 2 {
                         s.designer.sheet_width = None;
+                        crate::window_layout::save_split(
+                            crate::window_layout::SplitKey::BsbInterfaceProperties,
+                            None,
+                            cx,
+                        );
                         cx.notify();
                         return;
                     }
-                    let width = width.min((s.designer.viewport.get().0 - 212.).max(180.));
+                    let Some(outer) = s
+                        .designer
+                        .viewport
+                        .get()
+                        .filter(|frame| frame.current(window, cx))
+                    else {
+                        return;
+                    };
+                    let width = width.min((outer.logical_size().0 - 212.).max(180.));
                     s.begin_design_drag(
                         frame,
                         binding,
                         frame.point(event.position),
-                        Action::Split(width),
+                        Action::Split { width, outer },
                         window,
                         cx,
                     );
                 }),
-            );
+            )
+            .on_key_down(cx.listener(|s, event: &KeyDownEvent, window, cx| {
+                let step = crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
+                // Properties sheet is the second (right) pane.
+                let delta = match event.keystroke.key.as_str() {
+                    "left" => step,
+                    "right" => -step,
+                    "home" => f32::INFINITY,
+                    "end" => f32::NEG_INFINITY,
+                    _ => return,
+                };
+                let Some(binding) = s.binding.clone() else {
+                    return;
+                };
+                if !s.current(&binding, window, cx) {
+                    return;
+                }
+                cx.stop_propagation();
+                s.designer.cancel_drag();
+                let Some(outer) = s
+                    .designer
+                    .viewport
+                    .get()
+                    .filter(|frame| frame.current(window, cx))
+                else {
+                    return;
+                };
+                let max = (outer.logical_size().0 - 212.).max(180.);
+                let current = s.designer.sheet_width.unwrap_or(250.).clamp(180., max);
+                let next = (current + delta).clamp(180., max);
+                if next != current {
+                    s.designer.sheet_width = Some(next);
+                    crate::window_layout::save_split(
+                        crate::window_layout::SplitKey::BsbInterfaceProperties,
+                        Some(next),
+                        cx,
+                    );
+                    cx.notify();
+                }
+            }));
         div()
             .relative()
             .flex_1()
@@ -247,14 +306,18 @@ impl BsbSurface {
                 gpui_kit::canvas(
                     |_, _, _| {},
                     move |bounds, (), window, cx| {
-                        let zoom = scale(window.rem_size());
-                        let size = (
-                            f32::from(bounds.size.width) / zoom,
-                            f32::from(bounds.size.height) / zoom,
-                        );
-                        if measured.replace(size) != size {
+                        let outer = Frame::new(bounds, window, cx);
+                        if measured.replace(Some(outer)) != Some(outer) {
                             cx.defer(move |cx| {
-                                let _ = resized.update(cx, |_, cx| cx.notify());
+                                let _ = resized.update(cx, |surface, cx| {
+                                    let designer = &mut surface.designer;
+                                    if designer.drag.as_ref().is_some_and(|drag| {
+                                        drag.outer_changed(designer.viewport.get())
+                                    }) {
+                                        designer.cancel_drag();
+                                    }
+                                    cx.notify();
+                                });
                             });
                         }
                     },

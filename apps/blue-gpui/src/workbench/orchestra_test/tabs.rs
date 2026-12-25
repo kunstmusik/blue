@@ -357,7 +357,7 @@ fn divider_joins_keyboard_traversal_and_escape_discards_the_preview(cx: &mut Tes
     view.simulate_keystrokes("right");
     view.run_until_parked();
     let start = center(&mut view);
-    assert_eq!(start.x, before.x + px(8.));
+    assert_eq!(start.x, before.x + px(24.));
     let mods = Modifiers::default();
     let end = start + point(px(60.), px(0.));
     view.simulate_mouse_down(start, Left, mods);

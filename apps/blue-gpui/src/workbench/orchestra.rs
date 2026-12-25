@@ -164,6 +164,14 @@ impl Orchestra {
         self.track.as_deref().or(project.selected_instrument())
     }
 
+    pub(super) fn reset_split(&mut self, cx: &mut Context<Self>) {
+        self.split.reset();
+        self.surface
+            .update(cx, |surface, cx| surface.reset_sheet_width(cx));
+        self.opcodes.update(cx, |o, cx| o.reset_split(cx));
+        cx.notify();
+    }
+
     fn activate_tab(
         &mut self,
         owner: &str,

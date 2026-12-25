@@ -1,8 +1,7 @@
 //! The main workbench owns floating membership, pending transfers and return
 //! locations. A frame hosts the same pane entities in its own Kit dock.
-mod bounds;
-
 use super::{Workbench, locations::locate, origin::Origin, preferences::tree::Node};
+use crate::window_layout::bounds;
 use gpui_kit::{
     component::{dock::*, input::EditorState},
     *,
@@ -371,7 +370,7 @@ impl Workbench {
         }
     }
 
-    fn frame_prompt_active(&self, cx: &App) -> bool {
+    pub(super) fn frame_prompt_active(&self, cx: &App) -> bool {
         self.clips_modal.active()
             || matches!(&self.playback,super::Playback::Project(project) if project.read(cx).prompt_active())
     }

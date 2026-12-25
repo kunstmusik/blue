@@ -838,6 +838,23 @@ impl Workbench {
             // The Kit root is installed after the workbench is constructed.
             cx.defer_in(window, |this, window, cx| this.sync_native_menu(window, cx));
         }
+        let session_id = {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+            NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
+        };
+        let mut effects = effects::Interfaces::default();
+        effects.set_session_id(session_id);
+        let mut track_editors = track_instrument::Interfaces::default();
+        track_editors.set_session_id(session_id);
+        subscriptions.push(cx.observe_global_in::<crate::window_layout::ResetRevision>(
+            window,
+            |this, window, cx| {
+                if Self::owns_window(window, cx) {
+                    this.apply_external_reset(window, cx);
+                }
+            },
+        ));
         let mut this = Self {
             main_window: window.window_handle(),
             media_tools,
@@ -860,8 +877,8 @@ impl Workbench {
             midi,
             blue_live,
             mixer,
-            effects: Default::default(),
-            track_editors: Default::default(),
+            effects,
+            track_editors,
             project_panels,
             project_properties,
             clips_modal,
@@ -968,6 +985,36 @@ impl Workbench {
                 .update(cx, |_, sibling, cx| sibling.has_active_dialog(cx))
                 .unwrap_or(true)
         })
+    }
+
+    // Reset retires floating roots in every workbench. Check peers before
+    // changing any layout, without committing another project's drafts.
+    fn peers_ready_for_reset(&self, cx: &mut App) -> bool {
+        cx.windows()
+            .into_iter()
+            .filter(|handle| *handle != self.main_window)
+            .all(|handle| {
+                handle
+                    .update(cx, |root, window, cx| {
+                        let Ok(root) = root.downcast::<gpui_kit::component::Root>() else {
+                            return true;
+                        };
+                        let Ok(peer) =
+                            crate::window_content(root.read(cx), cx).downcast::<Workbench>()
+                        else {
+                            return true;
+                        };
+                        peer.update(cx, |peer, cx| {
+                            !peer.frame_prompt_active(cx)
+                                && !peer.project_has_modal(window, cx)
+                                && !peer.library_composing(cx)
+                                && !peer.project_code_composing(cx)
+                                && !peer.pending_score_field(cx)
+                                && !peer.competing_project_draft(cx)
+                        })
+                    })
+                    .unwrap_or(false)
+            })
     }
 
     fn owns_project_window(&self, window: &Window, cx: &Context<Self>) -> bool {
@@ -2229,6 +2276,10 @@ impl Render for Workbench {
             }))
         })
         .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
+            if !this.peers_ready_for_reset(cx) {
+                files::alert("Finish the pending edit or dialog in the other window before resetting windows.", window, cx);
+                return;
+            }
             if this.settle_frame_change(window, cx) {
                 this.reset_preferences(window, cx);
             }

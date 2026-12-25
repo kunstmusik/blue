@@ -167,10 +167,10 @@ fn split_divider_drags_clamps_cancels_and_responds_to_keyboard(cx: &mut TestAppC
     // Keyboard resizing on the focused divider.
     view.simulate_keystrokes("right");
     view.run_until_parked();
-    assert!((width(&mut view) - (after_drag + 8.)).abs() <= 1.);
+    assert!((width(&mut view) - (after_drag + 24.)).abs() <= 1.);
     view.simulate_keystrokes("shift-left");
     view.run_until_parked();
-    assert!((width(&mut view) - (after_drag - 24.)).abs() <= 1.);
+    assert!((width(&mut view) - (after_drag - 72.)).abs() <= 1.);
     view.simulate_keystrokes("home");
     view.run_until_parked();
     assert!((width(&mut view) - 80.).abs() <= 1.);

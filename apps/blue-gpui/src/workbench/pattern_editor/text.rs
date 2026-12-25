@@ -599,10 +599,7 @@ impl PatternEditor {
         let panel = div()
             .flex()
             .flex_col()
-            .flex_none()
-            .h(relative(0.23))
-            .min_h(unit(50.))
-            .max_h(unit(130.))
+            .min_h_0()
             .border_t_1()
             .border_color(rgb(palette::SURFACE_EDGE));
         let Some(buffers) = &self.text.buffers else {

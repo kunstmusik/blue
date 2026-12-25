@@ -208,6 +208,7 @@ pub(crate) struct SoundObjectEditor {
     score_test: Rc<super::score_preview::State>,
     draft: Option<Draft>,
     lines: Option<lines::LineState>,
+    line_splits: lines::LineSplits,
     sequencer: Option<sequencers::State>,
     machine: Option<machine::State>,
     machine_surface: Entity<super::bsb::BsbSurface>,
@@ -234,6 +235,14 @@ pub(crate) struct SoundObjectEditor {
 }
 
 impl SoundObjectEditor {
+    pub(in crate::workbench) fn reset_line_splits(&mut self, cx: &mut Context<Self>) {
+        self.line_splits.reset();
+        self.machine_surface
+            .update(cx, |surface, cx| surface.reset_sheet_width(cx));
+        self.reset_machine_opcode_split(cx);
+        cx.notify();
+    }
+
     pub(super) fn new(
         project: Entity<ProjectEditor>,
         owner: WeakEntity<super::Workbench>,
@@ -338,6 +347,7 @@ impl SoundObjectEditor {
             score_test,
             draft: None,
             lines: None,
+            line_splits: lines::LineSplits::new(cx),
             sequencer: None,
             machine: None,
             machine_surface,

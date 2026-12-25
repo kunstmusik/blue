@@ -65,7 +65,8 @@ impl Split {
         Self {
             measured: Rc::default(),
             focus: cx.focus_handle().tab_stop(true),
-            width: DEFAULT_HEADER,
+            width: crate::window_layout::split(crate::window_layout::SplitKey::ScoreMain, cx)
+                .unwrap_or(DEFAULT_HEADER),
             resize: None,
         }
     }
@@ -185,11 +186,7 @@ impl Split {
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let step = if event.keystroke.modifiers.shift {
-                    32.
-                } else {
-                    8.
-                };
+                let step = crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
                 let delta = match event.keystroke.key.as_str() {
                     "left" => -step,
                     "right" => step,

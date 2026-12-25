@@ -619,8 +619,13 @@ impl Workbench {
                 cx,
                 score,
                 window,
-                |this, _, _: &timeline::SplitWidthChanged, _, cx| {
-                    this.schedule_layout(cx);
+                |_this, timeline, _: &timeline::SplitWidthChanged, _, cx| {
+                    let width = timeline.read(cx).split_width();
+                    crate::window_layout::save_split(
+                        crate::window_layout::SplitKey::ScoreMain,
+                        Some(width),
+                        cx,
+                    );
                 },
             ),
             Self::observe_main(cx, score, window, |this, _, window, cx| {

@@ -18,7 +18,6 @@ use gpui_kit::{
 pub(super) use sheet::SheetEntry;
 use std::{cell::Cell, rc::Rc};
 
-#[derive(Default)]
 pub(super) struct Designer {
     pub(super) active: bool,
     path: Vec<String>,
@@ -27,17 +26,50 @@ pub(super) struct Designer {
     layout: Option<Rc<Layout>>,
     drag: Option<Drag>,
     sheet_width: Option<f32>,
-    viewport: Rc<Cell<(f32, f32)>>,
+    sheet_focus: FocusHandle,
+    viewport: Rc<Cell<Option<Frame>>>,
     anchor: (f32, f32),
     next_id: u64,
     line_color: Option<sheet::LineColor>,
+}
+
+impl Designer {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            active: false,
+            path: Vec::new(),
+            selection: Vec::new(),
+            grid_tab: false,
+            layout: None,
+            drag: None,
+            sheet_width: crate::window_layout::split(
+                crate::window_layout::SplitKey::BsbInterfaceProperties,
+                cx,
+            ),
+            sheet_focus: cx.focus_handle().tab_stop(true),
+            viewport: Rc::default(),
+            anchor: (0., 0.),
+            next_id: 0,
+            line_color: None,
+        }
+    }
+
+    pub(super) fn reset_sheet_width(&mut self) {
+        if matches!(
+            self.drag.as_ref().map(|d| &d.action),
+            Some(Action::Split { .. })
+        ) {
+            self.drag = None;
+        }
+        self.sheet_width = None;
+    }
 }
 
 enum Action {
     Marquee(bool),
     Move,
     Resize(geometry::Handle),
-    Split(f32),
+    Split { width: f32, outer: Frame },
 }
 
 struct Drag {
@@ -52,8 +84,12 @@ struct Drag {
 }
 
 impl Drag {
+    fn outer_changed(&self, frame: Option<Frame>) -> bool {
+        matches!(self.action, Action::Split { outer, .. } if Some(outer) != frame)
+    }
+
     fn canvas_changed(&self, frame: Option<Frame>) -> bool {
-        !matches!(self.action, Action::Split(_))
+        !matches!(self.action, Action::Split { .. })
             && frame.is_none_or(|frame| !self.frame.same_canvas_coordinates(frame))
     }
 }
@@ -363,6 +399,11 @@ impl BsbSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let focus = if matches!(action, Action::Split { .. }) {
+            &self.designer.sheet_focus
+        } else {
+            &self.focus
+        };
         self.designer.drag = Some(Drag {
             frame,
             binding,
@@ -371,7 +412,7 @@ impl BsbSurface {
             preview: None,
             marquee: None,
             width: None,
-            _guards: self.guards(frame, &self.focus, window, cx),
+            _guards: self.guards(frame, focus, window, cx),
         });
         cx.notify();
     }
@@ -387,10 +428,16 @@ impl BsbSurface {
             return;
         };
         cx.notify();
-        if !self.focus.is_focused(window)
+        let focused = if matches!(drag.action, Action::Split { .. }) {
+            self.designer.sheet_focus.is_focused(window)
+        } else {
+            self.focus.is_focused(window)
+        };
+        if !focused
             || !self.current(&drag.binding, window, cx)
             || !drag.frame.current(window, cx)
             || drag.canvas_changed(self.frame.get())
+            || drag.outer_changed(self.designer.viewport.get())
         {
             return;
         }
@@ -420,11 +467,17 @@ impl BsbSurface {
                 .designer
                 .selected()
                 .and_then(|item| geometry::resize(item, edge, delta, grid)),
-            Action::Split(width) => {
-                let w = (width - delta.0)
-                    .clamp(180., (self.designer.viewport.get().0 - 212.).max(180.));
+            Action::Split { width, outer } => {
+                let w = (width - delta.0).clamp(180., (outer.logical_size().0 - 212.).max(180.));
                 if release {
-                    self.designer.sheet_width = Some(w);
+                    if w != width {
+                        self.designer.sheet_width = Some(w);
+                        crate::window_layout::save_split(
+                            crate::window_layout::SplitKey::BsbInterfaceProperties,
+                            Some(w),
+                            cx,
+                        );
+                    }
                 } else {
                     drag.width = Some(w);
                     self.designer.drag = Some(drag);

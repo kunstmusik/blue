@@ -1,11 +1,13 @@
 //! The inspected placement owns its curve list and one transient graph drag.
 mod fields;
 mod graph;
+mod split;
 mod view;
 
 use super::*;
 use blue_data::project::{NamedScoreLine, ScoreLine, ScoreLinePoint, ZakScoreLine};
 use fields::FieldInput;
+pub(super) use split::LineSplits;
 
 pub(super) struct LineState {
     pub(super) binding: Rc<SoundObjectBinding>,

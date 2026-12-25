@@ -93,6 +93,11 @@ impl PianoRollEditor {
                 div()
                     .id("piano-roll-field-splitter")
                     .debug_selector(|| "piano-roll-field-splitter".into())
+                    .role(Role::Splitter)
+                    .aria_label("Resize piano roll grid and field editor")
+                    .aria_value(format!("{height:.0} pixels"))
+                    .track_focus(&self.field_lane.split_focus)
+                    .tab_index(0)
                     .flex()
                     .flex_none()
                     .items_center()
@@ -100,7 +105,23 @@ impl PianoRollEditor {
                     .h(unit(SPLITTER))
                     .cursor(CursorStyle::ResizeUpDown)
                     .bg(rgb(palette::SIDEBAR))
+                    .hover(|style| style.bg(rgb(palette::BUTTON)))
+                    .focus_visible(|style| style.bg(rgb(palette::BUTTON_HOVER)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::start_lane_resize))
+                    .on_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
+                        let step =
+                            crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
+                        // Field lane is the second (bottom) pane: Up grows it, Down shrinks it.
+                        let delta = match event.keystroke.key.as_str() {
+                            "up" => step,
+                            "down" => -step,
+                            "home" => f32::INFINITY,
+                            "end" => f32::NEG_INFINITY,
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        editor.step_lane_split(delta, window, cx);
+                    }))
                     .child(div().w(unit(40.)).h(px(1.)).bg(rgba(palette::DIVIDER))),
             )
             .child(

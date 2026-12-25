@@ -61,9 +61,18 @@ impl Split {
         Self {
             measured: Rc::default(),
             focus: cx.focus_handle().tab_stop(true),
-            height: DEFAULT_TABLE,
+            height: crate::window_layout::split(
+                crate::window_layout::SplitKey::UdoWorkspaceOuter,
+                cx,
+            )
+            .unwrap_or(DEFAULT_TABLE),
             resize: None,
         }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.resize = None;
+        self.height = DEFAULT_TABLE;
     }
 
     pub(super) fn layout(
@@ -168,11 +177,7 @@ impl Split {
                 }),
             )
             .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
-                let step = if event.keystroke.modifiers.shift {
-                    32.
-                } else {
-                    8.
-                };
+                let step = crate::workbench::geometry::split_step(event.keystroke.modifiers.shift);
                 let delta = match event.keystroke.key.as_str() {
                     "up" => -step,
                     "down" => step,
@@ -186,6 +191,11 @@ impl Split {
                 let next = frame.constrain(extent + delta);
                 if next != extent {
                     panel.split.height = next;
+                    crate::window_layout::save_split(
+                        crate::window_layout::SplitKey::UdoWorkspaceOuter,
+                        Some(next),
+                        cx,
+                    );
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -233,6 +243,11 @@ impl Split {
                         {
                             if drag.preview != drag.baseline {
                                 panel.split.height = drag.preview;
+                                crate::window_layout::save_split(
+                                    crate::window_layout::SplitKey::UdoWorkspaceOuter,
+                                    Some(drag.preview),
+                                    cx,
+                                );
                             }
                             cx.stop_propagation();
                             cx.notify();

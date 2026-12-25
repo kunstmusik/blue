@@ -41,6 +41,7 @@ pub(super) struct Preferences {
     ready: bool,
     scheduled: bool,
     revision: u64,
+    reset_rev: u64,
     restoring: bool,
     reveal: std::cell::Cell<Option<PanelId>>,
     focus: std::cell::Cell<Option<PanelId>>,
@@ -99,7 +100,6 @@ struct Plan {
     rails: Parked,
     closed: Parked,
     windows: Vec<FrameLayout>,
-    score_header_width: Option<f32>,
 }
 
 fn scale(cx: &App) -> f32 {
@@ -193,7 +193,7 @@ impl Layout {
             rails,
             closed: names.save(&closed, scale)?,
             windows,
-            score_header_width: shell.timeline.as_ref().map(|t| t.read(cx).split_width()),
+            score_header_width: None,
         })
     }
 
@@ -294,7 +294,6 @@ impl Layout {
             rails,
             closed,
             windows,
-            score_header_width: self.score_header_width,
         })
     }
 }
@@ -315,6 +314,7 @@ impl Workbench {
     }
 
     pub(super) fn restore_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preferences.reset_rev = crate::window_layout::reset_revision(cx);
         if !storage::enabled(cx) {
             return;
         }
@@ -344,6 +344,12 @@ impl Workbench {
                     eprintln!("Ignoring unreadable or incompatible {profile} workbench preferences")
                 }
             }
+        }
+        if let Some(width) =
+            crate::window_layout::split(crate::window_layout::SplitKey::ScoreMain, cx)
+            && let Some(timeline) = &self.timeline
+        {
+            timeline.update(cx, |timeline, cx| timeline.set_split_width(width, cx));
         }
         if self.preferences.last.is_none() {
             self.preferences.last = Layout::capture(self, cx);
@@ -406,12 +412,6 @@ impl Workbench {
             cx.notify();
         });
         self.geometry = None;
-        if let Some(timeline) = &self.timeline {
-            timeline.update(cx, |timeline, cx| match plan.score_header_width {
-                Some(width) => timeline.set_split_width(width, cx),
-                None => timeline.reset_split_width(cx),
-            });
-        }
         self.reflow(window, cx);
         if let Some(id) = self
             .area
@@ -519,24 +519,90 @@ impl Workbench {
     }
 
     pub(super) fn reset_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Clear window-layout.json, session editor bounds, and broadcast ResetRevision
+        // to every open workbench, Settings, and editor window.
+        let profile = self.layout_profile(cx);
+        if self.preferences.ready {
+            self.publish_layout(None, cx);
+        } else {
+            let envelope = Envelope {
+                version: VERSION,
+                layout: None,
+            };
+            if let Ok(bytes) = serde_json::to_vec(&envelope) {
+                storage::save(cx, profile, bytes);
+            }
+        }
+        crate::window_layout::reset_all(cx);
+        self.apply_local_reset(window, cx);
+        self.preferences.reset_rev = crate::window_layout::reset_revision(cx);
+        self.preferences.revision = storage::revision(cx, profile);
+    }
+
+    pub(super) fn apply_external_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = crate::window_layout::reset_revision(cx);
+        if current == self.preferences.reset_rev {
+            return;
+        }
+        self.preferences.reset_rev = current;
+        self.preferences.revision = storage::revision(cx, self.layout_profile(cx));
+        self.apply_local_reset(window, cx);
+    }
+
+    fn apply_local_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preferences.restoring = false;
         self.preferences.reveal.set(None);
         self.preferences.focus.set(None);
         self.preferences.focus_file = None;
-        if let Some(timeline) = &self.timeline {
-            timeline.update(cx, |timeline, cx| timeline.reset_split_width(cx));
-        }
+        self.reset_live_splitters(cx);
         self.layout(window, cx);
         if self.preferences.ready {
-            // Defaults depend on project contents. Preserve that distinction
-            // instead of imposing this project's initial selection on others.
-            self.publish_layout(None, cx);
             self.preferences.last = Layout::capture(self, cx);
         }
         window.focus(&self.focus, cx);
+    }
+
+    fn reset_live_splitters(&mut self, cx: &mut Context<Self>) {
+        if let Some(timeline) = &self.timeline {
+            timeline.update(cx, |timeline, cx| timeline.reset_split_width(cx));
+        }
+        if let Some(orchestra) = &self.orchestra {
+            orchestra.update(cx, |orchestra, cx| orchestra.reset_split(cx));
+        }
+        for (_, view) in self.track_editors.views() {
+            view.update(cx, |orchestra, cx| orchestra.reset_split(cx));
+        }
+        if let Some(opcodes) = &self.opcodes {
+            opcodes.update(cx, |opcodes, cx| opcodes.reset_split(cx));
+        }
+        if let Some(media) = &self.media_tools {
+            media.reset_splits(cx);
+        }
+        self.effects.reset_splits(cx);
+        if let Some(score_panel) = self.score_panel() {
+            score_panel
+                .pattern
+                .update(cx, |pattern, cx| pattern.reset_splits(cx));
+            score_panel
+                .piano_roll
+                .update(cx, |roll, cx| roll.reset_field_split(cx));
+            score_panel
+                .sound_object
+                .update(cx, |editor, cx| editor.reset_line_splits(cx));
+        }
     }
 }
 
 pub(crate) fn install(cx: &mut App) {
     storage::install(cx, crate::zoom::preferences::config_dir());
+    if crate::window_layout::split(crate::window_layout::SplitKey::ScoreMain, cx).is_none()
+        && let Some(bytes) = storage::load(cx, "project")
+        && let Ok(Envelope {
+            version: VERSION,
+            layout: Some(layout),
+        }) = serde_json::from_slice::<Envelope>(&bytes)
+        && let Some(width) = layout.score_header_width
+    {
+        crate::window_layout::seed_score_main_from_legacy(width, cx);
+    }
 }

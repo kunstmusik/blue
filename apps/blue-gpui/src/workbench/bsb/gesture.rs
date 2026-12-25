@@ -42,6 +42,14 @@ impl Frame {
             ..other
         }
     }
+    pub(super) fn logical_size(self) -> (f32, f32) {
+        let zoom = scale(self.rem);
+        (
+            f32::from(self.bounds.size.width) / zoom,
+            f32::from(self.bounds.size.height) / zoom,
+        )
+    }
+
     pub(super) fn point(self, p: Point<Pixels>) -> (f32, f32) {
         let origin = self.bounds.origin;
         let z = scale(self.rem);

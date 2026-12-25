@@ -40,8 +40,12 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
 ) {
     test_support::init(cx);
     let dir = tempfile::tempdir().unwrap();
-    let start =
-        |cx: &mut TestAppContext| cx.update(|cx| storage::install(cx, Some(dir.path().to_owned())));
+    let start = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            crate::window_layout::storage::install(cx, Some(dir.path().to_owned()));
+            storage::install(cx, Some(dir.path().to_owned()));
+        })
+    };
     start(cx);
     let (shell, mut main) = project(cx);
     let [editor, output, properties, score] = cx.read(|cx| {
@@ -252,6 +256,23 @@ fn reopening_preserves_a_large_manual_extent_across_a_constrained_resize(cx: &mu
 }
 
 #[gpui::test]
+fn reset_waits_for_another_projects_modal(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    test_support::init(cx);
+    let (first, mut main) = project(cx);
+    let (_, mut peer) = project(cx);
+    peer.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog.title("Draft")));
+    peer.run_until_parked();
+    main.update(|_, cx| first.update(cx, |shell, cx| assert!(!shell.peers_ready_for_reset(cx))));
+    peer.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        window.close_dialog(cx);
+    });
+    peer.run_until_parked();
+    main.update(|_, cx| first.update(cx, |shell, cx| assert!(shell.peers_ready_for_reset(cx))));
+}
+
+#[gpui::test]
 fn passive_updates_from_a_second_project_cannot_reverse_an_explicit_reset(cx: &mut TestAppContext) {
     test_support::init(cx);
     cx.update(|cx| storage::install(cx, None));
@@ -279,7 +300,7 @@ fn passive_updates_from_a_second_project_cannot_reverse_an_explicit_reset(cx: &m
     cx.read(|cx| {
         assert_eq!(
             locate_edge(second.read(cx), second.read(cx).output, cx),
-            DockPlacement::Right
+            DockPlacement::Bottom
         );
         assert_eq!(storage::load(cx, "project").unwrap(), reset);
     });
@@ -887,8 +908,12 @@ fn score_split_width_persists_across_sessions_ignores_cancel_and_resets(cx: &mut
 
     test_support::init(cx);
     let dir = tempfile::tempdir().unwrap();
-    let start =
-        |cx: &mut TestAppContext| cx.update(|cx| storage::install(cx, Some(dir.path().to_owned())));
+    let start = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            crate::window_layout::storage::install(cx, Some(dir.path().to_owned()));
+            storage::install(cx, Some(dir.path().to_owned()));
+        })
+    };
     start(cx);
     let (shell, mut view) = project(cx);
     view.run_until_parked();
@@ -911,15 +936,18 @@ fn score_split_width_persists_across_sessions_ignores_cancel_and_resets(cx: &mut
     view.simulate_keystrokes("escape");
     view.simulate_mouse_up(start_pos + point(px(60.), px(0.)), Left, mods);
     view.run_until_parked();
-    cx.read(storage::flush);
+    cx.read(|cx| {
+        storage::flush(cx);
+        crate::window_layout::storage::flush(cx);
+    });
     assert!((width(&mut view, &timeline) - baseline).abs() <= 1.);
-    let path = dir.path().join("workbench-project.json");
+    let path = dir.path().join("window-layout.json");
     if let Ok(bytes) = std::fs::read(&path) {
-        let persisted_after_cancel: Envelope = serde_json::from_slice(&bytes).unwrap();
+        let persisted_after_cancel = crate::window_layout::parse_snapshot(&bytes).unwrap();
         assert!(
             persisted_after_cancel
-                .layout
-                .and_then(|l| l.score_header_width)
+                .splits
+                .score_main
                 .is_none_or(|w| (w - baseline).abs() <= 1.)
         );
     }
@@ -935,7 +963,7 @@ fn score_split_width_persists_across_sessions_ignores_cancel_and_resets(cx: &mut
     // Committed keyboard resize persists on top of the dragged width.
     view.simulate_keystrokes("right");
     view.run_until_parked();
-    let expected = baseline + 58.;
+    let expected = baseline + 74.;
     assert!((width(&mut view, &timeline) - expected).abs() <= 1.);
 
     cx.read(|cx| {
@@ -944,9 +972,10 @@ fn score_split_width_persists_across_sessions_ignores_cancel_and_resets(cx: &mut
         };
         assert!(!p.read(cx).history().unwrap().dirty());
         storage::flush(cx);
+        crate::window_layout::storage::flush(cx);
     });
-    let text = std::fs::read_to_string(dir.path().join("workbench-project.json")).unwrap();
-    assert!(text.contains("score_header_width"), "{text}");
+    let text = std::fs::read_to_string(dir.path().join("window-layout.json")).unwrap();
+    assert!(text.contains("\"score.main\""), "{text}");
 
     // Close and reopen in a fresh session reading from disk.
     view.update(|w, _| w.remove_window());
@@ -966,7 +995,10 @@ fn score_split_width_persists_across_sessions_ignores_cancel_and_resets(cx: &mut
     view.dispatch_action(crate::ResetLayout);
     view.run_until_parked();
     assert!((width(&mut view, &timeline) - baseline).abs() <= 1.);
-    cx.read(storage::flush);
+    cx.read(|cx| {
+        storage::flush(cx);
+        crate::window_layout::storage::flush(cx);
+    });
     view.update(|w, _| w.remove_window());
     cx.run_until_parked();
     start(cx);

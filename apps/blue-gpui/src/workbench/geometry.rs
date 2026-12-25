@@ -11,6 +11,18 @@ use gpui_kit::{
     *,
 };
 
+/// SplitPane keyboard distances in logical pixels, including the Shift multiplier.
+pub(super) fn split_step(shift: bool) -> f32 {
+    if shift { 96. } else { 24. }
+}
+
+/// Reserve the second pane's minimum first, as in Electron's SplitPane.
+/// A constrained dock can reduce the first pane without changing its saved size.
+pub(super) fn first_pane(extent: f32, free: f32, first: f32, second: f32) -> f32 {
+    let max = (free - second).max(0.);
+    extent.clamp(first.min(max), max)
+}
+
 impl Workbench {
     pub(super) fn default_extents(playback: &Playback, cx: &App) -> [DockExtent; 3] {
         [
@@ -266,6 +278,25 @@ fn fit_to_budget(sides: impl Iterator<Item = Pixels>, budget: Pixels) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::locations;
+
+    #[test]
+    fn pane_minima_hold_at_exact_fit_and_project_into_smaller_docks() {
+        for (first, second) in [(60., 50.), (80., 100.), (220., 200.), (240., 200.)] {
+            let free = first + second;
+            assert_eq!(super::first_pane(0., free, first, second), first);
+            assert_eq!(super::first_pane(0., free + 5., first, second), first);
+            assert_eq!(
+                super::first_pane(500., free + 5., first, second),
+                first + 5.
+            );
+            assert_eq!(
+                super::first_pane(500., free - 10., first, second),
+                first - 10.
+            );
+            assert_eq!(super::first_pane(500., second - 1., first, second), 0.);
+        }
+    }
+
     use crate::{
         test_support::{TARGETS, open_score},
         workbench::registry::PanelKey,

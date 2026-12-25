@@ -214,7 +214,7 @@ impl PianoRollEditor {
             inspector_pending: false,
             selected: Rc::default(),
             scroll: RollScroll::default(),
-            field_lane: FieldLane::default(),
+            field_lane: FieldLane::new(cx),
             pane_height: Rc::new(Cell::new(None)),
             measured_frame: Rc::new(RefCell::new(None)),
             hover_resize: Rc::new(Cell::new(false)),
@@ -324,6 +324,11 @@ impl PianoRollEditor {
         self.editable = editable;
         self.prompt_epoch = prompt_epoch;
         self.sync_properties(same_placement, prompt_changed, window, cx);
+        cx.notify();
+    }
+
+    pub(in crate::workbench) fn reset_field_split(&mut self, cx: &mut Context<Self>) {
+        self.field_lane.reset_height();
         cx.notify();
     }
 

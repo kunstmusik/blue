@@ -1,17 +1,13 @@
-use super::SoundFontViewer;
+use super::{SoundFontViewer, split::WIDE_BREAKPOINT};
 use crate::style::{palette, unit};
 use blue_host::soundfont::SoundFontInfo;
 use gpui_kit::{
     assets::IconName,
-    base::{Disableable, ElementExt, ResizablePanelGroup, resizable_panel},
+    base::{Disableable, ElementExt},
     component::{Icon, button::Button, tooltip::Tooltip},
     prelude::FluentBuilder,
     *,
 };
-
-const WIDE_BREAKPOINT: f32 = 640.;
-const INITIAL_SPLIT: f32 = 200.;
-const MIN_TABLE_EXTENT: f32 = 140.;
 
 impl Render for SoundFontViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -75,7 +71,7 @@ impl Render for SoundFontViewer {
                         .child("Reading SoundFont metadata…"),
                 )
             })
-            .child(self.tables(window))
+            .child(self.tables(window, cx))
     }
 }
 
@@ -181,15 +177,7 @@ impl SoundFontViewer {
             )
     }
 
-    fn tables(&self, window: &Window) -> impl IntoElement + use<> {
-        let (id, axis) = if self.wide {
-            ("soundfont-tables-horizontal", Axis::Horizontal)
-        } else {
-            ("soundfont-tables-vertical", Axis::Vertical)
-        };
-        let minimum = unit(MIN_TABLE_EXTENT).to_pixels(window.rem_size());
-        let first = unit(INITIAL_SPLIT).to_pixels(window.rem_size());
-        let gutter = unit(6.);
+    fn tables(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         div()
             .id("soundfont-tables")
             .flex_1()
@@ -197,35 +185,13 @@ impl SoundFontViewer {
             .min_w_0()
             .overflow_y_scroll()
             .p(unit(8.))
-            .child(
-                div()
-                    .size_full()
-                    .min_h(unit(if self.wide {
-                        MIN_TABLE_EXTENT
-                    } else {
-                        2. * MIN_TABLE_EXTENT
-                    }))
-                    .child(
-                        ResizablePanelGroup::new(id)
-                            .axis(axis)
-                            .child(
-                                resizable_panel()
-                                    .size(first)
-                                    .fixed()
-                                    .size_range(minimum..Pixels::MAX)
-                                    .when(self.wide, |panel| panel.pr(gutter))
-                                    .when(!self.wide, |panel| panel.pb(gutter))
-                                    .child(self.table(Table::Instruments)),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .size_range(minimum..Pixels::MAX)
-                                    .when(self.wide, |panel| panel.pl(gutter))
-                                    .when(!self.wide, |panel| panel.pt(gutter))
-                                    .child(self.table(Table::Presets)),
-                            ),
-                    ),
-            )
+            .child(self.split.element(
+                self.wide,
+                self.table(Table::Instruments),
+                self.table(Table::Presets),
+                window,
+                cx,
+            ))
     }
 
     fn table(&self, table: Table) -> impl IntoElement + use<> {

@@ -22,6 +22,7 @@ mod style;
 mod test_support;
 mod welcome;
 mod window_frame;
+mod window_layout;
 mod workbench;
 mod zoom;
 #[cfg(feature = "zoom-probe")]
@@ -503,29 +504,79 @@ fn configure(cx: &mut App) {
 
 // Kit registers component state per native window. Keep its Root alive across
 // New, Open and Revert so releasing the old document cannot unregister it.
-struct WindowContent(AnyView);
+struct WindowContent {
+    view: AnyView,
+    layout_tracker: Option<window_layout::TopLevelTracker>,
+    _layout_subs: Vec<Subscription>,
+}
 
 impl Render for WindowContent {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.0.clone();
+        let view = self.view.clone();
         // The close button follows Close Window: a project asks first.
         let close =
             move |window: &mut Window, cx: &mut App| match view.clone().downcast::<Workbench>() {
                 Ok(shell) => shell.update(cx, |shell, cx| shell.close(window, cx)),
                 Err(_) => window.remove_window(),
             };
-        window_frame::frame(self.0.clone(), close, window, cx)
+        window_frame::frame(self.view.clone(), close, window, cx)
     }
 }
 
+#[cfg(test)]
 fn document_content<V: Render>(view: Entity<V>, cx: &mut App) -> Entity<WindowContent> {
-    cx.new(|_| WindowContent(view.into()))
+    cx.new(|_| WindowContent {
+        view: view.into(),
+        layout_tracker: None,
+        _layout_subs: Vec::new(),
+    })
+}
+
+fn tracked_document_content<V: Render>(
+    view: Entity<V>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<WindowContent> {
+    cx.new(|cx| {
+        let tracker = window_layout::TopLevelTracker::new(
+            window_layout::WindowKey::Main,
+            window_layout::bounds::DEFAULT_MAIN_SIZE,
+            window_layout::bounds::MIN_MAIN_SIZE,
+            window,
+            cx,
+        );
+        let subs = vec![
+            cx.observe_window_bounds(window, |this: &mut WindowContent, window, cx| {
+                if let Some(tracker) = &mut this.layout_tracker {
+                    tracker.on_geometry_changed(window, cx);
+                }
+            }),
+            cx.observe_window_display(window, |this: &mut WindowContent, window, cx| {
+                if let Some(tracker) = &mut this.layout_tracker {
+                    tracker.on_geometry_changed(window, cx);
+                }
+            }),
+            cx.observe_global_in::<window_layout::ResetRevision>(
+                window,
+                |this: &mut WindowContent, window, cx| {
+                    if let Some(tracker) = &mut this.layout_tracker {
+                        tracker.on_reset(window, cx);
+                    }
+                },
+            ),
+        ];
+        WindowContent {
+            view: view.into(),
+            layout_tracker: Some(tracker),
+            _layout_subs: subs,
+        }
+    })
 }
 
 fn window_content(root: &gpui::component::Root, cx: &App) -> AnyView {
     let view = root.view().clone();
     match view.clone().downcast::<WindowContent>() {
-        Ok(host) => host.read(cx).0.clone(),
+        Ok(host) => host.read(cx).view.clone(),
         Err(_) => view, // Floating tool windows own their view directly.
     }
 }
@@ -544,7 +595,7 @@ fn replace_project(project: project::ProjectEditor, window: &mut Window, cx: &mu
         .expect("document windows own a persistent content host");
     let next = cx.new(|cx| Workbench::new(Input::from(project), window, cx));
     let retired = host.update(cx, |host, cx| {
-        let retired = std::mem::replace(&mut host.0, next.into());
+        let retired = std::mem::replace(&mut host.view, next.into());
         cx.notify();
         retired
     });
@@ -569,20 +620,29 @@ fn open_app_window<V: Render>(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) {
+    let saved = window_layout::window_entry(window_layout::WindowKey::Main, cx);
+    let (window_bounds, display_id) = window_layout::bounds::restore_window_bounds(
+        saved.as_ref(),
+        window_layout::bounds::DEFAULT_MAIN_SIZE,
+        window_layout::bounds::MIN_MAIN_SIZE,
+        None,
+        cx,
+    );
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions::default()),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1200.), px(800.)),
-            cx,
-        ))),
+        window_bounds: Some(window_bounds),
+        display_id,
+        window_min_size: Some(size(
+            px(window_layout::bounds::MIN_MAIN_SIZE[0]),
+            px(window_layout::bounds::MIN_MAIN_SIZE[1]),
+        )),
         ..Default::default()
     };
     gpui::open_window(options, cx, move |window, cx| {
         let view = build(window, cx);
         #[cfg(target_os = "macos")]
         macos::guard(Some(cx.to_async()));
-        document_content(view, cx)
+        tracked_document_content(view, window, cx)
     })
     .detach_and_log_err(cx);
 }
@@ -620,6 +680,7 @@ fn main() -> std::io::Result<()> {
             recents::install(cx);
             settings::install(cx);
             workbench::install_opcode_scan(cx);
+            window_layout::install(cx);
             workbench::preferences::install(cx);
             controls::start_saved(cx);
             cx.on_window_closed(|cx, _| {

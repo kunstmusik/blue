@@ -18,6 +18,10 @@ pub(super) struct MediaTools {
 }
 
 impl MediaTools {
+    pub(super) fn reset_splits(&self, cx: &mut App) {
+        self.font.update(cx, |font, cx| font.reset_split(cx));
+    }
+
     pub(super) fn install(
         right: &mut Vec<Entity<Pane>>,
         bottom: &mut Vec<Entity<Pane>>,

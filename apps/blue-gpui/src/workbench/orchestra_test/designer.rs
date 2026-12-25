@@ -156,6 +156,40 @@ fn release(view: &mut VisualTestContext, to: Point<Pixels>) {
 }
 
 #[gpui::test]
+fn changing_only_the_dock_bounds_cancels_a_sheet_resize(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, STUDY, true);
+    view.simulate_resize(gpui::size(px(1400.), px(940.)));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    show(&mut view, &shell);
+    click(&mut view, EDIT_MODE);
+    let divider = "bsb-sheet-divider";
+    let baseline = view.debug_bounds(divider).unwrap().center();
+    let to = baseline - point(px(30.), px(0.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(baseline, None, mods);
+    view.simulate_mouse_down(baseline, Left, mods);
+    view.simulate_mouse_move(to, Some(Left), mods);
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds(divider).unwrap().center().x, to.x);
+
+    let area = view.read(|cx| shell.read(cx).area.clone());
+    let bottom = DockPlacement::Bottom;
+    view.update(|window, cx| {
+        let height = area.read(cx).dock_size(bottom).unwrap();
+        area.update(cx, |area, cx| {
+            area.set_dock_size(bottom, height + px(50.), window, cx);
+        });
+    });
+    view.run_until_parked();
+    let resized = view.debug_bounds(divider).unwrap().center();
+    assert_ne!(resized.y, baseline.y);
+    assert_eq!(resized.x, baseline.x);
+    release(&mut view, to);
+    assert_eq!(view.debug_bounds(divider).unwrap().center().x, baseline.x);
+}
+
+#[gpui::test]
 fn nested_move_commits_once_and_ignores_cancelled_or_stale_releases(cx: &mut TestAppContext) {
     let (_dir, project, mut view) = setup(cx, STUDY);
     let (before, csd) = cx.read(|cx| {

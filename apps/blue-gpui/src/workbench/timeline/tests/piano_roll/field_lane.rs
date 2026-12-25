@@ -224,6 +224,15 @@ fn lane_and_splitter_cancel_without_touching_history(cx: &mut TestAppContext) {
     press_at(&mut view, grip, Modifiers::default());
     release(&mut view, moved);
     assert_eq!(view.debug_bounds(LANE).unwrap().size.height, px(62.));
+    view.simulate_keystrokes("home");
+    view.run_until_parked();
+    assert!(view.debug_bounds(LANE).unwrap().size.height > px(62.));
+    view.simulate_keystrokes("end");
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds(LANE).unwrap().size.height, px(40.));
+    view.simulate_keystrokes("up");
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds(LANE).unwrap().size.height, px(64.));
     assert!(Rc::ptr_eq(
         &original,
         &view.read(|cx| binding(&project, cx))

@@ -1,4 +1,5 @@
 //! One read-only SoundFont inspector per workbench.
+mod split;
 mod view;
 
 use blue_host::soundfont::{self, InspectError, SoundFontInfo};
@@ -31,6 +32,7 @@ pub(super) struct SoundFontViewer {
     queued: Option<Inspection>,
     instrument_scroll: UniformListScrollHandle,
     preset_scroll: UniformListScrollHandle,
+    split: split::Split,
 }
 
 impl SoundFontViewer {
@@ -48,7 +50,13 @@ impl SoundFontViewer {
             queued: None,
             instrument_scroll: UniformListScrollHandle::new(),
             preset_scroll: UniformListScrollHandle::new(),
+            split: split::Split::new(cx),
         }
+    }
+
+    pub(in crate::workbench) fn reset_split(&mut self, cx: &mut Context<Self>) {
+        self.split.reset();
+        cx.notify();
     }
 
     /// Accept the same native path from the picker, file drop and File Manager.

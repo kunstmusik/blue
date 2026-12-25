@@ -1777,3 +1777,153 @@ fn jmask_graph_cancels_and_commits_one_undoable_edit(cx: &mut TestAppContext) {
         initial.content
     );
 }
+
+#[gpui::test]
+fn line_and_zak_line_splitters_drag_cancel_keyboard_persist_and_keep_history_clean(
+    cx: &mut TestAppContext,
+) {
+    use crate::window_layout::{self, SplitKey};
+    use gpui::MouseButton::Left;
+
+    let layout_dir = tempfile::tempdir().unwrap();
+    let (_dir, _, project, mut view) = setup(cx, EMPTY);
+    cx.update(|cx| window_layout::storage::install(cx, Some(layout_dir.path().to_owned())));
+    view.update(|window, _| window.activate_window());
+    let mods = Modifiers::default();
+
+    // 1. LineObject (line-object.lines)
+    insert(
+        &mut view,
+        "down enter down down down down down down down enter",
+    );
+    view.run_until_parked();
+    let dirty_after_insert = cx.read(|cx| project.read(cx).history().unwrap().dirty());
+    let undo_after_insert = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .undo_label()
+            .map(str::to_owned)
+    });
+
+    let divider = view.debug_bounds("score-line-divider").unwrap().center();
+    view.simulate_mouse_move(divider, None, mods);
+    view.simulate_mouse_down(divider, Left, mods);
+    view.simulate_mouse_move(divider + point(px(50.), px(0.)), Left, mods);
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(divider + point(px(50.), px(0.)), Left, mods);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::LineObjectLines, cx)),
+        None
+    );
+
+    view.simulate_mouse_move(divider, None, mods);
+    view.simulate_mouse_down(divider, Left, mods);
+    view.simulate_mouse_move(divider + point(px(36.), px(0.)), Left, mods);
+    view.simulate_mouse_up(divider + point(px(36.), px(0.)), Left, mods);
+    view.run_until_parked();
+    let line_after_drag = cx
+        .read(|cx| window_layout::split(SplitKey::LineObjectLines, cx))
+        .expect("committed line split persisted");
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    let line_expected = cx
+        .read(|cx| window_layout::split(SplitKey::LineObjectLines, cx))
+        .unwrap();
+    assert!(line_expected > line_after_drag);
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::ZakLineObjectLines, cx)),
+        None
+    );
+
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().dirty()),
+        dirty_after_insert
+    );
+    assert_eq!(
+        cx.read(|cx| project
+            .read(cx)
+            .history()
+            .unwrap()
+            .undo_label()
+            .map(str::to_owned)),
+        undo_after_insert
+    );
+
+    // 2. ZakLineObject (zak-line-object.lines) — fresh window, independent from LineObject
+    cx.read(window_layout::storage::flush);
+    view.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    let (_dir2, _, _project, mut view) = setup(cx, EMPTY);
+    cx.update(|cx| window_layout::storage::install(cx, Some(layout_dir.path().to_owned())));
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down down enter",
+    );
+    view.run_until_parked();
+    let zak_divider = view.debug_bounds("score-line-divider").unwrap().center();
+    view.simulate_mouse_move(zak_divider, None, mods);
+    view.simulate_mouse_down(zak_divider, Left, mods);
+    view.simulate_mouse_move(zak_divider + point(px(40.), px(0.)), Left, mods);
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(zak_divider + point(px(40.), px(0.)), Left, mods);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::ZakLineObjectLines, cx)),
+        None
+    );
+
+    view.simulate_mouse_move(zak_divider, None, mods);
+    view.simulate_mouse_down(zak_divider, Left, mods);
+    view.simulate_mouse_move(zak_divider + point(px(28.), px(0.)), Left, mods);
+    view.simulate_mouse_up(zak_divider + point(px(28.), px(0.)), Left, mods);
+    view.run_until_parked();
+    let zak_after_drag = cx
+        .read(|cx| window_layout::split(SplitKey::ZakLineObjectLines, cx))
+        .expect("committed zak line split persisted");
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    let zak_expected = cx
+        .read(|cx| window_layout::split(SplitKey::ZakLineObjectLines, cx))
+        .unwrap();
+    assert!(zak_expected > zak_after_drag);
+
+    // Narrowing clamps display only; persisted logical widths remain intact.
+    view.simulate_resize(gpui::size(px(420.), px(420.)));
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::LineObjectLines, cx)),
+        Some(line_expected)
+    );
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::ZakLineObjectLines, cx)),
+        Some(zak_expected)
+    );
+
+    // Persisted values survive reload and Reset Windows clears both.
+    cx.read(window_layout::storage::flush);
+    cx.update(|cx| window_layout::storage::install(cx, Some(layout_dir.path().to_owned())));
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::LineObjectLines, cx)),
+        Some(line_expected)
+    );
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::ZakLineObjectLines, cx)),
+        Some(zak_expected)
+    );
+    view.dispatch_action(crate::ResetLayout);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::LineObjectLines, cx)),
+        None
+    );
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::ZakLineObjectLines, cx)),
+        None
+    );
+}

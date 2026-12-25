@@ -28,9 +28,6 @@ impl SoundObjectEditor {
         let add_scope = scope.clone();
         let remove_scope = scope.clone();
         let sidebar = div()
-            .w(unit(if zak { 260. } else { 240. }))
-            .max_w(relative(0.48))
-            .flex_none()
             .flex()
             .flex_col()
             .min_h_0()
@@ -294,7 +291,7 @@ impl SoundObjectEditor {
                         .child(text.clone()),
                 )
             })
-            .child(div().flex().flex_1().min_h_0().child(sidebar).child(graph))
+            .child(self.line_splits.container(zak, sidebar, graph, window, cx))
     }
 }
 

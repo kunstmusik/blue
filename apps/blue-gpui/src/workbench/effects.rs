@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Interfaces {
+    pub(super) session_id: u64,
     pending: BTreeMap<String, u64>,
     next: u64,
     open: BTreeMap<String, Instance>,
@@ -28,6 +29,10 @@ struct Instance {
 }
 
 impl Interfaces {
+    pub(super) fn set_session_id(&mut self, id: u64) {
+        self.session_id = id;
+    }
+
     pub(super) fn control_windows(&self) -> impl Iterator<Item = AnyWindowHandle> + '_ {
         self.open.values().map(|slot| slot.handle)
     }
@@ -38,8 +43,18 @@ impl Interfaces {
             .any(|slot| slot.handle == handle && slot.content == root)
     }
 
+    pub(super) fn reset_splits(&self, cx: &mut App) {
+        for slot in self.open.values() {
+            slot.surface
+                .update(cx, |surface, cx| surface.reset_sheet_width(cx));
+        }
+    }
+
     pub(super) fn reset(&mut self, cx: &mut App) {
         self.pending.clear();
+        if self.session_id != 0 {
+            crate::window_layout::clear_session_editor_bounds(self.session_id, cx);
+        }
         for (_, slot) in std::mem::take(&mut self.open) {
             slot.surface.update(cx, |surface, cx| surface.cancel(cx));
             frames::remove_frame(slot.handle, slot.content, cx);
@@ -174,7 +189,12 @@ impl Workbench {
     }
 
     pub(super) fn sync_effects(&mut self, cx: &mut App) {
-        if self.effects.open.is_empty() && self.effects.pending.is_empty() {
+        let has_saved = crate::window_layout::has_session_editor_bounds(
+            self.effects.session_id,
+            crate::window_layout::SessionEditorKind::EffectInterface,
+            cx,
+        );
+        if self.effects.open.is_empty() && self.effects.pending.is_empty() && !has_saved {
             return;
         }
         let Playback::Project(project) = &self.playback else {
@@ -192,6 +212,14 @@ impl Workbench {
             .filter(|e| e.kind == MixerEntryKind::Effect)
             .map(|e| (&e.id, &e.name))
             .collect::<BTreeMap<_, _>>();
+        if has_saved {
+            crate::window_layout::retain_session_editor_targets(
+                self.effects.session_id,
+                crate::window_layout::SessionEditorKind::EffectInterface,
+                |id| present.contains_key(&id.to_owned()),
+                cx,
+            );
+        }
         self.effects
             .pending
             .retain(|id, _| present.contains_key(id));
@@ -212,6 +240,12 @@ impl Workbench {
             }
         }
         for key in retired {
+            crate::window_layout::clear_session_editor_target(
+                self.effects.session_id,
+                crate::window_layout::SessionEditorKind::EffectInterface,
+                &key,
+                cx,
+            );
             self.effects.retire(&key, cx);
         }
     }
@@ -263,16 +297,36 @@ impl Workbench {
             window,
             cx,
         );
+        let session_id = self.effects.session_id;
+        let (window_bounds, target_display) = crate::window_layout::session_editor_bounds(
+            session_id,
+            crate::window_layout::SessionEditorKind::EffectInterface,
+            target,
+            cx,
+        )
+        .map(|saved| {
+            let (bounds, disp) = crate::window_layout::restore_session_editor_bounds(
+                &saved,
+                initial,
+                frame::MIN_EFFECT_SIZE,
+                cx,
+            );
+            (WindowBounds::Windowed(bounds), disp)
+        })
+        .unwrap_or_else(|| {
+            (
+                WindowBounds::Windowed(Bounds::centered(display, initial, cx)),
+                display,
+            )
+        });
         let options = WindowOptions {
             kind: WindowKind::Floating,
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),
                 ..Default::default()
             }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                display, initial, cx,
-            ))),
-            display_id: display,
+            window_bounds: Some(window_bounds),
+            display_id: target_display,
             is_resizable: true,
             ..Default::default()
         };
@@ -286,7 +340,7 @@ impl Workbench {
         let id = key.clone();
         let open = gpui_kit::open_window(options, cx, move |win, cx| {
             crate::window_frame::set_title(win, cx, &bar_title);
-            cx.new(|cx| EffectFrame::new(owner, project, id, initial, win, cx))
+            cx.new(|cx| EffectFrame::new(owner, project, session_id, id, initial, win, cx))
         });
         cx.spawn(async move |owner, cx| {
             let result = open.await;

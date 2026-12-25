@@ -292,6 +292,11 @@ impl BsbSurface {
         self.refresh(cx);
     }
 
+    pub(in crate::workbench) fn reset_sheet_width(&mut self, cx: &mut Context<Self>) {
+        self.designer.reset_sheet_width();
+        cx.notify();
+    }
+
     pub(super) fn effect(
         project: Entity<ProjectEditor>,
         owner: WeakEntity<Workbench>,
@@ -376,7 +381,7 @@ impl BsbSurface {
             focus: cx.focus_handle(),
             stops: Vec::new(),
             drag: None,
-            designer: designer::Designer::default(),
+            designer: designer::Designer::new(cx),
             authored_instrument_modes: HashMap::new(),
             lines: Rc::default(),
             field: None,

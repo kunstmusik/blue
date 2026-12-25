@@ -199,6 +199,11 @@ impl OpcodePanel {
         panel
     }
 
+    pub(in crate::workbench) fn reset_split(&mut self, cx: &mut Context<Self>) {
+        self.split.reset();
+        cx.notify();
+    }
+
     pub(in crate::workbench) fn new_machine(
         project: Entity<ProjectEditor>,
         target: String,

@@ -7,6 +7,8 @@ use crate::{
 };
 use gpui_kit::*;
 
+pub(super) const MIN_EFFECT_SIZE: [f32; 2] = [32., 32.];
+
 pub(super) fn fit(content: Size<Pixels>, window: &Window, cx: &App) -> Size<Pixels> {
     let scale = f32::from(window.rem_size()) / 16.;
     let available = window
@@ -29,12 +31,58 @@ pub(in crate::workbench) struct EffectFrame {
     owner: WeakEntity<Workbench>,
     pub(super) surface: Entity<BsbSurface>,
     focus: FocusHandle,
+    session_id: u64,
+    target: String,
     requested: Size<Pixels>,
     /// Whether the last request made room for Blue's own frame.
     framed: bool,
+    geometry: crate::window_layout::bounds::Geometry,
+    reset_rev: u64,
+    reset_resize: crate::window_layout::ResetResize,
+    _bounds_subs: Vec<Subscription>,
 }
 
 impl EffectFrame {
+    fn save_bounds(&mut self, window: &mut Window, cx: &mut App) {
+        if self.session_id == 0 || crate::window_layout::reset_revision(cx) != self.reset_rev {
+            return;
+        }
+        if self.reset_resize.observing(window) {
+            self.geometry.refresh(window, cx);
+            return;
+        }
+        if self.geometry.refresh(window, cx)
+            && self.geometry.has_valid_normal()
+            && self.geometry.display_state == crate::window_layout::bounds::DisplayState::Normal
+        {
+            crate::window_layout::set_session_editor_bounds(
+                self.session_id,
+                crate::window_layout::SessionEditorKind::EffectInterface,
+                self.target.clone(),
+                crate::window_layout::SessionEditorBounds {
+                    outer: self.geometry.outer,
+                    inset: self.geometry.inset,
+                    display: self.geometry.display.clone(),
+                },
+                cx,
+            );
+        }
+    }
+
+    fn reset_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = crate::window_layout::reset_revision(cx);
+        if current == self.reset_rev {
+            return;
+        }
+        self.reset_rev = current;
+        let wanted = fit(self.surface.read(cx).effect_size(), window, cx);
+        self.requested = wanted;
+        self.framed = matches!(window.window_decorations(), Decorations::Client { .. });
+        self.reset_resize
+            .start(wanted + crate::window_frame::overhead(window), window, cx);
+        self.geometry.refresh(window, cx);
+    }
+
     fn refresh_commands(&mut self, win: &mut Window, cx: &mut Context<Self>) {
         if let Some(owner) = self.owner.upgrade()
             && crate::window_content_id(win, cx) == Some(cx.entity_id())
@@ -53,6 +101,7 @@ impl EffectFrame {
     pub(super) fn new(
         owner: WeakEntity<Workbench>,
         project: Entity<ProjectEditor>,
+        session_id: u64,
         target: String,
         requested: Size<Pixels>,
         window: &mut Window,
@@ -81,7 +130,8 @@ impl EffectFrame {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let surface = cx.new(|cx| BsbSurface::effect(project, owner.clone(), target, handle, cx));
+        let surface =
+            cx.new(|cx| BsbSurface::effect(project, owner.clone(), target.clone(), handle, cx));
         cx.observe(&surface, |_, _, cx| cx.notify()).detach();
         if let Some(wb) = owner.upgrade() {
             cx.observe_in(&wb, window, |this, _, window, cx| {
@@ -110,12 +160,49 @@ impl EffectFrame {
         };
         cx.observe_window_activation(window, activate).detach();
         cx.defer_in(window, activate);
+        let restored = crate::window_layout::session_editor_bounds(
+            session_id,
+            crate::window_layout::SessionEditorKind::EffectInterface,
+            &target,
+            cx,
+        );
+        let geometry = crate::window_layout::bounds::Geometry::with_min(
+            window,
+            restored
+                .as_ref()
+                .map(|_| window.viewport_size())
+                .or(Some(requested)),
+            MIN_EFFECT_SIZE,
+            cx,
+        );
+        let reset_rev = crate::window_layout::reset_revision(cx);
+        let bounds_subs = vec![
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.save_bounds(window, cx);
+            }),
+            cx.observe_window_display(window, |this, window, cx| {
+                this.save_bounds(window, cx);
+            }),
+            cx.observe_global_in::<crate::window_layout::ResetRevision>(
+                window,
+                |this, window, cx| {
+                    this.reset_bounds(window, cx);
+                },
+            ),
+        ];
         Self {
             owner,
             surface,
             focus,
+            session_id,
+            target,
             requested,
-            framed: false,
+            framed: restored.is_some()
+                && matches!(window.window_decorations(), Decorations::Client { .. }),
+            geometry,
+            reset_rev,
+            reset_resize: Default::default(),
+            _bounds_subs: bounds_subs,
         }
     }
 }

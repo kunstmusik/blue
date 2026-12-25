@@ -231,3 +231,120 @@ fn a_pattern_can_be_edited_without_a_generic_score(cx: &mut TestAppContext) {
         assert!(editor.inspected_pattern().unwrap().grid.rows[0].muted);
     });
 }
+
+#[gpui::test]
+fn pattern_layers_and_score_splitters_drag_cancel_keyboard_persist_and_keep_history_clean(
+    cx: &mut TestAppContext,
+) {
+    use crate::window_layout::{self, SplitKey};
+
+    let layout_dir = tempfile::tempdir().unwrap();
+    let (_dir, _shell, project, mut view) = setup(cx, &fixture());
+    cx.update(|cx| window_layout::storage::install(cx, Some(layout_dir.path().to_owned())));
+    click(&mut view, PATTERN);
+    view.run_until_parked();
+
+    let dirty_before = cx.read(|cx| project.read(cx).history().unwrap().dirty());
+    let mods = Modifiers::default();
+
+    // 1. pattern-object.score (horizontal divider)
+    let score_divider = view.debug_bounds("pattern-score-divider").unwrap().center();
+    view.simulate_mouse_move(score_divider, None, mods);
+    view.simulate_mouse_down(score_divider, Left, mods);
+    view.simulate_mouse_move(score_divider + point(px(40.), px(0.)), Left, mods);
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(score_divider + point(px(40.), px(0.)), Left, mods);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::PatternObjectScore, cx)),
+        None
+    );
+
+    view.simulate_mouse_move(score_divider, None, mods);
+    view.simulate_mouse_down(score_divider, Left, mods);
+    view.simulate_mouse_move(score_divider + point(px(30.), px(0.)), Left, mods);
+    view.simulate_mouse_up(score_divider + point(px(30.), px(0.)), Left, mods);
+    view.run_until_parked();
+    let after_drag = cx
+        .read(|cx| window_layout::split(SplitKey::PatternObjectScore, cx))
+        .expect("committed score split persisted");
+    view.simulate_keystrokes("right");
+    view.run_until_parked();
+    let score_expected = cx
+        .read(|cx| window_layout::split(SplitKey::PatternObjectScore, cx))
+        .unwrap();
+    assert!(score_expected > after_drag);
+
+    // 2. pattern-object.layers (vertical divider)
+    let layers_divider = view
+        .debug_bounds("pattern-layers-divider")
+        .unwrap()
+        .center();
+    view.simulate_mouse_move(layers_divider, None, mods);
+    view.simulate_mouse_down(layers_divider, Left, mods);
+    view.simulate_mouse_move(layers_divider + point(px(0.), px(-40.)), Left, mods);
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.simulate_mouse_up(layers_divider + point(px(0.), px(-40.)), Left, mods);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::PatternObjectLayers, cx)),
+        None
+    );
+
+    view.simulate_mouse_move(layers_divider, None, mods);
+    view.simulate_mouse_down(layers_divider, Left, mods);
+    view.simulate_mouse_move(layers_divider + point(px(0.), px(-24.)), Left, mods);
+    view.simulate_mouse_up(layers_divider + point(px(0.), px(-24.)), Left, mods);
+    view.run_until_parked();
+    let layers_after_drag = cx
+        .read(|cx| window_layout::split(SplitKey::PatternObjectLayers, cx))
+        .expect("committed layers split persisted");
+    view.simulate_keystrokes("down");
+    view.run_until_parked();
+    let layers_expected = cx
+        .read(|cx| window_layout::split(SplitKey::PatternObjectLayers, cx))
+        .unwrap();
+    assert!(layers_expected > layers_after_drag);
+
+    // Narrowing the window clamps display only; persisted logical sizes stay intact.
+    view.simulate_resize(gpui::size(px(400.), px(360.)));
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::PatternObjectScore, cx)),
+        Some(score_expected)
+    );
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::PatternObjectLayers, cx)),
+        Some(layers_expected)
+    );
+
+    // Persisted values survive reload and split resizing never dirties project history.
+    cx.read(window_layout::storage::flush);
+    cx.update(|cx| window_layout::storage::install(cx, Some(layout_dir.path().to_owned())));
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::PatternObjectScore, cx)),
+        Some(score_expected)
+    );
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::PatternObjectLayers, cx)),
+        Some(layers_expected)
+    );
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().dirty()),
+        dirty_before
+    );
+
+    // Reset Windows clears both persisted entries.
+    view.dispatch_action(crate::ResetLayout);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::PatternObjectScore, cx)),
+        None
+    );
+    assert_eq!(
+        cx.read(|cx| window_layout::split(SplitKey::PatternObjectLayers, cx)),
+        None
+    );
+}
