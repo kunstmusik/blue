@@ -426,11 +426,19 @@ fn over_limit_refuses_without_replacing_and_refusals_isolate_and_clear() {
     assert!(graph.clip_notice().unwrap().contains("OneShot"));
 
     // Simulate rejected publish: keeps waiting notice.
-    graph.clear_publish_failure();
     graph.set_refusals(BTreeMap::new(), 3);
     assert!(!graph.waiting());
     assert!(graph.clip_notice().is_none());
-    graph.record_publish_failure("Blue Engine rejected the update.".into(), 4);
+    graph.record_publish_failure(
+        "Blue Engine rejected the update.".into(),
+        ClipUpdateBatch {
+            unchanged_clip_ids: ["one1".into()].into_iter().collect(),
+            ..Default::default()
+        },
+        4,
+    );
+    assert!(graph.launch_refusal("loop1").is_some());
+    assert!(graph.launch_refusal("one1").is_none());
     assert!(graph.waiting());
     assert!(graph.clip_notice().unwrap().contains("rejected"));
 }
@@ -710,4 +718,231 @@ fn uncommitted_or_over_limit_batches_never_advance_known_state_or_drop_edits() {
     assert!(batch3.batch.updates.is_empty());
     assert!(batch3.batch.unchanged_clip_ids.contains("loop1"));
     assert!(batch3.batch.unchanged_clip_ids.contains("one1"));
+}
+
+fn prepare_next(channel: &ClipRefreshChannel) {
+    assert!(channel.has_waiting());
+    let (base, document) = channel.take_next_job().unwrap();
+    channel.publish_prepared(channel.prepare(&base, document).unwrap());
+}
+
+fn edit_one_shot(doc: &mut ProjectDocument) -> blue_data::project::ProjectChange {
+    doc.submit(ProjectOperation::Clips(doc.clips_patch(
+        ClipsEdit::SetClipText {
+            slot: ClipsSlot {
+                scene_id: "s1".into(),
+                group_id: "group".into(),
+                track_id: "t2".into(),
+            },
+            clip_id: "one1".into(),
+            text: "i2 0 1 660".into(),
+        },
+    )))
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn undo_prepared_during_publish_rechecks_the_acknowledged_graph() {
+    let mut doc = doc_with_clips(sample_xml());
+    let (initial, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+    let channel = ClipRefreshChannel::new(Arc::default());
+    channel.install_base(Arc::new(ClipGraphBase::from_prepared(&initial).unwrap()));
+    let mut graph = ClipGraphState::from_initial(&initial);
+    let state = engine_state(vec![], vec![], ClipLimits::default());
+    let change = edit_one_shot(&mut doc);
+    channel.enqueue(&doc);
+    prepare_next(&channel);
+    let edit = channel.take_prepared().unwrap();
+    let plan = graph.plan_batch(&edit.batch, &state);
+    doc.replay(&change.inverse).unwrap();
+    channel.enqueue(&doc);
+    prepare_next(&channel);
+    assert!(
+        channel
+            .prepared
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .batch
+            .unchanged_clip_ids
+            .contains("one1")
+    );
+    graph.commit(
+        plan.candidate.unwrap(),
+        plan.refusals,
+        edit.document_revision,
+    );
+    channel.record_applied(&edit.batch);
+    assert!(channel.take_prepared().is_none());
+    assert!(graph.settled_revision() < channel.requested());
+    prepare_next(&channel);
+    let undo = channel.take_prepared().unwrap();
+    let candidate = graph.plan_batch(&undo.batch, &state).candidate.unwrap();
+    let restored = candidate
+        .score
+        .clips
+        .iter()
+        .find(|clip| clip.clip_id == "one1")
+        .unwrap();
+    assert_eq!(restored.events[0].pfields[3], 330.);
+    assert_eq!(undo.document_revision, doc.revision());
+}
+
+#[test]
+fn launch_waits_through_fenced_retry_but_stop_cancels_before_dispatch() {
+    use super::super::{Dispatch, LauncherChange, LauncherCommand, channel, next_command};
+    use blue_host::engine::{ClipEntry, ClipGrid};
+    use std::collections::VecDeque;
+
+    let mut doc = doc_with_clips(sample_xml());
+    let (initial, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+    let refresh = ClipRefreshChannel::new(Arc::default());
+    refresh.install_base(Arc::new(ClipGraphBase::from_prepared(&initial).unwrap()));
+    let mut graph = ClipGraphState::from_initial(&initial);
+    let state = engine_state(vec![], vec![], ClipLimits::default());
+    let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
+    pending.try_recv().unwrap();
+    handle.latest.state = Some(Arc::new(engine_state(
+        vec![],
+        vec![],
+        ClipLimits::default(),
+    )));
+    let old = graph.applied_clip_ids["one1"];
+    edit_one_shot(&mut doc);
+    refresh.enqueue(&doc);
+    handle.latest.revision = doc.revision();
+    let launch = LauncherCommand::Scene {
+        changes: vec![LauncherChange::Play {
+            clip_id: "one1".into(),
+            entry: ClipEntry::FromStart,
+        }],
+        grid: ClipGrid::Immediate,
+    };
+    let mut launches = VecDeque::new();
+    let mut reports = VecDeque::new();
+    let mut next = |status: &super::super::LauncherStatus| {
+        next_command(
+            &pending,
+            &mut launches,
+            &mut reports,
+            Some(&refresh),
+            status,
+        )
+        .unwrap()
+    };
+    handle.queue(&doc, launch.clone()).unwrap();
+    assert!(matches!(next(&handle.latest), Dispatch::Deferred));
+    prepare_next(&refresh);
+    let item = refresh.take_prepared().unwrap();
+    let plan = graph.plan_batch(&item.batch, &state);
+    // A fenced publish has no acknowledgement and cannot release the launch.
+    assert!(matches!(next(&handle.latest), Dispatch::Idle));
+    let stop = handle
+        .queue(&doc, LauncherCommand::StopAll(ClipGrid::Immediate))
+        .unwrap();
+    assert!(matches!(next(&handle.latest), Dispatch::Ready(job) if job.id == stop));
+    let interrupted = handle.queue(&doc, launch.clone()).unwrap();
+    assert!(matches!(next(&handle.latest), Dispatch::Deferred));
+    // This Stop enters the inbox while the accepted publish is returning.
+    let during = handle
+        .queue(&doc, LauncherCommand::StopAll(ClipGrid::Immediate))
+        .unwrap();
+    let racing = handle.queue(&doc, launch.clone()).unwrap();
+    let stop_racing = handle
+        .queue(&doc, LauncherCommand::StopAll(ClipGrid::Immediate))
+        .unwrap();
+    let request = handle.queue(&doc, launch).unwrap();
+    handle.latest.bindings = graph
+        .commit(
+            plan.candidate.unwrap(),
+            plan.refusals,
+            item.document_revision,
+        )
+        .into();
+    handle.latest.clip_refresh_revision = graph.settled_revision();
+    assert_ne!(graph.applied_clip_ids["one1"], old);
+    assert!(matches!(next(&handle.latest), Dispatch::Ready(job) if job.id == during));
+    // Both commands arrived before the graph settled. No Play may escape.
+    assert!(matches!(next(&handle.latest), Dispatch::Deferred));
+    assert!(matches!(next(&handle.latest), Dispatch::Ready(job) if job.id == stop_racing));
+    assert!(matches!(next(&handle.latest), Dispatch::Deferred));
+    assert!(matches!(next(&handle.latest), Dispatch::Ready(job) if job.id == request));
+    assert!(matches!(next(&handle.latest), Dispatch::Idle));
+    assert!(reports.iter().any(|r| r.result.request == interrupted));
+    assert_eq!(reports.back().unwrap().result.request, racing);
+    assert_eq!(
+        reports.front().unwrap().result.code,
+        super::super::ClipResultCode::Cancelled
+    );
+}
+
+#[test]
+fn scoped_stop_uses_published_targets_and_preserves_unrelated_launch_order() {
+    use super::super::{Dispatch, LauncherChange, LauncherCommand, channel, next_command};
+    use blue_host::engine::{ClipEntry, ClipGrid};
+    use std::collections::VecDeque;
+    let mut doc = doc_with_clips(sample_xml());
+    let (initial, _) = doc.prepare_clips(false, ClipHost::default()).unwrap();
+    let refresh = ClipRefreshChannel::new(Arc::default());
+    refresh.install_base(Arc::new(ClipGraphBase::from_prepared(&initial).unwrap()));
+    let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
+    pending.try_recv().unwrap();
+    handle.latest.state = Some(Arc::new(engine_state(
+        vec![],
+        vec![],
+        ClipLimits::default(),
+    )));
+    edit_one_shot(&mut doc);
+    refresh.enqueue(&doc);
+    handle.latest.revision = doc.revision();
+    let mut launches = VecDeque::new();
+    let mut reports = VecDeque::new();
+    let mut next = |status: &super::super::LauncherStatus| {
+        next_command(
+            &pending,
+            &mut launches,
+            &mut reports,
+            Some(&refresh),
+            status,
+        )
+        .unwrap()
+    };
+    let scene = |change| LauncherCommand::Scene {
+        changes: vec![change],
+        grid: ClipGrid::Immediate,
+    };
+    let mut ids = vec![];
+    for clip in ["new", "moved", "other"] {
+        ids.push(
+            handle
+                .queue(
+                    &doc,
+                    scene(LauncherChange::Play {
+                        clip_id: clip.into(),
+                        entry: ClipEntry::FromStart,
+                    }),
+                )
+                .unwrap(),
+        );
+        assert!(matches!(next(&handle.latest), Dispatch::Deferred));
+    }
+    let stop = handle.queue(&doc, scene(LauncherChange::Stop(2))).unwrap();
+    assert!(matches!(next(&handle.latest), Dispatch::Ready(job) if job.id == stop));
+    handle.latest.bindings = ["new", "moved", "other"]
+        .into_iter()
+        .zip(1..)
+        .map(|(id, track_key)| LauncherBinding {
+            clip_id: id.into(),
+            track_key,
+            instance_id: u64::from(track_key),
+            retained_instances: Arc::from([]),
+        })
+        .collect();
+    handle.latest.clip_refresh_revision = doc.revision();
+    assert!(matches!(next(&handle.latest), Dispatch::Ready(job) if job.id == ids[0]));
+    assert!(matches!(next(&handle.latest), Dispatch::Deferred));
+    assert!(matches!(next(&handle.latest), Dispatch::Ready(job) if job.id == ids[2]));
+    assert_eq!(reports.front().unwrap().result.request, ids[1]);
 }

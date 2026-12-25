@@ -34,11 +34,12 @@ pub(super) struct Playback {
     pub(super) preparing: bool,
     started_run: Option<u64>,
     scenes: VecDeque<SceneRequest>,
-    flight: Option<Flight>,
+    flights: Vec<Flight>,
     pub(super) error: Option<String>,
 }
 
 struct Flight {
+    launches: bool,
     run: u64,
     request: u64,
     action: TransportAction,
@@ -84,6 +85,80 @@ impl Playback {
                 })
                 .then_some(origin.request)
         })
+    }
+
+    fn launch_in_flight(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| {
+            status
+                .state
+                .as_ref()
+                .is_some_and(|state| state.run_token != 0)
+                && self
+                    .flights
+                    .iter()
+                    .any(|flight| flight.launches && flight.run == status.run)
+        })
+    }
+
+    fn settle(&mut self, status: Option<&LauncherStatus>) -> bool {
+        let before = self.flights.len();
+        self.flights.retain(|flight| {
+            let Some(current) = status.filter(|current| current.run == flight.run) else {
+                return false;
+            };
+            let Some(result) = current.results.iter().find(|r| r.request == flight.request) else {
+                return true;
+            };
+            if matches!(
+                result.code,
+                ClipResultCode::Ready | ClipResultCode::Reserved
+            ) {
+                return true;
+            }
+            // A successful, unrelated command cannot clear a launch refusal.
+            if let Some(message) = &result.message {
+                if let Some(error) = &mut self.error {
+                    if !error.contains(message.as_str()) {
+                        error.push(' ');
+                        error.push_str(message);
+                    }
+                } else {
+                    self.error = Some(message.clone());
+                }
+            }
+            false
+        });
+        before != self.flights.len()
+    }
+
+    fn feedback(&self) -> Option<String> {
+        let mut message = self
+            .error
+            .clone()
+            .or_else(|| self.status.as_ref()?.clip_notice.clone())
+            .or_else(|| self.preparing.then(|| "Preparing Clips…".into()));
+        if self.launch_in_flight()
+            && self.status.as_ref().is_some_and(|status| {
+                self.flights.iter().any(|flight| {
+                    flight.launches
+                        && flight.run == status.run
+                        && !status
+                            .results
+                            .iter()
+                            .any(|result| result.request == flight.request)
+                })
+            })
+        {
+            let waiting = "Waiting to launch Clips…";
+            match &mut message {
+                Some(text) => {
+                    text.push(' ');
+                    text.push_str(waiting);
+                }
+                None => message = Some(waiting.into()),
+            }
+        }
+        message
     }
 
     fn preparing_at(&self, status: Option<&LauncherStatus>) -> bool {
@@ -467,25 +542,13 @@ impl Clips {
             _ => true,
         };
         changed |= std::mem::replace(&mut self.playback.preparing, preparing) != preparing;
-        if let Some(flight) = &self.playback.flight {
-            if let Some(current) = latest.filter(|status| status.run == flight.run) {
-                if let Some(result) = current.results.iter().find(|r| r.request == flight.request)
-                    && !matches!(
-                        result.code,
-                        ClipResultCode::Ready | ClipResultCode::Reserved
-                    )
-                {
-                    self.playback.error = result.message.clone();
-                    self.playback.flight = None;
-                    changed = true;
-                }
-            } else {
-                if latest.is_none() && !player.active() && player.failed {
-                    self.playback.error = player.messages().lines().next().map(str::to_owned);
-                }
-                self.playback.flight = None;
-                changed = true;
+        // The view may still be catching up to an edit on this run.
+        // Retire requests by the actual player run, not the visible revision.
+        if self.playback.settle(player.clips_status()) {
+            if latest.is_none() && !player.active() && player.failed {
+                self.playback.error = player.messages().lines().next().map(str::to_owned);
             }
+            changed = true;
         }
         if changed {
             self.playback.status = latest.cloned().map(Rc::new);
@@ -500,17 +563,8 @@ impl Clips {
         }
     }
 
-    pub(super) fn playback_message(&self) -> Option<&str> {
-        self.playback
-            .error
-            .as_deref()
-            .or_else(|| {
-                self.playback
-                    .status
-                    .as_deref()
-                    .and_then(|status| status.clip_notice.as_deref())
-            })
-            .or(self.playback.preparing.then_some("Preparing Clips…"))
+    pub(super) fn playback_message(&self) -> Option<String> {
+        self.playback.feedback()
     }
 
     pub(super) fn track_feedback(&self, key: u32) -> Option<&ClipTrackState> {
@@ -541,7 +595,7 @@ impl Clips {
     }
 
     pub(super) fn stop_all_available(&self) -> bool {
-        if self.preparing_clips() {
+        if self.preparing_clips() || self.playback.launch_in_flight() {
             return true;
         }
         self.playback
@@ -880,9 +934,9 @@ impl Clips {
         if needs_commit
             && self
                 .playback
-                .flight
-                .as_ref()
-                .is_some_and(|flight| flight.action == action && Some(flight.run) == actual)
+                .flights
+                .iter()
+                .any(|flight| flight.action == action && Some(flight.run) == actual)
         {
             return false;
         }
@@ -1018,13 +1072,19 @@ impl Clips {
                 if let Some(scene) = origin_scene {
                     self.playback.remember_scene(run, request, scene);
                 }
-                self.playback.flight = Some(Flight {
+                if self.playback.flights.is_empty() {
+                    self.playback.error = None;
+                }
+                self.playback.flights.push(Flight {
+                    launches: needs_commit
+                        && matches!(action, TransportAction::Bin(_) | TransportAction::Scene(_)),
                     run,
                     request,
                     action,
                 });
-                self.playback.error = None;
                 self.refresh_playback(cx);
+                // A deferred launch can enable Stop All before native feedback.
+                cx.notify();
                 true
             }
             Err(error) => {
@@ -1096,8 +1156,8 @@ impl Clips {
 #[cfg(test)]
 mod tests {
     use super::{
-        Playback, bin_action_state, can_return, grid, pending_for_request, project_bin,
-        return_track_keys, scene_changes, sounding_scene, track_stop,
+        Flight, Playback, TransportAction, bin_action_state, can_return, grid, pending_for_request,
+        project_bin, return_track_keys, scene_changes, sounding_scene, track_stop,
     };
     use crate::engine::{
         LauncherBinding, LauncherChange, LauncherCommand, LauncherResult, LauncherStatus,
@@ -1107,7 +1167,7 @@ mod tests {
         ClipCrossing, ClipEntry, ClipGrid, ClipPending, ClipResultCode, ClipSessionState,
         ClipSource, ClipTrackState, ScheduledTransport,
     };
-    use std::sync::Arc;
+    use std::{rc::Rc, sync::Arc};
 
     fn track(key: u32, source: ClipSource, pending: Option<(u64, ClipSource)>) -> ClipTrackState {
         ClipTrackState {
@@ -1350,6 +1410,65 @@ mod tests {
         ]);
         assert_eq!(sounding_scene(scene, &mixed), Some("Mixed"));
         assert_eq!(sounding_scene(hit, &mixed), Some("Mixed"));
+    }
+
+    #[test]
+    fn unrelated_stop_keeps_pending_launch_visible_and_does_not_clear_refusals() {
+        let mut score = status(vec![track(1, ClipSource::Score, None)]);
+        let flight = |request, action, launches| Flight {
+            request,
+            action,
+            launches,
+            run: score.run,
+        };
+        let mut playback = Playback {
+            flights: vec![
+                flight(42, TransportAction::Scene("a".into()), true),
+                flight(43, TransportAction::Scene("b".into()), true),
+                flight(44, TransportAction::TrackStop(2), false),
+            ],
+            status: Some(Rc::new(score.clone())),
+            ..Default::default()
+        };
+        assert!(playback.launch_in_flight());
+        assert_eq!(
+            playback.feedback().as_deref(),
+            Some("Waiting to launch Clips…")
+        );
+        score.results = vec![
+            LauncherResult {
+                request: 43,
+                native_id: None,
+                code: ClipResultCode::Rejected,
+                message: Some("Clip unavailable.".into()),
+            },
+            LauncherResult {
+                request: 44,
+                native_id: Some(8),
+                code: ClipResultCode::Applied,
+                message: None,
+            },
+        ];
+        assert!(playback.settle(Some(&score)));
+        assert_eq!(playback.flights.len(), 1);
+        assert!(playback.launch_in_flight());
+        assert_eq!(
+            playback.feedback().as_deref(),
+            Some("Clip unavailable. Waiting to launch Clips…")
+        );
+        score.results.push(LauncherResult {
+            request: 42,
+            native_id: Some(9),
+            code: ClipResultCode::Reserved,
+            message: None,
+        });
+        playback.status = Some(Rc::new(score.clone()));
+        assert!(!playback.settle(Some(&score)));
+        assert_eq!(playback.feedback().as_deref(), Some("Clip unavailable."));
+        assert!(playback.launch_in_flight());
+        score.run += 1;
+        assert!(playback.settle(Some(&score)));
+        assert!(!playback.launch_in_flight());
     }
 
     #[test]

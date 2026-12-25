@@ -343,6 +343,9 @@ impl Handle {
             && matches!(command, LauncherCommand::Park)
         {
             self.park_after_request = true;
+            if let Some(refresher) = &self.refresher {
+                refresher.cancel_parked_launch(request);
+            }
             // Stop also gives up the Play that this session was compiled for.
             self.for_play = None;
             return Ok(request);
@@ -1794,6 +1797,7 @@ fn perform(
         None
     };
     let mut last_clip_notice: Option<String> = None;
+    let mut launches = VecDeque::new();
     let mut pending_refresh: Option<refresh::ClipRefreshPrepared> = None;
     while !cancelled.load(Ordering::Acquire) {
         let mut state = match session.clips_state() {
@@ -1839,39 +1843,52 @@ fn perform(
             if cancelled.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let plan = graph.plan_batch(&prepared.batch, &state);
-            if let Some(candidate) = plan.candidate {
-                match session.publish_clips_revision(candidate.score.clone(), None) {
-                    Ok(_) => {
-                        graph.clear_publish_failure();
-                        status.bindings = graph
-                            .commit(candidate, plan.refusals, prepared.document_revision)
-                            .into();
-                        if let Some(channel) = &refresh_channel {
-                            channel.record_applied(&prepared.batch);
+            if let Some(message) = prepared.failure {
+                graph.record_publish_failure(message, prepared.batch, prepared.document_revision);
+            } else {
+                let plan = graph.plan_batch(&prepared.batch, &state);
+                if let Some(candidate) = plan.candidate {
+                    match session.publish_clips_revision(candidate.score.clone(), None) {
+                        Ok(_) => {
+                            status.bindings = graph
+                                .commit(candidate, plan.refusals, prepared.document_revision)
+                                .into();
+                            if let Some(channel) = &refresh_channel {
+                                channel.record_applied(&prepared.batch);
+                            }
+                        }
+                        Err(DeliveryError::Fenced) => {
+                            // A control command entered the engine queue between
+                            // observation and send: retry on the next tick.
+                            pending_refresh = Some(prepared);
+                        }
+                        Err(DeliveryError::Unresolved(_)) if cancelled.load(Ordering::Acquire) => {
+                            return Ok(());
+                        }
+                        Err(DeliveryError::Unresolved(error)) => {
+                            return Err(format!("{error} Start playback again.").into());
+                        }
+                        Err(error) => {
+                            graph.set_refusals(plan.refusals, prepared.document_revision);
+                            graph.record_publish_failure(
+                                error.to_string(),
+                                prepared.batch,
+                                prepared.document_revision,
+                            );
                         }
                     }
-                    Err(DeliveryError::Fenced) => {
-                        // A control command entered the engine queue between
-                        // observation and send: retry on the next tick.
-                        pending_refresh = Some(prepared);
+                } else {
+                    let no_refusals = plan.refusals.is_empty();
+                    graph.set_refusals(plan.refusals, prepared.document_revision);
+                    if let Some(message) = plan.over_limit {
+                        graph.record_publish_failure(
+                            message,
+                            prepared.batch,
+                            prepared.document_revision,
+                        );
+                    } else if no_refusals && let Some(channel) = &refresh_channel {
+                        channel.record_applied(&prepared.batch);
                     }
-                    Err(DeliveryError::Unresolved(_)) if cancelled.load(Ordering::Acquire) => {
-                        return Ok(());
-                    }
-                    Err(DeliveryError::Unresolved(error)) => {
-                        return Err(format!("{error} Start playback again.").into());
-                    }
-                    Err(error) => {
-                        graph.set_refusals(plan.refusals, prepared.document_revision);
-                        graph.record_publish_failure(error.to_string(), prepared.document_revision);
-                    }
-                }
-            } else {
-                let no_refusals = plan.refusals.is_empty();
-                graph.set_refusals(plan.refusals, prepared.document_revision);
-                if no_refusals && let Some(channel) = &refresh_channel {
-                    channel.record_applied(&prepared.batch);
                 }
             }
             status.clip_notice = graph.clip_notice();
@@ -1906,8 +1923,14 @@ fn perform(
                 .map_err(|error| LauncherError::Failed(error.to_string()));
         }
 
-        match pending.try_recv() {
-            Ok(job) => {
+        match next_command(
+            pending,
+            &mut launches,
+            &mut reports,
+            refresh_channel.as_deref(),
+            &status,
+        )? {
+            Dispatch::Ready(job) => {
                 if let LauncherCommand::YieldAudition { token, reply } = &job.command {
                     if !token.load(Ordering::Acquire)
                         && status.audition_fence() == Some((run, job.observed_run))
@@ -2023,12 +2046,128 @@ fn perform(
                 };
                 push_report(&mut reports, report)?;
             }
-            Err(TryRecvError::Empty) => thread::park_timeout(Duration::from_millis(16)),
-            Err(TryRecvError::Disconnected) => break,
+            Dispatch::Idle => thread::park_timeout(Duration::from_millis(16)),
+            Dispatch::Deferred => continue,
+            Dispatch::Disconnected => break,
         }
     }
     // Session drop joins and reaps the performer before releasing generation.
     Ok(())
+}
+
+enum Dispatch {
+    Ready(Job),
+    Deferred,
+    Idle,
+    Disconnected,
+}
+
+struct DeferredLaunch {
+    job: Job,
+    // A Track Stop may arrive before newly authored or moved clips have
+    // bindings. Resolve intersections only against the accepted graph.
+    stopped_tracks: std::collections::BTreeSet<u32>,
+}
+
+impl DeferredLaunch {
+    fn stopped(&self, status: &LauncherStatus) -> bool {
+        let LauncherCommand::Scene { changes, .. } = &self.job.command else {
+            return false;
+        };
+        changes.iter().any(|change| match change {
+            LauncherChange::Play { clip_id, .. } => status.bindings.iter().any(|binding| {
+                binding.clip_id == *clip_id && self.stopped_tracks.contains(&binding.track_key)
+            }),
+            LauncherChange::Stop(track) => self.stopped_tracks.contains(track),
+        })
+    }
+}
+
+fn cancel_launch(reports: &mut VecDeque<Report>, id: u64) -> Result<(), LauncherError> {
+    let mut report = Report::applied(id);
+    report.result.code = ClipResultCode::Cancelled;
+    push_report(reports, report)
+}
+
+/// Hold only launches until the engine has accepted (or refused) the edited
+/// graph. Keep polling the engine and servicing Stop even during fenced retries.
+fn next_command(
+    pending: &Receiver<Job>,
+    launches: &mut VecDeque<DeferredLaunch>,
+    reports: &mut VecDeque<Report>,
+    refresh: Option<&ClipRefreshChannel>,
+    status: &LauncherStatus,
+) -> Result<Dispatch, LauncherError> {
+    let waiting =
+        || refresh.is_some_and(|channel| channel.requested() > status.clip_refresh_revision);
+    if let Some(launch) = launches.pop_front_if(|launch| {
+        refresh.is_some_and(|channel| channel.cancelled_launch(launch.job.id))
+    }) {
+        cancel_launch(reports, launch.job.id)?;
+        return Ok(Dispatch::Deferred);
+    }
+    // Stop may have queued during synchronous publication. Inspect the inbox
+    // before releasing any deferred launch, adding later plays to the tail.
+    let job = match pending.try_recv() {
+        Ok(job) => job,
+        Err(TryRecvError::Empty) => {
+            if !waiting()
+                && let Some(launch) = launches.pop_front()
+            {
+                if launch.stopped(status) {
+                    cancel_launch(reports, launch.job.id)?;
+                    return Ok(Dispatch::Deferred);
+                }
+                return Ok(Dispatch::Ready(launch.job));
+            }
+            return Ok(Dispatch::Idle);
+        }
+        Err(TryRecvError::Disconnected) => return Ok(Dispatch::Disconnected),
+    };
+    if matches!(&job.command, LauncherCommand::Scene { changes, .. }
+        if changes.iter().any(|change| matches!(change, LauncherChange::Play { .. })))
+        // A Play and its Stop can both enter the inbox during a synchronous
+        // publish. Drain controls before releasing even the first such Play.
+        && refresh.is_some()
+    {
+        if launches.len() == REQUESTS {
+            push_report(
+                reports,
+                Report::failed(job.id, "Too many Clip launches waiting for edits.".into()),
+            )?;
+        } else {
+            launches.push_back(DeferredLaunch {
+                job,
+                stopped_tracks: Default::default(),
+            });
+        }
+        return Ok(Dispatch::Deferred);
+    }
+    // Commands that silence a pending launch must not be overtaken by it later.
+    for index in (0..launches.len()).rev() {
+        let prior = &mut launches[index];
+        let cancels = match &job.command {
+            LauncherCommand::Park | LauncherCommand::StopAll(_) => true,
+            LauncherCommand::StopClip(id) => {
+                matches!(&prior.job.command, LauncherCommand::Scene { changes, .. }
+                if changes.iter().any(|change| matches!(change, LauncherChange::Play { clip_id, .. } if clip_id == id)))
+            }
+            LauncherCommand::Scene { changes, .. } => {
+                for change in changes {
+                    if let LauncherChange::Stop(track) = change {
+                        prior.stopped_tracks.insert(*track);
+                    }
+                }
+                false
+            }
+            _ => false,
+        };
+        if cancels {
+            cancel_launch(reports, prior.job.id)?;
+            launches.remove(index);
+        }
+    }
+    Ok(Dispatch::Ready(job))
 }
 
 fn refuse_score(published: &Mutex<LauncherStatus>, reason: &str) -> Result<(), LauncherError> {
@@ -2256,6 +2395,9 @@ fn submit(
                 .iter()
                 .map(|change| match change {
                     LauncherChange::Play { clip_id, entry } => {
+                        if let Some(reason) = graph.and_then(|g| g.launch_refusal(clip_id)) {
+                            return Err(DeliveryError::InvalidInput(reason.to_owned()));
+                        }
                         let LauncherBinding {
                             track_key,
                             instance_id,

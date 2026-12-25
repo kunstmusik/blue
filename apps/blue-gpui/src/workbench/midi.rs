@@ -127,7 +127,7 @@ impl Midi {
             let player = player.clone();
             move |view, _, cx| {
                 let stamp = Stamp::read(view.project.read(cx));
-                view.reconcile_physical_input(stamp.as_ref(), cx);
+                view.reconcile_physical_input(stamp.as_ref(), &player, cx);
                 view.physical_routing_status =
                     describe_physical_routing(view.project.read(cx), player.read(cx));
                 if stamp != view.stamp {

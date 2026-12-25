@@ -1218,17 +1218,23 @@ impl Player {
             .as_mut()
             .filter(|pause| pause.latest.available)
             .ok_or("This playback pass cannot be paused.")?;
-        if pause.latest.run != run {
+        // Admission and publication share the worker's completion lock. The
+        // receiver may finish as soon as try_send succeeds.
+        let mut state = pause
+            .published
+            .lock()
+            .map_err(|_| "Transport state unavailable.")?;
+        if !state.available || state.run != run || pause.latest.run != run {
             return Err("The playback run was replaced.".into());
         }
-        if pause.latest.pending.is_some() {
+        if pause.latest.pending.is_some() || state.pending.is_some() {
             return Err("Wait for the transport command to finish.".into());
         }
         let valid = match action {
             OrdinaryPauseCommand::Pause => !pause.latest.paused,
             OrdinaryPauseCommand::Resume => pause.latest.paused,
         };
-        if !valid {
+        if !valid || state.paused != pause.latest.paused {
             return Err("The transport changed. Try again.".into());
         }
         pause
@@ -1240,10 +1246,9 @@ impl Player {
                 }
                 std::sync::mpsc::TrySendError::Disconnected(_) => "The playback pass has ended.",
             })?;
-        pause.latest.pending = Some(action);
-        if let Ok(mut state) = pause.published.lock() {
-            state.pending = Some(action);
-        }
+        state.pending = Some(action);
+        pause.latest = *state;
+        drop(state);
         if let Some(worker) = &server.worker {
             worker.thread().unpark();
         }
@@ -1441,6 +1446,33 @@ mod shared_mixer_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pause_admission_observes_worker_state_before_dispatch() {
+        let mut player = Player::default();
+        let (requests, published) = player.install_test_ordinary_run(true).unwrap();
+        let run = player.ordinary_pause_status().unwrap().run;
+        set_pause_available(&published, false);
+        assert!(
+            player
+                .command_ordinary_pause(run, OrdinaryPauseCommand::Pause)
+                .is_err()
+        );
+        assert!(requests.try_recv().is_err());
+        set_pause_available(&published, true);
+        let worker = std::thread::spawn(move || {
+            assert_eq!(requests.recv().unwrap(), OrdinaryPauseCommand::Pause);
+            finish_pause_state(&published, true);
+        });
+        player
+            .command_ordinary_pause(run, OrdinaryPauseCommand::Pause)
+            .unwrap();
+        worker.join().unwrap();
+        player.poll_server();
+        let state = player.ordinary_pause_status().unwrap();
+        assert!(state.paused);
+        assert!(state.pending.is_none());
+    }
 
     #[test]
     fn errors_that_come_with_the_end_of_a_pass_are_logged_once() {

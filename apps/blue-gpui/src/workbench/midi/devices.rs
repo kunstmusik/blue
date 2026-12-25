@@ -1,5 +1,5 @@
 //! Opt-in physical MIDI 1.0 input. A connection owns one source and one
-//! document revision and engine run. The UI drops it when its host loses
+//! document mapping and engine lease. The UI drops it when its host loses
 //! eligibility. The worker drops all voice guards before closing the source.
 #[cfg(any(target_os = "macos", test))]
 mod message;
@@ -25,7 +25,7 @@ use crate::{
     engine::input::{Port, Press, routing::Routing},
     settings::MidiPreferenceKey,
 };
-use blue_data::project::ProjectDocument;
+use blue_data::project::{MidiInputSnapshot, ProjectDocument};
 use gpui_kit::{BackgroundExecutor, Task};
 #[cfg(all(
     target_os = "macos",
@@ -182,7 +182,7 @@ pub(crate) fn device_labels<'a>(names: impl Iterator<Item = &'a str> + Clone) ->
 
 pub(in crate::workbench) struct Session {
     document: String,
-    revision: u32,
+    mapping: MidiInputSnapshot,
     port: Port,
     state: Arc<Mutex<State>>,
     cancelled: Arc<AtomicBool>,
@@ -213,7 +213,7 @@ impl Session {
                 return Err("Turn on Project Audio before enabling physical MIDI input.".into());
             }
             let document_id = document.document_id().to_owned();
-            let revision = document.revision();
+            let mapping = document.midi_input().map_err(|error| error.to_string())?;
             let state = Arc::new(Mutex::new(State::Connecting));
             let cancelled = Arc::new(AtomicBool::new(false));
             let output = port.clone();
@@ -262,7 +262,7 @@ impl Session {
                 .map_err(|error| format!("Cannot start the MIDI input worker: {error}"))?;
             Ok(Self {
                 document: document_id,
-                revision,
+                mapping,
                 port,
                 state,
                 cancelled,
@@ -274,10 +274,12 @@ impl Session {
 
     pub(in crate::workbench) fn matches(&self, document: &ProjectDocument, port: &Port) -> bool {
         self.document == document.document_id()
-            && self.revision == document.revision()
             && self.port.same_run(port)
             && port.ready()
             && !self.cancelled.load(Ordering::Acquire)
+            && document
+                .midi_input()
+                .is_ok_and(|mapping| mapping == self.mapping)
     }
 
     pub(in crate::workbench) fn state(&self) -> State {

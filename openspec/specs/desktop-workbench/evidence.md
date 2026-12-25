@@ -1830,3 +1830,7 @@ Blue owns desktop-settings.json and desktop/examples under the Blue profile. Kee
 ### Instrument and mixer ownership
 
 The compiler and Electron arrangement lookup at 0fd4dfe00 prefer exact links then exact names. Removal and renumbering now protect surviving routes and compare available UDO definitions after departing owners are excluded. Review found two additional ordering cases. Regression tests cover a third assignment whose name route would switch strips, and a caller of an equivalent UDO whose exported name would disappear. All 1,026 integration tests and native, Node and Chromium comparisons passed (740 XML and 514 CSD cases per target). No wire, license or asset changes.
+
+### Playback publication and command ordering
+
+The Clips launcher tracks outstanding requests independently. A queued launch waits for the acknowledged graph, including an edit followed by undo. Stop can cancel it during a retry or in the same input batch. Tests exercise rejected publications, concurrent receipts, run replacement, pause admission and retaining or releasing held MIDI notes on device changes. Review exposed a Stop race and missing pending feedback, both covered by regressions. The desktop test run passed 1,777 tests with 110 ignored. These are simulated checks, with physical MIDI and audible playback still unverified.

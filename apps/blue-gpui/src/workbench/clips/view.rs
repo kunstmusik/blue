@@ -1194,7 +1194,7 @@ impl Render for Clips {
                         } else {
                             palette::MUTED
                         }))
-                        .child(message.to_owned()),
+                        .child(message),
                 )
             })
             .when(view.tracks.is_empty(), |root| {

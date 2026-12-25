@@ -19,10 +19,10 @@ use blue_data::project::{
 };
 use blue_host::engine::{ClipLimits, ClipSessionState, ClipSource};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc, Condvar, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
 };
@@ -44,20 +44,25 @@ impl ClipGraphBase {
 }
 
 pub(super) struct ClipRefreshPrepared {
+    baseline: Arc<KnownClipState>,
+    document: Box<ProjectDocument>,
+    pub(super) failure: Option<String>,
     pub(super) document_revision: u32,
     pub(super) batch: ClipUpdateBatch,
 }
 
-type KnownClipState = (BTreeMap<String, u64>, BTreeMap<String, HashSet<u32>>);
+type KnownClipState = (BTreeMap<String, u64>, BTreeMap<String, BTreeSet<u32>>);
 
 pub(super) struct ClipRefreshChannel {
     cancelled: Arc<AtomicBool>,
     base: Mutex<Option<Arc<ClipGraphBase>>>,
     /// Last verified per-clip fingerprints and used targets (kept on the
     /// background prep worker so unedited scripted/random clips stay skipped).
-    known_state: Mutex<Option<KnownClipState>>,
+    known_state: Mutex<Option<Arc<KnownClipState>>>,
+    requested: AtomicU32,
+    cancelled_start: AtomicU64,
     /// At most one waiting project snapshot (coalesced on rapid edits).
-    waiting: Mutex<Option<ProjectDocument>>,
+    waiting: Mutex<Option<Box<ProjectDocument>>>,
     /// At most one waiting prepared batch (coalesced if the engine is busy).
     prepared: Mutex<Option<ClipRefreshPrepared>>,
     engine_thread: Mutex<Option<thread::Thread>>,
@@ -70,6 +75,8 @@ impl ClipRefreshChannel {
             cancelled,
             base: Mutex::new(None),
             known_state: Mutex::new(None),
+            requested: AtomicU32::new(0),
+            cancelled_start: AtomicU64::new(0),
             waiting: Mutex::new(None),
             prepared: Mutex::new(None),
             engine_thread: Mutex::new(None),
@@ -90,16 +97,12 @@ impl ClipRefreshChannel {
         }
         let known = (
             base.compiled.clip_fingerprints.clone(),
-            base.compiled
-                .clip_used_targets
-                .iter()
-                .map(|(id, targets)| (id.clone(), targets.iter().copied().collect()))
-                .collect(),
+            base.compiled.clip_used_targets.clone(),
         );
         *self
             .known_state
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(known);
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(known));
         *self.base.lock().unwrap_or_else(PoisonError::into_inner) = Some(base);
         self.wake.notify_all();
     }
@@ -135,8 +138,26 @@ impl ClipRefreshChannel {
         if !doc_match {
             return;
         }
-        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = Some(document.clone());
+        self.schedule(Box::new(document.clone()));
+    }
+
+    fn schedule(&self, document: Box<ProjectDocument>) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        // A stale batch may race with a newer edit already taken by the worker.
+        if self.cancelled.load(Ordering::Acquire) || self.requested() > document.revision() {
+            return;
+        }
+        self.requested.store(document.revision(), Ordering::Release);
+        *waiting = Some(document);
         self.wake.notify_all();
+    }
+
+    pub(super) fn cancelled_launch(&self, id: u64) -> bool {
+        self.cancelled_start.load(Ordering::Acquire) == id
+    }
+
+    pub(super) fn requested(&self) -> u32 {
+        self.requested.load(Ordering::Acquire)
     }
 
     pub(super) fn take_prepared(&self) -> Option<ClipRefreshPrepared> {
@@ -144,10 +165,25 @@ impl ClipRefreshChannel {
             *self.prepared.lock().unwrap_or_else(PoisonError::into_inner) = None;
             return None;
         }
-        self.prepared
+        let item = self
+            .prepared
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
+            .take()?;
+        // Only the engine thread updates the baseline, so a validated batch
+        // stays valid through fenced retries. An undo prepared during a publish
+        // may have skipped the very clip that publish just replaced.
+        let current = self
+            .known_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|known| Arc::ptr_eq(known, &item.baseline));
+        if !current {
+            self.schedule(item.document);
+            return None;
+        }
+        Some(item)
     }
 
     /// Record committed clip fingerprints on the engine thread *after* Blue
@@ -163,16 +199,17 @@ impl ClipRefreshChannel {
             .known_state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some((known_fp, known_targets)) = slot.as_mut() else {
+        let Some(known) = slot.as_mut() else {
             return;
         };
+        let (known_fp, known_targets) = Arc::make_mut(known);
         known_fp.retain(|id, _| batch.present_clip_ids.contains(id));
         known_targets.retain(|id, _| batch.present_clip_ids.contains(id));
         for (id, fp) in &batch.fingerprints {
             known_fp.insert(id.clone(), *fp);
         }
         for (id, targets) in &batch.used_targets {
-            known_targets.insert(id.clone(), targets.iter().copied().collect());
+            known_targets.insert(id.clone(), targets.clone());
         }
     }
 
@@ -184,7 +221,7 @@ impl ClipRefreshChannel {
             .is_some()
     }
 
-    fn take_next_job(&self) -> Option<(Arc<ClipGraphBase>, ProjectDocument)> {
+    fn take_next_job(&self) -> Option<(Arc<ClipGraphBase>, Box<ProjectDocument>)> {
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if self.cancelled.load(Ordering::Acquire) {
@@ -207,6 +244,35 @@ impl ClipRefreshChannel {
                 .wait(waiting)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    fn prepare(
+        &self,
+        base: &ClipGraphBase,
+        document: Box<ProjectDocument>,
+    ) -> Option<ClipRefreshPrepared> {
+        let baseline = self
+            .known_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let result = document.prepare_clip_updates_incremental(
+            &base.compiled,
+            None,
+            &baseline.0,
+            &baseline.1,
+        );
+        let (batch, failure) = match result {
+            Ok(batch) => (batch, None),
+            Err(error) => (ClipUpdateBatch::default(), Some(error.message)),
+        };
+        Some(ClipRefreshPrepared {
+            document_revision: document.revision(),
+            document,
+            baseline,
+            batch,
+            failure,
+        })
     }
 
     fn publish_prepared(&self, item: ClipRefreshPrepared) {
@@ -242,41 +308,9 @@ impl ClipRefresher {
                     {
                         break;
                     }
-                    let (known_fp, known_targets) = worker_channel
-                        .known_state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone()
-                        .map(|(fp, targets)| {
-                            (
-                                fp,
-                                targets
-                                    .into_iter()
-                                    .map(|(id, set)| (id, set.into_iter().collect()))
-                                    .collect(),
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            (
-                                base.compiled.clip_fingerprints.clone(),
-                                base.compiled.clip_used_targets.clone(),
-                            )
-                        });
-                    let Ok(batch) = document.prepare_clip_updates_incremental(
-                        &base.compiled,
-                        None,
-                        &known_fp,
-                        &known_targets,
-                    ) else {
-                        continue;
-                    };
-                    if worker_channel.cancelled.load(Ordering::Acquire) {
-                        break;
+                    if let Some(item) = worker_channel.prepare(&base, document) {
+                        worker_channel.publish_prepared(item);
                     }
-                    worker_channel.publish_prepared(ClipRefreshPrepared {
-                        document_revision: document.revision(),
-                        batch,
-                    });
                 }
             })?;
         Ok(Self { channel })
@@ -288,6 +322,12 @@ impl ClipRefresher {
 
     pub(super) fn enqueue(&self, document: &ProjectDocument) {
         self.channel.enqueue(document);
+    }
+
+    /// A powered session cannot send Park until its pending start has a run
+    /// token. Cancel the unsent start while still allowing a sent one to park.
+    pub(super) fn cancel_parked_launch(&self, id: u64) {
+        self.channel.cancelled_start.store(id, Ordering::Release);
     }
 
     #[cfg(test)]
@@ -311,6 +351,7 @@ pub(super) struct ClipGraphState {
     active_instances: HashMap<u64, PreparedClip>,
     applied_clip_ids: HashMap<String, u64>,
     refusals: BTreeMap<String, String>,
+    failed_batch: Option<(String, BTreeSet<String>)>,
     settled_revision: u32,
 }
 
@@ -325,7 +366,6 @@ pub(super) struct CandidateRevision {
 pub(super) struct BatchPlan {
     pub(super) candidate: Option<CandidateRevision>,
     pub(super) refusals: BTreeMap<String, String>,
-    #[cfg(test)]
     pub(super) over_limit: Option<String>,
 }
 
@@ -360,6 +400,7 @@ impl ClipGraphState {
             active_instances,
             applied_clip_ids,
             refusals: BTreeMap::new(),
+            failed_batch: None,
             settled_revision: initial.revision,
         }
     }
@@ -385,29 +426,45 @@ impl ClipGraphState {
     }
 
     pub(super) fn clip_notice(&self) -> Option<String> {
-        if self.refusals.is_empty() {
-            return None;
-        }
-        let messages: Vec<&str> = self.refusals.values().map(String::as_str).collect();
-        Some(messages.join(" "))
+        let messages: Vec<&str> = self
+            .refusals
+            .values()
+            .map(String::as_str)
+            .chain(
+                self.failed_batch
+                    .iter()
+                    .map(|(message, _)| message.as_str()),
+            )
+            .collect();
+        (!messages.is_empty()).then(|| messages.join(" "))
+    }
+
+    pub(super) fn launch_refusal(&self, id: &str) -> Option<&str> {
+        self.refusals.get(id).map(String::as_str).or_else(|| {
+            let (message, unchanged) = self.failed_batch.as_ref()?;
+            (!unchanged.contains(id)).then_some(message.as_str())
+        })
     }
 
     pub(super) fn waiting(&self) -> bool {
-        !self.refusals.is_empty()
+        !self.refusals.is_empty() || self.failed_batch.is_some()
     }
 
     pub(super) fn set_refusals(&mut self, refusals: BTreeMap<String, String>, revision: u32) {
         self.refusals = refusals;
+        self.failed_batch = None;
         self.settled_revision = revision;
     }
 
-    pub(super) fn record_publish_failure(&mut self, message: String, revision: u32) {
-        self.refusals.insert("__publish__".into(), message);
+    /// Unchanged clips still match the accepted graph after a failed publish.
+    pub(super) fn record_publish_failure(
+        &mut self,
+        message: String,
+        batch: ClipUpdateBatch,
+        revision: u32,
+    ) {
+        self.failed_batch = Some((message, batch.unchanged_clip_ids));
         self.settled_revision = revision;
-    }
-
-    pub(super) fn clear_publish_failure(&mut self) {
-        self.refusals.remove("__publish__");
     }
 
     pub(super) fn commit(
@@ -419,8 +476,7 @@ impl ClipGraphState {
         self.next_instance_id = candidate.next_instance_id;
         self.active_instances = candidate.active_instances;
         self.applied_clip_ids = candidate.applied_clip_ids;
-        self.refusals = refusals;
-        self.settled_revision = revision;
+        self.set_refusals(refusals, revision);
         candidate.bindings
     }
 
@@ -583,7 +639,6 @@ impl ClipGraphState {
             return BatchPlan {
                 candidate: None,
                 refusals,
-                #[cfg(test)]
                 over_limit: None,
             };
         }
@@ -598,11 +653,9 @@ impl ClipGraphState {
                 format!("Clip \"{}\"", edited_labels.join("\", \""))
             };
             let message = format!("{naming}: {limit_reason}");
-            refusals.insert("__limit__".into(), message.clone());
             return BatchPlan {
                 candidate: None,
                 refusals,
-                #[cfg(test)]
                 over_limit: Some(message),
             };
         }
@@ -639,7 +692,6 @@ impl ClipGraphState {
                 bindings,
             }),
             refusals,
-            #[cfg(test)]
             over_limit: None,
         }
     }

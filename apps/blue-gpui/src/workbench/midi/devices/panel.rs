@@ -128,6 +128,7 @@ impl Midi {
     pub(in crate::workbench::midi) fn reconcile_physical_input(
         &mut self,
         stamp: Option<&Stamp>,
+        player: &Entity<crate::engine::Player>,
         cx: &mut Context<Self>,
     ) {
         if self
@@ -145,13 +146,20 @@ impl Midi {
         {
             self.devices.sources = None;
         }
-        if self
-            .devices
-            .binding
-            .as_ref()
-            .is_some_and(|binding| Some(&binding.scope.stamp) != stamp)
+        // Only a connected source may follow a compatible edit. Scans and
+        // menu actions above still belong to their exact original revision.
+        if let Some(binding) = &self.devices.binding
+            && Some(&binding.scope.stamp) != stamp
         {
-            self.stop_physical_input("MIDI input stopped when the project changed.", cx);
+            if let Some(stamp) = stamp
+                && stamp.prompt == binding.scope.stamp.prompt
+                && self.device_matches_run(player, cx)
+                && let Some(binding) = &mut self.devices.binding
+            {
+                binding.scope.stamp = stamp.clone();
+            } else {
+                self.stop_physical_input("MIDI input stopped when the project changed.", cx);
+            }
         }
     }
 
@@ -262,12 +270,6 @@ impl Midi {
             return;
         };
         let player = owner.read(cx).player.clone();
-        let Some(pane) = owner
-            .read(cx)
-            .pane_for(crate::workbench::PanelKey::MidiInput, cx)
-        else {
-            return;
-        };
         let Some(document) = self
             .project
             .read(cx)
@@ -291,6 +293,25 @@ impl Midi {
                 cx.notify();
                 return;
             }
+        };
+        self.bind_session(scope, (label, key), session, &owner, window, cx);
+    }
+
+    fn bind_session(
+        &mut self,
+        scope: &Scope,
+        (label, key): (String, Option<MidiPreferenceKey>),
+        session: Session,
+        owner: &Entity<crate::workbench::Workbench>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let player = owner.read(cx).player.clone();
+        let Some(pane) = owner
+            .read(cx)
+            .pane_for(crate::workbench::PanelKey::MidiInput, cx)
+        else {
+            return;
         };
         self.devices.epoch += 1;
         let epoch = self.devices.epoch;
