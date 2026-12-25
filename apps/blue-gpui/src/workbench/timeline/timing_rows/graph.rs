@@ -1,6 +1,6 @@
 use super::{
     Axis, ScoreTimingView, TEMPO_GRAPH_HEIGHT, TempoPoint, Timeline, Transport, TransportPatch,
-    timing_label, timing_track,
+    timing_track,
 };
 use crate::style::{palette, unit};
 use crate::workbench::timeline::drag::{DragGuard, DragSpace};
@@ -28,7 +28,17 @@ pub(super) struct TempoDrag {
 }
 
 impl Timeline {
-    pub(super) fn tempo_graph(
+    pub(super) fn tempo_graph_label() -> Div {
+        div()
+            .flex_none()
+            .w_full()
+            .h(rems(TEMPO_GRAPH_HEIGHT))
+            .bg(rgb(palette::SURFACE))
+            .border_b_1()
+            .border_color(rgba(palette::FAINT_DIVIDER))
+    }
+
+    pub(super) fn tempo_graph_track(
         &self,
         axis: Axis,
         transport: &Transport,
@@ -119,8 +129,10 @@ impl Timeline {
         div()
             .flex()
             .flex_none()
+            .w(rems(axis.width()))
             .h(rems(TEMPO_GRAPH_HEIGHT))
-            .child(timing_label(axis))
+            .border_b_1()
+            .border_color(rgba(palette::FAINT_DIVIDER))
             .child(graph)
     }
 
@@ -274,10 +286,9 @@ impl Timeline {
                 .as_ref()
                 .is_some_and(|v| v.tempo_enabled && v.tempo_visible && v.tempo_row_visible)
             && drag.bounds == self.timing_rows.graph_bounds.get()
-            && drag.space.matches(
-                window.rem_size(),
-                Self::header_width(self.scroll.bounds().size.width / window.rem_size()),
-            )
+            && drag
+                .space
+                .matches(window.rem_size(), self.header_width(window))
     }
 
     pub(in crate::workbench::timeline) fn invalidate_tempo_drag(
@@ -556,6 +567,7 @@ mod tests {
                 Some(transport),
                 None,
                 timeline.scroll.bounds().size.width / rem,
+                timeline.header_width(window),
             );
             center(before.1[1], graph, axis, rem)
         });

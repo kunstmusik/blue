@@ -616,6 +616,7 @@ impl Timeline {
         drag.position = next;
         let pointer = drag.last;
         self.scroll.set_offset(next);
+        self.sync_scrolls();
         self.update_multi_line(pointer, window, cx);
     }
 }

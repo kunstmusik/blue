@@ -408,7 +408,7 @@ impl Timeline {
                         ..
                     } => {
                         let rem = window.rem_size();
-                        let header = Self::header_width(self.scroll.bounds().size.width / rem);
+                        let header = self.header_width(window);
                         !self.placement_focus.is_focused(window)
                             || !space.matches(rem, header)
                             || *viewport != self.scroll.bounds()

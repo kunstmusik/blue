@@ -217,7 +217,11 @@ fn bottom_scrolled_layer_can_shrink_at_fractional_app_zoom(cx: &mut TestAppConte
     let to = from - point(px(0.), px(48.4));
     let before = view.debug_bounds(last).unwrap();
     let mods = Modifiers::default();
-    assert!(cx.read(|cx| timeline.read(cx).scroll.bounds().contains(&from)));
+    assert!(cx.read(|cx| timeline.read(cx).left_scroll.bounds().contains(&from)));
+    let lane = view.debug_bounds("timeline-lane-0-8").unwrap();
+    assert_eq!(lane.top(), before.top());
+    // `timeline-lane-*` sits inside its row's 1px bottom border; `timeline-layer-*` includes it.
+    assert_eq!(lane.size.height + px(1.), before.size.height);
     let original = cx.read(layer);
     view.simulate_mouse_move(from, None, mods);
     view.simulate_mouse_down(from, Left, mods);

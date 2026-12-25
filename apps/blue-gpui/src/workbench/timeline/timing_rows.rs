@@ -87,7 +87,34 @@ impl TimingRows {
 }
 
 impl Timeline {
-    pub(super) fn score_timing_rows(
+    pub(super) fn score_timing_labels(
+        &self,
+        transport: &Transport,
+        editable: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .children(self.timing_rows.view.as_ref().map(|view| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(view.tempo_row_visible, |rows| {
+                        rows.child(self.tempo_region_label(transport, view, editable, cx))
+                            .when(view.tempo_visible, |rows| {
+                                rows.child(Self::tempo_graph_label())
+                            })
+                    })
+                    .when(view.meter_visible, |rows| {
+                        rows.child(Self::meter_region_label())
+                    })
+            }))
+    }
+
+    pub(super) fn score_timing_tracks(
         &self,
         axis: Axis,
         transport: &Transport,
@@ -98,6 +125,7 @@ impl Timeline {
             .flex()
             .flex_col()
             .flex_none()
+            .w(rems(axis.width()))
             .children(self.timing_rows.view.as_ref().map(|view| {
                 div()
                     .flex()
@@ -105,13 +133,77 @@ impl Timeline {
                     .when(view.tempo_row_visible, |rows| {
                         rows.child(self.tempo_regions(axis, transport, view, editable, cx))
                             .when(view.tempo_visible, |rows| {
-                                rows.child(self.tempo_graph(axis, transport, view, editable, cx))
+                                rows.child(
+                                    self.tempo_graph_track(axis, transport, view, editable, cx),
+                                )
                             })
                     })
                     .when(view.meter_visible, |rows| {
                         rows.child(self.meter_regions(axis, transport, editable, cx))
                     })
             }))
+    }
+
+    fn tempo_region_label(
+        &self,
+        transport: &Transport,
+        view: &ScoreTimingView,
+        editable: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let enabled = view.tempo_enabled;
+        let expanded = view.tempo_visible;
+        let toggle = transport.patch.clone();
+        let expand = transport.patch.clone();
+        timing_label_row()
+            .justify_end()
+            .gap(unit(6.))
+            .pr(unit(8.))
+            .child(
+                Checkbox::new("timeline-use-tempo")
+                    .debug_selector(|| "timeline-use-tempo".into())
+                    .label("Use Tempo")
+                    .checked(enabled)
+                    .disabled(!editable)
+                    .on_click(cx.listener(move |timeline, value, window, cx| {
+                        timeline.publish_timing(
+                            &toggle,
+                            ScoreTimingEdit::SetTempoEnabled { enabled: *value },
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Button::new("timeline-tempo-expand")
+                    .debug_selector(|| "timeline-tempo-expand".into())
+                    .compact()
+                    .ghost()
+                    .p_0()
+                    .size(unit(15.))
+                    .accessibility_label(if expanded {
+                        "Collapse tempo line"
+                    } else {
+                        "Expand tempo line"
+                    })
+                    .disabled(!editable)
+                    .child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(unit(12.)),
+                    )
+                    .on_click(cx.listener(move |timeline, _, window, cx| {
+                        timeline.publish_timing(
+                            &expand,
+                            ScoreTimingEdit::SetTempoVisible { visible: !expanded },
+                            window,
+                            cx,
+                        );
+                    })),
+            )
     }
 
     fn tempo_regions(
@@ -123,9 +215,6 @@ impl Timeline {
         cx: &Context<Self>,
     ) -> Div {
         let enabled = view.tempo_enabled;
-        let expanded = view.tempo_visible;
-        let toggle = transport.patch.clone();
-        let expand = transport.patch.clone();
         let base = transport.patch.clone();
         let limit = axis.beat(axis.width());
         let regions = view
@@ -210,73 +299,28 @@ impl Timeline {
                     })
                     .into_any_element()
             });
-        timing_row("timeline-tempo-row", axis)
-            .child(
-                timing_label(axis)
-                    .justify_end()
-                    .gap(unit(6.))
-                    .pr(unit(8.))
-                    .child(
-                        Checkbox::new("timeline-use-tempo")
-                            .debug_selector(|| "timeline-use-tempo".into())
-                            .label("Use Tempo")
-                            .checked(enabled)
-                            .disabled(!editable)
-                            .on_click(cx.listener(move |timeline, value, window, cx| {
-                                timeline.publish_timing(
-                                    &toggle,
-                                    ScoreTimingEdit::SetTempoEnabled { enabled: *value },
-                                    window,
-                                    cx,
-                                );
-                            })),
+        timing_row("timeline-tempo-row", axis).child(
+            timing_track(axis)
+                .debug_selector(|| "timeline-tempo-regions".into())
+                .children(regions)
+                .when(editable && enabled, |bar| {
+                    bar.cursor_pointer().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |timeline, e: &MouseDownEvent, window, cx| {
+                            if e.click_count == 2 {
+                                timeline.tempo_at_region(axis, &base, e, window, cx);
+                            }
+                        }),
                     )
-                    .child(
-                        Button::new("timeline-tempo-expand")
-                            .debug_selector(|| "timeline-tempo-expand".into())
-                            .compact()
-                            .ghost()
-                            .p_0()
-                            .size(unit(15.))
-                            .accessibility_label(if expanded {
-                                "Collapse tempo line"
-                            } else {
-                                "Expand tempo line"
-                            })
-                            .disabled(!editable)
-                            .child(
-                                Icon::new(if expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(unit(12.)),
-                            )
-                            .on_click(cx.listener(move |timeline, _, window, cx| {
-                                timeline.publish_timing(
-                                    &expand,
-                                    ScoreTimingEdit::SetTempoVisible { visible: !expanded },
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .child(
-                timing_track(axis)
-                    .debug_selector(|| "timeline-tempo-regions".into())
-                    .children(regions)
-                    .when(editable && enabled, |bar| {
-                        bar.cursor_pointer().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |timeline, e: &MouseDownEvent, window, cx| {
-                                if e.click_count == 2 {
-                                    timeline.tempo_at_region(axis, &base, e, window, cx);
-                                }
-                            }),
-                        )
-                    }),
-            )
+                }),
+        )
+    }
+
+    fn meter_region_label() -> Div {
+        timing_label_row()
+            .justify_end()
+            .pr(unit(8.))
+            .child("Time Signature")
     }
 
     fn meter_regions(
@@ -341,28 +385,21 @@ impl Timeline {
                     })
                     .into_any_element()
             });
-        timing_row("timeline-meter-row", axis)
-            .child(
-                timing_label(axis)
-                    .justify_end()
-                    .pr(unit(8.))
-                    .child("Time Signature"),
-            )
-            .child(
-                timing_track(axis)
-                    .debug_selector(|| "timeline-meter-regions".into())
-                    .children(regions)
-                    .when(editable, |bar| {
-                        bar.cursor_pointer().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |timeline, e: &MouseDownEvent, window, cx| {
-                                if e.click_count == 2 {
-                                    timeline.meter_at_region(axis, &base, e.position.x, window, cx);
-                                }
-                            }),
-                        )
-                    }),
-            )
+        timing_row("timeline-meter-row", axis).child(
+            timing_track(axis)
+                .debug_selector(|| "timeline-meter-regions".into())
+                .children(regions)
+                .when(editable, |bar| {
+                    bar.cursor_pointer().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |timeline, e: &MouseDownEvent, window, cx| {
+                            if e.click_count == 2 {
+                                timeline.meter_at_region(axis, &base, e.position.x, window, cx);
+                            }
+                        }),
+                    )
+                }),
+        )
     }
 
     fn tempo_at_region(
@@ -540,21 +577,25 @@ fn timing_row(id: &'static str, axis: Axis) -> Div {
         .flex()
         .flex_none()
         .h(rems(RULER_HEIGHT))
-        .w(rems(axis.header + axis.width()))
+        .w(rems(axis.width()))
         .text_size(unit(11.))
         .text_color(rgb(palette::MUTED))
         .border_b_1()
         .border_color(rgba(palette::FAINT_DIVIDER))
 }
 
-fn timing_label(axis: Axis) -> Div {
+fn timing_label_row() -> Div {
     div()
         .flex()
         .items_center()
         .flex_none()
-        .w(rems(axis.header))
-        .h_full()
+        .w_full()
+        .h(rems(RULER_HEIGHT))
+        .text_size(unit(11.))
+        .text_color(rgb(palette::MUTED))
         .bg(rgb(palette::SURFACE))
+        .border_b_1()
+        .border_color(rgba(palette::FAINT_DIVIDER))
 }
 
 fn timing_track(axis: Axis) -> Div {

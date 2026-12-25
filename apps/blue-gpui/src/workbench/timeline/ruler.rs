@@ -38,10 +38,9 @@ impl Timeline {
         let t = p.transport()?;
         if let Some(g) = &self.gesture
             && (t.patch != g.base
-                || !g.space.matches(
-                    window.rem_size(),
-                    Self::header_width(self.scroll.bounds().size.width / window.rem_size()),
-                ))
+                || !g
+                    .space
+                    .matches(window.rem_size(), self.header_width(window)))
         {
             return None;
         }
@@ -56,8 +55,7 @@ impl Timeline {
 
     pub(super) fn pointer_beat(&self, axis: Axis, x: Pixels, window: &Window) -> f64 {
         axis.beat(
-            ((x - self.scroll.bounds().left() - self.scroll.offset().x) / window.rem_size()
-                - axis.header)
+            ((x - self.scroll.bounds().left() - self.scroll.offset().x) / window.rem_size())
                 .min(MAX_CUE_X),
         )
         .max(0.)
@@ -105,11 +103,78 @@ impl Timeline {
         if next != offset.x {
             offset.x = next;
             self.scroll.set_offset(offset);
+            self.sync_scrolls();
             self.preview(g.space.axis, x, g.shift, w, cx);
         }
     }
 
-    pub(super) fn time_row(
+    pub(super) fn time_row_label(
+        &self,
+        transport: Option<&Transport>,
+        secondary: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let label = div()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(unit(5.))
+            .px(unit(2.))
+            .overflow_hidden()
+            .children((transport.is_none() && !self.path.is_empty()).then_some("Local beats"))
+            .when(
+                !secondary && self.project.read(cx).history().is_some(),
+                |label| {
+                    label.child(
+                        div().debug_selector(|| "score-manager-open".into()).child(
+                            Button::new("score-manager-open")
+                                .compact()
+                                .outline()
+                                .h(unit(17.))
+                                .px(unit(7.))
+                                .py_0()
+                                .label("Manage")
+                                .accessibility_label("Score Manager")
+                                .on_click(cx.listener(|timeline, _, window, cx| {
+                                    timeline.open_manager(window, cx);
+                                })),
+                        ),
+                    )
+                },
+            );
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .w_full()
+            .h(rems(RULER_HEIGHT))
+            .items_center()
+            .bg(rgb(if secondary {
+                palette::SURFACE
+            } else {
+                palette::BACKGROUND
+            }))
+            .text_size(unit(11.))
+            .line_height(unit(14.))
+            .text_color(rgb(palette::MUTED))
+            .when(cfg!(target_os = "macos"), |el| {
+                el.font_weight(FontWeight::LIGHT)
+            })
+            .child(label)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(rgba(palette::FAINT_DIVIDER)),
+            )
+    }
+
+    pub(super) fn time_row_track(
         &self,
         axis: Axis,
         transport: Option<&Transport>,
@@ -190,40 +255,11 @@ impl Timeline {
                 (0..=axis.ticks).map(|i| tick(i, axis.grid_beat(i), Some(axis.label(i)), true)),
             );
         }
-        let label = div()
-            .w(rems(axis.header))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(unit(5.))
-            .px(unit(2.))
-            .overflow_hidden()
-            .children((transport.is_none() && !self.path.is_empty()).then_some("Local beats"))
-            .when(
-                !secondary && self.project.read(cx).history().is_some(),
-                |label| {
-                    label.child(
-                        div().debug_selector(|| "score-manager-open".into()).child(
-                            Button::new("score-manager-open")
-                                .compact()
-                                .outline()
-                                .h(unit(17.))
-                                .px(unit(7.))
-                                .py_0()
-                                .label("Manage")
-                                .accessibility_label("Score Manager")
-                                .on_click(cx.listener(|timeline, _, window, cx| {
-                                    timeline.open_manager(window, cx);
-                                })),
-                        ),
-                    )
-                },
-            );
         div()
             .relative()
             .flex()
             .flex_none()
+            .w(rems(axis.width()))
             .h(rems(RULER_HEIGHT))
             .items_center()
             .bg(rgb(if secondary {
@@ -238,7 +274,6 @@ impl Timeline {
             .when(cfg!(target_os = "macos"), |el| {
                 el.font_weight(FontWeight::LIGHT)
             })
-            .child(label)
             .child(content.when(editable, |el| self.ruler(el, axis, cx)))
             .child(
                 div()
@@ -346,22 +381,19 @@ impl Timeline {
     pub(super) fn follow(&self, axis: Axis, beat: f64, rem: Pixels) {
         let mut offset = self.scroll.offset();
         let width = self.scroll.bounds().size.width;
-        let x = rem * (axis.header + axis.x(beat));
+        let x = rem * axis.x(beat);
         if width > px(0.) && (x + offset.x < px(0.) || x + offset.x >= width - rem) {
-            offset.x = (width * 0.2 - x).clamp(
-                (width - rem * (axis.header + axis.width())).min(px(0.)),
-                px(0.),
-            );
+            offset.x = (width * 0.2 - x).clamp((width - rem * axis.width()).min(px(0.)), px(0.));
             self.scroll.set_offset(offset);
+            self.sync_scrolls();
         }
     }
 
-    pub(super) fn overlay(
+    pub(super) fn header_overlay(
         &self,
         axis: Axis,
         t: &Transport,
         pointer: Option<f64>,
-        secondary: bool,
         rows_before_ruler: f32,
     ) -> Vec<Div> {
         let range = self.gesture.as_ref().map_or(t.patch.range, |g| g.preview);
@@ -369,43 +401,52 @@ impl Timeline {
             div()
                 .absolute()
                 .top(rems(rows_before_ruler))
-                .left(rems(axis.header + axis.x(beat)))
+                .h(rems(RULER_HEIGHT))
+                .left(rems(axis.x(beat)))
         };
-        let split = |primary: Div, score: Div| {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(primary.h(rems(RULER_HEIGHT)).flex_none())
-                .when(secondary, |el| {
-                    el.child(div().h(rems(RULER_HEIGHT)).flex_none())
-                })
-                .child(score.flex_1())
-        };
-        // Electron uses solid range handles on the primary row and less
-        // opaque versions on the score. The second row has no overlays.
-        let line = |beat, color: Rgba| {
-            at(beat).bottom_0().w(rems(0.125)).child(split(
-                div().bg(color),
-                div().bg(Hsla::from(color).opacity(0.6)),
-            ))
-        };
+        let line = |beat, color: Rgba| at(beat).w(rems(0.125)).bg(color);
         let mut marks = Vec::new();
         if range.end > range.start {
             marks.push(
                 at(range.start)
-                    .bottom_0()
+                    .debug_selector(|| "timeline-primary-range".into())
                     .w(rems(axis.x(range.end) - axis.x(range.start)))
-                    .child(split(
-                        div()
-                            .debug_selector(|| "timeline-primary-range".into())
-                            .bg(rgba(palette::LOOP_FILL))
-                            .border_y_1()
-                            .border_color(rgba(palette::LOOP_EDGE)),
-                        div()
-                            .debug_selector(|| "timeline-score-range".into())
-                            .bg(rgba(palette::RANGE_FILL)),
-                    )),
+                    .bg(rgba(palette::LOOP_FILL))
+                    .border_y_1()
+                    .border_color(rgba(palette::LOOP_EDGE)),
+            );
+            marks.push(line(range.end, rgb(palette::RANGE_END)));
+        }
+        marks.push(line(range.start, rgb(palette::RANGE_START)));
+        if let Some(beat) = pointer.filter(|b| b.is_finite() && *b >= 0.) {
+            marks.push(
+                at(beat)
+                    .debug_selector(|| "timeline-primary-playhead".into())
+                    .w(rems(0.125))
+                    .bg(rgb(palette::PLAYHEAD)),
+            );
+        }
+        marks
+    }
+
+    pub(super) fn score_overlay(
+        &self,
+        axis: Axis,
+        t: &Transport,
+        pointer: Option<f64>,
+    ) -> Vec<Div> {
+        let range = self.gesture.as_ref().map_or(t.patch.range, |g| g.preview);
+        let at = |beat| div().absolute().top_0().bottom_0().left(rems(axis.x(beat)));
+        // Electron uses solid range handles on the primary row and less
+        // opaque versions on the score. The second row has no overlays.
+        let line = |beat, color: Rgba| at(beat).w(rems(0.125)).bg(Hsla::from(color).opacity(0.6));
+        let mut marks = Vec::new();
+        if range.end > range.start {
+            marks.push(
+                at(range.start)
+                    .debug_selector(|| "timeline-score-range".into())
+                    .w(rems(axis.x(range.end) - axis.x(range.start)))
+                    .bg(rgba(palette::RANGE_FILL)),
             );
             marks.push(
                 line(range.end, rgb(palette::RANGE_END)).debug_selector(|| "timeline-end".into()),
@@ -415,20 +456,16 @@ impl Timeline {
             line(range.start, rgb(palette::RANGE_START)).debug_selector(|| "timeline-start".into()),
         );
         if let Some(beat) = pointer.filter(|b| b.is_finite() && *b >= 0.) {
-            let color = rgb(palette::PLAYHEAD);
             marks.push(
                 at(beat)
                     .debug_selector(|| "timeline-playhead".into())
-                    .bottom_0()
                     .w(rems(0.125))
-                    .child(split(
-                        div()
-                            .debug_selector(|| "timeline-primary-playhead".into())
-                            .bg(color),
+                    .child(
                         div()
                             .debug_selector(|| "timeline-score-playhead".into())
-                            .bg(color),
-                    )),
+                            .size_full()
+                            .bg(rgb(palette::PLAYHEAD)),
+                    ),
             );
         }
         marks

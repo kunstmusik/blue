@@ -204,9 +204,8 @@ impl Timeline {
         };
         div()
             .flex()
-            .w(rems(axis.header))
-            .flex_none()
-            .pr(unit(if compact { 6. } else { 12. }))
+            .w_full()
+            .h_full()
             .bg(rgb(palette::LAYER_HEADER))
             .child(panel)
     }

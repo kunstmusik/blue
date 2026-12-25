@@ -263,11 +263,7 @@ impl Timeline {
         let rem = window.rem_size();
         self.path.is_empty()
             && p.can_set_range(cx)
-            && g.is_current(
-                p.marker_state(),
-                rem,
-                Self::header_width(self.scroll.bounds().size.width / rem),
-            )
+            && g.is_current(p.marker_state(), rem, self.header_width(window))
     }
 
     fn update_marker_drag(
@@ -464,23 +460,26 @@ impl Timeline {
             .flex()
             .flex_none()
             .h(rems(RULER_HEIGHT))
+            .w(rems(axis.width()))
             .bg(rgb(palette::SURFACE))
-            .child(
-                div()
-                    .flex_none()
-                    .w(rems(axis.header))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .pr(unit(21.))
-                    .text_size(unit(12.))
-                    .text_color(rgb(palette::MUTED))
-                    .border_b_1()
-                    .border_color(rgb(palette::LAYER_EDGE))
-                    .child("Markers"),
-            )
             .child(row)
+    }
+
+    pub(super) fn marker_row_label(&self) -> Div {
+        div()
+            .flex_none()
+            .w_full()
+            .h(rems(RULER_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_end()
+            .pr(unit(8.))
+            .text_size(unit(12.))
+            .text_color(rgb(palette::MUTED))
+            .bg(rgb(palette::SURFACE))
+            .border_b_1()
+            .border_color(rgb(palette::LAYER_EDGE))
+            .child("Markers")
     }
 
     fn marker_widget(

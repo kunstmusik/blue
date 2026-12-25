@@ -24,6 +24,7 @@ mod note_processors;
 mod placement;
 mod ruler;
 mod selection;
+mod split;
 mod structure;
 mod timing;
 mod timing_rows;
@@ -327,6 +328,10 @@ pub(super) struct Timeline {
     path: Vec<PlacementKey>,
     zoom: u8,
     scroll: ScrollHandle,
+    left_scroll: ScrollHandle,
+    header_scroll: ScrollHandle,
+    synced_scroll: Rc<std::cell::Cell<Point<Pixels>>>,
+    split: split::Split,
     player: Entity<Player>,
     gesture: Option<Gesture>,
     marker_activity: Option<MarkerActivity>,
@@ -551,6 +556,10 @@ impl Timeline {
             path: vec![],
             zoom: 0,
             scroll: ScrollHandle::new(),
+            left_scroll: ScrollHandle::new(),
+            header_scroll: ScrollHandle::new(),
+            synced_scroll: Rc::default(),
+            split: split::Split::new(cx),
         }
     }
 
@@ -642,15 +651,46 @@ impl Timeline {
             self.path.pop();
         }
         self.scroll.set_offset(Point::default());
+        self.left_scroll.set_offset(Point::default());
+        self.header_scroll.set_offset(Point::default());
+        self.synced_scroll.set(Point::default());
         cx.notify();
     }
 
-    fn header_width(viewport_rem: f32) -> f32 {
-        if viewport_rem > 0. {
-            (viewport_rem * 0.6).clamp(crate::style::rem_value(110.), HEADER)
+    fn sync_scrolls(&self) {
+        let prev = self.synced_scroll.get();
+        let main = self.scroll.offset();
+        let left_y = self.left_scroll.offset().y;
+        let header_x = self.header_scroll.offset().x;
+        let x = if main.x != prev.x {
+            main.x
+        } else if header_x != prev.x {
+            header_x
         } else {
-            HEADER
+            main.x
+        };
+        let y = if main.y != prev.y {
+            main.y
+        } else if left_y != prev.y {
+            left_y
+        } else {
+            main.y
+        };
+        let target = point(x, y);
+        if main != target {
+            self.scroll.set_offset(target);
         }
+        if self.left_scroll.offset() != point(px(0.), y) {
+            self.left_scroll.set_offset(point(px(0.), y));
+        }
+        if self.header_scroll.offset() != point(x, px(0.)) {
+            self.header_scroll.set_offset(point(x, px(0.)));
+        }
+        self.synced_scroll.set(target);
+    }
+
+    fn header_width(&self, window: &Window) -> f32 {
+        self.split.header_rem(window)
     }
 
     fn axis<'a>(
@@ -659,9 +699,10 @@ impl Timeline {
         transport: Option<&Transport>,
         pointer: Option<f64>,
         viewport_rem: f32,
+        header_rem: f32,
     ) -> Axis {
         let mut axis = Axis::new(layers, self.zoom, transport);
-        axis.header = Self::header_width(viewport_rem);
+        axis.header = header_rem;
         if let Some(transport) = transport {
             let extent = self.timing_rows.farthest_beat(transport);
             axis.extend_to(extent);
@@ -670,7 +711,7 @@ impl Timeline {
                 axis.extend_to(beat);
                 axis.ruler_horizon = axis.ruler_horizon.max(beat);
             }
-            let visible = f64::from((viewport_rem - axis.header) / axis.spacing);
+            let visible = f64::from(viewport_rem / axis.spacing);
             axis.ruler_horizon = axis
                 .ruler_horizon
                 .max((visible * axis.interval).min(f64::MAX));
@@ -852,7 +893,7 @@ impl Timeline {
         objects: Vec<&TimelineObject>,
         paint: &ScorePaint<'_>,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> (Stateful<Div>, Stateful<Div>) {
         let LayerPosition(g, l) = position;
         let ScorePaint {
             axis, rem, layout, ..
@@ -972,19 +1013,8 @@ impl Timeline {
         let file_marks = self.file_ghost_marks(section, &layer.key.to_opaque_id(), axis);
         let hovers_files = section.kind == "tracks" && self.path.is_empty() && scope.is_some();
         let hover_layer = layer.key.to_opaque_id();
-        div()
-            .id(SharedString::from(layer.key.to_opaque_id()))
-            .debug_selector(move || format!("timeline-layer-{g}-{l}"))
-            .flex()
-            .h(rems(row_height))
-            .flex_none()
-            .border_b_1()
-            .border_color(rgb(if midi_focused {
-                palette::FOCUS
-            } else {
-                palette::LAYER_EDGE
-            }))
-            .when_some(midi_target, |row, target| {
+        let row_focus = |row: Stateful<Div>, target: &Option<FocusedTarget>| {
+            row.when_some(target.clone(), |row, target| {
                 row.capture_any_mouse_down(cx.listener(
                     move |timeline, event: &MouseDownEvent, window, cx| {
                         if event.button != MouseButton::Left
@@ -1019,209 +1049,236 @@ impl Timeline {
                     },
                 ))
             })
-            .child(self.layer_header(
-                LayerHeader {
-                    position,
-                    context: LayerContext::from_kind(section.kind),
-                    minimum,
-                    height: row_height,
+        };
+        let border_color = rgb(if midi_focused {
+            palette::FOCUS
+        } else {
+            palette::LAYER_EDGE
+        });
+        let left_row = row_focus(
+            div()
+                .id(SharedString::from(format!(
+                    "header-{}",
+                    layer.key.to_opaque_id()
+                )))
+                .debug_selector(move || format!("timeline-layer-{g}-{l}"))
+                .flex()
+                .w_full()
+                .h(rems(row_height))
+                .flex_none()
+                .border_b_1()
+                .border_color(border_color),
+            &midi_target,
+        )
+        .child(self.layer_header(
+            LayerHeader {
+                position,
+                context: LayerContext::from_kind(section.kind),
+                minimum,
+                height: row_height,
+            },
+            layer,
+            axis,
+            rem,
+            cx,
+        ));
+        let lane = div()
+            .relative()
+            .w(rems(axis.width()))
+            .h_full()
+            .bg(rgb(palette::CANVAS))
+            .children((0..=axis.ticks).map(|i| {
+                // Fixed one-pixel grid lines are separators only.
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(rems(i as f32 * axis.spacing))
+                    .w(px(1.))
+                    .bg(rgb(palette::GRID_LINE))
+            }))
+            .child(blank)
+            .child(
+                layout.measure_row(
+                    layer.key.clone(),
+                    layer.accepts_new_phrase,
+                    self.track_addresses.contains_key(&layer.key.to_opaque_id()),
+                    objects
+                        .iter()
+                        .zip(&lanes)
+                        .filter_map(|(item, lane)| {
+                            if !layer.accepts_new_phrase {
+                                return None;
+                            }
+                            Some(BarHit {
+                                target: selection::object_selection_target(item),
+                                start: item.start_beat,
+                                duration: item.duration_beats,
+                                accepts_track: !matches!(
+                                    item.kind.rsplit('.').next().unwrap_or(item.kind),
+                                    "PolyObject" | "AudioFile"
+                                ),
+                                bounds: bounds(object_bounds(item), *lane),
+                            })
+                        })
+                        .collect(),
+                ),
+            )
+            .children(objects.iter().enumerate().map(|(i, item)| {
+                let block = self.block(
+                    BarPlacement {
+                        location: Location(g, l, i),
+                        bounds: bounds(object_bounds(item), lanes[i]),
+                        layer: layer.accepts_new_phrase.then(|| layer.key.clone()),
+                    },
+                    item,
+                    paint,
+                    placement_enabled,
+                    cx,
+                );
+                let block = if let Some(scope) = &scope
+                    && layer.accepts_new_phrase
+                {
+                    self.library_drop_target(block, scope, layer.key.to_opaque_id(), cx)
+                } else {
+                    block
+                };
+                match &scope {
+                    Some(scope)
+                        if item.target.is_some()
+                            || layer.accepts_new_phrase
+                            || item.can_remove_object =>
+                    {
+                        self.structure_menu(
+                            block,
+                            scope,
+                            StructureMenu::Object {
+                                target: selection::object_selection_target(item),
+                                eligible: layer.accepts_new_phrase,
+                                removable: item.target.is_some() || item.can_remove_object,
+                                poly_layer: layer
+                                    .accepts_new_poly_object
+                                    .then(|| layer.key.to_opaque_id()),
+                            },
+                            cx,
+                        )
+                    }
+                    _ => block.into_any_element(),
+                }
+            }))
+            .children(clips.iter().enumerate().map(|(i, (clip, authored))| {
+                let id = clip.key.to_opaque_id();
+                let copy_focused = self.is_track_copy_target(&id, cx);
+                let preview = self.audio_preview(&id);
+                let clip_time = clip_bounds(clip, *authored);
+                let bounds = bounds(clip_time, lanes[objects.len() + i]);
+                let element = div()
+                    .id(SharedString::from(id.clone()))
+                    .when(copy_focused, |el| el.track_focus(&self.track_copy_focus))
+                    .debug_selector(move || format!("timeline-clip-{g}-{l}-{i}"))
+                    .absolute()
+                    .left(bounds.left())
+                    .top(bounds.top())
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .overflow_hidden()
+                    .when_some(self.audio_clip_tooltip(clip, cx), |el, tip| {
+                        el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    })
+                    .child(self.audio_clip_bar(
+                        clip,
+                        clip_time,
+                        preview.map_or(&clip.media, |(_, media)| media),
+                        self.multi.selected(&id) || copy_focused,
+                        cx,
+                    ));
+                if let Some(scope) = &scope {
+                    let element = self.audio_clip_input(
+                        element,
+                        scope,
+                        clip,
+                        audio::ClipGeometry {
+                            bounds: clip_time,
+                            width: bounds.size.width,
+                            rem: paint.rem,
+                            layer: layer.key.clone(),
+                            layout: layout.clone(),
+                        },
+                        cx,
+                    );
+                    self.structure_menu(element, scope, StructureMenu::TrackClip { target: id }, cx)
+                } else if self.placement_mode() && self.project.read(cx).pending(cx) {
+                    element
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                if this.placement_mode()
+                                    && !this.settle_timeline_draft_on_press(window, cx)
+                                {
+                                    cx.emit(InspectTrackClip(id.clone()));
+                                }
+                            }),
+                        )
+                        .into_any_element()
+                } else {
+                    element.into_any_element()
+                }
+            }))
+            .when(
+                placement_enabled && self.curves.mode == curves::ScoreMode::MultiLine,
+                |el| {
+                    let items = layer
+                        .objects
+                        .iter()
+                        .map(|item| RangeItem {
+                            target: item.key.to_opaque_id(),
+                            start: item.start_beat,
+                            duration: item.duration_beats,
+                        })
+                        .chain(clips.iter().map(|(clip, (start, duration))| RangeItem {
+                            target: clip.key.to_opaque_id(),
+                            start: *start,
+                            duration: *duration,
+                        }))
+                        .collect();
+                    let row = layer.key.to_opaque_id();
+                    el.child(paint.ranges.measure(
+                        AutomationRangeRow {
+                            lines: self.curves.range_lines(&row),
+                            layer: row,
+                        },
+                        items,
+                    ))
                 },
-                layer,
+            )
+            .children(self.curves.layer(
+                &layer.key,
                 axis,
-                rem,
+                paint.curves,
+                self.multi.curves(&layer.key.to_opaque_id()),
                 cx,
             ))
-            .child({
-                let lane = div()
-                    .relative()
-                    .w(rems(axis.width()))
-                    .h_full()
-                    .bg(rgb(palette::CANVAS))
-                    .children((0..=axis.ticks).map(|i| {
-                        // Fixed one-pixel grid lines are separators only.
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(rems(i as f32 * axis.spacing))
-                            .w(px(1.))
-                            .bg(rgb(palette::GRID_LINE))
-                    }))
-                    .child(blank)
-                    .child(
-                        layout.measure_row(
-                            layer.key.clone(),
-                            layer.accepts_new_phrase,
-                            self.track_addresses.contains_key(&layer.key.to_opaque_id()),
-                            objects
-                                .iter()
-                                .zip(&lanes)
-                                .filter_map(|(item, lane)| {
-                                    if !layer.accepts_new_phrase {
-                                        return None;
-                                    }
-                                    Some(BarHit {
-                                        target: selection::object_selection_target(item),
-                                        start: item.start_beat,
-                                        duration: item.duration_beats,
-                                        accepts_track: !matches!(
-                                            item.kind.rsplit('.').next().unwrap_or(item.kind),
-                                            "PolyObject" | "AudioFile"
-                                        ),
-                                        bounds: bounds(object_bounds(item), *lane),
-                                    })
-                                })
-                                .collect(),
-                        ),
-                    )
-                    .children(objects.iter().enumerate().map(|(i, item)| {
-                        let block = self.block(
-                            BarPlacement {
-                                location: Location(g, l, i),
-                                bounds: bounds(object_bounds(item), lanes[i]),
-                                layer: layer.accepts_new_phrase.then(|| layer.key.clone()),
-                            },
-                            item,
-                            paint,
-                            placement_enabled,
-                            cx,
-                        );
-                        let block = if let Some(scope) = &scope
-                            && layer.accepts_new_phrase
-                        {
-                            self.library_drop_target(block, scope, layer.key.to_opaque_id(), cx)
-                        } else {
-                            block
-                        };
-                        match &scope {
-                            Some(scope)
-                                if item.target.is_some()
-                                    || layer.accepts_new_phrase
-                                    || item.can_remove_object =>
-                            {
-                                self.structure_menu(
-                                    block,
-                                    scope,
-                                    StructureMenu::Object {
-                                        target: selection::object_selection_target(item),
-                                        eligible: layer.accepts_new_phrase,
-                                        removable: item.target.is_some() || item.can_remove_object,
-                                        poly_layer: layer
-                                            .accepts_new_poly_object
-                                            .then(|| layer.key.to_opaque_id()),
-                                    },
-                                    cx,
-                                )
-                            }
-                            _ => block.into_any_element(),
-                        }
-                    }))
-                    .children(clips.iter().enumerate().map(|(i, (clip, authored))| {
-                        let id = clip.key.to_opaque_id();
-                        let copy_focused = self.is_track_copy_target(&id, cx);
-                        let preview = self.audio_preview(&id);
-                        let clip_time = clip_bounds(clip, *authored);
-                        let bounds = bounds(clip_time, lanes[objects.len() + i]);
-                        let element = div()
-                            .id(SharedString::from(id.clone()))
-                            .when(copy_focused, |el| el.track_focus(&self.track_copy_focus))
-                            .debug_selector(move || format!("timeline-clip-{g}-{l}-{i}"))
-                            .absolute()
-                            .left(bounds.left())
-                            .top(bounds.top())
-                            .w(bounds.size.width)
-                            .h(bounds.size.height)
-                            .overflow_hidden()
-                            .when_some(self.audio_clip_tooltip(clip, cx), |el, tip| {
-                                el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-                            })
-                            .child(self.audio_clip_bar(
-                                clip,
-                                clip_time,
-                                preview.map_or(&clip.media, |(_, media)| media),
-                                self.multi.selected(&id) || copy_focused,
-                                cx,
-                            ));
-                        if let Some(scope) = &scope {
-                            let element = self.audio_clip_input(
-                                element,
-                                scope,
-                                clip,
-                                audio::ClipGeometry {
-                                    bounds: clip_time,
-                                    width: bounds.size.width,
-                                    rem: paint.rem,
-                                    layer: layer.key.clone(),
-                                    layout: layout.clone(),
-                                },
-                                cx,
-                            );
-                            self.structure_menu(
-                                element,
-                                scope,
-                                StructureMenu::TrackClip { target: id },
-                                cx,
-                            )
-                        } else if self.placement_mode() && self.project.read(cx).pending(cx) {
-                            element
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                        if this.placement_mode()
-                                            && !this.settle_timeline_draft_on_press(window, cx)
-                                        {
-                                            cx.emit(InspectTrackClip(id.clone()));
-                                        }
-                                    }),
-                                )
-                                .into_any_element()
-                        } else {
-                            element.into_any_element()
-                        }
-                    }))
-                    .when(
-                        placement_enabled && self.curves.mode == curves::ScoreMode::MultiLine,
-                        |el| {
-                            let items = layer
-                                .objects
-                                .iter()
-                                .map(|item| RangeItem {
-                                    target: item.key.to_opaque_id(),
-                                    start: item.start_beat,
-                                    duration: item.duration_beats,
-                                })
-                                .chain(clips.iter().map(|(clip, (start, duration))| RangeItem {
-                                    target: clip.key.to_opaque_id(),
-                                    start: *start,
-                                    duration: *duration,
-                                }))
-                                .collect();
-                            let row = layer.key.to_opaque_id();
-                            el.child(paint.ranges.measure(
-                                AutomationRangeRow {
-                                    lines: self.curves.range_lines(&row),
-                                    layer: row,
-                                },
-                                items,
-                            ))
-                        },
-                    )
-                    .children(self.curves.layer(
-                        &layer.key,
-                        axis,
-                        paint.curves,
-                        self.multi.curves(&layer.key.to_opaque_id()),
-                        cx,
-                    ))
-                    .children(file_marks);
-                if hovers_files {
-                    self.track_file_hover(lane, hover_layer, axis, cx)
-                } else {
-                    lane
-                }
-            })
+            .children(file_marks);
+        let lane = if hovers_files {
+            self.track_file_hover(lane, hover_layer, axis, cx)
+        } else {
+            lane
+        };
+        let right_row = row_focus(
+            div()
+                .id(SharedString::from(layer.key.to_opaque_id()))
+                .flex()
+                .w(rems(axis.width()))
+                .h(rems(row_height))
+                .flex_none()
+                .border_b_1()
+                .border_color(border_color),
+            &midi_target,
+        )
+        .child(lane);
+        (left_row, right_row)
     }
 
     fn zoom_button(
@@ -1276,7 +1333,7 @@ impl Timeline {
                         this.cancel_curve_gesture(cx);
                         this.cancel_multi_line(cx);
                         let mut offset = this.scroll.offset();
-                        let left = -offset.x / rem - axis.header;
+                        let left = -offset.x / rem;
                         if left > 0. {
                             let sections = this.sections();
                             let transport = this
@@ -1291,9 +1348,11 @@ impl Timeline {
                                 transport,
                                 pointer,
                                 this.scroll.bounds().size.width / rem,
+                                this.header_width(window),
                             );
-                            offset.x = -rem * (next.header + next.x(axis.beat(left)));
+                            offset.x = -rem * next.x(axis.beat(left));
                             this.scroll.set_offset(offset);
+                            this.sync_scrolls();
                         }
                         cx.notify();
                     })),
@@ -1307,6 +1366,7 @@ impl Render for Timeline {
         {
             self.work.renders += 1;
         }
+        self.sync_scrolls();
         self.invalidate_placement(window, cx);
         self.invalidate_file_ghost(cx);
         self.invalidate_audio_gesture(window, cx);
@@ -1323,7 +1383,7 @@ impl Render for Timeline {
         let marker_state = project.marker_state().filter(|_| !nested);
         let markers_visible = marker_state.is_some_and(|state| state.markers_visible);
         let viewport_rem = self.scroll.bounds().size.width / window.rem_size();
-        let header = Self::header_width(viewport_rem);
+        let header = self.header_width(window);
         let invalidated = self.gesture.as_ref().is_some_and(|g| {
             !editable
                 || transport.map(|t| &t.patch) != Some(&g.base)
@@ -1380,6 +1440,7 @@ impl Render for Timeline {
                     transport,
                     pointer,
                     viewport_rem,
+                    header,
                 )
             });
         let secondary = transport.is_some_and(Transport::secondary_ruler_enabled);
@@ -1425,23 +1486,57 @@ impl Render for Timeline {
                 }
             }
         }
-        let mut body = div()
-            .relative()
-            .w(rems(axis.header + axis.width()))
-            .min_h_full()
+        let mut left_header = div()
             .flex()
             .flex_col()
             .flex_none()
-            .when_some(transport, |body, transport| {
-                body.child(self.score_timing_rows(axis, transport, editable, cx))
+            .w_full()
+            .bg(rgb(palette::SURFACE))
+            .when_some(transport, |el, transport| {
+                el.child(self.score_timing_labels(transport, editable, cx))
             })
-            .when_some(marker_state.filter(|_| markers_visible), |body, state| {
-                body.child(self.marker_row(axis, state, editable, cx))
+            .when(marker_state.is_some() && markers_visible, |el| {
+                el.child(self.marker_row_label())
             })
-            .child(self.time_row(axis, transport, false, editable, cx));
+            .child(self.time_row_label(transport, false, cx));
         if secondary {
-            body = body.child(self.time_row(axis, transport, true, false, cx));
+            left_header = left_header.child(self.time_row_label(transport, true, cx));
         }
+
+        let mut right_header = div()
+            .relative()
+            .w(rems(axis.width()))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .when_some(transport, |el, transport| {
+                el.child(self.score_timing_tracks(axis, transport, editable, cx))
+            })
+            .when_some(marker_state.filter(|_| markers_visible), |el, state| {
+                el.child(self.marker_row(axis, state, editable, cx))
+            })
+            .child(self.time_row_track(axis, transport, false, editable, cx));
+        if secondary {
+            right_header =
+                right_header.child(self.time_row_track(axis, transport, true, false, cx));
+        }
+        if let Some(t) = transport {
+            right_header = right_header.children(self.header_overlay(
+                axis,
+                t,
+                pointer,
+                self.timing_rows.height() + if markers_visible { RULER_HEIGHT } else { 0. },
+            ));
+        }
+
+        let mut left_body = div().w_full().min_h_full().flex().flex_col().flex_none();
+        let mut body = div()
+            .relative()
+            .w(rems(axis.width()))
+            .min_h_full()
+            .flex()
+            .flex_col()
+            .flex_none();
         for (g, section) in sections.iter().enumerate() {
             let label = match section.kind {
                 "tracks" => "Tracks",
@@ -1471,66 +1566,90 @@ impl Render for Timeline {
                     }
                     _ => true,
                 };
-            body = body.child(
+            let mut left_group = div()
+                .id(("header-group", g))
+                .w_full()
+                .when(show_group, |el| {
+                    el.child(
+                        div()
+                            .h(rems(ROW))
+                            .flex_none()
+                            .bg(rgb(palette::SURFACE))
+                            .text_size(unit(12.))
+                            .line_height(rems(ROW))
+                            .px_2()
+                            .truncate()
+                            .text_color(rgb(palette::LAYER_TEXT))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(unit(4.))
+                                    .child(if section.name.is_empty() {
+                                        label.to_owned()
+                                    } else {
+                                        format!("{label}  ·  {}", section.name)
+                                    })
+                                    .children((!nested).then(|| &self.groups[g]).and_then(
+                                        |group| self.group_processor_control(group, editable, cx),
+                                    )),
+                            ),
+                    )
+                });
+            let mut right_group =
                 div()
                     .id(("group", g))
+                    .w(rems(axis.width()))
                     .when(show_group, |el| {
                         el.child(
                             div()
-                                .bg(rgb(palette::SURFACE))
-                                .text_size(unit(12.))
-                                .line_height(rems(ROW))
-                                .px_2()
-                                .truncate()
-                                .text_color(rgb(palette::LAYER_TEXT))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(unit(4.))
-                                        .child(if section.name.is_empty() {
-                                            label.to_owned()
-                                        } else {
-                                            format!("{label}  ·  {}", section.name)
-                                        })
-                                        .children((!nested).then(|| &self.groups[g]).and_then(
-                                            |group| {
-                                                self.group_processor_control(group, editable, cx)
-                                            },
-                                        )),
-                                ),
+                                .h(rems(ROW))
+                                .w(rems(axis.width()))
+                                .flex_none()
+                                .bg(rgb(palette::SURFACE)),
                         )
-                    })
-                    .when(section.layers.is_empty(), |el| {
-                        el.child(div().p_3().child("No layers in this group."))
-                    })
-                    .children(section.layers.iter().enumerate().map(|(l, layer)| {
-                        let objects = layer
-                            .objects
-                            .iter()
-                            .filter(|item| {
-                                self.placement_layer(item).is_none_or(|d| *d == layer.key)
-                            })
-                            .chain(arrivals.get(&layer.key).into_iter().flatten().copied())
-                            .collect();
-                        self.layer(LayerPosition(g, l), layer, section, objects, &paint, cx)
-                    })),
-            );
+                    });
+            if section.layers.is_empty() {
+                left_group = left_group.child(
+                    div()
+                        .h(rems(ROW))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .px_3()
+                        .truncate()
+                        .child("No layers in this group."),
+                );
+                right_group =
+                    right_group.child(div().h(rems(ROW)).w(rems(axis.width())).flex_none());
+            } else {
+                for (l, layer) in section.layers.iter().enumerate() {
+                    let objects = layer
+                        .objects
+                        .iter()
+                        .filter(|item| self.placement_layer(item).is_none_or(|d| *d == layer.key))
+                        .chain(arrivals.get(&layer.key).into_iter().flatten().copied())
+                        .collect();
+                    let (left_row, right_row) =
+                        self.layer(LayerPosition(g, l), layer, section, objects, &paint, cx);
+                    left_group = left_group.child(left_row);
+                    right_group = right_group.child(right_row);
+                }
+            }
+            left_body = left_body.child(left_group);
+            body = body.child(right_group);
         }
         // A shrinking preview must not clamp the scroll offset before
         // release. Keep its original extent until the change is accepted.
         let spacer = self.resize_spacer_height();
         if spacer > 0. {
+            left_body = left_body.child(div().h(rems(spacer)).flex_none());
             body = body.child(div().h(rems(spacer)).flex_none());
         }
         if let Some(t) = transport {
-            body = body.relative().children(self.overlay(
-                axis,
-                t,
-                pointer,
-                secondary,
-                self.timing_rows.height() + if markers_visible { RULER_HEIGHT } else { 0. },
-            ));
+            body = body
+                .relative()
+                .children(self.score_overlay(axis, t, pointer));
         }
         body = body
             .child(
@@ -1538,7 +1657,6 @@ impl Render for Timeline {
                     div()
                         .id("timeline-blank")
                         .debug_selector(|| "timeline-blank".into())
-                        .ml(rems(axis.header))
                         .flex_1(),
                     axis,
                     None,
@@ -1561,6 +1679,79 @@ impl Render for Timeline {
         self.zoom = self.zoom.min(axis.max_zoom_step());
         let timeline = cx.weak_entity();
         let scroll = self.scroll.clone();
+        let left_scroll = self.left_scroll.clone();
+        let header_scroll = self.header_scroll.clone();
+        let synced_scroll = self.synced_scroll.clone();
+        let left_pane = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(palette::LAYER_HEADER))
+            .child(left_header)
+            .child(
+                div()
+                    .id("timeline-left-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.left_scroll)
+                    .child(left_body),
+            );
+        let right_pane = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("timeline-header-scroll")
+                    .flex_none()
+                    .w_full()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.header_scroll)
+                    .child(right_header),
+            )
+            .child(
+                div()
+                    .id("timeline-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(body)
+                    .child(self.placement_pointer_events(cx))
+                    .child(self.audio_pointer_events(cx))
+                    .child(self.layer_resize_events(cx))
+                    .child(
+                        canvas(
+                            move |_, window, cx| {
+                                // ScrollHandle learns the viewport and clamps offset in prepaint.
+                                let measured = scroll.bounds().size.width / window.rem_size();
+                                let clamped = scroll.offset();
+                                let drift = left_scroll.offset().y != clamped.y
+                                    || header_scroll.offset().x != clamped.x;
+                                if drift {
+                                    left_scroll.set_offset(point(px(0.), clamped.y));
+                                    header_scroll.set_offset(point(clamped.x, px(0.)));
+                                }
+                                synced_scroll.set(clamped);
+                                if (measured > 0. && measured != viewport_rem) || drift {
+                                    cx.defer(move |cx| {
+                                        let _ = timeline.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size(px(0.)),
+                    ),
+            );
         div()
             .track_focus(&self.placement_focus)
             .on_key_down(cx.listener(Self::score_shortcut))
@@ -1610,37 +1801,7 @@ impl Render for Timeline {
             .when(empty, |el| {
                 el.child(div().p_3().child("This score has no layer groups."))
             })
-            .child(
-                div()
-                    .id("timeline-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(body)
-                    .child(self.placement_pointer_events(cx))
-                    .child(self.audio_pointer_events(cx))
-                    .child(self.layer_resize_events(cx))
-                    .child(
-                        canvas(
-                            move |_, window, cx| {
-                                // ScrollHandle learns the viewport in prepaint.
-                                let measured = scroll.bounds().size.width / window.rem_size();
-                                if measured > 0. && measured != viewport_rem {
-                                    cx.defer(move |cx| {
-                                        let _ = timeline.update(cx, |_, cx| cx.notify());
-                                    });
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size(px(0.)),
-                    ),
-            )
+            .child(self.split.container(left_pane, right_pane, cx, axis.header))
             .child(self.curves.overlay(curves, cx))
     }
 }

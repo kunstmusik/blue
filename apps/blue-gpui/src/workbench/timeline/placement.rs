@@ -352,7 +352,6 @@ impl Timeline {
                     }
                     let rem = window.rem_size();
                     let x = (e.position.x - s.scroll.bounds().left() - s.scroll.offset().x) / rem
-                        - hit.axis.header
                         - hit.left;
                     let handle = if edge == 0. {
                         Handle::Body

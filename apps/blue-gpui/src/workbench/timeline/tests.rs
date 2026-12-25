@@ -1422,3 +1422,5 @@ mod layer_tests;
 mod note_processors_tests;
 
 mod machine_interface_tests;
+
+mod split_scroll_tests;
