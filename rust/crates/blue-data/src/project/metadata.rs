@@ -152,12 +152,59 @@ impl PluginData {
     }
 }
 
+impl ClojureDependency {
+    /// Whether `value` matches the Java loader's `<group>/<artifact>` pattern.
+    pub fn is_valid_coordinates(value: &str) -> bool {
+        value.split_once('/').is_some_and(|(group, artifact)| {
+            Self::is_valid_version(group) && Self::is_valid_version(artifact)
+        })
+    }
+
+    /// Whether `value` matches the Java loader's `[A-Za-z0-9_.-]+` token pattern
+    /// without dot-traversal or empty dot segments.
+    pub fn is_valid_version(value: &str) -> bool {
+        !value.is_empty()
+            && !value.starts_with('.')
+            && !value.ends_with('.')
+            && !value.contains("..")
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    }
+}
+
 impl super::BlueData {
-    /// The native Java adapter never downloads project-declared dependencies.
+    /// Project-declared Clojure dependencies, in persisted order.
+    pub fn clojure_dependencies(&self) -> &[ClojureDependency] {
+        self.plugins.clojure.as_deref().unwrap_or(&[])
+    }
+
+    /// Whether the project declares any Clojure dependencies.
     pub fn has_clojure_dependencies(&self) -> bool {
-        self.plugins
-            .clojure
-            .as_ref()
-            .is_some_and(|items| !items.is_empty())
+        !self.clojure_dependencies().is_empty()
+    }
+}
+
+impl super::ProjectDocument {
+    /// Project-declared Clojure dependencies, in persisted order.
+    pub fn clojure_dependencies(&self) -> &[ClojureDependency] {
+        self.project()
+            .map_or(&[], super::BlueData::clojure_dependencies)
+    }
+
+    /// The canonical length-prefixed bytes of the project's ordered Clojure
+    /// dependency list, for fingerprinting without collisions.
+    pub fn clojure_dependencies_source(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut put = |part: &str| {
+            bytes.extend((part.len() as u64).to_le_bytes());
+            bytes.extend(part.as_bytes());
+        };
+        put("blue-clojure-dependencies-v1");
+        for dep in self.clojure_dependencies() {
+            put(&dep.coordinates);
+            put(&dep.version);
+        }
+        bytes
     }
 }

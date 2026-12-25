@@ -14,12 +14,31 @@ const FILE: &str = "script-permissions.json";
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 500;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum PermissionKind {
+    #[serde(rename = "javascript")]
+    JavaScript,
+    #[serde(rename = "java")]
+    Java,
+    #[serde(rename = "clojure-libraries")]
+    ClojureLibraries,
+}
+
+impl From<ScriptKind> for PermissionKind {
+    fn from(kind: ScriptKind) -> Self {
+        match kind {
+            ScriptKind::JavaScript => Self::JavaScript,
+            ScriptKind::Java => Self::Java,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
     /// The canonical path of the project file.
     pub path: PathBuf,
-    pub kind: ScriptKind,
+    pub kind: PermissionKind,
     pub fingerprint: String,
 }
 
@@ -100,7 +119,7 @@ pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Vec<Entry>)) -> io::
     Ok(())
 }
 
-pub(crate) fn remove(cx: &mut App, path: &Path, kind: ScriptKind) -> io::Result<()> {
+pub(crate) fn remove(cx: &mut App, path: &Path, kind: PermissionKind) -> io::Result<()> {
     update(cx, |entries| {
         entries.retain(|entry| entry.path != path || entry.kind != kind)
     })?;

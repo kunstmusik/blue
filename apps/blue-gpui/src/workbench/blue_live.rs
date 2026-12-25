@@ -47,6 +47,7 @@ pub(super) struct BlueLive {
     port: Option<Port>,
     repeat: Option<Repeat>,
     repeats: u64,
+    revocations: [u32; 3],
     preparer: prepare::Preparer,
     notice: Option<String>,
     _project_observe: Subscription,
@@ -105,6 +106,7 @@ struct Scope {
 struct Repeat {
     id: u64,
     scope: Scope,
+    revocations: [u32; 3],
     ready: Option<BlueLiveBatch>,
     _task: Task<()>,
 }
@@ -142,6 +144,7 @@ impl BlueLive {
         let focus = cx.focus_handle().tab_stop(true);
         let controls = controls::Controls::new(projection.as_deref(), window, cx);
         let port = document(&project, cx).and_then(|doc| player.read(cx).input_port(doc));
+        let revocations = project.read(cx).revocations();
         let project_observe = cx.observe(&project, |this, _, cx| this.refresh_project(cx));
         let player_observe = cx.observe(&player, |this, _, cx| this.refresh_port(cx));
         let (focus_out, activation) = watch_focus(&focus, window, cx);
@@ -163,6 +166,7 @@ impl BlueLive {
             scroll: ScrollHandle::new(),
             repeat: None,
             repeats: 0,
+            revocations,
             preparer: Default::default(),
             notice: None,
             _project_observe: project_observe,
@@ -192,6 +196,8 @@ impl BlueLive {
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
+        let now = self.project.read(cx).revocations();
+        self.end_revoked(now, cx);
         let doc = document(&self.project, cx);
         let unchanged = match (&self.projection, doc) {
             (Some(view), Some(doc)) => {

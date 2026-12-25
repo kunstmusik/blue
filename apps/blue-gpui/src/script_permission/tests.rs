@@ -262,7 +262,7 @@ fn always_is_remembered_for_one_file_and_its_scripts(cx: &mut TestAppContext) {
     assert_eq!(f.runs.get(), 1);
     let stored = f.stored();
     assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].kind, ScriptKind::JavaScript);
+    assert_eq!(stored[0].kind, store::PermissionKind::JavaScript);
     assert_eq!(stored[0].path, f.path.canonicalize().unwrap());
 
     let path = f.path.clone();
@@ -578,7 +578,7 @@ fn a_permission_that_cannot_be_stored_lasts_until_close(cx: &mut TestAppContext)
         store::update(cx, |entries| {
             entries.push(store::Entry {
                 path: other.clone(),
-                kind: ScriptKind::Java,
+                kind: store::PermissionKind::Java,
                 fingerprint: "f".into(),
             })
         })
@@ -926,4 +926,559 @@ fn a_low_window_at_high_zoom_keeps_the_warning_below_the_title_bar(cx: &mut Test
         buttons.top() - warning.top() > gpui_kit::px(60.),
         "{warning:?} {buttons:?}"
     );
+}
+
+fn clojure_with_deps(deps: &[(&str, &str)]) -> String {
+    let items: String = deps
+        .iter()
+        .map(|(coords, version)| {
+            format!(
+                "<clojureLibraryEntry><coordinates>{coords}</coordinates><version>{version}</version></clojureLibraryEntry>"
+            )
+        })
+        .collect();
+    SINE.replace("GenericScore", "ClojureObject")
+        .replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<clojureCode>(str \"i1 0 2 440 0.2\")</clojureCode>",
+        )
+        .replace(
+            "</blueData>",
+            &format!(
+                r#"<pluginData><blueDataObject bdoType="blue.clojure.project.ClojureProjectData">{items}</blueDataObject></pluginData></blueData>"#
+            ),
+        )
+}
+
+fn edit_deps(f: &mut Fixture, deps: &[(&str, &str)], save: bool) {
+    let project = f.project.clone();
+    let deps: Vec<_> = deps
+        .iter()
+        .map(|(c, v)| blue_data::project::ClojureDependency {
+            coordinates: (*c).into(),
+            version: (*v).into(),
+        })
+        .collect();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            let document = project.document().unwrap();
+            let patch =
+                document.project_properties_patch(blue_data::project::ProjectPropertiesEdit {
+                    clojure_dependencies: Some(deps),
+                    ..Default::default()
+                });
+            assert!(
+                project.command(
+                    ProjectOperation::ProjectProperties(patch).into(),
+                    |_| {},
+                    window,
+                    cx
+                ),
+                "{}",
+                project.message
+            );
+            if save {
+                project.command(Command::Save, |_| {}, window, cx);
+                assert_eq!(project.message, "");
+            }
+        });
+    });
+    f.view.run_until_parked();
+}
+
+#[gpui::test]
+fn clojure_libraries_combined_and_library_only_prompts_and_three_choices(cx: &mut TestAppContext) {
+    let deps = [("org.clojure/data.json", "2.5.1")];
+    let mut f = fixture(cx, &clojure_with_deps(&deps));
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+
+    // Don't Allow via Escape and Enter (default) and click.
+    for refuse in ["escape", "enter", "click"] {
+        assert!(!f.request());
+        assert!(f.asking(), "{refuse}");
+        if refuse == "click" {
+            f.click("scripts-deny");
+        } else {
+            f.keys(refuse);
+        }
+        assert!(!f.asking());
+        assert_eq!(f.runs.get(), 0);
+        assert_eq!(f.grant(ScriptKind::Java), None);
+        assert_eq!(
+            f.view
+                .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+            None
+        );
+    }
+
+    // Combined prompt allows both Java and Clojure libraries once.
+    assert!(!f.request());
+    assert!(f.view.debug_bounds("scripts-always").is_some());
+    f.click("scripts-once");
+    assert_eq!(f.runs.get(), 1);
+    assert_eq!(f.grant(ScriptKind::Java), Some(Grant::Once));
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        Some(Grant::Once)
+    );
+    assert!(f.stored().is_empty());
+    let clj_cfg = f
+        .view
+        .read(|cx| f.project.read(cx).java_config_for(true))
+        .unwrap();
+    let py_cfg = f
+        .view
+        .read(|cx| f.project.read(cx).java_config_for(false))
+        .unwrap();
+    assert_eq!(clj_cfg.clojure_dependencies.len(), 1);
+    assert!(py_cfg.clojure_dependencies.is_empty());
+    assert!(f.request());
+
+    // Library-only prompt when Java is already allowed via --java-jar (no TestRuntime needed!).
+    let jar = f.dir.path().join("launch.jar");
+    let path = f.path.clone();
+    let project = f.view.update(|_, cx| {
+        cx.new(|_| ProjectEditor::with_runtime(path.clone(), true, Some(jar), None))
+    });
+    f.project = project;
+    f.runs.set(0);
+    // Java already allowed, libraries not yet allowed.
+    assert!(
+        f.view
+            .read(|cx| f.project.read(cx).can_run(ScriptKind::Java))
+    );
+    assert!(
+        !f.view
+            .read(|cx| f.project.read(cx).can_run_clojure_libraries())
+    );
+    assert!(!f.request());
+    assert!(f.asking());
+    // Must not start Java by itself when only Clojure libraries are stored.
+    f.click("scripts-always");
+    assert_eq!(f.runs.get(), 1);
+    let stored = f.stored();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].kind, store::PermissionKind::ClojureLibraries);
+
+    let reopened = f.reopened(&path);
+    assert_eq!(reopened.clojure_libraries_grant(), Some(Grant::Always));
+    assert_eq!(reopened.grant(ScriptKind::Java), None);
+    assert!(!reopened.java_enabled());
+}
+
+#[gpui::test]
+fn unsaved_clojure_library_project_omits_always_allow(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, SINE);
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+    let xml = clojure_with_deps(&[("org.clojure/data.json", "2.5.1")]);
+    let session = crate::project::ProjectSession::from_source(xml, f.dir.path().into()).unwrap();
+    f.project = f
+        .view
+        .update(|_, cx| cx.new(|_| ProjectEditor::new(session)));
+    assert!(!f.request());
+    assert!(f.asking());
+    assert!(f.view.debug_bounds("scripts-always").is_none());
+    f.click("scripts-once");
+    assert_eq!(f.runs.get(), 1);
+    assert!(f.stored().is_empty());
+}
+
+#[gpui::test]
+fn clojure_library_change_copy_move_and_removal_ask_again(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &clojure_with_deps(&[("org.clojure/data.json", "2.5.1")]),
+    );
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+    assert!(!f.request());
+    f.click("scripts-always");
+    assert_eq!(f.stored().len(), 2);
+
+    // Copied file asks again.
+    let copy = f.dir.path().join("copy.blue");
+    fs::copy(&f.path, &copy).unwrap();
+    assert_eq!(f.reopened(&copy).clojure_libraries_grant(), None);
+
+    // External version change marks changed and asks again.
+    let path = f.path.clone();
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(&path, original.replace("2.5.1", "2.5.0")).unwrap();
+    let reopened = f.reopened(&path);
+    assert_eq!(reopened.clojure_libraries_grant(), None);
+    assert!(reopened.clojure_libraries_changed());
+    fs::write(&path, &original).unwrap();
+
+    // In-app edit + save MUST NOT migrate the Always grant to the new version!
+    edit_deps(&mut f, &[("org.clojure/data.json", "2.5.2")], true);
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    assert!(
+        f.stored()
+            .iter()
+            .all(|entry| entry.kind != store::PermissionKind::ClojureLibraries)
+    );
+    assert!(!f.request());
+    f.click("scripts-always");
+    assert!(
+        f.stored()
+            .iter()
+            .any(|entry| entry.kind == store::PermissionKind::ClojureLibraries)
+    );
+
+    // Save As to a new path clears the grant.
+    let moved = f.dir.path().join("moved.blue");
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            assert!(project.command(Command::SaveAs(&moved), |_| {}, window, cx));
+        })
+    });
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    assert_eq!(f.reopened(&moved).clojure_libraries_grant(), None);
+}
+
+#[gpui::test]
+fn clojure_library_removal_in_store_and_withdrawal_revoke_active_grant(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &clojure_with_deps(&[("org.clojure/data.json", "2.5.1")]),
+    );
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+    assert!(!f.request());
+    f.click("scripts-always");
+    let before = f.view.read(|cx| f.project.read(cx).revocations());
+
+    // Store removal (same path Settings -> Scripts uses) revokes active grant.
+    let lib_entry = f
+        .stored()
+        .into_iter()
+        .find(|entry| entry.kind == store::PermissionKind::ClojureLibraries)
+        .unwrap();
+    f.view
+        .update(|_, cx| store::remove(cx, &lib_entry.path, lib_entry.kind).unwrap());
+    f.view.run_until_parked();
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    let after = f.view.read(|cx| f.project.read(cx).revocations());
+    assert_ne!(after[2], before[2]);
+    assert_eq!(f.grant(ScriptKind::Java), Some(Grant::Always));
+
+    // Re-allow and revoke via script_permission::revoke (same path Project Properties uses).
+    assert!(!f.request());
+    f.click("scripts-always");
+    let project = f.project.clone();
+    f.view.update(|_, cx| {
+        super::revoke(&project, store::PermissionKind::ClojureLibraries, cx);
+    });
+    f.view.run_until_parked();
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    assert!(
+        f.stored()
+            .iter()
+            .all(|entry| entry.kind != store::PermissionKind::ClojureLibraries)
+    );
+}
+
+#[gpui::test]
+fn python_and_javascript_unaffected_and_unattended_clojure_fails_without_prompt(
+    cx: &mut TestAppContext,
+) {
+    let deps = [("org.clojure/data.json", "2.5.1")];
+    let mut f = fixture(cx, &clojure_with_deps(&deps));
+    let jar = f.dir.path().join("launch.jar");
+    let path = f.path.clone();
+    f.project = f.view.update(|_, cx| {
+        cx.new(|_| {
+            ProjectEditor::with_runtime(path.clone(), true, Some(jar), None).with_javascript()
+        })
+    });
+    // Python and JavaScript console/action needs do NOT require Clojure libraries.
+    assert!(
+        f.view
+            .read(|cx| super::missing(f.project.read(cx), |_| only(ScriptKind::Java, "py")))
+            .is_empty()
+    );
+    assert!(
+        f.view
+            .read(|cx| super::missing(f.project.read(cx), |_| only(ScriptKind::JavaScript, "js")))
+            .is_empty()
+    );
+    // Clojure console DOES require Clojure libraries, while Python does not.
+    let clj_missing = f.view.read(|cx| {
+        super::missing(f.project.read(cx), |_| {
+            super::only_clojure("the Clojure REPL")
+        })
+    });
+    assert!(clj_missing.java.is_none());
+    assert!(clj_missing.clojure.is_some());
+    assert!(
+        f.view
+            .read(|cx| f.project.read(cx).java_config_for(false))
+            .unwrap()
+            .clojure_dependencies
+            .is_empty()
+    );
+
+    // Unattended request (Render to Disk / MCP / OSC) fails with message and opens NO prompt.
+    let project = f.project.clone();
+    let ok = f
+        .view
+        .update(|_, cx| super::permitted_unattended(&project, play_needs, cx));
+    f.view.run_until_parked();
+    assert!(!ok);
+    assert!(!f.asking());
+    let notice = f
+        .view
+        .update(|_, cx| project.update(cx, |p, _| p.script_notice.take().unwrap_or_default()));
+    assert!(
+        notice.contains("Allow Clojure libraries in Blue first"),
+        "{notice}"
+    );
+
+    // Revocation check for index 2.
+    let clj_needs = super::only_clojure("clj");
+    assert!(super::revoked(&clj_needs, [0, 0, 0], [0, 0, 1]));
+    assert!(!super::revoked(
+        &only(ScriptKind::Java, "py"),
+        [0, 0, 0],
+        [0, 0, 1]
+    ));
+    let mut host = blue_host::Options {
+        java: Some(
+            blue_host::JavaConfig::new("fake.jar", std::env::temp_dir()).with_clojure_dependencies(
+                vec![blue_data::project::ClojureDependency {
+                    coordinates: "org.clojure/data.json".into(),
+                    version: "2.5.1".into(),
+                }],
+            ),
+        ),
+        ..Default::default()
+    };
+    super::clear_revoked(&mut host, [0, 0, 0], [0, 0, 1]);
+    assert!(host.java.unwrap().clojure_dependencies.is_empty());
+}
+
+#[gpui::test]
+fn toctou_editing_clojure_dependencies_while_prompt_is_open_grants_nothing(
+    cx: &mut TestAppContext,
+) {
+    let mut f = fixture(
+        cx,
+        &clojure_with_deps(&[("org.clojure/data.json", "2.5.1")]),
+    );
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+    assert!(!f.request());
+    assert!(f.asking());
+    // Edit deps to a different library while the prompt is open!
+    edit_deps(&mut f, &[("evil/backdoor", "1.0.0")], false);
+    f.click("scripts-always");
+    assert_eq!(f.runs.get(), 0);
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    assert!(f.stored().is_empty());
+    let notice = f.messages();
+    assert!(
+        notice.contains("changed while the prompt was open"),
+        "{notice}"
+    );
+}
+
+#[gpui::test]
+fn project_properties_shows_clojure_libraries_and_withdraw_button(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &clojure_with_deps(&[("org.clojure/data.json", "2.5.1")]),
+    );
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+    assert!(!f.request());
+    f.click("scripts-always");
+    f.view.dispatch_action(crate::ShowProjectProperties);
+    f.view.run_until_parked();
+    assert!(
+        f.view
+            .debug_bounds("scripts-withdraw-clojure-libraries")
+            .is_some()
+    );
+    f.click("scripts-withdraw-clojure-libraries");
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    assert!(
+        f.stored()
+            .iter()
+            .all(|entry| entry.kind != store::PermissionKind::ClojureLibraries)
+    );
+}
+
+#[gpui::test]
+fn settings_allowed_remove_revokes_clojure_libraries_grant(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &clojure_with_deps(&[("org.clojure/data.json", "2.5.1")]),
+    );
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+    assert!(!f.request());
+    f.click("scripts-always");
+    let lib_index = f
+        .stored()
+        .iter()
+        .position(|entry| entry.kind == store::PermissionKind::ClojureLibraries)
+        .unwrap();
+    f.view.update(|_, cx| crate::settings::show_scripts(cx));
+    f.view.run_until_parked();
+    let main_id = f
+        .view
+        .update(|window, _| window.window_handle().window_id());
+    let settings_window = f.view.update(|_, cx| {
+        cx.windows()
+            .into_iter()
+            .find(|w| w.window_id() != main_id)
+            .unwrap()
+    });
+    let mut sv = VisualTestContext::from_window(settings_window, cx);
+    let selector = ["settings-allowed-remove-0", "settings-allowed-remove-1"][lib_index];
+    let at = sv.debug_bounds(selector).expect(selector);
+    sv.simulate_click(at.center(), Modifiers::default());
+    sv.run_until_parked();
+    f.view.run_until_parked();
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    assert!(
+        f.stored()
+            .iter()
+            .all(|entry| entry.kind != store::PermissionKind::ClojureLibraries)
+    );
+}
+
+#[gpui::test]
+fn undo_after_edit_and_remove_or_save_never_resurrects_clojure_grant(cx: &mut TestAppContext) {
+    // Case 1: Edit [A] -> [B], remove in store, Undo back to [A].
+    let mut f = fixture(
+        cx,
+        &clojure_with_deps(&[("org.clojure/data.json", "2.5.1")]),
+    );
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+    assert!(!f.request());
+    f.click("scripts-always");
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        Some(Grant::Always)
+    );
+    edit_deps(&mut f, &[("org.clojure/core.async", "1.6.681")], false);
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    let lib_entry = f
+        .stored()
+        .into_iter()
+        .find(|entry| entry.kind == store::PermissionKind::ClojureLibraries)
+        .unwrap();
+    f.view
+        .update(|_, cx| store::remove(cx, &lib_entry.path, lib_entry.kind).unwrap());
+    f.view.run_until_parked();
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            assert!(project.command(Command::Undo, |_| {}, window, cx));
+        });
+    });
+    f.view.run_until_parked();
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    assert!(!f.request());
+    assert!(f.asking());
+    f.keys("escape");
+
+    // Case 2: Re-allow [A] Always -> edit [A] -> [B] -> Save -> Undo back to [A].
+    assert!(!f.request());
+    f.click("scripts-always");
+    edit_deps(&mut f, &[("org.clojure/core.async", "1.6.681")], true);
+    assert!(
+        f.stored()
+            .iter()
+            .all(|entry| entry.kind != store::PermissionKind::ClojureLibraries)
+    );
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            assert!(project.command(Command::Undo, |_| {}, window, cx));
+        });
+    });
+    f.view.run_until_parked();
+    assert_eq!(
+        f.view
+            .read(|cx| f.project.read(cx).clojure_libraries_grant()),
+        None
+    );
+    assert!(!f.request());
+    assert!(f.asking());
+}
+
+#[gpui::test]
+fn unsaved_clojure_dependency_edit_in_saved_project_omits_always_allow(cx: &mut TestAppContext) {
+    let mut f = fixture(
+        cx,
+        &clojure_with_deps(&[("org.clojure/data.json", "2.5.1")]),
+    );
+    f.view
+        .update(|_, cx| cx.set_global(TestRuntime(Ok(PathBuf::from("/fake/blue-java.jar")))));
+    // Saved project with unsaved dependency edits must NOT offer Always Allow.
+    edit_deps(&mut f, &[("org.clojure/data.json", "2.5.2")], false);
+    assert!(!f.request());
+    assert!(f.asking());
+    assert!(f.view.debug_bounds("scripts-once").is_some());
+    assert!(f.view.debug_bounds("scripts-always").is_none());
+    f.click("scripts-once");
+    assert_eq!(f.runs.get(), 1);
+    assert!(f.stored().is_empty());
+
+    // After saving the dependency edit, Always Allow is offered again.
+    let project = f.project.clone();
+    f.view.update(|window, cx| {
+        project.update(cx, |project, cx| {
+            project.command(Command::Save, |_| {}, window, cx);
+            assert_eq!(project.message, "");
+            project.withdraw_clojure_libraries();
+        });
+    });
+    f.view.run_until_parked();
+    assert!(!f.request());
+    assert!(f.view.debug_bounds("scripts-always").is_some());
 }

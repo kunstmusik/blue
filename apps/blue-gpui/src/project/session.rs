@@ -4,9 +4,9 @@ use super::{
 };
 use crate::history::{CommandError, ProjectHistory};
 use blue_data::project::{
-    ChangeKind, EditError, InstrumentEdit, InstrumentTarget, MarkerState, ProjectCodePatch,
-    ProjectDocument, ProjectEdit, ProjectOperation, ProjectPatch, ScoreTarget, ScriptKind,
-    Transport,
+    ChangeKind, ClojureDependency, EditError, InstrumentEdit, InstrumentTarget, MarkerState,
+    ProjectCodePatch, ProjectDocument, ProjectEdit, ProjectOperation, ProjectPatch, ScoreTarget,
+    ScriptKind, Transport,
 };
 use std::{
     io,
@@ -90,12 +90,22 @@ pub(crate) enum Grant {
     Always,
 }
 
+/// Explicit permission to download and load one exact ordered list of Clojure libraries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClojureLibraryGrant {
+    pub grant: Grant,
+    pub fingerprint: String,
+    pub dependencies: Vec<ClojureDependency>,
+}
+
 pub(crate) struct ProjectSession {
     project: Project,
     file: ProjectFile,
     source_directory: Option<SourceDirectory>,
     /// What the user allowed, indexed by `ScriptKind`.
     grants: [Option<Grant>; 2],
+    /// Permission for the project's exact ordered Clojure dependency list.
+    clojure_libraries: Option<ClojureLibraryGrant>,
     /// The helper, only while Java is allowed and one was found.
     java: Option<blue_host::JavaConfig>,
     /// Where `--java-jar` said the helper is. It grants nothing by itself.
@@ -104,8 +114,10 @@ pub(crate) struct ProjectSession {
     canonical: Option<PathBuf>,
     /// Fingerprints of the file as loaded or last saved.
     pub(super) on_disk: Option<[String; 2]>,
+    pub(super) clojure_libraries_on_disk: Option<String>,
     /// The file's scripts no longer match what was always allowed.
     pub(super) changed: [bool; 2],
+    pub(super) clojure_libraries_changed: bool,
     pub(super) audio_root: Option<PathBuf>,
     pub(super) transport: Option<Transport>,
     pub(super) markers: Option<MarkerState>,
@@ -180,11 +192,14 @@ impl ProjectSession {
             file,
             source_directory,
             grants: [None; 2],
+            clojure_libraries: None,
             java: None,
             launch_jar: None,
             canonical: None,
             on_disk: None,
+            clojure_libraries_on_disk: None,
             changed: [false; 2],
+            clojure_libraries_changed: false,
             audio_root: None,
             transport: None,
             markers: None,
@@ -242,6 +257,10 @@ impl ProjectSession {
             return session;
         }
         session.canonical = session.path().and_then(|path| path.canonicalize().ok());
+        session.clojure_libraries_on_disk = session
+            .path()
+            .is_some()
+            .then(|| blue_host::script_fingerprint(&document.clojure_dependencies_source()));
         if let (Some(jar), Some(directory)) = (jar, session.directory()) {
             session.java = Some(blue_host::JavaConfig::new(&jar, directory));
             session.grants[ScriptKind::Java as usize] = Some(Grant::Launch);
@@ -313,6 +332,47 @@ impl ProjectSession {
         self.grants[kind as usize]
     }
 
+    pub(super) fn clojure_libraries_grant(&self) -> Option<Grant> {
+        let entry = self.clojure_libraries.as_ref()?;
+        let deps = self.document()?.clojure_dependencies();
+        (!deps.is_empty() && entry.dependencies == deps).then_some(entry.grant)
+    }
+
+    pub(super) fn clojure_libraries_grant_entry(&self) -> Option<&ClojureLibraryGrant> {
+        self.clojure_libraries.as_ref()
+    }
+
+    pub(super) fn can_run_clojure_libraries(&self) -> bool {
+        self.document()
+            .is_none_or(|doc| doc.clojure_dependencies().is_empty())
+            || self.clojure_libraries_grant().is_some()
+    }
+
+    pub(super) fn allow_clojure_libraries(
+        &mut self,
+        grant: Grant,
+        fingerprint: String,
+        dependencies: Vec<ClojureDependency>,
+    ) {
+        if self.document().is_some_and(|doc| {
+            !dependencies.is_empty() && doc.clojure_dependencies() == dependencies.as_slice()
+        }) {
+            self.clojure_libraries = Some(ClojureLibraryGrant {
+                grant,
+                fingerprint,
+                dependencies,
+            });
+            self.clojure_libraries_changed = false;
+            self.refresh(None);
+        }
+    }
+
+    pub(super) fn withdraw_clojure_libraries(&mut self) {
+        if self.clojure_libraries.take().is_some() {
+            self.refresh(None);
+        }
+    }
+
     /// Whether a script of this kind can run now.
     pub(super) fn can_run(&self, kind: ScriptKind) -> bool {
         self.grant(kind).is_some() && (kind != ScriptKind::Java || self.java.is_some())
@@ -361,6 +421,20 @@ impl ProjectSession {
         self.java.as_ref()
     }
 
+    pub(super) fn java_config_for(&self, clojure: bool) -> Option<blue_host::JavaConfig> {
+        let mut config = self.java.clone()?;
+        if clojure && self.can_run_clojure_libraries() {
+            let deps = self
+                .document()
+                .map(ProjectDocument::clojure_dependencies)
+                .unwrap_or(&[]);
+            if !deps.is_empty() {
+                config.clojure_dependencies = deps.to_vec();
+            }
+        }
+        Some(config)
+    }
+
     pub(super) fn javascript_enabled(&self) -> bool {
         self.grants[ScriptKind::JavaScript as usize].is_some()
     }
@@ -371,7 +445,7 @@ impl ProjectSession {
 
     pub(super) fn host_options(&self) -> Option<blue_host::Options> {
         self.host_enabled().then(|| blue_host::Options {
-            java: self.java.clone(),
+            java: self.java_config_for(true),
             javascript: self.javascript_enabled(),
             audio_root: self.audio_root.clone(),
             ..Default::default()
@@ -585,6 +659,13 @@ impl ProjectSession {
         }
         let committed = change.is_some();
         if committed {
+            // Any edit that changes Clojure dependencies away from the granted
+            // list immediately clears the grant so undo cannot resurrect it.
+            if self.clojure_libraries.as_ref().is_some_and(|grant| {
+                history.document().clojure_dependencies() != grant.dependencies.as_slice()
+            }) {
+                self.clojure_libraries = None;
+            }
             // No edit stops playback. What no live rule covers waits for
             // the next Play.
             let live = history.live_change_over(undo, steps.max(1)).or(match tool {
@@ -612,7 +693,9 @@ impl ProjectSession {
             if before.is_none() || self.canonical != before {
                 self.java = None;
                 self.grants = [None; 2];
+                self.clojure_libraries = None;
                 self.changed = [false; 2];
+                self.clojure_libraries_changed = false;
             }
             self.audio_root = None;
             if !committed {

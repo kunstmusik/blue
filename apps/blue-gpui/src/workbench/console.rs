@@ -78,10 +78,9 @@ impl Scope {
     fn capture(project: &ProjectEditor, language: Language) -> Option<Self> {
         let document = project.transport()?.patch.document.clone();
         let grant = match language.native() {
-            Some(language) => project
-                .java_config()
-                .cloned()
-                .map(|config| Grant::Java(language, config)),
+            Some(native) => project
+                .java_config_for(native == ConsoleLanguage::Clojure)
+                .map(|config| Grant::Java(native, config)),
             None => project.javascript_enabled().then_some(Grant::JavaScript),
         };
         Some(Self { document, grant })
@@ -424,12 +423,15 @@ impl Console {
             cx.notify();
             return;
         }
-        let kind = self.language.kind();
+        let lang = self.language;
         let name = format!("the {}", self.language.title());
         let view = cx.weak_entity();
         if !crate::script_permission::permit(
             &self.project,
-            move |_| crate::script_permission::only(kind, &name),
+            move |_| match lang {
+                Language::Clojure => crate::script_permission::only_clojure(&name),
+                _ => crate::script_permission::only(lang.kind(), &name),
+            },
             window,
             cx,
             move |window, cx| {

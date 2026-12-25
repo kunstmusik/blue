@@ -291,9 +291,9 @@ impl ProjectProperties {
             })
     }
 
-    /// Whether this project's scripts are allowed, and withdrawing that.
+    /// Whether this project's scripts and Clojure libraries are allowed, and withdrawing that.
     fn script_rows(&self, wide: bool, cx: &Context<Self>) -> Vec<Div> {
-        let rows: Vec<_> = ScriptKind::ALL
+        let mut rows: Vec<_> = ScriptKind::ALL
             .into_iter()
             .zip(self.information.scripts)
             .filter_map(|(kind, grant)| Some((kind, grant?)))
@@ -341,6 +341,49 @@ impl ProjectProperties {
                 )
             })
             .collect();
+        if let Some(grant) = self.information.clojure_libraries {
+            let status = match grant {
+                Grant::Launch => "Allowed by a launch option for this run.",
+                Grant::Once => "Allowed until the project is closed.",
+                Grant::Always => "Always allowed for this project.",
+            };
+            rows.push(field_row(
+                wide,
+                "Clojure Libraries",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(unit(8.))
+                    .child(information_value(
+                        format!("{status} Downloaded libraries run with your permissions.").into(),
+                    ))
+                    .child(
+                        Button::new("scripts-withdraw-clojure-libraries")
+                            .debug_selector(|| "scripts-withdraw-clojure-libraries".into())
+                            .outline()
+                            .compact()
+                            .label("Withdraw")
+                            .accessibility_label("Withdraw Clojure libraries permission")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                script_permission::revoke(
+                                    &this.project,
+                                    script_permission::store::PermissionKind::ClojureLibraries,
+                                    cx,
+                                );
+                            })),
+                    ),
+            ));
+        } else if self.information.has_clojure_dependencies {
+            rows.push(field_row(
+                wide,
+                "Clojure Libraries",
+                information_value(
+                    "Not allowed. Blue asks before downloading from Maven Central and Clojars."
+                        .into(),
+                ),
+            ));
+        }
         if rows.is_empty() && self.information.has_scripts {
             return vec![field_row(
                 wide,
@@ -485,7 +528,7 @@ impl ProjectProperties {
                             .gap(unit(4.))
                             .child("Project Libraries")
                             .child(compatibility(
-                                "Library resolution requires a separate host.",
+                                "Blue downloads configured libraries from Maven Central and Clojars via the Java helper after your permission.",
                             )),
                     )
                     .child(self.dependency_button(

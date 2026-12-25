@@ -29,6 +29,7 @@ impl ScriptKind {
 pub struct ScriptNeeds {
     pub javascript: Option<String>,
     pub java: Option<String>,
+    pub clojure: Option<String>,
 }
 
 impl ScriptNeeds {
@@ -47,19 +48,31 @@ impl ScriptNeeds {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.javascript.is_none() && self.java.is_none()
+        self.javascript.is_none() && self.java.is_none() && self.clojure.is_none()
     }
 
     /// Both sets of needs. The first name of a kind is kept.
     pub fn or(mut self, other: Self) -> Self {
         self.javascript = self.javascript.or(other.javascript);
         self.java = self.java.or(other.java);
+        self.clojure = self.clojure.or(other.clojure);
         self
     }
 
     fn add(&mut self, language: &str, name: impl FnOnce() -> String) {
-        if let Some(kind) = ScriptKind::of(language) {
-            self.slot(kind).get_or_insert_with(name);
+        match language {
+            "clojure" => {
+                let label = name();
+                self.java.get_or_insert_with(|| label.clone());
+                self.clojure.get_or_insert(label);
+            }
+            "python" => {
+                self.java.get_or_insert_with(name);
+            }
+            "javascript" => {
+                self.javascript.get_or_insert_with(name);
+            }
+            _ => {}
         }
     }
 }

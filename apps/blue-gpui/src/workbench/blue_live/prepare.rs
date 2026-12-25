@@ -33,30 +33,31 @@ impl Purpose {
     }
 }
 
-struct Job {
+pub(super) struct Job {
     purpose: Purpose,
-    trigger: BlueLiveTrigger,
-    document: Arc<ProjectDocument>,
+    pub(super) trigger: BlueLiveTrigger,
+    pub(super) document: Arc<ProjectDocument>,
     revision: u32,
     port: Port,
+    pub(super) revocations: [u32; 3],
 }
 
-struct Running {
-    job: Job,
+pub(super) struct Running {
+    pub(super) job: Job,
     cancelled: Arc<AtomicBool>,
     /// Its result is no longer wanted. The script runs on, within its time
     /// limit, so that the session keeps its state.
-    replaced: bool,
+    pub(super) replaced: bool,
     _task: Task<()>,
 }
 
 /// At most one running job and one waiting job of each kind.
 #[derive(Default)]
 pub(super) struct Preparer {
-    running: Option<Running>,
+    pub(super) running: Option<Running>,
     waiting: VecDeque<(Job, blue_host::Options)>,
     /// The thread and script session of one input run.
-    worker: Option<(Port, blue_host::BlueLiveWorker)>,
+    pub(super) worker: Option<(Port, blue_host::BlueLiveWorker)>,
     /// The committed document, copied once per revision.
     snapshot: Option<Arc<ProjectDocument>>,
     #[cfg(test)]
@@ -149,6 +150,7 @@ impl Preparer {
                 document: Arc::default(),
                 revision: 0,
                 port: Port::default(),
+                revocations: [0; 3],
             },
             cancelled: cancelled.clone(),
             replaced: false,
@@ -177,6 +179,45 @@ impl BlueLive {
     pub(in crate::workbench) fn discard_all(&mut self, cx: &mut Context<Self>) {
         self.preparer.discard(|_| true);
         self.cancel(cx);
+    }
+
+    /// Stop Repeat and discard running/queued preparation jobs that used a
+    /// revoked script or Clojure library permission.
+    pub(in crate::workbench) fn end_revoked(&mut self, now: [u32; 3], cx: &mut Context<Self>) {
+        if now == self.revocations {
+            return;
+        }
+        self.revocations = now;
+        let uses_revoked = |job: &Job| {
+            let needs = job.document.blue_live_script_needs(&job.trigger);
+            crate::script_permission::revoked(&needs, job.revocations, now)
+        };
+        let mut affected = self.preparer.jobs().any(uses_revoked);
+        let replaced_revoked = self
+            .preparer
+            .running
+            .as_ref()
+            .is_some_and(|running| running.replaced && uses_revoked(&running.job));
+        if affected || replaced_revoked {
+            self.preparer.discard(uses_revoked);
+        }
+        let repeat_revoked = self.repeat.as_ref().is_some_and(|repeat| {
+            let Some(doc) = document(&self.project, cx) else {
+                return true;
+            };
+            let needs = doc.blue_live_script_needs(&BlueLiveTrigger::Enabled);
+            crate::script_permission::revoked(&needs, repeat.revocations, now)
+        });
+        if repeat_revoked {
+            affected = true;
+            self.cancel(cx);
+        }
+        if affected || replaced_revoked || self.preparer.running.is_none() {
+            self.preparer.worker = None;
+        }
+        if affected {
+            self.report(crate::script_permission::REVOKED, cx);
+        }
     }
 
     pub(super) fn discard_repeat_jobs(&mut self) {
@@ -293,6 +334,7 @@ impl BlueLive {
             document: self.preparer.snapshot(current),
             port,
             purpose,
+            revocations: project.revocations(),
         };
         let options = project.host_options().unwrap_or_default();
         let repeats = job.purpose.repeats();
@@ -333,7 +375,7 @@ impl BlueLive {
         options.cancelled = cancelled.clone();
         let response = match self.submit(&job, options) {
             Ok(response) => response,
-            Err(error) => return self.report(error, cx),
+            Err(error) => return self.report(crate::script_permission::app_wording(error), cx),
         };
         let work = cx.background_executor().spawn(async move {
             response
@@ -383,17 +425,26 @@ impl BlueLive {
         if !replaced
             && !cancelled.load(Ordering::Acquire)
             && let Some(mut result) = result
-            && self.input(cx).is_ok_and(|(doc, port)| {
+        {
+            let now = self.project.read(cx).revocations();
+            let needs = job.document.blue_live_script_needs(&job.trigger);
+            if crate::script_permission::revoked(&needs, job.revocations, now) {
+                self.preparer.worker = None;
+                if job.purpose.repeats() {
+                    self.cancel(cx);
+                }
+                self.report(crate::script_permission::REVOKED, cx);
+            } else if self.input(cx).is_ok_and(|(doc, port)| {
                 doc.document_id() == job.document.document_id()
                     && doc.revision() == job.revision
                     && port.same_run(&job.port)
-            })
-        {
-            // A batch carried over the Repeat preference keeps its notes.
-            if let Ok(batch) = &mut result {
-                batch.revision = job.revision;
+            }) {
+                // A batch carried over the Repeat preference keeps its notes.
+                if let Ok(batch) = &mut result {
+                    batch.revision = job.revision;
+                }
+                self.publish(job, result, window, cx);
             }
-            self.publish(job, result, window, cx);
         }
         self.start_next(cx);
     }
@@ -415,7 +466,7 @@ impl BlueLive {
             },
             (Purpose::Arm(scope, interval), Ok(batch)) => {
                 if self.current(&scope, window, cx) {
-                    self.arm(job.port, batch, interval, window, cx);
+                    self.arm(job.port, batch, interval, job.revocations, window, cx);
                 }
             }
             (Purpose::Beat(id), Ok(batch)) => {
@@ -425,9 +476,9 @@ impl BlueLive {
             }
             (Purpose::Beat(_), Err(error)) => {
                 self.cancel(cx);
-                self.report(error, cx);
+                self.report(crate::script_permission::app_wording(error), cx);
             }
-            (_, Err(error)) => self.report(error, cx),
+            (_, Err(error)) => self.report(crate::script_permission::app_wording(error), cx),
         }
     }
 
@@ -437,6 +488,7 @@ impl BlueLive {
         port: Port,
         mut batch: BlueLiveBatch,
         interval: std::time::Duration,
+        revocations: [u32; 3],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -500,6 +552,7 @@ impl BlueLive {
         self.repeat = Some(Repeat {
             id,
             scope,
+            revocations,
             ready: Some(batch),
             _task: task,
         });

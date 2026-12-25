@@ -364,7 +364,7 @@ fn unresolved_clojure_dependencies_are_diagnosed_before_java_starts() {
     let options = options_with_jar(PathBuf::new(), env::temp_dir());
     let error = compile(&doc, false, &options).unwrap_err();
     assert!(
-        error.contains("Automatic downloads are disabled"),
+        error.contains(blue_host::CLOJURE_DEPENDENCIES_DISABLED),
         "{error}"
     );
 }

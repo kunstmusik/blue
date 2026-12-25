@@ -522,3 +522,130 @@ fn an_edit_that_stops_project_audio_reports_the_lost_trigger(cx: &mut TestAppCon
         Some("The project changed before the trigger could complete.")
     );
 }
+
+#[gpui::test]
+fn revoking_clojure_libraries_stops_repeat_and_discards_pending_batches(cx: &mut TestAppContext) {
+    let clojure_cell = r#"<soundObject type="blue.clojure.soundObject.ClojureObject"><name>Clj</name><timeBehavior>2</timeBehavior><clojureCode>(str "i1 0 1 440 0.1")</clojureCode></soundObject>"#;
+    let deps_xml = r#"<pluginData><blueDataObject bdoType="blue.clojure.project.ClojureProjectData"><clojureLibraryEntry><coordinates>org.clojure/data.json</coordinates><version>2.5.1</version></clojureLibraryEntry></blueDataObject></pluginData></blueData>"#;
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live-clj.blue");
+    let xml = PROJECT.replace(
+        "</blueData>",
+        &format!(
+            r#"<liveData><tempo>60</tempo><repeat>4</repeat><liveObjectBins columns="1" rows="1"><bin>{}</bin></liveObjectBins></liveData>{deps_xml}"#,
+            cell("a", clojure_cell)
+        ),
+    );
+    std::fs::write(&path, xml).unwrap();
+    let editor = ProjectEditor::with_runtime(path, true, Some(dir.path().join("fake.jar")), None);
+    let (shell, mut view) = open(cx, Input::from(editor));
+    view.simulate_resize(size(px(1300.), px(920.)));
+    let (live, project) = view.update(|window, cx| {
+        window.activate_window();
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            (shell.blue_live.clone().unwrap(), project.clone())
+        })
+    });
+    view.run_until_parked();
+    let port = view.update(|_, cx| Port::for_document(document(&project, cx)));
+    let _worker = Performer::new(port.clone());
+    view.update(|_, cx| {
+        let player = shell.read(cx).player.clone();
+        player.update(cx, |player, cx| {
+            player.set_test_input_port(Some(port.clone()));
+            cx.notify();
+        });
+        project.update(cx, |project, cx| {
+            let deps = project.document().unwrap().clojure_dependencies().to_vec();
+            let fp = blue_host::script_fingerprint(
+                &project.document().unwrap().clojure_dependencies_source(),
+            );
+            project.allow_clojure_libraries(crate::project::Grant::Once, fp, deps);
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+
+    // Queue a running preparation job captured with the pre-revocation stamp.
+    let (preparer, cancelled) = super::prepare::Preparer::with_running(Purpose::Beat(1));
+    let job_doc = view.read(|cx| document(&project, cx).clone());
+    let job_revocations = view.read(|cx| project.read(cx).revocations());
+    view.update(|window, cx| {
+        live.update(cx, |live, cx| {
+            live.preparer = preparer;
+            live.revocations = job_revocations;
+            live.repeat = Some(super::Repeat {
+                id: 1,
+                scope: live.scope(window, cx).unwrap(),
+                revocations: job_revocations,
+                ready: None,
+                _task: gpui::Task::ready(()),
+            });
+            if let Some(running) = &mut live.preparer.running {
+                running.job.document = std::sync::Arc::new(job_doc);
+                running.job.trigger = BlueLiveTrigger::Enabled;
+                running.job.revocations = job_revocations;
+            }
+        });
+    });
+
+    // Revoke Clojure libraries permission: Repeat stops immediately and running job is cancelled.
+    view.update(|_, cx| {
+        crate::script_permission::revoke(
+            &project,
+            crate::script_permission::store::PermissionKind::ClojureLibraries,
+            cx,
+        );
+    });
+    view.run_until_parked();
+    assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!view.read(|cx| live.read(cx).repeat_active()));
+    assert_eq!(
+        view.read(|cx| live.read(cx).notice.clone()).as_deref(),
+        Some(crate::script_permission::REVOKED)
+    );
+
+    // Case 2: Superseded (replaced) running job with revoked permission is
+    // cancelled and drops the worker without showing a false REVOKED notice.
+    let (mut replaced_preparer, replaced_cancelled) =
+        super::prepare::Preparer::with_running(Purpose::Trigger);
+    let rev2 = view.read(|cx| project.read(cx).revocations());
+    let doc2 = view.read(|cx| document(&project, cx).clone());
+    let idle_worker = blue_host::BlueLiveWorker::start().unwrap();
+    if let Some(running) = &mut replaced_preparer.running {
+        running.replaced = true;
+        running.job.document = std::sync::Arc::new(doc2);
+        running.job.trigger = BlueLiveTrigger::Enabled;
+        running.job.revocations = rev2;
+    }
+    replaced_preparer.worker = Some((port.clone(), idle_worker));
+    view.update(|_, cx| {
+        live.update(cx, |live, cx| {
+            live.notice = None;
+            live.preparer = replaced_preparer;
+            live.end_revoked([rev2[0], rev2[1], rev2[2] + 1], cx);
+        });
+    });
+    assert!(replaced_cancelled.load(std::sync::atomic::Ordering::Acquire));
+    assert!(view.read(|cx| live.read(cx).preparer.worker.is_none()));
+    assert!(view.read(|cx| live.read(cx).notice.is_none()));
+
+    // Case 3: Idle worker (running == None) is reaped immediately on revocation
+    // without showing a false REVOKED notice.
+    let idle_worker = blue_host::BlueLiveWorker::start().unwrap();
+    view.update(|_, cx| {
+        live.update(cx, |live, cx| {
+            live.notice = None;
+            live.preparer = super::prepare::Preparer::default();
+            live.preparer.worker = Some((port.clone(), idle_worker));
+            live.end_revoked([rev2[0], rev2[1], rev2[2] + 2], cx);
+        });
+    });
+    assert!(view.read(|cx| live.read(cx).preparer.worker.is_none()));
+    assert!(view.read(|cx| live.read(cx).notice.is_none()));
+}

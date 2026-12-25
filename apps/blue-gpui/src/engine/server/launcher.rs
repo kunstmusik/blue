@@ -16,7 +16,7 @@ use crate::{
 };
 use blue_data::project::{
     EngineLiveState, EnginePlan, MeterBindingMap, PreparedClipScore, ProjectDocument,
-    ScheduledScore, ScriptKind,
+    ScheduledScore,
 };
 use blue_host::engine::{
     ClipChange, ClipEntry, ClipGrid, ClipResultCode, ClipSessionState, ClipSource, ClipTicket,
@@ -194,8 +194,9 @@ pub(super) struct Handle {
     for_play: Option<Option<Arc<Recall>>>,
     /// Why this session started without its clips, when scripts are why.
     left_out: Option<String>,
-    /// The kinds of script, by `ScriptKind`, that starting this session runs.
-    runs: [bool; 2],
+    /// The kinds of permission (JavaScript, Java, Clojure libraries) that
+    /// starting this session runs.
+    runs: [bool; 3],
     /// Set once they have run.
     ran: Arc<AtomicBool>,
 }
@@ -784,7 +785,7 @@ impl Player {
 
     /// End a session that is still running scripts of a kind that has just
     /// been taken back.
-    pub(crate) fn end_revoked(&mut self, revoked: [bool; 2]) -> bool {
+    pub(crate) fn end_revoked(&mut self, revoked: [bool; 3]) -> bool {
         let uses = (self.server.as_ref())
             .and_then(|run| run.launcher.as_ref())
             .is_some_and(|handle| {
@@ -946,13 +947,16 @@ impl Startup {
     ) -> std::io::Result<(Run, u64)> {
         let (mut handle, pending, first_id) = channel(&self.document, first);
         let needs = crate::script_permission::restart_needs(&self.document);
-        handle.runs = ScriptKind::ALL.map(|kind| {
-            needs.get(kind).is_some()
-                && match kind {
-                    ScriptKind::Java => self.host.java.is_some(),
-                    ScriptKind::JavaScript => self.host.javascript,
-                }
-        });
+        handle.runs = [
+            needs.javascript.is_some() && self.host.javascript,
+            needs.java.is_some() && self.host.java.is_some(),
+            needs.clojure.is_some()
+                && self
+                    .host
+                    .java
+                    .as_ref()
+                    .is_some_and(|j| !j.clojure_dependencies.is_empty()),
+        ];
         let ran = handle.ran.clone();
         let run = handle.latest.run;
         let published = handle.published.clone();
@@ -1500,7 +1504,7 @@ fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Rec
             park_after_request: false,
             for_play: None,
             left_out: None,
-            runs: [false; 2],
+            runs: [false; 3],
             ran: Arc::default(),
         },
         worker,

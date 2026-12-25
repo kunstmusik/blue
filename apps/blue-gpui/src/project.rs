@@ -14,7 +14,7 @@ pub(crate) use playback::{
     PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore, meter_layout,
     metering_requested,
 };
-pub(crate) use session::{Grant, ProjectSession, SourceDirectory};
+pub(crate) use session::{ClojureLibraryGrant, Grant, ProjectSession, SourceDirectory};
 mod unavailable;
 pub(crate) use unavailable::Unavailable;
 
@@ -134,8 +134,9 @@ pub struct ProjectEditor {
     pub(crate) opcode_revision: u32,
     /// The last command repaired media in place.
     media_repaired: bool,
-    /// How often the user has taken each script permission back.
-    revocations: [u32; 2],
+    /// How often the user has taken each script permission back
+    /// (JavaScript, Java, Clojure libraries).
+    revocations: [u32; 3],
 }
 
 impl ProjectEditor {
@@ -162,7 +163,7 @@ impl ProjectEditor {
             revision: 0,
             opcode_revision: 0,
             media_repaired: false,
-            revocations: [0; 2],
+            revocations: [0; 3],
         }
     }
 
@@ -316,6 +317,37 @@ impl ProjectEditor {
         self.session.grant(kind)
     }
 
+    pub(crate) fn clojure_libraries_grant(&self) -> Option<Grant> {
+        self.session.clojure_libraries_grant()
+    }
+
+    pub(crate) fn clojure_libraries_grant_entry(&self) -> Option<&ClojureLibraryGrant> {
+        self.session.clojure_libraries_grant_entry()
+    }
+
+    pub(crate) fn can_run_clojure_libraries(&self) -> bool {
+        self.session.can_run_clojure_libraries()
+    }
+
+    pub(crate) fn allow_clojure_libraries(
+        &mut self,
+        grant: Grant,
+        fingerprint: String,
+        dependencies: Vec<blue_data::project::ClojureDependency>,
+    ) {
+        self.session
+            .allow_clojure_libraries(grant, fingerprint, dependencies);
+    }
+
+    pub(crate) fn withdraw_clojure_libraries(&mut self) {
+        self.session.withdraw_clojure_libraries();
+    }
+
+    pub(crate) fn revoke_clojure_libraries(&mut self) {
+        self.withdraw_clojure_libraries();
+        self.revocations[2] += 1;
+    }
+
     pub(crate) fn can_run(&self, kind: ScriptKind) -> bool {
         self.session.can_run(kind)
     }
@@ -345,7 +377,7 @@ impl ProjectEditor {
         std::mem::take(&mut self.media_repaired)
     }
 
-    pub(crate) fn revocations(&self) -> [u32; 2] {
+    pub(crate) fn revocations(&self) -> [u32; 3] {
         self.revocations
     }
 
@@ -367,12 +399,29 @@ impl ProjectEditor {
         self.session.changed = [false; 2];
     }
 
+    pub(crate) fn clojure_libraries_on_disk(&self) -> Option<&str> {
+        self.session.clojure_libraries_on_disk.as_deref()
+    }
+
+    pub(crate) fn set_clojure_libraries_on_disk(&mut self, fingerprint: String) {
+        self.session.clojure_libraries_on_disk = Some(fingerprint);
+        self.session.clojure_libraries_changed = false;
+    }
+
     pub(crate) fn scripts_changed(&self, kind: ScriptKind) -> bool {
         self.session.changed[kind as usize]
     }
 
     pub(crate) fn set_scripts_changed(&mut self, kind: ScriptKind) {
         self.session.changed[kind as usize] = true;
+    }
+
+    pub(crate) fn clojure_libraries_changed(&self) -> bool {
+        self.session.clojure_libraries_changed
+    }
+
+    pub(crate) fn set_clojure_libraries_changed(&mut self) {
+        self.session.clojure_libraries_changed = true;
     }
 
     pub(crate) fn javascript_enabled(&self) -> bool {
@@ -385,6 +434,10 @@ impl ProjectEditor {
 
     pub(crate) fn java_config(&self) -> Option<&blue_host::JavaConfig> {
         self.session.java_config()
+    }
+
+    pub(crate) fn java_config_for(&self, clojure: bool) -> Option<blue_host::JavaConfig> {
+        self.session.java_config_for(clojure)
     }
 
     /// The runtimes and files granted at launch, for one host request.

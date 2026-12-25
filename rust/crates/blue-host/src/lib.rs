@@ -28,8 +28,8 @@ use blue_data::project::{
 pub use blue_live::{BlueLiveWorker, prepare_blue_live_trigger};
 pub use console_bindings::ConsoleBindings;
 pub use java::{
-    ConsoleEvaluation, ConsoleLanguage, JAVA_DISABLED, JavaConfig, JavaConsole, find_java,
-    test_python_instrument, test_score_object,
+    CLOJURE_DEPENDENCIES_DISABLED, ConsoleEvaluation, ConsoleLanguage, JAVA_DISABLED, JavaConfig,
+    JavaConsole, find_java, test_python_instrument, test_score_object,
 };
 #[cfg(feature = "javascript")]
 pub use javascript::{JavaScriptConsole, test_javascript_instrument, test_javascript_score_object};

@@ -145,7 +145,9 @@ type TitleCaret = (EntityId, usize, Bounds<Pixels>, Pixels);
 struct Information {
     file: SharedString,
     scripts: [Option<Grant>; 2],
+    clojure_libraries: Option<Grant>,
     has_scripts: bool,
+    has_clojure_dependencies: bool,
     audio_root: Option<SharedString>,
 }
 
@@ -157,9 +159,13 @@ impl Information {
                 .map(|path| path.display().to_string().into())
                 .unwrap_or_else(|| "Unsaved".into()),
             scripts: ScriptKind::ALL.map(|kind| project.grant(kind)),
+            clojure_libraries: project.clojure_libraries_grant(),
             has_scripts: project
                 .document()
                 .is_some_and(|document| document.stored_scripts() != Default::default()),
+            has_clojure_dependencies: project
+                .document()
+                .is_some_and(|document| !document.clojure_dependencies().is_empty()),
             audio_root: project
                 .track_audio_root()
                 .map(|path| path.display().to_string().into()),

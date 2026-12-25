@@ -229,9 +229,12 @@ impl Workbench {
         }
         let project = self.control_editor()?.clone();
         let sources = |editor: &ProjectEditor| {
-            editor
-                .history()
-                .map(|history| ScriptKind::ALL.map(|kind| history.document().script_source(kind)))
+            editor.history().map(|history| {
+                (
+                    ScriptKind::ALL.map(|kind| history.document().script_source(kind)),
+                    history.document().clojure_dependencies_source(),
+                )
+            })
         };
         let before = sources(project.read(cx));
         self.tool_notice = None;
@@ -245,15 +248,27 @@ impl Workbench {
         }
         let keys = self.control_project_keys(cx);
         permission::note_edit(keys, cx);
-        // A new or changed script needs the user's permission again.
+        // A new or changed script or Clojure dependency list needs permission again.
         let after = sources(project.read(cx));
         for kind in ScriptKind::ALL {
-            let source =
-                |all: &Option<[Vec<u8>; 2]>| all.as_ref().map(|all| all[kind as usize].clone());
+            let source = |all: &Option<([Vec<u8>; 2], Vec<u8>)>| {
+                all.as_ref()
+                    .map(|(scripts, _)| scripts[kind as usize].clone())
+            };
             if source(&before) != source(&after) {
                 crate::script_permission::cancel(&project, cx);
                 crate::script_permission::withdraw(&project, kind, cx);
             }
+        }
+        if before.as_ref().map(|(_, deps)| deps.as_slice())
+            != after.as_ref().map(|(_, deps)| deps.as_slice())
+        {
+            crate::script_permission::cancel(&project, cx);
+            crate::script_permission::withdraw(
+                &project,
+                crate::script_permission::store::PermissionKind::ClojureLibraries,
+                cx,
+            );
         }
         let warnings: Vec<_> = self
             .tool_notice

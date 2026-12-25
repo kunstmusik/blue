@@ -1,6 +1,7 @@
 //! One serial stream per trusted compilation or console. Blocking pipe I/O runs off the
 //! owning thread so cancellation can always kill and reap a wedged helper.
 use super::JavaConfig;
+use blue_data::project::ClojureDependency;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -57,7 +58,9 @@ fn executable(path: &Path) -> bool {
 }
 
 pub(super) struct Helper {
-    child: Child,
+    child: Option<Child>,
+    #[cfg(test)]
+    fake_killed: Option<Arc<AtomicBool>>,
     input: Option<Sender<(Vec<u8>, Instant)>>,
     output: Receiver<io::Result<Vec<u8>>>,
     log: Log,
@@ -69,14 +72,210 @@ pub(super) struct Helper {
     in_flight: bool,
 }
 
+#[cfg(test)]
+type FakeRespond = Box<dyn FnMut(&str, &Value) -> Result<Value, String> + Send>;
+
+#[cfg(test)]
+pub(super) struct FakeHelper {
+    pub(super) killed: Arc<AtomicBool>,
+    pub(super) respond: FakeRespond,
+}
+
+#[cfg(test)]
+type TestLauncher = Box<dyn FnMut(&JavaConfig) -> Result<FakeHelper, String>>;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LAUNCHER: std::cell::RefCell<Option<TestLauncher>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_launcher<R>(
+    launcher: impl FnMut(&JavaConfig) -> Result<FakeHelper, String> + 'static,
+    run: impl FnOnce() -> R,
+) -> R {
+    let previous = TEST_LAUNCHER.with(|slot| slot.borrow_mut().replace(Box::new(launcher)));
+    struct Restore(Option<TestLauncher>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_LAUNCHER.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(previous);
+    run()
+}
+
+fn dependency_params(deps: &[ClojureDependency]) -> Vec<Value> {
+    deps.iter()
+        .map(|dep| json!({ "coordinates": dep.coordinates, "version": dep.version }))
+        .collect()
+}
+
+fn sanitize_helper_message(message: &str) -> String {
+    let mut cleaned = String::new();
+    for c in message.trim().chars().take(512) {
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{00ad}'
+                    | '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{feff}'
+                    | '\u{e0000}'..='\u{e007f}'
+            )
+        {
+            cleaned.extend(c.escape_unicode());
+        } else {
+            cleaned.push(c);
+        }
+    }
+    cleaned
+}
+
+fn verify_dependencies_loaded(
+    status: &Value,
+    expected: &[ClojureDependency],
+) -> Result<(), String> {
+    let Some(loaded) = status["dependenciesLoaded"].as_array() else {
+        return Err("Invalid Java project session".into());
+    };
+    if loaded.len() != expected.len() {
+        return Err(format!(
+            "Invalid Java project session: expected {} Clojure libraries, got {}",
+            expected.len(),
+            loaded.len()
+        ));
+    }
+    for (want, got) in expected.iter().zip(loaded.iter()) {
+        let coords = got["coordinates"].as_str().map(str::trim);
+        let version = got["version"].as_str().map(str::trim);
+        if coords != Some(want.coordinates.as_str()) || version != Some(want.version.as_str()) {
+            return Err(format!(
+                "Java helper returned unexpected Clojure library status for {} {}",
+                want.coordinates, want.version
+            ));
+        }
+        if got["status"].as_str() != Some("loaded") {
+            let detail = got["message"]
+                .as_str()
+                .map(sanitize_helper_message)
+                .filter(|message| !message.is_empty())
+                .map(|message| format!(": {message}"))
+                .unwrap_or_default();
+            return Err(format!(
+                "Failed to load Clojure library {} {}{detail}",
+                want.coordinates, want.version
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Helper {
     pub(super) fn start(
         config: &JavaConfig,
+        clojure_dependencies: &[ClojureDependency],
         cancelled: Arc<AtomicBool>,
     ) -> Result<(Self, bool), String> {
         if cancelled.load(Ordering::Acquire) {
             return Err("Java request cancelled".into());
         }
+        let validated = super::validate_clojure_dependencies(clojure_dependencies)?;
+        let token = format!("{:016x}", RandomState::new().hash_one(std::process::id()));
+        #[cfg(test)]
+        let fake = TEST_LAUNCHER.with(|slot| slot.borrow_mut().as_mut().map(|f| f(config)));
+        #[cfg(test)]
+        let (mut helper, init) = if let Some(fake) = fake {
+            let mut fake = fake?;
+            let (tx, requests) = mpsc::channel::<(Vec<u8>, Instant)>();
+            let (replies, rx) = mpsc::channel();
+            let helper = Self {
+                child: None,
+                fake_killed: Some(fake.killed),
+                input: Some(tx),
+                output: rx,
+                log: Log::default(),
+                token: token.clone(),
+                next: 0,
+                timeout: config.timeout.min(Duration::from_secs(120)),
+                cancelled,
+                in_flight: true,
+            };
+            thread::Builder::new()
+                .name("blue-java-fake-rpc".into())
+                .spawn(move || {
+                    for (frame, deadline) in requests {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        let req: Value = serde_json::from_slice(&frame).unwrap();
+                        let id = req["id"].as_str().unwrap().to_owned();
+                        let method = req["method"].as_str().unwrap().to_owned();
+                        let params = req["params"].clone();
+                        let envelope = match (fake.respond)(&method, &params) {
+                            Ok(result) => json!({
+                                "id": id,
+                                "ok": true,
+                                "result": result,
+                                "error": Value::Null,
+                                "stdout": "",
+                                "stderr": ""
+                            }),
+                            Err(message) => json!({
+                                "id": id,
+                                "ok": false,
+                                "result": Value::Null,
+                                "error": { "code": "FAKE_ERROR", "message": message },
+                                "stdout": "",
+                                "stderr": ""
+                            }),
+                        };
+                        let bytes = serde_json::to_vec(&envelope).unwrap();
+                        if replies.send(Ok(bytes)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            let init = json!({
+                "projectSessionId": 1,
+                "projectDir": config.project_dir.to_string_lossy(),
+                "jythonPythonLibRoot": config.jar.with_file_name("pythonLib").to_string_lossy(),
+                "clojureDependencies": dependency_params(&validated)
+            });
+            (helper, init)
+        } else {
+            Self::spawn_real(config, &validated, &token, cancelled)?
+        };
+        #[cfg(not(test))]
+        let (mut helper, init) = Self::spawn_real(config, &validated, &token, cancelled)?;
+        let health = helper.call("runtime.health", json!({}))?;
+        if !health["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|m| m == "session.init"))
+        {
+            return Err("Incompatible Blue Java helper. Rebuild the JAR.".into());
+        }
+        let status = helper.call("session.init", init)?;
+        if status["projectSessionId"] != 1 {
+            return Err("Invalid Java project session".into());
+        }
+        verify_dependencies_loaded(&status, &validated)?;
+        let ready = status["jythonReady"]
+            .as_bool()
+            .ok_or("Missing Jython status")?;
+        Ok((helper, ready))
+    }
+
+    fn spawn_real(
+        config: &JavaConfig,
+        validated: &[ClojureDependency],
+        token: &str,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<(Self, Value), String> {
         let jar = config
             .jar
             .canonicalize()
@@ -98,11 +297,10 @@ impl Helper {
             "projectSessionId":1,
             "projectDir":text(&project)?,
             "jythonPythonLibRoot":text(&lib)?,
-            "clojureDependencies":[]
+            "clojureDependencies":dependency_params(validated)
         });
         // The private pipes are the transport boundary. Keep the helper's
         // existing per-session token check even though it binds no sockets.
-        let token = format!("{:016x}", RandomState::new().hash_one(std::process::id()));
         if cancelled.load(Ordering::Acquire) {
             return Err("Java request cancelled".into());
         }
@@ -117,7 +315,7 @@ impl Helper {
             .args([
                 "--stdio",
                 "--auth-token",
-                &token,
+                token,
                 "--parent-pid",
                 &std::process::id().to_string(),
             ])
@@ -131,19 +329,22 @@ impl Helper {
         let (replies, rx) = mpsc::channel();
         // Take ownership before any fallible setup so Drop also covers partial startup.
         let mut helper = Self {
-            child,
+            child: Some(child),
+            #[cfg(test)]
+            fake_killed: None,
             input: Some(tx),
             output: rx,
             log: Log::default(),
-            token,
+            token: token.to_owned(),
             next: 0,
             timeout: config.timeout.min(Duration::from_secs(120)),
             cancelled,
             in_flight: true,
         };
-        let mut writer = helper.child.stdin.take().unwrap();
-        let mut reader = BufReader::new(helper.child.stdout.take().unwrap());
-        let mut stderr = helper.child.stderr.take().unwrap();
+        let child = helper.child.as_mut().unwrap();
+        let mut writer = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut stderr = child.stderr.take().unwrap();
         let log = helper.log.clone();
         thread::Builder::new()
             .name("blue-java-stderr".into())
@@ -180,25 +381,7 @@ impl Helper {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let health = helper.call("runtime.health", json!({}))?;
-        if !health["methods"]
-            .as_array()
-            .is_some_and(|methods| methods.iter().any(|m| m == "session.init"))
-        {
-            return Err("Incompatible Blue Java helper. Rebuild the JAR.".into());
-        }
-        let status = helper.call("session.init", init)?;
-        if status["projectSessionId"] != 1
-            || !status["dependenciesLoaded"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-        {
-            return Err("Invalid Java project session".into());
-        }
-        let ready = status["jythonReady"]
-            .as_bool()
-            .ok_or("Missing Jython status")?;
-        Ok((helper, ready))
+        Ok((helper, init))
     }
 
     pub(super) fn in_flight(&self) -> bool {
@@ -306,18 +489,28 @@ impl Drop for Helper {
         // Closing the request channel drops stdin in the worker, requesting
         // clean EOF shutdown. Never block on a pipe inherited by guest code.
         self.input.take();
+        #[cfg(test)]
+        if let Some(killed) = self.fake_killed.take() {
+            if self.in_flight || self.cancelled.load(Ordering::Acquire) {
+                killed.store(true, Ordering::Release);
+            }
+            return;
+        }
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
         let start = Instant::now();
         while !self.in_flight
             && !self.cancelled.load(Ordering::Acquire)
             && start.elapsed() < Duration::from_millis(300)
         {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if matches!(child.try_wait(), Ok(Some(_))) {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -393,7 +586,7 @@ mod tests {
         let jar = std::env::var_os("BLUE_JAVA_JAR")
             .expect("Set BLUE_JAVA_JAR to the standalone helper JAR");
         let config = JavaConfig::new(jar, std::env::temp_dir());
-        let (mut helper, ready) = Helper::start(&config, Arc::default()).unwrap();
+        let (mut helper, ready) = Helper::start(&config, &[], Arc::default()).unwrap();
         assert!(ready);
         helper.timeout = Duration::from_millis(200);
         let error = helper
@@ -404,6 +597,219 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("jython.evalInstrument timed out"), "{error}");
         assert!(helper.in_flight);
+    }
+
+    fn dep(coordinates: &str, version: &str) -> ClojureDependency {
+        ClojureDependency {
+            coordinates: coordinates.into(),
+            version: version.into(),
+        }
+    }
+
+    #[test]
+    fn malformed_clojure_dependencies_rejected_before_spawning_helper() {
+        let spawns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let spawns_seen = spawns.clone();
+        let bad_cases = [
+            dep("bad-no-slash", "1.0.0"),
+            dep("org/two/slashes", "1.0.0"),
+            dep("org/\"quote\"", "1.0.0"),
+            dep("org/lib", "1.0 (evil)"),
+            dep("", "1.0.0"),
+            dep("org/lib", " "),
+            dep("org/lib\n", "1.0\t0"),
+            dep("../foo", "1.0.0"),
+            dep("org/..", "1.0.0"),
+            dep("org/.hidden", "1.0.0"),
+            dep("org/lib", "1..0"),
+            dep("org/lib", ".."),
+            dep("org/lib", "."),
+        ];
+        with_test_launcher(
+            move |_| {
+                spawns_seen.fetch_add(1, Ordering::SeqCst);
+                panic!("helper must not spawn for malformed dependencies");
+            },
+            || {
+                let config = JavaConfig::new("fake.jar", std::env::temp_dir());
+                for bad in &bad_cases {
+                    let error = Helper::start(&config, std::slice::from_ref(bad), Arc::default())
+                        .err()
+                        .unwrap_or_else(|| panic!("expected error for {bad:?}"));
+                    assert!(
+                        error.contains(&format!("{:?}", bad.coordinates))
+                            || error.contains(&format!("{:?}", bad.version)),
+                        "error must name offending entry {bad:?}: {error}"
+                    );
+                }
+            },
+        );
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn library_failure_names_offending_coordinates_version_and_message() {
+        let deps = vec![
+            dep("org.clojure/data.json", "2.5.1"),
+            dep("example/missing", "9.9.9"),
+        ];
+        with_test_launcher(
+            |_| {
+                Ok(FakeHelper {
+                    killed: Arc::new(AtomicBool::new(false)),
+                    respond: Box::new(|method, params| {
+                        Ok(match method {
+                            "runtime.health" => json!({ "methods": ["session.init"] }),
+                            "session.init" => {
+                                assert_eq!(
+                                    params["clojureDependencies"],
+                                    json!([
+                                        { "coordinates": "org.clojure/data.json", "version": "2.5.1" },
+                                        { "coordinates": "example/missing", "version": "9.9.9" }
+                                    ])
+                                );
+                                json!({
+                                    "projectSessionId": 1,
+                                    "jythonReady": true,
+                                    "dependenciesLoaded": [
+                                        { "coordinates": "org.clojure/data.json", "version": "2.5.1", "status": "loaded" },
+                                        { "coordinates": "example/missing", "version": "9.9.9", "status": "failed", "message": "  artifact not found in Central or Clojars  " }
+                                    ]
+                                })
+                            }
+                            other => panic!("unexpected method {other}"),
+                        })
+                    }),
+                })
+            },
+            || {
+                let config = JavaConfig::new("fake.jar", std::env::temp_dir());
+                let err = Helper::start(&config, &deps, Arc::default()).err().unwrap();
+                assert!(err.contains("example/missing"), "{err}");
+                assert!(err.contains("9.9.9"), "{err}");
+                assert!(err.contains("artifact not found"), "{err}");
+            },
+        );
+    }
+
+    #[test]
+    fn verify_dependencies_loaded_sanitizes_control_and_bidi_characters() {
+        let deps = vec![dep("example/hostile", "1.0.0")];
+        let status = json!({
+            "dependenciesLoaded": [{
+                "coordinates": "example/hostile",
+                "version": "1.0.0",
+                "status": "failed",
+                "message": "bad\x1b[31m\n\r\u{202e}spoof\u{200b}end"
+            }]
+        });
+        let err = verify_dependencies_loaded(&status, &deps).unwrap_err();
+        assert!(err.contains("example/hostile 1.0.0"), "{err}");
+        assert!(!err.contains('\x1b'), "{err}");
+        assert!(!err.contains('\n'), "{err}");
+        assert!(!err.contains('\r'), "{err}");
+        assert!(!err.contains('\u{202e}'), "{err}");
+        assert!(!err.contains('\u{200b}'), "{err}");
+        assert!(err.contains("\\u{1b}"), "{err}");
+        assert!(err.contains("\\u{202e}"), "{err}");
+    }
+
+    #[test]
+    fn cancel_during_session_init_aborts_and_kills_helper() {
+        let killed = Arc::new(AtomicBool::new(false));
+        let killed_clone = killed.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_clone = cancelled.clone();
+        let deps = vec![dep("org.clojure/data.json", "2.5.1")];
+        with_test_launcher(
+            move |_| {
+                let cancel_clone = cancel_clone.clone();
+                Ok(FakeHelper {
+                    killed: killed_clone.clone(),
+                    respond: Box::new(move |method, _| {
+                        if method == "runtime.health" {
+                            return Ok(json!({ "methods": ["session.init"] }));
+                        }
+                        if method == "session.init" {
+                            let cancel = cancel_clone.clone();
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(30));
+                                cancel.store(true, Ordering::Release);
+                            });
+                            thread::sleep(Duration::from_millis(500));
+                            return Ok(json!({
+                                "projectSessionId": 1,
+                                "jythonReady": true,
+                                "dependenciesLoaded": [
+                                    { "coordinates": "org.clojure/data.json", "version": "2.5.1", "status": "loaded" }
+                                ]
+                            }));
+                        }
+                        panic!("unexpected method {method}");
+                    }),
+                })
+            },
+            || {
+                let config = JavaConfig::new("fake.jar", std::env::temp_dir());
+                let start = Instant::now();
+                let err = Helper::start(&config, &deps, cancelled).err().unwrap();
+                assert!(err.contains("cancelled"), "{err}");
+                assert!(start.elapsed() < Duration::from_millis(400));
+            },
+        );
+        assert!(killed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn timeout_during_session_init_fails_and_kills_helper() {
+        let killed = Arc::new(AtomicBool::new(false));
+        let killed_clone = killed.clone();
+        let deps = vec![dep("org.clojure/data.json", "2.5.1")];
+        with_test_launcher(
+            move |_| {
+                Ok(FakeHelper {
+                    killed: killed_clone.clone(),
+                    respond: Box::new(|method, _| {
+                        if method == "runtime.health" {
+                            return Ok(json!({ "methods": ["session.init"] }));
+                        }
+                        thread::sleep(Duration::from_millis(500));
+                        Ok(json!({
+                            "projectSessionId": 1,
+                            "jythonReady": true,
+                            "dependenciesLoaded": []
+                        }))
+                    }),
+                })
+            },
+            || {
+                let mut config = JavaConfig::new("fake.jar", std::env::temp_dir());
+                config.timeout = Duration::from_millis(60);
+                let err = Helper::start(&config, &deps, Arc::default()).err().unwrap();
+                assert!(err.contains("session.init timed out"), "{err}");
+            },
+        );
+        assert!(killed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    #[ignore = "requires BLUE_JAVA_JAR and network access (or local Maven cache)"]
+    fn downloads_real_clojure_library_and_evaluates_code() {
+        let jar = std::env::var_os("BLUE_JAVA_JAR")
+            .expect("Set BLUE_JAVA_JAR to the standalone helper JAR");
+        let deps = vec![dep("org.clojure/data.json", "2.5.1")];
+        let config =
+            JavaConfig::new(jar, std::env::temp_dir()).with_clojure_dependencies(deps.clone());
+        let (mut helper, _) = Helper::start(&config, &deps, Arc::default()).unwrap();
+        let reply = helper
+            .call(
+                "clojure.eval",
+                json!({
+                    "code": "(require '[clojure.data.json :as json]) (json/write-str {:ok true})"
+                }),
+            )
+            .unwrap();
+        assert_eq!(reply["value"].as_str(), Some("{\"ok\":true}"));
     }
 }
 

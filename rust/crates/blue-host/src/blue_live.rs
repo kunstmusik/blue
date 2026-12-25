@@ -33,7 +33,7 @@ pub fn prepare_blue_live_trigger(
 struct Identity {
     document: String,
     javascript: bool,
-    java: Option<(PathBuf, PathBuf)>,
+    java: Option<(PathBuf, PathBuf, Vec<blue_data::project::ClojureDependency>)>,
     on_load: Arc<[BlueLiveOnLoad]>,
 }
 
@@ -102,10 +102,13 @@ impl Scripts {
             let identity = Identity {
                 document: doc.document_id().into(),
                 javascript: runtimes.javascript,
-                java: options
-                    .java
-                    .as_ref()
-                    .map(|java| (java.jar.clone(), java.project_dir.clone())),
+                java: options.java.as_ref().map(|java| {
+                    (
+                        java.jar.clone(),
+                        java.project_dir.clone(),
+                        java.clojure_dependencies.clone(),
+                    )
+                }),
                 on_load: on_load.clone(),
             };
             if self.session.identity != identity {
@@ -288,5 +291,44 @@ mod tests {
         assert_eq!(run("plain"), 0);
         assert_eq!(run("script"), usize::from(cfg!(feature = "javascript")));
         assert_eq!(run("script"), 1);
+    }
+
+    #[test]
+    fn identity_differs_when_clojure_dependencies_change() {
+        let dep = |c: &str, v: &str| blue_data::project::ClojureDependency {
+            coordinates: c.into(),
+            version: v.into(),
+        };
+        let jar = PathBuf::from("helper.jar");
+        let dir = PathBuf::from("proj");
+        let a = Identity {
+            document: "doc".into(),
+            javascript: false,
+            java: Some((
+                jar.clone(),
+                dir.clone(),
+                vec![dep("org.clojure/data.json", "2.5.1")],
+            )),
+            on_load: Arc::from([]),
+        };
+        let b = Identity {
+            document: "doc".into(),
+            javascript: false,
+            java: Some((
+                jar.clone(),
+                dir.clone(),
+                vec![dep("org.clojure/data.json", "2.5.0")],
+            )),
+            on_load: Arc::from([]),
+        };
+        let empty = Identity {
+            document: "doc".into(),
+            javascript: false,
+            java: Some((jar, dir, vec![])),
+            on_load: Arc::from([]),
+        };
+        assert!(a != b);
+        assert!(a != empty);
+        assert!(b != empty);
     }
 }

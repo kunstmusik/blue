@@ -42,7 +42,11 @@ impl JavaConsole {
         config: &JavaConfig,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Self, String> {
-        let (helper, jython_ready) = Helper::start(config, cancelled)?;
+        let dependencies = match language {
+            ConsoleLanguage::Python => &[][..],
+            ConsoleLanguage::Clojure => &config.clojure_dependencies[..],
+        };
+        let (helper, jython_ready) = Helper::start(config, dependencies, cancelled)?;
         if language == ConsoleLanguage::Python && !jython_ready {
             return Err(
                 "Jython unavailable. Check the pythonLib/blue directory beside the helper JAR."

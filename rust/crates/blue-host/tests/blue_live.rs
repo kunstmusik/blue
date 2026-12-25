@@ -273,6 +273,7 @@ fn a_lasting_java_helper_ignores_an_earlier_batch_cancelled_late() {
             .into(),
         project_dir: directory,
         timeout: Duration::from_secs(60),
+        clojure_dependencies: Vec::new(),
     };
     let worker = BlueLiveWorker::start().unwrap();
     let run = || {

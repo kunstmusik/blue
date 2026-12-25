@@ -379,9 +379,16 @@ impl Workbench {
                 ScoreScriptLanguage::Python | ScoreScriptLanguage::Clojure => ScriptKind::Java,
                 ScoreScriptLanguage::JavaScript => ScriptKind::JavaScript,
             };
+            let is_clojure = language == ScoreScriptLanguage::Clojure;
             if !crate::script_permission::permit(
                 project,
-                move |_| crate::script_permission::only(kind, "this SoundObject"),
+                move |_| {
+                    if is_clojure {
+                        crate::script_permission::only_clojure("this SoundObject")
+                    } else {
+                        crate::script_permission::only(kind, "this SoundObject")
+                    }
+                },
                 window,
                 cx,
                 retry,
@@ -389,7 +396,9 @@ impl Workbench {
                 return None;
             }
             Some(match kind {
-                ScriptKind::Java => ScriptRuntime::Java(project.read(cx).java_config()?.clone()),
+                ScriptKind::Java => {
+                    ScriptRuntime::Java(project.read(cx).java_config_for(is_clojure)?)
+                }
                 ScriptKind::JavaScript => ScriptRuntime::JavaScript,
             })
         } else {

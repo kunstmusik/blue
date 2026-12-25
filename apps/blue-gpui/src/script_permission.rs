@@ -9,7 +9,7 @@ mod tests;
 pub(crate) use helper::TestRuntime;
 
 use crate::project::{Grant, ProjectEditor};
-use blue_data::project::{ProjectDocument, ScriptKind, ScriptNeeds};
+use blue_data::project::{ClojureDependency, ProjectDocument, ScriptKind, ScriptNeeds};
 use gpui_kit::{
     component::{
         WindowExt as _,
@@ -23,6 +23,7 @@ use std::{
     path::Path,
     rc::{Rc, Weak},
 };
+use store::PermissionKind;
 
 /// What the chosen button of a dialog does, by its position.
 pub(crate) type Answer = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -43,19 +44,36 @@ impl Pending {
 }
 
 pub(crate) fn label(kind: ScriptKind) -> &'static str {
+    permission_label(kind.into())
+}
+
+pub(crate) fn permission_label(kind: PermissionKind) -> &'static str {
     match kind {
-        ScriptKind::JavaScript => "JavaScript",
-        ScriptKind::Java => "Java (Python and Clojure)",
+        PermissionKind::JavaScript => "JavaScript",
+        PermissionKind::Java => "Java (Python and Clojure)",
+        PermissionKind::ClojureLibraries => "Clojure libraries",
     }
 }
 
-fn labels(needs: &ScriptNeeds) -> String {
+fn script_labels(needs: &ScriptNeeds) -> String {
     ScriptKind::ALL
         .into_iter()
         .filter(|&kind| needs.get(kind).is_some())
         .map(label)
         .collect::<Vec<_>>()
         .join(" and ")
+}
+
+fn labels(needs: &ScriptNeeds) -> String {
+    let mut parts: Vec<&'static str> = ScriptKind::ALL
+        .into_iter()
+        .filter(|&kind| needs.get(kind).is_some())
+        .map(label)
+        .collect();
+    if needs.clojure.is_some() {
+        parts.push(permission_label(PermissionKind::ClojureLibraries));
+    }
+    parts.join(" and ")
 }
 
 /// What Play runs. Clips beside the Score ask when one is launched; without
@@ -66,11 +84,7 @@ pub(crate) fn play_needs(document: &ProjectDocument) -> ScriptNeeds {
 
 /// What compiling Project Audio again would run.
 pub(crate) fn restart_needs(document: &ProjectDocument) -> ScriptNeeds {
-    let mut needs = play_needs(document);
-    let clips = document.clip_script_needs();
-    needs.javascript = needs.javascript.or(clips.javascript);
-    needs.java = needs.java.or(clips.java);
-    needs
+    play_needs(document).or(document.clip_script_needs())
 }
 
 /// Said when a preparation ends because a permission was taken back.
@@ -78,14 +92,16 @@ pub(crate) const REVOKED: &str =
     "Playback did not start because the permission to run scripts was withdrawn.";
 
 /// Whether the user has since taken back a permission that `needs` uses.
-pub(crate) fn revoked(needs: &ScriptNeeds, before: [u32; 2], now: [u32; 2]) -> bool {
-    (ScriptKind::ALL.into_iter())
+pub(crate) fn revoked(needs: &ScriptNeeds, before: [u32; 3], now: [u32; 3]) -> bool {
+    ScriptKind::ALL
+        .into_iter()
         .any(|kind| needs.get(kind).is_some() && before[kind as usize] != now[kind as usize])
+        || (needs.clojure.is_some() && before[2] != now[2])
 }
 
 /// Take from a captured host each permission that was taken back since, so
 /// that nothing left to compile, such as a clip, runs with it.
-pub(crate) fn clear_revoked(host: &mut blue_host::Options, before: [u32; 2], now: [u32; 2]) {
+pub(crate) fn clear_revoked(host: &mut blue_host::Options, before: [u32; 3], now: [u32; 3]) {
     for kind in ScriptKind::ALL {
         if before[kind as usize] != now[kind as usize] {
             match kind {
@@ -93,6 +109,11 @@ pub(crate) fn clear_revoked(host: &mut blue_host::Options, before: [u32; 2], now
                 ScriptKind::JavaScript => host.javascript = false,
             }
         }
+    }
+    if before[2] != now[2]
+        && let Some(java) = host.java.as_mut()
+    {
+        java.clojure_dependencies.clear();
     }
 }
 
@@ -126,10 +147,15 @@ pub(crate) fn shown(text: &str) -> String {
 
 /// The command line's advice, in Blue's words.
 pub(crate) fn app_wording(message: String) -> String {
-    message.replace(
-        blue_host::JAVA_DISABLED,
-        "Java execution disabled. Allow scripts for this project in Blue first.",
-    )
+    message
+        .replace(
+            blue_host::JAVA_DISABLED,
+            "Java execution disabled. Allow scripts for this project in Blue first.",
+        )
+        .replace(
+            blue_host::CLOJURE_DEPENDENCIES_DISABLED,
+            "Clojure libraries for this project are not allowed. Allow them in Blue first.",
+        )
 }
 
 /// One kind, for an action that runs a single script.
@@ -137,6 +163,15 @@ pub(crate) fn only(kind: ScriptKind, name: &str) -> ScriptNeeds {
     let mut needs = ScriptNeeds::default();
     *needs.slot(kind) = Some(name.into());
     needs
+}
+
+/// Clojure, for an action that runs a single Clojure script or REPL evaluation.
+pub(crate) fn only_clojure(name: &str) -> ScriptNeeds {
+    ScriptNeeds {
+        javascript: None,
+        java: Some(name.into()),
+        clojure: Some(name.into()),
+    }
 }
 
 /// The needed kinds that cannot run now.
@@ -147,14 +182,14 @@ pub(crate) fn missing(
     let Some(document) = editor.document() else {
         return ScriptNeeds::default();
     };
-    if ScriptKind::ALL.into_iter().all(|kind| editor.can_run(kind)) {
-        return ScriptNeeds::default();
-    }
     let mut needed = needs(document);
     for kind in ScriptKind::ALL {
         if editor.can_run(kind) {
             *needed.slot(kind) = None;
         }
+    }
+    if document.clojure_dependencies().is_empty() || editor.can_run_clojure_libraries() {
+        needed.clojure = None;
     }
     needed
 }
@@ -175,6 +210,18 @@ pub(crate) fn clips_left_out(
                 "Clips were left out. {what} Then turn Project Audio off and on."
             ));
         }
+    }
+    let clojure_libs = needs.clojure.is_some()
+        && !document.clojure_dependencies().is_empty()
+        && host
+            .java
+            .as_ref()
+            .is_none_or(|j| j.clojure_dependencies.as_slice() != document.clojure_dependencies());
+    if !java && !(needs.javascript.is_some() && !host.javascript) && clojure_libs {
+        return Some(
+            "Clips were left out because their Clojure libraries were not allowed. Turn Project Audio off and on to try again."
+                .into(),
+        );
     }
     (java || needs.javascript.is_some() && !host.javascript).then(|| {
         "Clips were left out because their scripts were not allowed. Turn Project Audio off and on to try again."
@@ -218,14 +265,27 @@ pub(crate) fn permitted_unattended(
         return false;
     }
     let needed = missing(project.read(cx), |_| needed);
-    let Some(name) = needed.javascript.as_ref().or(needed.java.as_ref()) else {
+    let Some(name) = needed
+        .javascript
+        .as_ref()
+        .or(needed.java.as_ref())
+        .or(needed.clojure.as_ref())
+    else {
         return true;
     };
-    let message = format!(
-        "Allow scripts in Blue first. {} needs {}.",
-        shown(name),
-        labels(&needed)
-    );
+    let message = if needed.javascript.is_none() && needed.java.is_none() {
+        format!(
+            "Allow Clojure libraries in Blue first. {} needs {}.",
+            shown(name),
+            labels(&needed)
+        )
+    } else {
+        format!(
+            "Allow scripts in Blue first. {} needs {}.",
+            shown(name),
+            labels(&needed)
+        )
+    };
     report(project, message, cx);
     false
 }
@@ -271,7 +331,9 @@ fn gate(
         return true;
     }
     let mut jar = None;
-    if needed.java.is_some() {
+    let needs_helper = needed.java.is_some()
+        || (needed.clojure.is_some() && !project.read(cx).can_run(ScriptKind::Java));
+    if needs_helper {
         let editor = project.read(cx);
         let chosen = crate::settings::current(cx).java_helper;
         match helper::find(editor.launch_jar(), &chosen, cx) {
@@ -304,22 +366,39 @@ fn ask(
     then: Then,
 ) {
     let editor = project.read(cx);
-    let saved = editor.path().is_some() && store::available(cx);
     let name = editor.path().and_then(|path| path.file_name()).map_or_else(
         || "This project".into(),
         |name| format!("\"{}\"", shown(&name.to_string_lossy())),
     );
+    let deps: Vec<ClojureDependency> = editor
+        .document()
+        .map(|doc| doc.clojure_dependencies().to_vec())
+        .unwrap_or_default();
+    let need_scripts = needed.javascript.is_some() || needed.java.is_some();
+    let need_libs = needed.clojure.is_some() && !deps.is_empty();
+    let deps_fp = if need_libs {
+        editor.document().map(clojure_fingerprint)
+    } else {
+        None
+    };
+    let clj_unsaved = need_libs
+        && deps_fp
+            .as_deref()
+            .is_some_and(|fp| editor.clojure_libraries_on_disk() != Some(fp));
+    let saved = editor.path().is_some() && store::available(cx) && !clj_unsaved;
     let example = shown(
         needed
             .javascript
             .as_deref()
             .or(needed.java.as_deref())
+            .or(needed.clojure.as_deref())
             .unwrap_or_default(),
     );
     let changed = ScriptKind::ALL
         .into_iter()
         .any(|kind| needed.get(kind).is_some() && editor.scripts_changed(kind));
-    // What scripts can do comes before any text from the project.
+    let libs_changed = need_libs && editor.clojure_libraries_changed();
+    // What scripts and libraries can do comes before any text from the project.
     let mut lines = Vec::new();
     if needed.java.is_some() {
         lines.push(
@@ -330,13 +409,44 @@ fn ask(
     if needed.javascript.is_some() {
         lines.push("JavaScript runs in an isolated interpreter without files or network.".into());
     }
+    if need_libs {
+        lines.push(
+            "Clojure libraries are programs downloaded from Maven Central and Clojars on the internet that run on this computer with your account's permissions."
+                .into(),
+        );
+    }
     if changed {
         lines.push("The scripts changed outside Blue since you last allowed them.".into());
     }
-    lines.push(format!(
-        "{name} wants to run {}, for example {example}.",
-        labels(&needed)
-    ));
+    if libs_changed {
+        lines.push(
+            "The Clojure library list changed outside Blue since you last allowed it.".into(),
+        );
+    }
+    if need_scripts {
+        lines.push(format!(
+            "{name} wants to run {}, for example {example}.",
+            script_labels(&needed)
+        ));
+    }
+    if need_libs {
+        lines.push(format!(
+            "{name} wants to download and load these Clojure libraries from Maven Central and Clojars:"
+        ));
+        for dep in &deps {
+            lines.push(format!(
+                "• {} {}",
+                visible(&dep.coordinates),
+                visible(&dep.version)
+            ));
+        }
+    }
+
+    let title = match (need_scripts, need_libs) {
+        (true, true) => "Allow Scripts and Clojure Libraries in This Project?",
+        (false, true) => "Allow Clojure Libraries in This Project?",
+        _ => "Allow Scripts in This Project?",
+    };
 
     let mut buttons = vec![
         ("scripts-deny", "Don't Allow"),
@@ -347,7 +457,7 @@ fn ask(
     }
     open_dialog(
         project,
-        "Allow Scripts in This Project?",
+        title,
         lines,
         buttons,
         window,
@@ -357,19 +467,51 @@ fn ask(
             let mut refusal = None;
             match grant {
                 Some(grant) => {
-                    project.update(cx, |editor, cx| {
-                        for kind in ScriptKind::ALL {
-                            if needed.get(kind).is_some() {
-                                editor.allow(kind, grant);
+                    if need_libs {
+                        let unchanged = project
+                            .read(cx)
+                            .document()
+                            .is_some_and(|doc| doc.clojure_dependencies() == deps.as_slice());
+                        if !unchanged {
+                            let message = "The Clojure library list changed while the prompt was open, so nothing ran.".to_owned();
+                            if !optional {
+                                report(project, message, cx);
+                                return;
+                            }
+                            refusal = Some(message);
+                        } else {
+                            let fp = deps_fp.unwrap_or_default();
+                            project.update(cx, |editor, cx| {
+                                for kind in ScriptKind::ALL {
+                                    if needed.get(kind).is_some() {
+                                        editor.allow(kind, grant);
+                                    }
+                                }
+                                if let Some(jar) = &jar {
+                                    editor.use_helper(jar);
+                                }
+                                editor.allow_clojure_libraries(grant, fp, deps.clone());
+                                cx.notify();
+                            });
+                            if grant == Grant::Always {
+                                remember(project, &needed, need_libs, cx);
                             }
                         }
-                        if let Some(jar) = &jar {
-                            editor.use_helper(jar);
+                    } else {
+                        project.update(cx, |editor, cx| {
+                            for kind in ScriptKind::ALL {
+                                if needed.get(kind).is_some() {
+                                    editor.allow(kind, grant);
+                                }
+                            }
+                            if let Some(jar) = &jar {
+                                editor.use_helper(jar);
+                            }
+                            cx.notify();
+                        });
+                        if grant == Grant::Always {
+                            remember(project, &needed, false, cx);
                         }
-                        cx.notify();
-                    });
-                    if grant == Grant::Always {
-                        remember(project, &needed, cx);
                     }
                 }
                 None => {
@@ -378,8 +520,13 @@ fn ask(
                     } else {
                         "so nothing ran"
                     };
+                    let subject = match (need_scripts, need_libs) {
+                        (true, true) => "Scripts and Clojure libraries",
+                        (false, true) => "Clojure libraries",
+                        _ => "Scripts",
+                    };
                     let message = format!(
-                        "Scripts were not allowed, {outcome} ({example} needs {}).",
+                        "{subject} were not allowed, {outcome} ({example} needs {}).",
                         labels(&needed)
                     );
                     if !optional {
@@ -490,12 +637,22 @@ pub(crate) fn choice_dialog(
                 escape(0, window, cx);
                 false
             })
-            .children(lines.iter().enumerate().map(|(index, line)| {
+            .child(
                 div()
-                    .debug_selector(move || format!("prompt-line-{index}"))
-                    .pb(crate::style::unit(8.))
-                    .child(line.clone())
-            }))
+                    .id("script-prompt-lines")
+                    .max_h(
+                        crate::style::unit(320.)
+                            .to_pixels(window.rem_size())
+                            .min(window.viewport_size().height * 0.55),
+                    )
+                    .overflow_y_scroll()
+                    .children(lines.iter().enumerate().map(|(index, line)| {
+                        div()
+                            .debug_selector(move || format!("prompt-line-{index}"))
+                            .pb(crate::style::unit(8.))
+                            .child(line.clone())
+                    })),
+            )
             .footer(
                 div()
                     .flex()
@@ -582,6 +739,10 @@ fn fingerprint(document: &ProjectDocument, kind: ScriptKind) -> String {
     blue_host::script_fingerprint(&document.script_source(kind))
 }
 
+fn clojure_fingerprint(document: &ProjectDocument) -> String {
+    blue_host::script_fingerprint(&document.clojure_dependencies_source())
+}
+
 /// Apply what is remembered to a project that was just loaded. The check is of
 /// the loaded content, never of a second read.
 pub(crate) fn restore(editor: &mut ProjectEditor, cx: &App) {
@@ -590,46 +751,87 @@ pub(crate) fn restore(editor: &mut ProjectEditor, cx: &App) {
     };
     let path = editor.canonical_path().map(Path::to_owned);
     let on_disk = ScriptKind::ALL.map(|kind| fingerprint(document, kind));
+    let clj_on_disk = clojure_fingerprint(document);
+    let deps = document.clojure_dependencies().to_vec();
     let chosen = crate::settings::current(cx).java_helper;
     editor.set_on_disk(on_disk.clone());
+    editor.set_clojure_libraries_on_disk(clj_on_disk.clone());
     if let Some(path) = path {
         for entry in store::entries(cx) {
-            if entry.path != path || editor.grant(entry.kind).is_some() {
+            if entry.path != path {
                 continue;
             }
-            if entry.fingerprint != on_disk[entry.kind as usize] {
-                editor.set_scripts_changed(entry.kind);
-                continue;
-            }
-            editor.allow(entry.kind, Grant::Always);
-            if entry.kind == ScriptKind::Java
-                && let Ok(jar) = helper::find(editor.launch_jar(), &chosen, cx)
-            {
-                editor.use_helper(&jar);
+            match entry.kind {
+                PermissionKind::ClojureLibraries => {
+                    if deps.is_empty() || editor.clojure_libraries_grant().is_some() {
+                        continue;
+                    }
+                    if entry.fingerprint != clj_on_disk {
+                        editor.set_clojure_libraries_changed();
+                        continue;
+                    }
+                    // Never starts or grants Java by itself.
+                    editor.allow_clojure_libraries(
+                        Grant::Always,
+                        clj_on_disk.clone(),
+                        deps.clone(),
+                    );
+                }
+                PermissionKind::JavaScript | PermissionKind::Java => {
+                    let kind = match entry.kind {
+                        PermissionKind::JavaScript => ScriptKind::JavaScript,
+                        PermissionKind::Java => ScriptKind::Java,
+                        PermissionKind::ClojureLibraries => unreachable!(),
+                    };
+                    if editor.grant(kind).is_some() {
+                        continue;
+                    }
+                    if entry.fingerprint != on_disk[kind as usize] {
+                        editor.set_scripts_changed(kind);
+                        continue;
+                    }
+                    editor.allow(kind, Grant::Always);
+                    if kind == ScriptKind::Java
+                        && let Ok(jar) = helper::find(editor.launch_jar(), &chosen, cx)
+                    {
+                        editor.use_helper(&jar);
+                    }
+                }
             }
         }
     }
 }
 
 /// Store the Always permissions just answered, for the file as it is on disk.
-fn remember(project: &Entity<ProjectEditor>, answered: &ScriptNeeds, cx: &mut App) {
+fn remember(
+    project: &Entity<ProjectEditor>,
+    answered: &ScriptNeeds,
+    remember_libs: bool,
+    cx: &mut App,
+) {
     let editor = project.read(cx);
     let (Some(path), Some(document)) = (editor.canonical_path(), editor.document()) else {
         return;
     };
     let path = path.to_owned();
-    let allowed = ScriptKind::ALL
+    let mut allowed: Vec<(PermissionKind, String)> = ScriptKind::ALL
         .into_iter()
         .filter(|&kind| answered.get(kind).is_some())
         .map(|kind| {
             (
-                kind,
+                kind.into(),
                 editor
                     .on_disk(kind)
                     .map_or_else(|| fingerprint(document, kind), str::to_owned),
             )
         })
-        .collect::<Vec<_>>();
+        .collect();
+    if remember_libs && !document.clojure_dependencies().is_empty() {
+        allowed.push((
+            PermissionKind::ClojureLibraries,
+            clojure_fingerprint(document),
+        ));
+    }
     if allowed.is_empty() {
         return;
     }
@@ -657,6 +859,11 @@ fn remember(project: &Entity<ProjectEditor>, answered: &ScriptNeeds, cx: &mut Ap
                     editor.allow(kind, Grant::Once);
                 }
             }
+            if remember_libs && let Some(document) = editor.document() {
+                let deps = document.clojure_dependencies().to_vec();
+                let fp = clojure_fingerprint(document);
+                editor.allow_clojure_libraries(Grant::Once, fp, deps);
+            }
             cx.notify();
         });
         report(
@@ -668,33 +875,58 @@ fn remember(project: &Entity<ProjectEditor>, answered: &ScriptNeeds, cx: &mut Ap
 }
 
 /// After a successful Save, keep remembered permissions on the saved scripts.
+/// Clojure library grants are never migrated to a different dependency list.
 pub(crate) fn saved(editor: &mut ProjectEditor, cx: &mut App) {
     let Some(document) = editor.document() else {
         return;
     };
     let on_disk = ScriptKind::ALL.map(|kind| fingerprint(document, kind));
+    let clj_on_disk = clojure_fingerprint(document);
     let before = ScriptKind::ALL.map(|kind| editor.on_disk(kind).map(str::to_owned));
     let path = editor.canonical_path().map(Path::to_owned);
     editor.set_on_disk(on_disk.clone());
+    editor.set_clojure_libraries_on_disk(clj_on_disk.clone());
     let Some(path) = path else { return };
     let always = ScriptKind::ALL.map(|kind| editor.grant(kind) == Some(Grant::Always));
+    let raw_clj_always = editor
+        .clojure_libraries_grant_entry()
+        .is_some_and(|grant| grant.grant == Grant::Always);
+    if editor
+        .clojure_libraries_grant_entry()
+        .is_some_and(|grant| grant.grant == Grant::Always && grant.fingerprint != clj_on_disk)
+    {
+        editor.withdraw_clojure_libraries();
+    }
     // Most projects have nothing remembered, and their saves leave the store alone.
-    if !always.contains(&true) && store::entries(cx).iter().all(|entry| entry.path != path) {
+    if !always.contains(&true)
+        && !raw_clj_always
+        && store::entries(cx).iter().all(|entry| entry.path != path)
+    {
         return;
     }
     if let Err(error) = store::update(cx, |entries| {
         entries.retain_mut(|entry| {
-            let kind = entry.kind as usize;
             if entry.path != path {
                 return true;
             }
-            if always[kind] {
-                entry.fingerprint.clone_from(&on_disk[kind]);
-                return true;
+            match entry.kind {
+                PermissionKind::ClojureLibraries => entry.fingerprint == clj_on_disk,
+                PermissionKind::JavaScript | PermissionKind::Java => {
+                    let kind = match entry.kind {
+                        PermissionKind::JavaScript => ScriptKind::JavaScript as usize,
+                        PermissionKind::Java => ScriptKind::Java as usize,
+                        PermissionKind::ClojureLibraries => unreachable!(),
+                    };
+                    if always[kind] {
+                        entry.fingerprint.clone_from(&on_disk[kind]);
+                        return true;
+                    }
+                    // The user's own change under a launch permission. Nothing new
+                    // is remembered, and the next open must not blame another program.
+                    before[kind].as_ref() != Some(&entry.fingerprint)
+                        || entry.fingerprint == on_disk[kind]
+                }
             }
-            // The user's own change under a launch permission. Nothing new
-            // is remembered, and the next open must not blame another program.
-            before[kind].as_ref() != Some(&entry.fingerprint) || entry.fingerprint == on_disk[kind]
         });
     }) {
         editor.script_notice = Some(format!("Could not update script permissions. {error}"));
@@ -702,24 +934,34 @@ pub(crate) fn saved(editor: &mut ProjectEditor, cx: &mut App) {
 }
 
 /// End one permission of an open project, and forget it for the file.
-pub(crate) fn withdraw(project: &Entity<ProjectEditor>, kind: ScriptKind, cx: &mut App) {
-    end_grant(project, kind, ProjectEditor::withdraw, cx);
+pub(crate) fn withdraw(
+    project: &Entity<ProjectEditor>,
+    kind: impl Into<PermissionKind>,
+    cx: &mut App,
+) {
+    end_grant(project, kind.into(), false, cx);
 }
 
 /// The user takes a permission back, which also ends what is being prepared.
-pub(crate) fn revoke(project: &Entity<ProjectEditor>, kind: ScriptKind, cx: &mut App) {
-    end_grant(project, kind, ProjectEditor::revoke, cx);
-}
-
-fn end_grant(
+pub(crate) fn revoke(
     project: &Entity<ProjectEditor>,
-    kind: ScriptKind,
-    end: fn(&mut ProjectEditor, ScriptKind),
+    kind: impl Into<PermissionKind>,
     cx: &mut App,
 ) {
+    end_grant(project, kind.into(), true, cx);
+}
+
+fn end_grant(project: &Entity<ProjectEditor>, kind: PermissionKind, revoke: bool, cx: &mut App) {
     let path = project.read(cx).canonical_path().map(Path::to_owned);
     project.update(cx, |editor, cx| {
-        end(editor, kind);
+        match (kind, revoke) {
+            (PermissionKind::JavaScript, false) => editor.withdraw(ScriptKind::JavaScript),
+            (PermissionKind::JavaScript, true) => editor.revoke(ScriptKind::JavaScript),
+            (PermissionKind::Java, false) => editor.withdraw(ScriptKind::Java),
+            (PermissionKind::Java, true) => editor.revoke(ScriptKind::Java),
+            (PermissionKind::ClojureLibraries, false) => editor.withdraw_clojure_libraries(),
+            (PermissionKind::ClojureLibraries, true) => editor.revoke_clojure_libraries(),
+        }
         cx.notify();
     });
     if let Some(path) = path
@@ -744,14 +986,25 @@ pub(crate) fn revoke_removed(project: &Entity<ProjectEditor>, cx: &mut App) {
         editor.grant(kind) == Some(Grant::Always)
             && !entries
                 .iter()
-                .any(|entry| entry.path == path && entry.kind == kind)
+                .any(|entry| entry.path == path && entry.kind == kind.into())
     });
-    if removed.contains(&true) {
+    let removed_libs = editor.clojure_libraries_grant_entry().is_some_and(|grant| {
+        grant.grant == Grant::Always
+            && !entries.iter().any(|entry| {
+                entry.path == path
+                    && entry.kind == PermissionKind::ClojureLibraries
+                    && entry.fingerprint == grant.fingerprint
+            })
+    });
+    if removed.contains(&true) || removed_libs {
         project.update(cx, |editor, cx| {
             for kind in ScriptKind::ALL {
                 if removed[kind as usize] {
                     editor.revoke(kind);
                 }
+            }
+            if removed_libs {
+                editor.revoke_clojure_libraries();
             }
             cx.notify();
         });

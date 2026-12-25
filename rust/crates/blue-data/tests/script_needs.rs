@@ -145,6 +145,7 @@ fn a_render_names_only_what_it_would_run() {
         ScriptNeeds {
             javascript: Some("object \"Melody\"".into()),
             java: None,
+            clojure: None,
         }
     );
     assert!(quiet.stored_scripts().java.is_some());
@@ -156,4 +157,103 @@ fn a_render_names_only_what_it_would_run() {
     assert!(live.javascript.is_some());
     // On Load runs ahead of a scripted cell.
     assert!(live.java.is_some());
+}
+
+#[test]
+fn clojure_dependencies_and_source_distinguish_every_change() {
+    let with_deps = |entries: &[(&str, &str)]| {
+        let items: String = entries
+            .iter()
+            .map(|(c, v)| {
+                format!(
+                    "<clojureLibraryEntry><coordinates>{c}</coordinates><version>{v}</version></clojureLibraryEntry>"
+                )
+            })
+            .collect();
+        load(&format!(
+            r#"<blueData version="2.10.1"><score/><pluginData><blueDataObject bdoType="blue.clojure.project.ClojureProjectData">{items}</blueDataObject></pluginData></blueData>"#
+        ))
+    };
+    let empty = load(r#"<blueData version="2.10.1"><score/></blueData>"#);
+    let empty_plugin = with_deps(&[]);
+    let one = with_deps(&[("org.clojure/data.json", "2.5.1")]);
+    let changed_ver = with_deps(&[("org.clojure/data.json", "2.5.0")]);
+    let changed_coords = with_deps(&[("org.clojure/core.async", "2.5.1")]);
+    let two = with_deps(&[
+        ("org.clojure/data.json", "2.5.1"),
+        ("org.clojure/core.async", "1.6.681"),
+    ]);
+    let reordered = with_deps(&[
+        ("org.clojure/core.async", "1.6.681"),
+        ("org.clojure/data.json", "2.5.1"),
+    ]);
+
+    assert!(empty.clojure_dependencies().is_empty());
+    assert!(empty_plugin.clojure_dependencies().is_empty());
+    assert_eq!(
+        empty.clojure_dependencies_source(),
+        empty_plugin.clojure_dependencies_source()
+    );
+    assert_eq!(one.clojure_dependencies().len(), 1);
+    assert_eq!(
+        one.clojure_dependencies()[0].coordinates,
+        "org.clojure/data.json"
+    );
+    assert_eq!(one.clojure_dependencies()[0].version, "2.5.1");
+
+    let sources = [
+        empty.clojure_dependencies_source(),
+        one.clojure_dependencies_source(),
+        changed_ver.clojure_dependencies_source(),
+        changed_coords.clojure_dependencies_source(),
+        two.clojure_dependencies_source(),
+        reordered.clojure_dependencies_source(),
+    ];
+    for i in 0..sources.len() {
+        for j in (i + 1)..sources.len() {
+            assert_ne!(sources[i], sources[j], "pair ({i}, {j}) must differ");
+        }
+    }
+}
+
+#[test]
+fn script_needs_distinguish_clojure_python_and_javascript() {
+    let clj = load(
+        r#"<blueData version="2.10.1"><score><polyObject type="blue.soundObject.PolyObject"><soundLayer>
+<soundObject type="blue.clojure.soundObject.ClojureObject"><name>Clj</name><clojureCode>(str "i1 0 1")</clojureCode></soundObject>
+</soundLayer></polyObject></score></blueData>"#,
+    );
+    let clj_needs = clj.stored_scripts();
+    assert_eq!(clj_needs.javascript, None);
+    assert!(clj_needs.java.is_some());
+    assert_eq!(clj_needs.clojure, clj_needs.java);
+    assert!(!clj_needs.is_empty());
+
+    let py = load(
+        r#"<blueData version="2.10.1"><score><polyObject type="blue.soundObject.PolyObject"><soundLayer>
+<soundObject type="blue.soundObject.PythonObject"><name>Py</name><pythonCode>score = ""</pythonCode></soundObject>
+</soundLayer></polyObject></score></blueData>"#,
+    );
+    let py_needs = py.stored_scripts();
+    assert_eq!(py_needs.javascript, None);
+    assert!(py_needs.java.is_some());
+    assert_eq!(py_needs.clojure, None);
+
+    let js = load(
+        r#"<blueData version="2.10.1"><score><polyObject type="blue.soundObject.PolyObject"><soundLayer>
+<soundObject type="blue.soundObject.JavaScriptObject"><name>Js</name><javaScriptCode>score = ""</javaScriptCode></soundObject>
+</soundLayer></polyObject></score></blueData>"#,
+    );
+    let js_needs = js.stored_scripts();
+    assert!(js_needs.javascript.is_some());
+    assert_eq!(js_needs.java, None);
+    assert_eq!(js_needs.clojure, None);
+
+    let only_clojure = ScriptNeeds {
+        clojure: Some("object \"Clj\"".into()),
+        ..Default::default()
+    };
+    assert!(!only_clojure.is_empty());
+    let merged = ScriptNeeds::default().or(only_clojure.clone());
+    assert_eq!(merged, only_clojure);
 }

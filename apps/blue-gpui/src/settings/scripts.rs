@@ -1,7 +1,7 @@
 //! The Java helper's path and the projects that may always run scripts.
 use super::{Settings, disk::heading, view::action};
 use crate::{
-    script_permission::{label, store, visible},
+    script_permission::{permission_label, store, visible},
     style::{palette, unit},
 };
 use gpui_kit::{
@@ -99,7 +99,7 @@ impl Settings {
             .children(self.allowed.iter().enumerate().map(|(index, entry)| {
                 let path = visible(&entry.path.display().to_string());
                 let kind = entry.kind;
-                let name = format!("Remove {} permission for {path}", label(kind));
+                let name = format!("Remove {} permission for {path}", permission_label(kind));
                 let target = entry.path.clone();
                 div()
                     .flex()
@@ -110,7 +110,11 @@ impl Settings {
                             .flex_1()
                             .min_w_0()
                             .child(div().truncate().child(path))
-                            .child(div().text_color(rgb(palette::MUTED)).child(label(kind))),
+                            .child(
+                                div()
+                                    .text_color(rgb(palette::MUTED))
+                                    .child(permission_label(kind)),
+                            ),
                     )
                     .child(
                         div()

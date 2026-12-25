@@ -337,29 +337,16 @@ fn validate_dependencies(
         previous,
         next,
         |d| &d.coordinates,
-        valid_coordinates,
+        ClojureDependency::is_valid_coordinates,
         Field::ClojureCoordinates,
     )?;
     check_dependency_field(
         previous,
         next,
         |d| &d.version,
-        valid_token,
+        ClojureDependency::is_valid_version,
         Field::ClojureVersion,
     )
-}
-
-fn valid_coordinates(value: &str) -> bool {
-    value
-        .split_once('/')
-        .is_some_and(|(group, artifact)| valid_token(group) && valid_token(artifact))
-}
-
-fn valid_token(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 fn check_dependency_field(

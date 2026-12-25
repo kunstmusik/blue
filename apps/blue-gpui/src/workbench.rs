@@ -297,7 +297,7 @@ pub struct Workbench {
     playback: Playback,
     player: Entity<Player>,
     /// The script permissions taken back from the project so far.
-    revocations: [u32; 2],
+    revocations: [u32; 3],
     output: PanelId,
     pub(crate) picking: bool,
     audio_browse: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -696,12 +696,19 @@ impl Workbench {
                 let now = project.read(cx).revocations();
                 let before = std::mem::replace(&mut this.revocations, now);
                 if now != before {
-                    let revoked = [now[0] != before[0], now[1] != before[1]];
+                    let revoked = [
+                        now[0] != before[0],
+                        now[1] != before[1],
+                        now[2] != before[2],
+                    ];
                     this.player.update(cx, |player, cx| {
                         if player.end_revoked(revoked) {
                             cx.notify();
                         }
                     });
+                    if let Some(live) = this.blue_live.clone() {
+                        live.update(cx, |live, cx| live.end_revoked(now, cx));
+                    }
                 }
                 if let Some(message) = project.update(cx, |p, _| p.script_notice.take()) {
                     this.player
@@ -844,7 +851,7 @@ impl Workbench {
             converter_draft: None,
             playback,
             player,
-            revocations: [0; 2],
+            revocations: [0; 3],
             output,
             picking: false,
             audio_browse: None,
