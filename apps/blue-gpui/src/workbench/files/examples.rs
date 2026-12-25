@@ -1499,9 +1499,9 @@ mod tests {
     #[test]
     fn app_bundle_detection_matches_macos_bundle_layout() {
         assert!(in_app_bundle(Path::new(
-            "/Applications/Blue.app/Contents/MacOS/blue"
+            "/Applications/Blue.app/Contents/MacOS/Blue"
         )));
-        assert!(!in_app_bundle(Path::new("/tmp/blue3/target/debug/blue")));
+        assert!(!in_app_bundle(Path::new("/tmp/blue3/target/debug/Blue")));
     }
 
     #[test]
@@ -1592,7 +1592,7 @@ mod tests {
         let cargo_examples = target_debug.join("examples");
         fs::create_dir_all(&cargo_examples).unwrap();
         fs::write(cargo_examples.join("phase104_executor_probe"), b"bin").unwrap();
-        let exe = target_debug.join("blue");
+        let exe = target_debug.join("Blue");
 
         let fallback = dir.path().join("repo").join("examples");
         fs::create_dir_all(&fallback).unwrap();

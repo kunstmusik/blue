@@ -200,11 +200,11 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-gpui-headless-
       # On Windows, the renderer uses fxc.exe from the runner's Windows SDK.
       - name: Build the desktop binary
-        run: cargo build --locked --bin blue
+        run: cargo build --locked --bin Blue
       - name: Test project files, authoring and layout using simulated windows
         run: |
           set -o pipefail
-          cargo test --locked --bin blue --features gpui-kit/test-support -- --exact \
+          cargo test --locked --bin Blue --features gpui-kit/test-support -- --exact \
             engine::server::tests::managed_transport_is_checked_before_endpoint_discovery \
             workbench::files_test::welcome_new_project_saves_and_reopens_blank \
             workbench::orchestra_test::rows::blank_project_can_author_its_first_instrument_and_score \

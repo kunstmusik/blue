@@ -98,10 +98,10 @@ mod tests {
     fn bundle_index_is_relative_to_the_running_app() {
         let root = Path::new("Install Folder").join("Blue.app");
         assert_eq!(
-            bundle_resources(&root.join("Contents/MacOS/blue")),
+            bundle_resources(&root.join("Contents/MacOS/Blue")),
             Some(root.join("Contents/Resources")),
         );
-        assert!(bundle_resources(Path::new("target/debug/blue")).is_none());
+        assert!(bundle_resources(Path::new("target/debug/Blue")).is_none());
     }
 
     #[gpui::test]

@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [[bin]]
-name = "blue"
+name = "Blue"
 path = "src/main.rs"
 
 [features]

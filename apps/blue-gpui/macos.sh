@@ -51,12 +51,12 @@ fi
 sh notices.sh stage "$app/Resources/licenses"
 stage "$engine" target/debug/blue-engine
 stage "$engine" "$app/MacOS/blue-engine"
-stage target/debug/blue "$app/MacOS/blue"
+stage target/debug/Blue "$app/MacOS/Blue"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.kunstmusik.blue</string>
-<key>CFBundleExecutable</key><string>blue</string>
+<key>CFBundleExecutable</key><string>Blue</string>
 <key>CFBundleIconFile</key><string>blue.icns</string>
 <key>CFBundleName</key><string>Blue</string>
 <key>CFBundlePackageType</key><string>APPL</string>

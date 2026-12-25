@@ -314,7 +314,7 @@ function verifyDesktop(work, source, engine, isolated) {
   const plist = join(app, 'Info.plist');
   const plistValues = {
     CFBundleIdentifier: 'com.kunstmusik.blue',
-    CFBundleExecutable: 'blue',
+    CFBundleExecutable: 'Blue',
     CFBundleIconFile: 'blue.icns',
     CFBundleName: 'Blue',
   };
@@ -323,7 +323,7 @@ function verifyDesktop(work, source, engine, isolated) {
     if (value.trim() !== expected) throw new Error('Unexpected Info.plist value for ' + key);
   }
   for (const [actual, original, executable] of [
-    [join(app, 'MacOS/blue'), join(target, 'blue'), true],
+    [join(app, 'MacOS/Blue'), join(target, 'Blue'), true],
     [join(app, 'MacOS/blue-engine'), engine, true],
     [join(target, 'blue-engine'), engine, true],
     [join(app, 'Resources/blue.icns'), join(source, 'apps/blue-gpui/assets/blue.icns'), false],
